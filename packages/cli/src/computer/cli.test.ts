@@ -17,6 +17,7 @@ import * as path from "node:path";
 import { registerComputerCommand } from "./cli.js";
 import { normalizeActionResult } from "./client.js";
 import { ComputerError } from "./errors.js";
+import { screenshotDir } from "./screenshotFile.js";
 import type { ComputerClientLike, ComputerPermissionApi } from "./run.js";
 import type { ComputerActionResult, ComputerSnapshotResult } from "./types.js";
 
@@ -25,9 +26,9 @@ const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 /** What a helper does with a capture: writes it to the directory the request
- *  named (os.tmpdir() is the per-test TMPDIR) and answers with the path. */
+ *  named (under the per-test CODECAST_DIR) and answers with the path. */
 function helperWrittenShot(): string {
-  const dir = path.join(os.tmpdir(), "codecast-computer");
+  const dir = screenshotDir();
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, "snap-1-screenshot.png");
   fs.writeFileSync(file, Buffer.from(PNG, "base64"), { mode: 0o600 });
@@ -93,7 +94,7 @@ class FakeClient implements ComputerClientLike {
 let out: string[] = [];
 let err: string[] = [];
 let tmp = "";
-let prevTmpDir: string | undefined;
+let prevDir: string | undefined;
 const realLog = console.log;
 const realError = console.error;
 
@@ -102,18 +103,18 @@ beforeEach(() => {
   err = [];
   console.log = (...args: unknown[]) => out.push(args.map(String).join(" "));
   console.error = (...args: unknown[]) => err.push(args.map(String).join(" "));
-  // Every screenshot path goes through os.tmpdir(), so pointing TMPDIR at a
-  // fresh directory keeps the run off the machine's real one.
+  // Screenshots go under CODECAST_DIR, so a fresh one keeps the run off the
+  // machine's real files.
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cast-computer-cli-"));
-  prevTmpDir = process.env.TMPDIR;
-  process.env.TMPDIR = tmp;
+  prevDir = process.env.CODECAST_DIR;
+  process.env.CODECAST_DIR = tmp;
 });
 
 afterEach(() => {
   console.log = realLog;
   console.error = realError;
-  if (prevTmpDir === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = prevTmpDir;
+  if (prevDir === undefined) delete process.env.CODECAST_DIR;
+  else process.env.CODECAST_DIR = prevDir;
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -182,14 +183,14 @@ describe("argv becomes exactly one helper request", () => {
 
   test("an ordinary snapshot asks for no raise and no skip, and names where the helper writes the picture", async () => {
     const r = await run(["get-app-state", "--app", "TextEdit"]);
-    expect(r.params).toEqual({ app: "TextEdit", screenshotDir: path.join(tmp, "codecast-computer") });
+    expect(r.params).toEqual({ app: "TextEdit", screenshotDir: screenshotDir() });
   });
 
   test("--crop sends the region in window points", async () => {
     const r = await run(["get-app-state", "--app", "TextEdit", "--crop", "10, 20.5,300,40"]);
     expect(r.params).toEqual({
       app: "TextEdit",
-      screenshotDir: path.join(tmp, "codecast-computer"),
+      screenshotDir: screenshotDir(),
       crop: { x: 10, y: 20.5, width: 300, height: 40 },
     });
   });
@@ -453,7 +454,7 @@ describe("--json", () => {
     const payload = JSON.parse(stdout());
     expect(payload.ok).toBe(true);
     expect(payload.screenshot.data).toBeUndefined();
-    expect(payload.screenshot.path).toBe(path.join(tmp, "codecast-computer", "snap-1-screenshot.png"));
+    expect(payload.screenshot.path).toBe(path.join(screenshotDir(), "snap-1-screenshot.png"));
     expect(payload.screenshot.scale).toBe(2);
     expect(fs.readFileSync(payload.screenshot.path).length).toBe(Buffer.from(PNG, "base64").length);
     // Nothing about the tree changes on the way through.
@@ -483,7 +484,7 @@ describe("--json", () => {
     const payload = JSON.parse(stdout());
     expect(payload.screenshot).toBeNull();
     expect(payload.screenshotStatus).toEqual({ state: "skipped", reason: "no_screenshot_flag" });
-    expect(fs.existsSync(path.join(tmp, "codecast-computer"))).toBe(false);
+    expect(fs.existsSync(screenshotDir())).toBe(false);
   });
 
   test("a helper failure is the flat envelope with ok first, the code, and the recovery", async () => {

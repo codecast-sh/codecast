@@ -1,12 +1,13 @@
 import Link from "next/link";
 import { CastFlowBlock } from "./CastFlowBlock";
+import { CastChangeBlock } from "./CastChangeBlock";
 import { VaultRequestCard } from "./VaultRequestCard";
 import { useRouter } from "next/navigation";
 import { useState, useMemo, useContext } from "react";
 import { useChatMessageRow, useEnsureChatMessage } from "../../../hooks/useChatSync";
 import { BrowserTabPill } from "../../browser/BrowserTabPill";
 import { parseThreadStateStatus } from "@codecast/shared/contracts";
-import { CHECKING_LABEL, CHECKING_NEXT } from "@codecast/shared/contracts/decisionChecking";
+import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
 import { truncateStr } from "@codecast/shared/render";
 import { entityRoute } from "../../../lib/entityLinks";
 import { parseTriggerCadence } from "../../triggerCadence";
@@ -20,11 +21,12 @@ import { entityRemarkPlugins } from "../../../lib/remarkEntityIds";
 import { MESSAGE_MD_REHYPE, MESSAGE_MD_COMPONENTS } from "../../messageMarkdown";
 import { extractChatSendArgs, normalizeCastCategory, extractCastBodyParts, extractStateArgs, extractBrowserDoSteps, splitBrowserDoOutput, extractDecideArgs, extractVaultArgs, browserTabOf, textSendOf, type CastBodyPart, type ChatSendArgs, type DecideArgs } from "../../castCommand";
 import { useInboxStore, useTrackedStore, type SessionDecisionItem } from "../../../store/inboxStore";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { DocDates } from "../../DocDates";
 import { DecisionCompactCard } from "../../decisions/DecisionCompactCard";
 import { useDecisionDetail, useSyncDecisionDetail } from "../../../hooks/useSyncDecisionDetail";
+import { askedOfOthers } from "../../../lib/decisionQueue";
 import { FileText, CornerUpRight, Check, Split, Pin, Lock } from "lucide-react";
 import { ImageBlock } from "./interactiveBlocks";
 import { pageOpenUrl } from "../../../lib/publishedPageUrls";
@@ -208,7 +210,7 @@ function clipBody(text: string): string {
   return text.length > CAST_BODY_CLIP ? text.slice(0, CAST_BODY_CLIP) : text;
 }
 
-function CastMutationBody({ parts, accent }: { parts: CastBodyPart[]; accent: string }) {
+export function CastMutationBody({ parts, accent }: { parts: CastBodyPart[]; accent: string }) {
   return (
     <div data-cc-row-sub className={`mt-1 ml-1 border-l-2 pl-2.5 space-y-1.5 ${accent}`}>
       {parts.map((part, i) => (
@@ -329,7 +331,7 @@ function CastDecideRefBlock({ decide, rawCmd, output, isError }: { decide: Decid
     for (const d of Object.values(st.sessionDecisions)) if (d._id === ref || d.short_id === ref) return d;
     return undefined;
   });
-  const { data: fetched } = useQueryNoThrow(api.sessionDecisions.get, !stored && decide.verb !== "show" ? { decision_id: ref } : "skip");
+  const { data: fetched } = useStoredQuery(api.sessionDecisions.get, !stored && decide.verb !== "show" ? { decision_id: ref } : "skip");
   const options = (stored ?? fetched)?.options;
   const chosen = decide.verb === "show" ? null : choiceLabel(decide.choice, options);
   return (
@@ -393,7 +395,7 @@ function CastDecideBlock({ decide, rawCmd, output, isError, conversationId }: { 
   const detail = useDecisionDetail(targetRef ?? undefined);
   const row = queued ?? detail?.decision ?? null;
   const meId = String(s.currentUser?._id ?? "");
-  const askedOf = detail && !detail.asked_users.some((u) => u._id === meId) ? detail.asked_users.map((u) => u.name).join(", ") : "";
+  const askedOf = row ? askedOfOthers(row, detail, meId) : "";
 
   // An edit row is a diff, not a second copy of the card: it shows the fields
   // the command changed (from the recorded argv; the live row fills in a field
@@ -419,7 +421,10 @@ function CastDecideBlock({ decide, rawCmd, output, isError, conversationId }: { 
     : undefined;
   const muted = statusKey === "dismissed" || statusKey === "withdrawn";
   const verbLabel = decide.verb === "edit" ? "decision edited" : decide.verb === "cancel" ? "decision withdrawn" : "decision";
-  const answerable = !isEdit && !withdrawnHere && row?.status === "pending";
+  // Its people answer a card still with its readers (takesAnswerFrom): for them it is a live card with a line saying so.
+  const askedIds = detail?.asked_users.length ? detail.asked_users.map((u) => u._id) : row?.asked_user_ids;
+  const answerable = !isEdit && !withdrawnHere && !!row && takesAnswerFrom({ ...row, asked_user_ids: askedIds }, meId);
+  const checkingForMe = answerable && row?.status === "checking";
 
   return (
     <div data-cc-decide className="my-1" data-cc-row="decision" data-cc-row-tone={isError ? "error" : undefined}>
@@ -443,6 +448,7 @@ function CastDecideBlock({ decide, rawCmd, output, isError, conversationId }: { 
         {isError && <span data-cc-row-meta className="text-sol-red/80 text-meta">(error)</span>}
       </div>
 
+      {checkingForMe && <div className="mt-1 text-[12px] text-sol-text-dim" data-decision-checking><b className="font-semibold text-sol-text">{CHECKING_LABEL}.</b> {CHECKING_YOURS}</div>}
       {answerable && row && <div data-cc-row-card className="mt-1.5"><DecisionCompactCard decision={row} askedOf={askedOf} /></div>}
 
       {!isError && !answerable && (question || context || options.length > 0 || reportSlug || decide.report) && (
@@ -542,7 +548,7 @@ export function CastCommandBlock({ tool, result, images, globalImageMap, convers
   // each pill is a live lookup.
   const entityIds = useMemo(() => {
     const ids: string[] = [];
-    const patterns = [/\b(ct-[a-z0-9]+)\b/gi, /\b(pl-[a-z0-9]+)\b/gi];
+    const patterns = [/\b(ct-[a-z0-9]+)\b/gi, /\b(pl-[a-z0-9]+)\b/gi, /\b(chg-\d+)\b/gi];
     const sources = isCreate ? [args, stripAnsi(output)] : [args];
     for (const src of sources) {
       for (const pattern of patterns) {
@@ -811,6 +817,9 @@ export function CastCommandBlock({ tool, result, images, globalImageMap, convers
   if (cat === "flow") {
     return <CastFlowBlock subcommand={subcommand} args={args} rawCmd={cast.raw} output={output} isError={!!isError} conversationId={conversationId ? String(conversationId) : null} toolId={tool.id} />;
   }
+  if (cat === "change") {
+    return <CastChangeBlock subcommand={subcommand} args={args} rawCmd={cast.raw} output={stripAnsi(output)} isError={!!isError} />;
+  }
   if (cat === "state") {
     return <CastStateBlock subcommand={subcommand} args={args} rawCmd={cast.raw} output={output} isError={!!isError} />;
   }
@@ -857,7 +866,7 @@ export function CastCommandBlock({ tool, result, images, globalImageMap, convers
 
       {bodyParts.length > 0 && <CastMutationBody parts={bodyParts} accent={config.accent} />}
 
-      {isEntityCommand && entityIds.length > 0 && cat !== "doc" && entityIds.map(id => (
+      {isEntityCommand && entityIds.length > 0 && cat !== "doc" && entityIds.filter(id => !id.startsWith("chg-")).map(id => (
         <CastEntityCard
           key={id}
           type={id.startsWith("pl-") ? "plan" : "task"}

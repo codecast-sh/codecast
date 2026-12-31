@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { feedToSessions, parseUntilStates, settleRows, untilReached, SETTLED_STATES } from "./sessionsUntil";
+import { waitTimeout, feedToSessions, parseUntilStates, pendingWords, settleRows, untilReached, SETTLED_STATES } from "./sessionsUntil";
 
 // Agents waited on workers with `cast sessions <id> -w --json | tail`, which
 // never returns (10 minute tool timeouts), or with sleep loops. --until exits
@@ -16,6 +16,14 @@ describe("parseUntilStates", () => {
     expect(() => parseUntilStates("finished")).toThrow("'finished' is not one");
     expect(() => parseUntilStates(",")).toThrow("at least one");
   });
+});
+
+test("waitTimeout takes plain seconds beside durations, and refuses anything else", () => {
+  expect(waitTimeout(undefined)).toEqual({ ms: 540_000, words: "9m" });
+  expect(waitTimeout("45")).toEqual({ ms: 45_000, words: "45s" });
+  expect(waitTimeout("2h30m").ms).toBe(9_000_000);
+  expect(() => waitTimeout("soon")).toThrow("is not a duration");
+  expect(() => waitTimeout("0")).toThrow("must be positive");
 });
 
 describe("untilReached (-w --until)", () => {
@@ -92,8 +100,24 @@ describe("a worker waiting in the work queue", () => {
 });
 
 describe("feedToSessions", () => {
+  test("passes on what the server read of a stall, and leaves it out when an older server sent nothing", () => {
+    const [stalled, unread] = feedToSessions({ conversations: [{ id: "jx7aaaa1", is_unresponsive: true, awaiting_input: true }, { id: "jx7bbbb1" }] }).sessions;
+    expect([stalled.is_unresponsive, stalled.awaiting_input]).toEqual([true, true]);
+    expect(JSON.parse(JSON.stringify(unread))).not.toHaveProperty("is_unresponsive");
+    expect(JSON.parse(JSON.stringify(unread))).not.toHaveProperty("awaiting_input");
+  });
   test("keeps the server's distinct short id so team listings print the ref that reaches the row", () => {
     const out = feedToSessions({ conversations: [{ id: "jx71mcb0qea36qgd", short_id: "jx71mcb0", title: "t" }, { id: "jx7solo0aaaaaaaa", title: "u" }] });
     expect(out.sessions.map((s: any) => s.short_id)).toEqual(["jx71mcb0", undefined]);
+  });
+});
+
+describe("pendingWords", () => {
+  test("a session with no machine yet says what its card says, never queued", () => {
+    expect(pendingWords({ start_queued: true, work_state: "dormant", activity: { flavor: "queued", words: "Waiting to start · 2nd" } })).toBe("Waiting to start · 2nd");
+    expect(pendingWords({ start_queued: true, work_state: "dormant" })).toBe("Waiting to start");
+  });
+  test("any other session says its state", () => {
+    expect(pendingWords({ start_queued: false, work_state: "needs_input" })).toBe("needs input");
   });
 });

@@ -2,12 +2,14 @@
 // is older than LEASE_TTL_MS, the old holder's heartbeat then says it lost the sha, and a finished sha is not run again
 // unless asked; a member's request queues a run once, and show reads where it stands. Synthetic data only.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { getFunctionName } from "convex/server";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { LEASE_TTL_MS } from "./ciLeases";
+import { BENCH_MS, NO_RUN_MS, POOL_RUNS_PER_HOST } from "@codecast/shared/contracts/ciQueue";
 import { post, postLease } from "./ciStatus";
 
 setDefaultTimeout(120_000);
@@ -23,7 +25,7 @@ async function setup() {
     const outsider = await ctx.db.insert("users", { name: "Oz", email: "oz@other.dev" } as any);
     const team = await ctx.db.insert("teams", { name: "Acme", invite_code: "ACME1234", created_at: 1 } as any);
     const other = await ctx.db.insert("teams", { name: "Other", invite_code: "OTHER123", created_at: 1 } as any);
-    await ctx.db.insert("team_memberships", { user_id: host, team_id: team, role: "member", joined_at: 1 } as any);
+    await ctx.db.insert("team_memberships", { user_id: host, team_id: team, role: "admin", joined_at: 1 } as any);
     await ctx.db.insert("team_memberships", { user_id: outsider, team_id: other, role: "member", joined_at: 1 } as any);
     // The GitHub App on acme's account routes acme/app to the team.
     await ctx.db.insert("github_app_installations", { installation_id: 1, account_login: "acme", account_type: "Organization", team_id: team } as any);
@@ -325,7 +327,7 @@ describe("a lease's GitHub status", () => {
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (_url: string, init: any) => { const b = JSON.parse(init.body); github.set(b.context, { state: b.state, description: b.description }); return new Response("{}", { status: 201 }); }) as any;
     // The real handlers over this deployment's rows; only the App's token is stood in for.
-    const actx = { runQuery: (ref: any, args: any) => t.query(ref, args), runAction: async () => ({ token: "ghs_test", permissions: { statuses: "write" } }) } as any;
+    const actx = { runQuery: async (ref: any, args: any) => (getFunctionName(ref) === "githubApp:getCachedToken" ? { token: "ghs_test", expires_at: Date.now() + 3_600_000, permissions: { statuses: "write" } } : t.query(ref, args)), runMutation: (ref: any, args: any) => t.mutation(ref, args) } as any;
     const postAll = async () => {
       const leases = await t.run(async (ctx) => (await ctx.db.query("ci_leases").collect()).sort((a, b) => a.updated_at - b.updated_at));
       for (const l of leases) await (postLease as any)._handler(actx, { lease_id: l._id });
@@ -397,7 +399,7 @@ describe("a lease's GitHub status", () => {
   });
 });
 
-describe("landings before main runs, and the landing gate", () => {
+describe("the order of what waits, and the landing gate", () => {
   const shaN = (n: number) => n.toString(16).padStart(40, "0");
   /** Flow runs in the team, as a Merge station's lease names its run. */
   const runs = (t: any, host: Id<"users">, team: Id<"teams">, n: number): Promise<string[]> => t.run(async (ctx: any) => {
@@ -406,13 +408,36 @@ describe("landings before main runs, and the landing gate", () => {
     return ids;
   });
 
-  test("a landing is offered first even behind more queued main commits than one read takes", async () => {
+  test("a landing is offered even behind more queued main commits than one read takes, which need one run", async () => {
     const { as, host } = await setup();
-    await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: Array.from({ length: 30 }, (_, i) => ({ sha: shaN(i + 1) })) });
+    await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: Array.from({ length: 30 }, (_, i) => ({ sha: shaN(i + 1), before: shaN(i) })) });
     await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "land/run-1" });
     const pending = await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux", limit: 5 });
-    expect(pending.leases.map((l: any) => l.sha)).toEqual([SHA, shaN(1), shaN(2), shaN(3), shaN(4)]);
-    expect(pending.leases[0]).toMatchObject({ event: "pull_request", landing: "land/run-1" });
+    expect(pending.leases.map((l: any) => l.event)).toEqual(["push", "pull_request"]);
+    expect(pending.leases[1]).toMatchObject({ sha: SHA, landing: "land/run-1" });
+  });
+
+  // 2026-12-29: 200 waiting landings hid Union's main commit from every host for ten minutes, and the landings past the
+  // 200th from every host until older ones ended.
+  test("more waiting landings than were asked for hide neither the holder's landing nor main's commit", async () => {
+    const { t, as, host, team } = await setup();
+    const [holderRun] = await runs(t, host, team, 1);
+    await t.run(async (ctx) => {
+      for (let i = 1; i <= 201; i++) await ctx.db.insert("ci_leases", { workspace: `team:${team}`, repository: REPO, sha: shaN(i), lane: "linux", event: "pull_request", landing: `codecast/w${i}`, status: "queued", attempts: 0, queued_at: i, updated_at: i } as any);
+    });
+    await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: [{ sha: SHA2 }] });
+    const list = (limit: number) => as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux", limit });
+    const shas = async (limit: number) => (await list(limit)).leases.map((l: any) => l.sha);
+    // Union's dispatcher asks for 300 and gets every one; an answer that leaves some out says so.
+    const all = await list(300);
+    expect(all.leases.map((l: any) => l.sha)).toEqual([SHA2, ...Array.from({ length: 201 }, (_, i) => shaN(i + 1))]);
+    expect(all.more).toBe(false);
+    expect((await list(200)).more).toBe(true);
+    // 20 is what codecast's own hosts ask for.
+    for (const limit of [200, 20]) expect(await shas(limit)).toEqual([SHA2, ...Array.from({ length: limit - 1 }, (_, i) => shaN(i + 1))]);
+    await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "codecast/held", run_id: holderRun });
+    await as(host).mutation(api.repoLeases.lease, { repository: REPO, op: "take", token: "tok", holder: "h", run_id: holderRun });
+    for (const limit of [200, 20]) expect(await shas(limit)).toEqual([SHA, SHA2, ...Array.from({ length: limit - 2 }, (_, i) => shaN(i + 1))]);
   });
 
   test("the repository lease holder's landing and probes are offered before older landings of runs still waiting for the lease", async () => {
@@ -432,13 +457,38 @@ describe("landings before main runs, and the landing gate", () => {
       }
     });
     const order = async () => (await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux" })).leases.map((l: any) => l.sha);
-    // No lease held: landings oldest first, then main.
-    expect(await order()).toEqual([WAITER, HOLDER, PROBE, SHA2]);
+    // No lease held: main, then landings oldest first.
+    expect(await order()).toEqual([SHA2, WAITER, HOLDER, PROBE]);
     await as(host).mutation(api.repoLeases.lease, { repository: REPO, op: "take", token: "tok-holder", holder: "the holder", run_id: holderRun });
-    expect(await order()).toEqual([HOLDER, PROBE, WAITER, SHA2]);
-    // Once it lets go, nobody is first by right.
+    expect(await order()).toEqual([HOLDER, PROBE, SHA2, WAITER]);
+    // Once it lets go, no landing is first by right.
     await as(host).mutation(api.repoLeases.lease, { repository: REPO, op: "release", token: "tok-holder", run_id: holderRun });
-    expect(await order()).toEqual([WAITER, HOLDER, PROBE, SHA2]);
+    expect(await order()).toEqual([SHA2, WAITER, HOLDER, PROBE]);
+  });
+
+  test("a red batch's split runs end once another run has the repository's turn, running or queued", async () => {
+    const { t, as, host, team } = await setup();
+    const me = as(host);
+    const [gone, next] = await runs(t, host, team, 2);
+    const [RUNNING, QUEUED, OWN] = [shaN(0xd), shaN(0xe), shaN(0xf)];
+    const lease = (sha: string) => ({ repository: REPO, sha, lane: "linux" as const, event: "pull_request" as const, host: "ci-1", run_id: `${sha.slice(0, 12)}-a` });
+    const turn = (op: "take" | "release", run: string) => me.mutation(api.repoLeases.lease, { repository: REPO, op, token: `tok-${run}`, holder: "a landing", run_id: run });
+    const row = (sha: string) => t.run(async (ctx) => (await ctx.db.query("ci_leases").collect()).find((r) => r.sha === sha)!);
+    await turn("take", gone);
+    await me.mutation(api.ciLeases.request, { repository: REPO, sha: RUNNING, landing: `land-probe/${gone}/1`, run_id: gone });
+    await me.mutation(api.ciLeases.request, { repository: REPO, sha: QUEUED, landing: `land-probe/${gone}/2`, run_id: gone });
+    await me.mutation(api.ciLeases.request, { repository: REPO, sha: OWN, landing: `land/${gone}`, run_id: gone });
+    for (const sha of [RUNNING, OWN]) expect(await me.mutation(api.ciLeases.claim, lease(sha))).toMatchObject({ claimed: true });
+    expect(await me.mutation(api.ciLeases.heartbeat, lease(RUNNING))).toMatchObject({ held: true });
+    // Between two turns nobody holds it, and the landing may still come back.
+    await turn("release", gone);
+    expect(await me.mutation(api.ciLeases.heartbeat, lease(RUNNING))).toMatchObject({ held: true });
+    await turn("take", next);
+    expect(await me.mutation(api.ciLeases.heartbeat, lease(RUNNING))).toEqual({ held: false, holder: null });
+    expect(await me.mutation(api.ciLeases.claim, lease(QUEUED))).toMatchObject({ claimed: false, reason: "done" });
+    for (const sha of [RUNNING, QUEUED]) expect(await row(sha)).toMatchObject({ status: "done", conclusion: "superseded: its landing lost the repository's turn", closed_unrun: true });
+    // Its whole batch's own run is judged as before: a verdict there still counts.
+    expect(await me.mutation(api.ciLeases.heartbeat, lease(OWN))).toMatchObject({ held: true });
   });
 
   test("the holder's landing is offered first behind more older landings than one read takes", async () => {
@@ -451,7 +501,7 @@ describe("landings before main runs, and the landing gate", () => {
     expect(pending.leases.map((l: any) => l.sha)).toEqual([SHA, shaN(1), shaN(2)]);
   });
 
-  test("a queued landing a second run asks for is that run's from then on", async () => {
+  test("a queued landing a second run asks for is that run's from then on, under the branch it named", async () => {
     const { t, as, host, team } = await setup();
     const [runA, runB] = await runs(t, host, team, 2);
     await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "codecast/a", run_id: runA });
@@ -460,10 +510,13 @@ describe("landings before main runs, and the landing gate", () => {
     expect((await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux" })).leases.map((l: any) => l.sha)).toEqual([SHA2, SHA]);
     // The holder's batch stacks run-a's landing commit as its first probe and asks for it.
     await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "line-batch/1/codecast/b", run_id: runB });
-    expect((await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux" })).leases.map((l: any) => [l.sha, l.asked_run_id])).toEqual([[SHA, runB], [SHA2, runB]]);
+    expect((await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux" })).leases.map((l: any) => [l.sha, l.asked_run_id, l.landing])).toEqual([[SHA, runB, "line-batch/1/codecast/b"], [SHA2, runB, "codecast/b"]]);
+    // A host has it: the run goes on under the branch it was started with.
+    await as(host).mutation(api.ciLeases.claim, { ...key, event: "pull_request", host: "union-ci-1", run_id: "run-1" });
+    expect(await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "line-batch/2/codecast/b", run_id: runB })).toMatchObject({ requested: false, status: "in_progress", lease: { landing: "line-batch/1/codecast/b" } });
   });
 
-  test("a landing whose holder died is offered before a queued main commit", async () => {
+  test("a landing whose host died is offered again, after a queued main commit", async () => {
     const { t, as, host } = await setup();
     await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: [{ sha: SHA2 }] });
     await as(host).mutation(api.ciLeases.request, { repository: REPO, sha: SHA, landing: "land/run-1" });
@@ -473,7 +526,7 @@ describe("landings before main runs, and the landing gate", () => {
       await ctx.db.patch(row._id, { heartbeat_at: Date.now() - LEASE_TTL_MS - 1000 });
     });
     const pending = await as(host).query(api.ciLeases.pending, { repository: REPO, lane: "linux" });
-    expect(pending.leases.map((l: any) => [l.sha, l.expired])).toEqual([[SHA, true], [SHA2, false]]);
+    expect(pending.leases.map((l: any) => [l.sha, l.expired])).toEqual([[SHA2, false], [SHA, true]]);
   });
 
   test("the gate reads off until a member switches it on, and off again; a repository with no pool or team reads off", async () => {
@@ -491,5 +544,212 @@ describe("landings before main runs, and the landing gate", () => {
     expect(await as(outsider).mutation(api.ciLeases.gate, { repository: REPO })).toMatchObject({ on: false });
     await expect(as(outsider).mutation(api.ciLeases.gate, { repository: REPO, on: true })).rejects.toThrow();
     expect(await as(host).mutation(api.ciLeases.gate, { repository: "nobody/repo" })).toMatchObject({ on: false });
+  });
+});
+
+// 2026-12-29: codecast-ci-od-1 held three landings for up to 14 minutes, its heartbeat alive, with one run to show.
+describe("a host of a pool that holds its hosts to their runs", () => {
+  const OURS = "codecast-sh/codecast";
+  const world = async () => {
+    const w = await setup();
+    await w.t.run(async (ctx) => { await ctx.db.insert("github_app_installations", { installation_id: 2, account_login: "codecast-sh", account_type: "Organization", team_id: w.team } as any); });
+    const me = w.as(w.host);
+    for (const repository of [OURS, REPO]) await me.mutation(api.ciLeases.registerPool, { repository, branch: "main", lanes: ["linux"], host: "h1", name: "ci" });
+    const lease = (repository: string, sha: string, host: string) => ({ repository, sha, lane: "linux" as const, event: "pull_request" as const, host, run_id: `${sha.slice(0, 12)}-${host}` });
+    const ask = (repository: string, sha: string) => me.mutation(api.ciLeases.request, { repository, sha, landing: "land/x" });
+    return {
+      ...w, ask,
+      claim: (sha: string, host: string, repository = OURS) => me.mutation(api.ciLeases.claim, lease(repository, sha, host)),
+      beat: (sha: string, host: string, repository = OURS) => me.mutation(api.ciLeases.heartbeat, lease(repository, sha, host)),
+      show: (sha: string, host: string, done?: "success") => me.mutation(api.ciVerdicts.record, { repository: OURS, sha, name: "ci", run_kind: "landing", host, run_id: `castci-${sha.slice(0, 12)}-${host}`, started_at: Date.now(), ...(done ? { status: "completed" as const, conclusion: done } : { status: "in_progress" as const }), jobs: [] }),
+      release: (sha: string, host: string, unstarted: boolean, repository = OURS) => me.mutation(api.ciLeases.release, { ...lease(repository, sha, host), unstarted }),
+      finish: (sha: string, host: string, how: { conclusion: string; unstarted?: boolean } = { conclusion: "success" }) => me.mutation(api.ciLeases.finish, { ...lease(OURS, sha, host), ...how }),
+      age: (sha: string, ms: number, beat = false) => w.t.run(async (ctx) => { const r = (await ctx.db.query("ci_leases").collect()).find((l) => l.sha === sha)!; await ctx.db.patch(r._id, { claimed_at: Date.now() - ms, ...(beat ? { heartbeat_at: Date.now() - ms } : {}) }); }),
+      row: (sha: string) => w.t.run(async (ctx) => (await ctx.db.query("ci_leases").collect()).find((l) => l.sha === sha)!),
+      benched: async () => (await w.t.query(internal.ciLeases.demand, { repository: OURS }))[0].benched_hosts ?? [],
+    };
+  };
+
+  test("gets no second job while it holds one, whatever it counts; another pool's host does", async () => {
+    const w = await world();
+    for (const repo of [OURS, REPO]) for (const sha of [SHA, SHA2]) await w.ask(repo, sha);
+    expect(await w.claim(SHA, "h1")).toMatchObject({ claimed: true });
+    expect(await w.claim(SHA, "h1")).toMatchObject({ claimed: true });
+    expect(await w.claim(SHA2, "h1")).toMatchObject({ claimed: false, reason: "host_full" });
+    expect(await w.claim(SHA2, "h2")).toMatchObject({ claimed: true });
+    for (const sha of [SHA, SHA2]) expect(await w.claim(sha, "h1", REPO)).toMatchObject({ claimed: true });
+  });
+
+  test("loses a job it shows no run for, heartbeat or not, and gets none until the bench ends", async () => {
+    const w = await world();
+    for (const repo of [OURS, REPO]) for (const sha of [SHA, SHA2]) await w.ask(repo, sha);
+    await w.claim(SHA, "h1");
+    expect(await w.beat(SHA, "h1")).toMatchObject({ held: true });
+    await w.age(SHA, NO_RUN_MS + 1000);
+    expect(await w.beat(SHA, "h1")).toEqual({ held: false, holder: null });
+    expect(await w.row(SHA)).toMatchObject({ status: "queued", attempts: 1, taken_from: { host: "h1" } });
+    expect(await w.benched()).toEqual(["h1"]);
+    expect(await w.claim(SHA2, "h1")).toMatchObject({ claimed: false, reason: "host_benched" });
+    expect(await w.claim(SHA, "h2")).toMatchObject({ claimed: true });
+    // Its run showing after all speaks neither for the host nor over the run that has the job now, before or after that one ends.
+    await w.show(SHA, "h2");
+    expect(await w.show(SHA, "h1")).toMatchObject({ written: false, run_id: `castci-${SHA.slice(0, 12)}-h2` });
+    expect(await w.benched()).toEqual(["h1"]);
+    await w.age(SHA, NO_RUN_MS + 1000);
+    expect(await w.beat(SHA, "h2")).toMatchObject({ held: true });
+    await w.finish(SHA, "h2");
+    expect(await w.show(SHA, "h1")).toMatchObject({ written: false });
+    // The bench ends by itself.
+    await w.t.run(async (ctx) => { const p = (await ctx.db.query("ci_pools").collect()).find((r) => r.repository === OURS)!; await ctx.db.patch(p._id, { benched: [{ host: "h3", at: Date.now() - BENCH_MS - 1 }, { host: "h4", at: Date.now() }] }); });
+    expect(await w.benched()).toEqual(["h4"]);
+  });
+
+  test("is benched too when its run died before one heartbeat, whether it comes back or another takes the job", async () => {
+    for (const next of ["h1", "h2"]) {
+      const w = await world();
+      for (const sha of [SHA, SHA2]) await w.ask(OURS, sha);
+      await w.claim(SHA, "h1");
+      await w.age(SHA, LEASE_TTL_MS + 20_000, true);
+      expect(await w.benched()).toEqual(["h1"]);
+      expect((await w.claim(next === "h1" ? SHA2 : SHA, next)).claimed).toBe(next === "h2");
+      expect(await w.benched()).toEqual(["h1"]);
+      expect(await w.claim(SHA2, "h1")).toMatchObject({ claimed: false, reason: "host_benched" });
+    }
+    // One whose run had started died of something else: its host stays welcome.
+    const w = await world();
+    for (const sha of [SHA, SHA2]) await w.ask(OURS, sha);
+    await w.claim(SHA, "h1");
+    await w.show(SHA, "h1");
+    await w.age(SHA, LEASE_TTL_MS + 20_000, true);
+    expect(await w.benched()).toEqual([]);
+    expect(await w.claim(SHA2, "h1")).toMatchObject({ claimed: true });
+  });
+
+  test("its last allowed attempt ends the job, and the run it had speaks for it no more", async () => {
+    const w = await world();
+    for (const sha of [SHA, SHA2]) await w.ask(OURS, sha);
+    for (const h of ["h1", "h2", "h3"]) {
+      expect(await w.claim(SHA, h)).toMatchObject({ claimed: true });
+      await w.age(SHA, NO_RUN_MS + 1000);
+      expect(await w.beat(SHA, h)).toMatchObject({ held: false });
+    }
+    expect(await w.row(SHA)).toMatchObject({ status: "done", conclusion: "infra", taken_from: { host: "h3" } });
+    expect(await w.show(SHA, "h3")).toMatchObject({ written: false });
+    expect(await w.finish(SHA, "h3")).toMatchObject({ finished: false });
+    expect(await w.row(SHA)).toMatchObject({ conclusion: "infra" });
+    expect(await w.claim(SHA2, "h3")).toMatchObject({ claimed: false, reason: "host_benched" });
+  });
+
+  test("stays benched when the pool stops it, or when it says that it could not start the run; not when it hands a job on", async () => {
+    const stopped = await world();
+    await stopped.ask(OURS, SHA);
+    await stopped.claim(SHA, "h1");
+    await stopped.age(SHA, LEASE_TTL_MS + 20_000, true);
+    await stopped.t.mutation(internal.ciLeases.requeueHostLeases, { repository: OURS, hosts: ["h1"] });
+    expect(await stopped.row(SHA)).toMatchObject({ status: "queued" });
+    expect(await stopped.claim(SHA, "h1")).toMatchObject({ claimed: false, reason: "host_benched" });
+    for (const unstarted of [true, false]) {
+      const w = await world();
+      for (const sha of [SHA, SHA2]) await w.ask(OURS, sha);
+      await w.claim(SHA, "h1");
+      expect(await w.release(SHA, "h1", unstarted)).toEqual({ released: true });
+      expect(await w.row(SHA)).toMatchObject({ status: "queued" });
+      expect((await w.claim(SHA2, "h1")).claimed).toBe(!unstarted);
+    }
+  });
+
+  test("every run a job was taken from stays without a say, also once a later one finished it", async () => {
+    const w = await world();
+    await w.ask(OURS, SHA);
+    for (const h of ["h1", "h2"]) {
+      await w.claim(SHA, h);
+      await w.age(SHA, NO_RUN_MS + 1000);
+      await w.beat(SHA, h);
+    }
+    await w.claim(SHA, "h3");
+    await w.show(SHA, "h3", "success");
+    await w.finish(SHA, "h3");
+    for (const h of ["h1", "h2"]) expect(await w.show(SHA, h)).toMatchObject({ written: false, conclusion: "success" });
+  });
+
+  test("a finished run's report coming again does not lift a later bench", async () => {
+    const w = await world();
+    for (const sha of [SHA, SHA2]) await w.ask(OURS, sha);
+    await w.claim(SHA, "h1");
+    await w.show(SHA, "h1", "success");
+    await w.finish(SHA, "h1");
+    await w.claim(SHA2, "h1");
+    await w.age(SHA2, NO_RUN_MS + 1000);
+    await w.beat(SHA2, "h1");
+    expect(await w.benched()).toEqual(["h1"]);
+    await w.show(SHA, "h1", "success");
+    expect(await w.benched()).toEqual(["h1"]);
+    expect(await w.claim(SHA2, "h1")).toMatchObject({ claimed: false, reason: "host_benched" });
+  });
+
+  test("another pool's host that keeps failing to start a run costs the job nothing: a healthy one still gets it", async () => {
+    const w = await world();
+    await w.ask(REPO, SHA);
+    for (let i = 0; i < 4; i++) {
+      expect(await w.claim(SHA, "h1", REPO)).toMatchObject({ claimed: true });
+      expect(await w.release(SHA, "h1", true, REPO)).toEqual({ released: true });
+    }
+    expect(await w.claim(SHA, "h2", REPO)).toMatchObject({ claimed: true });
+  });
+
+  test("only the lease's own run shows that it started: its team, host and kind of run", async () => {
+    const own = { workspace: "", host: "h1", run_kind: "landing" };
+    for (const [other, held] of [[{}, true], [{ workspace: "team:other" }, false], [{ host: "h9" }, false], [{ run_kind: "main" }, false]] as const) {
+      const w = await world();
+      await w.ask(OURS, SHA);
+      await w.claim(SHA, "h1");
+      // A row alone, as a lease claimed before started_at was kept has it.
+      await w.t.run(async (ctx) => { await ctx.db.insert("commit_ci", { ...own, workspace: `team:${w.team}`, repository: OURS, sha: SHA, name: "ci", kind: "runner", run_id: `castci-${SHA.slice(0, 12)}-h1`, status: "in_progress", started_at: 1, updated_at: 1, ...other } as any); });
+      await w.age(SHA, NO_RUN_MS + 1000);
+      expect((await w.beat(SHA, "h1")).held).toBe(held);
+    }
+  });
+
+  test("a job that ended without a run costs its host nothing later, unless the host could not start it", async () => {
+    for (const unstarted of [false, true]) {
+      const w = await world();
+      for (const sha of [SHA, SHA2]) await w.ask(OURS, sha);
+      await w.claim(SHA, "h1");
+      await w.finish(SHA, "h1", { conclusion: unstarted ? "infra" : "refused", unstarted });
+      await w.age(SHA, NO_RUN_MS + 1000);
+      expect(await w.claim(SHA, "h2")).toMatchObject({ claimed: false, reason: "done" });
+      expect(await w.benched()).toEqual(unstarted ? ["h1"] : []);
+      expect((await w.claim(SHA2, "h1")).claimed).toBe(!unstarted);
+    }
+  });
+
+  test("two jobs from before the limit: the one whose run starts lifts the bench the other brought", async () => {
+    const w = await world();
+    for (const sha of [SHA, SHA2]) await w.ask(OURS, sha);
+    await w.claim(SHA, "h1");
+    await w.t.run(async (ctx) => { const r = (await ctx.db.query("ci_leases").collect()).find((l) => l.sha === SHA2)!; await ctx.db.patch(r._id, { status: "running", host: "h1", run_id: `${SHA2.slice(0, 12)}-h1`, claimed_at: Date.now(), heartbeat_at: Date.now(), attempts: 1 }); });
+    await w.age(SHA, NO_RUN_MS + 1000);
+    expect(await w.beat(SHA, "h1")).toMatchObject({ held: false });
+    expect(await w.benched()).toEqual(["h1"]);
+    await w.show(SHA2, "h1");
+    expect(await w.benched()).toEqual([]);
+  });
+
+  test("keeps a job whose run shows, however long it takes; another pool's host is asked for no run", async () => {
+    const w = await world();
+    await w.ask(OURS, SHA);
+    await w.claim(SHA, "h1");
+    await w.show(SHA, "h1");
+    await w.age(SHA, 60 * 60_000);
+    expect(await w.beat(SHA, "h1")).toMatchObject({ held: true });
+    await w.ask(REPO, SHA2);
+    await w.claim(SHA2, "h1", REPO);
+    await w.age(SHA2, 60 * 60_000);
+    expect(await w.beat(SHA2, "h1", REPO)).toMatchObject({ held: true });
+  });
+
+  test("codecast's limit is its ci.toml's", async () => {
+    const toml = Bun.TOML.parse(await Bun.file(new URL("../../../.codecast/ci.toml", import.meta.url)).text()) as { runs_per_host?: number };
+    expect(POOL_RUNS_PER_HOST[OURS]).toBe(toml.runs_per_host ?? 1);
   });
 });

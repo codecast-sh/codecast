@@ -16,6 +16,7 @@
 //
 // The row is the server's view (expectations.forProject); its echo replaces
 // the paint, and a refusal takes the paint back.
+import { answerRoute } from "../lib/desktopHandoff";
 import { action } from "./mutativeMiddleware";
 import {
   applyOps,
@@ -85,6 +86,7 @@ export function createExpectationsSlice(answerCard: AnswerCard): ExpectationsSli
       const decision = card ? this.sessionDecisions?.[card] : undefined;
       const index = decision?.status === "pending" ? proposalAnswerIndex(decision.options ?? [], verdict) : -1;
       if (card && index >= 0) answerCard(this, card, { index });
+      return answerRoute();
     }) as ExpectationsSliceActions["resolveExpectationProposal"],
   };
 }

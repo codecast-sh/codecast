@@ -1,9 +1,10 @@
+import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
+import { limitLeft } from "./lib/modelRoom";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
-import { lineSlotsValidator } from "./lib/lineSlotsValidator";
 import { authoredSessionsPage, startedByAnother } from "./lib/sharingRules";
 import { currentMembershipVisibility } from "./teamVisibility";
-import { heartbeatTailnetPatch, tailnetValidator } from "./lib/heartbeatTailnet";
-import { distributionValidator, selfUpdateBeatPatch, updateRequestFor, updateStatusValidator } from "./lib/deviceUpdate";
+import { heartbeatTailnetPatch } from "./lib/heartbeatTailnet";
+import { runPinsBeatPatch, selfUpdateBeatPatch, updateRequestFor } from "./lib/deviceUpdate";
 import { getUserOrToken } from "./lib/auth";
 import { highestFloor } from "./lib/systemConfigRead";
 import { getAuthenticatedUserId } from "./pendingMessages";
@@ -23,9 +24,11 @@ import { enqueueStartSession, ownDevice } from "./lib/startQueue";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { reissueStrandedCloudSpawns } from "./cloudPlacement";
 import { reissueWaitingMigrations, settleLateResume } from "./lib/migrationReissue";
-import { fromConvexAgentType, LOCAL_AGENT_CLIENTS, isPinnableAgentId, pinnableAgentIds, findModelOption, CLOUD_SESSION_SOURCES, cloudSessionSyncSettings } from "@codecast/shared/contracts";
+import { AGENT_MODEL_CONFIG, fromConvexAgentType, LOCAL_AGENT_CLIENTS, isPinnableAgentId, pinnableAgentIds, findModelOption, CLOUD_SESSION_SOURCES, cloudSessionSyncSettings } from "@codecast/shared/contracts";
+import { applyModelPreferenceOp, validateClientModelPreference, validateModelPreferenceOp } from "@codecast/shared/contracts/modelPreferences";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { githubGrantedScopes, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
+import { githubGrantedScopes } from "@codecast/shared/contracts/githubScopes";
+import { githubTokenFor } from "./lib/sealedPlaces";
 import { adminChangesZones, recutChangesDays } from "./lib/changesDirty";
 import { normalizeTimezone } from "./lib/teamDay";
 import { startedBefore } from "./pathStats";
@@ -33,10 +36,11 @@ import { isStaff } from "./lib/staff";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { verifyApiToken } from "./apiTokens";
 import { shareImpactKey } from "@codecast/shared/team";
-import { findSessionCommandByRequest, reissueMissedKills, resumeConversationSession, noteHeldStart, dropHeldStart, stillWaitedFor } from "./daemonCommandUtils";
+import { BLANKED_WHEN_CLOSED, blankBrowseRow, checkBrowseRequest, commandAnswer, commandMasksFor, dropBrowseAnswer, ensureBrowseRowBlanked, findSessionCommandByRequest, reissueMissedKills, resumeConversationSession, withoutFolderNames, noteHeldStart, dropHeldStart, stillWaitedFor } from "./daemonCommandUtils";
 import { repositoryOfCheckout } from "./lib/checkoutRepository";
 export { repositoryOfCheckout };
 import { PRIVATE_LOCK, resolveTeamForPath, resolveCreationPrivacy, getProfileVisibilityPredicate, isTeamMember, profilePublicSessionVisible, conversationRepository, matchDirectoryMapping, type DirectoryMapping } from "./privacy";
+import { activityEventReader } from "./lib/activityAccess";
 import { DAEMON_COMMAND_TTL_MS, WORK_STARTING_DAEMON_COMMANDS, isReservedDevice, isUnattendedConversation, isTestArtifactPath, repositoryKeyOfRemote, workspaceFeatureEnabled } from "@codecast/shared/contracts";
 import { activeTeamMembershipFor, canAccessTask, canAccessDoc, workspaceGrantsAccess } from "./lib/access";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
@@ -45,10 +49,11 @@ import { stampDeployClaim } from "./lib/deployClaim";
 import { claimBroadcastCommand, heldByOtherDaemons } from "./lib/daemonCommandDeviceClaims";
 import { fetchUserSendDays, isProgramLaunched } from "./lib/userSend";
 import { bucketActivityDays, loadUserActivity } from "./lib/profileActivity";
+import { noteStopDone } from "./lib/seatKill";
 import { canSeeMemberSpend, fetchUserUsageDays } from "./lib/usageDaily";
 import { bucketPunchcardRows } from "./lib/activityPunchcard";
-import { ccAccountsArgValidator, normalizeCcAccounts } from "./ccAccountsShared";
-import { cloudAgentBlocksValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator } from "./deviceSettingsShared";
+import { normalizeCcAccounts } from "./ccAccountsShared";
+import { cloudSessionSyncFields } from "./deviceSettingsShared";
 import {
   conversationProjectRoot, foldCheckoutsByRepository, getConversationProjectPath, getPathPrefixUpperBound,
   getRepoKeyFromRemote, getRepoNameFromPath, knownProjectRoots, matchesPathPrefix, pathWithinLocalRoots,
@@ -63,12 +68,14 @@ import { readLocalViewRevision } from "./localFirstCommands";
 import { daemonLastSeenStale } from "./lib/daemonLiveness";
 import { linkTeamHostBeat } from "./lib/teamHostBeat";
 import { dropLateExportAnswer } from "./lib/folderExportLate";
-import { scheduleRecoveryOnNewAccount, scheduleSwitchAhead } from "./lib/hostRecovery";
+import { resumeRecovery, scheduleRecoveryOnNewAccount, scheduleSwitchAhead } from "./lib/hostRecovery";
 import { ensurePersonalShares } from "./lib/personalShares";
-import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
+import { beatDeviceAccountNames } from "./lib/deviceAccountNames";
+import { keepIdOffTemporaryList, releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { provisionalTitle } from "./lib/provisionalTitle";
-import { deviceBeatChanged } from "./lib/deviceBeat";
+import { daemonHeartbeatArgs, deviceBeatChanged } from "./lib/deviceBeat";
 import { normalizeUsername } from "./lib/username";
+import { publicPersonLabel, refusesName, settleName } from "./lib/personNaming";
 import { rowOptedOut, schedulePurgePage } from "./lib/telemetryOptOut";
 import {
   CURRENT_USER_GRANT_KEY,
@@ -114,6 +121,7 @@ async function getCurrentUserRow(ctx: QueryCtx, userId: Id<"users">) {
     push_token: _pushToken,
     voip_push_token: _voipPushToken,
     email_unsub_token: _unsubToken,
+    hidden_name: _hiddenName,
     ...rest
   } = user;
   // What the token may do, so a screen can offer the connect step without
@@ -234,7 +242,16 @@ export const updateProfile = mutation({
       throw new Error("Not authenticated");
     }
     const updateData: any = {};
-    if (args.name !== undefined) updateData.name = args.name;
+    // While a person hides their address their name never spells one of theirs (lib/personNaming.settleName).
+    if (args.name !== undefined && refusesName((await ctx.db.get(userId)) as any, args.name)) {
+      throw new Error("While your email is hidden, your name cannot be your address or the part before its @");
+    }
+    // A name they choose while hidden is theirs to keep: nothing is put back over it when hiding goes off. The profile form sends
+    // the name with every save, so the name already stored is not a choice.
+    if (args.name !== undefined) {
+      updateData.name = args.name;
+      if (args.name !== (await ctx.db.get(userId))?.name) updateData.hidden_name = undefined;
+    }
     if (args.bio !== undefined) updateData.bio = args.bio;
     if (args.title !== undefined) updateData.title = args.title;
     if (args.status !== undefined) updateData.status = args.status;
@@ -310,6 +327,7 @@ export const addAlternateEmail = mutation({
       throw new Error("Another account already signs in with that address");
     }
     await ctx.db.patch(userId, { alternate_emails: [...mine, email] });
+    await settleName(ctx, userId);
     return { ok: true as const, email, added: true };
   },
 });
@@ -396,104 +414,7 @@ export function deviceLabelWrite(input: {
 }
 
 export const daemonHeartbeat = mutation({
-  args: {
-    api_token: v.string(),
-    version: v.string(),
-    platform: v.string(),
-    pid: v.number(),
-    autostart_enabled: v.optional(v.boolean()),
-    has_tmux: v.optional(v.boolean()),
-    // Random per daemon process. Identifies WHICH daemon on a device is asking,
-    // so a command another daemon already claimed is not handed out twice. Never
-    // stored on the devices row: it changes on every restart, and the roster
-    // change detector would then churn on every bounce.
-    boot_id: v.optional(v.string()),
-    local_project_roots: v.optional(v.array(v.string())),
-    pending_sync_count: v.optional(v.number()),
-    oldest_pending_ms: v.optional(v.number()),
-    pending_sync_messages: v.optional(v.number()),
-    pending_sync_conversations: v.optional(v.number()),
-    sync_no_progress_ms: v.optional(v.number()),
-    daemon_started_at: v.optional(v.number()),
-    loop_freeze_ms: v.optional(v.number()),
-    // The loop freeze budget: blocked ms over the trailing hour, the worst
-    // single freeze, and the stacks it was in. These live on the device row
-    // only. Their twins on the user doc keep whatever the last machine to beat
-    // wrote, which would mask one machine's trouble behind another's beats.
-    loop_freeze_1h_ms: v.optional(v.number()),
-    loop_freeze_max_ms: v.optional(v.number()),
-    loop_freeze_top: v.optional(v.string()),
-    // Device identity (remote/device.ts). When present, upsert a per-device
-    // row so multiple machines don't clobber each other's project roots.
-    device_id: v.optional(v.string()),
-    device_label: v.optional(v.string()),
-    // The machine's own hostname, kept apart from the overridable device_label.
-    // Seeds the SSH-host placeholder in Settings → Devices; never becomes an
-    // ssh target on its own (see devices.ssh_host).
-    device_hostname: v.optional(v.string()),
-    wsl_distro: v.optional(v.string()),
-    is_remote_device: v.optional(v.boolean()),
-    // Time since the last keyboard/mouse event on that machine (macOS-only;
-    // absent elsewhere and from pre-presence daemons). Anchored to the SERVER
-    // clock below so a skewed daemon clock can't manufacture presence.
-    input_idle_ms: v.optional(v.number()),
-    // devices.line_slots: absent changes nothing, an empty list leaves the pool.
-    line_slots: v.optional(lineSlotsValidator),
-    // Git-plane health per repo (gitPlane.ts) — metadata only, mirrors the
-    // devices.git_plane schema field.
-    git_plane: v.optional(v.array(v.object({
-      root: v.string(),
-      origin: v.optional(v.string()),
-      origin_ok: v.boolean(),
-      fetch_ok: v.optional(v.boolean()),
-      ahead: v.optional(v.number()),
-      behind: v.optional(v.number()),
-      branch: v.optional(v.string()),
-      fetched_at: v.optional(v.number()),
-      repaired_from: v.optional(v.string()),
-      needs_access: v.optional(v.boolean()),
-      identity: v.optional(v.string()),
-      error: v.optional(v.string()),
-    }))),
-    // The device's PUBLIC git key — see schema devices.git_pubkey.
-    git_pubkey: v.optional(v.string()),
-    // CC account inventory (names/emails/tiers, never tokens) for the switcher.
-    cc_accounts: v.optional(ccAccountsArgValidator),
-    // DEPRECATED: old daemons still send the machine-wide Codex snapshot;
-    // accepted (and stored as-is) until the fleet is on codex_accounts.
-    codex_usage: v.optional(v.any()),
-    // Codex account inventory (names/emails/plans + usage, never tokens) —
-    // same shape as cc_accounts.
-    codex_accounts: v.optional(ccAccountsArgValidator),
-    // Managed-provider-key metadata (pl-207): device ECDH public key (not secret)
-    // + which providers have a key here (ids only, never the keys).
-    provider_key_pubkey: v.optional(v.string()),
-    managed_provider_ids: v.optional(v.array(v.string())),
-    // What keeps this machine from reading each cloud agent provider (schema devices.cloud_agent_blocks).
-    cloud_agent_blocks: v.optional(cloudAgentBlocksValidator),
-    // Installed agent-feature snippets (by slug) + stable mode on this device.
-    settings: v.optional(deviceSettingsValidator),
-    // A newer release the daemon could update to; "" once it checked and found
-    // none, absent before its first check (and from older daemons).
-    update_available: v.optional(v.string()),
-    // The newest update request the daemon read the release manifest for (0:
-    // none yet), so its cached "" never answers a request made after that
-    // answer (lib/deviceUpdate.ts). Absent from older daemons.
-    update_checked_for: v.optional(v.number()),
-    // Self update (lib/deviceUpdate.ts): can this install replace its binary,
-    // how it was installed, and its run for the row's update request.
-    can_self_update: v.optional(v.boolean()),
-    distribution: v.optional(distributionValidator),
-    update_status: v.optional(updateStatusValidator),
-    // Live model inventory for dynamic clients (opencode/pi) — the daemon sends
-    // it only when its hash changes.
-    model_inventory: v.optional(modelInventoryValidator),
-    // The daemon runs on a team machine: its marker's key and the Linux user
-    // it runs as (teamHosts.linkTeamHostBeat).
-    team_host: v.optional(v.object({ key: v.string(), linux_user: v.string() })),
-    // This machine's place on a running tailnet; null when it is on none.
-    tailnet: v.optional(v.union(v.null(), tailnetValidator)),
-  },
+  args: daemonHeartbeatArgs,
   handler: async (ctx, rawArgs) => {
     // Account inventories may carry null where Claude Code wrote null; store absent.
     const args = { ...rawArgs, cc_accounts: normalizeCcAccounts(rawArgs.cc_accounts), codex_accounts: normalizeCcAccounts(rawArgs.codex_accounts) };
@@ -675,11 +596,17 @@ export const daemonHeartbeat = mutation({
         ...(args.provider_key_pubkey !== undefined ? { provider_key_pubkey: args.provider_key_pubkey } : {}),
         ...(args.managed_provider_ids !== undefined ? { managed_provider_ids: args.managed_provider_ids } : {}),
         ...(args.cloud_agent_blocks !== undefined ? { cloud_agent_blocks: args.cloud_agent_blocks.length ? args.cloud_agent_blocks : undefined } : {}),
+        ...(args.agent_clis !== undefined ? { agent_clis: args.agent_clis } : {}),
+        ...(args.opencode_store_unreadable !== undefined ? { opencode_store_unreadable: args.opencode_store_unreadable || undefined } : {}),
         ...(args.settings !== undefined ? { settings: args.settings } : {}),
         cli_version: args.version,
         ...(args.update_available !== undefined ? { update_available: args.update_available || undefined } : {}),
         ...selfUpdateBeatPatch(existingDevice, args),
+        ...runPinsBeatPatch(existingDevice, args),
         ...heartbeatTailnetPatch(existingDevice?.tailnet, args.tailnet),
+        ...(args.browser_bridge_ready !== undefined ? { browser_bridge_ready: args.browser_bridge_ready } : {}),
+        ...(args.peer_browser_off !== undefined ? { peer_browser_off: args.peer_browser_off } : {}),
+        ...(args.peer_browser_allowed_devices !== undefined ? { peer_browser_allowed_devices: args.peer_browser_allowed_devices } : {}),
         // Hash-gated: the daemon only attaches this when it changed, but guard
         // against a resend loop (e.g. a failed-ack daemon) rewriting the ~10KB
         // field every beat anyway.
@@ -729,7 +656,9 @@ export const daemonHeartbeat = mutation({
       const switchAheadAt = await scheduleSwitchAhead(ctx, auth.userId, { deviceId: args.device_id, local: localDevice, ccAccounts: args.cc_accounts, previous: existingDevice?.cc_accounts, seenStale, bookedAt: existingDevice?.switch_ahead_at, now });
       // Only a beat whose meters changed books one, and that beat wrote the row already.
       if (switchAheadAt !== undefined && existingDevice) await ctx.db.patch(existingDevice._id, { switch_ahead_at: switchAheadAt });
+      if (existingDevice) await resumeRecovery(ctx, auth.userId, existingDevice, now);
       await scheduleRecoveryOnNewAccount(ctx, auth.userId, { ccAccounts: args.cc_accounts, previous: existingDevice?.cc_accounts });
+      await beatDeviceAccountNames(ctx, auth.userId, args.device_id, { cc_accounts: args.cc_accounts ?? existingDevice?.cc_accounts, codex_accounts: args.codex_accounts ?? existingDevice?.codex_accounts }, existingDevice, now);
       await ensurePersonalShares(ctx, auth.userId, args.device_id, args.cc_accounts ?? existingDevice?.cc_accounts, existingDevice?.cc_accounts, existingDevice?.last_seen, now);
       if (cameOnline && localDevice) {
         await ctx.scheduler.runAfter(0, internal.users.catchUpCameOnline, { user_id: auth.userId, device_id: args.device_id });
@@ -762,7 +691,8 @@ export const daemonHeartbeat = mutation({
         error: "expired_ttl",
         // Never leave an unconsumed encrypted key ciphertext lying in the row
         // (pl-207) — even expired, it's decryptable with the device's key file.
-        ...(stale.command === "set_provider_key" ? { args: undefined } : {}),
+        // A folder listing's typed path goes the same way (daemonCommandUtils.ts).
+        ...(BLANKED_WHEN_CLOSED.has(stale.command) ? { args: undefined } : {}),
       });
     }
 
@@ -920,10 +850,13 @@ export const claimDaemonCommand = mutation({
   },
 });
 
+// What the machine decided as it started a session, for the row that existed before it.
+// `cc_account_left`: the account the spawn named, when the machine started it on
+// the one it runs on now (heldStartArgs), so the row stops naming the old one.
 // An isolated start made its worktree on the machine: the row learns it here,
 // since a spawned row exists before the daemon picks the worktree. The header
 // chip, the worktree GC and a worker's merge back all read these fields.
-async function stampStartedWorktree(ctx: any, commandArgs: string | undefined, result: string | undefined): Promise<void> {
+async function stampStarted(ctx: any, commandArgs: string | undefined, result: string | undefined): Promise<void> {
   let started: any;
   let conversationId: string | undefined;
   try {
@@ -932,10 +865,14 @@ async function stampStartedWorktree(ctx: any, commandArgs: string | undefined, r
   } catch {
     return;
   }
-  if (!started?.worktree_path || !conversationId) return;
+  if (!conversationId || (!started?.worktree_path && !started?.cc_account_left)) return;
   const id = ctx.db.normalizeId("conversations", conversationId);
   const conv = id ? await ctx.db.get(id) : null;
-  if (!conv || conv.worktree_path === started.worktree_path) return;
+  if (!conv) return;
+  if (started.cc_account_left && conv.cc_account === started.cc_account_left) {
+    await ctx.db.patch(conv._id, { cc_account: undefined, cc_account_auto: undefined, ...limitLeft(conv) });
+  }
+  if (!started.worktree_path || conv.worktree_path === started.worktree_path) return;
   await ctx.db.patch(conv._id, {
     worktree_name: started.worktree_name,
     worktree_branch: started.worktree_branch,
@@ -950,6 +887,7 @@ export const reportCommandResult = mutation({
     command_id: v.id("daemon_commands"),
     result: v.optional(v.string()),
     error: v.optional(v.string()),
+    device_id: v.optional(v.string()), // the machine answering
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
@@ -962,6 +900,7 @@ export const reportCommandResult = mutation({
       return { error: "Command not found" };
     }
     if (await dropLateExportAnswer(ctx, command, args.result)) return { success: true };
+    if (await dropBrowseAnswer(ctx, command, args.result, Date.now())) return { success: true };
     await ctx.db.patch(args.command_id, {
       executed_at: Date.now(),
       result: args.result,
@@ -973,9 +912,10 @@ export const reportCommandResult = mutation({
       // applied it; the ciphertext has no further use.
       ...(command.command === "set_provider_key" ? { args: undefined } : {}),
     });
-    if (command.command === "start_session" && !args.error) await stampStartedWorktree(ctx, command.args, args.result);
+    if (command.command === "start_session") await (args.error ? ctx.runMutation(internal.workerSettle.startRefused, { start_args: command.args, error: args.error }) : stampStarted(ctx, command.args, args.result));
     if (command.command === "start_session") await noteHeldStart(ctx, command, args.error, args.result);
-    if (command.command === "resume_session" && !args.error) await settleLateResume(ctx, command);
+    if (command.command === "resume_session") await settleLateResume(ctx, command, undefined, args.error);
+    await noteStopDone(ctx, command, args);
     // A `cast decide --run` the machine could not take fails its card and tells the session.
     if (command.command === "run_cast" && args.error) {
       const decision_id = (() => { try { return String(JSON.parse(command.args ?? "{}").decision_id ?? ""); } catch { return ""; } })();
@@ -985,6 +925,10 @@ export const reportCommandResult = mutation({
     return { success: true };
   },
 });
+
+// `reinstall` goes out as force_update: a CLI from before 2026-12-30 answers
+// reinstall by running the installer script, which checked no signature.
+const signedCommand = <C extends string>(command: C) => (command === "reinstall" ? "force_update" as const : command);
 
 // Staff remote maintenance of one user's daemon (the /admin/daemon-logs
 // panel). Only verbs that report state or restart/update the daemon from the
@@ -1015,7 +959,7 @@ export const sendDaemonCommand = mutation({
 
     const commandId = await ctx.db.insert("daemon_commands", {
       user_id: args.user_id,
-      command: args.command,
+      command: signedCommand(args.command),
       created_at: Date.now(),
     });
     await recordAuthorityEvent(ctx, {
@@ -1087,6 +1031,34 @@ export const requestTerminalEndpoints = mutation({
   },
 });
 
+// The new-session picker listing the folders of another of the viewer's machines (shared/contracts/browseFolders.ts).
+// Only their own, live machine, and only a read: the daemon answers directory names. The viewer reads the answer with
+// getCommandResult. The row's args and answer are blanked BROWSE_ROW_TTL_MS after it was asked, answered or not.
+export const requestBrowseFolders = mutation({
+  args: {
+    device_id: v.string(),
+    op: v.union(v.literal("dirs"), v.literal("find")),
+    folder: v.optional(v.string()),
+    hidden: v.optional(v.boolean()),
+    q: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    const now = Date.now();
+    const { device_id, ...request } = args;
+    const { args: argsJson } = await checkBrowseRequest(ctx, userId, device_id, request, now, DEVICE_ONLINE_MS);
+    const commandId = await ctx.db.insert("daemon_commands", { user_id: userId, command: "browse_folders" as const, args: argsJson, created_at: now, target_device_id: device_id });
+    await ensureBrowseRowBlanked(ctx, internal.users.blankBrowseFolders, commandId);
+    return { command_id: commandId };
+  },
+});
+
+export const blankBrowseFolders = internalMutation({
+  args: { command_id: v.id("daemon_commands") },
+  handler: async (ctx, args) => { await blankBrowseRow(ctx, args.command_id, Date.now()); },
+});
+
 export const sendDaemonCommandToAll = mutation({
   args: {
     command: v.union(
@@ -1128,7 +1100,7 @@ export const sendDaemonCommandToAll = mutation({
     for (const user of targeted) {
       await ctx.db.insert("daemon_commands", {
         user_id: user._id,
-        command: args.command,
+        command: signedCommand(args.command),
         created_at: now,
       });
       sent++;
@@ -1148,6 +1120,8 @@ export const resumeSession = mutation({
     conversation_id: v.id("conversations"),
     /** A failed cloud park over the context cap: the files to leave out on the retry. */
     leave_out: v.optional(v.array(v.string())),
+    /** A failed cloud park whose host was full: the cloud host picked instead. */
+    device_id: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const authUserId = await getAuthUserId(ctx);
@@ -1157,7 +1131,7 @@ export const resumeSession = mutation({
     // Runner or second-party owner, runner-addressed command — the same core
     // as the dispatch resume handler, so an owned (Mr-Bot-run) session resumes
     // from the owner's inbox exactly like their own.
-    return await resumeConversationSession(ctx, authUserId, args.conversation_id, { leaveOut: args.leave_out });
+    return await resumeConversationSession(ctx, authUserId, args.conversation_id, { leaveOut: args.leave_out, deviceId: args.device_id });
   },
 });
 
@@ -1220,9 +1194,10 @@ export const getPendingCommands = query({
           .withIndex("by_user_pending", (q) => q.eq("user_id", args.user_id!))
       : ctx.db.query("daemon_commands");
 
-    const commands = await query.order("desc").take(100);
+    const commands = (await query.order("desc").take(100)).map(withoutFolderNames);
 
-    return commands;
+    // The endpoint answer holds the daemon's bearer: its owner's alone (getCommandResult), staff included.
+    return commands.map((c) => (c.command === "get_terminal_endpoint" && c.user_id !== authUserId ? { ...c, result: undefined } : c));
   },
 });
 
@@ -1389,6 +1364,29 @@ export const updateDefaultModel = mutation({
   },
 });
 
+// Apply one operation (star, unstar, hide, show, move) to one agent client's
+// stored preference. The client sends what the person did, never the list it
+// holds, so a device that was offline or stale cannot erase an arrangement made
+// elsewhere: the operation lands on the row as it is now. Each operation is
+// idempotent, and the result is checked by the same bounds as any preference
+// (validateClientModelPreference). A refusal, a full list included, throws and
+// the client's optimistic write rolls back.
+export const updateModelPreference = mutation({
+  args: { agent: v.string(), op: v.any() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    if (!Object.prototype.hasOwnProperty.call(AGENT_MODEL_CONFIG, args.agent)) throw new Error(`Unknown agent client: ${args.agent}`);
+    const op = validateModelPreferenceOp(args.op);
+    const stored = (await ctx.db.get(userId))?.model_preferences ?? {};
+    const next = validateClientModelPreference(applyModelPreferenceOp(stored[args.agent], op));
+    const merged = { ...stored };
+    if (next) merged[args.agent] = next;
+    else delete merged[args.agent];
+    await ctx.db.patch(userId, { model_preferences: merged });
+  },
+});
+
 export const updatePrivacySettings = mutation({
   args: {
     hide_activity: v.optional(v.boolean()),
@@ -1428,7 +1426,12 @@ export const updatePrivacySettings = mutation({
     if (args.encryption_master_key !== undefined) {
       updateData.encryption_master_key = args.encryption_master_key;
     }
+    const before = (await ctx.db.get(userId))?.name ?? null;
     await ctx.db.patch(userId, updateData);
+    // Turning hiding on replaces a name that spells an address, and turning it off puts the kept name back: the answer carries
+    // the name now stored, and whether the setting changed it.
+    const name = await settleName(ctx, userId);
+    return { name, name_changed: name !== before };
   },
 });
 
@@ -1553,7 +1556,7 @@ function publicUserCard(user: any) {
   return {
     _id: user._id,
     username: user.username,
-    name: user.name,
+    name: publicPersonLabel(user), // never an address, and no name at all reads as the neutral word: the card is public
     avatar_url: user.github_avatar_url ?? user.image ?? null,
     github_username: user.github_username ?? null,
     bio: user.bio ?? null,
@@ -1595,7 +1598,9 @@ export const claimUsername = mutation({
     if (existing && existing._id.toString() !== me.toString()) {
       throw new Error("That username is taken");
     }
+    if (refusesName((await ctx.db.get(me)) as any, username)) throw new Error("While your email is hidden, your handle cannot be your address or the part before its @");
     await ctx.db.patch(me, { username });
+    await settleName(ctx, me);
     return { username };
   },
 });
@@ -1795,9 +1800,13 @@ export const getUserAbstractActivity = query({
         .withIndex("by_actor", (q) => q.eq("actor_user_id", args.user_id))
         .order("desc")
         .take(args.team_id ? 60 : 15);
-      const teamEvents = args.team_id
-        ? teamEventsRaw.filter(e => String(e.team_id) === String(args.team_id)).slice(0, 15)
-        : teamEventsRaw;
+      const reader = activityEventReader(ctx, viewerId);
+      const teamEvents: typeof teamEventsRaw = [];
+      for (const e of teamEventsRaw) {
+        if (teamEvents.length >= 15) break;
+        if (args.team_id && String(e.team_id) !== String(args.team_id)) continue;
+        if (await reader.mayRead(e)) teamEvents.push(e);
+      }
 
       const weekEvents = teamEvents.filter(e => e.timestamp > oneWeekAgo);
       const monthEvents = teamEvents.filter(e => e.timestamp > oneMonthAgo);
@@ -2107,9 +2116,10 @@ export const getUserProfileFeed = query({
     if (args.team_id) sendQuery = sendQuery.filter((q) => q.eq(q.field("team_id"), args.team_id));
     const sendPage = await sendQuery.paginate(paginationOpts);
 
-    // Privacy gate: a send's team is routing, not visibility. Drop sends into
-    // private sessions so a teammate's profile never exposes their text.
-    const isVisible = await getProfileVisibilityPredicate(ctx, userId, args.user_id, args.team_id);
+    // Privacy gate: a send's team is routing, not visibility. A send is the
+    // session's own words, so it needs the session's content shared, not only
+    // its summary.
+    const isVisible = await getProfileVisibilityPredicate(ctx, userId, args.user_id, args.team_id, "content");
     const conversations = new Map<string, Doc<"conversations"> | null>();
     for (const send of sendPage.page) {
       // A picked decision option is a tap, not typing.
@@ -2182,9 +2192,11 @@ export const getUserProfileFeed = query({
       .withIndex("by_actor", (q) => q.eq("actor_user_id", args.user_id))
       .order("desc")
       .take(20);
+    const eventReader = activityEventReader(ctx, userId);
     for (const e of teamEvents) {
       if (args.team_id && String(e.team_id) !== String(args.team_id)) continue;
       if (!(await workspaceGrantsAccess(ctx, userId, `team:${e.team_id}`))) continue;
+      if (!(await eventReader.mayRead(e))) continue;
       const typeMap: Record<string, string> = {
         commit_pushed: "pushed",
         pr_created: "opened PR",
@@ -2956,6 +2968,7 @@ async function deleteConversationsForPathInternal(
   for (const msg of msgs) {
     await ctx.db.delete(msg._id);
   }
+  await forgetNarrative(ctx, conv._id);
 
   if (msgs.length === MSG_BATCH) {
     return { conversationsDeleted: 0, messagesDeleted: msgs.length, hasMore: true };
@@ -2963,6 +2976,7 @@ async function deleteConversationsForPathInternal(
 
   await releaseDeadParentChildrenLater(ctx, conv);
   await dropHeldStart(ctx, conv);
+  await keepIdOffTemporaryList(ctx, conv);
   await ctx.db.delete(conv._id);
   const nextConv = await findNextConversationForPath(ctx, userId, pathPrefix);
   return { conversationsDeleted: 1, messagesDeleted: msgs.length, hasMore: !!nextConv };
@@ -3947,24 +3961,22 @@ export const setPinnedAgents = mutation({
   },
 });
 
+/** Set the named agents' modes. An agent left out keeps the mode it has, or
+ *  none: a choice about one agent never decides for another. */
 export const updateAgentPermissionModes = mutation({
   args: {
     claude: v.optional(v.union(v.literal("default"), v.literal("bypass"))),
     codex: v.optional(v.union(v.literal("default"), v.literal("full_auto"), v.literal("bypass"))),
     gemini: v.optional(v.union(v.literal("default"), v.literal("bypass"))),
     muse: v.optional(v.union(v.literal("default"), v.literal("bypass"))),
+    antigravity: v.optional(v.union(v.literal("default"), v.literal("auto"), v.literal("bypass"))),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-    await ctx.db.patch(userId, {
-      agent_permission_modes: {
-        claude: args.claude,
-        codex: args.codex,
-        gemini: args.gemini,
-        muse: args.muse,
-      },
-    });
+    const user = await ctx.db.get(userId);
+    const named = Object.fromEntries(Object.entries(args).filter(([, mode]) => mode !== undefined));
+    await ctx.db.patch(userId, { agent_permission_modes: { ...user?.agent_permission_modes, ...named } });
     return userId;
   },
 });
@@ -3996,7 +4008,7 @@ export const getAgentDefaultParams = query({
 export const updateAgentDefaultParams = mutation({
   args: {
     api_token: v.optional(v.string()),
-    agent: v.union(v.literal("claude"), v.literal("codex"), v.literal("gemini"), v.literal("cursor"), v.literal("muse")),
+    agent: v.union(v.literal("claude"), v.literal("codex"), v.literal("gemini"), v.literal("cursor"), v.literal("muse"), v.literal("antigravity")),
     params: v.record(v.string(), v.string()),
   },
   handler: async (ctx, args) => {
@@ -4110,12 +4122,12 @@ export const getCommandResult = query({
     if (!userId) return null;
     const cmd = await ctx.db.get(args.command_id);
     if (!cmd || cmd.user_id !== userId) return null;
+    const masks = await commandMasksFor(ctx, userId)([cmd]);
     return {
       executed_at: cmd.executed_at,
       // null while no daemon has picked it up, so a caller can tell waiting from working.
       claimed_at: cmd.claimed_at ?? null,
-      result: cmd.result,
-      error: cmd.error,
+      ...commandAnswer(cmd, masks, "absent"),
     };
   },
 });

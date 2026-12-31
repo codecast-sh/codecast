@@ -13,7 +13,7 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const starts: any[] = [];
 const joins: string[] = [];
-const state = { callOccupancy: {} as Record<string, any[]>, call: { roomKey: null } };
+const state = { callOccupancy: {} as Record<string, any[]>, liveRooms: [], callFeed: { answered: true, caughtUp: true }, call: { roomKey: null } };
 mock.module("../../../lib/teamFeatures", () => ({ useCallsAvailable: () => true }));
 mock.module("../../../store/inboxStore", () => ({ useInboxStore: Object.assign((select: any) => select(state), { getState: () => state }), useTrackedStore: () => state }));
 const realActions = await import("../../../lib/calls/actions");

@@ -1,13 +1,19 @@
 import { DISPATCHABLE_CONVERSATION_FIELDS } from "@codecast/shared/contracts";
 import { CHAT_REPLICATION, CHAT_SYNC_COLLECTIONS } from "./clientSyncRegistry.chat";
+import { CLEAN_THREAD_SYNC_COLLECTIONS } from "./clientSyncRegistry.cleanThreads";
 import { FLOW_SYNC_COLLECTIONS } from "./clientSyncRegistry.flows";
 import { OPS_SYNC_COLLECTIONS } from "./clientSyncRegistry.ops";
 import { LIVE_SYNC_COLLECTIONS } from "./clientSyncRegistry.live";
+import { SHIP_SYNC_COLLECTIONS } from "./clientSyncRegistry.ship";
 import { DATA_SYNC_COLLECTIONS } from "./clientSyncRegistry.data";
 import { REPO_ICON_REPLICATION, REPO_ICON_SYNC_COLLECTIONS } from "./clientSyncRegistry.repoIcons";
 import { ORG_SYNC_COLLECTIONS } from "./clientSyncRegistry.org";
 import { POOL_SYNC_COLLECTIONS } from "./clientSyncRegistry.pool";
+import { ANSWER_SYNC_COLLECTIONS } from "./clientSyncRegistry.answers";
 import { RECAP_SYNC_COLLECTIONS } from "./clientSyncRegistry.recap";
+import { MESSAGE_GIST_SYNC_COLLECTIONS } from "./clientSyncRegistry.messageGists";
+import { NARRATIVE_SYNC_COLLECTIONS } from "./clientSyncRegistry.narrative";
+import { CODE_CHANGE_REPLICATION, CODE_CHANGE_SYNC_COLLECTIONS } from "./clientSyncRegistry.codeChanges";
 import { SETTINGS_SYNC_SINGLETONS } from "./clientSyncRegistry.settings";
 import { DATA_SCOPE } from "./clientSyncRegistry.scope";
 import { thinPullRequestRow, thinTaskRow } from "../lib/detailRows";
@@ -193,6 +199,10 @@ export const CLIENT_SYNC_REGISTRY = {
       // (contracts/conversationFields), so the two allowlists cannot disagree.
       fields: [...DISPATCHABLE_CONVERSATION_FIELDS],
     },
+    // A retry clears both hold reasons here, and the server may answer with the same
+    // reason again (another held message, or the screen still up). A lock
+    // would drop that answer and show the stuck session as working.
+    unprotectedFields: ["send_held", "pending_hold_reason"],
   },
   conversations: {
     writtenBy: ["conversations", "peerTransfers"],
@@ -353,6 +363,10 @@ export const CLIENT_SYNC_REGISTRY = {
   ...ORG_SYNC_COLLECTIONS,
   ...POOL_SYNC_COLLECTIONS,
   ...RECAP_SYNC_COLLECTIONS,
+  ...ANSWER_SYNC_COLLECTIONS,
+  ...MESSAGE_GIST_SYNC_COLLECTIONS,
+  ...NARRATIVE_SYNC_COLLECTIONS,
+  ...CODE_CHANGE_SYNC_COLLECTIONS,
   ...SETTINGS_SYNC_SINGLETONS,
   // The decision queue (cast decide). Answering is local-first: the action
   // flips status on the draft and the resolution fields ride the generic
@@ -361,27 +375,25 @@ export const CLIENT_SYNC_REGISTRY = {
   // The one home of every decision row: the viewer's queue (listForUser) and
   // the team's open line decisions the Line page reads (listOpenForLines),
   // and every decision of the workspace the Decisions page's Team view reads
-  // (listForTeam), each feed pruning only its own rows (hooks/useSyncSessionDecisions);
+  // (listForTeam: its last week of answers; older ones a page at a time and by search, hooks/useAnsweredHistory),
+  // each feed pruning only its own rows (hooks/useSyncSessionDecisions);
   // `in_queue` marks the viewer's own, which the queue surfaces read.
   sessionDecisions: {
     writtenBy: ["sessionDecisions"],
-    feeds: ["sessionDecisions.listForUser", "sessionDecisions.listOpenForLines", "decisionTeamList.listForTeam"],
+    feeds: ["sessionDecisions.listForUser", "sessionDecisions.listOpenForLines", "decisionTeamList.listForTeam", "decisionTeamList.listAnsweredPage", "decisionTeamList.searchAnswered"],
     // The Team feed's stamp survives the queue feed's push of the same row, so the row stays in the Team view.
     // `reask_at` is this window's mark that it asked the decision's run again (store reaskDecision): the server never
     // sends it, so a push keeps it and it holds no lock waiting for an echo; a refused re-ask clears it.
-    // `reexplain_req` and `reexplain_off` are the same kind of window-only marks, for Re-explain (store decisionReexplainSlice).
-    // `reexplain` is the viewer's rewrite, joined from decision_reexplains: it changes with no scalar on the row, so it
-    // is compared by content, or a landed rewrite never reaches the card.
-    sync: { preserveFields: ["team_workspace", "reask_at", "reexplain_req", "reexplain_off"], deepFields: ["reexplain"] },
+    sync: { preserveFields: ["team_workspace", "reask_at"] },
     persistence: { kind: "collection", key: "sessionDecisions" },
     hydration: { phase: "deferred" },
     localFirst: true,
     // `parked_on` is painted from the picked row before the server checks it; the echo's object replaces it whole.
-    unprotectedFields: ["reask_at", "parked_on", "reexplain_req", "reexplain_off"],
+    unprotectedFields: ["reask_at", "parked_on", "answer_unconfirmed"],
     dispatchTable: {
       table: "session_decisions",
       kind: "collection",
-      fields: ["status", "answer_index", "answer_text", "answer_json", "resolved_at"],
+      fields: ["status", "answer_index", "answer_text", "answer_json", "resolved_at", "answered_by"],
     },
   },
   // A session's goal (convex sessionGoals.ts, shared/contracts/sessionGoal):
@@ -517,8 +529,8 @@ export const CLIENT_SYNC_REGISTRY = {
   decisionDetails: {
     persistence: { kind: "collection", key: "decisionDetails" },
     hydration: { phase: "deferred" },
-    // `reask_at`, `reexplain_req` and `reexplain_off`: the same window-only marks as on sessionDecisions, for a decision the viewer holds no queue row of.
-    sync: { isDelta: true, deepFields: ["decision", "doc", "task", "stack", "ladder", "asked_users", "holder_role", "grant_offer", "grant", "superseded"], preserveFields: ["reask_at", "reexplain_req", "reexplain_off"] },
+    // `reask_at`: the same window-only mark as on sessionDecisions, for a decision the viewer holds no queue row of.
+    sync: { isDelta: true, deepFields: ["decision", "doc", "task", "stack", "ladder", "asked_users", "holder_role", "grant_offer", "grant", "superseded", "origin"], preserveFields: ["reask_at"] },
     // getWithDocMany: the sync host keeps every open decision's context cached (useSyncOpenDecisionDetails).
     feeds: ["sessionDecisions.getWithDoc", "sessionDecisions.getWithDocMany"],
   },
@@ -556,6 +568,9 @@ export const CLIENT_SYNC_REGISTRY = {
     indexes: "_id, conversation_id",
     feeds: ["sideAnswers.listForConversation"],
   },
+  // Links to single messages of the viewer's sessions, never their codes. Delta: a session's answer must not evict another's.
+  // localFirst: turning one off removes the row, and the exclude it plants keeps an answer computed before that from bringing it back.
+  messageLinks: { persistence: { kind: "collection", key: "messageLinks" }, hydration: { phase: "deferred" }, localFirst: true, sync: { isDelta: true }, indexes: "_id, conversation_id", feeds: ["messageLinks.forConversation"] },
   // Task evidence (the-line.md L6): the one object taskEvidence.get computes
   // for a task (pages by station, docs, images, files, PR, verdict), one row
   // per task viewed, keyed by the task's Convex id. Delta: each task page
@@ -882,8 +897,8 @@ export const CLIENT_SYNC_REGISTRY = {
   // typed store slot and the feed-leakage guard all derive from it.
 
   // Triggers (agent_tasks). A snapshot sync (absence = deleted) by default; the
-  // feeders pass isDelta when webList's answer is partial (a recent tail, or a
-  // history cut at FINISHED_HISTORY_CAP). localFirst: the pause/resume/run-now/
+  // web feeder (a recent tail) and the triggers page's history read pass
+  // isDelta. localFirst: the pause/resume/run-now/
   // cancel gestures flip status on the draft and ride named dispatch side
   // effects to the real mutations.
   agentTasks: {
@@ -1206,6 +1221,7 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { isDelta: true, deepFields: ["runs"] },
     feeds: ["ciVerdicts.show"],
   },
+  ...CLEAN_THREAD_SYNC_COLLECTIONS,
   // The names a push put on its target and took off it (deploys.get `adds`,
   // `drops`, up to 500 each), keyed by the deploy's id: what an opened deploy
   // draws. A teamDeploys row carries only their counts. A row exists only for
@@ -1230,26 +1246,8 @@ export const CLIENT_SYNC_REGISTRY = {
     sync: { isDelta: true, deepFields: ["rows"] },
     feeds: ["deployRefs.deployLines"],
   },
-  // A team's Ship runs on their way to main (workflow_runs.shippingRuns `runs`),
-  // one row per run with its workspace: the Deploys page's Shipping column. Each
-  // answer is the team's whole set (hooks/useSyncShipping prunes the rest).
-  shippingRuns: {
-    persistence: { kind: "collection", key: "shippingRuns" },
-    hydration: { phase: "deferred" },
-    indexes: "_id, workspace",
-    sync: { isDelta: true, deepFields: ["node_statuses", "pr", "ci_verdict", "review_verdict", "merge"] },
-    feeds: ["workflow_runs.shippingRuns"],
-  },
-  // Who pressed Ship on each of a team's recent change runs, merged ones
-  // included (workflow_runs.shippingRuns `shippers`), keyed by the run's id:
-  // what the Deploys page credits a commit to. Fed beside shippingRuns.
-  shippingShippers: {
-    persistence: { kind: "collection", key: "shippingShippers" },
-    hydration: { phase: "deferred" },
-    indexes: "_id, workspace",
-    sync: { isDelta: true },
-    feeds: ["workflow_runs.shippingRuns"],
-  },
+  // The Deploys page's Ship runs, and what it asks for once a minute, live beside this file.
+  ...SHIP_SYNC_COLLECTIONS,
   // The flows view's collections (live flows, session flows) live beside this file.
   ...FLOW_SYNC_COLLECTIONS,
   // Everything that entered a workspace's line, one row per event (convex
@@ -1686,7 +1684,7 @@ export const CLIENT_SYNC_REGISTRY = {
     feeds: ["machineResources.getMine"],
   },
   // The work queue (convex/workQueue.ts): each queued session's place, by
-  // conversation id. The one home of a place: the inbox card's "Queued · Nth",
+  // conversation id. The one home of a place: the inbox card's "Waiting to start · Nth",
   // the composer's stuck-send heal and the order of /resources all read it.
   // Fed on the sync host while the work_queue feature is on; not persisted,
   // since a stale place would say a started session is still waiting. A drag
@@ -2528,7 +2526,10 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   orgWaiting: "shared",
   decisionThreads: "shared",
   sideAnswers: "shared",
+  messageLinks: "shared",
   sessionRecaps: "shared",
+  messageGists: "shared",
+  sessionNarratives: "shared",
   taskEvidence: "shared",
   prGuides: "shared",
   projectExpectations: "shared",
@@ -2555,6 +2556,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   bucketAssignments: "shared",
   comments: "shared",
   ...CHAT_REPLICATION,
+  ...CODE_CHANGE_REPLICATION,
   // The viewer's read marks are the same in every window of theirs, and the
   // ack that clears a card must clear it everywhere at once.
   sessionReads: "shared",
@@ -2592,12 +2594,15 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   repoIcons: "shared",
   checkouts: "shared",
   teamDeploys: "shared",
+  queryAnswers: "local",
   deployReach: "local",
   commitCi: "local",
+  cleanThreads: "local",
   deployDetails: "local",
   deployLines: "local",
   shippingRuns: "shared",
   shippingShippers: "shared",
+  shipReadings: "local",
   liveFlows: "shared",
   sessionFlows: "shared",
   flowMaps: "shared",

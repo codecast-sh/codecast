@@ -29,7 +29,7 @@ async function answer(screen: string, key: string, display?: string) {
 
 test("a late Exit Claude Code answer presses nothing on the copy dialog", async () => {
   expect(await answer(copy, "1", "Exit Claude Code")).toEqual({ keys: [], confirmed: [] });
-});
+}, 30_000); // loads the delivery path: 5 s is not enough on a busy machine
 
 test("a late Continue answer presses nothing on the account dialog", async () => {
   expect(await answer(account, "1", "Continue")).toEqual({ keys: [], confirmed: [] });

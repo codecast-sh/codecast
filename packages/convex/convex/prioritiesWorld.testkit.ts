@@ -1,6 +1,7 @@
 // The world the priorities read tests share (priorities.test.ts,
 // priorities.teammates.test.ts): Ada and Bea in Acme, Cy in Other, Ada also in
 // Off, where the feature is off; Ada owns every priority.
+import { afterAll, beforeAll, setSystemTime } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
@@ -14,7 +15,14 @@ export const pri = (api as any).priorities;
 export const TOKEN = "cc_test_priorities_ada";
 export const CY_TOKEN = "cc_test_priorities_cy";
 export const DAY = 86_400_000;
-export const NOW = Date.now();
+/** Noon UTC today, so a message typed a minute before it is always today's. */
+export const NOW = Math.floor(Date.now() / DAY) * DAY + DAY / 2;
+
+/** Holds the clock at NOW while the calling file's tests run. */
+export function holdClock() {
+  beforeAll(() => { setSystemTime(new Date(NOW)); });
+  afterAll(() => { setSystemTime(); });
+}
 
 /** A list answer's rows. */
 export const rowsOf = async (asUser: any, args: Record<string, unknown>) => (await asUser.query(pri.list, args)).priorities;

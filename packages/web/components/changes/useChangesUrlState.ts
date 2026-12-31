@@ -1,4 +1,4 @@
-// Every piece of the Changes view lives in the query string (spec 6.3), so a
+// Every piece of the daily edition's view lives in the query string (spec 6.3), so a
 // link pasted in team chat lands on the same view. Parse and serialize are
 // pure; the hook reads the tab's params and writes through the router, with a
 // push for a change of repository and a replace for everything else.
@@ -51,7 +51,7 @@ export function serializeChangesUrl(s: ChangesUrl): string {
 }
 
 export function changesHref(s: ChangesUrl): string {
-  return `/changes${serializeChangesUrl(s)}`;
+  return `/edition${serializeChangesUrl(s)}`;
 }
 
 /** Whether any filter narrows the stories (the repository is the view, not a filter). */

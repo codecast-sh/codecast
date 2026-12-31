@@ -16,6 +16,9 @@ export const DEPLOY_SHORT_ID_RE = /^dp-\d+$/i;
 /** The repository codecast's own CLI is released from: its GitHub releases, and the `cli` deploys that are its releases. */
 export const CLI_RELEASE_REPOSITORY = "codecast-sh/codecast";
 
+/** The document that names the published release of codecast's own CLI, which every machine updates from. */
+export const CLI_RELEASE_LATEST_URL = "https://dl.codecast.sh/latest.json";
+
 /**
  * requested: the line asked for it and no machine has started it yet.
  * running:   the team's deploy path is running it.
@@ -34,6 +37,32 @@ export function actionsRunKey(url: string | null | undefined): string | null {
   if (!m) return null;
   return m[2] && m[2] !== "1" ? `${m[1]}/attempts/${m[2]}` : m[1]!;
 }
+
+/**
+ * Whether a failed run ended without a runner taking any of its jobs, from GitHub's list of them, or null when the list
+ * does not say (none, a page of more, a job not yet ended). GitHub cancels a job no runner acquired: it has no runner
+ * and no steps (runs 51067962018 and 51051309640, Dec 22). Only cancelled and skipped jobs count: a job that ended
+ * `failure` with no runner was refused (a deployment approval denied), and sending that commit again would override it.
+ */
+export function noRunnerTook(answer: any): boolean | null {
+  const jobs: any[] = Array.isArray(answer?.jobs) ? answer.jobs : [];
+  if (!jobs.length || (answer.total_count ?? jobs.length) > jobs.length) return null;
+  if (jobs.some((j) => j.status !== "completed" || !Array.isArray(j.steps))) return null;
+  const idle = jobs.every((j) => !j.runner_id && !j.steps.length && (j.conclusion === "cancelled" || j.conclusion === "skipped"));
+  return idle && jobs.some((j) => j.conclusion === "cancelled");
+}
+
+/** Whether a runner took any of a run's jobs so far, from GitHub's list of them, or null when it does not say
+ *  (unread, a page of more). A run GitHub lists no jobs for has not started: it waits behind another in its group. */
+export function runnerTookAny(answer: any): boolean | null {
+  if (!Array.isArray(answer?.jobs)) return null;
+  const jobs: any[] = answer.jobs;
+  if (jobs.some((j) => j.runner_id || j.steps?.length)) return true;
+  return (answer.total_count ?? jobs.length) > jobs.length ? null : false;
+}
+
+/** What a deploy says of its run when no runner took it (noRunnerTook). */
+export const noRunnerNote = (run: string) => `GitHub had no runner free for ${run}: the run ended before any of its jobs started, so nothing was tried.`;
 
 /**
  * What started it. `person`: someone pressed Deploy (the Line page, `cast
@@ -56,9 +85,10 @@ export { LINE_DEPLOY_DEFAULTS, LINE_DEPLOY_KEYS, LINE_DEPLOY_TRIGGERS, normalize
  */
 export type DeployCarriedHow = "sent" | "same commit" | "deployed after the merge";
 
-/** One fix a deploy carried: the problem, the run that built it, the card that shipped it, the merge. */
+/** One fix a deploy carried: the change, its problem when it has one, the run that built it, the card that shipped it, the merge. */
 export type DeployCarry = {
-  task_id: string;
+  change_id?: string;
+  task_id?: string;
   run_id?: string;
   decision_id?: string;
   merge_sha?: string;
@@ -74,7 +104,10 @@ export type DeployStartedBy = { kind: "person" | "role" | "line" | "source" | "c
 /** A merge the waiting set and the carry rule read: a line run's recorded merge. */
 export type DeployMerge = {
   run_id: string;
-  task_id: string;
+  change_id?: string;
+  task_id?: string;
+  /** The repository it landed in, when it is known: a deploy of another never carries it. */
+  repository?: string;
   decision_id?: string;
   project_id?: string;
   sha: string;
@@ -87,7 +120,7 @@ export type DeployMerge = {
 };
 
 const asAttempt = (m: DeployMerge): AttemptMerge => ({
-  sha: m.sha, branch: m.branch, into: m.into, at: m.at, prUrl: m.pr_url ?? null, repository: null, mainAt: m.main_at ?? null,
+  sha: m.sha, branch: m.branch, into: m.into, at: m.at, prUrl: m.pr_url ?? null, repository: m.repository ?? null, mainAt: m.main_at ?? null,
 });
 
 /** The merges no live deploy has carried yet: what the deploy stage would send. Oldest first. */
@@ -109,7 +142,7 @@ export function carriedBy(deploy: DeployRow, merges: ReadonlyArray<DeployMerge>,
     const hit = carryingDeploys(asAttempt(m), deploys, m.run_id).find((d) => d.id === deploy._id);
     if (!hit) continue;
     out.push({
-      task_id: m.task_id, run_id: m.run_id, ...(m.decision_id ? { decision_id: m.decision_id } : {}),
+      ...(m.change_id ? { change_id: m.change_id } : {}), ...(m.task_id ? { task_id: m.task_id } : {}), run_id: m.run_id, ...(m.decision_id ? { decision_id: m.decision_id } : {}),
       merge_sha: m.sha, merged_at: m.at, ...(m.pr_url ? { pr_url: m.pr_url } : {}), how: hit.how,
     });
   }
@@ -231,11 +264,15 @@ export type DeployView = {
   version: string | null;
   url: string | null;
   commits: DeployCommit[];
-  carries: Array<DeployCarry & { task_short_id: string | null; task_title: string | null; decision_short_id: string | null }>;
+  carries: Array<DeployCarry & { task_short_id: string | null; task_title: string | null; decision_short_id: string | null; change_short_id?: string; change_title?: string }>;
   note: string | null;
   /** What a deploy of a target asked for (deploys.md DP13): main's head, an earlier sha again, or the rollback; null for a line's deploy or a marker. */
   action?: "deploy" | "redeploy" | "rollback" | null;
   rollback_of?: string | null;
+  /** GitHub had no runner for it, so it tried nothing. */
+  no_runner?: boolean;
+  /** Its own path cancelled it after its send ran, before anything rolled out. */
+  path_cancelled?: boolean;
   waits_for?: string | null;
   /** Files under its sources that went out uncommitted with the sha. */
   dirty?: number | null;

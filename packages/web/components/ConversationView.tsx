@@ -11,23 +11,26 @@ import { firstUserPromptOf, forkFamilyOf } from "../hooks/useForkTree";
 import { conversationTitle, hostedTitle } from "../lib/conversationTitle";
 import { sessionRepository } from "../lib/repoNavigation";
 import { repoTreeHref, repoCommitsHref } from "../lib/repoView";
-import { knownPullRequestIds, madeInTranscript, transcriptGitOutcomes } from "../lib/gitToolOutcome";
+import { madeInTranscript, transcriptGitOutcomes } from "../lib/gitToolOutcome";
+import { useKnownPullRequestIds } from "../hooks/useKnownPullRequestIds";
 import { useConversationCommits, useConversationPullRequests, useSyncConversationCommits, useSyncConversationPullRequestLinks, useSyncConversationPullRequests } from "../hooks/useSyncTimeline";
 import { BranchCodeLink } from "./repo/RepositoryLinks";
 import { captureException } from "@sentry/react";
-import { RefreshCw as PaletteRestart, OctagonX as PaletteStop, Copy as PaletteCopy, Search as PaletteSearch, MessageCircleQuestion as PaletteAsk, Eye as PaletteEye, Pin as PalettePin, GitBranch as PaletteBranch, Rows3 as PaletteRows } from "lucide-react";
+import { RefreshCw as PaletteRestart, OctagonX as PaletteStop, Copy as PaletteCopy, Search as PaletteSearch, MessageCircleQuestion as PaletteAsk, Eye as PaletteEye, Pin as PalettePin, PinOff, GitBranch as PaletteBranch, Rows3 as PaletteRows, MessageCircle, MessageCircle as PaletteChat } from "lucide-react";
 import { usePaletteSessionCommands } from "../lib/paletteSessionCommands";
 import Link from "next/link";
 import { dragCarriesPane } from "../lib/stage";
 import { useRouter } from "next/navigation";
 import { useLayoutEffect, useRef, useState, useMemo, useReducer, useImperativeHandle, forwardRef, useCallback, memo, useContext, Fragment, Suspense, type ForwardedRef } from "react";
+import { useTranscriptRowHolds } from "../hooks/useTranscriptRowHolds";
+import { useTapMessageActions } from "../hooks/useTapMessageActions";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useEventListener } from "../hooks/useEventListener";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useDeferUntilSettled } from "../hooks/useDeferUntilSettled";
 import { msUntilInputQuiet, TYPING_QUIET_MS } from "../lib/inputQuiet";
 import { useShortcutContext, usePaneShortcutAction, isMac, hasOpenModal, withShortcut } from "../shortcuts";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { composerAgentStatus, useManagedSessionFields, useSessionEscape } from "../hooks/useSessionComposerControls";
 import { useSessionStopControls } from "../hooks/useSessionStopControls";
 import { StopMenuItems } from "./conversation/StopMenuItems";
@@ -36,15 +39,15 @@ import { extractSessionImages, mergeSessionImages, type SessionImageEntry } from
 import { isRemoteImageSrc } from "../lib/trustedImageOrigins";
 import { getShareTokenScope, shareTokenArg } from "../lib/shareTokenScope";
 import { ReferenceScopeContext } from "../lib/entityDisplay";
+import { DecisionHomeSessionContext } from "../lib/decisionHomeSession";
 import { useRecordConversationOpen } from "../lib/accessLogOpen";
 import { BrowserPaneOfferChip } from "./browser/BrowserPaneOfferChip";
 import { SessionCanvasToggle } from "./conversation/SessionCanvasToggle";
 import { BrowserSessionContext } from "../hooks/useBrowserTabActions";
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
-import { isCommandMessage, cleanContent, cleanTitle, extractFilePaths, isHiddenSystemNotice, isLimitNoticeSuperseded, isContextOnlyUserMessage, initialSubagentPromptId } from "../lib/conversationProcessor";
-import { foldHostedRetries, type RetryFoldRow } from "../lib/hostedNotice";
-import { ApprovalAnswerLine, HostedNotice, MailConnectChip, RoutineOfferChip, approvalAnswerAddsToReceipt, hostedNoticeKind, offersMailConnect, routineOffer } from "./conversation/HostedNotice";
-import { sessionRoomKey, agentSupportsFork, agentForksFromAnyMessage, isHostedAgentType, isModelSwitchStdout, isForkSeedClientId, isRecoveryContinueClientId, isMidWorkReviveNotice, isMoveInterruptNotice } from "@codecast/shared/contracts";
+import { isCommandMessage, cleanContent, cleanTitle, extractFilePaths, isHiddenSystemNotice, isContextOnlyUserMessage, initialSubagentPromptId } from "../lib/conversationProcessor";
+import { ApprovalAnswerLine, HostedNotice, MailConnectChip, RoutineOfferChip, hostedNoticeKind, offersMailConnect, routineOffer } from "./conversation/HostedNotice";
+import { sessionRoomKey, agentSupportsFork, agentForksFromAnyMessage, isHostedAgentType, isModelSwitchStdout, isForkSeedClientId, isMidWorkReviveNotice, isMoveInterruptNotice } from "@codecast/shared/contracts";
 import { hostedApprovalAnswer, hostedApprovalState, hostedAsks, type HostedApprovalState } from "../lib/hostedApproval";
 import { GROUP_WINDOW_MS } from "@codecast/shared/chat";
 import { useNowWhen } from "../hooks/useCoarseNow";
@@ -56,7 +59,9 @@ import { UsageDisplay } from "./UsageDisplay";
 import { StableContextCards } from "./StableContextCards";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { cssZoomOf } from "../lib/cssZoom";
-import { RevealAncestryCtx, RevealInBandCtx, useHostsReveal, useOpenReveal, useRevealAncestryWith } from "../lib/revealHost";
+import { RevealAncestryCtx, RevealInBandCtx, useHostsReveal, useRevealAncestryWith } from "../lib/revealHost";
+import { useTranscriptShows } from "../lib/readAloud/useTranscriptShows";
+import { useBandComposer } from "./conversation/useBandComposer";
 import { MenuKeyCaps, ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { stashAfterSend, toggleSessionsLikeFirst } from "../store/undoActions";
 import { MenuTarget, noteRowVerbActed, rowVerbIds } from "../lib/hoverTarget";
@@ -71,6 +76,7 @@ import { deriveHostedRunningPhrase, deriveRunningPhrase, shouldShowIdleGap, work
 import { quoteToComposer, submitReview } from "../lib/reviewActions";
 import { quoteSelectionIntoReply } from "../lib/quoteSelection";
 import { enterReviewNearCenter } from "../lib/reviewNav";
+import { OverviewEdge } from "./overview/OverviewEdge";
 import { SelectionQuoteToolbar } from "./SelectionQuoteToolbar";
 import { ReviewComposerContext } from "./reviewContext";
 import { ReviewScrollIndicators } from "./ReviewNavigation";
@@ -79,6 +85,7 @@ import { useConversationCommentsSync } from "../hooks/useConversationComments";
 import { useSyncQuoteDrafts } from "../hooks/useSyncQuoteDrafts";
 import { useSyncConversationExternalEvents, useExternalEvents, externalEventsOldestFirst } from "../hooks/useSyncExternalEvents";
 import { ExternalEventRow } from "./feed/ExternalEventRow";
+import { ExternalEventGroupRow } from "./feed/ExternalEventGroupRow";
 import { externalEventRowToExternalEvent, isQuietExternalEvent, type ExternalEventRecord } from "../lib/externalEvents";
 import { extractFileChanges } from "../lib/fileChangeExtractor";
 import { CommitCard } from "./CommitCard";
@@ -87,8 +94,9 @@ import { AnchorHeaderFact } from "./anchor/AnchorHeaderPill";
 import { SessionCallPill } from "./calls/SessionCallPill";
 import { useSqueezeToFit } from "../hooks/useSqueezeToFit";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
+import { useT } from "../hooks/useI18n";
 import { BackControl } from "./nav/BackControl";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from "./ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from "./ui/dropdown-menu";
 import { ConversationHeaderBar, ConversationHeaderTitle } from "./conversation/ConversationHeaderBar";
 import { HEADER_CHIP } from "../lib/headerChip";
 import { SessionStatusSlot } from "./conversation/SessionStatusSlot";
@@ -103,6 +111,7 @@ import { LocalMirrorChip } from "./LocalMirror";
 import { PreviousRoleSeats } from "./conversation/PreviousRoleSeats";
 import { AssignedToYouBanner, useOwnersFromStore, type HandoffInfo } from "./OwnersBadge";
 import { useSyncSessionOwners } from "../hooks/useSyncSessionOwners";
+import { useSyncOpenSessionLiveness } from "../hooks/useSyncOpenSessionLiveness";
 import { OwnersMenuItem, OwnersSheet } from "./OwnersMenu";
 import { ThreadSuggestions } from "./org/SuggestionSet";
 import { TmuxAttachPill } from "./TmuxAttachPill";
@@ -114,7 +123,7 @@ import { PermissionProposals, TeammatePermissions } from "./conversation/teamPro
 import { TeamProposalContext, type TeamProposalRole } from "../hooks/useTeamProposals";
 import { useSyncMyTeamSuggestions, useSyncPendingSuggestions } from "../hooks/useGuestSuggestions";
 import { ThreadDecisionCard } from "./SessionDecisionCard";
-import { DecisionDockExtras } from "./decisions/DecisionDockExtras";
+import { PreloadDecisionPage } from "./decisions/DecisionHtml";
 import { HostedApprovalCard, HostedApprovalPending, HostedApprovalSettled } from "./conversation/HostedApprovalCard";
 import { PermissionAnswer, PermissionAskCard, PermissionRecordLine } from "./conversation/PermissionAsk";
 import { useRunningPermission } from "../hooks/useRunningPermission";
@@ -131,6 +140,7 @@ import { PlanBadge } from "./PlanTaskHoverCard";
 import { TaskContextPanel } from "./work/TaskContextPanel";
 import { ContextRail } from "./ContextRail";
 import { EntityIdPill } from "./EntityIdPill";
+import { ContinueSession } from "./ContinueSession";
 import { ThreadStatePanel } from "./ThreadStatePanel";
 import { HighlightContext } from "./HighlightContext";
 import { instancesFromMatches, planActivation, skipDeadHit, stepIndex, walkSearchPages, type MatchInstance, type PendingHit } from "../lib/conversationSearch";
@@ -139,12 +149,11 @@ import { WorktreesProvider } from "./worktree/WorktreesContext";
 import { SessionWorktreePills } from "./worktree/WorktreePill";
 import { isStickyEligible, pickStickyFallback, stickyPromptContent, mergeNavigatorSources, buildNavigatorRows, resolveStickyPrompt, resolveNavigatorCurrentId, navigatorReferenceIndex, topVisibleIndexFromRects } from "../lib/messageNavigator";
 import { isToolResultCarrier, foldNudgeRuns, nudgeLabel, type NudgeRow, type ChatWakePrompt } from "./sessionMessage";
-import { CollabRequestBanner, OwnerComposerPresence } from "./CollabComposer";
+import { CollabRequestBanner, OwnerComposerPresence, type TeammateBox } from "./CollabComposer";
 import { GhostDrafts } from "./conversation/GhostDrafts";
 import { ReplyStreamFeeder, ReplyStreamTail } from "./conversation/ReplyStreamTail";
 import { replyStreamHandedOff, replyStreamRowKey } from "../lib/replyStreamHandoff";
 import { useReplyStreamSlot } from "../hooks/useReplyStreamSlot";
-import { SharedQueue } from "./conversation/SharedQueue";
 import { ReaderFaces, ReadingMarks } from "./conversation/ReadingMarks";
 import { useStoppedHereRule } from "../hooks/useStoppedHereRule";
 import { firstDrawnIndex, showLocalNewRule } from "../lib/stoppedHere";
@@ -172,10 +181,13 @@ import { askSideQuestion } from "../lib/askSideQuestion";
 import { openSessionAtMessage } from "../lib/openSessionAtMessage";
 import type { MentionItem } from "./editor/MentionList";
 import { HeaderPinMenuItem } from "./anchor/AnchorPanel";
-import { Headphones, MessageSquare, CornerDownRight, Split, Workflow, Loader2, Bot, Forward, ArrowRightLeft, Cpu, FolderTree, ChevronLeft } from "lucide-react";
+import { Headphones, MessageSquare, CornerDownRight, Split, Workflow, Loader2, Bot, Users, Forward, ArrowRightLeft, Cpu, FolderTree, ChevronLeft } from "lucide-react";
 import { openInEditor } from "../lib/filesPane";
+import { sessionVerbAccess } from "../lib/sessionVerbAccess";
+import { isSessionPinned } from "../lib/sessionPins";
+import { isHeaderPinned, toggleHeaderPin } from "../lib/headerPins";
 import { openForwardToChat } from "../lib/forwardToChat";
-import { useCallsAvailable, useTeamFeature } from "../lib/teamFeatures";
+import { useCallsAvailable, useTeamFeature, useWorkspaceFeature } from "../lib/teamFeatures";
 import { CursorPopover, useContextMenu } from "./ui/context-menu";
 import { IdentityFace, SessionMark } from "./identity";
 import { CharacterPicker } from "./identity/CharacterPicker";
@@ -183,8 +195,9 @@ import { type IdentityRow } from "../lib/sessionIdentity";
 import { useConversationIdentityRow } from "../hooks/useLiveIdentityRow";
 import { SessionIdentityLine } from "./identity/SessionIdentityLine";
 import { buildMentionItems } from "../hooks/useMentionQuery";
-import { ECHO_SKEW_MS, isActiveAgentStatus, serverPendingBubbles, type LiveAgentStatus } from "../lib/pendingBanner";
-import { provisionalLastUserRow } from "../lib/provisionalTranscript";
+import { ECHO_SKEW_MS, echoesByWords, isActiveAgentStatus, serverPendingBubbles, type LiveAgentStatus } from "../lib/pendingBanner";
+import { firstMessageOnItsWay, provisionalLastUserRow } from "../lib/provisionalTranscript";
+import { untitledSessionName } from "../lib/sessionCard";
 import { sessionStartupState, SESSION_STARTING_GRACE_MS } from "../lib/sessionLifecycle";
 import { messageRowKey, uniqueRowKeys } from "../lib/messageRowKey";
 import { messageAgentTypes, sameMessageAuthor } from "../lib/messageAuthors";
@@ -192,16 +205,18 @@ import { useSessionRestart, ghostRestartContextFor } from "../hooks/useSessionRe
 import { devRenderCount, devCountElements } from "../lib/devRenderCount";
 import { MessageInput } from "./MessageInput";
 import { PlanBlock } from "./conversation/blocks/planBlock";
-import { CastBrowserRowContext, ChatWakeContext, HostedAskingContext, HostedCardShownContext } from "../lib/conversationBlockContexts";
+import { PassLine } from "./conversation/blocks/passLine";
+import { JumpEdgeButton } from "./conversation/JumpEdgeButton";
+import { CastBrowserRowContext, ChatWakeContext, DecisionReviewsContext, HostedAskingContext, HostedCardShownContext, LiveTailContext, type DecisionReview } from "../lib/conversationBlockContexts";
 import { UserIcon } from "./conversation/blocks/shared";
 import { agentColorMap } from "../lib/conversationBlockStyles";
 import { VaultReadyLine } from "./conversation/blocks/VaultRequestCard";
-import { AgentSwitchDivider, BashCommandBlock, ContextRecoveryDivider, ChatWakeBlock, CommandMessageBlock, SlashCommandChip, CompactionSummaryBlock, EscalationDivider, FoldedPromptBlock, HuddleSummaryBlock, InterruptStatusLine, MachineMoveDivider, NudgeLine, ReviveDivider, ScheduledTaskBlock, SessionMessageBlock, SkillExpansionBlock, SystemBlock, TaskNotificationLine, TeammateEventsBlock, WorkflowEventBlock, WorkflowTaskBlock } from "./conversation/blocks/systemBlocks";
+import { AgentSwitchDivider, BashCommandBlock, ContextRecoveryDivider, ChatWakeBlock, CommandMessageBlock, SlashCommandChip, CompactionSummaryBlock, EscalationDivider, FoldedPromptBlock, HuddleSummaryBlock, InterruptStatusLine, MachineMoveDivider, NudgeLine, ReviveDivider, ScheduledTaskBlock, SessionMessageBlock, SkillExpansionBlock, SystemBlock, TaskNotificationLine, TeammateEventsBlock, WorkflowEventBlock, AutomationBlock } from "./conversation/blocks/systemBlocks";
 import { CompactTurnCard } from "./conversation/blocks/compactTurnCard";
 import { AgentWorkingBubble, AssistantBlock, CompactCollapsedTurn, ForkSeedMark, GitDiffPanel, StoryTimelineView, ThreadSummaryView, UserPrompt } from "./conversation/blocks/turnBlocks";
-import { cleanChatOf, cleanKeepsSystemRow, cleanMainLines, type MainLine } from "../lib/cleanThread";
+import { canSetCleanChat, cleanChatOf, cleanKeepsSystemRow, cleanMainLines, readAloudSourceOf, sessionCleanChat, type MainLine } from "../lib/cleanThread";
 import { COMPACT_TAIL_HEIGHT, EMPTY_CHILD_CONVERSATIONS, EMPTY_RECEIPT_ENTRIES } from "../lib/conversationTurnDefaults";
-import { FOLD_KEPT_USER_KINDS, canAnchorForkChips, classifyUserMessage, directUserOf, cleanStickyContent, stickyCommand, extractCompactionSummaryContent, isAlwaysVisibleToolCall, isHiddenStubMessage, isStickyWorthy, isToolReceiptRow, normalizePendingContent, parseCastCommand, parseWorkflowEventContent, sameStringArray, stripSystemTags } from "./conversation/classify";
+import { FOLD_KEPT_USER_KINDS, canAnchorForkChips, classifyUserMessage, directUserOf, cleanStickyContent, stickyCommand, extractCompactionSummaryContent, isAlwaysVisibleToolCall, isHiddenStubMessage, isStickyWorthy, isToolReceiptRow, normalizePendingContent, parseCastCommand, parseWorkflowEventContent, sameStringArray, shownContent, stripSystemTags } from "./conversation/classify";
 import { formatMessagePartsForCopy, useRelativeTime } from "../lib/conversationFormat";
 import { PeerTransferStrip } from "./conversation/PeerTransferStrip";
 import { ConversationAgeMenuItems, ConversationMetadata, ConversationTaskProgress, ConversationTaskStatsMenuItem, DensityMenuOptions, DeviceMoveStatusStrip, EdgeMessagesIndicator, MessagesUnavailableState, RestartStatusStrip, SummaryOnlyState, SessionGalleryButton, ThreadTailLoader, TimelineRule } from "./conversation/sessionChrome";
@@ -221,6 +236,8 @@ import { useWorkflowLaunch } from "../hooks/useWorkflowLaunch";
 import { usePermissionModeSwitch } from "../hooks/usePermissionModeSwitch";
 import { useForkActions } from "../hooks/useForkActions";
 import { useTimelineTurns } from "../hooks/useTimelineTurns";
+import { isGitItem, useRowVisibility } from "../hooks/useRowVisibility";
+import { assistantParts } from "../lib/assistantParts";
 import { useSessionMentions } from "../hooks/useSessionMentions";
 import { useNavigatorIndex } from "../hooks/useNavigatorIndex";
 import { useToolResultMaps } from "../hooks/useToolResultMaps";
@@ -313,12 +330,15 @@ function recordVirtHeight(key: string, size: number) {
 // that adds a hook here keeps the fiber and crashes on the shifted hook slot
 // ("Should have a queue"). The dev sizing happens inside the body instead.
 const ConversationViewInner = (
-  function ConversationView({ conversation, commits = [], pullRequests = [], backHref, backLabel = "Back", headerExtra, headerLeft, headerEnd, hasMoreAbove, hasMoreBelow, isLoadingOlder, isLoadingNewer, onLoadOlder, onLoadNewer, onJumpToStart, onJumpToEnd, onJumpToTimestamp, highlightQuery: propHighlightQuery, onClearHighlight: propClearHighlight, embedded, showMessageInput = true, targetMessageId, targetNonce, isJumpingToTarget, onTargetSettled, isOwner = true, guest = false, onSendAndAdvance, onSendAndDismiss, autoFocusInput, fallbackStickyContent: rawFallbackStickyContent, onBack, subHeaderContent, hideHeader, onSubmitWithIntent, onSendOverride, composerNode, leadNode, leadPinned, stickyPrompt = true, initialDensity, foldWorkingTurns: foldAsked = false, openAtTop = false, composerPlaceholder, hostsCommentRail = true, hideHeaderTitle, liveTail = false }: ConversationViewProps, ref: ForwardedRef<ConversationViewHandle>) {
+  function ConversationView({ conversation, commits = [], pullRequests = [], backHref, backLabel = "Back", headerExtra, headerLeft, headerEnd, hasMoreAbove, hasMoreBelow, isLoadingOlder, olderFailed, isLoadingNewer, onLoadOlder, onLoadNewer, onJumpToStart, onJumpToEnd, onJumpToTimestamp, highlightQuery: propHighlightQuery, onClearHighlight: propClearHighlight, embedded, showMessageInput = true, targetMessageId, targetNonce, isJumpingToTarget, onTargetSettled, isOwner = true, guest = false, onSendAndAdvance, onSendAndDismiss, autoFocusInput, fallbackStickyContent: rawFallbackStickyContent, onBack, subHeaderContent, hideHeader, onSubmitWithIntent, onSendOverride, composerNode, leadNode, leadPinned, stickyPrompt = true, initialDensity, foldWorkingTurns: foldAsked = false, openAtTop = false, composerPlaceholder, hostsCommentRail = true, hostsOverview = false, hideHeaderTitle, liveTail = false }: ConversationViewProps, ref: ForwardedRef<ConversationViewHandle>) {
   devRenderCount("ConversationView2");
   const renderStart = performance.now();
-  // Clean mode is the seat's own setting (anchors.clean_chat): the page asks
-  // for it, and the agent's switch says whether its thread reads that way.
-  const foldWorkingTurns = useInboxStore((st) => foldAsked && cleanChatOf((st as any).anchors, conversation?._id));
+  // Clean mode on a standing agent's thread is the seat's own setting
+  // (anchors.clean_chat), shown where the page asks for it. On any other
+  // session it is the session's switch, wherever its owner opens it.
+  const seatCleanChat = useInboxStore((st) => foldAsked && cleanChatOf((st as any).anchors, conversation?._id));
+  const cleanChatOn = sessionCleanChat(conversation, isOwner && !guest);
+  const foldWorkingTurns = seatCleanChat || cleanChatOn;
   const fallbackStickyContent = useMemo(() => stickyPromptContent(rawFallbackStickyContent), [rawFallbackStickyContent]);
   const containerRef = useRef<HTMLDivElement>(null);
   const [userScrolled, _setUserScrolled] = useState(false);
@@ -342,7 +362,10 @@ const ConversationViewInner = (
     (): ConversationDensity => initialDensity ?? (guest ? "condensed" : defaultDensity()),
     [guest, initialDensity]
   );
-  const [density, setDensityState] = useState<ConversationDensity>(resolveDefaultDensity);
+  const [pickedDensity, setDensityState] = useState<ConversationDensity>(resolveDefaultDensity);
+  // Clean chat is a view of its own: it draws the whole chat whatever density is
+  // picked, and the pick (whose controls rest meanwhile) is back once it is off.
+  const density: ConversationDensity = foldWorkingTurns ? "full" : pickedDensity;
   const setDensity = useCallback((d: ConversationDensity) => {
     setDensityState(d);
     if (conversation?._id) DENSITY_BY_CONVERSATION.set(conversation._id, d);
@@ -362,8 +385,7 @@ const ConversationViewInner = (
   // virtualizer (and its height cache keys) only ever sees the first three.
   const feedDensity: MessageFeedDensity = density === "condensed" || density === "compact" ? density : "full";
   const condensedFeed = feedDensity !== "full";
-  // Turn level folding is compact's own. Fold mode hides machine prompts but
-  // never a reply: every text the agent wrote stays on screen.
+  // Turn level folding is compact's own.
   const foldTurns = feedDensity === "compact";
   // Disclosure state for the condensed/compact feeds. Compact keys by TURN (the
   // first-assistant message id): opening expands the collapsed turn to full.
@@ -379,6 +401,7 @@ const ConversationViewInner = (
       return next;
     });
   }, []);
+  const [openReviews, setOpenReviews] = useState<ReadonlyMap<string, DecisionReview>>(() => new Map());
   const prevFeedDensityRef = useRef(feedDensity);
   if (prevFeedDensityRef.current !== feedDensity) {
     prevFeedDensityRef.current = feedDensity;
@@ -399,7 +422,7 @@ const ConversationViewInner = (
   // Defer non-critical Convex queries one macrotask past a conversation switch so the
   // message list paints before the cascade fires.
   const deferredQueriesEnabled = useDeferUntilSettled(conversation?._id);
-  const gitDiffData = useQueryNoThrow(
+  const gitDiffData = useStoredQuery(
     api.conversations.getConversationGitDiff,
     deferredQueriesEnabled && diffExpanded && convexConvId
       ? { conversation_id: convexConvId, ...shareTokenArg(convexConvId) }
@@ -483,6 +506,11 @@ const ConversationViewInner = (
   const jumpPendingRef = useRef<'start' | 'end' | null>(null);
   const setJumpPending = useCallback((v: 'start' | 'end' | null) => { jumpPendingRef.current = v; _setJumpPending(v); }, []);
   const jumpDirectionRef = useRef<'start' | 'end' | null>(null);
+  // The conversation's live end is not on screen: there is more below, or the
+  // rows are a window around a jump target, where nothing new arrives and a
+  // waiting plan takes no answer. The bottom button is the way back to it, so it
+  // stays even when that window reaches the last message.
+  const endIsElsewhere = !!hasMoreBelow || (!liveTail && !!onJumpToEnd);
   const isPaginatingRef = useRef(false);
   // Armed by a genuine user scroll-up (wheel/touch) and CONSUMED on each
   // older-page load. This is what keeps "scroll to the top → load older" from
@@ -511,13 +539,14 @@ const ConversationViewInner = (
   // while the page is in flight, so it holds where the reader is when the page
   // lands, not where they were when it was asked for.
   const pageAnchorRef = useRef<{ id: string; relTop: number; scrollHeight: number; scrollTop: number; dir: 'older' | 'newer'; until: number; loading?: boolean } | null>(null);
-  const paginationPropsRef = useRef({ hasMoreAbove: false, hasMoreBelow: false, isLoadingOlder: false, isLoadingNewer: false, onLoadOlder: undefined as (() => void) | undefined, onLoadNewer: undefined as (() => void) | undefined });
-  paginationPropsRef.current = { hasMoreAbove: !!hasMoreAbove, hasMoreBelow: !!hasMoreBelow, isLoadingOlder: !!isLoadingOlder, isLoadingNewer: !!isLoadingNewer, onLoadOlder, onLoadNewer };
+  const paginationPropsRef = useRef({ hasMoreAbove: false, hasMoreBelow: false, isLoadingOlder: false, olderFailed: false, isLoadingNewer: false, onLoadOlder: undefined as (() => void) | undefined, onLoadNewer: undefined as (() => void) | undefined });
+  paginationPropsRef.current = { hasMoreAbove: !!hasMoreAbove, hasMoreBelow: !!hasMoreBelow, isLoadingOlder: !!isLoadingOlder, olderFailed: !!olderFailed, isLoadingNewer: !!isLoadingNewer, onLoadOlder, onLoadNewer };
   const scrollCtxRef = useRef({ messageCount: 0, messagesLen: 0, timelineLen: 0, loadedStartIndex: 0 });
   const knownItemIdsRef = useRef<Set<string>>(new Set());
   const newItemIdsRef = useRef<Set<string>>(new Set());
   const mountTimeRef = useRef(Date.now());
   const [shareSelectionMode, setShareSelectionMode] = useState(false);
+  useTapMessageActions(containerRef, !shareSelectionMode);
   const [selectedMessageIds, setSelectedMessageIds] = useState<Set<string>>(new Set());
   const [isCreatingShareLink, setIsCreatingShareLink] = useState(false);
   const [shareIncludeConversation, setShareIncludeConversation] = useState(false);
@@ -588,6 +617,7 @@ const ConversationViewInner = (
     setIsNearBottom(true);
     setDensityState((conversation?._id && DENSITY_BY_CONVERSATION.get(conversation._id)) || resolveDefaultDensity());
     setExpandedGroups(new Set());
+    setOpenReviews(new Map());
     setDiffExpanded(false);
     setShowThinking(false);
     setHighlightedMessageId(null);
@@ -667,6 +697,12 @@ const ConversationViewInner = (
 
   const { user: currentUser } = useCurrentUser();
   const effectiveIsOwner = isOwner;
+  const headerPinsOn = useWorkspaceFeature("org");
+  const headerPinned = useInboxStore((s) => !!conversation?._id && isHeaderPinned(s, "session", String(conversation._id)));
+  const huddleWithSession = () => { const roomKey = sessionRoomKey(String(conversation!._id)); void import("../lib/calls/huddleStart").then((m) => m.requestHuddleStart({ roomKey, hint: "Talk to this session — what you say reaches the agent as you speak" })); };
+  // Its name, a pin and a label are any teammate's to set, not only its owner's.
+  const canAnnotate = !guest && !!conversation && (isOwner || sessionVerbAccess(null, conversation as any, currentUser?._id ? String(currentUser._id) : null).annotate);
+  const sessionPinned = useInboxStore((s) => !!conversation?._id && isSessionPinned(s, String(conversation._id)));
   // The session's own questions (AskUserQuestion, plan approval) are answered
   // by the runner's daemon: their controls are live only for the people the
   // server lets command it (commandsSession), never for a team viewer.
@@ -717,6 +753,9 @@ const ConversationViewInner = (
   // scroll affordances left so nothing hides under the panel.
   // A host that docks the rail itself makes room for it outside this view.
   const commentRailW = useInboxStore((s) => (conversation && hostsCommentRail ? s.commentRailWidth[conversation._id] ?? 0 : 0));
+  // The overview takes the same edge when the comments do not hold it.
+  const [overviewW, setOverviewW] = useState(0);
+  const rightRailW = commentRailW || overviewW;
   // Pipe this conversation's comment thread into the inbox cache once; the dock
   // and the inline per-message threads all read from the store.
   useConversationCommentsSync(conversation?._id?.toString());
@@ -920,7 +959,7 @@ const ConversationViewInner = (
       preloadForkSessions(conversation.fork_siblings as ForkChild[], conversation.forked_from?.toString());
     }
     const ffd = conversation?.forked_from_details;
-    if (ffd?.conversation_id) {
+    if (ffd?.conversation_id && ffd.inbox_dismissed_at !== undefined) {
       // Pass the triage fields through: a stashed/dismissed parent must seed
       // as such, or it flashes into the inbox as an active card at boot.
       preloadForkSessions([{
@@ -1055,7 +1094,7 @@ const ConversationViewInner = (
   const [mapDrill, setMapDrill] = useState<string | null>(null);
 
   const timelineRef = useRef<any[]>([]);
-  // "Send and stash" outside the inbox queue (the conversation page, a stage
+  // "Send and hide" outside the inbox queue (the conversation page, a stage
   // pane): the queue passes its own handler with its advance logic; here the
   // viewer's own session simply hides after the send. Guests and non-owners
   // can't triage, so they get no button.
@@ -1083,14 +1122,17 @@ const ConversationViewInner = (
   // heartbeat churn never re-renders this.
   const rowLastUser = useInboxStore((s) => s.sessions[pendingConvId]?.last_user_message ?? null);
   const rowStartedAt = useInboxStore((s) => s.sessions[pendingConvId]?.started_at ?? null);
+  const rowHasPending = useInboxStore((s) => !!s.sessions[pendingConvId]?.has_pending);
+  const firstSendOnItsWay = firstMessageOnItsWay(conversation && { message_count: conversation.message_count, has_pending: rowHasPending });
   const provisionalUserRow = useMemo(
     () => provisionalLastUserRow(pendingConvId, conversation ? {
       last_user_message: rowLastUser,
       message_count: conversation.message_count,
       started_at: rowStartedAt,
+      has_pending: rowHasPending,
       fork_status: conversation.fork_status,
     } : null, messages.length),
-    [pendingConvId, rowLastUser, rowStartedAt, conversation?.message_count, conversation?.fork_status, messages.length, !!conversation],
+    [pendingConvId, rowLastUser, rowStartedAt, rowHasPending, conversation?.message_count, conversation?.fork_status, messages.length, !!conversation],
   );
   // Slack-style "New" divider anchor: "seen up to" advances only when you leave
   // a session, so it holds steady for the whole visit. Everything strictly after
@@ -1136,6 +1178,9 @@ const ConversationViewInner = (
       conversationExternalEvents,
       { hasMoreAbove, hasMoreBelow },
     ) as TimelineItem[];
+    // An ordinary read has nothing to merge. Avoid normalizing every loaded
+    // user message just to discover that both pending sources are empty.
+    if (pendingMsgs.length === 0 && !serverPending && !provisionalUserRow) return base;
     // Guaranteed render: append any pending messages not already in the timeline.
     // This is the ONLY merge point — the store never mixes pending into messages[].
     const seen = new Set<string>();
@@ -1150,7 +1195,7 @@ const ConversationViewInner = (
         const m = item.data as any;
         seen.add(m._id);
         if (m.client_id) seen.add(m.client_id);
-        if (m.role === 'user' && m.content) said(m.content, m.timestamp);
+        if (echoesByWords(m)) said(m.content, m.timestamp);
         if (!m._isOptimistic && !m._isQueued && !m._isFailed && m.timestamp > newestServerTs) newestServerTs = m.timestamp;
       }
     }
@@ -1166,7 +1211,7 @@ const ConversationViewInner = (
       return true;
     });
     for (const m of toAdd) if (m.content) said(m.content, m.timestamp);
-    // Server-side pending rows: every queued message, whichever device or CLI sent it
+    // Server-side pending rows: every waiting message, whichever device or CLI sent it
     // (serverPendingBubbles).
     toAdd.push(...serverPendingBubbles(serverPending, { seen, seenContent, local: toAdd, newestServerTs, atLiveTail: !hasMoreBelow, normalize: normalizePendingContent }));
     // Nothing of this transcript is in the window yet (a send made from another
@@ -1219,22 +1264,6 @@ const ConversationViewInner = (
   timelineRef.current = timeline;
   scrollCtxRef.current = { messageCount: conversation?.message_count || messages.length, messagesLen: messages.length, timelineLen: timeline.length, loadedStartIndex: conversation?.loaded_start_index ?? 0 };
 
-  // One card per workflow run: fork copies and transcript round-trips can leave
-  // several messages carrying the same run anchor (with or without the
-  // workflow_event subtype). The first occurrence owns the card; the rest
-  // render nothing.
-  const wfRunCardOwner = useMemo(() => {
-    const owner = new Map<string, string>();
-    for (const item of timeline) {
-      if (item.type !== 'message') continue;
-      const m = item.data as Message;
-      if (m.role !== 'assistant') continue;
-      const ev = parseWorkflowEventContent(m.content);
-      if (ev?.__wf === 'workflow_run' && ev.run_id && !owner.has(ev.run_id)) owner.set(ev.run_id, m._id);
-    }
-    return owner;
-  }, [timeline]);
-
   // Index of the first timeline item that arrived while you were away — newer
   // than your last leave (`unreadAnchorAt`) but no newer than your last focus
   // (`enteredAt`). The "New" divider renders above this row; -1 = nothing new
@@ -1259,6 +1288,7 @@ const ConversationViewInner = (
   const ownersApi = useOwnersFromStore(pendingConvId);
   // The owners model's read (session_owners): fed while open.
   useSyncSessionOwners(pendingConvId);
+  useSyncOpenSessionLiveness(pendingConvId);
   // The owners menu as a sheet, from the session menu on a narrow header.
   const [ownersSheetOpen, setOwnersSheetOpen] = useState(false);
   const handoffMeId = ownersApi.currentUser?._id?.toString?.();
@@ -1388,7 +1418,12 @@ const ConversationViewInner = (
       });
     }
   }, [handleForkFromMessage, conversation, effectiveIsOwner, convCommand, convexConvId]);
-  const { userMsgKindMap, turnAggregates, cleanRows, awaitingReplyTo, commandExpansionMap, nudgeRuns, isThinking, isWaitingForResponse } = useTimelineTurns({ messages, conversation, hasMoreAbove, timeline: messageTimeline, messageAuthors, hasMoreBelow, foldWorkingTurns });
+  const { userMsgKindMap, turnAggregates, cleanRows, awaitingReplyTo, commandExpansionMap, hiddenRows, nudgeRuns, passRuns, isThinking, isWaitingForResponse } = useTimelineTurns({ messages, conversation, hasMoreAbove, timeline: messageTimeline, messageAuthors, hasMoreBelow, foldWorkingTurns });
+  const { getPreviousNonToolResultMessage, nextMessage, retryFold, isRecoveryContinue, drawsNothing, gitRuns } = useRowVisibility({
+    timeline, agentType: conversation?.agent_type, userMsgKindMap, turnAggregates, cleanRows, hiddenRows, nudgeRuns, passRuns, foldWorkingTurns, feedDensity, foldTurns, expandedGroups, showThinking, runLoaded: !!workflowRun,
+  });
+  // How a jump finds the row that stands for a folded message (jumpRowForMessage).
+  const jumpAggregates = useMemo(() => ({ ...turnAggregates, nudgeHeadOf: nudgeRuns.headOf, passRuns }), [turnAggregates, nudgeRuns, passRuns]);
   // The fork chips' origin line: named by its next prompt after the fork point
   // and sized by its messages since, or, in a clean thread, by what that
   // thread draws there (cleanMainLines).
@@ -1752,28 +1787,39 @@ const ConversationViewInner = (
   // styles never reuses the other style's measurements.
   const rowDensityKey = useCallback((index: number): string => {
     const base = `${foldWorkingTurns ? `${feedDensity}:fold` : feedDensity}${modernStyle ? ":m" : ""}`;
-    if (feedDensity === "full") return base;
     const item = timeline[index];
+    if (item && isGitItem(item)) {
+      const id = item.data._id;
+      const drawn = gitRuns.folded.has(id) ? "folded" : !gitRuns.runs.has(id) ? "one" : expandedGroups.has(id) ? "e" : "c";
+      return `${base}:${drawn}`;
+    }
+    if (feedDensity === "full") return base;
     if (item?.type !== "message") return base;
     const msg = item.data as Message;
-    const groupKey = foldTurns ? turnAggregates.turnKeyOf.get(msg._id) : msg._id;
+    const groupKey = passRuns.headOf.get(msg._id) ?? (foldTurns ? turnAggregates.turnKeyOf.get(msg._id) : msg._id);
     const expanded = groupKey ? expandedGroups.has(groupKey) : false;
     return `${base}:${expanded ? "e" : "c"}`;
-  }, [feedDensity, foldWorkingTurns, foldTurns, timeline, turnAggregates, expandedGroups, modernStyle]);
+  }, [feedDensity, foldWorkingTurns, foldTurns, timeline, turnAggregates, gitRuns, passRuns, expandedGroups, modernStyle]);
 
   const estimateUncachedSize = useCallback((index: number) => {
     const item = timeline[index];
     if (!item) return 100;
 
-    if (item.type === 'commit') return 80;
     // A git event is one line plus its pill row. Everything below this point
     // reads item.data as a Message, so a non-message type must return here.
-    if (item.type === 'external_event') return 44;
-    if (item.type === 'pull_request') return 120;
+    if (isGitItem(item)) {
+      const id = item.data._id;
+      if (gitRuns.folded.has(id)) return 0;
+      const run = gitRuns.runs.get(id);
+      if (!run) return item.type === 'commit' ? 80 : item.type === 'pull_request' ? 120 : 44;
+      return expandedGroups.has(id) ? 36 + run.events.length * 44 : 36;
+    }
     // The reply being written: an assistant text row.
     if (item.type === 'reply_stream') return 200;
 
     const msg = item.data as Message;
+    const passHead = passRuns.headOf.get(msg._id);
+    if (passHead && (!expandedGroups.has(passHead) || passRuns.replies.has(msg._id))) return passHead === msg._id ? 28 : 0;
     if (cleanRows && msg.role === "assistant") return cleanRows.has(msg._id) ? 120 : 0;
     if (cleanRows && msg.role === "system" && !cleanKeepsSystemRow(msg.content, msg.subtype)) return 0;
     // Compact: a collapsed turn is one card on the first assistant message; the
@@ -1822,6 +1868,7 @@ const ConversationViewInner = (
         case 'scheduled_task': return 56;
         case 'goal_round': return 44;
         case 'role_brief': return 44;
+        case 'task_wait': return 100;
         case 'workflow_frame': return kind.frame === 'user request' ? 44 : 100;
         case 'teammate_events': return 80;
         case 'task_prompt': return 0;
@@ -1842,7 +1889,7 @@ const ConversationViewInner = (
       return 200;
     }
     return 40;
-  }, [timeline, feedDensity, foldTurns, foldWorkingTurns, cleanRows, userMsgKindMap, commandExpansionMap, nudgeRuns, turnAggregates, expandedGroups]);
+  }, [timeline, feedDensity, foldTurns, foldWorkingTurns, cleanRows, userMsgKindMap, commandExpansionMap, nudgeRuns, gitRuns, passRuns, turnAggregates, expandedGroups]);
 
   const estimateSize = useCallback((index: number) => {
     const estimate = estimateUncachedSize(index);
@@ -1996,10 +2043,9 @@ const ConversationViewInner = (
     const first = items[0], last = items[items.length - 1];
     mountedRowsRef.current = first && last ? { firstIndex: first.index, start: first.start, lastIndex: last.index, end: last.end } : null;
   });
-  useMountEffect(() => () => holdRef.current?.release());
-  // ConversationView stays mounted across switches: the previous
-  // conversation's pending target must not pull the next one.
-  useWatchEffect(() => () => holdRef.current?.release(), [conversation?._id]);
+  // Release the previous session's hold before the next layout effect pins
+  // the destination. A passive cleanup would cancel that new hold instead.
+  useLayoutEffect(() => () => holdRef.current?.release(), [stableConvKey]);
 
   const rowLayoutsRef = useRef(new Map<string | number, string>());
   useLayoutEffect(() => {
@@ -2040,32 +2086,22 @@ const ConversationViewInner = (
   // resize leaves scrollTop alone. Every other row follows the rule in
   // shouldAdjustScrollForResize (the library rule minus its scroll-direction
   // clause — see there for why).
-  const scrollHoldRef = useRef<{ key: string | number; until: number } | null>(null);
-  // An inline reveal band is the same case: it opens under the reference the
-  // reader just clicked, so its row's growth (and its fold on close) is below
-  // the visible point and must never move the conversation. The row holding
-  // the open band is held while it is open, and for a moment after it closes
-  // while the row settles back.
-  const openReveal = useOpenReveal();
-  const revealRowRef = useRef<{ key: string; until: number } | null>(null);
-  // Like a receipt toggle, opening one latches userScrolled too, so a band
-  // opened near the tail is never re-pinned to the bottom.
-  useLayoutEffect(() => {
-    const anchor = openReveal?.anchor;
-    const key = anchor && containerRef.current?.contains(anchor) ? anchor.closest<HTMLElement>("[data-vkey]")?.dataset.vkey : undefined;
-    if (key) {
-      revealRowRef.current = { key, until: Infinity };
-      setUserScrolled(true);
-    } else if (revealRowRef.current) {
-      revealRowRef.current = { ...revealRowRef.current, until: Date.now() + 800 };
-    }
-  }, [openReveal, setUserScrolled]);
+  const { scrollHoldRef, revealRowRef } = useTranscriptRowHolds(containerRef, setUserScrolled);
   // A reply being written grows at its bottom, below anything a reader inside
   // it is looking at, so its row is held for as long as it is drawn: scrolled
   // up, nothing on screen moves; at the bottom, anchorTo:'end' keeps the view
   // pinned as it grows.
   const replyStreamKeyRef = useRef<string | null>(null);
   replyStreamKeyRef.current = replyStream?.key ?? null;
+  // An open decision review grows under its bar for as long as its reports
+  // load. While the bar is on screen that growth is below it, so the row is
+  // held; once the reader is past the bar the usual rule keeps their place.
+  const reviewBarOnScreen = (key: string | number | bigint) => {
+    const sc = containerRef.current;
+    if (!sc || openReviews.size === 0) return false;
+    const bar = virtualizer.elementsCache.get(key)?.querySelector("[data-message-decision-review][data-open]");
+    return !!bar && bar.getBoundingClientRect().bottom > sc.getBoundingClientRect().top;
+  };
   adjustScrollForResizeRule(virtualizer, (key) => {
     const hold = scrollHoldRef.current;
     const revealRow = revealRowRef.current;
@@ -2073,41 +2109,30 @@ const ConversationViewInner = (
     return (!!hold && key === hold.key && Date.now() < hold.until)
       || (!!revealRow && String(key) === revealRow.key && Date.now() < revealRow.until)
       || (replyStreamKeyRef.current !== null && String(key) === replyStreamKeyRef.current)
-      || (!!taken && String(key) === taken.key && Date.now() < taken.until);
+      || (!!taken && String(key) === taken.key && Date.now() < taken.until)
+      || reviewBarOnScreen(key);
   });
   const rowLookupRef = useRef({ timeline, getItemKey });
   rowLookupRef.current = { timeline, getItemKey };
-  const toggleReceipt = useCallback((ownerId: string) => {
+  const holdRow = useCallback((ownerId: string) => {
     const { timeline: tl, getItemKey: keyOf } = rowLookupRef.current;
-    const index = tl.findIndex((it) => it.type === "message" && (it.data as Message)._id === ownerId);
+    const index = tl.findIndex((it) => (it.type === "message" || isGitItem(it)) && it.data._id === ownerId);
     if (index >= 0) scrollHoldRef.current = { key: keyOf(index), until: Date.now() + 800 };
     setUserScrolled(true);
+  }, [setUserScrolled]);
+  const toggleReceipt = useCallback((ownerId: string) => {
+    holdRow(ownerId);
     toggleGroup(ownerId);
-  }, [toggleGroup, setUserScrolled]);
-  // A resize grip (HeightGrip) drags the bottom edge of a frame in a row: the
-  // row is held while it is dragged, so its growth never shifts the rows on
-  // screen, and the tail unpins, so the bottom follows the pointer instead of
-  // the frame climbing away from it.
-  useMountEffect(() => {
-    const sc = containerRef.current;
-    if (!sc) return;
-    const onDown = (e: PointerEvent) => {
-      const grip = (e.target as Element | null)?.closest?.(".height-grip");
-      const key = grip?.closest<HTMLElement>("[data-vkey]")?.dataset.vkey;
-      if (!key) return;
-      scrollHoldRef.current = { key, until: Infinity };
-      setUserScrolled(true);
-      const release = () => {
-        window.removeEventListener("pointerup", release, true);
-        window.removeEventListener("pointercancel", release, true);
-        if (scrollHoldRef.current?.key === key) scrollHoldRef.current = { key, until: Date.now() + 800 };
-      };
-      window.addEventListener("pointerup", release, true);
-      window.addEventListener("pointercancel", release, true);
-    };
-    sc.addEventListener("pointerdown", onDown, true);
-    return () => sc.removeEventListener("pointerdown", onDown, true);
-  });
+  }, [toggleGroup, holdRow]);
+  const setReview = useCallback((messageId: string, review: DecisionReview | null) => {
+    holdRow(messageId);
+    setOpenReviews((prev) => {
+      const next = new Map(prev);
+      if (review) next.set(messageId, review); else next.delete(messageId);
+      return next;
+    });
+  }, [holdRow]);
+  const decisionReviews = useMemo(() => ({ open: openReviews, set: setReview }), [openReviews, setReview]);
 
   // Size-drift self-heal. If a measurement ever landed under the wrong key
   // (see the attribution guard in measureElement) — or a row changed height
@@ -2330,7 +2355,7 @@ const ConversationViewInner = (
     if (!useInboxStore.getState().sessions[targetId]) {
       if (convId === null) {
         const ffd = conversation?.forked_from_details;
-        if (ffd?.conversation_id) preloadForkSessions([{
+        if (ffd?.conversation_id && ffd.inbox_dismissed_at !== undefined) preloadForkSessions([{
           _id: ffd.conversation_id.toString(),
           title: ffd.title || "Parent session",
           inbox_dismissed_at: ffd.inbox_dismissed_at,
@@ -2689,12 +2714,11 @@ const ConversationViewInner = (
   const scrollToMessageById = useCallback((messageId: string, timestamp?: number) => {
     // Open whatever group hides the message: walk the jump until nothing more
     // needs opening, and open it all at once.
-    const aggregates = { ...turnAggregates, nudgeHeadOf: nudgeRuns.headOf };
     const opened = new Set(expandedGroups);
-    let jump = jumpRowForMessage(messageId, feedDensity, aggregates);
+    let jump = jumpRowForMessage(messageId, feedDensity, jumpAggregates);
     while (jump.expandKey && !opened.has(jump.expandKey)) {
       opened.add(jump.expandKey);
-      jump = jumpRowForMessage(messageId, feedDensity, aggregates);
+      jump = jumpRowForMessage(messageId, feedDensity, jumpAggregates);
     }
     if (opened.size !== expandedGroups.size) setExpandedGroups((prev) => new Set([...prev, ...opened]));
     const itemIndex = timeline.findIndex(item =>
@@ -2710,7 +2734,7 @@ const ConversationViewInner = (
       // A known timestamp lets the jump fetch its window straight away.
       useInboxStore.getState().requestNavigate(conversation._id, { scrollToMessageId: messageId, scrollToMessageTimestamp: timestamp ?? null });
     }
-  }, [timeline, virtualizer, conversation?._id, feedDensity, turnAggregates, nudgeRuns, expandedGroups]);
+  }, [timeline, virtualizer, conversation?._id, feedDensity, jumpAggregates, expandedGroups]);
 
   useImperativeHandle(ref, () => ({
     scrollToMessage: scrollToMessageById,
@@ -2949,7 +2973,9 @@ const ConversationViewInner = (
     if (!shouldLoadOlder({
       underfilled,
       nearTop: sc.scrollTop < TOP_LOAD_TRIGGER_PX,
-      userScrolled: userScrolledRef.current,
+      // A failed read is asked for again by a gesture, one for one.
+      userScrolled: pp.olderFailed ? loadOlderArmedRef.current : userScrolledRef.current,
+      failed: pp.olderFailed,
       hasMoreAbove: pp.hasMoreAbove,
       isLoadingOlder: pp.isLoadingOlder,
       isLoadingNewer: pp.isLoadingNewer,
@@ -3315,8 +3341,18 @@ const ConversationViewInner = (
       setUserScrolled(true);
       const item = timeline[itemIndex];
       const msgId = item.type === 'message' ? item.data._id : null;
+      // A commit folded into a git row: open the row, then find its card inside.
+      const run = item.type === 'commit' ? [...gitRuns.runs].find(([, r]) => r.events.some((e) => e._id === item.data._id))?.[0] : undefined;
+      if (run) setExpandedGroups((prev) => (prev.has(run) ? prev : new Set(prev).add(run)));
+      const showCard = (tries: number) => {
+        const card = containerRef.current?.querySelector(`#${CSS.escape(targetId)}`);
+        if (card) card.scrollIntoView({ block: "center" });
+        else if (tries < 16) setTimeout(() => showCard(tries + 1), 100);
+      };
       setTimeout(() => {
-        virtualizer.scrollToIndex(itemIndex, { align: "center", behavior: "smooth" });
+        const row = run ? timeline.findIndex((i) => i.data._id === run) : itemIndex;
+        virtualizer.scrollToIndex(row, { align: "center", behavior: run ? "auto" : "smooth" });
+        if (run) showCard(0);
         if (msgId) {
           setHighlightedMessageId(msgId);
           setTimeout(() => setHighlightedMessageId(null), 3000);
@@ -3324,7 +3360,7 @@ const ConversationViewInner = (
         history.replaceState(null, "", window.location.pathname + window.location.search);
       }, 100);
     }
-  }, [timeline, virtualizer, targetMessageId]);
+  }, [timeline, virtualizer, targetMessageId, gitRuns, setUserScrolled]);
 
   useWatchEffect(() => {
     scrollToHash();
@@ -3351,7 +3387,7 @@ const ConversationViewInner = (
       const hit = pendingHitRef.current;
       const container = containerRef.current;
       if (!hit || !container) return;
-      const jump = jumpRowForMessage(hit.messageId, feedDensity, { ...turnAggregates, nudgeHeadOf: nudgeRuns.headOf });
+      const jump = jumpRowForMessage(hit.messageId, feedDensity, jumpAggregates);
       const rowIndex = timeline.findIndex((item) => item.type === 'message' && item.data._id === jump.scrollToId);
       // The virtualizer's wrapper, not `#msg-<id>`: command cards, plan and
       // skill blocks and system rows carry no message id, but their marks
@@ -3450,9 +3486,9 @@ const ConversationViewInner = (
   // message that re-rendered, comes back with plain marks.
   const activeRowIndex = useMemo(() => {
     if (!activeHit) return -1;
-    const rowId = jumpRowForMessage(activeHit.messageId, feedDensity, { ...turnAggregates, nudgeHeadOf: nudgeRuns.headOf }).scrollToId;
+    const rowId = jumpRowForMessage(activeHit.messageId, feedDensity, jumpAggregates).scrollToId;
     return timeline.findIndex((item) => item.type === 'message' && item.data._id === rowId);
-  }, [activeHit, timeline, feedDensity, turnAggregates, nudgeRuns]);
+  }, [activeHit, timeline, feedDensity, jumpAggregates]);
   useWatchEffect(() => {
     const container = containerRef.current;
     if (!activeHit || activeRowIndex < 0 || !container) return;
@@ -3466,7 +3502,7 @@ const ConversationViewInner = (
       return;
     }
 
-    const jump = jumpRowForMessage(targetMessageId, feedDensity, { ...turnAggregates, nudgeHeadOf: nudgeRuns.headOf });
+    const jump = jumpRowForMessage(targetMessageId, feedDensity, jumpAggregates);
     // A target folded inside a turn or a receipt group opens its group, and
     // the settle below lands on the row in the same pass: the row exists
     // folded too, the opening only grows what sits under its head, and the
@@ -3518,7 +3554,7 @@ const ConversationViewInner = (
         },
       });
     }
-  }, [targetMessageId, targetNonce, timeline, getItemKey, virtualizer, feedDensity, turnAggregates, expandedGroups, nudgeRuns]);
+  }, [targetMessageId, targetNonce, timeline, getItemKey, virtualizer, feedDensity, jumpAggregates, expandedGroups]);
 
   // Land a branch switch scroll-stable: once the target conversation renders,
   // find the fork-point message (same message_uuid — fork copies preserve it)
@@ -3572,15 +3608,15 @@ const ConversationViewInner = (
   // handler, and every tooltip / help-panel mention all read from one definition —
   // rebind 'conv.cycleDensity' once and the binding and its docs move together.
   usePaneShortcutAction('conv.cycleDensity', useCallback(() => {
-    setDensity(FEED_DENSITY_CYCLE[(FEED_DENSITY_CYCLE.indexOf(feedDensity) + 1) % FEED_DENSITY_CYCLE.length]);
-  }, [feedDensity, setDensity]));
+    if (!foldWorkingTurns) setDensity(FEED_DENSITY_CYCLE[(FEED_DENSITY_CYCLE.indexOf(feedDensity) + 1) % FEED_DENSITY_CYCLE.length]);
+  }, [feedDensity, foldWorkingTurns, setDensity]));
 
   // A hosted conversation is called by the hosted rule (its ask until the
   // assistant names it), so a turn that failed before naming it never reads
   // "New Session".
   const title = isHostedAgentType(conversation?.agent_type)
     ? hostedTitle(conversation as any, null, () => firstUserPromptOf(messages)) || conversationTitle(null)
-    : cleanTitle(conversation?.title || "New Session");
+    : cleanTitle(conversation?.title || untitledSessionName({}, firstUserPromptOf(messages)) || "New Session");
   const truncatedTitle = title.length > 60 ? title.slice(0, 57) + "..." : title;
   const latestMessageTimestamp = useMemo(() => {
     for (let i = timeline.length - 1; i >= 0; i--) {
@@ -3760,19 +3796,31 @@ const ConversationViewInner = (
   // A session with an agent process of its own (not a cloud agent's): the one a restart or a resume command reaches.
   // A share guest has no machine for a resume command to run on, and the hosted assistant has no process at all.
   const hasLocalAgent = !guest && !!conversation?.session_id && !cloudAgentActions.cloud && !isHostedAgentType(conversation?.agent_type);
-  const { turnRunning: headerTurnRunning, stopTurn: stopTurnFromHeader, canForceStop, requestForceStop, dialogs: stopDialogs } = useSessionStopControls({ conversationId: conversation?._id, title: truncatedTitle || "This session", owner: !!isOwner && hasLocalAgent, canEscape: !!effectiveIsOwner && hasLocalAgent, active: conversation?.status === "active", agentStatus: managedSession?.agent_status, disconnected: isSessionDisconnected, isThinking, isConversationLive, sendEscape: handleSendEscape });
+  const { turnRunning: headerTurnRunning, stopTurn: stopTurnFromHeader, canFinish, requestDone, dialogs: stopDialogs } = useSessionStopControls({ conversationId: conversation?._id, owner: !!isOwner && hasLocalAgent, canEscape: !!effectiveIsOwner && hasLocalAgent, active: conversation?.status === "active", agentStatus: managedSession?.agent_status, disconnected: isSessionDisconnected, isThinking, isConversationLive, sendEscape: handleSendEscape });
+  const knownPrIds = useKnownPullRequestIds(codeRepository, messages as any, pullRequests, linkedPullRequests, transcriptOutcomes);
+  const { globalToolResultMap, globalImageMap, globalFileMap, filePathBase, filePathCtx } = useToolResultMaps({ conversation, codeRepository, pullRequestIds: knownPrIds, foreign: !effectiveIsOwner || guest });
+  const t = useT();
+  const cleanChatOffered = canSetCleanChat(conversation, isOwner && !guest);
+  const toggleCleanChat = () => { if (conversation?._id) useInboxStore.getState().setSessionCleanChat(String(conversation._id), !cleanChatOn); };
   usePaletteSessionCommands(conversation?._id, [
     { key: "view_stop", label: "Stop turn", icon: PaletteStop, available: headerTurnRunning, run: stopTurnFromHeader },
-    { key: "view_force_stop", label: "Force stop…", icon: PaletteStop, available: canForceStop, run: requestForceStop },
     ...cloudAgentActions.palette,
     { key: "view_restart", label: "Restart session", icon: PaletteRestart, available: !!isOwner && hasLocalAgent, run: handleRestartSession },
     { key: "view_profile_pin", label: conversation?.profile_pinned_at ? "Unpin from public profile" : "Pin to public profile", icon: PalettePin, available: !!isOwner, run: togglePublicProfilePin },
+    { key: "view_header_pin", label: headerPinned ? "Unpin from header" : "Pin to header", icon: headerPinned ? PinOff : PalettePin, available: headerPinsOn && !guest, run: () => toggleHeaderPin("session", String(conversation!._id)) },
+    { key: "view_huddle", label: "Huddle with this session", icon: Headphones, available: !guest && callsAvailable, run: huddleWithSession },
+    { key: "view_owners", label: "Owners…", icon: Users, available: !guest && ownersModel, run: () => setOwnersSheetOpen(true) },
+    { key: "view_editor", label: "Open project in editor", icon: FolderTree, available: !guest && !!filePathBase, run: () => openInEditor({ path: filePathBase!, ctx: filePathCtx }) },
+    { key: "view_handed_from", label: "Open the session this was handed off from", icon: ArrowRightLeft, available: !guest && !!handedOffFrom, run: () => navigateToSession(handedOffFrom!.conversation_id) },
+    { key: "view_handed_to", label: "Open the session this continued in", icon: ArrowRightLeft, available: !guest && !!handedOffTo, run: () => navigateToSession(handedOffTo!.conversation_id) },
+    { key: "view_forked_from", label: "Open the session this was forked from", icon: PaletteBranch, available: !guest && !!conversation?.forked_from_details, run: () => navigateToSession(conversation!.forked_from_details!.conversation_id) },
     { key: "view_copy_all", label: "Copy all messages", icon: PaletteCopy, run: handleCopyAll },
     { key: "view_resume_claude", label: "Copy Claude resume command", icon: PaletteCopy, available: hasLocalAgent, run: () => { void handleCopyResumeCommand("claude"); } },
     { key: "view_resume_codex", label: "Copy Codex resume command", icon: PaletteCopy, available: hasLocalAgent, run: () => { void handleCopyResumeCommand("codex"); } },
     { key: "view_tmux", label: "Copy tmux attach command", icon: PaletteCopy, available: !!managedSession?.tmux_session, run: copyTmuxAttach },
     { key: "view_ask", label: "Ask this session…", icon: PaletteAsk, shortcutAction: "conv.ask", available: !guest, run: openAskPanel },
     { key: "view_search", label: "Search in conversation", icon: PaletteSearch, run: () => { setIsLocalSearchOpen(true); setLocalSearchQuery(""); setTimeout(() => localSearchInputRef.current?.focus(), 0); } },
+    { key: "view_clean_chat", label: cleanChatOn ? t("Turn off clean chat") : t("Turn on clean chat"), icon: PaletteChat, available: cleanChatOffered, run: toggleCleanChat },
     { key: "view_thinking", label: showThinking ? "Hide thinking" : "Show thinking", icon: PaletteEye, shortcutAction: "conv.toggleThinking", available: hasAnyThinking, run: () => setShowThinking(s => !s) },
     { key: "view_context", label: showSessionContext ? "Hide schedule and plan" : "Show schedule and plan", icon: PaletteEye, available: minimalStyle, run: () => updateUI({ show_session_context: !showSessionContext }) },
     { key: "view_sticky", label: stickyDisabled ? "Enable sticky headers" : "Disable sticky headers", icon: PalettePin, run: () => { updateUI({ sticky_headers_disabled: !stickyDisabled }); setStickyMsgVisible(false); setActiveStickyMsg(null); } },
@@ -3780,32 +3828,15 @@ const ConversationViewInner = (
     { key: "view_history", label: "Browse commit history", icon: PaletteBranch, available: !!codeRepository, run: () => { if (codeRepository) codeRouter.push(repoCommitsHref(codeRepository, conversation?.git_branch || "HEAD")); } },
     { key: "view_diff", label: diffExpanded ? "Hide git diff" : "Show git diff", icon: PaletteBranch, available: !!conversation?.git_branch, run: () => setDiffExpanded(s => !s) },
     { key: "view_branches", label: "Branch map", icon: PaletteBranch, shortcutAction: "conv.toggleTree", available: !!isOwner, run: toggleMap },
-    { key: "view_density", label: "Cycle message density", icon: PaletteRows, shortcutAction: "conv.cycleDensity", run: () => setDensity(DENSITY_OPTIONS[(DENSITY_OPTIONS.findIndex(o => o.value === density) + 1) % DENSITY_OPTIONS.length].value) },
+    { key: "view_density", label: "Cycle message density", icon: PaletteRows, shortcutAction: "conv.cycleDensity", available: !foldWorkingTurns, run: () => setDensity(DENSITY_OPTIONS[(DENSITY_OPTIONS.findIndex(o => o.value === density) + 1) % DENSITY_OPTIONS.length].value) },
   ]);
-  const knownPrIdsRaw = useMemo(
-    () => knownPullRequestIds(codeRepository, messages as any, [...pullRequests, ...linkedPullRequests], transcriptOutcomes.prRefs),
-    [codeRepository, messages, pullRequests, linkedPullRequests, transcriptOutcomes],
-  );
-  // Same members, same set: a streamed message that named no new pull request
-  // keeps the context value, so every markdown block below does not re-render.
-  const knownPrIdsRef = useRef(knownPrIdsRaw);
-  if (knownPrIdsRef.current !== knownPrIdsRaw && (knownPrIdsRef.current.size !== knownPrIdsRaw.size || [...knownPrIdsRaw].some((id) => !knownPrIdsRef.current.has(id)))) {
-    knownPrIdsRef.current = knownPrIdsRaw;
-  }
-  const { globalToolResultMap, globalImageMap, globalFileMap, filePathBase, filePathCtx } = useToolResultMaps({ conversation, codeRepository, pullRequestIds: knownPrIdsRef.current, foreign: !effectiveIsOwner || guest });
   // What this transcript is nested in, plus itself: the bound a reveal band
   // in it checks before showing a conversation (lib/revealHost).
   const revealAncestry = useRevealAncestryWith(conversation?._id ?? "");
   const inRevealBand = useContext(RevealInBandCtx);
-  // Inside a reveal band the transcript is the point: the composer waits
-  // behind a small button until the reader means to write (or a draft exists).
-  const [bandComposerOpen, setBandComposerOpen] = useState(() => !!conversation?.draft_message);
-  const focusBandComposerRef = useRef(false);
-  useLayoutEffect(() => {
-    if (!bandComposerOpen || !focusBandComposerRef.current) return;
-    focusBandComposerRef.current = false;
-    messageInputRef.current?.querySelector("textarea")?.focus();
-  }, [bandComposerOpen]);
+  const [bandComposerOpen, openBandComposer] = useBandComposer(!!conversation?.draft_message, messageInputRef);
+  // Which conversation this transcript draws, for the voice that reads in it (lib/readAloud/transcripts).
+  const transcriptRef = useTranscriptShows(effectiveConversationId);
   // Keyed on the conversation as well as the band: one instance of this view
   // serves every session the inbox selects, and a fold left over from the
   // session that hosted a band used to follow the reader to the next one.
@@ -3818,26 +3849,6 @@ const ConversationViewInner = (
   const { sessionGalleryItems } = useSessionImages({ deferredQueriesEnabled, conversation });
   const { taskSubjectMap, taskRecordMap } = useConversationTaskMaps({ conversation, deferredQueriesEnabled });
 
-  const getPreviousNonToolResultMessage = (index: number): Message | null => {
-    for (let i = index - 1; i >= 0; i--) {
-      const prevItem = timeline[i];
-      if (!prevItem || prevItem.type !== "message") continue;
-      const prevMsg = prevItem.data as Message;
-      if (prevMsg.role === "user") {
-        const kind = userMsgKindMap.get(prevMsg._id);
-        if (kind?.kind === 'tool_results_only' || kind?.kind === 'command' || kind?.kind === 'bash_input' || kind?.kind === 'bash_output') continue;
-      }
-      return prevMsg;
-    }
-    return null;
-  };
-
-  const nextMessage = (index: number): Message | null => {
-    for (let i = index + 1; i < timeline.length; i++) {
-      if (timeline[i]?.type === "message") return timeline[i].data as Message;
-    }
-    return null;
-  };
   // Whether the agent's turn after a row ended without a word: it started
   // working and the next row that starts a turn came before any assistant
   // text. Rows delivered together before it started are one batch, answered
@@ -3869,24 +3880,6 @@ const ConversationViewInner = (
     }
     return undefined;
   };
-  // A hosted turn that failed and was tried again (the person's Try again, or
-  // the engine retrying) reads as one turn: the earlier notices and the
-  // repeated request fold away and the shown notice counts the attempts
-  // (lib/hostedNotice foldHostedRetries, one pass so the two always agree).
-  const retryFold = useMemo(() => {
-    if (!isHostedAgentType(conversation?.agent_type)) return null;
-    const rows: RetryFoldRow[] = [];
-    for (const item of timeline) {
-      if (item?.type !== "message") continue;
-      const m = item.data as Message;
-      const kind = m.role === "user" ? (userMsgKindMap.get(m._id)?.kind ?? "normal") : null;
-      rows.push({ ...m, person: kind === "normal" || kind === "direct_user" });
-    }
-    return { ...foldHostedRetries(rows), personTurns: rows.filter((r) => r.person).length };
-  }, [timeline, userMsgKindMap, conversation?.agent_type]);
-  // A "continue" account recovery sent after a usage limit (not the person).
-  const isRecoveryContinue = (m: Message | null | undefined): boolean =>
-    !!m && m.role === "user" && (isRecoveryContinueClientId(m.client_id) || !!(m as any)._recoveryContinue);
 
   // Caches for renderItem's per-row derived props (see the assistant branch).
   // Keyed by the message row object, which the store keeps identity-stable
@@ -3907,11 +3900,7 @@ const ConversationViewInner = (
       if (checkItem.type !== 'message') break;
       const checkMsg = checkItem.data as Message;
       if (checkMsg.role !== 'assistant') break;
-      const hasVisibleContent = (checkMsg.content && stripSystemTags(checkMsg.content).trim().length > 0)
-        || (checkMsg.tool_calls && checkMsg.tool_calls.length > 0)
-        || (showThinking && checkMsg.thinking && checkMsg.thinking.trim().length > 0)
-        || (checkMsg.images && checkMsg.images.length > 0);
-      if (hasVisibleContent) break;
+      if (assistantParts({ ...checkMsg, toolCalls: checkMsg.tool_calls }, showThinking).visible) break;
       prevIdx--;
     }
     const prevItem = prevIdx >= 0 ? timeline[prevIdx] : null;
@@ -4041,80 +4030,89 @@ const ConversationViewInner = (
   const forkHandlerFor = (messageUuid: string | undefined) =>
     forkHandler && (forkAnyMessage || (!!messageUuid && messageUuid === forkTipUuid)) ? forkHandler : undefined;
 
-  const renderItem = (item: TimelineItem, index: number) => {
+  const commitCard = (commit: Commit) => (
+    <CommitCard
+      key={commit._id}
+      sha={commit.sha}
+      message={commit.message}
+      timestamp={commit.timestamp}
+      filesChanged={commit.files_changed}
+      insertions={commit.insertions}
+      deletions={commit.deletions}
+      authorName={commit.author_name}
+      authorEmail={commit.author_email}
+      repository={commit.repository}
+      files={commit.files}
+    />
+  );
+  const prCard = (pr: PullRequest) => (
+    <PRCard
+      key={pr._id}
+      _id={pr._id}
+      number={pr.number}
+      title={pr.title}
+      body={pr.body}
+      state={pr.state}
+      repository={pr.repository}
+      author_github_username={pr.author_github_username}
+      head_ref={pr.head_ref}
+      base_ref={pr.base_ref}
+      additions={pr.additions}
+      deletions={pr.deletions}
+      changed_files={pr.changed_files}
+      commits_count={pr.commits_count}
+      files={pr.files}
+      created_at={pr.created_at}
+      updated_at={pr.updated_at}
+      merged_at={pr.merged_at}
+    />
+  );
+  // A commit or pull request folded into a git row keeps its card, with its files, when the row opens.
+  const linkedCard = (id: string) => {
+    const commit = allCommits.find((c) => c._id === id);
+    if (commit) return commitCard(commit);
+    const pr = allPullRequests.find((p) => p._id === id);
+    return pr ? prCard(pr) : null;
+  };
+  const renderItem = (item: TimelineItem, index: number, insidePass = false): React.ReactNode => {
     if (!item || index < 0 || index >= timeline.length) return null;
     if (item.type === 'reply_stream') return renderReplyStream(item, index);
-    if (item.type === 'commit') {
-      const commit = item.data;
-      return (
-        <CommitCard
-          key={commit._id}
-          sha={commit.sha}
-          message={commit.message}
-          timestamp={commit.timestamp}
-          filesChanged={commit.files_changed}
-          insertions={commit.insertions}
-          deletions={commit.deletions}
-          authorName={commit.author_name}
-          authorEmail={commit.author_email}
-          repository={commit.repository}
-          files={commit.files}
-        />
-      );
-    }
-
-    if (item.type === 'pull_request') {
-      const pr = item.data;
-      return (
-        <PRCard
-          key={pr._id}
-          _id={pr._id}
-          number={pr.number}
-          title={pr.title}
-          body={pr.body}
-          state={pr.state}
-          repository={pr.repository}
-          author_github_username={pr.author_github_username}
-          head_ref={pr.head_ref}
-          base_ref={pr.base_ref}
-          additions={pr.additions}
-          deletions={pr.deletions}
-          changed_files={pr.changed_files}
-          commits_count={pr.commits_count}
-          files={pr.files}
-          created_at={pr.created_at}
-          updated_at={pr.updated_at}
-          merged_at={pr.merged_at}
-        />
-      );
-    }
-
-    if (item.type === 'external_event') {
-      const row = item.data as ExternalEventRecord;
+    if (isGitItem(item)) {
+      const row = item.data;
+      if (gitRuns.folded.has(row._id)) return null;
+      const run = gitRuns.runs.get(row._id);
+      if (!run && item.type === 'commit') return commitCard(item.data);
+      if (!run && item.type === 'pull_request') return prCard(item.data);
       return (
         <div key={row._id} className="mx-auto conv-col px-2 sm:px-4 py-0.5" title="This session's own git activity, and events on the pull request it shepherds">
-          <ExternalEventRow
-            event={externalEventRowToExternalEvent(row)}
-            density="transcript"
-            omitRefs={["session_id"]}
-          />
+          {run ? (
+            <ExternalEventGroupRow group={run} density="transcript" open={expandedGroups.has(row._id)} onToggle={() => toggleReceipt(row._id)} renderMember={linkedCard} />
+          ) : (
+            <ExternalEventRow
+              event={externalEventRowToExternalEvent(row as ExternalEventRecord)}
+              density="transcript"
+              omitRefs={["session_id"]}
+            />
+          )}
         </div>
       );
     }
 
     const msg = item.data as Message;
+    if (drawsNothing(msg, index, insidePass)) return null;
+    // Turns the agent passed on: one gray line on the first wake, opening to
+    // the rows it stands for, each in its own place.
+    const passRun = insidePass ? undefined : passRuns.runs.get(msg._id);
+    if (passRun) {
+      const open = expandedGroups.has(passRun.head);
+      return <PassLine key={msg._id} run={passRun} open={open} onToggle={toggleReceipt}>{open && renderItem(item, index, true)}</PassLine>;
+    }
     if (msg.role === "system") {
-      if (foldWorkingTurns && !cleanKeepsSystemRow(msg.content, msg.subtype)) return null;
-      if (isLimitNoticeSuperseded(msg.content, msg.subtype, getPreviousNonToolResultMessage(index), isRecoveryContinue(nextMessage(index)))) return null;
       return <SystemBlock key={msg._id} content={msg.content || ""} subtype={msg.subtype} timestamp={msg.timestamp} messageUuid={msg.message_uuid} messageId={msg._id} conversationId={conversation?._id} onStartShareSelection={startShareSelection} />;
     }
 
     if (msg.role === "user") {
       const kind = userMsgKindMap.get(msg._id) ?? { kind: 'normal' as const };
-      // A machine sent this; fold mode drops it. A role's wake frame is kept
-      // (FOLD_KEPT_USER_KINDS): it rests as one line saying the role woke and
-      // why, and where the turn's message went (F4.2).
-      if (foldWorkingTurns && !FOLD_KEPT_USER_KINDS.has(kind.kind)) return null;
       switch (kind.kind) {
         case 'session_handoff':
           return <SessionHandoffCard key={msg._id} handoff={kind.handoff} source={handedOffFrom} timestamp={msg.timestamp} convLink={convLink} navigateToSession={navigateToSession} />;
@@ -4141,10 +4139,7 @@ const ConversationViewInner = (
           return <BashCommandBlock key={msg._id} messageId={msg._id} stdout={kind.stdout} stderr={kind.stderr} timestamp={msg.timestamp} userName={bashSender.name} avatarUrl={bashSender.image} />;
         }
         case 'interrupt':
-          // A hosted conversation's stop is told by its own notice
-          // (HostedStatusLine); a plain "user interrupted" says nothing to
-          // someone who only stopped typing.
-          if (isHostedAgentType(conversation?.agent_type)) return kind.tone === 'amber' ? <InterruptStatusLine key={msg._id} label="You stopped this" /> : null;
+          if (isHostedAgentType(conversation?.agent_type)) return <InterruptStatusLine key={msg._id} label="You stopped this" />;
           return <InterruptStatusLine key={msg._id} label={kind.tone === 'amber' ? "turn aborted" : undefined} tone={kind.tone} />;
         case 'machine_move':
           if (commandExpansionMap.consumed.has(msg._id)) return null;
@@ -4164,18 +4159,20 @@ const ConversationViewInner = (
         case 'task_notification':
           return <TaskNotificationLine key={msg._id} content={msg.content!} timestamp={msg.timestamp} agentNameToChildMap={agentNameToChildMap} />;
         case 'scheduled_task':
-          return <ScheduledTaskBlock key={msg._id} content={msg.content!} timestamp={msg.timestamp} hosted={isHostedAgentType(conversation?.agent_type)} unanswered={turnEndedSilent(index)} />;
+          return <ScheduledTaskBlock key={msg._id} content={msg.content!} timestamp={msg.timestamp} hosted={isHostedAgentType(conversation?.agent_type)} unanswered={turnEndedSilent(index)} messageId={msg._id} conversationId={conversation?._id} />;
         case 'goal_round': {
           const line = goalFrameLine(kind.frame);
           return <FoldedPromptBlock key={msg._id} label={line.label} preview={line.detail} content={goalMessageBody(msg.content!)} timestamp={msg.timestamp} />;
         }
         case 'role_brief':
           return <FoldedPromptBlock key={msg._id} label="Role brief" preview={stripSystemTags(msg.content!).trim().split("\n")[0].replace(/\*\*/g, "")} content={stripSystemTags(msg.content!).trim()} timestamp={msg.timestamp} />;
+        case 'task_wait':
+          return <AutomationBlock key={msg._id} label="Automatic task update" body={kind.body} timestamp={msg.timestamp} />;
         case 'workflow_frame':
           // The launching session's ask is context, folded; the computed task
           // is this agent's brief from the workflow script, not the person's words.
           if (kind.frame === 'user request') return <FoldedPromptBlock key={msg._id} label="Request" preview={kind.body.split("\n")[0]} content={kind.body} timestamp={msg.timestamp} />;
-          return <WorkflowTaskBlock key={msg._id} body={kind.body} timestamp={msg.timestamp} />;
+          return <AutomationBlock label="Workflow task" key={msg._id} body={kind.body} timestamp={msg.timestamp} />;
         case 'session_message':
           // A hosted conversation reads a message sent into it as words in
           // the thread: no sender header, no jump to the sending turn, which
@@ -4183,7 +4180,7 @@ const ConversationViewInner = (
           if (isHostedAgentType(conversation?.agent_type)) {
             return <UserPrompt key={msg._id} content={kind.body} timestamp={msg.timestamp} messageId={msg._id} messageUuid={msg.message_uuid} conversationId={conversation?._id} collapsed={false} userName={conversation?.user?.name || conversation?.user?.email?.split("@")[0]} isHighlighted={highlightedMessageId === msg._id} />;
           }
-          return <SessionMessageBlock key={msg._id} variant={kind.variant === 'agent' ? "agent" : "session"} from={kind.from} name={kind.name} body={kind.body} timestamp={msg.timestamp} linkToConversationId={kind.variant === 'agent' ? agentNameToChildMap?.[kind.from] : undefined} intent={kind.intent} />;
+          return <SessionMessageBlock key={msg._id} variant={kind.variant === 'agent' ? "agent" : "session"} from={kind.from} name={kind.name} body={kind.body} timestamp={msg.timestamp} linkToConversationId={kind.variant === 'agent' ? agentNameToChildMap?.[kind.from] : undefined} intent={kind.intent} messageId={msg._id} conversationId={conversation?._id} />;
         case 'huddle_summary':
           return <HuddleSummaryBlock key={msg._id} huddle={kind.huddle} timestamp={msg.timestamp} />;
         case 'chat_wake':
@@ -4202,8 +4199,6 @@ const ConversationViewInner = (
         case 'decision_answer':
         case 'screen_recording':
         case 'normal': {
-          if (!msg.content?.trim() && !msg.images?.some(img => !img.tool_use_id)) return null;
-          if (nudgeRuns.folded.has(msg._id)) return null;
           // A direct send names its sender on the wire, so the bubble is theirs
           // even when the roster can't resolve the row (no from_user_id yet, or
           // a sender outside the viewer's team).
@@ -4224,14 +4219,12 @@ const ConversationViewInner = (
             return <NudgeLine key={msg._id} messageId={msg._id} text={nudgeRun.text} count={nudgeRun.count} timestamp={msg.timestamp} userName={msgSender.name} avatarUrl={msgSender.image} />;
           }
           const userName = msgSender.name;
-          if (retryFold?.hidden.has(msg._id)) return null;
           // A hosted conversation's approval answer is a quiet receipt line,
           // and only when it says more than the step's own receipt, which
           // already reads "Didn't update the note (you said no)" in the step's
           // words. A plain yes or no drawn again named one action twice and
           // sat above the ask it answered.
           if (kind.kind === 'decision_answer' && isHostedAgentType(conversation?.agent_type)) {
-            if (!approvalAnswerAddsToReceipt(kind.decision.answer)) return null;
             return <ApprovalAnswerLine key={msg._id} answer={kind.decision.answer} />;
           }
           // A decision answer is a normal user bubble whose body is the chosen
@@ -4257,7 +4250,6 @@ const ConversationViewInner = (
     if (msg.role === "assistant") {
       const wfEvent = parseWorkflowEventContent(msg.content);
       if (msg.subtype === "workflow_event" || wfEvent) {
-        if (wfEvent?.__wf === "workflow_run" && wfEvent.run_id && wfRunCardOwner.get(wfEvent.run_id) !== msg._id) return null;
         return <WorkflowEventBlock key={msg._id} content={msg.content || ""} workflowRun={workflowRun as any} onGateChoice={handleGateChoice} />;
       }
 
@@ -4266,7 +4258,6 @@ const ConversationViewInner = (
       // retryFold), and only the last row's notice offers anything.
       const notice = hostedNoticeKind(msg);
       if (notice) {
-        if (retryFold?.hidden.has(msg._id)) return null;
         const asked = lastPersonWords(index);
         return <HostedNotice key={msg._id} kind={notice} content={msg.content || ""} conversationId={conversation?._id} retryText={asked} live={!nextMessage(index)} retries={(retryFold?.attempts.get(msg._id) ?? 1) - 1} />;
       }
@@ -4274,7 +4265,6 @@ const ConversationViewInner = (
       // Fold mode draws only what the agent said and the cards waiting on the
       // person, each as a bubble; the rest of the turn draws nothing.
       const clean = cleanRows?.get(msg._id);
-      if (cleanRows && !clean) return null;
 
       const prevMsgForCompaction = getPreviousNonToolResultMessage(index);
       if (prevMsgForCompaction?.role === "user" && userMsgKindMap.get(prevMsgForCompaction._id)?.kind === 'compaction_prompt') {
@@ -4282,9 +4272,6 @@ const ConversationViewInner = (
         if (!summaryContent) return null;
         return <CompactionSummaryBlock key={msg._id} content={summaryContent} />;
       }
-
-      // Skip empty "No response requested." messages
-      if (isHiddenStubMessage(msg)) return null;
 
       // Per-message derived props (first-in-sequence, the run's ids), cached on
       // the message row so a re-render that changed neither the timeline nor the
@@ -4302,19 +4289,15 @@ const ConversationViewInner = (
       if (foldTurns && turnKey && !turnExpanded) {
         const lastText = turnAggregates.lastTextOf.get(turnKey);
         if (lastText) {
-          if (msg._id !== lastText) return null;
           return <CompactCollapsedTurn key={msg._id} content={msg.content || ""} onExpand={() => toggleGroup(turnKey)} />;
         }
-        if (turnAggregates.firstAssistOf.get(turnKey) !== msg._id) return null;
         const stats = turnAggregates.statsOf.get(turnKey);
         return <CompactTurnCard key={msg._id} preview={stats?.preview || ""} messageCount={stats?.messages || 0} toolCount={stats?.tools || 0} workedMs={stats ? stats.endedAt - stats.startedAt : 0} onExpand={() => toggleGroup(turnKey)} />;
       }
-      // Condensed: a tool-only message folded into an earlier segment's receipt
-      // never renders on its own — its tools show inside the owner's group.
-      if (feedDensity === "condensed" && turnAggregates.absorbed.has(msg._id)) return null;
       // An expanded compact turn renders at full density (nothing clipped); the
-      // collapse control sits on its first message.
-      const effectiveDensity: MessageFeedDensity = feedDensity === "compact" ? "full" : feedDensity;
+      // collapse control sits on its first message. So does a row of an opened
+      // pass line, which no turn or receipt holds.
+      const effectiveDensity: MessageFeedDensity = feedDensity === "compact" || passRuns.headOf.has(msg._id) ? "full" : feedDensity;
       const isTurnFirst = turnKey ? turnAggregates.firstAssistOf.get(turnKey) === msg._id : false;
       // Condensed: this message's segment tools fold into one receipt rendered
       // inline right after its text — where the activity happened. Opening it
@@ -4324,11 +4307,11 @@ const ConversationViewInner = (
       const onCollapseTurn = foldTurns && turnKey && isTurnFirst ? collapseTurnHandlerFor(msg, turnKey) : undefined;
 
       const relevantToolResults = relevantToolResultsFor(msg);
-
       const assistantBlock = (
         <AssistantBlock
           key={msg._id}
-          content={clean ? clean.text : msg.content}
+          content={clean ? clean.text : shownContent(msg)}
+          storedContent={readAloudSourceOf(msg, clean)}
           timestamp={msg.timestamp}
           thinking={clean ? undefined : msg.thinking}
           showThinking={showThinking}
@@ -4469,7 +4452,7 @@ const ConversationViewInner = (
   // project chips above it, the launch pickers in its foot and the project's
   // recent sessions below; NewSessionView fills the two slots by portal.
   const newSessionPage = !!conversation && timeline.length === 0 && !(leadNode && !leadPinned) && effectiveIsOwner && showMessageInput
-    && conversation.fork_status !== "copying" && !(conversation.message_count ?? 0) && !runLogEnded;
+    && conversation.fork_status !== "copying" && !(conversation.message_count ?? 0) && !firstSendOnItsWay && !runLogEnded;
   const [newSessionFootSlot, setNewSessionFootSlot] = useState<HTMLElement | null>(null);
   const [newSessionBelowSlot, setNewSessionBelowSlot] = useState<HTMLElement | null>(null);
   // The new-session page's send gate: a request to a role, or Ship it (hooks/useNewSessionGate).
@@ -4500,7 +4483,7 @@ const ConversationViewInner = (
       />
     </div>
   ) : null;
-  const threadStatePanel = conversation ? (
+  const goalPanel = conversation ? (
     <div data-cc-thread-state>
       <SessionGoalPill conversationId={conversation._id.toString()} sessionTitle={conversation.title || "This session"} canSteer={effectiveIsOwner} />
       {goalReview && (
@@ -4510,17 +4493,59 @@ const ConversationViewInner = (
           onConfirm={confirmGoal}
         />
       )}
-      <ThreadStatePanel
-        conversationId={conversation._id.toString()}
-        threadState={conversation.thread_state}
-        threadStateAt={conversation.thread_state_at}
-        threadStateMsgCount={conversation.thread_state_msg_count}
-        threadStateStatus={conversation.thread_state_status}
-        messageCount={conversation.message_count}
-        canClear={effectiveIsOwner}
-      />
+      {ownerComposerMounted && canAnswerSession && !guest && !decisionItem && (
+        <ContinueSession id={conversation._id.toString()} send={handleSendInlineMessage} />
+      )}
     </div>
   ) : null;
+  const threadStatePanel = conversation ? (
+    <ThreadStatePanel
+      conversationId={conversation._id.toString()}
+      threadState={conversation.thread_state}
+      threadStateAt={conversation.thread_state_at}
+      threadStateMsgCount={conversation.thread_state_msg_count}
+      threadStateStatus={conversation.thread_state_status}
+      messageCount={conversation.message_count}
+      canClear={effectiveIsOwner}
+      strip={!ownerComposerMounted}
+    />
+  ) : null;
+
+  // The session's one input box. `mate`: the viewer may send but does not own
+  // the session (CollabComposer), so the owner's own controls (stop, mode,
+  // model, commands, the stored draft) are off and the rest is the same box.
+  const sessionBox = (mate?: TeammateBox) => conversation && (
+      <MessageInput key={conversation.session_id || conversation._id} conversationId={conversation._id} sharedDraft={composerPresenceEnabled(conversation) && !onSendOverride && !newSessionPage} sharedDraftSeed={!mate} status={conversation.status} embedded={embedded} hero={newSessionPage} sessionControl={(mate ? !isHostedConv : composerHostsControl) && (
+        <HeaderModelControl variant="composer" conversationId={conversation._id} agentType={conversation.agent_type} model={conversation.model} effort={(conversation as any).effort} messageCount={conversation.message_count} canEdit={!mate} open={sessionControlOpen} onOpenChange={setSessionControlOpen} />
+      )} composerFoot={newSessionPage ? <NewSessionFoot slotRef={setNewSessionFootSlot} dropRef={dropFilesRef} /> : undefined} onSendAndAdvance={mate ? undefined : onSendAndAdvance} onSendAndDismiss={mate ? undefined : onSendAndDismiss ?? sendAndStashFallback} autoFocusInput={autoFocusInput} initialDraft={mate ? undefined : conversation.draft_message} isWaitingForResponse={isWaitingForResponse} isThinking={isThinking} isConversationLive={isConversationLive} workingSinceTs={workingSinceForClock(latestMessageTimestamp, now)} workingPhrase={workingPhrase} isSessionDisconnected={conversation.is_workflow_primary ? false : isSessionDisconnected} isSessionStarting={isSessionStarting} isSessionReady={isSessionReady} sessionId={conversation.session_id} agentType={conversation.agent_type} agentStatus={composerAgentStatus(managedSession?.agent_status, { active: conversation.status === "active", disconnected: isSessionDisconnected })} deliveryStatus={managedSession?.agent_status as any} pendingPermissionsCount={permissionRole === "proposer" ? 0 : pendingPermissions?.length ?? 0} hasAskUserQuestion={hasAskUserQuestion} selectedMessageContent={selectedMessageContent} selectedMessageUuid={selectedMessageUuid} onClearSelection={handleClearSelection} onForkFromMessage={forkHandler} onForkTail={forkTailHandler} onSendEscape={mate ? undefined : handleSendEscape} onOpenNavigator={mate ? undefined : handleOpenNavigator} onPopulateInput={populateInputRef} permissionMode={effectiveMode} permissionModePending={modeSwitching} onCycleMode={mate ? undefined : handleCycleMode} onMessageSent={handleMessageSent} onLightboxChange={setIsImageLightboxActive} onDropFiles={dropFilesRef} acceptFiles={!mate?.imageRefusal} onWorkflowLaunch={!mate && showWorkflow && selectedWorkflowId ? handleWorkflowLaunch : undefined} onSideQuestion={mate ? mate.onSideQuestion : !guest && !newSessionPage && !onSendOverride ? handleSideQuestion : undefined} onEscapeClose={askOpen ? closeAskPanel : undefined} onGoalCommand={mate || newSessionPage || onSendOverride ? undefined : handleGoalCommand} clearInputRef={clearComposerRef} onGateSend={onSendOverride ?? newSessionGate ?? (!mate && workflowRun?.status === "paused" ? handleGateRespond : undefined)} imageRefusal={mate?.imageRefusal} composerNode={mate ? <>{mate.node}{composerNode}</> : <>
+        {/* Who else is in this box (a teammate's live draft, or "is
+            here" for a share link guest with no face on the roster)
+            and who asks to send into it. Inside the composer, so they
+            sit on its background under the fade that dims the feed. */}
+        {composerPresenceEnabled(conversation) && (
+          <OwnerComposerPresence conversationId={conversation._id.toString()} showHere={!!conversation.share_token} onPopulate={(t) => populateInputRef.current?.(t)} />
+        )}
+        <CollabRequestBanner conversationId={conversation._id.toString()} />
+        {composerNode}
+      </>} composerPlaceholder={mate?.placeholder ?? newSessionPlaceholder ?? composerPlaceholder} skills={mate ? undefined : newSessionPage || onSendOverride ? sessionSkills : composerSkills} filePaths={sessionFilePaths} mentionItemsRef={mentionItemsRef} onMentionQuery={handleMentionQuery} onSubmitWithIntent={onSubmitWithIntent} threadStateNode={mate || onSendOverride ? undefined : threadStatePanel} goalNode={mate || onSendOverride ? undefined : goalPanel} branchControl={!mate && forkFamily && !newSessionPage && !onSendOverride ? (
+        <BranchMapButton heading={forkFamily.heading} count={forkFamily.count} open={treePopoverOpen} onToggle={toggleMap} />
+      ) : undefined} branchMapNode={!mate && treePopoverOpen ? (
+        <ForkMapBox
+          tray
+          open
+          className="max-h-[55vh]"
+          conversation={conversation}
+          conversationId={conversation._id.toString()}
+          currentBranchId={conversation._id.toString()}
+          initialDrillId={mapDrill}
+          onClose={closeMap}
+          onSwitchToConversation={handleTreeSwitchConversation}
+          onForkFromBranch={handleForkFromBranch}
+          forkAnyMessage={forkAnyMessage}
+          onRewindCurrent={handleRewindCurrent}
+        />
+      ) : null} />
+  );
 
   const el = (
     <ReferenceScopeContext.Provider value={referenceScope}>
@@ -4531,12 +4556,15 @@ const ConversationViewInner = (
     <BrowserSessionContext.Provider value={browserSession}>
     <RevealAncestryCtx.Provider value={revealAncestry}>
     <ChatWakeContext.Provider value={chatWakeMap}>
+    <DecisionReviewsContext.Provider value={decisionReviews}>
+    <DecisionHomeSessionContext.Provider value={conversation?._id ?? null}>
     <HostedAskingContext.Provider value={hostedAsking === true}>
     <HostedCardShownContext.Provider value={hostedOwnCard}>
+    <LiveTailContext.Provider value={liveTail}>
     <ImageGalleryProvider conversationId={conversation?._id} onJumpToMessage={scrollToMessageById} quotable={showMessageInput && effectiveIsOwner}>
     <ReviewComposerContext.Provider value={reviewComposer}>
     <TeamProposalContext.Provider value={teamProposals}>
-    <main data-cc-conversation data-cc-context={showSessionContext ? "" : undefined} data-reveal-chrome={inRevealBand ? "band" : hostingReveal ? "host" : undefined} className="relative flex flex-col bg-sol-bg h-full overflow-x-clip" style={commentRailW ? { paddingRight: commentRailW } : undefined} onDragEnter={handleDragEnter} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
+    <main ref={transcriptRef} data-cc-conversation data-cc-context={showSessionContext ? "" : undefined} data-reveal-chrome={inRevealBand ? "band" : hostingReveal ? "host" : undefined} className="relative flex flex-col bg-sol-bg h-full overflow-x-clip" style={rightRailW ? { paddingRight: rightRailW } : undefined} onDragEnter={handleDragEnter} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
       {isDragging && !isHostedAgentType(conversation?.agent_type) && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-sol-bg/95" style={{ animation: "fadeIn 150ms ease-out" }}>
           <div className="border-2 border-dashed border-sol-cyan rounded-xl p-12 text-center">
@@ -4616,7 +4644,7 @@ const ConversationViewInner = (
                   ? <SessionIdentityLine row={identityRow} title={truncatedTitle} className="max-w-full align-bottom" />
                   : truncatedTitle}
                 tooltip={conversation?.messages?.[0]?.content ? cleanContent(conversation.messages[0].content)?.slice(0, 200) ?? undefined : undefined}
-                onDoubleClick={() => { if (isOwner) useInboxStore.setState({ renamingSessionId: conversation!._id }); }}
+                onRename={canAnnotate ? () => useInboxStore.setState({ renamingSessionId: conversation!._id }) : undefined}
               />
             )}
         titlePills={conversation && !guest && <>
@@ -4626,7 +4654,7 @@ const ConversationViewInner = (
 
         // A hosted conversation says its state once, in the composer's status
         // line (HostedStatusLine) or its approval card, never as a header pill.
-        status={isHostedAgentType(conversation?.agent_type) ? null : <><SessionStatusSlot conversationId={conversation?._id} agentStatus={managedSession?.agent_status} disconnected={isSessionDisconnected} live={isConversationLive} onRestart={handleRestartSession} onStop={headerTurnRunning ? stopTurnFromHeader : undefined} onForceStop={canForceStop ? requestForceStop : undefined} /><DormantWakeChip conversationId={conversation?._id} /><RewindStagedChip conversationId={conversation?._id} forkedFrom={conversation?.forked_from} /></>}
+        status={isHostedAgentType(conversation?.agent_type) ? null : <><SessionStatusSlot conversationId={conversation?._id} agentStatus={managedSession?.agent_status} disconnected={isSessionDisconnected} live={isConversationLive} onRestart={handleRestartSession} onStop={headerTurnRunning ? stopTurnFromHeader : undefined} onDone={canFinish ? requestDone : undefined} /><DormantWakeChip conversationId={conversation?._id} /><RewindStagedChip conversationId={conversation?._id} forkedFrom={conversation?.forked_from} /></>}
 
         // The facts strip: what this session is (agent and model), where
         // its code sits, and what it is for (task, plan, workflow run),
@@ -4838,6 +4866,14 @@ const ConversationViewInner = (
                 {headerExtra}
 
                 {!guest && <SessionNotifyIndicator conversation={conversation as any} />}
+                {/* Rows are hidden while clean chat is on, so the way back is on the page. */}
+                {cleanChatOn && (
+                  <ShortcutTooltip label={t("Clean chat is on: show everything")} side="bottom">
+                    <button type="button" data-cc-keep data-clean-chat aria-pressed aria-label={t("Clean chat")} onClick={toggleCleanChat} className="p-1 rounded text-sol-cyan hover:bg-sol-bg-alt transition-colors">
+                      <MessageCircle className="w-3.5 h-3.5" />
+                    </button>
+                  </ShortcutTooltip>
+                )}
 
                 <DropdownMenu open={sessionMenuOpen} onOpenChange={setSessionMenuOpen}>
                   <DropdownMenuTrigger asChild>
@@ -4944,7 +4980,12 @@ const ConversationViewInner = (
                         <MenuKeyCaps action="conv.ask" />
                       </DropdownMenuItem>
                     )}
-                    <DropdownMenuSub>
+                    {cleanChatOffered && (
+                      <DropdownMenuCheckboxItem checked={cleanChatOn} onCheckedChange={toggleCleanChat} data-session-clean-chat>
+                        {t("Clean chat")}
+                      </DropdownMenuCheckboxItem>
+                    )}
+                    {!foldWorkingTurns && <DropdownMenuSub>
                       <DropdownMenuSubTrigger>
                         {(() => { const Icon = DENSITY_OPTIONS.find(o => o.value === density)!.icon; return <Icon className="w-3 h-3 mr-1.5" />; })()}
                         View density
@@ -4953,7 +4994,7 @@ const ConversationViewInner = (
                       <DropdownMenuSubContent className="w-72">
                         <DensityMenuOptions density={density} setDensity={setDensity} guest={guest} />
                       </DropdownMenuSubContent>
-                    </DropdownMenuSub>
+                    </DropdownMenuSub>}
                     {filePathBase && !guest && (
                       <DropdownMenuItem onSelect={() => setTimeout(() => openInEditor({ path: filePathBase, ctx: filePathCtx }))}>
                         <FolderTree className="w-3 h-3 mr-1.5" />
@@ -4993,12 +5034,19 @@ const ConversationViewInner = (
                     )}
                     {/* The header shows a huddle only while one is live; starting one lives here. */}
                     {!guest && callsAvailable && conversation?._id && (
-                      <DropdownMenuItem onSelect={() => { const roomKey = sessionRoomKey(String(conversation._id)); void import("../lib/calls/huddleStart").then((m) => m.requestHuddleStart({ roomKey, hint: "Talk to this session — what you say reaches the agent as you speak" })); }}>
+                      <DropdownMenuItem onSelect={huddleWithSession}>
                         <Headphones className="w-3 h-3 mr-1.5" />
                         Huddle with this session
                       </DropdownMenuItem>
                     )}
-                    {isOwner && (
+                    {canAnnotate && (
+                      <DropdownMenuItem onSelect={() => toggleSessionsLikeFirst([String(conversation._id)], "pin")}>
+                        {sessionPinned ? <PinOff className="w-3 h-3 mr-1.5" /> : <PalettePin className="w-3 h-3 mr-1.5" />}
+                        {sessionPinned ? "Unpin session" : "Pin session"}
+                        <MenuKeyCaps action="session.pin" />
+                      </DropdownMenuItem>
+                    )}
+                    {canAnnotate && (
                       <DropdownMenuItem onSelect={() => setTimeout(() => useInboxStore.getState().openSessionRename(conversation))}>
                         <svg className="w-3 h-3 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
@@ -5035,7 +5083,7 @@ const ConversationViewInner = (
                         {isHeaderRestarting ? "Restarting…" : "Restart session"}
                       </DropdownMenuItem>
                     )}
-                    <StopMenuItems onStop={headerTurnRunning ? stopTurnFromHeader : undefined} onForceStop={canForceStop ? requestForceStop : undefined} />
+                    <StopMenuItems onStop={headerTurnRunning ? stopTurnFromHeader : undefined} onDone={canFinish ? requestDone : undefined} />
                     {isOwner && (
                       <>
                         {/* One row for the whole session control panel (model,
@@ -5353,7 +5401,7 @@ const ConversationViewInner = (
             {conversation && (
               summaryOnly ? (
                 <SummaryOnlyState conversation={conversation as any} />
-              ) : (conversation.fork_status === "copying" || (conversation.message_count ?? 0) > 0) ? (
+              ) : (conversation.fork_status === "copying" || (conversation.message_count ?? 0) > 0 || firstSendOnItsWay) ? (
                 <MessagesUnavailableState
                   messageCount={conversation.message_count ?? 0}
                   forkStatus={conversation.fork_status}
@@ -5451,8 +5499,9 @@ const ConversationViewInner = (
           >
             {/* Earlier messages indicator at top (chevron, or spinner while loading) */}
             {(hasMoreAbove || isLoadingOlder) && (
-              <EdgeMessagesIndicator dir="up" loading={!!isLoadingOlder}>
-                {conversation?.message_count && messages.length < conversation.message_count
+              <EdgeMessagesIndicator dir="up" loading={!!isLoadingOlder} onRetry={olderFailed ? onLoadOlder : undefined}>
+                {/* A clean thread leaves most messages out, so their number says nothing about what is above. */}
+                {!cleanRows && conversation?.message_count && messages.length < conversation.message_count
                   ? `${conversation.message_count - messages.length} earlier messages`
                   : "Scroll up to load more"}
               </EdgeMessagesIndicator>
@@ -5531,50 +5580,61 @@ const ConversationViewInner = (
           </div>
           )}
           {replyStreamDrawable && <ReplyStreamFeeder conversationId={convexConvId!} teamId={(conversation as any)?.team_id ?? null} />}
-          {/* Other people's drafts, live, where they will land. */}
-          {!hasMoreBelow && conversation && composerPresenceEnabled(conversation) && (
-            <div style={{ marginTop: -(VIRTUAL_PADDING_END - 16) }}><GhostDrafts conversationId={conversation._id.toString()} populate={effectiveIsOwner ? (t, o) => populateInputRef.current?.(t, o) : undefined} /></div>
-          )}
-          {/* Later pages exist only in target mode (a deep-linked window); in
-              normal mode hasMoreBelow is always false, so the first-page load
-              that lights isLoadingNewer never shows this. It also shows under
-              a message painted from the session row while the rest loads. */}
-          {(hasMoreBelow || provisionalLoading) && (
-            <div className="conv-col w-full mx-auto px-4 sm:px-5 md:px-6">
-              <ThreadTailLoader loading={!!isLoadingNewer || provisionalLoading} />
-            </div>
-          )}
-          {handedOffTo && !hasMoreBelow && (
-            <div className="conv-col mx-auto px-4 sm:px-5 md:px-6">
-              <SessionHandoffNotice details={handedOffTo} convLink={convLink} navigateToSession={navigateToSession} />
-            </div>
-          )}
-          {continuationChildren.length > 0 && !hasMoreBelow && (() => {
-            return (
-              <div className="conv-col mx-auto px-2 sm:px-3 md:px-4 pt-3 pb-8">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-mark text-sol-text-secondary uppercase tracking-wider font-medium">Continued in</span>
-                  {continuationChildren.map((child) => (
-                    <Link
-                      key={child._id}
-                      href={convLink(child._id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs bg-sol-cyan/15 text-sol-text-secondary border border-sol-cyan/30 hover:bg-sol-cyan/25 hover:text-sol-text transition-colors max-w-[400px]"
-                    >
-                      <svg className="w-2.5 h-2.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7l5 5m0 0l-5 5m5-5H6" />
-                      </svg>
-                      <span className="truncate min-w-0">{child.title}</span>
-                    </Link>
-                  ))}
-                </div>
+          {/* Tail items sit 16px below the last virtual row (inside the
+              virtualizer's trailing paddingEnd breathing room) rather than
+              100px below it. `relative` places this wrapper above the
+              positioned virtualizer box in CSS hit-testing so links and
+              buttons pulled into paddingEnd stay clickable. */}
+          <div
+            data-conversation-tail
+            className="relative"
+            style={listDrawn && !hasMoreBelow ? { marginTop: -(VIRTUAL_PADDING_END - 16) } : undefined}
+          >
+            {/* Other people's drafts, live, where they will land. */}
+            {!hasMoreBelow && conversation && composerPresenceEnabled(conversation) && (
+              <GhostDrafts conversationId={conversation._id.toString()} populate={effectiveIsOwner ? (t, o) => populateInputRef.current?.(t, o) : undefined} />
+            )}
+            {/* Later pages exist only in target mode (a deep-linked window); in
+                normal mode hasMoreBelow is always false, so the first-page load
+                that lights isLoadingNewer never shows this. It also shows under
+                a message painted from the session row while the rest loads. */}
+            {(hasMoreBelow || provisionalLoading) && (
+              <div className="conv-col w-full mx-auto px-4 sm:px-5 md:px-6">
+                <ThreadTailLoader loading={!!isLoadingNewer || provisionalLoading} />
               </div>
-            );
-          })()}
-          {conversation && isOwner && strandedNeedsFolder && (
-            <div className="conv-col mx-auto px-2 sm:px-3 md:px-4 pt-3 pb-8">
-              <ProjectSwitcher conversation={conversation} headline />
-            </div>
-          )}
+            )}
+            {handedOffTo && !hasMoreBelow && (
+              <div className="conv-col mx-auto px-4 sm:px-5 md:px-6">
+                <SessionHandoffNotice details={handedOffTo} convLink={convLink} navigateToSession={navigateToSession} />
+              </div>
+            )}
+            {continuationChildren.length > 0 && !hasMoreBelow && (() => {
+              return (
+                <div className="conv-col mx-auto px-2 sm:px-3 md:px-4 pt-3 pb-8">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-mark text-sol-text-secondary uppercase tracking-wider font-medium">Continued in</span>
+                    {continuationChildren.map((child) => (
+                      <Link
+                        key={child._id}
+                        href={convLink(child._id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs bg-sol-cyan/15 text-sol-text-secondary border border-sol-cyan/30 hover:bg-sol-cyan/25 hover:text-sol-text transition-colors max-w-[400px]"
+                      >
+                        <svg className="w-2.5 h-2.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7l5 5m0 0l-5 5m5-5H6" />
+                        </svg>
+                        <span className="truncate min-w-0">{child.title}</span>
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+            {conversation && isOwner && strandedNeedsFolder && (
+              <div className="conv-col mx-auto px-2 sm:px-3 md:px-4 pt-3 pb-8">
+                <ProjectSwitcher conversation={conversation} headline />
+              </div>
+            )}
+          </div>
           </>
         )}
 
@@ -5602,13 +5662,13 @@ const ConversationViewInner = (
 
       </div>
 
-      {/* The pinned thread state belongs under the composer's status line
-          (threadStateNode on MessageInput below). When the owner composer is
+      {/* The pinned thread state belongs on the composer's status line, and the
+          goal above its box (threadStateNode and goalNode on MessageInput below). When the owner composer is
           not mounted — a permission prompt owns the input, or a non-owner is
-          reading — it sits here between the feed and whatever replaces the
-          composer, outside data-sv-feed so it can't perturb the virtualizer.
-          It renders nothing when the agent has not pinned a state. */}
-      {!ownerComposerMounted && !onSendOverride && threadStatePanel}
+          reading — they sit here between the feed and whatever replaces the
+          composer, outside data-sv-feed so they can't perturb the virtualizer.
+          Each renders nothing when it has nothing to say. */}
+      {!ownerComposerMounted && !onSendOverride && <>{goalPanel}{threadStatePanel}</>}
 
       {/* A hosted conversation's own approval and a permission ask live in
           the transcript's flow (hostedTailCard); the rest dock above the composer. */}
@@ -5616,7 +5676,7 @@ const ConversationViewInner = (
         <ThreadDecisionCard conversationId={conversation._id} asks={pendingDecisions} fallback={decisionStepper?.item ?? null} stepper={decisionStepper} targetNonce={targetMessageId ? targetNonce : undefined} scrollToMessage={scrollToMessageById} />
       )}
       {/* The decision answering this one brings up: its page loads ahead. */}
-      <DecisionDockExtras next={pendingDecisions[1]} conversationId={conversation?._id} showSuggestions={!!conversation && !onSendOverride} scrollToMessage={scrollToMessageById} />
+      {pendingDecisions[1]?.reportSlug && <PreloadDecisionPage slug={pendingDecisions[1].reportSlug} decision={pendingDecisions[1].key.replace(/^decide:/, "")} />}
 
       {showMessageInput && conversation && runLogEnded && workflowRun && <RunLogEndedBar run={workflowRun as any} />}
 
@@ -5626,10 +5686,7 @@ const ConversationViewInner = (
             <div className="flex justify-end px-4 pb-3 pt-1">
               <button
                 type="button"
-                onClick={() => {
-                  focusBandComposerRef.current = true;
-                  setBandComposerOpen(true);
-                }}
+                onClick={openBandComposer}
                 className="flex items-center gap-1.5 rounded-full border border-sol-border bg-sol-bg-alt px-3 py-1 text-xs text-sol-text-muted transition-colors hover:border-sol-blue/50 hover:text-sol-text"
               >
                 <MessageSquare className="h-3.5 w-3.5" />
@@ -5649,6 +5706,7 @@ const ConversationViewInner = (
               onForkReply={handleForkReply}
               autoFocusInput={autoFocusInput}
               onPopulateInput={populateInputRef}
+              renderInput={sessionBox}
             />
           ) : (
             <>
@@ -5668,39 +5726,7 @@ const ConversationViewInner = (
                   ))}
                 </div>
               ) : null}
-              <MessageInput key={conversation.session_id || conversation._id} conversationId={conversation._id} sharedDraft={composerPresenceEnabled(conversation) && !onSendOverride && !newSessionPage} status={conversation.status} embedded={embedded} hero={newSessionPage} sessionControl={composerHostsControl && (
-                <HeaderModelControl variant="composer" conversationId={conversation._id} agentType={conversation.agent_type} model={conversation.model} effort={(conversation as any).effort} messageCount={conversation.message_count} canEdit open={sessionControlOpen} onOpenChange={setSessionControlOpen} />
-              )} composerFoot={newSessionPage ? <NewSessionFoot slotRef={setNewSessionFootSlot} dropRef={dropFilesRef} /> : undefined} onSendAndAdvance={onSendAndAdvance} onSendAndDismiss={onSendAndDismiss ?? sendAndStashFallback} autoFocusInput={autoFocusInput} initialDraft={conversation.draft_message} isWaitingForResponse={isWaitingForResponse} isThinking={isThinking} isConversationLive={isConversationLive} workingSinceTs={workingSinceForClock(latestMessageTimestamp, now)} workingPhrase={workingPhrase} isSessionDisconnected={conversation.is_workflow_primary ? false : isSessionDisconnected} isSessionStarting={isSessionStarting} isSessionReady={isSessionReady} sessionId={conversation.session_id} agentType={conversation.agent_type} agentStatus={composerAgentStatus(managedSession?.agent_status, { active: conversation.status === "active", disconnected: isSessionDisconnected })} deliveryStatus={managedSession?.agent_status as any} pendingPermissionsCount={permissionRole === "proposer" ? 0 : pendingPermissions?.length ?? 0} hasAskUserQuestion={hasAskUserQuestion} selectedMessageContent={selectedMessageContent} selectedMessageUuid={selectedMessageUuid} onClearSelection={handleClearSelection} onForkFromMessage={forkHandler} onForkTail={forkTailHandler} onSendEscape={handleSendEscape} onOpenNavigator={handleOpenNavigator} onPopulateInput={populateInputRef} permissionMode={effectiveMode} permissionModePending={modeSwitching} onCycleMode={handleCycleMode} onMessageSent={handleMessageSent} onLightboxChange={setIsImageLightboxActive} onDropFiles={dropFilesRef} acceptFiles onWorkflowLaunch={showWorkflow && selectedWorkflowId ? handleWorkflowLaunch : undefined} onSideQuestion={!guest && !newSessionPage && !onSendOverride ? handleSideQuestion : undefined} onEscapeClose={askOpen ? closeAskPanel : undefined} onGoalCommand={newSessionPage || onSendOverride ? undefined : handleGoalCommand} clearInputRef={clearComposerRef} onGateSend={onSendOverride ?? newSessionGate ?? (workflowRun?.status === "paused" ? handleGateRespond : undefined)} composerNode={<>
-                {/* Who else is in this box (a teammate's live draft, or "is
-                    here" for a share link guest with no face on the roster)
-                    and who asks to send into it. Inside the composer, so they
-                    sit on its background under the fade that dims the feed. */}
-                {composerPresenceEnabled(conversation) && (
-                  <SharedQueue conversationId={conversation._id.toString()} canSteerQueue />
-                )}
-                {composerPresenceEnabled(conversation) && (
-                  <OwnerComposerPresence conversationId={conversation._id.toString()} showHere={!!conversation.share_token} onPopulate={(t) => populateInputRef.current?.(t)} />
-                )}
-                <CollabRequestBanner conversationId={conversation._id.toString()} />
-                {composerNode}
-              </>} composerPlaceholder={newSessionPlaceholder ?? composerPlaceholder} skills={newSessionPage || onSendOverride ? sessionSkills : composerSkills} filePaths={sessionFilePaths} mentionItemsRef={mentionItemsRef} onMentionQuery={handleMentionQuery} onSubmitWithIntent={onSubmitWithIntent} threadStateNode={onSendOverride ? undefined : threadStatePanel} branchControl={forkFamily && !newSessionPage && !onSendOverride ? (
-                <BranchMapButton heading={forkFamily.heading} count={forkFamily.count} open={treePopoverOpen} onToggle={toggleMap} />
-              ) : undefined} branchMapNode={treePopoverOpen ? (
-                <ForkMapBox
-                  tray
-                  open
-                  className="max-h-[55vh]"
-                  conversation={conversation}
-                  conversationId={conversation._id.toString()}
-                  currentBranchId={conversation._id.toString()}
-                  initialDrillId={mapDrill}
-                  onClose={closeMap}
-                  onSwitchToConversation={handleTreeSwitchConversation}
-                  onForkFromBranch={handleForkFromBranch}
-                  forkAnyMessage={forkAnyMessage}
-                  onRewindCurrent={handleRewindCurrent}
-                />
-              ) : null} />
+              {sessionBox()}
             </>
           )}
           </>}
@@ -5721,92 +5747,51 @@ const ConversationViewInner = (
       )}
 
       {timeline.length > 0 && (
-        <div data-cc-scroll-tools className="absolute right-3 sm:right-8 z-30 flex items-stretch gap-2.5" style={{ bottom: Math.max(messageInputHeight + 16, 115), transform: commentRailW ? `translateX(-${commentRailW}px)` : undefined, transition: "transform 160ms ease" }}>
+        <div data-cc-scroll-tools className="absolute right-3 sm:right-8 z-30 flex items-stretch gap-2.5" style={{ bottom: Math.max(messageInputHeight + 16, 115), transform: rightRailW ? `translateX(-${rightRailW}px)` : undefined, transition: "transform 160ms ease" }}>
           <div className="flex flex-col gap-2">
-              <button
-                onClick={() => {
-                  if (jumpPending === 'start') {
-                    handleCancelJump();
-                  } else if (hasMoreAbove && onJumpToStart) {
-                    jumpDirectionRef.current = 'start';
-                    setJumpPending('start');
-                    onJumpToStart();
-                  } else {
-                    setUserScrolled(true);
-                    paginationCooldownRef.current = Date.now() + 1000;
-                    scrollToEdgeRef.current('top');
-                  }
-                }}
-                className={`group p-1.5 sm:p-2 rounded-full bg-sol-bg-alt border border-sol-border shadow-lg hover:bg-sol-cyan hover:text-white transition-all ${((!isNearTop && isScrollable) || hasMoreAbove || jumpPending === 'start') ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
-                tabIndex={((!isNearTop && isScrollable) || hasMoreAbove || jumpPending === 'start') ? undefined : -1}
-                aria-hidden={((!isNearTop && isScrollable) || hasMoreAbove || jumpPending === 'start') ? undefined : true}
-                aria-label={jumpPending === 'start' ? "Cancel jump to top" : "Scroll to top"}
-                title={jumpPending === 'start' ? "Cancel" : undefined}
-              >
-                {(isLoadingOlder || jumpPending === 'start') ? (
-                  <>
-                    {/* Spinner by default; reveal a cancel (×) on hover so the
-                        in-flight jump can be aborted by clicking it. */}
-                    <svg className="w-4 h-4 sm:w-5 sm:h-5 animate-spin group-hover:hidden" viewBox="0 0 24 24" fill="none">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                    </svg>
-                    <svg className="w-4 h-4 sm:w-5 sm:h-5 hidden group-hover:block" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                    </svg>
-                  </>
-                ) : (
-                  <svg className="w-4 h-4 sm:w-5 sm:h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 10l7-7m0 0l7 7m-7-7v18" />
-                  </svg>
-                )}
-              </button>
-              <button
-                onClick={() => {
-                  if (jumpPending === 'end') {
-                    handleCancelJump();
-                  } else if (hasMoreBelow && onJumpToEnd) {
-                    jumpDirectionRef.current = 'end';
-                    setJumpPending('end');
-                    setGuestStayAtTop(false);
-                    onJumpToEnd();
-                  } else {
-                    setGuestStayAtTop(false);
-                    setUserScrolled(false);
-                    paginationCooldownRef.current = Date.now() + 1000;
-                    scrollToEdgeRef.current('bottom');
-                  }
-                }}
-                className={`group p-1.5 sm:p-2 rounded-full bg-sol-bg-alt border border-sol-border shadow-lg transition-all hover:bg-sol-cyan hover:text-white ${(((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || hasMoreBelow || jumpPending === 'end') ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
-                tabIndex={(((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || hasMoreBelow || jumpPending === 'end') ? undefined : -1}
-                aria-hidden={(((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || hasMoreBelow || jumpPending === 'end') ? undefined : true}
-                aria-label={jumpPending === 'end' ? "Cancel jump to bottom" : "Scroll to bottom"}
-                title={jumpPending === 'end' ? "Cancel" : undefined}
-              >
-                {((isLoadingNewer && hasMoreBelow) || jumpPending === 'end') ? (
-                  <>
-                    {/* Spinner ONLY for a genuine in-flight load of more content
-                        below (target mode: isLoadingNewer && hasMoreBelow) or an
-                        explicit jump-to-end. In normal mode hasMoreBelow is always
-                        false, so the initial-page LoadingFirstPage (which drives
-                        isLoadingNewer) can no longer surface a spurious spinner on
-                        a fresh open — the button shows the static down-chevron.
-                        Reveal a cancel (×) on hover so an in-flight jump can be
-                        aborted by clicking it. */}
-                    <svg className="w-4 h-4 sm:w-5 sm:h-5 animate-spin group-hover:hidden" viewBox="0 0 24 24" fill="none">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                    </svg>
-                    <svg className="w-4 h-4 sm:w-5 sm:h-5 hidden group-hover:block" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                    </svg>
-                  </>
-                ) : (
-                  <svg className="w-4 h-4 sm:w-5 sm:h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 14l-7 7m0 0l-7-7m7 7V3" />
-                  </svg>
-                )}
-              </button>
+            <JumpEdgeButton
+              edge="top"
+              shown={(!isNearTop && isScrollable) || !!hasMoreAbove}
+              jumping={jumpPending === 'start'}
+              loading={!!isLoadingOlder}
+              onPress={() => {
+                if (jumpPending === 'start') {
+                  handleCancelJump();
+                } else if (hasMoreAbove && onJumpToStart) {
+                  jumpDirectionRef.current = 'start';
+                  setJumpPending('start');
+                  onJumpToStart();
+                } else {
+                  setUserScrolled(true);
+                  paginationCooldownRef.current = Date.now() + 1000;
+                  scrollToEdgeRef.current('top');
+                }
+              }}
+            />
+            {/* Loading only for more content below: in normal mode hasMoreBelow is
+                always false, so a fresh open's first page (isLoadingNewer) shows no spinner. */}
+            <JumpEdgeButton
+              edge="bottom"
+              shown={((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || endIsElsewhere}
+              jumping={jumpPending === 'end'}
+              loading={!!isLoadingNewer && !!hasMoreBelow}
+              onPress={() => {
+                if (jumpPending === 'end') {
+                  handleCancelJump();
+                  return;
+                }
+                setGuestStayAtTop(false);
+                if (endIsElsewhere && onJumpToEnd) {
+                  jumpDirectionRef.current = 'end';
+                  setJumpPending('end');
+                  onJumpToEnd();
+                } else {
+                  setUserScrolled(false);
+                  paginationCooldownRef.current = Date.now() + 1000;
+                  scrollToEdgeRef.current('bottom');
+                }
+              }}
+            />
           </div>
           {(isScrollable || hasMoreAbove || hasMoreBelow) && (
             <div className="hidden sm:block w-2 self-stretch bg-sol-bg-highlight rounded-full overflow-hidden">
@@ -5919,6 +5904,9 @@ const ConversationViewInner = (
         {(rows) => <CharacterPicker rows={rows as any} onDone={headerCharacterPicker.close} />}
       </CursorPopover>
       <SelectionQuoteToolbar conversationId={conversation?._id ?? ""} />
+      {conversation && hostsOverview && (
+        <OverviewEdge conversationId={conversation._id.toString()} onJumpToMessage={scrollToMessageById} onWidth={setOverviewW} />
+      )}
       {conversation && hostsCommentRail && (
         <Suspense fallback={null}>
           <CommentDock conversationId={conversation._id.toString()} onJumpToMessage={scrollToMessageById} />
@@ -5928,8 +5916,11 @@ const ConversationViewInner = (
     </TeamProposalContext.Provider>
     </ReviewComposerContext.Provider>
     </ImageGalleryProvider>
+    </LiveTailContext.Provider>
     </HostedCardShownContext.Provider>
     </HostedAskingContext.Provider>
+    </DecisionHomeSessionContext.Provider>
+    </DecisionReviewsContext.Provider>
     </ChatWakeContext.Provider>
     </RevealAncestryCtx.Provider>
     </BrowserSessionContext.Provider>

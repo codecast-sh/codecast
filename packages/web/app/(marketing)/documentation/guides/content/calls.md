@@ -35,13 +35,13 @@ The bottom row has **Mute**, the camera, **Share your screen**, the button to ri
 
 ## Transcripts and the digest
 
-Every huddle is transcribed unless someone in it turns that off. The **transcribing · on** switch at the top of the thread belongs to the room, and anyone in it can flip it. The speaker on each line is never guessed: each person's microphone is transcribed on its own, so a line belongs to whoever spoke it.
+Every huddle is transcribed unless someone in it turns that off. The **transcribing · on** switch at the top of the thread belongs to the room, and anyone in it can flip it. The speaker on each line is never guessed: each person's microphone is transcribed on its own, so a line belongs to whoever spoke it. If live transcription never started and the huddle was recorded, its words are read from the recording once it ends; everyone shares one track there, so those lines say **Unidentified speaker**.
 
 When the huddle ends, a digest lands where it was held: a message in the channel or DM with the title, the length, who spoke, a summary and the action items, with the transcript a click away. A very short huddle keeps its words instead of a summary.
 
 ![A huddle digest in #eng: a summary of what was agreed, with links to the transcript and the call page](/documentation/calls/digest.webp "The digest a huddle leaves in its channel.")
 
-The **Calls** page lists every huddle and voice note you can open, live ones first, with a filter for calls with video. Click one to open its page: the summary, the action items and the whole transcript, plus the video if it was recorded. **Record a voice note** at the top records just your microphone; a voice note starts private to you, and you can share it into a team from its page.
+The **Calls** page lists every huddle and voice note you can open, live ones first, with a filter for calls with video. Click one to open its page: the summary, the action items and the whole transcript, plus the video if it was recorded. **Record a voice note** at the top records just your microphone, after asking whether everyone in the room knows you're recording. You can read a voice note, and so can a teammate it names by voice, which happens only for teammates who turned on voice recognition. The control at the top of its page shows who can open it: **Only you** takes those teammates out, and picking a team shares it with that team.
 
 ## Agents and calls
 
@@ -66,9 +66,11 @@ After a call, **Send to agent** on its page hands the whole call, or the lines y
 
 Press **Record this huddle** on the call, or on its card at the top of the window beside **Mute**. Everyone in the call is told, guests included, and a red **REC** mark shows wherever the call does. Stopping asks once more, because it stops for everyone, and recording stops by itself when the huddle ends.
 
+To record every huddle without pressing anything, a team admin can turn on **Record every huddle** under Settings, Team, **Huddles**. Each new huddle then starts recording seconds after the first person joins, the thread says the team's setting started it, and anyone in the call can still stop it. A huddle someone stopped stays stopped.
+
 On the call's page the video plays beside the transcript and stays in step with it. Click a line to jump to that moment; the line being said lights up as it plays, and **Back to the moment** returns to it after you scroll away. You can copy a link to the exact second. A screen share is kept at full resolution, so code on a shared screen stays legible, and you can switch the view to it.
 
-Whoever can open the call's room can watch its video. Whoever pressed record, or a team admin, can delete the recording. A call can also get a public link; the video joins it only if someone turns on **Include the video recording**.
+Whoever can open the call's room can watch its video. Whoever pressed record, or a team admin, can delete the recording; when the team's setting started it, that is the first person in the huddle or an admin. A call can also get a public link; the video joins it only if someone turns on **Include the video recording**.
 
 ## Guests
 

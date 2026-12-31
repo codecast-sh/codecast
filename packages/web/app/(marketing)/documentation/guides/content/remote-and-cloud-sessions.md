@@ -26,6 +26,8 @@ Once it's set up, the machine's row shows whether it's **Awake** or **Asleep**, 
 
 When you have more than one machine, the new-session composer shows which one the session will run on. Click it to pick another.
 
+The folder picker then lists the folders of that machine. Their names pass through codecast for up to a minute, and folders you excluded from syncing are listed too, since the exclusion covers sessions.
+
 With a cloud machine connected, the menu that says where the session runs offers **This checkout**, **Isolated worktree** and the cloud machine by name. Pick the cloud machine and the session runs in its own worktree there, starting from your checkout as it stands, uncommitted changes included. Two more choices sit in the same menu:
 
 - **On the host**: **own worktree** (the default) or **main checkout**. The main checkout is refused if it has changes or another session is using it.
@@ -37,7 +39,7 @@ An asleep cloud machine wakes when a session starts on it. The header reads *pre
 
 ## Move a session
 
-Click the machine name in a conversation's header for **Run on device · which machine**. Pick another machine to move the session there: its worktree, its uncommitted changes and its conversation travel with it, and the agent resumes on the new machine. An asleep cloud machine is marked *asleep, wakes on move*.
+Click the machine name in a conversation's header for **Run on device · which machine**. Pick another machine to move the session there: its worktree, its uncommitted changes and its conversation travel with it, and the agent resumes on the new machine. If the new machine is one of your own computers with no checkout of the project, codecast clones it, and uncommitted changes arrive only if a Rewind snapshot saved them (**Settings → Daemon → Rewind**, off by default). Snapshots are saved only to a repository codecast can confirm is private; for a public one they stay on the first machine, so push your work before you move. An asleep cloud machine is marked *asleep, wakes on move*.
 
 ![The machine menu in a conversation's header](/documentation/remote-and-cloud-sessions/machine-menu.webp "The session runs on the laptop and can move to either cloud machine.")
 

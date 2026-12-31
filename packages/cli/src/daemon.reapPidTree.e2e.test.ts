@@ -6,6 +6,7 @@
 // two backgrounded jobs under job control, each in its own process group, one
 // of them with a child of its own. Nothing may outlive the teardown (ct-49537,
 // memory kill_session_leaks_process_tree).
+import "./test-helpers/isolatedTmuxServer.js";
 import { afterAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -16,24 +17,21 @@ import { descendantRows, snapshotProcessTableAsync, type ProcRow } from "./proce
 import { tmuxSessionEnvUpdates } from "./processEnv.js";
 import { stillRunning } from "./test-helpers/processLiveness.js";
 import { sessionSocketName } from "./tmuxRoute.js";
-
-// A tmux of the suite's own: run from an agent's pane, `$TMUX` would otherwise
-// point every call here and in the daemon at that agent's live server. Short
-// path, because a socket path is capped near 104 bytes. Set before the daemon
-// loads, since it captures its environment then.
-const tmuxDir = fs.mkdtempSync("/tmp/reap-");
-process.env.TMUX_TMPDIR = tmuxDir;
-delete process.env.TMUX;
-const { killTmuxSessionAndTree } = await import("./daemon.js");
+import { assertIsolatedTmux, killIsolatedTmuxServer } from "./test-helpers/isolatedTmuxServer.js";
+import { killTmuxSessionAndTree } from "./daemon.js";
 
 const run = promisify(execFile);
-const tmux = (args: string[]): Promise<{ stdout: string }> => run("tmux", args, { timeout: 10_000 });
+const tmux = (args: string[]): Promise<{ stdout: string }> => {
+  assertIsolatedTmux();
+  return run("tmux", args, { timeout: 10_000, env: { ...process.env } });
+};
 const hasTmux = await tmux(["-V"]).then(() => true, () => false);
 
-afterAll(async () => {
-  await tmux(["kill-server"]).catch(() => {});
-  fs.rmSync(tmuxDir, { recursive: true, force: true });
-});
+afterAll(killIsolatedTmuxServer);
+
+// The process table is the whole machine's, so a sleep the suite looks up by its command carries this run's pid as a
+// fraction of a second: another checkout's run, or what one that was cut off left behind, never answers for it.
+const nap = (seconds: number) => `sleep ${seconds}.${process.pid}`;
 
 // `set -m` turns on job control, so each `&` job leads its OWN process group —
 // which is what puts it out of reach of the pane's SIGHUP. The inner
@@ -76,7 +74,7 @@ describe.skipIf(!hasTmux)("killTmuxSessionAndTree", () => {
     const rows = descendantRows(await snapshotProcessTableAsync({ timeout: 10_000 }), panePid);
     expect(rows.filter((p) => p.pgid === p.pid).length).toBeGreaterThanOrEqual(1);
 
-    await killTmuxSessionAndTree(session);
+    await killTmuxSessionAndTree(session, "ends");
 
     // Still RUNNING, not merely holding a pid: an unreaped zombie answers
     // `kill(pid, 0)` and would read as a survivor forever.
@@ -101,15 +99,15 @@ describe.skipIf(!hasTmux)("killTmuxSessionAndTree", () => {
       await new Promise((r) => setTimeout(r, 250));
       const procs = await snapshotProcessTableAsync({ timeout: 10_000 });
       const tree = new Set(descendantRows(procs, panePid).map((p) => p.pid));
-      detached = procs.filter((p) => p.ppid === 1 && p.command.startsWith("sleep 401") && tree.has(p.pgid!)).map((p) => p.pid);
-      side = descendantRows(procs, serverPid).filter((p) => p.command.startsWith("sleep 402")).map((p) => p.pid);
+      detached = procs.filter((p) => p.ppid === 1 && p.command.trim() === nap(401) && tree.has(p.pgid!)).map((p) => p.pid);
+      side = descendantRows(procs, serverPid).filter((p) => p.command.trim() === nap(402)).map((p) => p.pid);
     }
     // The shape that escaped: one process outside every pane's tree, one in a
     // session the kill was not asked about.
     expect(detached.length).toBe(1);
     expect(side.length).toBe(1);
 
-    await killTmuxSessionAndTree(ownSession);
+    await killTmuxSessionAndTree(ownSession, "ends");
 
     expect(await stillRunning([...detached, ...side, panePid, serverPid])).toEqual([]);
   }, 90_000);
@@ -126,13 +124,13 @@ describe.skipIf(!hasTmux)("killTmuxSessionAndTree", () => {
     for (let i = 0; i < 40 && !orphan; i++) {
       await new Promise((r) => setTimeout(r, 250));
       const procs = await snapshotProcessTableAsync({ timeout: 10_000 });
-      orphan = procs.find((p) => p.command.startsWith("sleep 403"));
+      orphan = procs.find((p) => p.command.trim() === nap(403));
       if (orphan && procs.some((p) => p.pid === orphan!.pgid)) orphan = undefined; // leader still alive
     }
     // The shape: reparented, and its group's leader gone.
     expect(orphan?.ppid).toBe(1);
 
-    await killTmuxSessionAndTree(ttySession);
+    await killTmuxSessionAndTree(ttySession, "ends");
 
     expect(await stillRunning([orphan!.pid, panePid])).toEqual([]);
   }, 90_000);
@@ -148,19 +146,19 @@ describe.skipIf(!hasTmux)("killTmuxSessionAndTree", () => {
     fs.writeFileSync(sharedScriptPath, SHARED_SCRIPT, { mode: 0o755 });
     await tmux(["new-session", "-d", "-s", sharedSession, "-x", "80", "-y", "24", "-e", `REAP_ID=${agentId}`, sharedScriptPath]);
     await tmux(["set-option", "-t", sharedSession, "@codecast_session_id", agentId]);
-    await run("tmux", ["new-session", "-d", "-s", otherSide, "sleep 407"], { env: { ...process.env, CLAUDE_CODE_SESSION_ID: "someone-else" } });
-    await run("tmux", ["new-session", "-d", "-s", decoyHome, "sleep 408"], { env: { ...process.env, CLAUDE_CODE_SESSION_ID: agentId } });
+    await run("tmux", ["new-session", "-d", "-s", otherSide, nap(407)], { env: { ...process.env, CLAUDE_CODE_SESSION_ID: "someone-else" } });
+    await run("tmux", ["new-session", "-d", "-s", decoyHome, nap(408)], { env: { ...process.env, CLAUDE_CODE_SESSION_ID: agentId } });
 
     let side: number[] = [];
     for (let i = 0; i < 40 && side.length === 0; i++) {
       await new Promise((r) => setTimeout(r, 250));
-      side = (await snapshotProcessTableAsync({ timeout: 10_000 })).filter((p) => p.command.startsWith("sleep 406")).map((p) => p.pid);
+      side = (await snapshotProcessTableAsync({ timeout: 10_000 })).filter((p) => p.command.trim() === nap(406)).map((p) => p.pid);
     }
     expect(side.length).toBe(1);
-    const spared = (await snapshotProcessTableAsync({ timeout: 10_000 })).filter((p) => /^sleep 40[78]/.test(p.command)).map((p) => p.pid);
+    const spared = (await snapshotProcessTableAsync({ timeout: 10_000 })).filter((p) => [nap(407), nap(408)].includes(p.command.trim())).map((p) => p.pid);
     expect(spared.length).toBe(2);
 
-    await killTmuxSessionAndTree(sharedSession);
+    await killTmuxSessionAndTree(sharedSession, "ends");
 
     expect(await stillRunning(side)).toEqual([]);
     await expect(tmux(["has-session", "-t", `=reap-side-${agentId}`])).rejects.toThrow();
@@ -176,7 +174,7 @@ describe.skipIf(!hasTmux)("killTmuxSessionAndTree", () => {
 // leaves next-server once whatever launched it is gone.
 const TTY_SCRIPT = `#!/bin/bash
 set -m
-bash -c '(sleep 403 &)' &
+bash -c '(${nap(403)} &)' &
 sleep 400
 `;
 const ttySession = `cc-reap-tty-${process.pid}`;
@@ -186,7 +184,7 @@ const ttyScriptPath = path.join(os.tmpdir(), `${ttySession}.sh`);
 // carries the agent's id, which tmux copies into the new session.
 const agentId = `reap-agent-${process.pid}`;
 const SHARED_SCRIPT = `#!/bin/bash
-CLAUDE_CODE_SESSION_ID="$REAP_ID" tmux new-session -d -s "reap-side-$REAP_ID" 'sleep 406'
+CLAUDE_CODE_SESSION_ID="$REAP_ID" tmux new-session -d -s "reap-side-$REAP_ID" '${nap(406)}'
 sleep 400
 `;
 const sharedSession = `cc-reap-shared-${process.pid}`;
@@ -207,8 +205,8 @@ afterAll(async () => {
 // that started next-server was. The bare `tmux` reaches this pane's own server.
 const OWN_SERVER_SCRIPT = `#!/bin/bash
 set -m
-bash -c '(sleep 401 &); exec sleep 400' &
-tmux new-session -d -s side-$$ 'sleep 402'
+bash -c '(${nap(401)} &); exec sleep 400' &
+tmux new-session -d -s side-$$ '${nap(402)}'
 sleep 400
 `;
 

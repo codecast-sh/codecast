@@ -1,0 +1,136 @@
+{
+ "slug": "gated",
+ "label": "Land with a gate",
+ "description": "Ask, then push",
+ "nodes": [
+  {
+   "id": "start",
+   "label": "start",
+   "shape": "Mdiamond",
+   "type": "start"
+  },
+  {
+   "id": "push",
+   "label": "Push",
+   "shape": "parallelogram",
+   "type": "command",
+   "script": "echo push"
+  },
+  {
+   "id": "merged",
+   "label": "Merged",
+   "shape": "Msquare",
+   "type": "exit"
+  },
+  {
+   "id": "sent_back",
+   "label": "Sent back",
+   "shape": "Msquare",
+   "type": "exit",
+   "stop": "sent back"
+  },
+  {
+   "id": "gate__present",
+   "label": "Present",
+   "shape": "parallelogram",
+   "type": "command",
+   "segment": "gate",
+   "segment_label": "Gate",
+   "segment_flow": "gate",
+   "script": "echo present"
+  },
+  {
+   "id": "gate__approved",
+   "label": "Approved",
+   "shape": "parallelogram",
+   "type": "command",
+   "segment": "gate",
+   "segment_label": "Gate",
+   "segment_flow": "gate",
+   "segment_exit": "done",
+   "script": "echo '{\"exit\": \"approved\"}'"
+  },
+  {
+   "id": "gate__revise",
+   "label": "Revise",
+   "shape": "parallelogram",
+   "type": "command",
+   "segment": "gate",
+   "segment_label": "Gate",
+   "segment_flow": "gate",
+   "segment_exit": "stop",
+   "stop": "revise",
+   "script": "echo '{\"exit\": \"revise\"}'; exit 1"
+  },
+  {
+   "id": "gate__unpresented",
+   "label": "Not presented",
+   "shape": "parallelogram",
+   "type": "command",
+   "segment": "gate",
+   "segment_label": "Gate",
+   "segment_flow": "gate",
+   "segment_exit": "stop",
+   "stop": "nobody was asked",
+   "script": "echo '{\"exit\": \"unpresented\"}'; exit 1"
+  },
+  {
+   "id": "gate",
+   "label": "Gate",
+   "shape": "diamond",
+   "type": "conditional",
+   "segment": "gate",
+   "segment_label": "Gate",
+   "segment_flow": "gate",
+   "segment_entry": true,
+   "segment_description": "Ask a person whether it lands"
+  }
+ ],
+ "edges": [
+  {
+   "from": "start",
+   "to": "gate"
+  },
+  {
+   "from": "push",
+   "to": "merged"
+  },
+  {
+   "from": "gate__approved",
+   "to": "push",
+   "condition": "outcome = success"
+  },
+  {
+   "from": "gate__revise",
+   "to": "sent_back",
+   "label": "revise",
+   "condition": "outcome = failure and gate__revise.json.exit = revise"
+  },
+  {
+   "from": "gate__unpresented",
+   "to": "sent_back",
+   "label": "revise",
+   "condition": "outcome = failure and gate__unpresented.json.exit = revise"
+  },
+  {
+   "from": "gate",
+   "to": "gate__present"
+  },
+  {
+   "from": "gate__present",
+   "to": "gate__approved",
+   "condition": "outcome = success"
+  },
+  {
+   "from": "gate__present",
+   "to": "gate__revise",
+   "label": "revise",
+   "condition": "outcome = failure and gate__present.exit_code = 4"
+  },
+  {
+   "from": "gate__present",
+   "to": "gate__unpresented",
+   "condition": "outcome = failure"
+  }
+ ]
+}

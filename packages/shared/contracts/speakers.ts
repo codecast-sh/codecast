@@ -16,8 +16,9 @@ export type CallSpeaker = {
   user_id?: string;
   /** Someone outside the team, typed by a person. */
   name?: string;
-  /** "voice": a voice match suggested it; "person": a person said so. */
-  source: "voice" | "person";
+  /** "voice": a voice match suggested it; "person": a person said so;
+   *  "track": the recorder's own voice, known from the input it came through. */
+  source: "voice" | "person" | "track";
   /** The voice match score, for "voice". */
   score?: number;
   /** Who made a "person" entry, and when (server-written, never on the wire). */

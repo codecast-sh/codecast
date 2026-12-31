@@ -21,6 +21,7 @@ import { applyIssues } from "./lib/replayImport";
 import { replaysBucketFromEnv } from "./lib/r2";
 import { isFailedRequest, replayIssues, type ReplayIssue } from "@codecast/shared/replay";
 import type { ReplayProvider } from "@codecast/shared/contracts/replay";
+import { ownFileUrl } from "./lib/storageUrl";
 
 /** Recordings one call reads at most; a longer window continues from the returned cursor. */
 export const REGROUP_PAGE = 150;
@@ -133,7 +134,7 @@ export const regroupSource = internalAction({
 
 async function exportUrl(ctx: any, exported: unknown[]): Promise<{ export_id: string; export_url: string | null }> {
   const id = await ctx.storage.store(new Blob([JSON.stringify(exported)], { type: "application/json" }));
-  return { export_id: String(id), export_url: await ctx.storage.getUrl(id) };
+  return { export_id: String(id), export_url: await ownFileUrl(ctx, id) };
 }
 
 /** A regroup export, gone once read. */

@@ -16,9 +16,8 @@ export const inboxAndPaletteZhCN: Record<string, string> = {
   "Shipping": "收尾中",
   "Sleeping": "休眠中",
   "Pinned": "已置顶",
-  "Stashed": "已暂存",
+  "Hidden": "已隐藏",
   "Snoozed": "已推迟",
-  "Closed": "已关闭",
   "Browser": "浏览器",
   "Would be dismissed": "即将关闭",
   // The heading of the project tier for sessions with no project.
@@ -41,6 +40,7 @@ export const inboxAndPaletteZhCN: Record<string, string> = {
   "Meeting": "会议",
   "People": "成员",
   "Roles": "角色",
+  "Ringing": "正在呼叫",
   "Go to action": "快捷操作",
   "Recently visited": "最近访问",
   "View": "视图",

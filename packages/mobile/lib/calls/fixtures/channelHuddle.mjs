@@ -7,6 +7,7 @@ const joins = [];
 const routes = [];
 const alerts = [];
 let occupied = false;
+let callFeed = { answered: true, caughtUp: true };
 mock.module("react-native", () => ({ TouchableOpacity: "button", StyleSheet: { create: (styles) => styles } }));
 mock.module("@/lib/popups", () => ({ appAlert: (...args) => alerts.push(args) }));
 mock.module("expo-router", () => ({ useRouter: () => ({ push: (route) => routes.push(route) }) }));
@@ -17,6 +18,7 @@ mock.module("@codecast/web/store/inboxStore", () => ({
   useInboxStore: (select) => select({
     callConfig: { enabled: true, teams: ["team"] },
     currentUser: { _id: "me" },
+    callFeed,
     liveRooms: occupied ? [{ room_key: "channel:design", members: [{}] }] : [],
   }),
 }));
@@ -50,6 +52,12 @@ assert.equal(alerts[1][0], "Buzz the whole team?");
 assert.match(alerts[1][1], /^Buzzes the whole team: /);
 // Until the roster has loaded there is nobody to name, so the press waits.
 assert.equal(button().props.disabled, true);
+// A lost connection is said on the button in words, and nothing starts.
+callFeed = { answered: true, caughtUp: false };
+assert.equal(button(buzz(6)).props.disabled, true);
+assert.match(JSON.stringify(button(buzz(6))), /Reconnecting"/);
+callFeed = { answered: true, caughtUp: true };
+assert.equal(button(buzz(6)).props.disabled, false);
 occupied = true;
 button(buzz(7)).props.onPress();
 assert.deepEqual(joins, ["channel:design"]);

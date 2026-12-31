@@ -17,7 +17,9 @@
 // and a step is weeks of the graph's ordinary growth, so a branch that
 // adds a leaf or a few KB touches no line here and two such branches never
 // conflict on one. Crossing a ceiling is the moment to look at what grew, and
-// a ceiling a whole step above the graph must come down, so a cut stays taken.
+// a ceiling two whole steps above the graph must come down, so a cut stays
+// taken. Two, not one: main at a ceiling makes several branches cut at once,
+// each fits alone, and their sum must not turn the landing that joins them red.
 
 import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
@@ -40,7 +42,7 @@ const GRAPH_WALK_TIMEOUT = 60_000;
 type Ceiling = { ceiling: number; step: number };
 const INDEX_FILES: Ceiling = { ceiling: 450, step: 50 }; // 2026-12-16: main sat at 400; bunIsolation.ts, the import-free leaf every entry loads first so a checkout's bunfig.toml and .env stay out (ct-95521)
 const INDEX_KB: Ceiling = { ceiling: 5500, step: 250 }; // 2026-12-21: main sat at 5250.49, a rounding edge, and the OpenRouter vendor entry in contracts/vendorCoverage (reached through the contracts barrel) is real growth (ct-115365)
-const DAEMON_FILES: Ceiling = { ceiling: 800, step: 100 }; // 2026-12-22: main sat at 700; memoryScope.ts, which every agent launch on Linux goes through, is real growth (ct-116426)
+const DAEMON_FILES: Ceiling = { ceiling: 900, step: 100 }; // 2026-12-30: main sat at 800; systemdUnits.ts (whose service the daemon is) and agyUpdates.ts (what every agent launch asks for the Antigravity CLI) are real growth (ct-119786, ct-120098) The daemon also loads ownFolder, cloud/syncPaths, portBlock, frame tags and value forms.
 
 function expectUnderCeiling(measured: number, what: string, { ceiling, step }: Ceiling) {
   expect(ceiling % step, `${what}: a ceiling moves in whole steps of ${step}`).toBe(0);
@@ -51,8 +53,8 @@ function expectUnderCeiling(measured: number, what: string, { ceiling, step }: C
   ).toBeLessThanOrEqual(ceiling);
   expect(
     measured,
-    `${what} is ${measured}, a whole step under its ceiling of ${ceiling}: lower it to ${fits} so the ground stays taken.`,
-  ).toBeGreaterThan(ceiling - step);
+    `${what} is ${measured}, two whole steps under its ceiling of ${ceiling}: lower it to ${fits} so the ground stays taken.`,
+  ).toBeGreaterThan(ceiling - 2 * step);
 }
 
 /** The group modules, as absolute paths. `./browser/cli.js` is `browser/cli.ts` on disk. */
@@ -129,6 +131,10 @@ describe("command groups stay off the boot graph", () => {
   test("the daemon carries no CLI command group either", () => {
     const graph = assertOffGraph(path.join(SRC, "daemon.ts"));
     assertLazyProviderModulesOffGraph(graph, path.join(SRC, "daemon.ts"));
+    // Settings are built on the heartbeat, not at startup; simulator locks are only needed when simulators exist.
+    for (const module of ["deviceSettings.ts", "sim/pool.ts"]) {
+      expect(graph.nodes.has(path.join(SRC, module)), `${module} must stay off the daemon's boot graph`).toBe(false);
+    }
     // The daemon is the process that RUNS the workers, so the `workers/*`
     // modules are work it actually does rather than a graph it carries by
     // accident; the command groups are not its work, which is what

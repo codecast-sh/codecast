@@ -89,7 +89,7 @@ export const TRIGGER_EVENT_SHORTHANDS: Record<string, TriggerEventFilter> = {
   // Fired once per call when its record is ready to read: the summary and
   // action items written, or for a call too short to summarize, its words
   // (transcripts.setSummary). Only an owner who may read the call is woken
-  // (canReadCall), so a recording or a private huddle reaches nobody else.
+  // (canReadCall), so a recording or a private huddle reaches only its readers.
   call_ended: derived("call_ended"),
 
   // ── Derived chat events ──

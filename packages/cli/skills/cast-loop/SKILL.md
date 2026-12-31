@@ -37,7 +37,7 @@ context; a spawned session has none of this thread.
 
 ## Watch and stop
 
-`cast trigger ls` shows the loop; `cast trigger log <id>` the last run.
+`cast trigger ls` shows the loop; `cast trigger log <id> --report` the last run and its report.
 Pin this session dormant naming the trigger. Stop it with `cast trigger
 cancel <id>` when the queue drains, when two runs in a row fail the same
 way, or at the `--for` limit; a loop that keeps retrying a broken task is

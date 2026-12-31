@@ -5,7 +5,7 @@ import { createElement } from "react";
 import { toast } from "sonner";
 import { PasteHint } from "./SheetMenus";
 import { htmlTable } from "./pasteHtml";
-import { Workbook, mergeAt, mergeOps, unmergeOps, condOps, hideOps, parseFormula, validateInput, validationAt, a1, borderOps, cellNum, clearOps, clipOf, formatValue, gridOps, inputOps, moveOps, isFormula, tokenize, newElementKey, normRect, parseQualifiedRange, parseTsv, pasteClipOps, rectA1, sortOps, structuralOps, styleOf, styleOps, tabPatchOps, toTsv, displayFormat, shiftFormula, placeTableOps, compareScalars, type Scalar, type CellNumberFormat, type TabFilter, type PaletteColor, type Rect, type SheetClip, type SheetModel, type TabData, type QuerySource } from "./sheetCore";
+import { Workbook, mergeAt, mergeOps, unmergeOps, condOps, hideOps, parseFormula, validateInput, validationAt, a1, borderOps, cellNum, clearOps, clipOf, formatValue, shiftPlainDecimals, gridOps, inputOps, moveOps, isFormula, tokenize, newElementKey, normRect, parseQualifiedRange, parseTsv, pasteClipOps, rectA1, sortOps, structuralOps, styleOf, styleOps, tabPatchOps, toTsv, displayFormat, shiftFormula, placeTableOps, compareScalars, type Scalar, type CellNumberFormat, type TabFilter, type PaletteColor, type Rect, type SheetClip, type SheetModel, type TabData, type QuerySource } from "./sheetCore";
 import { finishInput, type EditStore } from "./editStore";
 import type { AxisLayout } from "./layout";
 import type { FormatAction } from "./FormatBar";
@@ -228,6 +228,12 @@ export function formatSelection(a: FormatAction, c: SheetCtx) {
         apply(styleOps(model, activeTabId, rect, { [a.field]: st[a.field] ? null : true } as any));
         break;
       case "decimals": {
+        // Imported 0 and 0.00 are codes (they do not group thousands): More and Fewer rewrite the code.
+        const plain = st.nf === "custom" ? shiftPlainDecimals(st.code, a.delta) : undefined;
+        if (plain) {
+          apply(styleOps(model, activeTabId, rect, { nf: "custom", code: plain }));
+          break;
+        }
         const info = wb.cell(activeTabId, sel.anchor.col, sel.anchor.row);
         const v = info?.value;
         let cur = st.dp ?? info?.implied?.dp;

@@ -101,6 +101,62 @@ describe("ProcessLineage + reapTargets", () => {
   });
 });
 
+// Codex 0.180: the first Codex terminal opened starts the server every other one connects to. Closing that pane when it
+// went idle took the server, and three other sessions stopped on "Couldn't reconnect to the app server" (Dec 25).
+describe("Codex's shared server", () => {
+  const BIN = "/Users/x/.codex/packages/app-server-daemon/releases/0.180.0-aarch64-apple-darwin/bin/codex";
+  const SERVER = `${BIN} app-server --listen unix:// --analytics-default-enabled --managed-daemon`;
+  const cells: Array<[number, number, number, string, number, string]> = [
+    [800, 1, 800, "ttys028", 1, "-bash"],
+    [810, 800, 810, "ttys028", 2, "/Users/x/.bun/bin/codex resume 01a29f8a"],
+    [811, 810, 810, "ttys028", 3, "node mcp-server.js"],
+    [820, 810, 820, "??", 3, SERVER],
+    [821, 810, 821, "??", 3, `${BIN} app-server daemon pid-update-loop`],
+    [830, 820, 830, "??", 90, "/bin/zsh -lc npm test"],
+  ];
+  const procs = cells.map(([pid, ppid, pgid, , s, command]) => row(pid, ppid, pgid, at(s), command));
+  const lineage = new ProcessLineage();
+  lineage.observe(new Map(cells.map(([pid, ppid, pgid, tty, s, command]) => [pid, info(pid, ppid, pgid, tty, at(s), command)])), (p) => /codex( |$)/.test(p.command ?? ""));
+  const kill = (table: ProcRow[], root: number) =>
+    reapTargets(table, [root], { selfPid: 99999, uid: 501, descendsFrom: (r, t, all) => lineage.descendsFrom(r, t, all) }).targets.map((t) => t.pid).sort();
+
+  test("closing the pane that started it leaves it running, with its updater and what it runs for other sessions", () => {
+    expect(kill(procs, 800)).toEqual([800, 810, 811]);
+  });
+
+  test("a command that outlived the server is not the pane's either", () => {
+    expect(kill(procs.filter((p) => p.pid !== 820).map((p) => (p.pid === 830 ? { ...p, ppid: 1 } : p)), 800)).toEqual([800, 810, 811]);
+  });
+
+  test("the app server the daemon runs for itself is no shared server", () => {
+    expect(kill(procs.map((p) => (p.pid === 820 ? { ...p, command: "/Users/x/.bun/bin/codex app-server" } : p)), 800)).toContain(820);
+  });
+});
+
+// The agent ran the first tmux command on a socket. For a moment the server is the client's child, in the client's
+// group; then it stands alone, and everyone's sessions on that socket live in it (ct-118753).
+describe("a tmux server the agent started", () => {
+  const NEW = "tmux new-session -d -s dev bun run dev";
+  const pane = [info(250, 1, 250, "ttys066", at(1), "-bash"), info(300, 250, 300, "ttys066", at(2), "claude"), info(400, 300, 400, "??", at(60), "/bin/bash")];
+  const lineage = new ProcessLineage();
+  lineage.observe(new Map([...pane, info(410, 400, 400, "??", at(61), "tmux"), info(420, 410, 400, "??", at(61), "tmux")].map((p) => [p.pid, p])), isAgent);
+  // Next sample: on its own, with the program it runs. A subreaper above the agent can keep it in the agent's tree.
+  lineage.observe(new Map([...pane, info(420, 300, 420, "??", at(61), "tmux"), info(430, 420, 430, "ttys070", at(62), "bun")].map((p) => [p.pid, p])), isAgent);
+  const kill = (serverParent: number, roots = [250]) => reapTargets([
+    row(250, 1, 250, at(1), "-bash"), row(300, 250, 300, at(2), "claude"), row(400, 300, 400, at(60), "/bin/bash"),
+    { ...row(420, serverParent, 420, at(61), NEW), tty: "??" }, { ...row(430, 420, 430, at(62), "bun run dev"), tty: "ttys070" },
+  ], roots, { selfPid: 99999, uid: 501, descendsFrom: (r, t, table) => lineage.descendsFrom(r, t, table) }).targets.map((t) => t.pid).sort();
+
+  test("is not the agent's, nor is anything on it", () => {
+    expect(kill(1)).toEqual([250, 300, 400]);
+    expect(kill(300)).toEqual([250, 300, 400]);
+  });
+
+  test("is stopped whole when the stop asks for it", () => {
+    expect(kill(1, [420])).toEqual([420, 430]);
+  });
+});
+
 // A background tool shell (`npm run dev`, 400) was seen under the agent with
 // npm (410) in its group. Between two samples npm forked the server (420), and
 // then the shell, npm and the agent all exited. The server was never seen under

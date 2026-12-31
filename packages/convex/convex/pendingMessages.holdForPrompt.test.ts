@@ -73,6 +73,13 @@ describe("hold for a human prompt", () => {
     expect(status?.hold_screen).toBe("❯ 1. Yes\n  2. No");
   });
 
+  test("a released stop and send says when it became deliverable, so a window opened later counts from there", async () => {
+    const f = setup({ status: "pending", queued: true, deliverable_at: 77 });
+    const status = await (getConversationPendingMessage as any)._handler(f.ctx, { conversation_id: CONVERSATION });
+    expect(status?.deliverable_at).toBe(77);
+    expect(status?.inflight[0].deliverable_at).toBe(77);
+  });
+
   test("Send anyway clears the hold and marks the row to go past the dialog check", async () => {
     const f = setup({ status: "pending", delivery_disposition_reason: "waiting for a human answer in the terminal", delivery_hold_screen: "❯ 1. Yes" });
     expect(await retryPendingMessageForUser(f.ctx, USER, CONVERSATION, { messageId: "message", force: true })).toBe("pending");
@@ -105,7 +112,7 @@ describe("paste verification and the status ack", () => {
     expect(typeof f.row().paste_verified_at).toBe("number");
   });
 
-  test("an observed working status leaves a pre-paste mark alone and acks a verified paste", async () => {
+  test("an observed working status never acks injected messages without a transcript echo", async () => {
     const unverified = setup();
     await (updateAgentStatus as any)._handler(unverified.ctx, { conversation_id: CONVERSATION, agent_status: "working", client_ts: 200 });
     expect(unverified.row().status).toBe("injected");
@@ -113,8 +120,8 @@ describe("paste verification and the status ack", () => {
 
     const verified = setup({ paste_verified_at: 150 });
     await (updateAgentStatus as any)._handler(verified.ctx, { conversation_id: CONVERSATION, agent_status: "working", client_ts: 200 });
-    expect(verified.row().status).toBe("delivered");
-    expect(typeof verified.row().delivered_at).toBe("number");
-    expect(verified.db._tables.conversations[0].has_pending_messages).toBe(false);
+    expect(verified.row().status).toBe("injected");
+    expect(verified.row().delivered_at).toBeUndefined();
+    expect(verified.db._tables.conversations[0].has_pending_messages).toBe(true);
   });
 });

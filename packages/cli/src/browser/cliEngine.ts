@@ -30,13 +30,13 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { Option, type Command } from "commander";
 import {
-  ENGINE_PACKAGE, engineHelpText, engineHome, engineSession, ownerOfSessionKey, requestTabName, tabNameOf, engineTabs, engineVersion, ensureEngine, findEngine, isPaneSession, isRealSession,
+  ENGINE_PACKAGE, engineHelpText, engineHome, engineSession, ownerOfSessionKey, requestTabName, routedTab, tabNameOf, engineTabs, engineVersion, ensureEngine, findEngine, isPaneSession, isRealSession,
   parseEngineJson, realSessionKey, runEngine, runEngineJson, type EngineRun,
 } from "./engine.js";
-import { engineBrowserFor, isPaneMode, isRealMode, realModeHint, requireRealBridge, splitTargetFlags, walledOffFromExtension } from "./bridge/real.js";
+import { engineBrowserFor, hostOwnsBrowser, isPaneMode, isRealMode, realModeHint, requireRealBridge, splitTargetFlags, walledOffFromExtension } from "./bridge/real.js";
 import { desktopPaneCtx, DesktopPaneUnavailable, PANE_TAB_NOTE } from "./desktopPane.js";
 import { modelJudge, registerBrowserSubscriptions, subscriptionSession, type BrowserSubDeps } from "./subscribe.js";
-import { registerHandoffCommand } from "./handoff.js";
+import { registerHandoffCommand, resolveHandoffSession } from "./handoff.js";
 import { bridgeEndpoint, grantTab, requestBrowserProfile } from "./bridge/host.js";
 import { readCdpJson, listTargets, type CdpEndpoint } from "./cdp.js";
 import { BROWSER_START_HELP, prepareRealBrowserStart, registerBridgeCommands, targetFlags } from "./bridge/commands.js";
@@ -46,14 +46,14 @@ import { type EngineRef, parseEngineRefs, rankByVisibility, withOrdinals } from 
 import {
   isStaleRefFailure, preflightRefPlan, recallSnapshotRef, recoverRefPlan, rememberedSnapshotUrl, rememberSnapshotRefs, SNAPSHOT_AGAIN,
 } from "./refMemory.js";
-import { redactHarFile, redactSnapshotOutput } from "./redaction.js";
+import { evalForReading, maskedShots, harStops, redactHarNote, runRaw, titlesForReading, verbForReading, withoutFieldValues } from "./engineReading.js";
+import { openFieldReader, sessionFieldValues } from "./fieldValues.js";
+import { hideUrlFields } from "./redaction.js";
 import { captureSettled, type PageStamp, parseSettleProbe, settleProbeSource, sleepSync } from "./snapshotSettle.js";
 import {
   awaitChallenge, CHALLENGE_PROBE_SOURCE, challengeReport, challengeWaitMs, parseChallengeProbe, type ChallengeOutcome, type ChallengeProbe,
 } from "./challenge.js";
-import { ensurePinnedTab, pinnedTabBrowser, readBoundTarget, recoverGoneTab, touchBoundTarget } from "./pinnedTab.js";
-import { markChallengedTab } from "./humanInput.js";
-import { tabIdOfTarget } from "./bridge/protocol.js";
+import { ensurePinnedTab, pinnedTabBrowser, recoverGoneTab, touchBoundTarget } from "./pinnedTab.js";
 import { retryOnStall, shouldRetryAfterStall, STALL_NOTE, STALL_RETRY_DELAY_MS } from "./stall.js";
 import { formatBytes, keepsOwnLogin, listRealProfiles } from "./profile.js";
 import type { SecretMeta } from "@codecast/shared/contracts/secrets";
@@ -67,19 +67,25 @@ import { auditExplicitLoads, auditLanding, browserJarRead, NAVIGATING_VERBS, ref
 import { focusBrowserTabBlocking } from "./focusHttp.js";
 import { emitFailureBlock, engineSource } from "./capture.js";
 import { registerAuditCommand } from "./auditCommand.js";
-import { autoShotsEnabled, clearAutoShots, isMutatingStep, maybeAutoShot, setAutoShots, type AutoShotSource } from "./autoShot.js";
+import { findQuery, joinTarget, parseEvalStep, TARGETED, TARGET_PLUS_VALUE } from "./flowStep.js";
+import { autoShotsEnabled, cdpAutoShotSource, clearAutoShots, isMutatingStep, maybeAutoShot, setAutoShots, type AutoShotSource } from "./autoShot.js";
 import { opensATab, tabFooterLines, TAB_AFFECTING_VERBS, TAB_CLEANUP_NOTE } from "./tabFooter.js";
 import { tokenize } from "./batch.js";
-import { readStepPlan } from "../stepBatch.js";
+import { readStepPlan, stepLabel } from "../stepBatch.js";
 import { armVerbDeadline, deadlineSeconds, DEADLINE_ENV, DEFAULT_DEADLINE_S, setStage } from "./deadline.js";
-import { captureFullPage, evalInPage, grantPermissions, type PageCtx } from "./pageEval.js";
+import { fitViewport, needsRefit, type PageSize, type ViewportEngine } from "./viewportFit.js";
+import { signInDevPage } from "./devSignIn.js";
+import { typedUrl } from "./url.js";
+import { connectToTab, grantPermissions, type PageCtx } from "./pageEval.js";
 import { ownerKey } from "./owner.js";
 import { runBrowserSync, DEFAULT_SYNC_WAIT_S } from "./sync.js";
 import { cloudHostSignInHint } from "../cloud/browserSync.js";
-import { isRemoteDevice } from "../remote/device.js";
+import { isCloudBrowserHost } from "./hostScreen.js";
+import { linkedLoopbackNote, recordActiveBrowserPageOpened } from "../peer/browserRoute.js";
+import { deviceId, isRemoteDevice } from "../remote/device.js";
 import { inlineImageMarker } from "../inlineImage.js";
-import { defaultShotPath, imageSize, shotJson, SHOT_TEMP_KIND } from "./shotFile.js";
-import { agentTempPath, secureTempFile } from "../tempFiles.js";
+import { defaultShotPath, imageSize, shotJson } from "./shotFile.js";
+import { secureTempFile } from "../tempFiles.js";
 import { uploadOne } from "../imageCommand.js";
 import { MAX_IMAGE_SIZE } from "../syncService.js";
 import type { PublishDeps } from "../castApi.js";
@@ -209,25 +215,23 @@ async function ensureBrowser(c: Ctx): Promise<void> {
 }
 
 /**
- * The engine's own screenshot, as the small JPEG the auto-shot policy wants
- * (autoShot.ts). The tab key is the engine session: one active tab per
- * session, so "did this tab change" and "did this session's page change" are
- * the same question.
+ * The small JPEG the auto-shot policy wants (autoShot.ts), taken on a socket
+ * of its own: the engine's daemon runs one command at a time, so a capture
+ * that stalled there held up every command after it. The tab key is the
+ * engine session: one active tab per session, so "did this tab change" and
+ * "did this session's page change" are the same question.
  */
 function engineAutoShotSource(o: Ctx): AutoShotSource {
   return {
     tabKey: `engine:${o.session}`,
     capture: async () => {
-      const out = agentTempPath(SHOT_TEMP_KIND, `cast-autoshot-${process.pid}.jpg`);
-      const res = runEngine(["screenshot", out, "--screenshot-format", "jpeg", "--screenshot-quality", "60"], {
-        ...o,
-        timeoutMs: 20_000,
-      });
-      if (res.status !== 0) throw new Error(res.stderr || "screenshot failed");
-      secureTempFile(out);
-      const buf = fs.readFileSync(out);
-      fs.rmSync(out, { force: true });
-      return buf;
+      const at = await connectToTab(o);
+      if ("error" in at) throw new Error(at.error);
+      try {
+        return await cdpAutoShotSource(at).capture();
+      } finally {
+        at.conn.close();
+      }
     },
   };
 }
@@ -243,7 +247,7 @@ function engineAutoShotSource(o: Ctx): AutoShotSource {
  */
 const PASSTHROUGH: Array<{ verb: string; engine?: string; args: string; desc: string }> = [
   { verb: "open", args: "[args...]", desc: "Navigate to a URL (--new-tab for a second page)" },
-  { verb: "snapshot", args: "[args...]", desc: "The page as an accessibility tree with refs (-i interactive only, -s <sel> scope, -c compact, -d <n> depth, -u link urls, --redact-values hides every field value (passwords and codes always are), --json for {url, refs, text})" },
+  { verb: "snapshot", args: "[args...]", desc: "The page as an accessibility tree with refs (-i interactive only, -s <sel> scope, -c compact, -d <n> depth, -u link urls, --redact-values hides every field value (passwords, codes and card details always are), --json for {url, refs, text})" },
   { verb: "read", args: "[args...]", desc: 'The page, or a URL, as clean readable text (--outline, --filter <text>) — best for "what does this page say"' },
   { verb: "click", args: "[args...]", desc: "Click an element (#e42 ref or CSS selector)" },
   { verb: "type", args: "[args...]", desc: "Type into an element (--submit presses Enter after; --vault <name>[/field] or --stdin for a secret)" },
@@ -396,8 +400,8 @@ async function setViewport(size: string, c: Ctx): Promise<{ ok: true; lines: str
     fs.writeFileSync(file, `${width} ${height}`);
     return { ok: true, lines: [`${OK} ${label}, applied when \`cast browser open\` opens this session's page`] };
   }
-  const res = runEngine(["set", "viewport", String(width), String(height)], c);
-  if (res.status !== 0) return { ok: false, message: castVoice((res.stderr || res.stdout).trim().split("\n")[0] || "could not resize") };
+  const failed = applyViewport({ width, height }, c);
+  if (failed) return { ok: false, message: failed };
   const lines = [`${OK} ${label}`];
   // Say it plainly: a "mobile" page that is secretly non-touch can show a
   // hover menu no real phone would ever render.
@@ -417,7 +421,59 @@ function applyPendingViewport(c: Ctx): void {
   }
   fs.rmSync(file, { force: true });
   const [w, h] = size.split(/\s+/);
-  if (w && h) runEngine(["set", "viewport", w, h], c);
+  if (w && h) applyViewport({ width: Number(w), height: Number(h) }, c);
+}
+
+/** The engine's viewport for a session, as viewportFit.ts drives it. */
+function viewportEngine(c: Ctx): ViewportEngine {
+  return {
+    set(width, height, scale) {
+      const res = runEngine(["set", "viewport", String(width), String(height), ...(scale ? [String(scale)] : [])], c);
+      return res.status === 0 ? null : castVoice((res.stderr || res.stdout).trim().split("\n")[0] || "could not resize");
+    },
+    read() {
+      const res = runEngine(["eval", "[innerWidth,devicePixelRatio]", "--json"], c);
+      if (res.status !== 0) return null;
+      try {
+        const at = parseEngineJson<{ result?: unknown }>(res).result;
+        return Array.isArray(at) && at.length === 2 && at.every((n) => typeof n === "number") ? (at as [number, number]) : null;
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+
+/** The size this session's page was last fitted to, for the next site it opens. */
+function fittedViewportPath(session: string): string {
+  return `${pendingViewportPath(session)}-fitted`;
+}
+
+/** Lay the page out at `size`; an error message when it could not be resized. */
+function applyViewport(size: PageSize, c: Ctx): string | null {
+  const failed = fitViewport(size, viewportEngine(c));
+  if (failed) return failed;
+  const file = fittedViewportPath(c.session);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${size.width} ${size.height}`);
+  return null;
+}
+
+/** After anything that may have loaded a page, and before a screenshot: the
+ *  site the tab is on now may have another zoom than the one the viewport was
+ *  fitted on. A courtesy, like the one above; a session that never asked for a
+ *  size pays nothing. */
+function refitViewport(c: Ctx): void {
+  let size: string;
+  try {
+    size = fs.readFileSync(fittedViewportPath(c.session), "utf-8").trim();
+  } catch {
+    return;
+  }
+  const [width, height] = size.split(/\s+/).map(Number);
+  if (!width || !height) return;
+  const engine = viewportEngine(c);
+  if (needsRefit({ width, height }, engine.read())) fitViewport({ width, height }, engine);
 }
 
 
@@ -487,11 +543,6 @@ function recallFindQuery(session: string): string | null {
     return null;
   }
 }
-
-/** Verbs whose first positional argument is the element to act on. */
-const TARGETED = new Set(["click", "dblclick", "hover", "focus", "check", "uncheck", "select", "upload", "scrollintoview", "type", "fill", "drag", "download", "inspect", "highlight"]);
-/** Verbs that take an element AND a value, so one positional means "the value". */
-const TARGET_PLUS_VALUE = new Set(["type", "fill", "select", "upload", "download"]);
 
 /** Key names the built-in driver accepted, in the engine's spelling. */
 export function engineKey(k: string): string {
@@ -600,7 +651,7 @@ export function translate(verb: string, args: string[], lastFind: string | null)
     const newTab = a.includes("--new-tab");
     a = a.filter((x) => x !== "--no-wait" && x !== "--reload" && x !== "--wait" && x !== "--new-tab");
     const i = a.findIndex((x) => !x.startsWith("--"));
-    if (i >= 0 && !/^[a-z]+:/i.test(a[i]) && a[i] !== "about:blank") a[i] = `https://${a[i]}`;
+    if (i >= 0) a[i] = typedUrl(a[i]);
     // A second page for this session: bind a new tab and go there.
     if (newTab) return [{ args: ["tab", "new", ...a] }];
   }
@@ -763,7 +814,7 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
     if (swept) console.log(fmt.muted(`  ${swept}`));
     // The pre-action hook ran before the browser existed on a cold start;
     // now that it does, bind this session's tab quietly (pinnedTab.ts).
-    const created = await ensurePinnedTab(session, url && (/^[a-z]+:/i.test(url) ? url : `https://${url}`));
+    const created = await ensurePinnedTab(session, url && typedUrl(url));
     if (opensATab(verb, args, created)) openedTab = true;
     if (created) args = args.filter((arg) => arg !== "--new-tab");
     applyPendingViewport(o);
@@ -814,6 +865,7 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
 
   const calls = translate(verb, forwarded, recallFind(session));
   const verbStarted = Date.now();
+  const { runEngine } = maskedShots(o);
   let retried = false;
   let retriedStall = false;
   let retriedAttach = false;
@@ -824,15 +876,19 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
     let snapPage: PageStamp | null = null;
     let res: EngineRun;
     const target = call.args.find((x) => /^@e\d+$/.test(x));
+    // Every run of the call, retries included: a snapshot is read settled and
+    // without its sensitive values however often it takes.
+    const runCall = async (args = call.args): Promise<EngineRun> => {
+      if (args[0] !== "snapshot") return runEngine(args, { ...o, narrate: engineStepLabel(verb, args) });
+      const snap = await settledSnapshot(args, o, redactValues);
+      snapPage = snap.page;
+      return snap.res;
+    };
     const refused = call.args[0] !== "snapshot" && target ? refuseShiftedRef(target, o) : null;
     if (refused) {
       res = { status: 1, stdout: "", stderr: `${target!.replace("@", "#")} was not used: ${refused}\n` };
-    } else if (call.args[0] === "snapshot") {
-      const snap = settledSnapshot(call.args, o, redactValues);
-      res = snap.res;
-      snapPage = snap.page;
     } else {
-      res = await runEngine(call.args, { ...o, narrate: engineStepLabel(verb, call.args) });
+      res = await runCall();
     }
     // A ref the engine cannot resolve any more — the page re-rendered, or the
     // route changed since the snapshot. Re-find it and retry once. Gated on
@@ -840,10 +896,10 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
     // command and must never follow a failure that already touched the page.
     if (!refused && res.status !== 0 && target && !retried && i === 0 && isStaleRefFailure(res.stderr + res.stdout)) {
       retried = true;
-      const again = recoverStaleRef(target, o, usedLastFind ? recallFindQuery(session) : null);
+      const again = await recoverStaleRef(target, o, usedLastFind ? recallFindQuery(session) : null);
       if ("ref" in again) {
         console.log(fmt.muted(`  ${again.note}`));
-        res = runEngine(call.args.map((x) => (x === target ? again.ref : x)), o);
+        res = await runCall(call.args.map((x) => (x === target ? again.ref : x)));
       } else {
         res = { ...res, stderr: `${(res.stderr || res.stdout).trim().split("\n")[0]}\n  ${target.replace("@", "#")} went stale and was not retried: ${again.refused}\n` };
       }
@@ -857,8 +913,8 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
     if (res.status !== 0 && /tab_gone/.test(res.stderr + res.stdout)) {
       const open = call.args[0] === "open";
       const goneUrl = open ? call.args.slice(1).find((a) => a && !a.startsWith("-")) : undefined;
-      const live = await recoverGoneTab(session, goneUrl && (/^[a-z]+:/i.test(goneUrl) ? goneUrl : `https://${goneUrl}`));
-      if (open || live) res = await runEngine(call.args, { ...o, narrate: engineStepLabel(verb, call.args) });
+      const live = await recoverGoneTab(session, goneUrl && typedUrl(goneUrl));
+      if (open || live) res = await runCall();
       if (!open && res.status !== 0 && /tab_gone/.test(res.stderr + res.stdout)) {
         res = { ...res, stderr: `this session's tab is gone — \`cast browser open <url>\` starts a new one\n`, stdout: "" };
       }
@@ -874,11 +930,11 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
       if (opening) {
         await closeSessionTab(session).catch(() => false);
         const url = call.args.slice(1).find((a) => a && !a.startsWith("-"));
-        if (url) await ensurePinnedTab(session, /^[a-z]+:/i.test(url) ? url : `https://${url}`).then((made) => { if (made) openedTab = true; }, () => false);
+        if (url) await ensurePinnedTab(session, typedUrl(url)).then((made) => { if (made) openedTab = true; }, () => false);
       } else {
         detachSessionDaemon(session);
       }
-      res = await runEngine(call.args, { ...o, narrate: engineStepLabel(verb, call.args) });
+      res = await runCall();
       if (res.status !== 0 && isUnattachableTab(res.stderr + res.stdout)) {
         res = { ...res, stdout: "", stderr: `${UNATTACHABLE_NOTE}\n` };
       }
@@ -890,7 +946,7 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
       retriedStall = true;
       console.error(fmt.muted(`  ${STALL_NOTE}`));
       await new Promise((r) => setTimeout(r, run.stallRetryDelayMs ?? STALL_RETRY_DELAY_MS));
-      res = await runEngine(call.args, { ...o, narrate: engineStepLabel(verb, call.args) });
+      res = await runCall();
     }
     // A snapshot is the one output we rewrite: names that repeat get their
     // ordinal so the agent can say which one it means, and the ref table is
@@ -908,19 +964,23 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
         res = { ...res, stdout: withOrdinals(res.stdout, items) };
       }
     }
-    if (res.status === 0 && call.args[0] === "network" && call.args[1] === "har" && call.args[2] === "stop") {
-      res = { ...res, stdout: res.stdout + redactHarNote(call.args.slice(3), res.stdout) };
-    }
-    res = { ...res, stdout: castVoice(res.stdout), stderr: castVoice(res.stderr) };
+    res = await verbForReading(call.args, res, o, redactValues);
+    if (res.status === 0 && harStops(call.args).length) res = { ...res, stdout: res.stdout + redactHarNote(call.args, res.stdout) };
+    res = { ...res, stdout: castVoice(hideUrlFields(res.stdout)), stderr: castVoice(hideUrlFields(res.stderr)) };
     if (res.stdout) process.stdout.write(res.stdout);
     if (res.stderr) process.stderr.write(res.stderr);
     if (res.status !== 0) {
+      const note = linkedLoopbackNote(call.args, res.stderr + res.stdout);
+      if (note) console.error(`  ${note}`);
       const msg = engineFailureMessage(res.stderr, res.stdout);
       await emitFailureBlock(engineSource(o), msg, { disabled: !capture });
       return res.status;
     }
   }
 
+  if (verb === "open" || (verb === "tab" && args[0] === "new")) recordActiveBrowserPageOpened();
+  // Before the automatic screenshot, so the picture shows the page signed in.
+  if ((verb === "open" || verb === "goto") && !pane) await signInDevPage(o, args, (line) => console.log(fmt.muted(`  ${line}`)));
   // `tab new <url>`, `read <url>`, `pushstate`: loads the footer's landing audit never sees.
   auditExplicitLoads(verb, args, `engine:${o.session}`, owner, () => tabUrl(o));
 
@@ -928,7 +988,10 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
   if (mutating) settle(o);
   // Keystrokes into a field never navigate; only a page load or a mutating
   // step (which already paid for settle) pays for the probe.
-  const challenge = LOADS_A_PAGE.has(verb) || (mutating && NAVIGATING_VERBS.has(verb)) ? await checkChallenge(verb, o, verbStarted) : null;
+  const loaded = mayLoadAPage(verb, mutating);
+  const challenge = loaded ? await checkChallenge(verb, o, verbStarted) : null;
+  // Before the automatic screenshot, so the picture shows the asked size.
+  if (loaded) refitViewport(o);
   if (mutating) {
     const file = await maybeAutoShot(engineAutoShotSource(o), shot);
     if (file) console.log(inlineImageMarker(file));
@@ -939,26 +1002,15 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
   return challenge && !challenge.cleared ? 1 : 0;
 }
 
-/**
- * The HAR the engine just wrote, rewritten with every credential replaced by
- * a placeholder before anyone reads it (redaction.ts). The path is the one
- * asked for, else the one the engine reports. A file that cannot be read as a
- * HAR is said plainly, never passed off as redacted.
- */
-function redactHarNote(rest: string[], stdout: string): string {
-  const asked = rest.find((a) => !a.startsWith("-"));
-  const reported = /(\S+\.har)\b/i.exec(stdout)?.[1];
-  const file = [asked && path.resolve(asked), reported && path.resolve(reported)].find((f) => f && fs.existsSync(f));
-  if (!file) return `${fmt.warning("!")} could not find the HAR to redact it; treat it as holding secrets\n`;
-  const n = redactHarFile(file, fs);
-  if (n === null) return `${fmt.warning("!")} ${file} is not a HAR this can redact; treat it as holding secrets\n`;
-  return fmt.muted(`  redacted ${n} secret value${n === 1 ? "" : "s"} (auth, cookies, tokens, passwords, codes) in ${file}`) + "\n";
-}
-
 /** Verbs whose whole point is to load a document: always probed. Other
  *  navigating verbs (a click, a submit) are probed only when they did load
  *  one. */
 const LOADS_A_PAGE = new Set(["open", "goto", "reload", "back", "forward"]);
+
+/** Whether the page after this verb may be another one than before it. Pure. */
+export function mayLoadAPage(verb: string, mutating: boolean): boolean {
+  return LOADS_A_PAGE.has(verb) || (mutating && NAVIGATING_VERBS.has(verb));
+}
 
 /**
  * After a verb that navigated, look for a bot challenge or block page
@@ -982,10 +1034,6 @@ async function checkChallenge(verb: string, o: Ctx, started: number): Promise<Ch
     challengeWaitMs(),
   );
   if (!outcome) return null;
-  // That site scores input: pace it like a hand from now on, in the human's
-  // Chrome where the host paces input (humanInput.ts).
-  const tabId = isRealSession(o.session) ? tabIdOfTarget(readBoundTarget(o.session) ?? "") : null;
-  if (tabId !== null) markChallengedTab(tabId);
   if (outcome.cleared) console.log(fmt.muted(`  ${challengeReport(outcome)}`));
   else console.log(`${fmt.warning("!")} ${challengeReport(outcome)}`);
   return outcome;
@@ -1001,14 +1049,13 @@ async function checkChallenge(verb: string, o: Ctx, started: number): Promise<Ch
 export async function carryLogins(
   rawUrl: string,
   deps: { isRemote: () => boolean; readState: () => ReturnType<typeof readState>; provision: typeof provisionLocalLogins } =
-    { isRemote: isRemoteDevice, readState, provision: provisionLocalLogins },
+    { isRemote: isCloudBrowserHost, readState, provision: provisionLocalLogins },
 ): Promise<void> {
   if (deps.isRemote()) return;
   const state = deps.readState();
   if (!state || state.remote || !state.sourceProfile) return;
-  const url = /^[a-z]+:/i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
   try {
-    const r = await deps.provision(state.port, url, { profileDir: state.sourceProfile, channel: state.channel });
+    const r = await deps.provision(state.port, typedUrl(rawUrl), { profileDir: state.sourceProfile, channel: state.channel });
     if (r.injected) console.log(fmt.muted(`  carried ${r.injected} cookie${r.injected === 1 ? "" : "s"} for ${r.host} from your Chrome`));
   } catch {
     /* a courtesy: never fail the open over it */
@@ -1041,7 +1088,14 @@ export async function useVaultSignin(url: string, conversation: () => string | n
 export function landingSignInNote(url: string, o: { real: boolean; owner: string | null; signin: SecretMeta | null }): string | null {
   if (!url) return null;
   if (o.signin) return savedSigninFailedNote(url, o.signin);
-  return isRemoteDevice() ? cloudHostSignInHint(url) : signInLandingNote(url, keepsOwnLogin, { real: o.real, realHint: realModeHint(o.owner) });
+  if (hostOwnsBrowser()) {
+    if (isRemoteDevice()) return cloudHostSignInHint(url);
+    const host = signInHost(url);
+    if (!host) return null;
+    const id = deviceId();
+    return `landed on a sign-in page (${host}) in this shared host's browser. Request a Vault saved sign-in (\`cast vault request ${host}-signin --kind signin --site ${host}\`), or ask your person to opt this host into their Mac's signed-in Chrome (\`cast browser extension peer allow ${id}\` on their Mac, then retry \`cast browser open\`).`;
+  }
+  return signInLandingNote(url, keepsOwnLogin, { real: o.real, realHint: realModeHint(o.owner) });
 }
 
 /** The budget each verb, and each `do` step, gets (deadline.ts). */
@@ -1137,7 +1191,7 @@ async function loginAsPerson(url: string | undefined, waitSeconds: number, choic
   // never keep pulling the window in front of the human (observed 2026-08-26:
   // a retry loop raised the window every 10s over an already-authed page).
   if (plan === "signed-in") {
-    console.log(`${OK} not on a sign-in page (${tab.url}) — already signed in, nothing to wait for; the window stays where it is`);
+    console.log(`${OK} not on a sign-in page (${hideUrlFields(tab.url)}) — already signed in, nothing to wait for; the window stays where it is`);
     printFooter(o, "login", auditOwner());
     return 0;
   }
@@ -1166,7 +1220,7 @@ async function loginAsPerson(url: string | undefined, waitSeconds: number, choic
     const now = currentTab(o);
     if (!now) die("the tab went away while waiting");
     if (now.url && now.url !== tab.url && !signInHost(now.url)) {
-      console.log(`${OK} signed in — now on ${now.url}`);
+      console.log(`${OK} signed in — now on ${hideUrlFields(now.url)}`);
       return 0;
     }
   }
@@ -1201,8 +1255,8 @@ async function showToPerson(choice: TargetChoice): Promise<number> {
   if (!tab) die("this session has no tab to show", "open a page first: cast browser open <url>");
   const raised = await raiseTabForPerson(tab.targetId);
   const where = isPaneSession(o.session) ? "the desktop app's pane" : isRealSession(o.session) ? "your Chrome" : "the agent browser (a separate window from your Chrome)";
-  if (raised.ok) console.log(`${OK} brought the tab to the front in ${where}: ${tab.url}`);
-  else console.log(`${fmt.warning("!")} could not bring the tab to the front (${raised.reason}); it is ${tab.url} in ${where}`);
+  if (raised.ok) console.log(`${OK} brought the tab to the front in ${where}: ${hideUrlFields(tab.url)}`);
+  else console.log(`${fmt.warning("!")} could not bring the tab to the front (${raised.reason}); it is ${hideUrlFields(tab.url)} in ${where}`);
   printFooter(o, "show", auditOwner());
   return raised.ok ? 0 : 1;
 }
@@ -1226,10 +1280,9 @@ async function passthrough(verb: string, args: string[]): Promise<never> {
  *  class of miss, where a kept-alive background pane held the same label.
  *  Remembers the best hit AND the query, so a following bare action can use
  *  it and a stale ref can be re-found. */
-function findRefs(text: string, o: Ctx, opts: { lenient?: boolean } = {}): { hits: string[]; near: string[]; total: number } {
-  const { res, page } = settledSnapshot(["snapshot"], o);
+async function findRefs(text: string, o: Ctx): Promise<{ hits: string[]; near: string[]; total: number }> {
+  const { res, page } = await settledSnapshot(["snapshot"], o);
   if (res.status !== 0) {
-    if (opts.lenient) return { hits: [], near: [], total: 0 };
     die((res.stderr || res.stdout).trim().split("\n")[0] || "could not read the page");
   }
   const items = parseEngineRefs(res.stdout);
@@ -1268,13 +1321,13 @@ function findRefs(text: string, o: Ctx, opts: { lenient?: boolean } = {}): { hit
  * `find` are the fallback, held to the same page and to a single match.
  * Anything less certain is refused with the instruction to snapshot again.
  */
-function recoverStaleRef(target: string, o: Ctx, query: string | null): { ref: string; note: string } | { refused: string } {
+async function recoverStaleRef(target: string, o: Ctx, query: string | null): Promise<{ ref: string; note: string } | { refused: string }> {
   const was = recallSnapshotRef(o.session, target);
   const before = was?.url ?? rememberedSnapshotUrl(o.session);
   if (!was && !query) return { refused: `it is not in the last snapshot; ${SNAPSHOT_AGAIN}` };
   // Within the scope the ref was read in, so the namesake count compares like for like.
   const scoped = was?.scope ? ["snapshot", "-s", was.scope] : ["snapshot"];
-  const { res, page } = settledSnapshot(scoped, o);
+  const { res, page } = await settledSnapshot(scoped, o);
   const url = page?.url ?? null;
   if (res.status !== 0 || !res.stdout) return { refused: `the page could not be read again; ${SNAPSHOT_AGAIN}` };
   const items = parseEngineRefs(res.stdout);
@@ -1303,28 +1356,34 @@ function recoverStaleRef(target: string, o: Ctx, query: string | null): { ref: s
  * that kept navigating through every attempt is a failure the agent can act
  * on, never a snapshot of a document that is already gone.
  */
-function settledSnapshot(args: string[], o: Ctx, redactAllValues = false): { res: EngineRun; page: PageStamp | null } {
-  const out = captureSettled({
-    capture: () => runEngine(args, o),
-    probe: () => probePage(o, redactAllValues),
-    sleep: sleepSync,
-    now: Date.now,
-  });
-  if (out.navigating) {
-    return {
-      res: { status: 1, stdout: "", stderr: "the page kept navigating while the snapshot was read; wait for it to land, then snapshot again\n" },
-      page: null,
-    };
+async function settledSnapshot(args: string[], o: Ctx, redactAllValues = false): Promise<{ res: EngineRun; page: PageStamp | null }> {
+  // Read on both sides of the capture: a frame that leaves meanwhile (a card
+  // form after Pay) is in the text and no longer in the page.
+  const fields = await openFieldReader(o);
+  try {
+    await fields.read();
+    const out = captureSettled({
+      capture: () => runEngine(args, o),
+      probe: () => probePage(o),
+      sleep: sleepSync,
+      now: Date.now,
+    });
+    if (out.navigating) {
+      return {
+        res: { status: 1, stdout: "", stderr: "the page kept navigating while the snapshot was read; wait for it to land, then snapshot again\n" },
+        page: null,
+      };
+    }
+    return { res: { ...out.res, stdout: withoutFieldValues(["snapshot"], out.res.stdout, await fields.read(), redactAllValues) }, page: out.page };
+  } finally {
+    fields.close();
   }
-  // Password, one-time-code and card values never reach the agent's text.
-  return { res: { ...out.res, stdout: redactSnapshotOutput(out.res.stdout, out.hidden) }, page: out.page };
 }
 
-/** One read of the page: its URL, document token, mutation clocks and the
- *  field values a snapshot must not show; asked about a ref's name, also when
- *  an element of that name last left the page. */
-function probePage(o: PageCtx, redactAllValues = false, refName?: string) {
-  const r = runEngine(["eval", settleProbeSource(redactAllValues, refName), "--json"], o);
+/** One read of the page: its URL, document token and mutation clocks; asked
+ *  about a ref's name, also when an element of that name last left the page. */
+function probePage(o: PageCtx, refName?: string) {
+  const r = runEngine(["eval", settleProbeSource(refName), "--json"], o);
   return r.status === 0 ? parseSettleProbe(r.stdout) : null;
 }
 
@@ -1338,7 +1397,7 @@ function probePage(o: PageCtx, redactAllValues = false, refName?: string) {
 export function refuseShiftedRef(target: string, o: PageCtx): string | null {
   const was = recallSnapshotRef(o.session, target);
   if (!was || was.at === undefined) return null;
-  return preflightRefPlan(was, probePage(o, false, was.name))?.refused ?? null;
+  return preflightRefPlan(was, probePage(o, was.name))?.refused ?? null;
 }
 
 /** The `-s` selector a snapshot was scoped to, if any. */
@@ -1370,7 +1429,7 @@ export interface ShotOptions {
 
 /** Flags `shot` reads, with the spellings agents reach for. A value-taking
  *  flag maps to its option name; a bare one to true. */
-const SHOT_FLAGS: Record<string, { key: keyof ShotOptions; value: boolean }> = {
+export const SHOT_FLAGS: Record<string, { key: keyof ShotOptions; value: boolean }> = {
   "-o": { key: "out", value: true }, "--out": { key: "out", value: true }, "--path": { key: "out", value: true },
   "-s": { key: "selector", value: true }, "--selector": { key: "selector", value: true }, "--ref": { key: "selector", value: true },
   "--full": { key: "full", value: false }, "--full-page": { key: "full", value: false },
@@ -1413,6 +1472,7 @@ export function parseShotArgs(args: readonly string[]): { opts: ShotOptions } | 
 
 /** `shot`: screenshot to a file, inline in the conversation, optionally shared. */
 async function takeShot(o: ShotOptions, c: Ctx, deps: PublishDeps): Promise<string> {
+  const { runEngine, captureFullPage } = maskedShots(c);
   // The engine daemon writes a relative path against its own working
   // directory, not the agent's: resolve it here, where the agent is.
   const out = o.out ? path.resolve(o.out) : defaultShotPath();
@@ -1427,6 +1487,8 @@ async function takeShot(o: ShotOptions, c: Ctx, deps: PublishDeps): Promise<stri
   // clips the capture to that element — one region readable at full size,
   // no post-hoc cropping.
   const target = o.selector ? [engineRef(quoteAttrValues(o.selector))] : [];
+  // A redirect or a script can have moved the page since the last verb.
+  refitViewport(c);
   const res = await runEngine(["screenshot", ...target, out, ...extra], { ...c, narrate: "taking a screenshot" });
   if (res.status !== 0) {
     die(castVoice((res.stderr || res.stdout).trim().split("\n")[0] || "the screenshot failed"));
@@ -1511,6 +1573,11 @@ export function readEvalScript(args: string[], stdinBody: string | null): string
   return positional.join(" ");
 }
 
+/** A script given longer than the verb's budget gets a budget that outlasts it. */
+function coverEvalTimeout(timeoutMs: number): void {
+  if (verbDeadlineS > 0 && timeoutMs / 1000 + 30 > verbDeadlineS) armVerbDeadline("eval", Math.ceil(timeoutMs / 1000) + 30);
+}
+
 /** The index of the last page-changing step in a flow, or -1 when none is.
  *  Pure, so it is testable without a browser. */
 export function lastMutatingIndex(steps: string[]): number {
@@ -1550,7 +1617,7 @@ async function runFlow(
     // Each step gets the whole budget, so a long flow is bounded step by step.
     armVerbDeadline(verb, verbDeadlineS);
     let ok = true;
-    console.log(`${fmt.highlight("›")} ${raw}`);
+    console.log(`${fmt.highlight("›")} ${stepLabel(raw)}`);
     try {
       // The same table the standalone verbs read (cloneOnlyRefusal): a step
       // the real Chrome cannot take fails here, before anything touches it.
@@ -1567,22 +1634,24 @@ async function runFlow(
         if (!r.ok) throw new Error(r.hint ? `${r.message} (${r.hint})` : r.message);
         for (const line of r.lines) console.log(line);
       } else if (verb === "eval") {
-        const script = readEvalScript(rest, null);
-        const out = await evalInPage(script, c);
-        console.log(rest.includes("--json") ? out.output : out.display ?? out.output);
+        const step = parseEvalStep(raw);
+        const script = step.script ?? readEvalScript(rest, null);
+        if (step.timeoutMs) coverEvalTimeout(step.timeoutMs);
+        const out = await evalForReading(script, c, step.timeoutMs);
+        console.log(step.json || (step.script === null && rest.includes("--json")) ? out.output : out.display ?? out.output);
         if (!out.ok) throw new Error(out.hint ?? "eval failed");
       } else if (verb === "find") {
         // The query is the step's own words — flow-level flags are not part
         // of what the agent asked to find.
-        const query = rest.join(" ");
-        const { hits, near, total } = findRefs(query, c);
+        const query = findQuery(rest);
+        const { hits, near, total } = await findRefs(query, c);
         if (!hits.length) {
           const hint = near.length ? `; closest: ${near.slice(0, 3).join(", ")}` : "";
           throw new Error(`no element matching ${JSON.stringify(query)} (${total} refs on the page)${hint}`);
         }
         for (const h of hits.slice(0, 5)) console.log(`    ${h}`);
       } else {
-        ok = (await runVerb(verb, args, c, { quiet: true })) === 0;
+        ok = (await runVerb(verb, joinTarget(verb, args), c, { quiet: true })) === 0;
       }
     } catch (err) {
       ok = false;
@@ -1591,6 +1660,8 @@ async function runFlow(
     if (!ok) {
       failed++;
       if (!o.keepGoing) break;
+    } else if (verb === "open" || (verb === "tab" && rest[0] === "new")) {
+      recordActiveBrowserPageOpened();
     }
   }
   if (!failed) printFooter(c, "batch", auditOwner());
@@ -1646,7 +1717,10 @@ export function registerEngineCommands(br: Command, deps: PublishDeps): void {
     ),
   };
   registerBrowserSubscriptions(br, subscriptionDeps);
-  registerHandoffCommand(br, subscriptionDeps);
+  registerHandoffCommand(br, {
+    ...subscriptionDeps,
+    resolveSession: (session) => resolveHandoffSession(session, { publishDeps: deps }),
+  });
 
   // Any verb that reaches the page can be the one that starts this session's
   // daemon, and a daemon attaching with no live bound tab creates one in the
@@ -1772,9 +1846,9 @@ The human's Chrome is always the default, including before pairing and after res
       const t = await targetOf("raw", args);
       const at = t.args.findIndex((a) => !a.startsWith("-"));
       if (at >= 0) refuseEngineCommand(t.args[at], t.args.slice(at + 1), t.ctx, auditOwner());
-      const res = runEngine(t.args, t.ctx);
-      if (res.stdout) process.stdout.write(res.stdout);
-      if (res.stderr) process.stderr.write(res.stderr);
+      const res = await runRaw(t.args.slice(Math.max(at, 0)), t.args, t.ctx);
+      if (res.stdout) process.stdout.write(hideUrlFields(res.stdout));
+      if (res.stderr) process.stderr.write(hideUrlFields(res.stderr));
       process.exit(res.status);
     });
 
@@ -1860,11 +1934,11 @@ frames are superseded before anyone reads them.`,
   targetFlags(br.command("sync [url]"))
     .description("Carry your Chrome's current logins into the running agent browser: one site, or every site with no URL (Google excepted — it signs in on its own); on the cloud host it asks your laptop to carry the login")
     .option("--all", "On the cloud host: carry every site (refused while a site allowlist is active)")
-    .option("--via <device-id>", "On the cloud host: the laptop that carries it (default: your most recently seen online laptop)")
+    .option("--via <device-id>", "On the cloud host: the laptop that carries it (default: the linked laptop, then the laptop that manages this host)")
     .option("--wait <seconds>", "On the cloud host: how long to wait for the laptop; 0 returns at once", String(DEFAULT_SYNC_WAIT_S))
     .action(async (url: string | undefined, o: { all?: boolean; via?: string; wait: string } & TargetChoice) => {
       const c = await ctxFor("sync", o);
-      process.exit(await runBrowserSync(url, o, { ensureBrowser: () => ensureBrowser(c), me: auditOwner, isRemote: isRemoteDevice }));
+      process.exit(await runBrowserSync(url, o, { ensureBrowser: () => ensureBrowser(c), me: auditOwner, isRemote: isCloudBrowserHost, isSingleOwnerRemote: isRemoteDevice }));
     });
 
   targetFlags(br.command("tabs"))
@@ -1885,18 +1959,19 @@ frames are superseded before anyone reads them.`,
         // may be frozen (stall.ts): once more after a stall, then one line.
         let raw: Array<{ id: string; title: string; url: string; cast?: boolean; sessions?: string[] }>;
         try {
-          raw = await retryOnStall(() => readCdpJson<typeof raw>({ port: bridge.port, token: bridge.token }, "/json/list"));
+          raw = await retryOnStall(() => readCdpJson<typeof raw>({ ...(bridge.host ? { host: bridge.host } : {}), port: bridge.port, token: bridge.token }, "/json/list"));
         } catch (err) {
           die((err as Error).message);
         }
         const tabs = raw.filter((t) => t.cast && (o.all || t.sessions?.includes(c.session)));
         if (!tabs.length) console.log(fmt.muted("  no agent tabs in your Chrome"));
+        const clean = await titlesForReading(c, tabs.some((t) => t.sessions?.includes(c.session)));
         for (const t of tabs) {
           const mine = (t.sessions ?? []).includes(c.session);
           // A named tab (--tab) of this same agent: its own tab, still this agent's.
           const sibling = (t.sessions ?? []).find((sid) => ownerOfSessionKey(sid) === ownerOfSessionKey(c.session));
-          const who = mine ? "this session" : sibling ? `this agent's tab ${tabNameOf(sibling) ?? "(default)"}` : (t.sessions ?? []).join(", ") || "no session";
-          console.log(`  ${mine ? "*" : "~"} [${t.id}] ${t.title || t.url} - ${t.url}  ${fmt.muted(who)}`);
+          const who = mine ? "this session" : sibling ? `this agent's tab ${(routedTab(sibling)?.name ?? tabNameOf(sibling)) || "(default)"}` : (t.sessions ?? []).join(", ") || "no session";
+          console.log(`  ${mine ? "*" : "~"} [${t.id}] ${clean(`${t.title || t.url} - ${t.url}`)}  ${fmt.muted(who)}`);
         }
         console.log(fmt.muted("  * = this session's, ~ = another agent's — `cast browser tab switch <id>` shares one with this session; the human's own tabs are never listed"));
         process.exit(0);
@@ -1912,7 +1987,7 @@ frames are superseded before anyone reads them.`,
       // The engine has no `find` of this shape. A snapshot already carries every
       // ref with its accessible name, so matching here costs one call and keeps
       // the verb — and remembers the match for a bare action to use.
-      const { hits, near, total } = findRefs(text, await ctx(o));
+      const { hits, near, total } = await findRefs(text, await ctx(o));
       if (!hits.length) {
         console.log(`no element matching ${JSON.stringify(text)} (${total} refs on the page)`);
         if (near.length) {
@@ -1979,7 +2054,7 @@ throws prints the page's exception and exits 1.`;
       const ti = scriptArgs.findIndex((a) => a === "--timeout");
       const timeout = ti >= 0 ? parseInt(scriptArgs[ti + 1] ?? "", 10) || 15_000 : 15_000;
       // A script given longer than the budget keeps its own limit.
-      if (verbDeadlineS > 0 && timeout / 1000 + 30 > verbDeadlineS) armVerbDeadline("eval", Math.ceil(timeout / 1000) + 30);
+      coverEvalTimeout(timeout);
       const rest = ti >= 0 ? scriptArgs.filter((_, i) => i !== ti && i !== ti + 1) : scriptArgs;
       let script: string;
       try {
@@ -1987,7 +2062,7 @@ throws prints the page's exception and exits 1.`;
       } catch (err) {
         die((err as Error).message);
       }
-      const out = await evalInPage(script, c, timeout);
+      const out = await evalForReading(script, c, timeout);
       console.log(rest.includes("--json") ? out.output : out.display ?? out.output);
       if (!out.ok && out.hint) console.log(fmt.muted(`  ${out.hint}`));
       process.exit(out.ok ? 0 : 1);
@@ -2026,6 +2101,7 @@ sessions' tabs).`,
   targetFlags(br.command("viewport [size] [height]"))
     .description("Resize the page, or emulate a device: desktop, laptop, wide, tablet, mobile, mobile-small")
     .option("--reset", "Back to the default size")
+    .option("--no-shot", "Accepted like on the other verbs; a resize takes no screenshot")
     .addHelpText(
       "after",
       `
@@ -2123,7 +2199,8 @@ Before any page is open, the size is kept and applied by the next \`open\`.`,
       const tabs = browser ? await listTargets(browser.endpoint) : [];
       if (tabs.length) {
         console.log(`  tabs:`);
-        for (const tab of tabs) console.log(`    [${tab.targetId}] ${tab.title || tab.url} - ${tab.url}`);
+        const clean = await titlesForReading(c, true);
+        for (const tab of tabs) console.log(`    [${tab.targetId}] ${clean(`${tab.title || tab.url} - ${tab.url}`)}`);
       }
       const others = listEngineSessions().filter((x) => x.running && x.key !== c.session);
       if (others.length) {
@@ -2192,13 +2269,13 @@ Before any page is open, the size is kept and applied by the next \`open\`.`,
         console.log(
           autoShotsEnabled()
             ? `${OK} auto screenshots are on — page-changing commands inline a small capture (\`--no-shot\` skips one)`
-            : `${fmt.muted(icons.dot)} auto screenshots are off${ownerKey() ? " (the default for agent sessions)" : ""} — \`cast browser shots on\` enables them`,
+            : `${fmt.muted(icons.dot)} auto screenshots are off — \`cast browser shots on\` enables them`,
         );
         return;
       }
       if (mode === "default") {
         clearAutoShots();
-        console.log(`${OK} auto screenshots follow the default again: on at a terminal, off for agent sessions`);
+        console.log(`${OK} auto screenshots are on at a terminal and with --on, off for other agent sessions`);
         return;
       }
       if (mode !== "on" && mode !== "off") die(`'${mode}' is not a mode`, "use: cast browser shots on | off | default | status");

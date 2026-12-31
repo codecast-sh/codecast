@@ -9,6 +9,7 @@
 // moved and what stalled. One computation serves the wake frame and the
 // brief query (org.computeBriefFacts), the health query (a stalled goal is an
 // open stall) and the hourly stall sweep below.
+import { publicPersonName } from "./lib/personNaming";
 import { internal } from "./_generated/api";
 import { internalMutation } from "./functions";
 import type { Id } from "./_generated/dataModel";
@@ -18,6 +19,7 @@ import { capacity } from "@codecast/shared/contracts/orgCapacity";
 import { utcDay } from "./lib/orgCaps";
 import { threadStateHeadline } from "@codecast/shared/contracts";
 import { canAccessConversation, canAccessPlan, canAccessTask } from "./lib/access";
+import { NOBODY, openRoleDoc } from "./lib/roleDocs";
 import { findPlanByRef, findTaskByRef } from "./taskEvidence";
 import type { WorkState } from "./inboxFilters";
 
@@ -114,7 +116,7 @@ export async function computeReportingPeople(
   for (const uid of ids) {
     const user = await ctx.db.get(uid);
     if (!user || user.is_bot) continue;
-    const name = user.name || user.email?.split("@")[0] || "someone";
+    const name = publicPersonName(user) ?? "someone";
     const section = sections.find((s) => goalSectionMatchesPerson(s.person, user));
     const goals: BriefGoal[] = [];
     for (const g of section?.goals ?? []) {
@@ -223,7 +225,7 @@ export async function sweepGoalStalls(ctx: Ctx, now: number): Promise<{ roles: n
     const ids = await rolePeopleIdsOf(ctx, row);
     if (!ids.length) continue;
     checked++;
-    const brief = row.brief_doc_id ? await ctx.db.get(row.brief_doc_id) : null;
+    const brief = await openRoleDoc(ctx, row, "brief", NOBODY);
     const role = await stampGoalsSeen(ctx, row, brief?.content ?? "", now, ids);
     const anchor = await ctx.db.get(role.anchor_id);
     const people = await computeReportingPeople(ctx, role.host_user_id, role, brief ? { content: brief.content ?? "" } : null, null, now, now, ids);

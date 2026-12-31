@@ -17,6 +17,7 @@ import { useInboxStore } from "../../store/inboxStore";
 import { parseRoomKey, type ChannelBuzz } from "@codecast/shared/contracts";
 import { acceptInvite, declineInvite, holdRing, joinCall, releaseRing, startHuddle } from "./actions";
 import { readJoinPrefs } from "./joinPrefs";
+import { roomPresence } from "./roomPresence";
 
 export type HuddleStartRequest = {
   roomKey: string;
@@ -45,9 +46,15 @@ let hosts = 0;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((fn) => fn());
 
+/** The room is already live and nobody was picked to ring: this is a join.
+ *  Asked again at the confirm, since a huddle can start (or its news arrive)
+ *  while the dialog is open, and a start would buzz the whole channel. */
+export function joinsLiveRoom(req: HuddleStartRequest, st: any = useInboxStore.getState()): boolean {
+  return !req.answer && !req.toUserIds?.length && roomPresence(st, req.roomKey) === "live";
+}
+
 export function requestHuddleStart(req: HuddleStartRequest): void {
-  const ringing = !!req.toUserIds?.length || !!req.ringChannel;
-  if (!ringing && (useInboxStore.getState().callOccupancy[req.roomKey]?.length ?? 0) > 0) {
+  if (joinsLiveRoom(req)) {
     void joinCall(req.roomKey, { intent: "deliberate" });
     return;
   }
@@ -90,6 +97,8 @@ export function runHuddleStart(req: HuddleStartRequest, opts: { private?: boolea
   clear();
   if (req.answer) {
     void acceptInvite(String(req.answer._id), req.answer.room_key);
+  } else if (joinsLiveRoom(req)) {
+    void joinCall(req.roomKey, { intent: "deliberate" });
   } else if (req.toUserIds?.length || req.ringChannel) {
     void startHuddle({ roomKey: req.roomKey, toUserIds: req.toUserIds ?? [], anchorTitle: req.anchorTitle, ringChannel: req.ringChannel, private: opts.private });
   } else {

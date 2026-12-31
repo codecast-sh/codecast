@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { callAnchorHref, callAnchorKey, callExcerptHref, callMomentHref, callPathRef, callViewParam, parseCallAnchor, parseCallViewParam, type CallAnchor } from "./callLinks";
+import { callAnchorHref, callAnchorKey, callExcerptHref, callMomentHref, callPartDeepHref, callPathRef, callViewParam, parseCallAnchor, parseCallViewParam, type CallAnchor } from "./callLinks";
 
 const parse = (href: string) => parseCallAnchor(new URL(href, "https://x.test").searchParams);
 
@@ -11,13 +11,25 @@ describe("call anchors", () => {
       { kind: "summary" },
       { kind: "action", index: 0 },
       { kind: "action", index: 3 },
+      { kind: "topic", index: 0 },
+      { kind: "topic", index: 2 },
     ];
     for (const a of anchors) expect(parse(callAnchorHref("abc", a))).toEqual(a);
   });
 
-  test("action items count from one in the URL", () => {
+  test("action items and topics count from one in the URL", () => {
     expect(callAnchorHref("abc", { kind: "action", index: 0 })).toBe("/calls/abc?part=action-1");
     expect(parse("/calls/abc?part=action-0")).toBeNull();
+    expect(callAnchorHref("abc", { kind: "topic", index: 0 })).toBe("/calls/abc?part=topic-1");
+    expect(parse("/calls/abc?part=topic-0")).toBeNull();
+  });
+
+  test("callPartDeepHref keeps recap part params and ignores plain or turn URLs", () => {
+    expect(callPartDeepHref("https://codecast.sh/calls/cl-42?part=topic-2", "cl-42")).toBe("/calls/cl-42?part=topic-2");
+    expect(callPartDeepHref("/calls/cl-42?part=summary", "cl-42")).toBe("/calls/cl-42?part=summary");
+    expect(callPartDeepHref("https://codecast.sh/calls/cl-42?part=action-1", "cl-42")).toBe("/calls/cl-42?part=action-1");
+    expect(callPartDeepHref("https://codecast.sh/calls/cl-42?turns=3-5", "cl-42")).toBeNull();
+    expect(callPartDeepHref("https://codecast.sh/calls/cl-42", "cl-42")).toBeNull();
   });
 
   test("the excerpt links sessions already carry still parse", () => {
@@ -45,9 +57,10 @@ describe("call anchors", () => {
     const keys = [
       callAnchorKey({ kind: "summary" }),
       callAnchorKey({ kind: "action", index: 1 }),
+      callAnchorKey({ kind: "topic", index: 1 }),
       callAnchorKey({ kind: "turns", from_seq: 1, to_seq: 2 }),
     ];
-    expect(new Set(keys).size).toBe(3);
+    expect(new Set(keys).size).toBe(4);
   });
 });
 

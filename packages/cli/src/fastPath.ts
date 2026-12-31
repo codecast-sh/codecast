@@ -38,11 +38,25 @@ function isSessionStartVerb(argv: string[], verb: string): boolean {
 
 /** The stable-context hook's detached half: `cast _stable-context-after <job file>`. */
 export const STABLE_CONTEXT_AFTER_VERB = "_stable-context-after";
-/** After stable-feed.sh printed a folder's block: `cast _stable-context-served <key> <session id>`. */
+/** After stable-feed-rest.sh printed its part of a folder's block: `cast _stable-context-served <key> <session id>`. */
 export const STABLE_CONTEXT_SERVED_VERB = "_stable-context-served";
 
+/** Set to "org" by stable-feed.sh for its `codecast stable-context`, when stable-feed-rest.sh prints the rest. */
+export const STABLE_CONTEXT_PART_ENV = "CODECAST_STABLE_PART";
+
+/**
+ * Which part of the stable context this process prints: the org block, the
+ * rest, or both in one text. The two hooks ask in different ways so that a CLI
+ * from before the split, which knows neither, still answers once: it ignores
+ * the variable and prints everything, and refuses the option and prints nothing.
+ */
+export function stableContextPart(argv: string[], env: Record<string, string | undefined> = process.env): "org" | "rest" | undefined {
+  if (argv[3] === "--part") return argv[4] === "rest" ? "rest" : undefined;
+  return argv.length === 3 && env[STABLE_CONTEXT_PART_ENV] === "org" ? "org" : undefined;
+}
+
 export function isStableContextFastPath(argv: string[]): boolean {
-  return isSessionStartVerb(argv, "stable-context");
+  return isSessionStartVerb(argv, "stable-context") || (argv[2] === "stable-context" && argv.length === 5 && stableContextPart(argv) === "rest");
 }
 
 const RELAY_HOOK_COMMANDS: readonly string[] = ["register", "unregister", "relay"];
@@ -184,6 +198,7 @@ export function runFastPath(argv: string[]): boolean {
         hook.runStableContextHook(
           cfg.readAuthConfig(cfg.defaultConfigDir()),
           hook.parseStableHookClient(argv[4]),
+          stableContextPart(argv),
         ),
       )
       .catch(() => {})

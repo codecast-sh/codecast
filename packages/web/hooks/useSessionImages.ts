@@ -1,6 +1,6 @@
 import { useRef, useMemo } from "react";
 import { useWatchEffect } from "./useWatchEffect";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useStoredQuery } from "./useStoredQuery";
 import { useStorageImageUrls } from "./useStorageImageUrl";
 import { extractSessionImages, mergeSessionImages } from "../lib/sessionImages";
 import { isRemoteImageSrc } from "../lib/trustedImageOrigins";
@@ -29,7 +29,7 @@ export function useSessionImages({ deferredQueriesEnabled, conversation }: {
   // tail only, so a long session showed a fraction of its images. The window
   // extraction still runs and merges in: it covers inline base64 images (never
   // materialized) and any history the one-time sweep hasn't reached yet.
-  const { data: serverSessionImages } = useQueryNoThrow(
+  const { data: serverSessionImages } = useStoredQuery(
     api.messages.getConversationImages,
     deferredQueriesEnabled && conversation?._id && isConvexId(conversation._id)
       ? { conversation_id: conversation._id as Id<"conversations">, ...shareTokenArg(conversation._id) }

@@ -11,7 +11,10 @@ import { query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { resolveConversationRef } from "./conversations";
+import { conversationAccessMemo, teamReadLevelMemo } from "./lib/access";
 import { checkConversationAccess } from "./privacy";
+import { pageNewestFirst } from "./feedPagination";
+import { readBytes } from "./lib/deliverableRead";
 import { SESSION_MESSAGE_RE, stripInjectionNoise } from "@codecast/shared/contracts";
 
 // Pulls the sender short_id and the human body out of the wire wrapper,
@@ -58,7 +61,12 @@ type NodeOut = {
   resolved: boolean;
 };
 
-// The full inter-session message graph the signed-in user can see: messages they
+// The ledger only grows, so the read stops at this many bytes of messages, wrapped or not (eg-6814 ran out of memory
+// reading all of it). A self-send is read twice, so at most about twice this is read, which leaves the rest of
+// Convex's 16 MiB for the sessions the messages name and keeps the answer under its 8 MiB return limit.
+const LEDGER_READ_BYTES = 5 * 1024 * 1024;
+
+// The newest inter-session messages the signed-in user can see, up to `limit` or LEDGER_READ_BYTES: messages they
 // sent from one of their sessions, plus messages delivered to a session they own
 // (including a teammate's cross-user send). Returns the message "links" plus a
 // deduped node table for every session that appears as a sender or receiver.
@@ -70,34 +78,27 @@ export const listSessionThreads = query({
 
     const limit = Math.min(Math.max(args.limit ?? 600, 1), 1500);
 
-    // Two prefix scans (status left unbound → every status) unioned: rows I sent,
-    // and rows owned by a session of mine. Self-sends land in both; dedupe by _id.
-    const [bySender, byOwner] = await Promise.all([
-      ctx.db
-        .query("pending_messages")
-        .withIndex("by_user_status", (q: any) => q.eq("from_user_id", me))
-        .collect(),
-      ctx.db
-        .query("pending_messages")
-        .withIndex("by_owner_status", (q: any) => q.eq("owner_user_id", me))
-        .collect(),
-    ]);
-
+    // Rows I sent, and rows owned by a session of mine, as one list newest first. A self-send is in both streams, so
+    // it is read twice, and kept and counted once.
+    const newestBy = async function* (index: "by_user_created" | "by_owner_created", field: "from_user_id" | "owner_user_id") {
+      const scan = ctx.db.query("pending_messages").withIndex(index, (q: any) => q.eq(field, me)).order("desc");
+      for await (const row of scan) yield { updated_at: row.created_at, _creationTime: row._creationTime, row };
+    };
     const seen = new Set<string>();
-    const rows: any[] = [];
-    for (const r of [...bySender, ...byOwner]) {
-      const key = r._id.toString();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      // Keep only true session→session traffic; web-compose / task dispatch land in
-      // the same queue but lack the wrapper.
-      if (typeof r.content !== "string") continue;
-      if (!stripInjectionNoise(r.content).startsWith("<session-message")) continue;
-      rows.push(r);
-    }
-
-    rows.sort((a, b) => b.created_at - a.created_at);
-    const recent = rows.slice(0, limit);
+    const page = await pageNewestFirst({
+      streams: [newestBy("by_user_created", "from_user_id"), newestBy("by_owner_created", "owner_user_id")],
+      limit,
+      budget: LEDGER_READ_BYTES,
+      cost: ({ row }) => (seen.has(row._id) ? 0 : readBytes(row)),
+      accept: ({ row }) => {
+        if (seen.has(row._id)) return false;
+        seen.add(row._id);
+        // Keep only true session→session traffic; web-compose / task dispatch land in
+        // the same queue but lack the wrapper.
+        return stripInjectionNoise(row.content).startsWith("<session-message");
+      },
+    });
+    const recent = page.rows.map(({ row }) => row);
 
     // Resolve every session we'll reference, with the fewest reads: gather the
     // explicit receiver / sender conversation ids, then resolve the remaining
@@ -138,10 +139,20 @@ export const listSessionThreads = query({
       return picked;
     }
 
+    // A session the reader may not see shows no details. Named only by the
+    // message's own text, which anyone can type, it stays a ghost; one the row
+    // records as sender or receiver keeps its id, so the link still joins them.
+    const teamLevel = teamReadLevelMemo(ctx, me);
+    const opens = conversationAccessMemo(ctx, me, teamLevel);
     const nodes = new Map<string, NodeOut>();
-    function addNode(conv: any): string | null {
+    async function addNode(conv: any, recorded: boolean): Promise<string | null> {
       if (!conv) return null;
       const id = conv._id.toString();
+      const mayName = nodes.get(id)?.resolved || (await teamLevel(conv)) !== "none" || (await opens(conv));
+      if (!mayName) {
+        const short = conv.short_id ?? id.slice(0, 7);
+        return recorded ? addGhost(short, id) : addGhost(short);
+      }
       if (!nodes.has(id)) {
         nodes.set(id, {
           _id: id,
@@ -160,8 +171,7 @@ export const listSessionThreads = query({
       return id;
     }
     // A sender we couldn't resolve still gets a placeholder node so the edge renders.
-    function addGhost(short: string): string {
-      const id = `ghost:${short}`;
+    function addGhost(short: string, id = `ghost:${short}`): string {
       if (!nodes.has(id)) {
         nodes.set(id, {
           _id: id,
@@ -184,16 +194,16 @@ export const listSessionThreads = query({
     for (const r of recent) {
       const parsed = parseSessionThreadMessage(r.content);
       const toConv = convCache.get(r.conversation_id.toString());
-      const toId = addNode(toConv) ?? addGhost(r.conversation_id.toString().slice(0, 7));
+      const toId = (await addNode(toConv, true)) ?? addGhost(r.conversation_id.toString().slice(0, 7));
 
       const fromUserId = r.from_user_id?.toString() ?? "";
       let fromId: string | null = null;
       if (r.from_conversation_id) {
-        fromId = addNode(convCache.get(r.from_conversation_id.toString()));
+        fromId = await addNode(convCache.get(r.from_conversation_id.toString()), true);
       }
       if (!fromId && parsed?.from) {
         const senderConv = await resolveShort(parsed.from, fromUserId);
-        fromId = senderConv ? addNode(senderConv) : addGhost(parsed.from);
+        fromId = senderConv ? await addNode(senderConv, false) : addGhost(parsed.from);
       }
       if (!fromId) fromId = addGhost(parsed?.from || "unknown");
 

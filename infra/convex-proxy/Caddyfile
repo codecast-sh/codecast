@@ -11,7 +11,7 @@
 	# under load every CLI command, webhook and sign-in queues behind it.
 	# /api/public/* reads a public repository with no account
 	# (convex/repoPublicHttp.ts).
-	@http_actions path /.well-known/* /api/auth/* /api/github-app/* /api/webhooks/* /api/public/* /cli/*
+	@http_actions path /.well-known/* /api/auth/* /api/github-app/* /api/webhooks/* /api/public/* /cli/* /calls/scribe /calls/face
 	handle @http_actions {
 		rewrite * /http{uri}
 		reverse_proxy {$CONVEX_BACKEND_UPSTREAM}

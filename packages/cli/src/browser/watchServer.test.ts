@@ -7,6 +7,7 @@ import * as http from "http";
 import type { AddressInfo } from "net";
 import { WebSocket } from "ws";
 import type { CdpConnection, CdpEvent, CdpTarget } from "./cdp.js";
+import { AS_SENT } from "./humanInput.js";
 import type { InstanceState } from "./instance.js";
 import { attachWatchServer, ownerCandidates, resolveWatchTarget, type WatchServerDeps } from "./watchServer.js";
 import { cdpWatchEngine, pollingWatchEngine, type CdpEngineDeps } from "./watchSource.js";
@@ -408,7 +409,9 @@ describe("control mode", () => {
     // Enter carries the virtual key code and a CR — without them Chrome
     // delivers the event but never submits the form.
     expect(key.params).toMatchObject({ type: "keyDown", key: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
-    expect(cdp.calls.find((x) => x.method === "Input.insertText")!.params).toEqual({ text: "hello" });
+    expect(cdp.calls.find((x) => x.method === "Input.insertText")!.params).toEqual({ text: "hello", [AS_SENT]: true });
+    // A person's own hand: the bridge host must leave all of it as sent.
+    expect(cdp.calls.filter((x) => x.method.startsWith("Input.")).every((x) => x.params?.[AS_SENT] === true)).toBe(true);
 
     c.ws.close();
     await c.closed;

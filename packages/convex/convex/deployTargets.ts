@@ -31,6 +31,7 @@ import { deployWorkspaceFor, findDeployTeam } from "./changesDeploy";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { LIVE_READER_SOURCE, recordDeployMarker } from "./deploys";
 import { lineDeployTargets } from "./deployCarries";
+import { forcePublishedRelease } from "./teamCliFloor";
 import {
   DEPLOY_TARGET_NAME_RE,
   canRedeploySha,
@@ -38,49 +39,25 @@ import {
   commitTouchesTarget,
   isLiveVersionBump,
   MAX_DEPLOY_DEADLINE_MS,
-  readJsonLive,
   type DeployLiveReader,
 } from "@codecast/shared/contracts/deployTargets";
 import { liveDeployOf } from "@codecast/shared/contracts/deploys";
 import { checkSuiteCi, ciOf, deliveredCi, greenCommitHolding, mergePick, recordCommitCi, recordGithubDeployStatus, teamKey, workflowRunCi } from "./deployTargetsCi";
 import { COMMITS_MAX, commitBySha, deployCommitsOf, mainAtOf, mainCommitsAfter, repositoryArg, targetDeploys, targetRows, targetState, upsertMainCommits } from "./deployTargetsState";
 import { requestTargetDeployCore } from "./deployTargetRequest";
-import { lastTriedDeploy, targetSending } from "./deploySendHold";
+import { lastTriedDeploy, sentOnceMoreAt, targetSending } from "./deploySendHold";
 export { requestTargetDeployCore };
+import { noteAutoHeld } from "./deployBehind";
 import { activePauseOf, mayLift, pauseHolderOf, pauseViewOf } from "./deployPause";
 import type { DeployPauseView } from "@codecast/shared/contracts/deployPause";
-import { liveReaderUrlRefusal } from "./lib/liveReaderUrl";
-import { guardedFetch, RefusedHostError } from "./lib/guardedFetch";
-
-
-const liveReaderValidator = v.union(
-  v.object({ kind: v.literal("marker") }),
-  v.object({ kind: v.literal("github-status"), context: v.string() }),
-  v.object({ kind: v.literal("json"), url: v.string(), sha_field: v.string(), version_field: v.optional(v.string()) }),
-);
-
-const targetValidator = v.object({
-  name: v.string(),
-  command: v.optional(v.string()),
-  runs: v.union(v.literal("here"), v.literal("push")),
-  live: liveReaderValidator,
-  rollback: v.optional(v.string()),
-  policy: v.union(v.literal("press"), v.literal("release"), v.literal("auto")),
-  paths: v.array(v.string()),
-  unless: v.optional(v.array(v.string())),
-  ship_stage: v.optional(v.union(v.literal("before_push"), v.literal("after_push"), v.literal("press"))),
-  workflow: v.optional(v.string()),
-  rollback_inputs: v.optional(v.record(v.string(), v.string())),
-  ci_workflow: v.optional(v.string()),
-  machine: v.optional(v.string()),
-  standby: v.optional(v.array(v.string())),
-  fallback_workflow: v.optional(v.string()),
-  deadline: v.optional(v.number()),
-  start: v.optional(v.literal("merge")),
-});
+import { liveReaderUrlRefusal, readLiveUrl } from "./lib/liveReaderUrl";
+import { getInstallationToken } from "./lib/githubAppToken";
+import { targetValidator } from "./deploySchema";
 
 // Where a published target runs, and which machines take a send it cannot.
-import { placeStandby, placeTarget } from "./deploySenders";
+import { heldPlace, placeStandby, placeTarget, sendersOf } from "./deploySenders";
+import { isTeamAdmin } from "./privacy";
+import { publishedCommitAt, publishRefusal, requirePublishingDevice } from "./lib/targetPublish";
 import { teamFor } from "./lib/repoTeam";
 export { teamFor };
 
@@ -104,30 +81,48 @@ export const publish = mutation({
     const teamId = await teamFor(ctx, userId, repository, args.team_id);
     const workspace = teamKey(teamId);
     const now = Date.now();
+    await requirePublishingDevice(ctx, userId, args.device_id);
+    const isAdmin = await isTeamAdmin(ctx, userId, teamId);
+    const commit = args.head_sha ? await commitBySha(ctx, repository, args.head_sha) : null;
+    const headAt = publishedCommitAt(args.head_at, commit, now);
+    const dates = isAdmin || commit?.main_at != null;
     const existing: Doc<"deploy_targets">[] = await ctx.db
       .query("deploy_targets")
       .withIndex("by_workspace_repository", (q) => q.eq("workspace", workspace).eq("repository", repository))
       .take(200);
     // The newest commit's targets stand: a publish from an older one (or one that names no commit, once one did) is refused.
-    const newest = existing.filter((r) => !r.retired_at && r.head_at !== undefined).sort((a, b) => b.head_at! - a.head_at!)[0];
-    if (newest && (args.head_at === undefined || args.head_at < newest.head_at!) && args.head_sha !== newest.head_sha) {
+    // One dated past now is no commit's.
+    const newest = existing.filter((r) => !r.retired_at && r.head_at !== undefined && r.head_at <= now).sort((a, b) => b.head_at! - a.head_at!)[0];
+    if (newest && (headAt === undefined || (dates && headAt < newest.head_at!)) && args.head_sha !== newest.head_sha) {
       return { team_id: teamId, repository, targets: [], refused: `the published targets are from a newer commit (${String(newest.head_sha ?? "").slice(0, 10)})` };
     }
+    // deploy.toml has no shared tables. Keep Codecast's release machines in one place, even for
+    // publishers on older CLIs. Only targets published together with the same pin share the list.
+    const mobile = repository === "codecast-sh/codecast" ? args.targets.find(t => t.name === "mobile") : undefined;
+    const primary = mobile && (mobile.machine ?? args.targets.find(t => t.name === "cli-finalize")?.machine);
+    // Check the same pins and standby lists that placement will use.
+    const targets = args.targets.map(t => {
+      if (!primary || !["mobile", "desktop", "cli-finalize"].includes(t.name.trim().toLowerCase()) || (t.machine && t.machine !== primary)) return t;
+      // Until a standby joins, mobile and desktop follow the publishing checkout as before.
+      return { ...t, machine: t.machine ?? (mobile?.standby?.length ? primary : undefined), standby: t.standby ?? mobile?.standby };
+    });
+    const refused = publishRefusal(isAdmin, targets, existing.filter((r) => !r.retired_at));
+    if (refused) return { team_id: teamId, repository, targets: [], refused };
     const declared = new Set<string>();
     const out: Array<{ name: string; changed: boolean }> = [];
-    for (const t of args.targets) {
+    for (const t of targets) {
       const name = t.name.trim().toLowerCase();
       if (!DEPLOY_TARGET_NAME_RE.test(name)) throw new Error(`"${t.name}" is not a target name`);
       if (declared.has(name)) throw new Error(`target ${name} is declared twice`);
       declared.add(name);
-      if (t.workflow && args.targets.some((o) => o !== t && o.workflow === t.workflow)) throw new Error(`target ${name}: workflow ${t.workflow} is named by another target; a run of it is one deploy of one target`);
-      if (t.fallback_workflow && args.targets.some((o) => o.workflow === t.fallback_workflow || (o !== t && o.fallback_workflow === t.fallback_workflow))) throw new Error(`target ${name}: fallback_workflow ${t.fallback_workflow} is named by another target; a run of it is one deploy of one target`);
+      if (t.workflow && targets.some((o) => o !== t && o.workflow === t.workflow)) throw new Error(`target ${name}: workflow ${t.workflow} is named by another target; a run of it is one deploy of one target`);
+      if (t.fallback_workflow && targets.some((o) => o.workflow === t.fallback_workflow || (o !== t && o.fallback_workflow === t.fallback_workflow))) throw new Error(`target ${name}: fallback_workflow ${t.fallback_workflow} is named by another target; a run of it is one deploy of one target`);
       const readerRefusal = t.live.kind === "json" ? liveReaderUrlRefusal(t.live.url) : null;
       if (readerRefusal) throw new Error(`target ${name}: ${readerRefusal}`);
       if (t.deadline !== undefined && !(t.deadline > 0 && t.deadline <= MAX_DEPLOY_DEADLINE_MS)) throw new Error(`target ${name}: deadline ${t.deadline} ms is not between 0 and 24h`);
       const row = existing.find((r) => r.name === name);
       const from = { device_id: args.device_id, root: args.root };
-      const placed: ReturnType<typeof placeTarget> = t.runs === "here" ? placeTarget(t.machine, row, from) : from;
+      const placed: ReturnType<typeof placeTarget> = t.runs === "here" ? placeTarget(t.machine, await heldPlace(ctx, workspace, row), from) : from;
       const fields = {
         command: t.command,
         runs: t.runs,
@@ -156,10 +151,10 @@ export const publish = mutation({
         // A send runs on the target's machine as its publisher, and only the machine's owner can send it commands: a target
         // left on another person's machine keeps that person as its publisher.
         const publisher = placed.kept && row.publisher_user_id ? row.publisher_user_id : userId;
-        await ctx.db.patch(row._id, { ...fields, head_sha: args.head_sha, head_at: args.head_at, publisher_user_id: publisher, retired_at: undefined, published_at: now, updated_at: now, ...(readerChanged ? { last_read: undefined } : {}) });
+        await ctx.db.patch(row._id, { ...fields, ...(dates ? { head_sha: args.head_sha, head_at: headAt } : {}), publisher_user_id: publisher, retired_at: undefined, published_at: now, updated_at: now, ...(readerChanged ? { last_read: undefined } : {}), ...(t.policy === "auto" && t.runs === "here" ? {} : { auto_held: undefined }) });
         out.push({ name, changed });
       } else {
-        await ctx.db.insert("deploy_targets", { workspace, team_id: teamId, repository, name, ...fields, head_sha: args.head_sha, head_at: args.head_at, publisher_user_id: userId, published_at: now, updated_at: now });
+        await ctx.db.insert("deploy_targets", { workspace, team_id: teamId, repository, name, ...fields, ...(dates ? { head_sha: args.head_sha, head_at: headAt } : {}), publisher_user_id: userId, published_at: now, updated_at: now });
         out.push({ name, changed: true });
       }
     }
@@ -235,9 +230,10 @@ export const shipPasses = query({
  * A live deploy's range on main: its sha's place in main's order (cut_at, what
  * a merge is held against), its previous sha (the deploy before it on the
  * target, when it did not say) and the commits between, touching the target's
- * paths. Called once a deploy goes live.
+ * paths. Called once a deploy goes live, and with `again` when a push heard late was placed in its range: the commits
+ * are read anew, and those its marker listed that main's order does not show stay.
  */
-export async function fillDeployRange(ctx: any, deployId: Id<"deploys">): Promise<void> {
+export async function fillDeployRange(ctx: any, deployId: Id<"deploys">, again = false): Promise<void> {
   const d: Doc<"deploys"> | null = await ctx.db.get(deployId);
   if (!d || d.status !== "live" || !d.sha) return;
   const patch: Partial<Doc<"deploys">> = {};
@@ -255,7 +251,7 @@ export async function fillDeployRange(ctx: any, deployId: Id<"deploys">): Promis
   let previous = d.previous_sha ?? null;
   // The version live before it: that release's own version bump, committed after its cut, is not among its commits.
   let previousVersion: string | undefined;
-  if (!previous || !d.commits?.length) {
+  if (again || !previous || !d.commits?.length) {
     // The live deploys created just before this one, however far back it is.
     const earlier: Doc<"deploys">[] = await ctx.db
       .query("deploys")
@@ -267,7 +263,7 @@ export async function fillDeployRange(ctx: any, deployId: Id<"deploys">): Promis
     if (!previous && before?.sha && before.sha !== d.sha) previous = patch.previous_sha = before.sha;
     if (before?.sha === previous) previousVersion = before?.version;
   }
-  if (!d.commits?.length && previous) {
+  if ((again || !d.commits?.length) && previous) {
     const t = (await targetRows(ctx, d.workspace, d.repository)).find((r) => r.name === d.target);
     const range = await mainCommitsAfter(ctx, d.repository!, previous, d.sha);
     if (range.known) {
@@ -275,7 +271,8 @@ export async function fillDeployRange(ctx: any, deployId: Id<"deploys">): Promis
         .filter((c) => commitTouchesTarget(t ?? { paths: [] }, commitRowFiles(c)) && !(t && isLiveVersionBump(t, { subject: c.message, files: commitRowFiles(c) }, previousVersion)))
         .reverse()
         .slice(0, COMMITS_MAX));
-      if (commits.length) patch.commits = commits;
+      const read = new Set(commits.map((c) => c.sha));
+      if (commits.length) patch.commits = [...commits, ...(d.commits ?? []).filter((c) => !read.has(c.sha))].slice(0, COMMITS_MAX);
     }
   }
   if (Object.keys(patch).length) await ctx.db.patch(deployId, { ...patch, updated_at: Date.now() });
@@ -326,7 +323,7 @@ export const forDeploy = query({
  * main's head, so it goes only once the newest waiting commit passed. CI that ended infra (the runner broke) is not a
  * pass, so that commit waits, and it is no failure either. A deploy that failed holds back the commit it failed on and
  * every older one, never a newer commit that passes after it; one that failed before it dispatched anything holds
- * nothing (lastTriedDeploy). Nothing is asked while the target's own last send on its machine
+ * nothing (lastTriedDeploy), and one that failed in its send command is sent once more (sentOnceMoreAt). Nothing is asked while the target's own last send on its machine
  * has not ended (targetSending), so a target's sends never pile up.
  *
  * A target that starts at merge (`start = "merge"`) goes before its verdict: the newest waiting commit whose CI is
@@ -336,8 +333,10 @@ export const forDeploy = query({
 export async function autoDeployTargetsCore(ctx: any, repository?: string): Promise<Array<{ target: string; deploy?: string; why?: string }>> {
   const out: Array<{ target: string; deploy?: string; why?: string }> = [];
   const all: Doc<"deploy_targets">[] = await (repository ? ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", repository)) : ctx.db.query("deploy_targets")).take(500);
-  const rows = all.filter((r: Doc<"deploy_targets">) => r.policy === "auto" && r.runs === "here" && !r.retired_at && r.command && r.device_id && r.root);
+  const rows = all.filter((r: Doc<"deploy_targets">) => r.policy === "auto" && r.runs === "here" && !r.retired_at && r.command && sendersOf(r).length > 0);
+  const began: number[] = [];
   for (const t of rows) {
+    began.push(out.length);
     if (await activePauseOf(ctx, t.workspace, t.repository)) { out.push({ target: t.name, why: "production is paused" }); continue; }
     const s = await targetState(ctx, t);
     const bySha = canRedeploySha(t);
@@ -352,10 +351,14 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
     // among the waiting ones (a tree-sending target records origin's head, a runner target can send a commit that
     // touches none of its paths) is placed by its own place on main; no commit at all (a send that failed before it
     // reported) is placed by when the deploy was asked for: after the pick landed, it carried the pick or something newer.
-    const failedAt = last?.status !== "failed" ? undefined
+    // A deploy its own path cancelled holds its commit the same way: somebody stopped it.
+    const failedAt = last?.status !== "failed" && !last?.path_cancelled ? undefined
       : last.sha === pick.sha ? pick.at
       : waiting.find((c) => c.sha === last.sha)?.at ?? (last.sha ? (await commitBySha(ctx, t.repository, last.sha))?.main_at : undefined) ?? (last.created_at >= pick.at ? pick.at : undefined);
-    if (failedAt !== undefined && failedAt >= pick.at) { out.push({ target: t.name, why: `${last!.short_id} failed${last!.sha ? ` on ${last!.sha.slice(0, 7)}` : ""}` }); continue; }
+    const failed = failedAt !== undefined && failedAt >= pick.at && last!.sha === ((pick as { send?: string }).send ?? pick.sha) ? await ctx.db.get(last!._id) : null;
+    const again = failed && (await sentOnceMoreAt(ctx, failed));
+    if (again && again > Date.now()) { out.push({ target: t.name, why: `${last!.short_id} failed on ${pick.sha.slice(0, 7)}; sent once more after ${new Date(again).toISOString().slice(11, 16)} UTC` }); continue; }
+    if (!again && failedAt !== undefined && failedAt >= pick.at) { out.push({ target: t.name, why: `${last!.short_id} ${last!.path_cancelled ? "was cancelled" : "failed"}${last!.sha ? ` on ${last!.sha.slice(0, 7)}` : ""}` }); continue; }
     if (cooling) { out.push({ target: t.name, why: cooling }); continue; }
     const sending = await targetSending(ctx, t);
     if (sending) { out.push({ target: t.name, why: `${sending.short_id} is still sending on ${t.name}'s machine` }); continue; }
@@ -366,6 +369,8 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
       out.push({ target: t.name, why: err instanceof Error ? err.message : String(err) });
     }
   }
+  // Each target's reason, when this pass gave one, is what `cast line deploy targets` shows for its waiting commits.
+  for (const [n, t] of rows.entries()) await noteAutoHeld(ctx, t, began[n] < (began[n + 1] ?? out.length) ? out[began[n]].why : undefined);
   return out;
 }
 
@@ -484,7 +489,7 @@ export const jsonReaderTargets = internalQuery({
   },
 });
 
-/** What a json reader read: a changed sha records the deploy that put it there. */
+/** What a json reader read: a changed sha records the deploy that put it there, and a new release of codecast's CLI moves its team's floor. */
 export const recordLiveRead = internalMutation({
   args: { target_id: v.id("deploy_targets"), sha: v.optional(v.string()), version: v.optional(v.string()), error: v.optional(v.string()) },
   handler: async (ctx, args) => {
@@ -496,8 +501,9 @@ export const recordLiveRead = internalMutation({
       return null;
     }
     const changed = t.last_read?.sha !== args.sha || (args.version && t.last_read?.version !== args.version);
-    await ctx.db.patch(t._id, { last_read: { sha: args.sha, ...(args.version ? { version: args.version } : {}), at: now } });
+    await ctx.db.patch(t._id, { last_read: { sha: args.sha, ...(args.version ? { version: args.version } : {}), at: now, sha_at: now } });
     if (!changed) return null;
+    await forcePublishedRelease(ctx, t, args.version);
     return await recordDeployMarker(ctx, {
       workspace: t.workspace,
       ...(t.team_id ? { team_id: t.team_id } : {}),
@@ -520,19 +526,7 @@ export const pollLiveReaders = internalAction({
     let recorded = 0;
     for (const t of targets) {
       try {
-        const refusal = liveReaderUrlRefusal(t.live.url);
-        if (refusal) throw new Error(refusal);
-        // Every redirect hop, and every address a name resolves to, is checked before it is requested.
-        let res: Response;
-        try {
-          res = await guardedFetch(t.live.url, { headers: { Accept: "application/json", "Cache-Control": "no-cache" }, signal: AbortSignal.timeout(10_000) }, { maxRedirects: 5 });
-        } catch (err) {
-          // A refusal names only the host; any other failure says nothing about what answered inside the network.
-          throw err instanceof RefusedHostError ? err : new Error(`${t.live.url} could not be read`);
-        }
-        if (res.status >= 300 && res.status < 400) throw new Error(`${t.live.url} redirected more than 5 times`);
-        if (!res.ok) throw new Error(`${t.live.url} answered ${res.status}`);
-        const { sha, version } = readJsonLive(t.live, await res.json());
+        const { sha, version } = await readLiveUrl(t.live);
         const r = await ctx.runMutation(internal.deployTargets.recordLiveRead, { target_id: t._id, ...(sha ? { sha } : {}), ...(version ? { version } : {}) });
         if (r) recorded++;
       } catch (err) {
@@ -622,7 +616,7 @@ export const backfill = internalAction({
     const target: { team_id: Id<"teams">; contexts: string[] } | null = await ctx.runQuery(internal.deployTargets.backfillTarget, { repository });
     const installation: any = target ? await ctx.runQuery(internal.githubApp.getInstallationForRepoInTeam, { repository, team_id: target.team_id }) : null;
     if (!target || !installation?.installation_id) return { error: "no team installation routes this repository" };
-    const { token } = await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id: installation.installation_id });
+    const { token } = await getInstallationToken(ctx, { installation_id: installation.installation_id });
     const repo = await gh(token, `/repos/${repository}`);
     const branch: string = repo?.default_branch ?? "main";
     const want = Math.min(args.commits ?? 150, 500);

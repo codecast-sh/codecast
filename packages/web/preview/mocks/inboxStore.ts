@@ -119,6 +119,7 @@ export const selectNavCollapsed: any = () => null;
 export const selectNavHidden: any = () => null;
 export const selectSessionRailOpen: any = () => null;
 export const selectSessionRailUserClosed: any = () => null;
+export const reviveStampsOf: any = () => ({});
 export const sessionRowFromSummary: any = () => null;
 export const sessionStructuralSig: any = () => null;
 export const sessionsWakeSig: any = () => null;

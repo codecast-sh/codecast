@@ -301,6 +301,32 @@ describe("evalPass", () => {
     expect(live.prs).toEqual([{ ref: "acme/app#7", merged: true }, { ref: "acme/app#8", merged: false }]);
   });
 
+  test("a session's pull requests are those the pass's person reads: its own, its runs' and its linked ones", async () => {
+    const w = await world();
+    const insertPr = (ctx: any, team_id: Id<"teams">, repository: string, number: number) => ctx.db.insert("pull_requests", { team_id, github_pr_id: number, repository, number, title: "Sample", body: "", state: "open", author_github_username: "ana", linked_session_ids: [], created_at: w.now - H, updated_at: 1 } as any);
+    const other = await w.t.run(async (ctx) => {
+      const other = await ctx.db.insert("teams", { name: "Other sample", created_at: 1 } as any);
+      await insertPr(ctx, w.acme, "acme/app", 1);
+      const own = await insertPr(ctx, other, "other/app", 1);
+      const linked = await insertPr(ctx, other, "other/app", 2);
+      await ctx.db.insert("pull_request_sessions", { pull_request_id: linked, conversation_id: w.teamConv, tier: "committed", pr_number: 2, team_id: other });
+      await ctx.db.patch(w.teamConv, { pr_status: { pr_id: own, repository: "other/app", number: 1, state: "open", at: 1, team_id: other } } as any);
+      for (const [repository, number] of [["acme/app", 9], ["other/app", 3], ["solo/app", 4]] as const) {
+        await ctx.db.insert("workflow_runs", { user_id: w.ana, spawner_conversation_id: w.teamConv, status: "completed", node_statuses: [], created_at: 1, updated_at: 1, pr: { repository, number, first_head_sha: "a", head_sha: "a", at: w.now - H } } as any);
+      }
+      return other;
+    });
+    await w.send(w.ana, w.teamConv, w.now - H, "get grader faults under ten percent");
+    const refs = async () => {
+      const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team, window_start: w.now - DAY });
+      return input.sessions.find((s: any) => s.id === "jx7team").prs.map((p: any) => p.ref).sort();
+    };
+    // solo/app belongs to no team here, so it stays with the person whose run opened it.
+    expect(await refs()).toEqual(["acme/app#9", "solo/app#4"]);
+    await w.t.run((ctx) => ctx.db.insert("team_memberships", { team_id: other, user_id: w.ana, role: "member", joined_at: 1 } as any));
+    expect(await refs()).toEqual(["acme/app#9", "other/app#1", "other/app#2", "other/app#3", "solo/app#4"]);
+  });
+
   test("a replay sees each session's pin as it stood at the window's end, with its status; a live pass sees the pin as it is", async () => {
     const w = await world();
     const end = w.now - 2 * DAY;

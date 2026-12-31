@@ -5,7 +5,8 @@ import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "./testDb";
 import { resumeFailedRunCore, resumeQueuedRun } from "./failedRunResume";
-import { failStrandedPendingRuns, liveRunsForDevice, reaskRunCore, resumeRunCore, STRANDED_PENDING_MS } from "./workflow_runs";
+import { failStrandedPendingRuns, liveRunsForDevice, reaskRunCore, resumeRunCore } from "./workflow_runs";
+import { RUN_WORKTREE_WAIT_MS, STRANDED_PENDING_MS } from "@codecast/shared/contracts/runStart";
 import { hashToken } from "./apiTokens";
 
 const HOST = "users_host" as any;
@@ -77,6 +78,19 @@ describe("reaskRunCore", () => {
     w.tables.session_decisions = [{ _id: SD, short_id: "sd-1", status: "pending", user_id: HOST, workflow_run_id: RUN, conversation_id: "conversations_hand", question: "Ship this change?", options: [], created_at: NOW }];
     return w;
   }
+
+  test("records machines refuse a failed gate reask before writes, but keep a paused gate going", async () => {
+    for (const check of [true, false]) {
+      const { ctx, tables } = await waiting({ status: "failed" });
+      tables.devices = [{ _id: "devices_mini", user_id: HOST, device_id: "dev-mini", label: "Mini", reserved_for: "records, until released" }];
+      const before = structuredClone(tables);
+      await expect(reaskRunCore(ctx, HOST, RUN, { check }, NOW + 1)).rejects.toThrow("Mini is kept for its records");
+      expect(tables).toEqual(before);
+      tables.workflow_runs[0].status = "paused";
+      expect(await reaskRunCore(ctx, HOST, RUN, { check }, NOW + 1)).toMatchObject({ resumed_at: "decide" });
+      expect(tables.daemon_commands.length).toBe(check ? 0 : 1);
+    }
+  });
 
   test("a waiting decision is asked again by the station that presents it, and the old one is withdrawn without failing the run", async () => {
     const { ctx, tables } = await waiting();
@@ -193,6 +207,21 @@ describe("resumeFailedRunCore (cast workflow resume)", () => {
     expect(none.tables.workflow_runs[0].status).toBe("failed");
   });
 
+  test("on a machine kept for its records a failed run is refused, checked or not, and may only be queued", async () => {
+    const { ctx, tables } = await failed();
+    tables.devices = [{ _id: "devices_mini", user_id: HOST, device_id: "dev-mini", label: "Mini", reserved_for: "records, until released" }];
+    for (const opts of [{}, { check: true }]) await expect(resumeFailedRunCore(ctx, HOST, RUN, "verify", opts, NOW + 1)).rejects.toThrow("Mini is kept for its records");
+    expect(tables.workflow_runs[0].status).toBe("failed");
+    expect(commandArgs(tables)).toEqual([]);
+    expect(await resumeFailedRunCore(ctx, HOST, RUN, "verify", { queue: true }, NOW + 1)).toMatchObject({ queued: true });
+    expect(await resumeQueuedRun(ctx, RUN, NOW + 2)).toBeNull();
+    expect(tables.workflow_runs[0]).toMatchObject({ status: "failed", resume_queued: { at: "verify" } });
+    expect(commandArgs(tables)).toEqual([]);
+    tables.devices[0].reserved_for = "Union line";
+    expect(await resumeQueuedRun(ctx, RUN, NOW + 3)).toBe(RUN);
+    expect(commandArgs(tables)).toHaveLength(1);
+  });
+
   test("queued, a resume is recorded for the line's sweep and starts nothing yet", async () => {
     const { ctx, tables } = await failed();
     expect(await resumeFailedRunCore(ctx, HOST, RUN, "verify", { queue: true }, NOW + 1)).toMatchObject({ resumed_at: "verify", queued: true });
@@ -237,7 +266,7 @@ describe("resumeFailedRunCore (cast workflow resume)", () => {
     const waiting = await failed({ status: "paused", gate_node_id: "decide" });
     await expect(resumeFailedRunCore(waiting.ctx, HOST, RUN, "verify")).rejects.toThrow("cast workflow reask");
     const closed = await failed({}, { status: "done" });
-    await expect(resumeFailedRunCore(closed.ctx, HOST, RUN, "verify")).rejects.toThrow("closed problem");
+    await expect(resumeFailedRunCore(closed.ctx, HOST, RUN, "verify")).rejects.toThrow("ct-9 is done, so this run is not resumed");
     const trial = await failed({}, { project_id: "projects_trial" });
     await expect(resumeFailedRunCore(trial.ctx, HOST, RUN, "verify")).rejects.toThrow("cast flow trial rerun ct-9 --at <station>");
     const blank = await failed();
@@ -265,17 +294,44 @@ describe("failStrandedPendingRuns", () => {
   const took = (tables: Record<string, any[]>, at: number) =>
     tables.daemon_commands.push({ _id: "cmd1", user_id: HOST, command: "run_workflow", args: JSON.stringify({ workflow_run_id: RUN }), created_at: NOW, executed_at: at });
 
-  test("a run a daemon took that no runner claimed fails after ten minutes, naming why, as its machine's death", async () => {
+  test("a run a daemon took that no runner claimed fails once its worktree wait is over, naming why, as its machine's death", async () => {
     const { ctx, tables } = await seed(pending);
     const scheduled: string[] = [];
     ctx.scheduler = { runAfter: async (_ms: number, fn: any, args: any) => { scheduled.push(`${getFunctionName(fn)} ${args.run_id}`); } };
     took(tables, NOW + 3_000);
-    expect(await failStrandedPendingRuns(ctx, HOST, NOW + STRANDED_PENDING_MS - 1)).toEqual([]);
-    expect(await failStrandedPendingRuns(ctx, HOST, NOW + STRANDED_PENDING_MS + 1)).toEqual([RUN]);
+    expect(await failStrandedPendingRuns(ctx, HOST, NOW + 3_000 + STRANDED_PENDING_MS)).toEqual([]);
+    expect(await failStrandedPendingRuns(ctx, HOST, NOW + 3_000 + STRANDED_PENDING_MS + 1)).toEqual([RUN]);
     expect(tables.workflow_runs[0].status).toBe("failed");
     expect(tables.workflow_runs[0].fail_reason).toContain("No runner started it");
     // It starts again by itself, from its own transaction (machineDeaths.ts).
     expect(scheduled.filter((s) => s.startsWith("machineDeaths:"))).toEqual([`machineDeaths:noteMachineDeath ${RUN}`]);
+  });
+
+  test("a run whose machine is still inside its wait for a worktree is not failed (ct-121887)", async () => {
+    const { ctx, tables } = await seed(pending);
+    took(tables, NOW + 3_000);
+    // The wait begins once the daemon took the run, and a runner has yet to start after it.
+    expect(await failStrandedPendingRuns(ctx, HOST, NOW + 3_000 + RUN_WORKTREE_WAIT_MS + 60_000)).toEqual([]);
+    expect(tables.workflow_runs[0].status).toBe("pending");
+  });
+
+  test("a command its daemon took late has the whole wait from then, and the reason counts from then", async () => {
+    const { ctx, tables } = await seed(pending);
+    ctx.scheduler = { runAfter: async () => {} };
+    const at = NOW + 290_000;
+    took(tables, at);
+    expect(await failStrandedPendingRuns(ctx, HOST, at + 45_000 + RUN_WORKTREE_WAIT_MS)).toEqual([]);
+    expect(await failStrandedPendingRuns(ctx, HOST, at + STRANDED_PENDING_MS + 1)).toEqual([RUN]);
+    expect(tables.workflow_runs[0].fail_reason).toContain(`took the run ${STRANDED_PENDING_MS / 60_000} minutes ago`);
+  });
+
+  test("a row that moved after the machine took it counts from its last move", async () => {
+    const moved = NOW + 10 * 60_000;
+    const { ctx, tables } = await seed({ ...pending, updated_at: moved });
+    ctx.scheduler = { runAfter: async () => {} };
+    took(tables, NOW + 3_000);
+    expect(await failStrandedPendingRuns(ctx, HOST, moved + STRANDED_PENDING_MS)).toEqual([]);
+    expect(await failStrandedPendingRuns(ctx, HOST, moved + STRANDED_PENDING_MS + 1)).toEqual([RUN]);
   });
 
   test("a run no machine has taken yet stays pending, and so does another person's", async () => {
@@ -293,9 +349,10 @@ describe("cancelRunByPerson", () => {
     const { ctx, tables } = await seed({ task_id: "tasks_cause" });
     tables.tasks = [{ _id: "tasks_cause", short_id: "ct-9", title: "A problem", status: "in_progress", user_id: HOST, team_id: TEAM, workspace: `team:${TEAM}`, created_at: NOW, updated_at: NOW }];
     tables.task_history = [];
+    ctx.scheduler = { runAfter: async () => {} };
     const { cancelRunByPerson } = await import("./workflow_runs");
     await cancelRunByPerson(ctx, HOST, RUN, NOW + 1);
-    expect(tables.workflow_runs[0]).toMatchObject({ status: "failed", fail_reason: "Cancelled by user" });
-    expect(tables.tasks[0]).toMatchObject({ execution_status: "blocked", execution_concerns: "Cancelled by user" });
+    expect(tables.workflow_runs[0]).toMatchObject({ status: "failed", fail_reason: "Cancelled by user (Host)" });
+    expect(tables.tasks[0]).toMatchObject({ execution_status: "blocked", execution_concerns: "Cancelled by user (Host)" });
   });
 });

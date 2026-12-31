@@ -5,7 +5,8 @@
 // the shell ending: a session sat "waiting" on an open task for days after
 // every worker it watched had finished.
 
-import { normalizeWorkStateFilter, threadStateHeadline, WORK_STATES } from "@codecast/shared/contracts";
+import { parseDuration } from "@codecast/shared/time";
+import { normalizeWorkStateFilter, queuedWords, threadStateHeadline, WORK_STATES } from "@codecast/shared/contracts";
 
 // Everything but "working": the session's turn is over, whoever acts next.
 export const SETTLED_STATES: readonly string[] = WORK_STATES.filter((s) => s !== "working");
@@ -30,6 +31,14 @@ export function parseUntilStates(value: string | boolean | undefined): Set<strin
   }
   if (out.size === 0) throw new Error("--until needs at least one state");
   return out;
+}
+
+/** How long a wait lasts (`--timeout` of `cast sessions --until` and `cast workflow runs --wait`; 9 minutes by default).
+ *  A plain number is seconds, as it is for `cast send --wait --timeout 45`. Throws on anything else. */
+export function waitTimeout(value: string | undefined): { ms: number; words: string } {
+  const raw = value?.trim() || "9m";
+  const words = /^\d+(\.\d+)?$/.test(raw) ? `${raw}s` : raw;
+  return { ms: parseDuration(words), words };
 }
 
 /** -w --until may stop: it has seen at least one session, and every session it
@@ -81,6 +90,12 @@ export function settleRows(rows: any[], watched: Set<string>, settled: Set<strin
   return out;
 }
 
+/** Where a watched row still stands when the wait runs out. A session with no machine yet reads as its card does. */
+export function pendingWords(r: any): string {
+  if (!r.start_queued) return String(r.work_state).replace("_", " ");
+  return r.activity?.flavor === "queued" ? r.activity.words : queuedWords(null);
+}
+
 // Reshape the team feed (feedForCLI) into the same {sessions, counts} shape
 // the solo inbox returns, so one renderer/loop serves both scopes.
 export function feedToSessions(feed: any): { sessions: any[]; counts: any; scope: unknown } {
@@ -90,7 +105,7 @@ export function feedToSessions(feed: any): { sessions: any[]; counts: any; scope
     agent_status: c.agent_status, work_state: c.work_state || "idle", with_owner: c.with_owner ?? null, is_pinned: !!c.is_pinned,
     bucket: c.bucket ?? null, below_fold: !!c.below_fold,
     is_killed: !!c.is_killed, thread_state_status: c.thread_state_status ?? null, start_queued: !!c.start_queued,
-    is_live: !!c.is_live, is_unresponsive: false, awaiting_input: false,
+    is_live: !!c.is_live, is_unresponsive: c.is_unresponsive, awaiting_input: c.awaiting_input,
     idle_summary: null, last_user_message: null, active_plan: null, active_task: null,
   }));
   // The tally reads the server-stamped work_state (never classifies) and

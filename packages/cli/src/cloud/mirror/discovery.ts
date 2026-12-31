@@ -1,13 +1,14 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { isCodecastHookCommand, isCodecastOwnedHomePath } from "../../codecastOwned.js";
+import { CODEX_HOOK_APPROVAL_REL, isCodecastHookCommand, isCodecastOwnedHomePath } from "../../codecastOwned.js";
+import { ANTIGRAVITY_CLI_MIRROR_EXCLUDES } from "../../antigravityPaths.js";
 import type { Config } from "../../config/types.js";
 import type { TouchLedger } from "./ledger.js";
 import { INSTALLABLE_CLIENTS } from "../../remote/agentAuth.js";
 import { GH_WRAPPER_REL } from "../ghWrapper.js";
 import { MAX_MIRROR_BODY_BYTES } from "./bundle.js";
-import { isCredentialFilePath } from "../../secretPatterns.js";
+import { CREDENTIAL_NAME_PATTERNS, isCredentialFilePath } from "../../secretPatterns.js";
 import { executeContextAsync, executeContextSync, type ContextOperation, type ContextSteps } from "./contextOps.js";
 import { credentialContentReason, homeRelative, isActiveConfig, kindForPath, parseJsonLoose, portableText, transformByKind, type MirrorKind } from "./transform.js";
 export { isActiveConfig } from "./transform.js";
@@ -135,16 +136,13 @@ export function homeLoginReason(homeRel: string): string | null {
   const rel = homeRel.split(path.sep).join("/").replace(/\/+$/, "");
   const place = HOME_LOGIN_PATHS.find((s) => rel === s || rel.startsWith(`${s}/`)) ?? HOME_LOGIN_PATHS.find((s) => s.startsWith(`${rel}/`));
   if (place) return `${place === rel || rel.startsWith(`${place}/`) ? "is in" : "holds"} ~/${place}, which keeps credentials`;
-  if (isCredentialFilePath(rel) || /(?:^|\/)id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?$/.test(rel)) return "is named like a key or token file";
+  if (isCredentialFilePath(rel) || /(?:^|\/)(?:\.env[^/]*|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?)$/.test(rel)) return "is named like a key or token file";
   return null;
 }
 
-/** Names tar leaves out of a folder fetched from outside a repo: keys, token files and stores at any depth. */
-export const FETCH_EXCLUDED_NAMES: readonly string[] = [
-  ".ssh", ".aws", ".gnupg", ".kube", ".netrc", ".npmrc", ".pgpass", ".git-credentials", ".credentials.json", "auth.json", "oauth_creds.json", "hosts.yml",
-  ".env", ".env.*", "*.pem", "*.key", "*.p8", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.keychain", "*.keychain-db",
-  "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk", "id_ed25519_sk",
-];
+// Keys, token files and stores, at any depth: the mirror and a fetch from outside a repo never carry one, and a
+// cloud start leaves an untracked one behind unless the project names it.
+export const CREDENTIAL_FILE_NAMES = CREDENTIAL_NAME_PATTERNS;
 
 export const CONTEXT_DENYLIST: readonly string[] = [
   ".claude/.credentials.json", ".claude.json", ".claude/history.jsonl",
@@ -165,7 +163,7 @@ export const CONTEXT_DENYLIST: readonly string[] = [
   ".codex/attachments", ".codex/generated_images", ".codex/visualizations", ".codex/ambient-suggestions",
   ".codex/.codex-global-state.json", ".codex/.codex-global-state.json.bak", ".codex/chrome-native-hosts-v2.json",
   ".codex/realtime-voice-continuity.json", ".grok/sessions", ".grok/active_sessions.json", ".grok/agent_id",
-  ".codex/.personality_migration", ".codex/.sandbox_migration", ".codex/version.json",
+  ".codex/.personality_migration", ".codex/.sandbox_migration", ".codex/version.json", CODEX_HOOK_APPROVAL_REL,
   ".grok/logs", ".grok/memtrace", ".grok/relocations", ".grok/upload_queue", ".grok/models_cache.json",
   ".grok/.metadata_version", ".grok/last-copy.txt", ".grok/grove/pin_gc_orphans.json", ".grok/slash-mru.json", ".grok/tip_cursor.json", ".grok/trusted_folders.toml", ".grok/version.json",
   ".cursor/extensions", ".cursor/projects", ".cursor/chats", ".cursor/ai-tracking", ".cursor/worktrees", ".cursor/snapshots",
@@ -174,13 +172,12 @@ export const CONTEXT_DENYLIST: readonly string[] = [
   ".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".gemini/tmp", ".gemini/history",
   ".gemini/antigravity/brain", ".gemini/antigravity/code_tracker", ".gemini/antigravity/conversations", ".gemini/antigravity/implicit",
   ".gemini/antigravity/installation_id", ".gemini/antigravity/user_settings.pb", ".gemini/antigravity/browserAllowlist.txt",
-  ...CREDENTIAL_STORE_PATHS,
+  ...ANTIGRAVITY_CLI_MIRROR_EXCLUDES, ...CREDENTIAL_STORE_PATHS,
   ".fig", ".vimrc", ".vim", ".config/nvim", ".config/fish/fish_variables", ...HOST_OWNED_LOCAL_BIN,
   "Dropbox", "OneDrive", "Google Drive", "GoogleDrive", ".dropbox", ".dropbox-dist",
   "Library", "Applications", ".Trash", ".mozilla", ".config/google-chrome", ".config/chromium",
   ".config/opencode/plugins/codecast-stable.js",
-  "*.pem", "id_*", "*.key", "*.p8", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.sqlite*", "credentials*.json", "hosts.yml", "auth.json", "auth.json.*", "oauth_creds.json", ".env", ".env.*",
-  "pass.txt", "passwords.txt", "passwords.csv", "*.kdbx", "*.1password", "*.keychain", "*.keychain-db",
+  "id_*", "*.sqlite*", ...CREDENTIAL_FILE_NAMES,
 ];
 export const DEFAULT_EXCLUDES: readonly string[] = [
   "**/node_modules/**", "**/.git/**", "**/__pycache__/**", "**/.DS_Store", "**/*.log",
@@ -468,8 +465,11 @@ export async function portableHooks(bytes: Buffer, source: string, home: string,
   return executeStepsAsync(portableHookSteps(bytes, source, home, kind));
 }
 
+/** Why a registered project folder that is not on this machine, or a reference into one, is left out. */
+export const GONE_PROJECT_REASON = "no such folder on this machine; the host keeps what it has for it";
+
 export interface ProjectContextFile {
-  sourcePath: string;
+  sourcePath: string; realPath: string;
   relativePath: string;
   scope: "project" | "home";
   kind: MirrorKind;
@@ -516,6 +516,8 @@ export interface ProjectContextOptions {
    * reason to refuse the worktree. The mirror to a host stays strict.
    */
   tolerateMissing?: boolean;
+  /** Registered project folders gone from this machine: a reference into one is skipped, since the host keeps its copy. */
+  goneRoots?: readonly string[];
 }
 
 export interface ProjectContext {
@@ -697,9 +699,9 @@ function* projectContextSteps(opts: ProjectContextOptions): ContextSteps<Project
     bytes = hooks.bytes;
     result.warnings.push(...hooks.warnings);
     const credential = !isActiveConfig(kind) && credentialContentReason(bytes);
-    if (credential) { credentialPaths.add(logical).add(located); result.skipped.push({ path: logical, reason: credential }); return; }
+    if (credential) { credentialPaths.add(logical).add(located); result.skipped.push({ path: located, reason: credential }); return; }
     if (emit) {
-      files.set(`${scope}:${rel}`, { sourcePath: located, relativePath: rel, scope, kind, mode: actual.mode & 0o100 ? "0700" : "0600", bytes, ...(throughLink ? { throughLink } : {}) });
+      files.set(`${scope}:${rel}`, { sourcePath: located, realPath: real, relativePath: rel, scope, kind, mode: actual.mode & 0o100 ? "0700" : "0600", bytes, ...(throughLink ? { throughLink } : {}) });
       result.totalBytes += bytes.length;
       if (droppable) candidates.push({ path: homeRelative(logical, home) ?? logical, bytes: bytes.length });
     }
@@ -712,6 +714,7 @@ function* projectContextSteps(opts: ProjectContextOptions): ContextSteps<Project
         if (required.has(ref) && (securityPaths.has(ref) || securityDenied(ref, true))) throw new Error(`active context reference is denied: ${logical} -> ${ref}`);
         if (scanned.has(ref) || scannedDirs.has(ref) || scannedReferences.has(ref) && !required.has(ref)) continue;
         scannedReferences.add(ref);
+        if (opts.goneRoots?.some((gone) => homeRelative(ref, gone) !== null)) { result.skipped.push({ path: ref, reason: GONE_PROJECT_REASON }); continue; }
         if (homeRelative(ref, root) === null && (opts.withinRoot || homeRelative(ref, home) === null)) { result.skipped.push({ path: ref, reason: "reference outside context roots" }); continue; }
         if (denied(ref, true)) {
           result.skipped.push({ path: ref, reason: "excluded reference or unsupported host dependency" });

@@ -1,3 +1,4 @@
+import type { SettleAsk } from '@codecast/shared/contracts/settleAsk';
 import { StyleSheet, TouchableOpacity, View as RNView, Animated as RNAnimated, PanResponder, Image, Pressable } from 'react-native';
 import { probeGesture, probeRender, PERF_PROBE } from '@/lib/perfProbe';
 import { Text as RNText } from '@/components/Themed';
@@ -7,7 +8,6 @@ import { showsBlockedBadge, useInboxStore } from '@codecast/web/store/inboxStore
 import { apiErrorBadge } from '@codecast/web/lib/apiErrorBadge';
 import { resolveImageThumbs } from '@codecast/web/lib/uiPrefDefaults';
 import { useAckAssignment } from '@codecast/web/hooks/useAckAssignment';
-import { threadStateView } from '@codecast/web/lib/threadState';
 import { gestureHandler } from '@/lib/gestureHandler';
 import { sessionRowPropsEqual } from '@/lib/sessionRowEqual';
 import * as Haptics from 'expo-haptics';
@@ -57,6 +57,7 @@ export type SessionData = {
   is_pinned?: boolean;
   last_user_message?: string | null;
   idle_summary?: string | null;
+  settle_ask?: SettleAsk | null;
   // The agent's pinned "where this stands" line (cast state) and its
   // provenance: when it was written, and the message count it was written at.
   thread_state?: string | null;
@@ -86,34 +87,12 @@ export type SessionData = {
 
 export * from '@/components/sessionFormat';
 import { useSessionShip } from '@codecast/web/hooks/useSessionShipState';
-import type { SessionShip } from '@codecast/web/lib/ship/sessionShip';
-import { formatRelativeTime, sessionTitle, projectColor, statusColor, statusLabel, projectName } from '@/components/sessionFormat';
+import { formatRelativeTime, sessionTitle, rowAsk, statusColor, statusLabel, projectName } from '@/components/sessionFormat';
 import type { PriorityRankLabel } from '@codecast/web/store/priorityOrder';
 import { PriorityRankTag } from '@/components/PriorityRankTag';
-import { RepoIconOrDot } from '@/components/RepoIconMark';
+import { ProjectTag, ShipTag } from '@/components/SessionTags';
+export { ProjectTag };
 import { serverImageSource } from '@/lib/serverSources';
-
-/** Where a session's work is on its way to production, as a small tag in its tone. */
-function ShipTag({ ship }: { ship: SessionShip }) {
-  const Theme = useTheme();
-  const color = { working: Theme.blue, agent: Theme.orange, session: Theme.violet, you: Theme.yellow, wait: Theme.yellow, ok: Theme.green, bad: Theme.red }[ship.tone];
-  return (
-    <RNView style={styles.projectTag}>
-      <RNView style={[styles.projectDot, { backgroundColor: color }]} />
-      <RNText style={[styles.projectText, { color, fontWeight: '600' }]} numberOfLines={1}>{ship.words}</RNText>
-    </RNView>
-  );
-}
-
-/** A project's name in quiet ink, led by its repo's icon or its colour as a dot. Inbox rows and search hits draw it. */
-export function ProjectTag({ name, maxFontSizeMultiplier, repo }: { name: string; maxFontSizeMultiplier?: number; /** The session whose repo may have an icon, which takes the dot's place. */ repo?: object }) {
-  return (
-    <RNView style={styles.projectTag}>
-      <RepoIconOrDot repo={repo} fallback={<RNView style={[styles.projectDot, { backgroundColor: projectColor(name) }]} />} />
-      <RNText style={styles.projectText} numberOfLines={1} maxFontSizeMultiplier={maxFontSizeMultiplier}>{name}</RNText>
-    </RNView>
-  );
-}
 
 // One breath of the pulse (down and back up) as a cosine sampled for native
 // interpolation, so the loop is a single timing the native driver repeats on
@@ -220,11 +199,7 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
   // (cast send, teammate broadcasts, scheduled tasks) and harness noise never
   // surface as "what the human said".
   const userMessage = cleanUserMessage(session.last_user_message);
-  // The agent's pinned thread state, shared with the web card so both surfaces
-  // agree on the headline and on when a state has gone stale. Read at render
-  // rather than on a ticker: a row re-renders on every list update, and the
-  // freshness only drives a colour.
-  const stateView = threadStateView(session, session.message_count ?? 0, Date.now());
+  const { stateView, undelivered, needWord } = rowAsk(session, placedBucket === 'needs_input' || placedState === 'needs_input', pendingSend);
   // Where this session's work is on its way to production (web lib/ship/sessionShip): the same words as the web card.
   const ship = useSessionShip(session._id);
   // Parked on an account banner (signed out, out of usage): the same amber
@@ -250,12 +225,11 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
   const ownersModel = underOwnersModel(session as any);
   const place = { placedBucket, placedState, pendingSend, underParent };
   const withLead = ownersModel ? <RowWithOwner session={session} {...place} /> : null;
-  // Shipping and Sleeping need nobody to watch them: a quiet title line
-  // (title, time), the priority chip alone on the chip row when ranked, and
-  // the under-line saying where its change is or what wakes it.
-  // A dimmed row (isDimmed) is that one quiet line, faded, until its next turn.
+  // A dimmed row (isDimmed) is one quiet line (title, time, the priority chip
+  // when ranked), faded, until its next turn.
   const dimmed = isDimmed(session);
-  const compact = dimmed || (!!activity && activity.state !== 'working');
+  // On a Shipping or Sleeping row nothing asks for the eye, so its rank is grey.
+  const quietRank = dimmed || (!!activity && activity.state !== 'working');
 
   return (
     <TouchableOpacity
@@ -347,46 +321,48 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
           <RNText maxFontSizeMultiplier={1.2} style={{ fontSize: 11, color: Theme.textSecondary }}>{roleSessions} {roleSessions === 1 ? 'session' : 'sessions'}</RNText>
         </Pressable>
       )}
-      {compact ? null : stateView ? (
+      {dimmed ? null : undelivered ? (
+        <RNText style={[styles.summaryText, { color: Theme.orange }]} numberOfLines={2}>{withLead}{undelivered}</RNText>
+      ) : stateView ? (
         // The agent's pinned "where this stands" line (cast state) replaces the
         // generated summary, same rule as the web card. It dims once the
         // thread has run far past the write, so a neglected line stops
         // reading as current.
         <RNText style={[styles.stateText, stateView.freshness !== 'fresh' && styles.stateTextStale]} numberOfLines={2}>
-          {withLead}{stateView.cardLine}
+          {withLead}{needWord ? <RNText style={{ color: Theme.accent }}>{needWord} · </RNText> : null}{stateView.cardLine}
         </RNText>
       ) : null}
       {/* A phone row carries one line of detail: the agent's pinned state,
           else the generated summary, else what the person last asked. */}
-      {!compact && !stateView && (session.idle_summary || session.subtitle) ? (
-        <RNText style={styles.summaryText} numberOfLines={1}>
-          {withLead}{(session.idle_summary || session.subtitle)!.replace(/^\s*[-*•]\s+/, '')}
+      {!dimmed && !undelivered && !stateView && (session.settle_ask || session.idle_summary || session.subtitle) ? (
+        <RNText style={styles.summaryText} numberOfLines={session.settle_ask ? 2 : 1}>
+          {withLead}{needWord ? <RNText style={{ color: Theme.accent }}>{needWord} · </RNText> : null}{(session.settle_ask?.text || session.idle_summary || session.subtitle)!.replace(/^\s*[-*•]\s+/, '')}
         </RNText>
       ) : null}
 
-      {!compact && !stateView && !(session.idle_summary || session.subtitle) && userMessage && (
+      {!dimmed && !undelivered && !stateView && !(session.settle_ask || session.idle_summary || session.subtitle) && userMessage && (
         <RNText style={styles.userMessage} numberOfLines={1}>
           {withLead}<RNText style={styles.userMessageCaret}>&gt; </RNText>
           {userMessage}
         </RNText>
       )}
 
-      {!compact && ownersModel && !stateView && !(session.idle_summary || session.subtitle) && !userMessage ? (
+      {!dimmed && ownersModel && !undelivered && !stateView && !(session.settle_ask || session.idle_summary || session.subtitle) && !userMessage ? (
         <RowWithOwner session={session} line {...place} />
       ) : null}
       {/* The priority chip is extra information: it rides the bottom chip
           row, never the title line, so it never cuts the title short. */}
-      {(!compact && (project || showAuthor || blockedBadge || ship)) || priorityRank ? (
+      {(!dimmed && (project || showAuthor || blockedBadge || ship)) || priorityRank ? (
       <RNView style={styles.conversationMeta}>
-        {!compact && ship && <ShipTag ship={ship} />}
-        {!compact && project && <ProjectTag name={project} repo={session} />}
-        {!compact && showAuthor && (
+        {!dimmed && ship && <ShipTag ship={ship} />}
+        {!dimmed && project && <ProjectTag name={project} repo={session} />}
+        {!dimmed && showAuthor && (
           <RNText style={styles.authorText}>{session.author_name}</RNText>
         )}
-        {!compact && blockedBadge && (
+        {!dimmed && blockedBadge && (
           <RNText style={styles.blockedBadge}>{blockedBadge.label}</RNText>
         )}
-        {priorityRank && <PriorityRankTag rank={priorityRank} neutral={compact} workspaceMark={activity?.state !== 'shipping'} />}
+        {priorityRank && <PriorityRankTag rank={priorityRank} neutral={quietRank} workspaceMark={activity?.state !== 'shipping'} />}
       </RNView>
       ) : null}
       {/* The card's subagents, folded to a count per state (lib/subagentLine). */}
@@ -557,8 +533,8 @@ export const SwipeableSessionItem = memo(function SwipeableSessionItem({ session
   return (
     <RNView style={styles.swipeContainer}>
       <RNAnimated.View style={[styles.swipeBehind, { opacity: swipeBehindOpacity }]}>
-        <FontAwesome name="times" size={16} color="#fff" />
-        <RNText style={styles.swipeBehindText}>Close</RNText>
+        <FontAwesome name="archive" size={16} color="#fff" />
+        <RNText style={styles.swipeBehindText}>Hide</RNText>
       </RNAnimated.View>
       {panGesture ? (
         <gestureHandler.GestureDetector gesture={panGesture}>{card}</gestureHandler.GestureDetector>
@@ -571,8 +547,7 @@ export const styles = themedStyles((Theme) => StyleSheet.create({
   swipeContainer: {
     overflow: 'hidden',
   },
-  // Close is done looking at it (store closeSession: a turn in progress
-  // finishes, triggers stay) — neutral slate, not destructive red.
+  // The swipe hides: the agent keeps working, so neutral slate, not destructive red.
   swipeBehind: {
     position: 'absolute',
     top: 0,
@@ -761,17 +736,6 @@ export const styles = themedStyles((Theme) => StyleSheet.create({
     marginTop: 4,
     gap: 10,
   },
-  projectTag: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    flexShrink: 1,
-  },
-  projectDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
   authorText: {
     fontSize: 12,
     color: Theme.cyan,
@@ -785,11 +749,6 @@ export const styles = themedStyles((Theme) => StyleSheet.create({
   metaText: {
     fontSize: 12,
     color: Theme.textMuted,
-  },
-  projectText: {
-    fontSize: 12,
-    color: Theme.textMuted0,
-    maxWidth: 160,
   },
   metaSeparator: {
     color: Theme.textMuted0,

@@ -12,6 +12,7 @@
 // anyone's pull request. Everything downstream of the insert — access, edit,
 // delete, the web reads — is the shared code in codeComments.ts.
 
+import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { internalMutation, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
@@ -23,7 +24,9 @@ import { canAccessComment, setThreadResolved } from "./codeComments";
 import { createDataContext } from "./data";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { normalizeRepository } from "./lib/gitRefs";
+import { requireChange } from "./lib/codeChangeRead";
 import { canSendProductMessage, enqueuePendingMessage } from "./pendingMessages";
+import { personWords } from "./teamSuggestions";
 import { buildReviewBatchPrompt, deliveredOutcome, type ReviewVerdict, type SendOutcome } from "@codecast/shared/comments";
 import { sessionWaiting } from "./lib/sendOutcome";
 import { codeAnchorValidator } from "./lib/codeAnchorValidator";
@@ -42,7 +45,7 @@ async function batchRows(
 }
 
 function actorNameOf(user: any): string {
-  return user?.name || user?.github_username || user?.email || "Someone";
+  return personNameFor(user, null);
 }
 
 const dispositionArgs = {
@@ -77,6 +80,10 @@ export const add = mutation({
     // A line reviewer's finding (cast task verdict --note): the task it was
     // found on, its severity, and the disposition the reviewer accepted.
     task_id: v.optional(v.id("tasks")),
+    // The change it was found on (cast flow review-verdict --note): the finding is read by whoever reads the change.
+    change_id: v.optional(v.string()),
+    // Sent by the CLI until step 12 of the plan, and read by nothing.
+    run_id: v.optional(v.string()),
     // The reviewer's session, as the CLI knows it (its agent session id).
     conversation_id: v.optional(v.string()),
     author_kind: v.optional(v.union(v.literal("user"), v.literal("agent"))),
@@ -99,7 +106,9 @@ export const add = mutation({
       workspace: args.workspace,
       team_id: args.team_id,
     });
-    const promise = await resolvePromise(ctx, userId, data.workspaceKey, args);
+    const change = args.change_id ? await requireChange(ctx, userId, args.change_id) : null;
+    const workspace = change?.workspace ?? data.workspaceKey;
+    const promise = await resolvePromise(ctx, userId, workspace, args);
 
     const now = Date.now();
     const id = await ctx.db.insert("review_comments", {
@@ -116,15 +125,16 @@ export const add = mutation({
       created_at: now,
       updated_at: now,
       codecast_origin: true,
-      workspace: data.workspaceKey,
+      workspace,
       git_root: args.git_root,
       diff_identity: args.diff_identity,
       task_id: args.task_id,
+      ...(change ? { change_id: change._id } : {}),
       conversation_id: conversation?._id,
       severity: args.severity,
       ...promise,
     });
-    return { id, workspace: data.workspaceKey };
+    return { id, workspace };
   },
 });
 
@@ -218,6 +228,7 @@ export async function overduePromises(db: any, now: number): Promise<Doc<"review
 
 /** The signal an overdue deferred finding files (the promises finder, .codecast/line.toml): once per finding. */
 export function promiseSignal(row: Doc<"review_comments">, now: number) {
+  const ws = row.change_id && row.workspace ? parseWorkspaceKey(row.workspace) : null;
   const where = `${row.file_path ?? "?"}${row.line_number ? `:${row.line_number}` : ""}`;
   return {
     source: "promise",
@@ -229,8 +240,10 @@ export function promiseSignal(row: Doc<"review_comments">, now: number) {
 Deferred on ${new Date(row.updated_at ?? row.created_at).toISOString().slice(0, 10)}, due ${new Date(row.due_at ?? now).toISOString().slice(0, 10)}, still open.`,
     subject: row.file_path,
     project_path: row.git_root,
-    role_id: row.owner_role_id,
+    ...(ws && ws.type !== "team" ? {} : { role_id: row.owner_role_id }),
     observed_at: now,
+    // Filed on a code change, it is that change's readers', whatever its folder would say.
+    ...(ws ? (ws.type === "team" ? { workspace: "team" as const, team_id: ws.teamId } : { workspace: "personal" as const }) : {}),
   };
 }
 
@@ -244,7 +257,8 @@ export const sweepOverduePromises = internalMutation({
       // Stamped before the signal is scheduled, so a retry of this pass sees
       // the row as done and the finding never fires twice.
       await ctx.db.patch(row._id, { promise_signaled_at: now });
-      const filer = row.owner_user_id ?? row.author_user_id;
+      const ws = row.change_id && row.workspace ? parseWorkspaceKey(row.workspace) : null;
+      const filer = ws?.type === "personal" ? ws.userId : row.owner_user_id ?? row.author_user_id;
       if (!filer) continue;
       await ctx.scheduler.runAfter(0, internal.signals.ingestAs, { user_id: filer, ...promiseSignal(row, now) });
     }
@@ -336,7 +350,7 @@ export async function sendNotesToSession(
   }
   const stale = new Set((opts.stale_ids ?? []).map(String));
   const user = await ctx.db.get(userId);
-  const content = buildReviewBatchPrompt({
+  const content = await personWords(ctx, conversation, userId, buildReviewBatchPrompt({
     actorName: actorNameOf(user),
     repository: opts.repository,
     ref: opts.ref,
@@ -351,7 +365,7 @@ export async function sendNotesToSession(
       content: r.content,
       stale: stale.has(String(r._id)),
     })),
-  });
+  }), ["untrusted"]);
 
   const now = Date.now();
   // Idempotency is sent_at, not this key: a retry finds the batch already

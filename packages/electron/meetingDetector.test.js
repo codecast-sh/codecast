@@ -8,6 +8,9 @@ const {
   meetingAppName,
   matchProcess,
   detectMeetingApps,
+  detectMicApps,
+  holdMicApps,
+  MIC_GRACE_MS,
   startedApps,
   decideOffer,
 } = require("./meetingDetector");
@@ -186,7 +189,7 @@ test('"never for this app" is per app, and survives auto', () => {
 
 test("the app table the settings UI reads names every app the matcher knows", () => {
   const ids = meetingAppList().map((a) => a.id);
-  assert.deepEqual(ids.sort(), ["facetime", "teams", "webex", "zoom"]);
+  assert.deepEqual(ids.sort(), ["facetime", "slack", "teams", "webex", "zoom"]);
   assert.equal(meetingAppName("zoom"), "Zoom");
   assert.equal(meetingAppName("teams"), "Microsoft Teams");
   // An id with no row still renders as something rather than as undefined.
@@ -265,4 +268,40 @@ test("trace: never for Zoom is silent while Teams still asks", () => {
     [{ app: "teams", decision: "ask" }],
     "Zoom is refused, Teams is not",
   );
+});
+
+// ---------------------------------------------------------------------------
+// Slack huddles: Slack using the microphone
+// ---------------------------------------------------------------------------
+
+test("a huddle is Slack's audio helper using the microphone; Slack merely open is not", () => {
+  assert.deepEqual(detectMicApps("com.tinyspeck.slackmacgap.helper\nsh.codecast.desktop.helper\n"), ["slack"]);
+  assert.deepEqual(detectMicApps("com.tinyspeck.slackmacgap\n"), ["slack"]);
+  assert.deepEqual(detectMicApps("com.tinyspeck.slackmacgapX\nus.zoom.xos\n"), []);
+  assert.deepEqual(detectMicApps(""), []);
+  // Slack's processes alone never count: it has no process names to match.
+  assert.deepEqual(detectMeetingApps("/Applications/Slack.app/Contents/MacOS/Slack\n"), []);
+});
+
+test("a huddle whose microphone drops for a moment is offered once", () => {
+  let lastSeen = {};
+  let prev = null;
+  const fired = [];
+  const ticks = [[0, []], [20e3, ["slack"]], [40e3, []], [60e3, ["slack"]], [80e3, ["slack"]]];
+  for (const [now, seen] of ticks) {
+    const held = holdMicApps(seen, lastSeen, now);
+    lastSeen = held.lastSeen;
+    fired.push(...startedApps(prev, held.ids));
+    prev = held.ids;
+  }
+  assert.deepEqual(fired, ["slack"]);
+});
+
+test("a second huddle after the grace is offered again", () => {
+  let held = holdMicApps(["slack"], {}, 0);
+  held = holdMicApps([], held.lastSeen, MIC_GRACE_MS - 1);
+  assert.deepEqual(held.ids, ["slack"]);
+  held = holdMicApps([], held.lastSeen, MIC_GRACE_MS);
+  assert.deepEqual(held.ids, []);
+  assert.deepEqual(startedApps(held.ids, holdMicApps(["slack"], held.lastSeen, MIC_GRACE_MS + 1).ids), ["slack"]);
 });

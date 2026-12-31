@@ -379,3 +379,16 @@ describe("a fanout's command branches printing on stderr at once", () => {
     expect(logged).toContain("[Lint] linted 40 files");
   }, 30_000);
 });
+
+test("a [line.commands] entry that names $run_ref gets the run's change, else its task, and never swallows the flag after it", async () => {
+  const { runRefVars } = await import("./runChange");
+  const command = { "line.commands.prove": `printf '[%s]' --task $run_ref --dir $run_dir` };
+  const said = async (run: { changeId?: string; taskId?: string }) => {
+    const ctx: Record<string, string> = { ...command, run_dir: "/r", ...runRefVars(run, {}, tmp) };
+    await executeCommand({ id: "prove", label: "Prove", type: "command", script: `eval "$line.commands.prove"` } as WorkflowNode, ctx, tmp, {});
+    return ctx["prove.output"].trim();
+  };
+  expect(await said({ changeId: "chg-7" })).toBe("[--task][chg-7][--dir][/r]");
+  expect(await said({ changeId: "chg-7", taskId: "ct-9" })).toBe("[--task][chg-7][--dir][/r]");
+  expect(await said({ taskId: "ct-9" })).toBe("[--task][ct-9][--dir][/r]");
+});

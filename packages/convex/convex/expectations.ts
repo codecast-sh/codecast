@@ -25,15 +25,15 @@ import { internalMutation, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { createWorkContext } from "./data";
-import { canAccessProject, computeWorkspaceKey } from "./lib/access";
+import { canAccessProject, computeWorkspaceKey, linkReaderFor } from "./lib/access";
 import { notFound } from "./lib/auth";
-import { lineSpeakerNames } from "./lib/callSpeakers";
+import { callNames } from "./lib/callSpeakers";
 import { resolveWorkspaceProject } from "./lib/projectRef";
 import { nextShortId } from "./counters";
 import { finalizeAnswer, personMayResolve, withdrawCore } from "./sessionDecisions";
 import { allRolesInBoundary } from "./lib/orgAccess";
 import { answererOf } from "./orgLine";
-import { personName } from "./lib/sessionTell";
+import { namerFor, personNameFor } from "./lib/personNaming";
 import { expectationOpValidator } from "./expectationsSchema";
 import { latestExpectations, performApply } from "./lib/expectationsApply";
 import {
@@ -92,7 +92,7 @@ async function projectInScope(ctx: Ctx, userId: Id<"users">, args: { workspace?:
   return { project: project as Doc<"projects">, conversation };
 }
 
-async function versionView(ctx: Ctx, project: Doc<"projects">, row: any): Promise<ExpectationsVersion> {
+async function versionView(ctx: Ctx, viewer: Id<"users">, project: Doc<"projects">, row: any): Promise<ExpectationsVersion> {
   const proposal = row.proposal_id ? await ctx.db.get(row.proposal_id) : null;
   return {
     project: { id: String(project._id), title: project.title },
@@ -101,7 +101,7 @@ async function versionView(ctx: Ctx, project: Doc<"projects">, row: any): Promis
     next_n: row.next_n,
     items: row.items,
     applied_at: row.created_at,
-    applied_by: personName(await ctx.db.get(row.user_id)),
+    applied_by: await namerFor(ctx, viewer).name(await ctx.db.get(row.user_id)),
     how: row.how,
     summary: row.summary,
     ...(proposal ? { proposal: proposal.short_id } : {}),
@@ -141,7 +141,7 @@ function versionChanges(items: any[], version: number) {
 }
 
 /** The read every surface shares: one version (the current one by default), the history, recent proposals, the cursor. */
-async function readExpectations(ctx: Ctx, project: Doc<"projects">, version?: number, web = false) {
+async function readExpectations(ctx: Ctx, viewer: Id<"users">, project: Doc<"projects">, version?: number, web = false) {
   const byVersion = () => ctx.db.query("project_expectations").withIndex("by_project_version", (q: any) => (version === undefined ? q.eq("project_id", project._id) : q.eq("project_id", project._id).eq("version", version)));
   const versions: any[] = await ctx.db.query("project_expectations").withIndex("by_project_version", (q: any) => q.eq("project_id", project._id)).order("desc").take(VERSIONS_LISTED);
   const row = version === undefined ? versions[0] ?? null : versions.find((r) => r.version === version) ?? (await byVersion().first());
@@ -153,13 +153,13 @@ async function readExpectations(ctx: Ctx, project: Doc<"projects">, version?: nu
   const names = new Map<string, string>();
   const nameOf = async (id: any) => {
     const key = String(id);
-    if (!names.has(key)) names.set(key, personName(await ctx.db.get(id)));
+    if (!names.has(key)) names.set(key, await namerFor(ctx, viewer).name(await ctx.db.get(id)));
     return names.get(key)!;
   };
   return {
     project: { id: String(project._id), title: project.title },
     current_version: versions[0]?.version ?? 0,
-    doc: row ? await versionView(ctx, project, row) : null,
+    doc: row ? await versionView(ctx, viewer, project, row) : null,
     versions: await Promise.all(versions.map(async (r) => {
       const proposal = r.proposal_id ? await ctx.db.get(r.proposal_id) : null;
       return {
@@ -191,13 +191,13 @@ const SOURCES_NAMED = 150;
  * How often findings cite each line (LM5): a finder that judges behavior files
  * the line's id as its signal's subject, so a line's breaks are the signals
  * with that subject. Counted over the last 7 and 30 days, with the newest
- * findings and the causes they opened.
+ * findings and the causes they opened that `viewer` may read.
  */
-async function lineUsage(ctx: Ctx, project: Doc<"projects">, items: any[], now: number, listFindings = true) {
+async function lineUsage(ctx: Ctx, viewer: Id<"users">, project: Doc<"projects">, items: any[], now: number, listFindings = true) {
   const workspace = project.workspace ?? computeWorkspaceKey(project, null);
   const since = now - USAGE_DAYS * 86_400_000;
   const week = now - 7 * 86_400_000;
-  const tasks = new Map<string, any>();
+  const links = linkReaderFor(ctx, viewer);
   const lines: Record<string, { d7: number; d30: number; last_at?: number; findings: any[] }> = {};
   for (const e of items) {
     const signals: any[] = await ctx.db.query("signals")
@@ -206,9 +206,7 @@ async function lineUsage(ctx: Ctx, project: Doc<"projects">, items: any[], now: 
     if (!signals.length) continue;
     const findings = [];
     for (const sg of listFindings ? signals.slice(0, FINDINGS_LISTED) : []) {
-      const key = String(sg.task_id);
-      if (!tasks.has(key)) tasks.set(key, sg.task_id ? await ctx.db.get(sg.task_id) : null);
-      const t = tasks.get(key);
+      const t = await links.row("tasks", sg.task_id);
       findings.push({
         short_id: sg.short_id, title: sg.title, kind: sg.kind, source: sg.source, created_at: sg.created_at,
         ...(sg.detail_md ? { detail: firstWords(sg.detail_md) } : {}),
@@ -227,7 +225,7 @@ async function lineUsage(ctx: Ctx, project: Doc<"projects">, items: any[], now: 
  * person's own words. Keyed `<kind>:<ref>`. Only records in
  * the project's own team are read.
  */
-async function sourceSpeakers(ctx: Ctx, project: Doc<"projects">, citations: ExpectationCitation[]) {
+async function sourceSpeakers(ctx: Ctx, viewer: Id<"users">, project: Doc<"projects">, citations: ExpectationCitation[]) {
   const out: Record<string, { who?: string }> = {};
   const seen = new Set<string>();
   for (const c of citations) {
@@ -236,21 +234,21 @@ async function sourceSpeakers(ctx: Ctx, project: Doc<"projects">, citations: Exp
     seen.add(key);
     if (c.kind === "person") {
       const id = ctx.db.normalizeId("users", c.ref);
-      if (id) out[key] = { who: personName(await ctx.db.get(id)) };
+      if (id) out[key] = { who: await namerFor(ctx, viewer).name(await ctx.db.get(id)) };
     } else if (c.kind === "chat") {
       const id = ctx.db.normalizeId("chat_messages", c.ref.slice(c.ref.lastIndexOf("/") + 1));
       const m = id ? await ctx.db.get(id) : null;
-      if (m && m.team_id === project.team_id) out[key] = { who: m.author_kind === "agent" ? "an agent" : personName(await ctx.db.get(m.user_id)) };
+      if (m && m.team_id === project.team_id) out[key] = { who: m.author_kind === "agent" ? "an agent" : await namerFor(ctx, viewer).name(await ctx.db.get(m.user_id)) };
     } else if (c.kind === "decision") {
       const d = await ctx.db.query("session_decisions").withIndex("by_short_id", (q: any) => q.eq("short_id", c.ref.split(/[:/]/)[0])).first();
       const answerer = d?.answered_by?.kind === "user" ? d.answered_by.id : d?.resolved_by;
-      if (answerer && (await inProjectWorkspace(ctx, project, String(answerer)))) out[key] = { who: personName(await ctx.db.get(answerer)) };
+      if (answerer && (await inProjectWorkspace(ctx, project, String(answerer)))) out[key] = { who: await namerFor(ctx, viewer).name(await ctx.db.get(answerer)) };
     } else if (c.kind === "call") {
       const [short, at] = c.ref.split(":");
       const t = await ctx.db.query("transcripts").withIndex("by_short_id", (q: any) => q.eq("short_id", short)).first();
       if (!t || t.team_id !== project.team_id) continue;
       const seg = at && /^\d+$/.test(at) ? await ctx.db.query("transcript_segments").withIndex("by_transcript_seq", (q: any) => q.eq("transcript_id", t._id).eq("seq", Number(at))).first() : null;
-      if (seg?.speaker_name) out[key] = { who: (await lineSpeakerNames(ctx, t))(seg) };
+      if (seg) out[key] = { who: (await callNames(ctx, t, [seg])).line(seg) };
     }
   }
   return out;
@@ -300,7 +298,7 @@ export const show = query({
     const userId = await requireUser(ctx, args.api_token);
     const ref = args.id?.trim();
     const project = ref && !args.project?.trim() ? await projectOfRef(ctx, userId, args, ref) : (await projectInScope(ctx, userId, args)).project;
-    const read = await readExpectations(ctx, project, args.version);
+    const read = await readExpectations(ctx, userId, project, args.version);
     if (!ref) return read;
     if (isProposalRef(ref)) {
       const proposal = await proposalByRef(ctx, ref);
@@ -326,7 +324,7 @@ export const forProject = query({
     // apply as they make them (personEditApplies). `usage` is how often
     // findings cite each line; `sources` names who said each source's words;
     // `routine` is the proposer routine, when one is installed.
-    const read = await readExpectations(ctx, project, args.version, true);
+    const read = await readExpectations(ctx, userId, project, args.version, true);
     const items: any[] = read.doc?.items ?? [];
     const openOps = read.proposals.flatMap((p: any) => p.ops ?? []);
     const citations: ExpectationCitation[] = [...items.flatMap((e) => e.citations), ...openOps.flatMap((op: any) => op.citations)];
@@ -334,9 +332,9 @@ export const forProject = query({
     return {
       ...read,
       you_answer: String(person) === String(userId),
-      person: personName(await ctx.db.get(person)),
-      usage: await lineUsage(ctx, project, items, Date.now()),
-      sources: await sourceSpeakers(ctx, project, citations),
+      person: await namerFor(ctx, userId).name(await ctx.db.get(person)),
+      usage: await lineUsage(ctx, userId, project, items, Date.now()),
+      sources: await sourceSpeakers(ctx, userId, project, citations),
       routine: await proposerRoutine(ctx, project),
     };
   },
@@ -374,7 +372,7 @@ export const overview = query({
       const items: any[] = doc?.items ?? [];
       const active = items.filter((e) => e.status === "active");
       const open = await ctx.db.query("expectation_proposals").withIndex("by_project_created", (q: any) => q.eq("project_id", project._id)).order("desc").take(PROPOSALS_READ);
-      const usage = active.length ? await lineUsage(ctx, project, active, now, false) : { lines: {} as Record<string, { d7: number; d30: number }> };
+      const usage = active.length ? await lineUsage(ctx, userId, project, active, now, false) : { lines: {} as Record<string, { d7: number; d30: number }> };
       const counts = active.map((e) => ({ id: e.id, text: e.text, part: e.part, d7: usage.lines[e.id]?.d7 ?? 0, d30: usage.lines[e.id]?.d30 ?? 0 }));
       rows.push({
         _id: String(project._id),
@@ -434,7 +432,7 @@ export const brief = query({
   handler: async (ctx, args) => {
     const userId = await requireUser(ctx, args.api_token);
     const { project } = await projectInScope(ctx, userId, args);
-    const read = await readExpectations(ctx, project, args.version);
+    const read = await readExpectations(ctx, userId, project, args.version);
     const doc = args.proposal ? await withProposal(ctx, project, read.doc, args.proposal) : read.doc;
     return {
       project: { id: String(project._id), title: project.title },
@@ -507,9 +505,10 @@ async function personSaid(ctx: Ctx, project: Doc<"projects">, c: ExpectationCita
     const segments: any[] = (await ctx.db.query("transcript_segments").withIndex("by_transcript_seq", (q: any) => q.eq("transcript_id", t._id)).take(CALL_SEGMENTS_READ))
       .filter((s: any) => seq === null || Math.abs(s.seq - seq) <= 3);
     // A voice note's line carries a voice key; the person it is counts only
-    // when a person said so (source "person"), never a voice match's guess.
+    // when a person said so (source "person") or it came through the
+    // recorder's own microphone ("track"), never a voice match's guess.
     const voiceOf = new Map<string, string>();
-    for (const sp of t.speakers ?? []) if (sp.source === "person" && sp.user_id) voiceOf.set(sp.key, String(sp.user_id));
+    for (const sp of t.speakers ?? []) if ((sp.source === "person" || sp.source === "track") && sp.user_id) voiceOf.set(sp.key, String(sp.user_id));
     const runs: Array<{ speaker: string; text: string }> = [];
     for (const s of segments) {
       const speaker = voiceOf.get(s.speaker_id) ?? s.speaker_id;
@@ -659,7 +658,7 @@ export async function personEditCore(ctx: Ctx, userId: Id<"users">, projectId: s
   const project = await webProject(ctx, userId, projectId);
   const op = personOp(edit, String(userId), Date.now());
   const youAnswer = String(await projectPerson(ctx, project)) === String(userId);
-  const summary = personEditSummary(edit, personName(await ctx.db.get(userId)));
+  const summary = personEditSummary(edit, personNameFor(await ctx.db.get(userId), null)); // stored in the proposal
   const applyAs = personEditApplies(op, youAnswer) ? (youAnswer ? "person" : "auto") : null;
   return proposeCore(ctx, userId, project, null, { summary, ops: [op] }, applyAs);
 }
@@ -692,7 +691,7 @@ async function proposalByRef(ctx: Ctx, proposalRef: string): Promise<Doc<"expect
  * accepts a proposal already where the person asked it to go: the web's
  * dispatch may follow the queue's own answer to the card.
  */
-export async function resolveProposalCore(ctx: Ctx, userId: Id<"users">, proposalRef: string, action: "apply" | "drop", opts: { settled?: boolean; standIn?: boolean } = {}) {
+export async function resolveProposalCore(ctx: Ctx, userId: Id<"users">, proposalRef: string, action: "apply" | "drop", opts: { settled?: boolean; standIn?: boolean; signedIn?: boolean; agentTab?: boolean } = {}) {
   const proposal = await proposalByRef(ctx, proposalRef);
   const project = proposal ? await ctx.db.get(proposal.project_id) : null;
   if (!proposal || !project || !(await canAccessProject(ctx, userId, project))) notFound(`Proposal ${proposalRef.trim()} not found`);
@@ -703,7 +702,7 @@ export async function resolveProposalCore(ctx: Ctx, userId: Id<"users">, proposa
   const card = proposal!.decision_id ? await ctx.db.get(proposal!.decision_id) : null;
   // A stand-in never answers the person's card: the card is withdrawn below.
   if (!opts.standIn && card?.status === "pending" && personMayResolve(card, userId) && proposalAnswerIndex(card.options ?? [], action) >= 0) {
-    await finalizeAnswer(ctx as any, card, { status: "answered", answer_index: proposalAnswerIndex(card.options ?? [], action) }, { kind: "user", id: String(userId), user_id: userId }, { deliver: false, now });
+    await finalizeAnswer(ctx as any, card, { status: "answered", answer_index: proposalAnswerIndex(card.options ?? [], action) }, { kind: "user", id: String(userId), user_id: userId, signed_in: opts.signedIn, ...(opts.agentTab ? { agent_tab: true } : {}) }, { deliver: false, now });
     const after = await ctx.db.get(proposal!._id);
     if (after?.status !== want) throw new Error(`${proposal!.short_id} cannot apply:\n${after?.refused ?? "the document changed under it"}`);
     return { short_id: proposal!.short_id, status: want, ...(after.applied_version ? { version: after.applied_version } : {}) };

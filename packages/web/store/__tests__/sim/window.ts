@@ -46,7 +46,8 @@ import { deliveryReceiptRequests, settleDeliveryReceipts } from "../../../lib/sy
 import { subscribeGestures } from "../../gestureBridge";
 import { applyBridgedGesture } from "../../syncReplication";
 import type { InboxCompareOutcome, InboxDigestComparer } from "../../inboxDigestCompare";
-import { applyDispatchFailure, makeDispatchBinding, newDispatchAckState, type DispatchAckState } from "../../../lib/dispatchBinding";
+import { applyDispatchFailure, newDispatchAckState, type DispatchAckState } from "../../../lib/dispatchBinding";
+import { makeAppDispatch } from "../../../lib/hostedKick";
 import { ingestChatPage, CHAT_PAGE_SIZE } from "../../../lib/ingestChatPage";
 import { applyInboxListPayload, LIST_INBOX_SESSIONS_ARGS } from "../../../hooks/useLiveInboxSessions";
 import { applyMineLivenessPayload, inboxFloorFlags, runInboxFloorStep } from "../../../hooks/useSyncInboxSessions";
@@ -188,7 +189,7 @@ export class SimWindow implements RealmWindow {
         (id: string) => void this.outbox.delete(id),
         async () => [...this.outbox.values()].sort((a, b) => a.ts - b.ts).map((e) => structuredClone(e)),
       );
-      s._setDispatch(makeDispatchBinding((args) => this.client.mutation(api.dispatch.dispatch, args), this.ackState));
+      s._setDispatch(makeAppDispatch((args) => this.client.mutation(api.dispatch.dispatch, args), async () => {}, this.ackState));
       s._setIDBWrite((patches: any[], state: any) => this.teeWrite(patches, state));
       const currentUserId = () => useInboxStore.getState().currentUser?._id?.toString?.() ?? null;
       this.unbridge = subscribeGestures(this.user.userId, currentUserId, applyBridgedGesture);

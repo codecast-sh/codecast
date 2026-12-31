@@ -98,6 +98,7 @@ describe("isHandoffEligiblePath", () => {
     expect(isHandoffEligiblePath("/tasks")).toBe(true);
     expect(isHandoffEligiblePath("/repo")).toBe(true);
     expect(isHandoffEligiblePath("/changes")).toBe(true);
+    expect(isHandoffEligiblePath("/edition")).toBe(true);
   });
 
   test("blocks the marketing site — the root is the landing page, not an app route", () => {
@@ -310,6 +311,14 @@ describe("planDeepLinkArrival", () => {
   test("a non-conversation page is offered while busy, never ignored", () => {
     const url = buildDesktopDeepLink("/tasks", { auto: true });
     expect(planDeepLinkArrival(url, "abc", now, busy)).toEqual({ kind: "offer", path: "/tasks" });
+  });
+
+  test("a link never puts a window on one of the shell's own windows", () => {
+    for (const path of ["/call-panel?room=dm:a:b&mic=1&cam=1", "/Call-Panel/?room=x", "/%63all-panel?room=x", "/inbox/../call-panel?room=x", "/palette", "/apps/consent", "/%zz"]) {
+      expect(planDeepLinkArrival(`codecast://open${path}`, null, now, idle)).toEqual({ kind: "ignore" });
+    }
+    expect(planDeepLinkArrival("codecast://call-panel?room=dm:a:b&mic=1", null, now, idle)).toEqual({ kind: "ignore" });
+    expect(planDeepLinkArrival(buildDesktopDeepLink("/calls/cl-1"), null, now, idle)).toEqual({ kind: "navigate", path: "/calls/cl-1" });
   });
 
   test("a link with nothing navigable is ignored", () => {

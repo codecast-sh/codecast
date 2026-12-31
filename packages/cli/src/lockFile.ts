@@ -26,7 +26,8 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { isPidAlive } from "./workspace/chrome.js";
+import { isPidAliveStrict as isPidAlive } from "./pidAlive.js";
+import { processStartOf } from "./processStart.js";
 
 // How long a lock file may stay unreadable before it counts as a corpse rather
 // than a holder that has not finished writing its stamp. Generous next to the
@@ -43,7 +44,7 @@ function lockFileAgeMs(lockFile: string): number {
 }
 
 /**
- * Who holds an existing lock file: its live holder's pid, "stale" when the
+ * Who holds an existing lock file: its live holder, "stale" when the
  * holder is dead or held it past `staleMs` (SIGKILL leaves no release),
  * "young" for an unreadable file too new to be abandoned, or "gone" when it was
  * released since the caller's create failed.
@@ -62,7 +63,7 @@ function lockFileAgeMs(lockFile: string): number {
  * live pid (real.test.ts's 8-writer claim test, red twice in CI at 10.2s).
  */
 function lockHolder(lockFile: string, staleMs: number): Holder {
-  let holder: { pid?: number; at?: number } | null = null;
+  let holder: { pid?: number; at?: number; started?: string } | null = null;
   try {
     holder = JSON.parse(fs.readFileSync(lockFile, "utf-8"));
   } catch {
@@ -74,11 +75,39 @@ function lockHolder(lockFile: string, staleMs: number): Holder {
     if (ageMs < HOLDER_STAMP_GRACE_MS) return "young";
   }
   holder ??= {};
-  const stale = !holder.pid || !isPidAlive(holder.pid) || !holder.at || Date.now() - holder.at > staleMs;
-  return stale ? "stale" : holder.pid!;
+  if (!holder.pid || !isPidAlive(holder.pid) || pidReused(holder.pid, holder.started) || !holder.at || Date.now() - holder.at > staleMs) return "stale";
+  return { pid: holder.pid, at: holder.at };
 }
 
-type Holder = number | "stale" | "young" | "gone";
+/** Whether `pid` is another process than the one that stamped `started`. A stamp without one (a lock that expires by
+ *  age, or an older cast's), and a start nothing can say, read as the same process: a live holder never loses its lock. */
+function pidReused(pid: number, started: unknown): boolean {
+  if (typeof started !== "string" || !started) return false;
+  const now = processStartOf(pid);
+  return now !== null && now !== started;
+}
+
+type Holder = { pid: number; at: number } | "stale" | "young" | "gone";
+
+/** Create `file` holding `stamp`, only if nothing is there. Null when created, else why not: EEXIST for a file already
+ *  there, any other code for a filesystem that refused (an unwritable directory, a full disk). */
+function createStamped(file: string, stamp: string): NodeJS.ErrnoException | null {
+  let fd: number;
+  try {
+    fd = fs.openSync(file, "wx", 0o600);
+  } catch (err) {
+    return err as NodeJS.ErrnoException;
+  }
+  try {
+    fs.writeSync(fd, stamp);
+    return null;
+  } catch (err) {
+    fs.rmSync(file, { force: true });
+    return err as NodeJS.ErrnoException;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 // A reclaim is a re-read and an unlink. A claim on it older than this was left
 // by a waiter killed between the two (or its pid has since been reused).
@@ -117,22 +146,15 @@ function removeIfOurs(file: string, stamp: string): void {
  * rename is atomic, so of several waiters that judged the same claim dead only
  * one moves it, and that one checks it moved the file it judged before
  * deleting it. A live claim moved by mistake (its owner replaced the dead one
- * between our judgement and our rename) is linked back.
+ * between our judgement and our rename) is linked back. Throws when the
+ * filesystem refuses the claim, which no other waiter will mend.
  */
 function takeBreakClaim(claim: string): string | null {
   const stamp = newStamp();
   const create = (): boolean => {
-    try {
-      const fd = fs.openSync(claim, "wx", 0o600);
-      try {
-        fs.writeSync(fd, stamp);
-      } finally {
-        fs.closeSync(fd);
-      }
-      return true;
-    } catch {
-      return false;
-    }
+    const refused = createStamped(claim, stamp);
+    if (refused && refused.code !== "EEXIST") throw refused;
+    return !refused;
   };
   if (create()) return stamp;
   const seen = fileIdentity(claim);
@@ -209,12 +231,66 @@ function breakStaleLock(lockFile: string, staleMs: number): boolean {
   }
 }
 
-function waitTimeoutMessage(holder: Holder, lockFile: string, waitMs: number, describe?: string): string {
-  const secs = Math.round(waitMs / 1000);
+/** Why a wait for a lock ended without it: another process has it ("held", or "young" while its stamp is unwritten), a
+ *  dead holder's file was not cleared in time ("stale"), it was free but others took it first each time ("gone"), or the
+ *  filesystem refuses the file ("refused"), the one that waiting longer cannot mend. */
+export class LockWaitError extends Error {
+  constructor(message: string, readonly state: "held" | "stale" | "young" | "gone" | "refused") {
+    super(message);
+  }
+}
+
+function waitError(holder: Holder | NodeJS.ErrnoException, lockFile: string, waitedMs: number, describe?: string): LockWaitError {
+  const secs = (ms: number) => `${Math.round(ms / 1000)}s`;
   const what = describe ? `another \`${describe}\`` : "another process";
-  if (typeof holder === "number") return `${what} (pid ${holder}) has held ${lockFile} for over ${secs}s — if it is stuck, remove ${lockFile}`;
-  if (holder === "young") return `${what} was still taking ${lockFile} (its holder stamp is not written yet) after ${secs}s — if it is stuck, remove ${lockFile}`;
-  return `${lockFile} was left by a holder that is gone and could not be reclaimed within ${secs}s (another process is reclaiming it, or its directory is not writable) — if it is stuck, remove ${lockFile} and ${lockFile}.break`;
+  const waited = `gave up after waiting ${secs(waitedMs)}`;
+  if (holder instanceof Error) return new LockWaitError(`${lockFile} cannot be created: ${holder.message}`, "refused");
+  if (holder === "young") return new LockWaitError(`${what} was still taking ${lockFile} (its holder stamp is not written yet); ${waited}. If it is stuck, remove ${lockFile}`, holder);
+  if (holder === "gone") return new LockWaitError(`${lockFile} is free now, but other processes took it first each time this one tried; ${waited}`, holder);
+  if (holder === "stale") return new LockWaitError(`${lockFile} was left by a holder that is gone, and could not be reclaimed because another process is reclaiming it; ${waited}. If it is stuck, remove ${lockFile} and ${lockFile}.break`, holder);
+  return new LockWaitError(`${what} (pid ${holder.pid}) has held ${lockFile} for ${secs(Date.now() - holder.at)}; ${waited}. If it is stuck, remove ${lockFile}`, "held");
+}
+
+/** How long the filesystem may keep refusing a lock file before the wait ends. Past a blip (Windows refuses a name whose
+ *  delete is still pending), and far short of a wait that no holder's release could end. */
+const REFUSED_GRACE_MS = 2_000;
+
+/**
+ * One waiter's tries at `lockFile`. Each returns "taken", "again" (try at
+ * once: the lock was just released or reclaimed), or the holder to sleep
+ * behind, and throws LockWaitError once the wait is over.
+ * `outwaitYoung` waits for a stamp mid-write past the deadline too: it is
+ * written, or old enough to reclaim, within HOLDER_STAMP_GRACE_MS, and a
+ * caller that waits for nobody (waitMs 0) still learns who holds the lock.
+ */
+function lockTries(lockFile: string, waitMs: number, staleMs: number, describe?: string, outwaitYoung = false): (stamp: string) => "taken" | "again" | Holder | Error {
+  const began = Date.now();
+  let sawGone = false;
+  let refusedSince: number | null = null;
+  return (stamp) => {
+    const failed = createStamped(lockFile, stamp);
+    if (!failed) return "taken";
+    let holder: Holder | NodeJS.ErrnoException = failed;
+    if (failed.code === "EEXIST") {
+      holder = lockHolder(lockFile, staleMs);
+      // Released since our create failed: take it at once, even at the deadline. Twice running, others are winning it.
+      const justFreed = holder === "gone" && !sawGone;
+      sawGone = holder === "gone";
+      if (justFreed) return "again";
+      if (holder === "stale") {
+        try {
+          if (breakStaleLock(lockFile, staleMs)) return "again";
+        } catch (err) {
+          holder = err as NodeJS.ErrnoException;
+        }
+      }
+    }
+    if (holder === "young" && outwaitYoung) return holder;
+    const now = Date.now();
+    refusedSince = holder instanceof Error ? refusedSince ?? now : null;
+    if (now - began >= waitMs || (refusedSince !== null && now - refusedSince >= REFUSED_GRACE_MS)) throw waitError(holder, lockFile, now - began, describe);
+    return holder;
+  };
 }
 
 /**
@@ -228,34 +304,62 @@ export function withFileLockSync<T>(lockFile: string, fn: () => T, opts: { waitM
   const waitMs = opts.waitMs ?? 10_000;
   const staleMs = opts.staleMs ?? 10_000;
   fs.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 });
-  const deadline = Date.now() + waitMs;
+  const tryLock = lockTries(lockFile, waitMs, staleMs);
   const pause = new Int32Array(new SharedArrayBuffer(4));
-  let sawGone = false;
   let stamp: string;
   for (;;) {
-    try {
-      const fd = fs.openSync(lockFile, "wx", 0o600);
-      stamp = newStamp();
-      fs.writeSync(fd, stamp);
-      fs.closeSync(fd);
-      break;
-    } catch {
-      const holder = lockHolder(lockFile, staleMs);
-      // Released since our create failed: take it at once (a free path that keeps failing waits like any other).
-      if (holder === "gone" && !sawGone) {
-        sawGone = true;
-        continue;
-      }
-      if (holder === "stale" && breakStaleLock(lockFile, staleMs)) continue;
-      if (Date.now() >= deadline) throw new Error(waitTimeoutMessage(holder, lockFile, waitMs));
-      Atomics.wait(pause, 0, 0, 5);
-    }
+    stamp = newStamp();
+    const got = tryLock(stamp);
+    if (got === "taken") break;
+    if (got !== "again") Atomics.wait(pause, 0, 0, 5);
   }
   try {
     return fn();
   } finally {
     removeIfOurs(lockFile, stamp);
   }
+}
+
+/** A lock taken by tryFileLockSync. */
+export interface HeldFileLock {
+  release(): void;
+  /** Make `pid`, a child that does the guarded work, the holder: the lock is free once it exits, with no release. A
+   *  hand-over that cannot be written releases the lock. */
+  handTo(pid: number): void;
+}
+
+/**
+ * Take `lockFile` now or not at all: null when another process has it or is taking it. For work that someone else is
+ * already doing, or that a later pass will do. Same reclaim rules as acquireFileLock. Throws when the filesystem
+ * refuses the file. A holder that dies without releasing loses the lock as a dead pid.
+ */
+export function tryFileLockSync(lockFile: string, opts: { staleMs: number }): HeldFileLock | null {
+  fs.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 });
+  const tryLock = lockTries(lockFile, 0, opts.staleMs);
+  const stamp = newStamp();
+  try {
+    while (tryLock(stamp) !== "taken") { /* just released or reclaimed: free to take */ }
+  } catch (err) {
+    if (err instanceof LockWaitError && err.state !== "refused") return null;
+    throw err;
+  }
+  return {
+    release: () => removeIfOurs(lockFile, stamp),
+    handTo: (pid) => {
+      const next = `${lockFile}.${process.pid}.next`;
+      try {
+        if (fs.readFileSync(lockFile, "utf-8") !== stamp) return;
+        // Renamed over, so no one reads a half-written holder.
+        fs.writeFileSync(next, newStamp({ pid }), { mode: 0o600 });
+        fs.renameSync(next, lockFile);
+      } catch {
+        // A full disk refused the new holder. Free is the safe answer: kept, the lock would name this process, which may
+        // live on for days with no work running.
+        removeIfOurs(lockFile, stamp);
+        fs.rmSync(next, { force: true });
+      }
+    },
+  };
 }
 
 export interface FileLockOptions {
@@ -277,6 +381,9 @@ export interface FileLockOptions {
   /** The slot waiter's ticket this lock ends (acquireFileSlot), stamped so a racer still seeing the ticket counts its
    *  holder once, as a holder, and not also as a waiter ahead of it. */
   ticket?: string;
+  /** When this process started (processStartOf), for a lock with no staleness bound: its pid alone would keep it held
+   *  for as long as whichever process the OS gave that pid next. */
+  started?: string;
 }
 
 /** Take `lockFile` exclusively. Resolves to the release function. */
@@ -284,76 +391,57 @@ export async function acquireFileLock(lockFile: string, opts: FileLockOptions = 
   const waitMs = opts.waitMs ?? 75_000;
   const staleMs = opts.staleMs ?? 90_000;
   fs.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 });
-  const deadline = Date.now() + waitMs;
+  const tryLock = lockTries(lockFile, waitMs, staleMs, opts.describe, true);
   let announced = false;
-  let sawGone = false;
+  let stamp: string;
   for (;;) {
-    try {
-      const fd = fs.openSync(lockFile, "wx", 0o600);
-      const stamp = newStamp({ ...(opts.what ? { what: opts.what } : {}), ...(opts.ticket ? { ticket: opts.ticket } : {}) });
-      fs.writeSync(fd, stamp);
-      fs.closeSync(fd);
-      const release = () => removeIfOurs(lockFile, stamp);
-      process.once("exit", release);
-      const signals: NodeJS.Signals[] = opts.signals === false ? [] : ["SIGINT", "SIGTERM", "SIGHUP"];
-      const onSignal = (sig: NodeJS.Signals) => {
-        release();
-        cleanup();
-        process.kill(process.pid, sig);
-      };
-      const handlers = signals.map((sig) => {
-        const h = () => onSignal(sig);
-        process.once(sig, h);
-        return [sig, h] as const;
-      });
-      // bun-types narrows removeListener past Node's signal overloads; the
-      // EventEmitter surface is what both runtimes actually implement.
-      const emitter = process as NodeJS.EventEmitter;
-      const cleanup = () => {
-        emitter.removeListener("exit", release);
-        for (const [sig, h] of handlers) emitter.removeListener(sig, h);
-      };
-      return () => {
-        cleanup();
-        release();
-      };
-    } catch {
-      const holder = lockHolder(lockFile, staleMs);
-      // A holder mid-write: wait for its stamp instead of stealing (lockHolder).
-      if (holder === "young") {
-        await sleep(20);
-        continue;
-      }
-      // Released since our create failed: take it at once. A path that stays free while create keeps failing (an
-      // unwritable directory) waits between tries and gives up at the deadline.
-      if (holder === "gone") {
-        if (sawGone) {
-          if (Date.now() >= deadline) throw new Error(waitTimeoutMessage(holder, lockFile, waitMs, opts.describe));
-          await sleep(20);
-        }
-        sawGone = true;
-        continue;
-      }
-      if (holder === "stale") {
-        if (breakStaleLock(lockFile, staleMs)) continue;
-        // Another waiter is reclaiming it, or it is held after all: look again
-        // shortly, and give up at the deadline like any other wait.
-        if (Date.now() >= deadline) throw new Error(waitTimeoutMessage(holder, lockFile, waitMs, opts.describe));
-        await sleep(20);
-        continue;
-      }
-      if (Date.now() >= deadline) throw new Error(waitTimeoutMessage(holder, lockFile, waitMs, opts.describe));
-      if (!announced) {
-        announced = true;
-        opts.onWait?.(holder);
-      }
-      await sleep(300);
+    stamp = newStamp({ ...(opts.what ? { what: opts.what } : {}), ...(opts.ticket ? { ticket: opts.ticket } : {}), ...(opts.started ? { started: opts.started } : {}) });
+    const got = tryLock(stamp);
+    if (got === "taken") break;
+    if (got === "again") continue;
+    const held = typeof got === "object" && !(got instanceof Error) ? got : null;
+    if (held && !announced) {
+      announced = true;
+      opts.onWait?.(held.pid);
     }
+    // Anything but a live holder changes within moments: a stamp mid-write, a reclaim, a race for a free lock.
+    await sleep(held ? 300 : 20);
   }
+  const release = () => removeIfOurs(lockFile, stamp);
+  process.once("exit", release);
+  const signals: NodeJS.Signals[] = opts.signals === false ? [] : ["SIGINT", "SIGTERM", "SIGHUP"];
+  const onSignal = (sig: NodeJS.Signals) => {
+    release();
+    cleanup();
+    process.kill(process.pid, sig);
+  };
+  const handlers = signals.map((sig) => {
+    const h = () => onSignal(sig);
+    process.once(sig, h);
+    return [sig, h] as const;
+  });
+  // bun-types narrows removeListener past Node's signal overloads; the
+  // EventEmitter surface is what both runtimes actually implement.
+  const emitter = process as NodeJS.EventEmitter;
+  const cleanup = () => {
+    emitter.removeListener("exit", release);
+    for (const [sig, h] of handlers) emitter.removeListener(sig, h);
+  };
+  return () => {
+    cleanup();
+    release();
+  };
 }
 
 /** `ticket`, on a holder: the waiting ticket its lock ended (FileLockOptions.ticket). */
 export type SlotEntry = { pid: number; at: number; what?: string; ticket?: string };
+
+/** Where a waiter stands before its arrival counts: ahead of every waiter of a lower rank. */
+export const SLOT_RANK = { usual: 0, ahead: 1, first: 2 } as const;
+export type SlotRank = (typeof SLOT_RANK)[keyof typeof SLOT_RANK];
+type Ticket = Partial<SlotEntry> & { arrived?: number; rank?: number; priority?: boolean };
+/** A ticket's rank; `priority` is how an older cast, waiting beside this one, says it stands ahead. */
+const rankOf = (t: Ticket): number => (typeof t.rank === "number" ? t.rank : t.priority ? SLOT_RANK.ahead : SLOT_RANK.usual);
 
 /** A waiter refreshes its ticket on every try, so a ticket older than this was left by one that died. Its pid alone
  *  cannot say so: the OS hands a dead waiter's pid to another process, and that ticket then stood ahead of every
@@ -372,7 +460,7 @@ const liveEntries = (files: string[], read: (f: string) => unknown, fresh: (f: s
   files.flatMap((f) => {
     try {
       const e = read(f) as Partial<SlotEntry>;
-      return typeof e.pid === "number" && isPidAlive(e.pid) && fresh(f) ? [{ pid: e.pid, at: Number(e.at) || 0, ...(e.what ? { what: String(e.what) } : {}), ...(e.ticket ? { ticket: String(e.ticket) } : {}) }] : [];
+      return typeof e.pid === "number" && isPidAlive(e.pid) && !pidReused(e.pid, (e as { started?: unknown }).started) && fresh(f) ? [{ pid: e.pid, at: Number(e.at) || 0, ...(e.what ? { what: String(e.what) } : {}), ...(e.ticket ? { ticket: String(e.ticket) } : {}) }] : [];
     } catch {
       return [];
     }
@@ -394,19 +482,18 @@ export function listFileSlots(dir: string): { holding: SlotEntry[]; waiting: Slo
 /** When a waiter arrived, to the microsecond, comparable across processes: `at` alone ties for two arrivals in one ms. */
 const arrivalNow = (): number => performance.timeOrigin + performance.now();
 
-/** The tickets of live waiters in `waitingDir` that stand ahead of `ticket`: those that came before it (arrival, then
- *  file name), with a priority waiter ahead of every other kind and behind only priority waiters that came first. */
-function waitersAhead(waitingDir: string, ticket: string, arrived: number, onlyPriority = false): string[] {
+/** The tickets of live waiters in `waitingDir` that stand ahead of `ticket`: those of a higher rank, and of its own
+ *  rank those that came before it (arrival, then file name). */
+function waitersAhead(waitingDir: string, ticket: string, arrived: number, rank: number): string[] {
   const mine = path.basename(ticket);
   let names: string[] = [];
   try { names = fs.readdirSync(waitingDir).filter((f) => f.endsWith(".json") && f !== mine); } catch { return []; }
   return names.filter((name) => {
     try {
-      const e = JSON.parse(fs.readFileSync(path.join(waitingDir, name), "utf-8")) as Partial<SlotEntry> & { arrived?: number; priority?: boolean };
-      if (onlyPriority && !e.priority) return false;
+      const e = JSON.parse(fs.readFileSync(path.join(waitingDir, name), "utf-8")) as Ticket;
       const theirs = Number(e.arrived ?? e.at) || 0;
-      const before = (!onlyPriority && !!e.priority) || theirs < arrived || (theirs === arrived && name < mine);
-      return typeof e.pid === "number" && isPidAlive(e.pid) && ticketFresh(path.join(waitingDir, name)) && before;
+      const before = rankOf(e) !== rank ? rankOf(e) > rank : theirs < arrived || (theirs === arrived && name < mine);
+      return before && typeof e.pid === "number" && isPidAlive(e.pid) && ticketFresh(path.join(waitingDir, name));
     } catch {
       return false; // gone, or mid-write: a ticket is written before its owner's first try, so it is not ahead yet
     }
@@ -424,7 +511,8 @@ function waitersAhead(waitingDir: string, ticket: string, arrived: number, onlyP
  */
 export async function acquireFileSlot(
   dir: string,
-  slots: number,
+  /** How many places; asked before every try when a function, for a wait that outlasts a change of the cap. */
+  slots: number | (() => number),
   opts: {
     waitMs?: number; onWait?: () => void; describe?: string; what?: string; signals?: boolean;
     /** How many of the slots the machine can hold now (fewer when memory is short), asked before every try: a place
@@ -434,8 +522,10 @@ export async function acquireFileSlot(
     stop?: () => boolean;
     /** How long a waiter sleeps between tries (default 1 s). */
     pollMs?: number;
-    /** Only other priority waiters stand ahead of this one, and it stands ahead of every waiter that is not one. */
-    priority?: boolean;
+    /** Where this waiter stands (SLOT_RANK, default usual), asked before every try: it can be moved up while it waits. */
+    rank?: () => SlotRank;
+    /** After every try that found no place: how many live waiters stand ahead of this one. */
+    onAhead?: (ahead: number) => void;
   } = {},
 ): Promise<() => void> {
   const deadline = Date.now() + (opts.waitMs ?? Number.POSITIVE_INFINITY);
@@ -443,10 +533,19 @@ export async function acquireFileSlot(
   const ticket = path.join(waitingDir, `${process.pid}-${Math.random().toString(36).slice(2, 8)}.json`);
   const arrived = arrivalNow();
   const leave = () => fs.rmSync(ticket, { force: true });
+  let rank: SlotRank = opts.rank?.() ?? SLOT_RANK.usual;
+  const at = Date.now();
+  // Renamed over, so a waiter that reads it while this one moves up finds a whole ticket. `priority` is for an older cast.
+  const writeTicket = () => {
+    const next = `${ticket}.next`;
+    fs.writeFileSync(next, JSON.stringify({ pid: process.pid, at, arrived, rank, ...(opts.what ? { what: opts.what } : {}), ...(rank > SLOT_RANK.usual ? { priority: true } : {}) }), { mode: 0o600 });
+    fs.renameSync(next, ticket);
+  };
+  const started = processStartOf(process.pid) ?? undefined;
   let announced = false;
   try {
     fs.mkdirSync(waitingDir, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(ticket, JSON.stringify({ pid: process.pid, at: Date.now(), arrived, ...(opts.what ? { what: opts.what } : {}), ...(opts.priority ? { priority: true } : {}) }), { mode: 0o600 });
+    writeTicket();
     process.once("exit", leave);
     for (;;) {
       if (opts.stop?.()) throw new Error(`the wait for ${opts.describe ?? "a slot"} was given up`);
@@ -456,25 +555,32 @@ export async function acquireFileSlot(
       } catch {
         /* a ticket that cannot be stamped reads as gone to others, never as ahead */
       }
-      const room = Math.min(slots, opts.room?.() ?? slots);
+      const wanted = opts.rank?.() ?? rank;
+      if (wanted !== rank) {
+        rank = wanted;
+        writeTicket();
+      }
+      const places = typeof slots === "function" ? slots() : slots;
+      const room = Math.min(places, opts.room?.() ?? places);
       // The queue first, then the holders, each counted once: a waiter whose lock names a ticket read here is a holder,
       // and one that took its place between the reads still shows in one of them (its ticket goes only after its lock).
-      const ahead = waitersAhead(waitingDir, ticket, arrived, opts.priority);
+      const ahead = waitersAhead(waitingDir, ticket, arrived, rank);
       const holding = listFileSlots(dir).holding;
       const free = room - holding.length;
       const open = free > 0 && ahead.filter((t) => !holding.some((h) => h.ticket === t)).length < free ? room : 0;
       for (let i = 0; i < open; i++) {
         try {
-          return await acquireFileLock(path.join(dir, `slot-${i}.lock`), { waitMs: 0, staleMs: Number.POSITIVE_INFINITY, describe: opts.describe, what: opts.what, signals: opts.signals, ticket: path.basename(ticket) });
+          return await acquireFileLock(path.join(dir, `slot-${i}.lock`), { waitMs: 0, staleMs: Number.POSITIVE_INFINITY, describe: opts.describe, what: opts.what, signals: opts.signals, ticket: path.basename(ticket), started });
         } catch {
           /* held by a live process */
         }
       }
-      if (Date.now() > deadline) throw new Error(`all ${slots} ${opts.describe ?? "slots"} are taken; try again later`);
+      if (Date.now() > deadline) throw new Error(`all ${places} ${opts.describe ?? "slots"} are taken; try again later`);
       if (!announced) {
         announced = true;
         opts.onWait?.();
       }
+      opts.onAhead?.(ahead.filter((t) => !holding.some((h) => h.ticket === t)).length);
       await sleep(opts.pollMs ?? 1_000);
     }
   } finally {

@@ -35,7 +35,7 @@ import { canAccessConversation } from "./lib/access";
 import { beginCallRecord } from "./transcripts";
 import { callRecordingCallPrefix, callRecordingGetUrl, callRecordingKey, callRecordingsBucketFromEnv, r2Presign } from "./lib/r2";
 import { syncCallVideo, teammateName } from "./lib/callRecordingRuns";
-import { extractAudioTrack, Mp4AudioError, urlByteSource } from "./lib/mp4Audio";
+import { extractAudioTrack, Mp4AudioError, urlByteSource, urlSize } from "./lib/mp4Audio";
 import { SEGMENT_WRITE_BATCH, transcribeAudio } from "./lib/recordingTranscription";
 
 /** How long the client has to put the file once it asked: a long recording
@@ -245,7 +245,7 @@ export const probeUpload = internalAction({
     const row: { r2_key: string; started: boolean } | null = await ctx.runQuery(internal.screenRecordings.forProbe, { transcript_id: args.transcript_id });
     if (!row || row.started) return { started: false };
     const signed = await callRecordingGetUrl(row.r2_key, "fresh");
-    const size = signed ? await objectSize(signed.url) : null;
+    const size = signed ? await urlSize(signed.url) : null;
     if (!size) return { started: false };
     const started: boolean = await ctx.runMutation(internal.screenRecordings.startIfIdle, { transcript_id: args.transcript_id });
     return { started };
@@ -343,17 +343,6 @@ export const markUploaded = internalMutation({
   },
 });
 
-/** The object's size, from a one-byte read (a HEAD would need its own signature). */
-async function objectSize(url: string): Promise<number | null> {
-  const res = await fetch(url, { headers: { Range: "bytes=0-0" } });
-  if (res.status === 404 || res.status === 403) return null;
-  const total = res.headers.get("content-range")?.match(/\/(\d+)$/)?.[1];
-  await res.body?.cancel();
-  if (total) return Number(total);
-  const len = res.headers.get("content-length");
-  return res.status === 200 && len ? Number(len) : null;
-}
-
 export const processUpload = internalAction({
   args: { transcript_id: v.id("transcripts") },
   handler: async (ctx, args): Promise<void> => {
@@ -366,7 +355,7 @@ export const processUpload = internalAction({
     try {
       const signed = await callRecordingGetUrl(row.r2_key, "fresh");
       if (!signed) throw new Error("recordings bucket not configured");
-      const size = await objectSize(signed.url);
+      const size = await urlSize(signed.url);
       if (!size) throw new Error("the upload never arrived");
       if (size > SCREEN_RECORDING_MAX_BYTES) throw new Error(`file is ${Math.round(size / 1024 / 1024)} MB`);
       let audio: Awaited<ReturnType<typeof extractAudioTrack>> = null;

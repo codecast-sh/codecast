@@ -4,9 +4,10 @@
 // holds, a guard in callManager.autoScribe returns, or a refused start is
 // swallowed so a huddle never shows a transcript error. When every desktop seat
 // stopped asking (cl-292, cl-293) nothing anywhere said which of those it was.
-// These three events say it: the seat (taken, and whether deliberately), each
+// These events say it: the seat (taken, and whether deliberately), each
 // change of the verdict with the inputs it was made from, and what each ask
-// came to. Counts and enums only, never a transcript word, a name or a key.
+// came to. A fourth says a running scribe had lost a voice and got it back
+// (cl-294). Counts and enums only, never a transcript word, a name or a key.
 //
 // Capped per SEAT. The desktop's call window outlives its calls and a DM has
 // one room key for all of them, so a cap or a dedupe kept for the window's life
@@ -32,7 +33,7 @@ const sent = new Map<string, number>();
 const lastDecision = new Map<string, string>();
 /** Rooms whose seat was given up: silent until a new seat begins. */
 const ended = new Set<string>();
-const EVENTS = ["call_scribe_seat", "call_scribe_decision", "call_scribe_ask"] as const;
+const EVENTS = ["call_scribe_seat", "call_scribe_decision", "call_scribe_ask", "call_scribe_repair"] as const;
 
 function roomKind(roomKey: string): "dm" | "channel" | "session" | "other" {
   const kind = parseRoomKey(roomKey)?.kind;
@@ -112,6 +113,13 @@ export function traceScribeAsk(roomKey: string, outcome: ScribeAskOutcome, error
     outcome,
     ...(outcome === "error" ? { error: errorName(error) } : {}),
   });
+}
+
+/** The scribe's look at the room found a voice with no recognizer on its live
+ *  track, and opened one: `who` is this window's own microphone or another's. */
+export function traceScribeRepair(roomKey: string, who: "me" | "other"): void {
+  if (!underCap("call_scribe_repair", roomKey)) return;
+  trackEvent("call_scribe_repair", { room: roomKind(roomKey), who });
 }
 
 /** The error's class, never its message: a server message can quote input. */

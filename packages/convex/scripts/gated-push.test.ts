@@ -1,24 +1,34 @@
-import { describe, expect, test } from "bun:test";
-import { FAILED_PUSH_RETRY_MS, Gate, QUIET_MS, STALE_RETRY_MS, bundledSources, shipsToProd, signatureOf, type CheckResult, type PushChanges, watcherMarkArgs } from "./gated-push";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pushRefusal, type TreeHold } from "./held-list";
+import { FAILED_PUSH_RETRY_MS, Gate, QUIET_MS, STALE_RETRY_MS, bundledSources, shipsToProd, signatureOf, type CheckResult, type PushChanges, treeIsFreshAgainst, watcherMarkArgs } from "./gated-push";
+
+// Cases here start real processes, which a busy machine takes more than bun's five seconds for.
+setDefaultTimeout(30_000);
 
 // The pusher's contract, driven with fakes: a push happens only for a quiet,
 // fresh, green tree, and a tree that moved under the push goes around again.
 
-function harness(over: Partial<{ fresh: boolean; check: CheckResult; pushCode: number; base: string; changes: PushChanges | null }> = {}) {
+function harness(over: Partial<{ fresh: boolean | "unfetched"; check: CheckResult; pushCode: number; base: string; changes: PushChanges | null; hold: TreeHold }> = {}) {
   let now = 1_000_000;
   let sig = "a";
+  let checked = false;
   const log: string[] = [];
   const calls = { push: 0, typecheck: 0 };
   // Each push's diff and record, in order, beside the push calls above.
   const around: string[] = [];
   const recorded: Array<PushChanges | null> = [];
-  const state = { fresh: true, check: { errors: 0, diagnostics: "" }, pushCode: 0, sigDuringPush: null as string | null, changes: { adds: ["table:voiceprints"], drops: [] } as PushChanges | null, ...over };
+  const state = { fresh: true as boolean | "unfetched", check: { errors: 0, diagnostics: "" }, pushCode: 0, sigDuringPush: null as string | null, changes: { adds: ["table:voiceprints"], drops: [] } as PushChanges | null, hold: "has" as TreeHold, duringHoldCheck: () => {}, duringTypecheck: () => {}, duringLastFetch: () => {}, ...over };
   const gate = new Gate({
     now: () => now,
-    treeIsFresh: async () => state.fresh,
+    // The second question of a turn comes after its typecheck.
+    treeIsFresh: async () => { if (checked) state.duringLastFetch(); checked = false; return state.fresh; },
     base: over.base,
     signature: async () => sig,
-    typecheck: async () => { calls.typecheck += 1; return state.check; },
+    typecheck: async () => { calls.typecheck += 1; checked = true; state.duringTypecheck(); return state.check; },
     push: async () => {
       calls.push += 1;
       around.push("push");
@@ -26,6 +36,7 @@ function harness(over: Partial<{ fresh: boolean; check: CheckResult; pushCode: n
       return state.pushCode;
     },
     diff: async () => { around.push("diff"); return state.changes; },
+    refusal: async () => { state.duringHoldCheck(); return pushRefusal(state.hold); },
     record: async (changes) => { around.push("record"); recorded.push(changes); },
     log: (l) => log.push(l),
   });
@@ -163,6 +174,122 @@ describe("gated convex push", () => {
   });
 });
 
+describe("a main that moves while the typecheck runs", () => {
+  test.each([[false, "stale", "BEHIND origin/main"], ["unfetched", "unfetched", "'git fetch' of origin/main failed"]] as const)("a tree that is no longer known to hold it (%p) is not pushed, and goes out by itself once it is", async (fresh, said, why) => {
+    const h = harness();
+    h.state.duringTypecheck = () => { h.state.fresh = fresh; };
+    expect(await h.gate.tick()).toBe(said);
+    expect([h.calls, h.recorded]).toEqual([{ push: 0, typecheck: 1 }, []]);
+    expect(h.log.at(-1)).toContain(why);
+    h.state.duringTypecheck = () => {};
+    h.advance(STALE_RETRY_MS - 1);
+    expect(await h.gate.tick()).toBe("quiet");
+    h.state.fresh = true;
+    h.advance(1);
+    // No save in between; the new tree is typechecked again.
+    expect(await h.gate.tick()).toBe("pushed");
+    expect(h.calls).toEqual({ push: 1, typecheck: 2 });
+  });
+});
+
+describe("what changes between the typecheck and the push", () => {
+  test("an edit during the last fetch is not pushed: the tree is checked again once it settles", async () => {
+    const h = harness();
+    h.state.duringLastFetch = () => {
+      h.setSig("b");
+      h.gate.onChange("schema.ts");
+    };
+    expect(await h.gate.tick()).toBe("moved");
+    expect([h.calls, h.recorded]).toEqual([{ push: 0, typecheck: 1 }, []]);
+    h.state.duringLastFetch = () => {};
+    expect(await h.gate.tick()).toBe("quiet");
+    h.advance(QUIET_MS);
+    expect(await h.gate.tick()).toBe("pushed");
+    expect(h.calls).toEqual({ push: 1, typecheck: 2 });
+  });
+
+  test("the held list taken out during the last fetch: refused", async () => {
+    const h = harness();
+    h.state.duringLastFetch = () => { h.state.hold = "lacks"; h.setSig("b"); h.gate.onChange("schema.ts"); };
+    expect(await h.gate.tick()).toBe("refused");
+    expect([h.calls.push, h.recorded]).toEqual([0, []]);
+    expect(h.log.at(-1)).toContain("this tree has no table data_sync_held");
+  });
+});
+
+describe("a fetch that fails", () => {
+  test("nothing is pushed on the last known main; it says so once, tries again after a minute, and recovers", async () => {
+    const h = harness({ fresh: "unfetched" });
+    expect(await h.gate.tick()).toBe("unfetched");
+    expect(h.calls).toEqual({ push: 0, typecheck: 0 });
+    h.advance(STALE_RETRY_MS - 1);
+    expect(await h.gate.tick()).toBe("quiet");
+    h.advance(1);
+    expect(await h.gate.tick()).toBe("unfetched");
+    expect(h.log.filter((l) => l.includes("'git fetch' of origin/main failed"))).toHaveLength(1);
+    expect(h.log.some((l) => l.includes("BEHIND"))).toBe(false);
+    h.state.fresh = true;
+    h.advance(STALE_RETRY_MS);
+    expect(await h.gate.tick()).toBe("pushed");
+    // The next spell is logged again, and a fetch that works but finds the tree behind says that instead.
+    h.state.fresh = "unfetched";
+    h.gate.onChange("teams.ts");
+    h.advance(QUIET_MS);
+    expect(await h.gate.tick()).toBe("unfetched");
+    expect(h.log.filter((l) => l.includes("'git fetch' of origin/main failed"))).toHaveLength(2);
+    h.state.fresh = false;
+    h.advance(STALE_RETRY_MS);
+    expect(await h.gate.tick()).toBe("stale");
+    expect(h.log.at(-1)).toContain("BEHIND origin/main");
+    expect(h.calls.push).toBe(1);
+  });
+
+  test("the real question to git: no answer while the fetch fails or hangs, though the last known main is an ancestor", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gated-fetch-"));
+    try {
+      const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, stdio: "pipe" });
+      git(dir, "init", "-q", "--bare", "-b", "main", "origin.git");
+      git(dir, "clone", "-q", "origin.git", "work");
+      const work = join(dir, "work");
+      git(work, "checkout", "-q", "-B", "main");
+      git(work, "commit", "-q", "--allow-empty", "-m", "base");
+      git(work, "push", "-q", "origin", "main");
+      const fresh = treeIsFreshAgainst("origin", work);
+      expect(await fresh()).toBe(true);
+      renameSync(join(dir, "origin.git"), join(dir, "away.git"));
+      expect(await fresh()).toBe("unfetched");
+      renameSync(join(dir, "away.git"), join(dir, "origin.git"));
+      expect(await fresh()).toBe(true);
+      // A remote that never answers, with a helper that outlives the stopped fetch.
+      const hangs = join(dir, "hangs.sh");
+      writeFileSync(hangs, `#!/bin/bash\ntouch '${dir}/asked'\nsleep 6\n`);
+      chmodSync(hangs, 0o755);
+      git(work, "config", "remote.origin.uploadpack", hangs);
+      const started = Date.now();
+      expect(await treeIsFreshAgainst("origin", work, 700)()).toBe("unfetched");
+      expect(Date.now() - started).toBeLessThan(4_000);
+      expect(existsSync(join(dir, "asked"))).toBe(true);
+      git(work, "config", "--unset", "remote.origin.uploadpack");
+      git(dir, "clone", "-q", "origin.git", "other");
+      git(join(dir, "other"), "commit", "-q", "--allow-empty", "-m", "landed");
+      git(join(dir, "other"), "push", "-q", "origin", "main");
+      expect(await fresh()).toBe(false);
+      // A clone that tracks other branches only: its plain fetch succeeds and leaves main as it was.
+      git(work, "merge", "-q", "--ff-only", "origin/main");
+      expect(await fresh()).toBe(true);
+      git(work, "push", "-q", "origin", "main:feature");
+      git(work, "remote", "set-branches", "origin", "feature");
+      git(join(dir, "other"), "commit", "-q", "--allow-empty", "-m", "landed unseen");
+      git(join(dir, "other"), "push", "-q", "origin", "main");
+      expect(await fresh()).toBe(false);
+      git(join(dir, "origin.git"), "update-ref", "-d", "refs/heads/main");
+      expect(await fresh()).toBe("unfetched");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("every push says what it changes on prod and is recorded", () => {
   test("the diff runs before the push and the push is recorded with it after", async () => {
     const h = harness();
@@ -200,6 +327,47 @@ describe("every push says what it changes on prod and is recorded", () => {
   });
 });
 
+describe("the held list stays in the tree", () => {
+  test("a tree without it: no typecheck, no question to prod, no push, whatever prod has, and the next save asks again", async () => {
+    // Prod lost it too, to an older watcher: the diff names no drop, and the push would still go on without the hold.
+    const h = harness({ changes: { adds: [], drops: [] }, hold: "lacks" });
+    expect(await h.gate.tick()).toBe("refused");
+    expect([h.around, h.calls, h.recorded]).toEqual([[], { push: 0, typecheck: 0 }, []]);
+    expect(h.log.at(-1)).toContain("ask the session with the infra lead role");
+    h.advance(10 * FAILED_PUSH_RETRY_MS);
+    expect(await h.gate.tick()).toBe("idle");
+    h.state.hold = "has";
+    h.gate.onChange("schema.ts");
+    h.advance(QUIET_MS);
+    expect(await h.gate.tick()).toBe("pushed");
+  });
+
+  test("a tree that does not load is refused and asked again a minute later", async () => {
+    const h = harness({ hold: "unread" });
+    expect(await h.gate.tick()).toBe("refused");
+    expect(h.log.at(-1)).toContain("could not be loaded");
+    h.advance(FAILED_PUSH_RETRY_MS - 1);
+    expect(await h.gate.tick()).toBe("quiet");
+    h.state.hold = "has";
+    h.advance(1);
+    expect(await h.gate.tick()).toBe("pushed");
+  });
+
+  test("a save while the tree is being asked is not lost", async () => {
+    const h = harness({ hold: "lacks" });
+    h.state.duringHoldCheck = () => h.gate.onChange("schema.ts");
+    expect(await h.gate.tick()).toBe("refused");
+    h.state.duringHoldCheck = () => {};
+    h.state.hold = "has";
+    h.advance(QUIET_MS);
+    expect(await h.gate.tick()).toBe("pushed");
+  });
+
+  test("a prod that cannot be read keeps no tree with it back", async () => {
+    expect(await harness({ changes: null }).gate.tick()).toBe("pushed");
+  });
+});
+
 describe("the mark that records a watcher push", () => {
   test("a cast that knows --via records it as the watcher's, with what it changed", () => {
     expect(watcherMarkArgs("  --via <path>\n  --changes <file>", "abc", 3, "/t/c.json")).toEqual(
@@ -220,6 +388,7 @@ describe("the record runs after the tree is read again", () => {
       now: () => 1_000_000, treeIsFresh: async () => true, signature: async () => sig,
       typecheck: async () => ({ errors: 0, diagnostics: "" }), push: async () => 0,
       diff: async () => ({ adds: [], drops: [] }),
+      refusal: async () => null,
       record: async () => { sig = "b"; },
       log: () => {},
     });

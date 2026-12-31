@@ -6,7 +6,7 @@ import { isTeamMember, resolveTeamForPath, type DirectoryMapping } from "./priva
 import { validateManifest } from "@codecast/shared/contracts/mods";
 import type { Id } from "./_generated/dataModel";
 import { LOG_CAP } from "./modLogs";
-import { teamSharedMods, withDevice } from "./modLocal";
+import { modsSharedWith, teamSharedMods, withDevice } from "./modLocal";
 
 /**
  * Codecast mods (plan pl-839, shared/contracts/mods.ts). The CLI pushes a
@@ -300,8 +300,7 @@ export const cliGuide = query({
     let rows: any[] = (await ctx.db.query("mods").withIndex("by_user_name", (q: any) => q.eq("user_id", userId)).collect()).filter((r: any) => r.enabled);
     const memberships = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
     for (const m of memberships) {
-      const teamRows = await ctx.db.query("mods").withIndex("by_team_id", (q: any) => q.eq("team_id", m.team_id)).collect();
-      rows.push(...teamRows.filter((r: any) => r.shared && r.enabled && String(r.user_id) !== String(userId)));
+      rows.push(...(await modsSharedWith(ctx, m.team_id)).filter((r) => r.enabled && String(r.user_id) !== String(userId)));
     }
     if (args.project_path) {
       const mappings = await ctx.db.query("directory_team_mappings").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();

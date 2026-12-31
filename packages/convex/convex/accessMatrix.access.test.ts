@@ -78,6 +78,7 @@ const listArgs = (ids: Ids) => [
 const paginated = (variants: Record<string, unknown>[]) => variants.map((a) => ({ ...a, paginationOpts: { numItems: 200, cursor: null } }));
 const byIdsArgs = (ids: Ids) => [{ ids: Object.values(ids.rows).flatMap((r) => Object.values(r)).map(String) }];
 
+const workspaceKeys = (ids: Ids) => [`team:${ids.T}`, `team:${ids.O}`, ...WHO.map((w) => `user:${ids[w]}`)];
 const FEED_CASES: Record<string, (ids: Ids) => Record<string, unknown>[]> = {
   "tasks.webList": listArgs,
   "tasks.webListPaginated": (ids) => paginated(listArgs(ids)),
@@ -135,6 +136,14 @@ const FEED_CASES: Record<string, (ids: Ids) => Record<string, unknown>[]> = {
   // Every workspace a placement names and each identity's own, then all of the viewer's at once.
   // One workspace's waiting sessions: each team, and the personal one when no team is named.
   "orgWaiting.list": (ids) => [{}, { team_id: ids.T }, { team_id: ids.O }],
+  // One workspace's code changes: the personal one when none is named. And one change's page, asked of every change in the world.
+  "codeChanges.list": (ids) => [{}, ...workspaceKeys(ids).map((workspace) => ({ workspace }))],
+  "codeChanges.standing": (ids) => [{}, ...workspaceKeys(ids).map((workspace) => ({ workspace }))],
+  "codeChanges.get": (ids) => Object.values(ids.rows.codeChanges).map((ref) => ({ ref })),
+  "codeChanges.finished": (ids) => paginated([{}, ...workspaceKeys(ids).map((workspace) => ({ workspace }))].map((a) => ({ ...a, how: "shipped" }))),
+  // The changes of every task and of every session in the world: each change's own access decides.
+  "codeChanges.forTask": (ids) => Object.values(ids.rows.tasks).map((task) => ({ task: String(task) })),
+  "codeChanges.forConversation": (ids) => Object.values(ids.runSessions).map((conversation_id) => ({ conversation_id: String(conversation_id) })),
   "priorities.list": (ids) => [{}, ...[`team:${ids.T}`, `team:${ids.O}`, ...WHO.map((w) => `user:${ids[w]}`)].map((workspace) => ({ workspace }))],
 };
 
@@ -143,6 +152,8 @@ const FEED_TABLE: Record<string, string> = {
   "tasks.webMentionList": "tasks",
   "docs.webMentionList": "docs",
   "plans.webMentionList": "plans",
+  "codeChanges.get": "codeChanges",
+  "codeChanges.standing": "codeChanges",
 };
 
 // A feed whose answer is not a list of rows: what the web feeder hands the
@@ -150,6 +161,9 @@ const FEED_TABLE: Record<string, string> = {
 const SELECT: Record<string, (res: any) => unknown> = {
   // One run, not a list.
   "workflow_runs.get": (r) => (r?._id ? [r] : []),
+  "codeChanges.get": (r) => (r?._id ? [r] : []),
+  // useSyncChangeStandings: where each listed change stands, by the change's id.
+  "codeChanges.standing": (r) => (r ?? []).map((c: any) => ({ _id: c.change_id })),
   // useFlowMap: one row keyed by its workspace.
   "flowMap.forTeam": (m) => (m ? [{ _id: m.workspace }] : []),
   // useSyncTeamKit: the answer's items.
@@ -197,7 +211,7 @@ async function seed(t: ReturnType<typeof convexTest>) {
     };
     let n = 0;
     const base = (place: string) => ({ title: `${place} row`, created_at: now, updated_at: now });
-    const rows: Record<string, Record<string, string>> = { tasks: {}, docs: {}, plans: {}, projects: {}, liveFlows: {}, sessionFlows: {}, flowMaps: {}, teamKitItems: {}, opsGroups: {}, opsEvents: {}, opsReplays: {}, teamDeploys: {}, pipelines: {}, repoIcons: {}, checkouts: {}, messageFeed: {}, workflowRuns: {}, envStandings: {}, priorities: {}, prNumbers: {}, mcpServers: {}, mcpServerTools: {}, orgWaiting: {}, vaultGroups: {} };
+    const rows: Record<string, Record<string, string>> = { tasks: {}, docs: {}, plans: {}, projects: {}, liveFlows: {}, sessionFlows: {}, flowMaps: {}, teamKitItems: {}, opsGroups: {}, opsEvents: {}, opsReplays: {}, teamDeploys: {}, pipelines: {}, repoIcons: {}, checkouts: {}, messageFeed: {}, workflowRuns: {}, envStandings: {}, priorities: {}, prNumbers: {}, mcpServers: {}, mcpServerTools: {}, orgWaiting: {}, vaultGroups: {}, codeChanges: {} };
     const groupRefs: Record<string, string> = {};
     const runSessions: Record<string, string> = {};
     for (const [place, p] of Object.entries(placements)) {
@@ -216,6 +230,7 @@ async function seed(t: ReturnType<typeof convexTest>) {
         user_id: p.user_id, ...(p.team_id ? { team_id: p.team_id } : {}), is_private: place !== "team" && place !== "other", workflow_run_id: run,
         agent_type: "claude_code", session_id: `run-${place}`, started_at: now, updated_at: now, message_count: 0, status: "active",
       } as any);
+      rows.codeChanges[place] = await db.insert("code_changes", { ...p, ...base(place), short_id: `chg-${++n}`, title_source: "person", source: "named", task_id: rows.tasks[place], writer_conversation_id: runSessions[place], started_at: now, landed_at: now } as any);
       rows.sessionFlows[place] = await db.insert("session_flows", { ...p, graph_hash: `g-${place}`, from: "graph", name: `${place} flow`, source: "", nodes: [], edges: [], file: "flow.cast", files: [], graph_nodes: [], first_run_id: run, last_run_at: now, created_at: now });
       // A live flow is a team's (createLiveFlowCore); the private one is the row its access rule must refuse.
       if (place !== "personal") rows.liveFlows[place] = await db.insert("live_flows", { ...p, workflow_id, on: false, changed_by: p.user_id, changed_at: now, created_at: now });

@@ -48,7 +48,7 @@ mock.module("convex/react", () => ({
   useQueries: () => ({}),
   useMutation: () => async () => undefined,
   useAction: () => async () => undefined,
-  useConvex: () => ({ query: async () => null, mutation: async () => null }),
+  useConvex: () => ({ query: async () => null, mutation: async () => null, connectionState: () => ({ isWebSocketConnected: true }), subscribeToConnectionState: () => () => {} }),
 }));
 const navigation = await import("next/navigation");
 mock.module("next/navigation", () => ({
@@ -217,11 +217,13 @@ test("a row whose subagents run draws in Working, a full card with the dot, its 
   await unmount();
 });
 
-test("a row whose change is in CI draws in Shipping, compact, with the rocket, neutral words and the bar", async () => {
+test("a row whose change is in CI draws in Shipping, a full card with the rocket, neutral words and the bar", async () => {
   const { host, unmount } = await mountInbox();
   expect(sectionIds(host, "shipping").sort()).toEqual([SHIPPER, FAILED, HELD].sort());
   const head = host.querySelector(`[data-inbox-section="shipping"]`)!;
   expect(head.closest("[data-dormant-section]")).not.toBeNull();
+  // The section forces no compact layout: that is the person's own setting (inbox_compact, on the shell).
+  expect(head.closest(".inbox-compact")).toBeNull();
   expect(head.closest("[data-mc-sec]")!.querySelector("[data-status-mark]")!.getAttribute("data-status-mark")).toBe("shipping");
   const card = host.querySelector(`[data-session-id="${SHIPPER}"]`)!;
   expect(card.getAttribute("data-mc-status")).toBe("shipping");
@@ -246,10 +248,12 @@ test("each Sleeping flavor says what wakes it", async () => {
   const { host, unmount } = await mountInbox();
   expect(sectionIds(host, "dormant").sort()).toEqual([ON_PERSON, ON_SESSION, ON_TASK, ON_PR, SCHEDULED, STALLED, SNOOZED].sort());
 
+  expect(host.querySelector(`[data-inbox-section="dormant"]`)!.closest(".inbox-compact")).toBeNull();
+
   const person = lineOf(host, ON_PERSON)!;
   expect(person.getAttribute("data-activity-line")).toBe("waiting");
   expect(person.textContent).toContain("waiting on");
-  expect(person.textContent).toContain("since 2h");
+  expect(person.textContent).toContain("for 2h");
   // The person keeps its colour; nothing else on these lines does.
   expect(person.querySelector("[data-ref-person]")).not.toBeNull();
   expect(person.querySelector("[data-ref-neutral]")).toBeNull();
@@ -265,7 +269,7 @@ test("each Sleeping flavor says what wakes it", async () => {
   const sessionLine = lineOf(host, ON_SESSION)!;
   expect(sessionLine.querySelector('[data-ref-kind="session"]')!.textContent).toContain("jx7abc1");
   expect(sessionLine.textContent).not.toContain(WAITED_SESSION);
-  expect(sessionLine.textContent).toContain("since 25m");
+  expect(sessionLine.textContent).toContain("for 25m");
   expect(lineOf(host, ON_PR)!.querySelector('[data-ref-kind="pr"]')!.textContent).toContain("#259");
   expect(lineOf(host, ON_TASK)!.querySelector('[data-ref-kind="task"]')!.textContent).toContain("ct-102274");
 
@@ -282,8 +286,7 @@ test("each Sleeping flavor says what wakes it", async () => {
 });
 
 // A session waiting in the work queue has no process: the queue's drain starts
-// it when a machine has room. Sleeping is compact, which hides the card's own
-// second line and reason, so its under-line says its place, linked to the
+// it when a machine has room. Its under-line says its place, linked to the
 // queue, never the claim's "nothing scheduled · back to you in…" warning.
 test("a session waiting in the work queue sleeps saying its place, linked to the queue", async () => {
   const QUEUED = id("queuedstart");
@@ -293,11 +296,11 @@ test("a session waiting in the work queue sleeps saying its place, linked to the
   expect(sectionIds(host, "dormant")).toContain(QUEUED);
   const line = lineOf(host, QUEUED)!;
   expect(line.getAttribute("data-activity-line")).toBe("queued");
-  expect(line.textContent).toContain("Queued · 1st");
+  expect(line.textContent).toContain("Waiting to start · 1st");
   expect(line.textContent).toContain("when a machine has room");
   const link = line.querySelector("a[data-queue-place]")!;
   expect(link.getAttribute("href")).toBe("/resources#queue");
-  expect(link.textContent).toBe("Queued · 1st");
+  expect(link.textContent).toBe("Waiting to start · 1st");
   const card = line.closest(".relative.border-b")!;
   expect(card.textContent).not.toContain("nothing scheduled");
   expect(card.textContent).not.toContain("back to you");
@@ -369,6 +372,30 @@ test("the conversation header's chip says what the row says", async () => {
   expect(stalled.text).toContain("Sleeping·nothing scheduled");
   // A row the rail draws in Working on its own (or under Needs You) carries no chip.
   expect((await chipText(LIVE_AGENT)).kind).toBeNull();
+});
+
+// A plan, question or permission its agent owner answers files under Sleeping,
+// so the row and the header must say it waits, and on whom.
+test("an open prompt an agent answers reads as waiting on that agent, in the row and in the header", async () => {
+  const ASKING = id("askingplan");
+  seed({ rows: [parked(ASKING, "Plan for approval", { owners_model: true, org_role_id: "role_1", role: { handle: "release", name: "Release" }, agent_status: "permission_blocked", agent_status_updated_at: NOW - 60_000 })] });
+  const { host, unmount } = await mountInbox();
+  expect(sectionIds(host, "dormant")).toContain(ASKING);
+  const line = lineOf(host, ASKING)!;
+  expect(line.getAttribute("data-activity-line")).toBe("asking");
+  expect(line.textContent).toContain("waiting on @release to answer");
+  await unmount();
+
+  const { DormantWakeChip } = await import("../conversation/DormantWakeChip");
+  const header = document.createElement("div");
+  document.body.appendChild(header);
+  const root = createRoot(header);
+  await act(async () => root.render(<MemoryRouter><DormantWakeChip conversationId={ASKING} /></MemoryRouter>));
+  // The word alone survives a narrow header, so it carries the state itself.
+  expect(header.querySelector("[data-status-word]")!.textContent).toBe("Waiting");
+  expect(header.textContent).toBe("Waiting·on @release to answer");
+  await act(async () => root.unmount());
+  header.remove();
 });
 
 test("the header says a row's state once: the chip, not the agent's raw status beside it", async () => {

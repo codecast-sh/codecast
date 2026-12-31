@@ -30,6 +30,7 @@ import { JSDOM } from "jsdom";
 import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 import { replaceGlobals } from "./globals";
 import { closeDomWindow } from "./domGlobals";
+import { fixtureId, TEAM_ID, VIEWER_ID } from "./ids";
 
 export function missingFunctionError(name: string): Error {
   return new Error(`[Request ID: degrade000000000] Server Error\nCould not find public function for '${name}'.`);
@@ -65,6 +66,7 @@ export function installDom(url: string) {
     SVGElement: w.SVGElement,
     Element: w.Element,
     Node: w.Node,
+    NodeFilter: w.NodeFilter,
     Text: w.Text,
     DocumentFragment: w.DocumentFragment,
     Event: w.Event,
@@ -109,6 +111,7 @@ export type MissingBackend = {
   refused: Set<string>;
 };
 
+/** By function name. An answer that is a function is called with the query's arguments. */
 type Answers = Record<string, unknown>;
 
 export async function installMissingBackend(opts: { answers?: Answers } = {}): Promise<MissingBackend> {
@@ -123,9 +126,13 @@ export async function installMissingBackend(opts: { answers?: Answers } = {}): P
     }
   };
   // The hook contract: the answer, or the Error a missing function produces.
-  const resolve = (ref: unknown): unknown => {
+  const resolve = (ref: unknown, args?: unknown): unknown => {
     const name = nameOf(ref);
-    if (name in answers) return answers[name];
+    if (name in answers) {
+      // Read once: a test counts reads with a getter.
+      const answer = answers[name];
+      return typeof answer === "function" ? (answer as (a: unknown) => unknown)(args) : answer;
+    }
     refused.add(name);
     return missingFunctionError(name);
   };
@@ -165,12 +172,12 @@ export async function installMissingBackend(opts: { answers?: Answers } = {}): P
     useConvexConnectionState: () => client.connectionState(),
     useQuery: (ref: unknown, args?: unknown) => {
       if (args === "skip") return undefined;
-      const value = resolve(ref);
+      const value = resolve(ref, args);
       if (value instanceof Error) throw value;
       return value;
     },
     useQueries: (queries: Record<string, { query: unknown; args: unknown }>) =>
-      Object.fromEntries(Object.entries(queries).map(([key, q]) => [key, resolve(q.query)])),
+      Object.fromEntries(Object.entries(queries).map(([key, q]) => [key, resolve(q.query, q.args)])),
     usePaginatedQuery: (ref: unknown, args?: unknown) => {
       if (args === "skip") return { results: [], status: "LoadingFirstPage", isLoading: true, loadMore: noop };
       const value = resolve(ref);
@@ -213,6 +220,34 @@ function withOwner(error: unknown, info: { componentStack?: string }): Error {
   return Object.assign(e, { owner });
 }
 
+// Renders outside act until no Suspense boundary is still loading. Inside act React never yields: with two lazy
+// components loading at once (the shell's call effects and a pane's page) it retries one boundary, then the other,
+// forever, so neither import can finish and no test limit can fire. That hung CI's web shard until the job's own limit,
+// about every second run with a cold transpile cache (ct-118379). A browser yields between retries. An error no boundary
+// caught fails the mount at once, as act does.
+async function settleLazies(root: unknown, uncaught: Error[], render: () => void): Promise<void> {
+  type Fiber = { tag: number; memoizedState: unknown; child: Fiber | null; sibling: Fiber | null };
+  const SUSPENSE = 13;
+  const loading = (f: Fiber | null): boolean => {
+    for (; f; f = f.sibling) if ((f.tag === SUSPENSE && f.memoizedState !== null) || loading(f.child)) return true;
+    return false;
+  };
+  const tree = () => (root as { _internalRoot: { current: Fiber } })._internalRoot.current;
+  const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  env.IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    render();
+    const deadline = Date.now() + 60_000;
+    do {
+      await new Promise((r) => setTimeout(r, 5));
+      if (uncaught.length) throw uncaught[0];
+      if (Date.now() > deadline) throw new Error("The surface was still loading a lazy component 60s after it mounted");
+    } while (!tree().child || loading(tree().child));
+  } finally {
+    env.IS_REACT_ACT_ENVIRONMENT = true;
+  }
+}
+
 export async function mountSurface(node: React.ReactNode): Promise<MountedSurface> {
   const React = await import("react");
   const { createRoot } = await import("react-dom/client");
@@ -225,9 +260,8 @@ export async function mountSurface(node: React.ReactNode): Promise<MountedSurfac
     onCaughtError: (error: unknown, info: { componentStack?: string }) => caught.push(withOwner(error, info)),
     onUncaughtError: (error: unknown, info: { componentStack?: string }) => uncaught.push(withOwner(error, info)),
   });
-  await act(async () => {
-    root.render(node);
-  });
+  await settleLazies(root, uncaught, () => root.render(node));
+  await act(async () => {});
   // A second pass lets effects that subscribe after the first commit
   // (feeders gated on a settled flag, lazy panels) run and fail too.
   await act(async () => {
@@ -253,11 +287,7 @@ export async function mountSurface(node: React.ReactNode): Promise<MountedSurfac
   };
 }
 
-// Convex-shaped ids: several surfaces skip their queries for a stub id, so a
-// fixture with a readable id would never reach the backend it is testing.
-export const fixtureId = (tag: string) => tag.toLowerCase().replace(/[^a-z0-9]/g, "").padEnd(32, "0").slice(0, 32);
-export const VIEWER_ID = fixtureId("degradeviewer");
-export const TEAM_ID = fixtureId("degradeteam");
+export { fixtureId, TEAM_ID, VIEWER_ID };
 
 // What a signed-in viewer's cache holds before any query answers: who they
 // are, their team with every opt-in feature on (so no surface hides behind an

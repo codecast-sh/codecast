@@ -1,4 +1,5 @@
 import { useCallback, useRef, useSyncExternalStore } from "react";
+import { findEntityInStore } from "../lib/liveEntities";
 import { ownsChatToasts } from "../lib/chatToastWindow";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
@@ -46,6 +47,11 @@ const LOUD_DURATION_MS = 5 * 60_000;
 const QUIET_DURATION_MS = 90_000;
 
 type Seen = { messageId: string; unread: number; mentions: number };
+
+function arrivalPreview(markdown: string) {
+  const state = useInboxStore.getState();
+  return toastPreview(markdown, 160, (id) => findEntityInStore(state, "task", id)?.title);
+}
 
 export function useChatToasts(): void {
   const router = useRouter();
@@ -280,7 +286,7 @@ export function useChatToasts(): void {
         authorAvatarUrl: isCall ? undefined : slackAuthor ? slackAuthor.avatarUrl : isAgent ? undefined : author?.image || author?.github_avatar_url,
         authorIsAgent: isAgent,
         authorAgentType: sessionAuthor?.session?.agentType,
-        preview: toastPreview(full.content),
+        preview: arrivalPreview(full.content),
         tier,
         // How many messages this card stands in for: the server's unread count
         // moved by more than one while we were away.
@@ -353,7 +359,7 @@ export function useChatToasts(): void {
           authorAvatarUrl: isAgent ? undefined : slackAuthor?.avatarUrl || face.avatar || author?.image || author?.github_avatar_url,
           authorIsAgent: isAgent,
           authorAgentType: face.session?.agent_type,
-          preview: toastPreview(full?.content ?? fromRail?.preview ?? notifBody(n.message ?? "")),
+          preview: arrivalPreview(full?.content ?? fromRail?.preview ?? notifBody(n.message ?? "")),
           tier: "loud",
           inThread: n.type === "chat_reply" || !!threadRootId,
         },

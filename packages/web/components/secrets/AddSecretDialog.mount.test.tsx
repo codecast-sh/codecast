@@ -6,7 +6,7 @@ import { dom } from "../__tests__/fixtures/composeDom";
 import { expect, test } from "bun:test";
 
 // The real useCreate, against a Convex client that records each action's args.
-const created: { name: string; env?: string[] }[] = [];
+const created: { name: string; env?: string[]; access?: unknown }[] = [];
 const asked: { kind: string; personal?: boolean }[] = [];
 const { getFunctionName } = await import("convex/server");
 const { offlineConvexClient } = await import("../../test-helpers/offlineConvex");
@@ -76,4 +76,38 @@ test("a value already saved under another name names it, with a link, once typin
   expect(line.querySelector("a")!.getAttribute("href")).toBe("/vault?s=sec-7");
   expect(asked.at(-1)).toMatchObject({ kind: "key", personal: true });
   await act(async () => root.unmount());
+});
+
+test("in an admins only Vault a key that names nobody is saved, and first painted, for the admins the picker shows", async () => {
+  const { useInboxStore } = await import("../../store/inboxStore");
+  const before = useInboxStore.getState();
+  useInboxStore.setState({ teams: [{ _id: "tA", name: "Alpha", vault_admins_only: true }], secrets: {} } as any);
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  const real = (client as any).action;
+  let painted: any;
+  (client as any).action = async (ref: any, args: any) => {
+    if (getFunctionName(ref) === "secrets:create") painted = Object.values((useInboxStore.getState() as any).secrets).find((r: any) => r.name === "vendor-key");
+    return real(ref, args);
+  };
+  created.length = 0;
+  try {
+    await act(async () => {
+      root.render(<MemoryRouter><ConvexProvider client={client}><AddSecretDialog mode={{ kind: "key" }} onClose={() => {}} onSignin={() => {}} scope={{ team: { key: "team:tA", id: "tA", name: "Alpha" }, personal: "user:u1" }} rows={[]} /></ConvexProvider></MemoryRouter>);
+    });
+    expect(document.querySelector("[data-vault-only-admins]")).not.toBeNull();
+    await act(async () => type(document.querySelector<HTMLInputElement>("[name=vault-value]")!, "zz-another-value-1234567890"));
+    await act(async () => type(document.querySelector<HTMLInputElement>("[data-vault-name]")!, "vendor-key"));
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>("[data-vault-add-submit]")!.click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const admins = { to: { admins: true }, role: "manage" };
+    expect(created[0]!.access).toEqual({ team: "none", grants: [admins] });
+    expect(painted.access.team).toBe("none");
+    expect(painted.access.grants[0]).toMatchObject(admins);
+  } finally {
+    (client as any).action = real;
+    await act(async () => root.unmount());
+    useInboxStore.setState({ teams: before.teams, secrets: (before as any).secrets } as any);
+  }
 });

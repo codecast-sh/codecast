@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { SEO_ROUTES, seoFor, SITE_URL, cardHeading, cardImagePath, isMissingMarketingPage } from "../seoRoutes";
 import { ROUTES } from "../../src/routes.manifest";
 
@@ -73,6 +75,13 @@ describe("seoRoutes", () => {
     for (const r of ROUTES.filter((r) => r.layout !== "marketing" && !r.path.includes(":"))) {
       expect(isMissingMarketingPage(`/${r.path}`), r.path).toBe(false);
     }
+  });
+
+  // The card renderer draws a plain text card when the picture is missing, so
+  // nothing else says a WebP cover went out without its JPEG copy.
+  test("every social card's picture is in the tree (WebP covers: bun scripts/capture-og-art.ts --webp)", () => {
+    const missing = SEO_ROUTES.flatMap((e) => (e.card?.art && !existsSync(join(import.meta.dir, "../..", e.card.art)) ? [`${e.path}: ${e.card.art}`] : []));
+    expect(missing).toEqual([]);
   });
 
   test("site url has no trailing slash", () => {

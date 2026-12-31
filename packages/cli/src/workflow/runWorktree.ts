@@ -16,6 +16,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { c } from "../colors.js";
 import { execFileSync, spawnSync } from "../proc.js";
+import { keepStationLogs } from "../workspace/recordHold.js";
+import type { PersistedWorkspaceState } from "../workspace/contract.js";
+import type { MadeCopy } from "./runOwnCopy.js";
 import type { WorkflowGraph, WorkflowNode } from "./types.js";
 
 const NAMES_TREE = /\$(?:worktree\b|\{worktree\})/;
@@ -52,7 +55,10 @@ export async function restoreRunTree(cwd: string, context: Record<string, string
   try {
     // A change run's stations run no dev server of their own, so its tree takes no port (ct-101923).
     const { readFrozenChange } = await import("./flowChangeFile.js");
-    const done = await restoreRunWorktree(cwd, worktree, branch, { noPorts: !!readFrozenChange(context["run_dir"]) });
+    const done = await restoreRunWorktree(cwd, worktree, branch, {
+      noPorts: !!readFrozenChange(context["run_dir"]),
+      onMade: async (copy) => (await import("./runOwnCopy.js")).markRunCopy(cwd, context["run_id"], copy),
+    });
     if (done === "restored") console.log(`${c.dim}Made worktree ${worktree} on ${branch}${c.reset}`);
     if (done === "taken") {
       const { worktreeOf } = await import("../lineTrialBranch.js");
@@ -60,10 +66,25 @@ export async function restoreRunTree(cwd: string, context: Record<string, string
       return `this run's worktree ${worktree} is gone and its branch ${branch} is checked out in ${holder ? path.basename(holder) : "another worktree"}, where a newer run of this change took it after this one ended: that run carries the change, so this one cannot go on`;
     }
   } catch (err) {
-    // The station that needs it still fails with its own error; the run is not stopped here.
-    console.error(`${c.yellow}Could not put worktree ${worktree} back on ${branch}: ${(err as Error).message}${c.reset}`);
+    const said = (err as Error).message;
+    // A tree that stands without its setup would let the station work in half an install, so the run stops here.
+    if (await standsWithoutSetup(cwd, worktree)) return `the setup of this run's worktree ${worktree} did not finish: ${said}`;
+    // The station that needs a tree that is not there still fails with its own error; the run is not stopped here.
+    console.error(`${c.yellow}Could not put worktree ${worktree} back on ${branch}: ${said}${c.reset}`);
   }
   return null;
+}
+
+async function standsWithoutSetup(cwd: string, name: string): Promise<boolean> {
+  try {
+    const repoRoot = execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const { readState } = await import("../workspace/contract.js");
+    const { ownCheckout } = await import("../worktreeLegacy.js");
+    const state = readState(repoRoot, name);
+    return !!state && setupUnfinished(state) && ownCheckout(state.path);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -80,14 +101,26 @@ export async function branchForRemovedTree(repoRoot: string, branch: string): Pr
     git("branch", branch, `${ARCHIVE_REF_PREFIX}${branch}`);
   }
   // git refuses to check a branch out again while it still lists the removed directory as its worktree.
-  git("worktree", "prune");
+  const { pruneWorktrees } = await import("../workspace/acquireLeftovers.js");
+  await pruneWorktrees(repoRoot);
   // A branch checked out in another worktree is another run's now (restoreRunTree): git would refuse it anyway.
   const { worktreeOf } = await import("../lineTrialBranch.js");
   return worktreeOf(repoRoot, branch) ? "taken" : "free";
 }
 
-/** Put the run's worktree `name` back on `branch` when its directory is gone; `cwd` is the run's checkout. */
-export async function restoreRunWorktree(cwd: string, name: string, branch: string, opts: { noPorts?: boolean } = {}): Promise<RunWorktreeRestore> {
+/**
+ * Whether a workspace's setup never came to its end, by its record. An acquire that failed or was killed leaves its tree
+ * where the machine's never-touch list covers it, a whole checkout with half an install. A record that is broken with a
+ * contract had its setup finished and failed a check after it.
+ */
+const setupUnfinished = (state: PersistedWorkspaceState | null) => state?.state === "creating" || (state?.state === "broken" && !state.contract);
+
+/**
+ * Put the run's worktree `name` back on `branch` when its directory is gone, and run the setup again in one whose setup
+ * never finished, removing nothing from it; `cwd` is the run's checkout. `onMade` gets the tree only when git made it
+ * here: another session may have made it since this looked, or an attempt before this one, and then it is "present".
+ */
+export async function restoreRunWorktree(cwd: string, name: string, branch: string, opts: { noPorts?: boolean; onMade?: (copy: MadeCopy) => Promise<void> } = {}): Promise<RunWorktreeRestore> {
   const git = (...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   // The root `cast ws path` resolves from a station's directory, so the checkout lands where it looks.
   const repoRoot = git("rev-parse", "--show-toplevel");
@@ -97,24 +130,33 @@ export async function restoreRunWorktree(cwd: string, name: string, branch: stri
     // A folder a killed `git worktree add` left is no worktree: git run in it reaches this checkout.
     const { halfMadeWorktree, ownCheckout } = await import("../worktreeLegacy.js");
     if (!ownCheckout(tree)) throw new Error(halfMadeWorktree(tree, name));
-    return "present";
+    if (!setupUnfinished(readState(repoRoot, name))) return "present";
+  } else {
+    const found = await branchForRemovedTree(repoRoot, branch);
+    if (found !== "free") return found;
   }
-  const found = await branchForRemovedTree(repoRoot, branch);
-  if (found !== "free") return found;
   // An explicit branch with no start point attaches to the branch as it stands and never takes a warm pool slot cut from main.
   const { acquireWorkspace } = await import("../workspace/lifecycle.js");
-  await acquireWorkspace(repoRoot, name, { branch, skipPool: true, ...(opts.noPorts ? { noPorts: true } : {}) });
+  // The run is already under way, so a disk short of room does not keep its own tree from coming back.
+  const { workspace, made } = await acquireWorkspace(repoRoot, name, { branch, skipPool: true, despiteDiskHold: true, ...(opts.noPorts ? { noPorts: true } : {}) });
+  if (!made) return "present";
+  await opts.onMade?.({ tree: workspace.path, made });
   return "restored";
 }
 
-/** Stop the typecheck watchers rooted in `tree` (check.ts stopWatchersIn) and give them a few seconds to exit. */
-async function stopTreeWatchers(tree: string, waitMs = 5_000): Promise<void> {
-  const { stopWatchersIn } = await import("../check.js");
-  const stopped = stopWatchersIn(tree);
-  if (!stopped.length) return;
-  console.log(`${c.dim}Stopped ${stopped.length} typecheck watcher${stopped.length === 1 ? "" : "s"} in ${path.basename(tree)}${c.reset}`);
-  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-  for (const until = Date.now() + waitMs; stopped.some((w) => alive(w.pid)) && Date.now() < until; ) await new Promise((r) => setTimeout(r, 100));
+/** Stop the typecheck watchers rooted in `tree` and give them a few seconds to exit (check.ts stopWatchersAndWait). */
+async function stopTreeWatchers(tree: string): Promise<void> {
+  const { stopWatchersAndWait } = await import("../check.js");
+  const stopped = await stopWatchersAndWait(tree);
+  if (stopped.length) console.log(`${c.dim}Stopped ${stopped.length} typecheck watcher${stopped.length === 1 ? "" : "s"} in ${path.basename(tree)}${c.reset}`);
+}
+
+/**
+ * Whether a run is over for good, so nothing will ask for its worktree again: it reached its end, and its landing step
+ * did not fail on the way there, since "Rebase and land" takes such a run up again (convex workflow_runs landAgainCore).
+ */
+export function runOver(outcome: string | undefined, outcomes: Record<string, string>): boolean {
+  return outcome === "completed" && !["ship", "merge"].some((id) => outcomes[id] !== undefined && outcomes[id] !== "success");
 }
 
 /**
@@ -130,14 +172,33 @@ async function stopTreeWatchers(tree: string, waitMs = 5_000): Promise<void> {
  * the run's task. A run waiting at a gate never gets here: its runner waits
  * with it, and a runner that dies there is resumed, restoring the tree before
  * the next station that uses it (usesRunTree).
+ * On a machine whose hold keeps every worktree, only the one this run made goes, once it is `over` for good and
+ * nothing in it is lost (runOwnCopy.ts); `tell` gets the line that says what went, or why it stays.
  */
-export async function releaseEndedRunTree(cwd: string, context: Record<string, string>): Promise<void> {
+export async function releaseEndedRunTree(cwd: string, context: Record<string, string>, opts: { over?: boolean; tell?: (text: string) => Promise<void>; checks?: Parameters<typeof import("./runOwnCopy.js").removeRunCopy>[3] } = {}): Promise<void> {
   const name = context["worktree"];
   if (!name) return;
   try {
     const repoRoot = execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     const { readState } = await import("../workspace/contract.js");
     const tree = readState(repoRoot, name)?.path ?? path.join(repoRoot, ".codecast", "worktrees", name);
+    const { heldReason } = await import("../workspace/treePolicy.js");
+    const held = heldReason(tree);
+    if (held) {
+      const { removeRunCopy, runCopyRecord } = await import("./runOwnCopy.js");
+      const runId = context["run_id"];
+      if (!opts.over || !runId || !fs.existsSync(tree) || !fs.existsSync(runCopyRecord(cwd, runId))) {
+        console.log(`${c.dim}Kept worktree ${name}: ${held}${c.reset}`);
+        return;
+      }
+      // The run's own typecheck watchers work in the tree, and would keep it.
+      await stopTreeWatchers(tree);
+      const done = (await removeRunCopy(cwd, runId, tree, opts.checks))!;
+      const text = done.removed ? done.line : done.partly ? done.why : `Kept the run's own copy ${tree}: ${done.why}. The machine: ${held}.`;
+      console.log(`${c.dim}${text}${c.reset}`);
+      await opts.tell?.(text);
+      return;
+    }
     // Nobody asks the tree's typecheck watchers again once its run is over, and each holds gigabytes of the
     // machine's typecheck budget until its 45-minute idle exit (ct-115006). Their tsc works in the tree, so they
     // go before the look at what sits in it, or they alone would keep it.
@@ -209,6 +270,7 @@ export async function freeRunPreview(cwd: string, context: Record<string, string
   if (!dir || !fs.existsSync(path.join(dir, "preview.ran"))) return false;
   const [{ LINE_TEMPLATE_FILES }, { expandScriptVars }, { lineCommandEnv }] = await Promise.all([import("./templates.js"), import("./commandStation.js"), import("../lineProfile.js")]);
   const script = `${LINE_TEMPLATE_FILES["prototype/down.sh"]}\ndir=$run_dir\nfree_preview\n[ "$freed" = true ]\n`;
+  keepStationLogs(script, dir);
   const r = spawnSync("bash", ["-c", expandScriptVars(script, context)], { cwd, env: { ...process.env, ...lineCommandEnv(context) }, encoding: "utf-8" });
   if (r.status === 0) {
     console.log(`${c.dim}Freed the run's preview${c.reset}`);

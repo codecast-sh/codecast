@@ -18,6 +18,8 @@
 //    Codex logins: tokens and quota, with their API list price as an
 //    equivalent only). The dispatcher's cap reads billed money; quota holds runs.
 
+import { recordsHoldOn, refuseNewWorkOn } from "./lib/recordsMachine";
+import { poolMasks } from "./lib/poolLogins";
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
@@ -40,6 +42,7 @@ import { proposalOptions, sameCode, sameFile, validateProposalCard, whereParts, 
 export { sameCode };
 import { validateJudgeFixCard, type JudgeFixCard } from "@codecast/shared/contracts/judgeFix";
 import { isJudgeProblem, JUDGE_CASE_SOURCE } from "@codecast/shared/contracts/judgeReview";
+import { keptForRecords } from "./lib/runMachine";
 import { cancelCore, createRunCore, isLiveRunStatus, openDecisionOf, queueRunOnDaemon, resumeRunAt, stationSession, type GateChoice } from "./workflow_runs";
 import { adoptedCategory } from "./lib/decisionCategory";
 import { askCore, finalizeAnswer, joinStack, normalizeVerdict, refreshHolder, routeFor, routeToRole, syncDecisionInbox, tellHearingRole, userMayRead, withdrawClosedProblemAsks, withdrawCore } from "./sessionDecisions";
@@ -52,6 +55,7 @@ import { failedAtStation } from "@codecast/shared/contracts/causeHistory";
 import { insertTaskComment, moveTaskStatus } from "./tasks";
 import { newLineMemo, problemSuperseded, runSuperseded, type LineMemo } from "./lib/superseded";
 import { supersededCard, type Superseded } from "@codecast/shared/contracts/superseded";
+import { shownDecisionDoc } from "./lib/limitedDoc";
 import { graphOfVersion, ownLineAfter, pinnedRowOf } from "./lib/runGraph";
 
 type Ctx = { db: any };
@@ -125,7 +129,7 @@ export async function askTrialGate(
     if (!asker) return { error: "the gate could not ask anyone: the run has no session to ask from" };
     const [first, ...rest] = args.prompt.split("\n");
     const asked = await askCore(ctx, { userId: asker.user_id }, {
-      session_id: asker.session_id,
+      session_id: String(asker._id),
       question: first.trim() || args.node_id,
       context_md: rest.join("\n").trim() || undefined,
       options: args.choices.map((c) => ({ label: stripKey(c.label), ...(c.description ? { description: c.description } : {}) })),
@@ -319,7 +323,7 @@ export async function cardBranch(ctx: Ctx, run: Doc<"workflow_runs"> | null, sou
 type CardsMemo = { projects: Map<string, Promise<Doc<"projects"> | null>>; line: LineMemo; sources: Map<string, Doc<"repo_sources"> | null> };
 const newCardsMemo = (): CardsMemo => ({ projects: new Map(), line: newLineMemo(), sources: new Map() });
 
-async function cardView(ctx: Ctx, row: Doc<"trial_cards">, rulesOf: (project: Doc<"projects"> | null) => Promise<Map<string, CardRule>>, memo: CardsMemo = newCardsMemo()) {
+async function cardView(ctx: Ctx, viewer: Id<"users">, row: Doc<"trial_cards">, rulesOf: (project: Doc<"projects"> | null) => Promise<Map<string, CardRule>>, memo: CardsMemo = newCardsMemo()) {
   const projectKey = String(row.project_id);
   if (!memo.projects.has(projectKey)) memo.projects.set(projectKey, ctx.db.get(row.project_id));
   const [task, run, project] = await Promise.all([ctx.db.get(row.task_id), ctx.db.get(row.run_id), memo.projects.get(projectKey)!]);
@@ -363,10 +367,10 @@ async function cardView(ctx: Ctx, row: Doc<"trial_cards">, rulesOf: (project: Do
   const offGate = await proposalHolds(ctx, row.decision_id);
   const live = offGate || (run && run.status === "paused" && run.gate_node_id === row.node_id);
   const mergedInto: Id<"tasks"> | null = task?.cause?.merged_into ?? null;
-  const asked = await askedOf(ctx, row, run);
+  const asked = await askedOf(ctx, row, run, viewer);
   // Who answered: the person, and the agent session that carried it when one did.
   const answered = asked?.answer
-    ? { ...asked.answer, stand_in: !!row.answer?.stand_in, via: row.answer?.via ?? asked.answer.via }
+    ? { ...asked.answer, stand_in: !!row.answer?.stand_in || asked.answer.agent_tab, via: row.answer?.via ?? asked.answer.via }
     : row.answer ? { key: row.answer.key, label: row.answer.label, note: row.answer.note, at: row.answer.at, by: String(row.answer.by), stand_in: !!row.answer.stand_in, via: row.answer.via } : null;
   const answerer: Doc<"users"> | null = answered ? await ctx.db.get(answered.by as Id<"users">) : null;
   const recorded = asked ? asked.status : row.status;
@@ -455,10 +459,10 @@ export type TrialCardView = Awaited<ReturnType<typeof cardView>>;
  * open, answered, else closed). An option's key is its gate key while the run
  * waits on it (what an answer routes by), else its number.
  */
-async function askedOf(ctx: Ctx, row: Doc<"trial_cards">, run: Doc<"workflow_runs"> | null) {
+async function askedOf(ctx: Ctx, row: Doc<"trial_cards">, run: Doc<"workflow_runs"> | null, viewer: Id<"users"> | null) {
   const d: Doc<"session_decisions"> | null = row.decision_id ? await ctx.db.get(row.decision_id) : null;
   if (!d) return null;
-  const [doc, conversation] = await Promise.all([d.doc_id ? ctx.db.get(d.doc_id) : null, ctx.db.get(d.conversation_id)]);
+  const [doc, conversation] = await Promise.all([shownDecisionDoc(ctx, d, viewer), ctx.db.get(d.conversation_id)]);
   const onIt = !!run && String(run.gate_decision_id ?? "") === String(d._id);
   // A person's answer an agent carried names that session.
   const viaConv: Doc<"conversations"> | null = d.answered_by?.via ? await ctx.db.get(d.answered_by.via) : null;
@@ -469,10 +473,10 @@ async function askedOf(ctx: Ctx, row: Doc<"trial_cards">, run: Doc<"workflow_run
   return {
     question: d.question,
     context_md: d.context_md,
-    doc_md: (doc?.content as string | undefined) ?? undefined,
+    doc_md: doc?.content ?? undefined,
     options,
     status: d.status === "pending" ? "waiting" as const : d.status === "answered" ? "answered" as const : "closed" as const,
-    answer: d.status === "answered" ? { key: chosen?.key ?? "", label: chosen?.label ?? d.answer_text ?? "", note: chosen ? d.answer_text : undefined, at: d.resolved_at ?? d.created_at, by: String(d.resolved_by ?? d.user_id), via: viaShort ?? undefined } : undefined,
+    answer: d.status === "answered" ? { key: chosen?.key ?? "", label: chosen?.label ?? d.answer_text ?? "", note: chosen ? d.answer_text : undefined, at: d.resolved_at ?? d.created_at, by: String(d.resolved_by ?? d.user_id), via: viaShort ?? undefined, agent_tab: d.answered_by?.agent_tab === true } : undefined,
     decision: {
       _id: d._id,
       short_id: d.short_id ?? null,
@@ -580,7 +584,7 @@ export const cards = query({
       }
       if (!allowed.get(key)) continue;
       // One card whose rows are malformed is left out, never the whole list.
-      try { out.push(await cardView(ctx, row, rulesOf, memo)); } catch (e) { console.error(`lineTrial.cards: left out ${row.short_id}:`, e); }
+      try { out.push(await cardView(ctx, userId, row, rulesOf, memo)); } catch (e) { console.error(`lineTrial.cards: left out ${row.short_id}:`, e); }
     }
     // Where each problem's fix lives, from its newest proposal (a change card's own proposal was answered before it).
     const whereByTask = new Map<string, string[]>();
@@ -778,14 +782,18 @@ export type TrialQuota = {
   resets_at: number | null;
 };
 
-/** Each subscription account the trial's runs use: the account each runner machine's sessions launch on, per provider the runs used. */
-export async function trialQuota(ctx: Ctx, project: Doc<"projects">, devices: readonly string[], providers: readonly string[], now: number): Promise<TrialQuota[]> {
+/** Each subscription account the trial's runs use: the account each runner machine's sessions launch on, per provider the runs used.
+ *  The account's own name (a login address when it has no other) goes only to `viewerId` when that is the person who turned
+ *  the trial on. Everyone else, and every text a pass stores (the quota hold), gets the device (the provider is its own field). */
+export async function trialQuota(ctx: Ctx, project: Doc<"projects">, devices: readonly string[], providers: readonly string[], now: number, viewerId: Id<"users"> | null = null): Promise<TrialQuota[]> {
   const by = project.line_trial?.by;
   if (!by) return [];
+  const ownLogin = viewerId != null && String(viewerId) === String(by);
   const out: TrialQuota[] = [];
   for (const device of devices) {
     const row: Doc<"devices"> | null = await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", by).eq("device_id", device)).first();
     if (!row) continue;
+    const masks = await poolMasks(ctx, viewerId); // a pooled copy is named for its sharer when they hide the login
     for (const provider of providers.length ? providers : ["claude"]) {
       const accounts = provider === "codex" ? row.codex_accounts : row.cc_accounts;
       if (!accounts) continue;
@@ -795,7 +803,7 @@ export async function trialQuota(ctx: Ctx, project: Doc<"projects">, devices: re
       out.push({
         device: row.label || device,
         provider: provider as "claude" | "codex",
-        account: profile?.name ?? fleet.email ?? "unknown",
+        account: ownLogin ? masks.name(profile?.name, row.device_id) ?? masks.email(fleet.email) ?? "unknown" : `the ${row.label || device} account`,
         percent: worstUsagePercent(usage, now),
         windows: usage ? labeledUsageWindows(usage).map((w) => ({ label: w.label, percent: livePercent(w, now), ...(w.resets_at ? { resets_at: w.resets_at } : {}) })) : [],
         fetched_at: usage?.fetched_at ?? null,
@@ -979,7 +987,7 @@ export const spend = query({
     if (!project || !(await canAccessProject(ctx, userId, project))) throw new Error(`No project "${args.project}" in this workspace`);
     if (!project.line_trial) throw new Error(`${project.title} is not a trial project`);
     const s = await trialSpend(ctx, project);
-    return { _id: project._id, ...s, cap_usd: project.line_trial.dispatch?.cap_usd ?? null, quota: await trialQuota(ctx, project, s.subscription.devices, s.subscription.providers, s.at) };
+    return { _id: project._id, ...s, cap_usd: project.line_trial.dispatch?.cap_usd ?? null, quota: await trialQuota(ctx, project, s.subscription.devices, s.subscription.providers, s.at, userId) };
   },
 });
 
@@ -1076,7 +1084,7 @@ export const runTarget = query({
     const { userId } = await scopeOf(ctx, args);
     const task = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", args.task.trim())).first();
     const project = await trialProjectOf(ctx, task);
-    if (!task || !project || !(await canAccessProject(ctx, userId, project))) throw new Error(`${args.task} is not a problem in a trial project`);
+    if (!task || !project || !(await canAccessProject(ctx, userId, project)) || !(await (await accessJudgeFor(ctx, userId))("tasks", task))) throw new Error(`${args.task} is not a problem in a trial project`);
     const current = task.workflow_run_id ? await ctx.db.get(task.workflow_run_id) : null;
     const live = current && (current.status === "running" || current.status === "paused") ? current._id : null;
     const running = await runningIn(ctx, project);
@@ -1094,7 +1102,7 @@ export const runTarget = query({
  * as a gate's answer ("S" or "S: note") and follows that edge; the card keeps
  * what was chosen, by whom and when, whatever the run does next.
  */
-export async function answerTrialCardCore(ctx: Ctx, userId: Id<"users">, ref: string, key: string, note: string | undefined, now = Date.now(), standIn = false, via?: string) {
+export async function answerTrialCardCore(ctx: Ctx, userId: Id<"users">, ref: string, key: string, note: string | undefined, now = Date.now(), standIn = false, via?: string, agentTab = false, signedIn = false) {
   const row: Doc<"trial_cards"> | null =
     (await ctx.db.query("trial_cards").withIndex("by_short_id", (q: any) => q.eq("short_id", ref)).first()) ??
     (ctx.db.normalizeId("trial_cards", ref) ? await ctx.db.get(ctx.db.normalizeId("trial_cards", ref)) : null);
@@ -1102,7 +1110,7 @@ export async function answerTrialCardCore(ctx: Ctx, userId: Id<"users">, ref: st
   if (!row || !project || !(await canAccessProject(ctx, userId, project))) throw new Error("Trial card not found");
   if (row.status !== "waiting") throw new Error(`${row.short_id} is already ${row.status}`);
   if (await staleGateOf(ctx, row, await ctx.db.get(row.run_id))) throw new Error(`${row.short_id} waits at ${row.node_id}, a step its flow no longer has: pick the run up with cast flow trial rerun <task> --reask --at <station>`);
-  if (row.decision_id) return answerTrialDecision(ctx, userId, row, key, note, now, standIn, via);
+  if (row.decision_id) return answerTrialDecision(ctx, userId, row, key, note, now, standIn, via, agentTab, signedIn);
   // A proposal's answer is recorded in the words the card showed, whatever labels its run's graph gave the gate.
   const options = row.kind === "gate" && row.proposal ? proposalOptions(row.options ?? []) : row.options ?? [];
   const option = options.find((o) => o.key.toUpperCase() === key.trim().toUpperCase());
@@ -1124,7 +1132,7 @@ export async function answerTrialCardCore(ctx: Ctx, userId: Id<"users">, ref: st
  * takes, which hands the run its edge. Only a stand-in is noted on the row,
  * since the decision does not say an agent gave it.
  */
-async function answerTrialDecision(ctx: Ctx, userId: Id<"users">, row: Doc<"trial_cards">, key: string, note: string | undefined, now: number, standIn: boolean, via?: string) {
+async function answerTrialDecision(ctx: Ctx, userId: Id<"users">, row: Doc<"trial_cards">, key: string, note: string | undefined, now: number, standIn: boolean, via?: string, agentTab = false, signedIn = false) {
   const decision: Doc<"session_decisions"> | null = await ctx.db.get(row.decision_id!);
   if (!decision || decision.status !== "pending") throw new Error(`${row.short_id} is already ${decision?.status ?? "gone"}`);
   if (!(await userMayRead(ctx, userId, decision as any))) throw new Error("Trial card not found");
@@ -1148,7 +1156,7 @@ async function answerTrialDecision(ctx: Ctx, userId: Id<"users">, row: Doc<"tria
     ? { status: "answered", answer_index: index, ...(text ? { answer_text: text } : {}) }
     : { status: "answered", answer_text: text ? `${k}: ${text}` : k });
   if ("error" in verdict) throw new Error(verdict.error);
-  await finalizeAnswer(ctx, decision as any, verdict, { kind: "user", id: String(userId), user_id: userId }, { deliver: false, now });
+  await finalizeAnswer(ctx, decision as any, verdict, { kind: "user", id: String(userId), user_id: userId, signed_in: signedIn, ...(agentTab ? { agent_tab: true } : {}) }, { deliver: false, now });
   const label = option?.label ?? k;
   if (standIn) await ctx.db.patch(row._id, { answer: { key: option ? keys[index] : k, label, ...(text ? { note: text } : {}), by: userId, at: now, stand_in: true, ...(via ? { via } : {}) } });
   return { short_id: row.short_id, answer: label };
@@ -1179,7 +1187,7 @@ export const markStandIns = internalMutation({
       let answer = row.answer;
       if (!answer && row.decision_id) {
         const run: Doc<"workflow_runs"> | null = await ctx.db.get(row.run_id);
-        const asked = await askedOf(ctx, row, run);
+        const asked = await askedOf(ctx, row, run, null);
         if (asked?.answer) answer = { key: asked.answer.key, label: asked.answer.label, ...(asked.answer.note ? { note: asked.answer.note } : {}), at: asked.answer.at, by: asked.answer.by as Id<"users"> };
       }
       if (!answer) continue;
@@ -1203,7 +1211,7 @@ export const answer = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
-    return answerTrialCardCore(ctx, userId, args.card, args.key, args.note, Date.now(), !!args.agent);
+    return answerTrialCardCore(ctx, userId, args.card, args.key, args.note, Date.now(), !!args.agent, undefined, !!args.agent, true);
   },
 });
 
@@ -1628,8 +1636,10 @@ export const runsForCli = query({
     const project = await resolveWorkspaceProject(ctx, workspaceKey, args.project);
     if (!project || !(await canAccessProject(ctx, userId, project)) || !project.line_trial) throw new Error(`No trial project "${args.project}" in this workspace`);
     const tasks: Doc<"tasks">[] = await ctx.db.query("tasks").withIndex("by_project_id", (q: any) => q.eq("project_id", project._id)).collect();
+    const mayRead = await accessJudgeFor(ctx, userId);
     const out = [];
     for (const task of tasks) {
+      if (!(await mayRead("tasks", task))) continue;
       const run: Doc<"workflow_runs"> | null = task.workflow_run_id ? await ctx.db.get(task.workflow_run_id) : null;
       if (!run) continue;
       out.push({ task: task.short_id, title: task.title, run_id: run._id, status: run.status, node: run.current_node_id ?? null, fail_reason: run.status === "failed" ? run.fail_reason ?? null : null, lost_at_gate: isTerminalTaskStatus(task.status) ? null : await gateLossOf(ctx, run), runner_device: run.runner_device ?? null, updated_at: run.updated_at ?? run.created_at });
@@ -1645,7 +1655,9 @@ export const runsForCli = query({
  * from (cli daemonGraph.ts), so the run proves against unfixed code with the
  * stations as they are now.
  */
-async function queueTrialRun(ctx: Ctx, userId: Id<"users">, task: Doc<"tasks">, like: Doc<"workflow_runs">, device: string, now: number): Promise<Id<"workflow_runs">> {
+export async function queueTrialRun(ctx: Ctx, userId: Id<"users">, task: Doc<"tasks">, like: Doc<"workflow_runs">, device: string, now: number): Promise<Id<"workflow_runs">> {
+  // A new run: none on a machine reserved for its records (lib/recordsMachine).
+  await refuseNewWorkOn(ctx as any, userId, device, task.short_id);
   const { run_id } = await createRunCore(ctx as any, userId, {
     workflow_name: like.workflow_name ?? "workflow",
     ...(like.workflow_id ? { workflow_id: like.workflow_id } : {}),
@@ -1741,7 +1753,10 @@ async function endOrphaned(ctx: Ctx, orphaned: Array<{ task: Doc<"tasks">; run: 
 export async function dispatchPass(ctx: Ctx, project: Doc<"projects">, now: number, dry = false) {
   const dispatch = project.line_trial?.dispatch;
   if (!dispatch) throw new Error(`${project.title} does not dispatch: cast flow trial dispatch on --project "${project.title}" --cap <usd>`);
-  const { due, running, like, lost, orphaned } = await dueProblems(ctx, project);
+  const { due, running, like, lost: died, orphaned } = await dueProblems(ctx, project);
+  // A run whose machine is kept for its records waits there (resumeRunAt refuses it) and takes no other's place.
+  const lost: typeof died = [];
+  for (const l of died) if (!(await keptForRecords(ctx, l.run.user_id, l.run.runner_device!))) lost.push(l);
   const ended = dry ? orphaned.map((o) => o.task.short_id) : await endOrphaned(ctx, orphaned, now);
   const devices = Object.values(like).flatMap((r) => (r?.runner_device ? [r.runner_device] : []));
   const { spend, perRun, room, runsLeft, quota, quotaHold: waitQuota } = await trialRoom(ctx, project, now, running, devices);
@@ -1760,11 +1775,15 @@ export async function dispatchPass(ctx: Ctx, project: Doc<"projects">, now: numb
   const gathering: string[] = [];
   if (!dry) for (const w of waits.slice(0, g)) gathering.push((await answerTrialCardCore(ctx, project.line_trial!.by, w.short_id, "R", GATHER_NOTE, now, true)).short_id);
   // Each problem starts its own route's graph, copied from that route's newest run with a machine.
-  const startable = due.filter((d) => like[d.route]);
+  // A route whose machine is kept for its records waits; the other starts as usual.
+  const closed: Partial<Record<DueProblem["route"], string | null>> = {};
+  for (const route of new Set(due.map((d) => d.route))) closed[route] = await recordsHoldOn(ctx, project.line_trial!.by, like[route]?.runner_device);
+  const startable = due.filter((d) => like[d.route] && !closed[d.route]);
   const n = Math.max(0, Math.min(slots - r - g, startable.length, affordable - r - g, runsLeft));
   let held: string | undefined;
   const unstarted = [...new Set(due.filter((d) => !like[d.route]).map((d) => d.route))];
   if (unstarted.length) held = `no earlier ${unstarted.map((r) => (r === "judge" ? "judge-route" : "product")).join(" or ")} run names a machine: start one with cast flow trial run`;
+  else if (Object.values(closed).some(Boolean)) held = [...new Set(Object.values(closed).filter(Boolean))].join("; ");
   else if (waitQuota && (startable.length || lost.length || waits.length)) held = waitQuota;
   else if (startable.length > n && n === runsLeft) held = `${spend.runs} of ${dispatch.max_runs} runs used: the trial starts no more`;
   else if (startable.length > n && n < slots) held = capHold(spend.billed.usd, dispatch.cap_usd, perRun);
@@ -2096,7 +2115,7 @@ export const rebuildForCli = mutation({
     const graph = current && current.workflow_id !== run.workflow_id ? { workflow_id: current.workflow_id, workflow_name: current.workflow_name } : {};
     await restartRunFresh(ctx, run._id, graph, args.from ?? "fresh", now);
     await ctx.db.patch(row._id, { rebuild_at: now, updated_at: now });
-    await queueRunOnDaemon(ctx as any, userId, run._id, { device: run.runner_device, now });
+    await queueRunOnDaemon(ctx as any, userId, run._id, { device: run.runner_device, now, existingRun: true });
     return { short_id: row.short_id, run_id: run._id, stale: stale.detail };
   },
 });

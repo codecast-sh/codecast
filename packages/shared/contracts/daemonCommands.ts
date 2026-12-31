@@ -323,6 +323,25 @@ export const DAEMON_COMMANDS = [
   // missing?, reason }. Old daemons: "Unknown command" (the requester
   // regenerates the transcript from the export).
   "export_session",
+  // A cloud or shared Linux machine asked one of the owner's online desktops
+  // to open a Tailscale-bound direct proxy to its real Chrome bridge. args:
+  // { requester_device_id, token_hash, tailnet: { ip, name }, conversation_id? }.
+  // The raw token never touches Convex. Old daemons: "Unknown command".
+  "peer_browser_link",
+  // A cloud or shared Linux machine asked one of the owner's online desktops
+  // to run a validated page-driving `cast browser` verb in its real Chrome
+  // (fallback when neither SSH nor same-user Tailscale connects them). args:
+  // { requester_device_id, argv, conversation_id?, session_key? }.
+  // Old daemons: "Unknown command".
+  "peer_browser_exec",
+  // The new-session picker listing the folders of THIS machine from another of
+  // the person's machines (contracts/browseFolders.ts). Read-only: directory
+  // names under a path, or folders whose name holds a text. args: { op:
+  // "dirs", folder, hidden? } | { op: "find", q }. Result JSON: what the
+  // loopback /fs/dirs and /fs/find answer. The row's args, result and error
+  // are blanked a minute after it was asked. Old daemons: "Unknown command"
+  // (the picker says it cannot list folders there).
+  "browse_folders",
 ] as const;
 
 /** Commands that start or continue agent work. Sent with no target, they are

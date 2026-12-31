@@ -1,3 +1,4 @@
+import { personNamer } from "./lib/personNaming";
 import { v } from "convex/values";
 import { mutation, query } from "./functions";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -29,18 +30,34 @@ export async function ownMod(ctx: any, userId: Id<"users">, name: string) {
   return await ctx.db.query("mods").withIndex("by_user_name", (q: any) => q.eq("user_id", userId).eq("name", name)).first();
 }
 
+/**
+ * The team a mod is shared with, while its author is on that team. The author alone writes the mod's code, its secrets
+ * and its local half, so once they leave the team stops running it; it is theirs, and a member who wants it publishes
+ * their own copy. Every reader of a shared mod asks here.
+ */
+export async function sharedTeamOf(ctx: any, mod: any): Promise<Id<"teams"> | null> {
+  return mod?.shared && mod.team_id && (await isTeamMember(ctx, mod.user_id, mod.team_id)) ? mod.team_id : null;
+}
+
+/** The mods shared with a team, by authors who are on it. */
+export async function modsSharedWith(ctx: any, teamId: Id<"teams">): Promise<any[]> {
+  const rows: any[] = (await ctx.db.query("mods").withIndex("by_team_id", (q: any) => q.eq("team_id", teamId)).collect()).filter((r: any) => r.shared);
+  const stands = await Promise.all(rows.map((r) => sharedTeamOf(ctx, r)));
+  return rows.filter((_, i) => stands[i]);
+}
+
 /** A team's shared mods other members wrote, when the viewer belongs to it: what a member runs beside their own. */
 export async function teamSharedMods(ctx: any, userId: Id<"users">, teamId: Id<"teams"> | undefined) {
   if (!teamId || !(await isTeamMember(ctx, userId, teamId))) return [];
-  const rows = await ctx.db.query("mods").withIndex("by_team_id", (q: any) => q.eq("team_id", teamId)).collect();
-  return rows.filter((r: any) => r.shared && String(r.user_id) !== String(userId));
+  return (await modsSharedWith(ctx, teamId)).filter((r) => String(r.user_id) !== String(userId));
 }
 
 /** The author, or a member of the team the mod is shared with: who may read its local half's values and call into it. */
 export async function reachesMod(ctx: any, userId: Id<"users">, mod: any): Promise<boolean> {
   if (!mod) return false;
   if (String(mod.user_id) === String(userId)) return true;
-  return !!mod.shared && !!mod.team_id && (await isTeamMember(ctx, userId, mod.team_id));
+  const team = await sharedTeamOf(ctx, mod);
+  return !!team && (await isTeamMember(ctx, userId, team));
 }
 
 /** The daemon's view: every enabled mod of this user with a local half. */
@@ -147,7 +164,8 @@ export const cliPendingCall = query({
 async function callerOf(ctx: any, call: any): Promise<{ id: string; name?: string; email?: string; is_author: boolean }> {
   const id = call.caller_id ?? call.user_id;
   const user = await ctx.db.get(id);
-  return { id: String(id), ...(user?.name ? { name: user.name } : {}), ...(user?.email ? { email: user.email } : {}), is_author: String(id) === String(call.user_id) };
+  const email = await personNamer(ctx, call.user_id).address(user); // told to the author's machine: only what the author may read
+  return { id: String(id), ...(user?.name ? { name: user.name } : {}), ...(email ? { email } : {}), is_author: String(id) === String(call.user_id) };
 }
 
 export const cliClaimCalls = mutation({

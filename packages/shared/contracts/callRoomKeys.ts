@@ -30,6 +30,10 @@ export const CALL_KNOCK_TTL_MS = 45_000;
 // the key length cap below.
 import { MAX_DM_MEMBERS } from "../chat/dm";
 export const MAX_ROOM_MEMBERS = MAX_DM_MEMBERS;
+
+/** How many rooms one occupancy read answers for (calls.getRoomOccupancy).
+ *  Keys past it are dropped, so a caller puts the rooms it must know first. */
+export const MAX_OCCUPANCY_ROOMS = 50;
 export const CHANNEL_HUDDLE_WARNING_SIZE = 7;
 
 export function channelHuddleMemberIds(

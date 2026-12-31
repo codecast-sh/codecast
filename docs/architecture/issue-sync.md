@@ -28,6 +28,7 @@ external: {
   remote_updated_at: number,   // provider updatedAt of the last inbound we applied
   synced_at: number,           // when we last touched the provider in either direction
   field_ts?: Record<string, number>, // S3: last LOCAL write time per synced field
+  held_fields?: string[],      // S5: fields edited while the task was outside its issue's workspace
   assignee_label?: string,     // provider assignee display when unmapped to a user
   state_name?: string,         // provider state name as last seen (Linear only)
   last_error?: string,
@@ -219,6 +220,17 @@ the same issue again does not bump `updated_at` or push the row through the
 sync log. `external.last_error` is the last push's verdict and only the next
 push clears it; an inbound never does.
 
+GitHub's events can arrive out of order: sent again by hand, or held back
+while the backend was full. One older than `external.remote_updated_at` moves
+no field and starts no session, but is still told (its feed row and trigger).
+So that this holds, a GitHub event that changes no fact but is newer writes its
+time to `external`, without moving the task's `updated_at`. A comment keeps the
+time of its text the same way (`task_comments.external.updated_at`).
+
+A field in `external.held_fields` (S5) is ours until it is sent: no inbound
+event or reconcile writes it, whatever its time. The other fields, and inbound
+comments, keep following the issue.
+
 ## S4. Echo and loop prevention
 
 ![Inbound webhooks and the 15 minute reconcile go through applyRemote, which never pushes; local edits go through patchTask, which schedules pushTask; the echo of our own push writes nothing](../diagrams/issue-sync-loop.svg)
@@ -265,6 +277,24 @@ loads the task and its connection, and issues one provider write per call:
 - GitHub: `PATCH /repos/{repo}/issues/{n}` with title, body, state,
   state_reason, labels, assignees.
 
+A push follows the task's workspace. Every push asks one check where it reads
+the content (`lib/issueSyncAccess.taskMaySync`): the task's `workspace` must be
+its source's, or, when it has no source, that of the connection the push would
+go through: the team's key for a team's connection, the owner's for a personal
+one. `team_id` only routes, so it never decides this. A missing or unknown
+workspace, or no connection, is a no.
+
+- A new task is not created at the provider, and a comment is skipped. Neither
+  is queued, so nothing is replayed later.
+- A field push is held: the names of its fields, never their values, go to
+  `external.held_fields` (`issuePush.hold`), and inbound leaves them alone (S3).
+- When the task's workspace changes (`lib/access.tasksMoved`, from a session's
+  visibility and from the `teamScopeSweep` repair) and it is back where it
+  syncs, `issuePush.resume` pushes the held fields once, as they stand then.
+  Ours wins over what the provider did to them meanwhile.
+- A completed push takes its fields off the list. One that fails leaves them,
+  and the next push of the task carries them too.
+
 `issueSync.pushComment` posts one comment (`commentCreate` or
 `POST /issues/{n}/comments`) and writes the id back.
 
@@ -295,7 +325,7 @@ nothing about whose pair is newer, so an expired claimant's late success is
 refused like its late failure. A refused write never hands out the pair it
 fetched: the caller waits for the current owner's write and returns what the
 row holds then, and a disconnected connection yields no credentials at all.
-GitHub via `githubApp.getInstallationToken` for the installation covering
+GitHub via `getInstallationToken` (`lib/githubAppToken.ts`) for the installation covering
 the repo. The reconcile retries parked sources every tick, and a successful
 sync flips a parked source back to active.
 
@@ -427,6 +457,53 @@ sync now, delegation settings. The import picker lists the team's
 installations and the reader's own. The OAuth confirm step
 (`confirmConnection`) runs from this page when the callback lands with a
 `#confirm=` fragment.
+
+### S9.1 The issue as its tracker's link
+
+One link draws an issue wherever it appears: the tracker's own logo and the
+issue's name, opening the issue in its tracker (web `components/tasks/IssueLink`,
+the phone's `components/tasks/IssueLink`). A synced task wears it on its page
+and rows (`TaskIssueLink`; on the phone, under the title of the task screen), and an address in a
+message becomes it.
+
+- **Logos** are single-colour svg paths in `shared/render/trackerMarks.ts`
+  (GitHub, Linear, Jira and Basecamp from simple-icons, CC0; Kaneo from its own
+  repository, MIT), drawn in the app's accent by web (`lib/trackerGlyph`, which
+  is also what `APP_LOOK` hands the integrations page) and by the phone
+  (`TrackerMark`). An unknown provider keeps the plug.
+- **An address** is read by `shared/contracts/issueLinks.parseIssueLink`, from
+  the text alone: no fetch, no lookup on the server. It reads GitHub
+  `/<owner>/<repo>/issues/<n>` (`owner/repo#n`), Linear `/<workspace>/issue/<KEY-n>[/slug]`
+  (`KEY-n`), Jira `<site>.atlassian.net/browse/<KEY-n>`, the board or backlog
+  with `selectedIssue=KEY-n`, the issue's page under its project
+  (`/jira/software/c/projects/PROJ/issues/PROJ-7`, `/jira/core/projects/...`) and a
+  service desk queue (`/jira/servicedesk/projects/SD/queues/custom/1/SD-12`),
+  all `KEY-n`; a final `KEY-n` is read only under `issues` or `queues` of a
+  path whose project key is the issue's own. And Basecamp `3.basecamp.com`
+  to-dos and cards (the words "To-do" and "Card": an id says nothing to a
+  person). https only, the host exactly, no userinfo, no port, nothing
+  percent-encoded; anything else is null and stays a plain link. A comment
+  anchor still opens the exact place. A self-hosted Jira or Basecamp cannot be
+  told from any other site, so it stays plain.
+- **Kaneo** has no address form to read: `external.url` is empty (S13), so a
+  Kaneo task shows its mark and identifier and is not a link, and a Kaneo
+  address typed into a message is a plain link.
+- **In a message** a bare address (alone on its line or in a sentence) is the
+  link with its name; a named link `[text](address)` keeps whatever its text
+  holds (code, bold, an image) with the logo in front, unless the text is
+  itself the name or address of some other issue (`namesAnotherIssue`): then the
+  link reads as the issue it opens. The address is read before the words, so a
+  Jira `SD-12` never opens our decision of that id. On web it is a reference
+  in running text (the `prose` variant of `IssueLink`, drawn with the other
+  references' `entity-ref--flow`): it wraps with its sentence, takes the size
+  and weight of the words around it, and goes quiet in minimal style as a pull
+  request link does. The bordered chip stays for a task's surfaces. A label of
+  nodes names its tracker once in a hidden word, a label of words in the
+  link's `aria-label`; on the phone the link's plain words are what a screen
+  reader says after the tracker. It is never a preview card. Pull requests and commits keep
+  their own pills. Copying a link that reads as the issue's name gives the
+  address (`data-copy-ref` on web), copying one with the author's words gives
+  the words, and on the phone a long press offers Copy link.
 
 ## S10. CLI
 

@@ -44,10 +44,10 @@ export function line(s: Setup, waiting: Array<{ holder: string; since: number; n
   return { asks, reads };
 }
 /** A mate's own station after the holder pushed: it finds its trailer on main before asking the line. */
-export async function mateLands(s: Setup, m: { run: string; sha: string }) {
+export async function mateLands(s: Setup, m: { run: string; sha: string }, args: Parameters<Setup["land"]>[1] = fast) {
   s.git(s.work, "fetch", "-q", "origin", `refs/heads/land/${m.run}`);
   const runDir = join(s.root, `run-${m.run}`);
   mkdirSync(runDir, { recursive: true });
-  return s.land(m.sha, { ...fast, runId: m.run, runDir });
+  return s.land(m.sha, { ...args, runId: m.run, runDir });
 }
 export const subjects = (s: Setup, range: string) => s.git(s.work, "log", "--reverse", "--format=%s", range).split("\n").filter(Boolean);

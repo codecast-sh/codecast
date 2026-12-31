@@ -1,12 +1,13 @@
 import { mutation, query, internalAction, internalQuery, internalMutation } from "./functions";
 import { v } from "convex/values";
-import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
+import { githubTokenFor } from "./lib/sealedPlaces";
 import { Id } from "./_generated/dataModel";
 import { internal, api } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { canAccessConversation, canAccessCommit, makePermanent, temporaryRowOf } from "./lib/access";
 import { isConversationTeamVisible } from "./privacy";
 import { markCommitDirty } from "./lib/changesDirty";
+import { PAGE_BYTES, finderWithin } from "./lib/commitRows";
 import { verifyApiToken } from "./apiTokens";
 import { extractRepoFromRemoteUrl, normalizeRepository } from "@codecast/shared/contracts";
 import { commitCarriesDiffs } from "@codecast/shared/contracts/commitDiffs";
@@ -78,7 +79,7 @@ export const addCommit = mutation({
         if (conversation.team_id && await isConversationTeamVisible(ctx, conversation)) {
           await ctx.scheduler.runAfter(0, internal.teamActivity.recordTeamActivity, {
             team_id: conversation.team_id,
-            actor_user_id: conversation.user_id,
+            actor_user_id: userId,
             event_type: "commit_pushed" as const,
             title: args.message.split('\n')[0],
             description: args.repository,
@@ -92,10 +93,12 @@ export const addCommit = mutation({
           });
         }
 
-        await ctx.scheduler.runAfter(0, internal.sessionInsights.generateSessionInsight, {
-          conversation_id: args.conversation_id,
-          reason: "commit",
-        });
+        if (!(await ctx.runQuery(internal.jobLag.optionalWorkSkipped, {}))) {
+          await ctx.scheduler.runAfter(0, internal.sessionInsights.generateSessionInsight, {
+            conversation_id: args.conversation_id,
+            reason: "commit",
+          });
+        }
       }
     }
 
@@ -139,11 +142,12 @@ export const linkCommitToSession = mutation({
       throw new Error("No access to that conversation");
     }
 
-    const commit = await ctx.db
-      .query("commits")
-      .withIndex("by_sha", (q) => q.eq("sha", args.commit_sha))
-      .first();
-
+    // Linking a commit lets the session's readers read it, so the caller must
+    // already read it. One they cannot read answers like one that is not there.
+    const commit = await finderWithin(PAGE_BYTES)(
+      ctx.db.query("commits").withIndex("by_sha", (q) => q.eq("sha", args.commit_sha)),
+      (c) => canAccessCommit(ctx, userId, c),
+    );
     if (!commit) {
       throw new Error(`Commit with sha ${args.commit_sha} not found`);
     }
@@ -173,22 +177,26 @@ export const linkCommitToSession = mutation({
 // be attributed and are withheld (fail closed). Giving `commits` an owner
 // column is the real fix; until then these read as "signed in, and either the
 // row is yours by conversation or it is not served".
+// The author's address stays in the row (git history holds it too) and is not in any answer: no screen draws it, and
+// a teammate who hides theirs must not read it here (#602).
+const withoutAddress = <T extends { author_email?: string }>({ author_email: _address, ...rest }: T): Omit<T, "author_email"> => rest;
+
 export async function accessibleCommits<
-  T extends { conversation_id?: Id<"conversations">; team_id?: Id<"teams"> },
+  T extends { conversation_id?: Id<"conversations">; team_id?: Id<"teams">; author_email?: string },
 >(
   ctx: Parameters<typeof canAccessCommit>[0],
   userId: Id<"users">,
   commits: T[],
-): Promise<T[]> {
+): Promise<Omit<T, "author_email">[]> {
   // A repository's commits arrive in long runs that share one session or one
   // team, so the verdict is cached per provenance pair instead of being derived
   // again for every row.
   const verdict = new Map<string, boolean>();
-  const out: T[] = [];
+  const out: Omit<T, "author_email">[] = [];
   for (const c of commits) {
     const key = `${c.conversation_id ?? ""}|${c.team_id ?? ""}`;
     if (!verdict.has(key)) verdict.set(key, await canAccessCommit(ctx, userId, c));
-    if (verdict.get(key)) out.push(c);
+    if (verdict.get(key)) out.push(withoutAddress(c));
   }
   return out;
 }
@@ -210,7 +218,7 @@ export const getCommitsForConversation = query({
       )
       .collect();
 
-    return commits.sort((a, b) => b.timestamp - a.timestamp);
+    return commits.sort((a, b) => b.timestamp - a.timestamp).map(withoutAddress);
   },
 });
 

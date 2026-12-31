@@ -46,8 +46,8 @@ describe("projectPathRepairNeeded", () => {
 // the checkout under a hash, every other layout names the folder.
 describe("managedWorktreeName", () => {
   test("codex worktrees are named by their hash, not the repeated repo folder", () => {
-    expect(managedWorktreeName("/Users/d/.codex/worktrees/c636/littlebird")).toBe("c636");
-    expect(managedWorktreeName("/Users/d/.codex/worktrees/c636/littlebird/backend")).toBe("c636");
+    expect(managedWorktreeName("/Users/d/.codex/worktrees/c636/meadowlark")).toBe("c636");
+    expect(managedWorktreeName("/Users/d/.codex/worktrees/c636/meadowlark/backend")).toBe("c636");
   });
 
   test("checkout-local layouts are named by the worktree folder", () => {

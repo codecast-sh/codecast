@@ -1,0 +1,26 @@
+{
+  "name": "title trigger-merge-by-id",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:trigger-merge-by-id"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "title:trigger-merge-by-id",
+    "title": "title trigger-merge-by-id"
+  },
+  "asOf": "2026-01-15T14:00:00.000Z",
+  "trigger": {
+    "type": "title"
+  },
+  "meta": {
+    "surface": "title",
+    "visibility": "public",
+    "snapshot": "fixtures/title/trigger-merge-by-id.json"
+  },
+  "judge": "the title names the invoice PDF template or the move to it, and carries no task, plan, session, decision or pull request id",
+  "notes": null,
+  "tags": [],
+  "id": "5cd52d77-8055-512b-8e48-f1d8e74bf2e2",
+  "createdAt": "2026-12-29T18:30:00.000Z"
+}

@@ -3,6 +3,7 @@
 // visitor between the two pages. /login sends a token holder back here, so
 // this page waits for the token to settle and leaves for /login exactly once
 // when it is cleared. Prod saw the ping-pong run ~50 round trips a second.
+import "fake-indexeddb/auto";
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import * as React from "react";
@@ -127,4 +128,24 @@ test("a registered request shows the network it came from, and a used one cannot
   buttons.forEach((b) => b.dispatchEvent(new window.MouseEvent("click", { bubbles: true })));
   await flush();
   expect(minted).toBe(0);
+}, 60000);
+
+test("signing in as the person the device belongs to is a sign-out this person asked for", async () => {
+  const { authPrincipal } = await import("../../../lib/authPrincipal");
+  const { askedToSignOut } = await import("../../../lib/signedOutMark");
+  auth = { isAuthenticated: true, isLoading: false };
+  requestInfo = { email: "other@dev.test", device_name: "build-box", created_at: Date.now(), expires_at: Date.now() + 300_000, used: false };
+  window.history.replaceState(null, "", "/auth/cli?nonce=n1&port=4242&enroll=e1");
+  const current = authPrincipal.current;
+  authPrincipal.current = () => "u1";
+  try {
+    await render();
+    await flush();
+    const button = [...document.querySelectorAll("button")].find((b) => b.textContent === "Sign in as other@dev.test")!;
+    await act(async () => { button.dispatchEvent(new window.MouseEvent("click", { bubbles: true })); });
+    await flush();
+    expect(askedToSignOut("u1")).toBe(true);
+  } finally {
+    authPrincipal.current = current;
+  }
 }, 60000);

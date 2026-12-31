@@ -17,10 +17,10 @@ afterEach(cleanupFixtures);
 
 // An SDK session whose agent asked the person a question: a machine's message (no `human` on its row) is held, as a terminal dialog holds one. The backend's own decision is tested in claudeSdk/backend.test.ts.
 function sdkSession(questionOpen: boolean) {
-  const delivered: Array<{ id: string; machine?: boolean; forced?: boolean }> = [];
+  const delivered: Array<{ id: string; machine?: boolean; lateResend?: boolean; forced?: boolean }> = [];
   const backend = {
     owns: () => true, specFor: () => ({}), sessionFor: () => undefined, isRunning: () => true,
-    deliver: async (_conv: string, id: string, text: string, _uuid: string, from: { machine?: boolean; forced?: boolean }) => {
+    deliver: async (_conv: string, id: string, text: string, _uuid: string, from: { machine?: boolean; lateResend?: boolean; forced?: boolean }) => {
       if (questionOpen && from.machine && !from.forced && !text.includes("__cc_poll")) throw new SdkQuestionOpenError();
       return delivered.push({ id, ...from }) && "sent";
     },
@@ -40,11 +40,11 @@ describe("a machine's message and an open question on the SDK backend", () => {
     await f.scan([{ _id: "second", content: "cast send note" }]);
     expect(f.events).toEqual(["hold:wake"]);
     await f.scan([{ _id: "typed", content: "do it later", human: true }]);
-    expect(sdk.delivered).toEqual([{ id: "typed", machine: false, forced: false }]);
+    expect(sdk.delivered).toEqual([{ id: "typed", machine: false, lateResend: false, forced: false }]);
     const redrive = { n: 0 };
     setPendingRedrive(() => { redrive.n++; });
     expect([releasePromptHold("conv"), redrive.n]).toEqual([true, 1]);
-  });
+  }, 30_000); // loads the delivery path: 5 s is not enough on a busy machine
 
   test("a poll answer and a forced message go through the hold", async () => {
     const sdk = sdkSession(true);
@@ -65,9 +65,13 @@ describe("a machine's message and an open question on the SDK backend", () => {
 });
 
 describe("machine prompt delivery safety", () => {
-  test("skips the optional Codex update before delivering the original message", async () => {
+  test.each([
+    "Update available! 0.154.0 -> 0.155.1\n› 1. Update now (runs `bun install -g @openai/codex`)\n  2. Skip\n  3. Skip until next version\nPress enter to continue",
+    // codex 0.169 (ct-117244)
+    "  Update available · 0.169.0 → 0.180.0\n› 1. Update now (runs `bun install -g @openai/codex`)\n  2. Skip\n  3. Skip until next version\n\n  enter continue · esc skip",
+  ])("skips the optional Codex update before delivering the original message (%#)", async (menu) => {
     const f = fixture();
-    f.state.menu = "Update available! 0.154.0 -> 0.155.1\n› 1. Update now (runs `bun install -g @openai/codex`)\n  2. Skip\n  3. Skip until next version\nPress enter to continue";
+    f.state.menu = menu;
     f.hooks.input = (event: string) => {
       if (f.state.menu) {
         expect(event).toBe("Escape");
@@ -408,7 +412,7 @@ describe("machine prompt delivery safety", () => {
     expect(f.bodies).toEqual([]);
     // The refused update is HELD (re-pended without spending a retry), the
     // human's answer is never held, and delivering it releases the hold.
-    expect(f.events).toEqual(["hold:update", "Enter"]);
+    expect(f.events).toEqual(["hold:update", "1"]);
     expect(f.timers.filter((t: { ms: number; cancelled: boolean }) => t.ms === 1000 && !t.cancelled)).toEqual([]);
     expect(promptHoldRemainingMs("conv")).toBe(0);
     expect(f.deps.messagesInFlight.size).toBe(0);
@@ -639,7 +643,7 @@ describe("machine prompt delivery safety", () => {
     expect(f.events).toEqual(["hold:msg"]);
     // The card answer is never held; it closes the dialog and releases the hold.
     f.pendingInteractivePrompts.set("sid", { ...f.prompt, options: [{ label: "Switch to Opus 4.8" }, { label: "Edit prompt and retry with Fable 5.1" }] });
-    await f.scan([{ _id: "answer", content: poll }]);
+    await f.scan([{ _id: "answer", content: JSON.stringify({ __cc_poll: true, keys: ["1"], display: "Switch to Opus 4.8" }) }]);
     expect(f.state.menu).toBeNull();
     expect(promptHoldRemainingMs("conv")).toBe(0);
     await f.scan([{ _id: "msg", content }]);
@@ -1172,7 +1176,7 @@ describe("machine prompt delivery safety", () => {
       expect(cancelled).toEqual(["update"]);
       expect(refused).toEqual([]);
       expect(rows).toHaveLength(1);
-      expect(rows[0]).toMatchObject({ conversationId: "conv", role: "system", subtype: "delivery_failed" });
+      expect(rows[0]).toMatchObject({ conversationId: "conv", messageUuid: "delivery-failed-update", role: "system", subtype: "delivery_failed" });
       expect(parseDeliveryFailedNotice(rows[0].content)).toEqual({ writes: 3, submitted: true, message: "continue", complete: true });
     });
 

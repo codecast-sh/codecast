@@ -29,6 +29,9 @@ const ciFailureValidator = v.object({
   excerpt: v.string(),
 });
 
+/** Who a CI machine's write came from, and the machine their token is bound to (lib/ciRunner.ts). */
+export const runnerCaller = v.object({ user_id: v.id("users"), device_id: v.optional(v.string()) });
+
 /** One job of our own CI runner's verdict on a commit (`cast ci record`): failing tests in CiFailure's shape. */
 export const runnerJob = v.object({
   name: v.string(),
@@ -52,11 +55,48 @@ export const mainRedPayloadValidator = v.object({
   culprit_session: nullableString,
   culprit_run: nullableString,
   culprit_task: nullableString,
+  culprit_change: v.optional(v.string()),
   red_shas: v.array(v.string()),
   first_red_at: v.number(),
   ci_run_url: nullableString,
   reran: v.boolean(),
   failing: v.array(ciFailureValidator),
+});
+
+// A checkout names standby machines. The stored row also records where each checked out.
+const targetFields = {
+  name: v.string(),
+  command: v.optional(v.string()),
+  runs: v.union(v.literal("here"), v.literal("push")),
+  live: liveReader,
+  rollback: v.optional(v.string()),
+  policy: v.union(v.literal("press"), v.literal("release"), v.literal("auto")),
+  paths: v.array(v.string()),
+  // Paths under `paths` that ship nothing here (tests): a commit of only these waits on no deploy of it (fileShipsTo).
+  // A publish from a CLI that does not read the key clears it, so the target counts every path under `paths` again.
+  unless: v.optional(v.array(v.string())),
+  ship_stage: v.optional(v.union(v.literal("before_push"), v.literal("after_push"), v.literal("press"))),
+  // The Actions workflow file its deploys run as (deploy.yml): each run on the default branch records a deploy.
+  workflow: v.optional(v.string()),
+  // The inputs a rollback adds to `sha` and `actor` when codecast dispatches `workflow` (Union's components).
+  rollback_inputs: v.optional(v.record(v.string(), v.string())),
+  // The CI workflow file whose pass on main makes a commit green (ci.yml): a rollback's pause waits for it.
+  ci_workflow: v.optional(v.string()),
+  // The checkout that published it and the machine it is on: where a deploy of it runs.
+  // The machine a pinned target runs on (DeployTarget.machine): only a publish from it moves the target.
+  machine: v.optional(v.string()),
+  // The Actions workflow that sends a deploy its machine cannot (DeployTarget.fallback_workflow, deploySenders.ts).
+  fallback_workflow: v.optional(v.string()),
+  // How long a send may take to go live, in ms (DeployTarget.deadline): the release sweep calls a target late past it.
+  // A publish from a cast that does not send it clears it, and the sweep holds the target to its kind's default.
+  deadline: v.optional(v.number()),
+  // "merge": an auto target sent when its commit lands, CI still running, one send at a time (DeployTarget.start).
+  start: v.optional(v.literal("merge")),
+};
+
+export const targetValidator = v.object({
+  ...targetFields,
+  standby: v.optional(v.array(v.string())),
 });
 
 export const deployTables = {
@@ -67,45 +107,24 @@ export const deployTables = {
     workspace: v.string(),
     team_id: v.optional(v.id("teams")),
     repository: v.string(),
-    name: v.string(),
-    command: v.optional(v.string()),
-    runs: v.union(v.literal("here"), v.literal("push")),
-    live: liveReader,
-    rollback: v.optional(v.string()),
-    policy: v.union(v.literal("press"), v.literal("release"), v.literal("auto")),
-    paths: v.array(v.string()),
-    // Paths under `paths` that ship nothing here (tests): a commit of only these waits on no deploy of it (fileShipsTo).
-    // A publish from a CLI that does not read the key clears it, so the target counts every path under `paths` again.
-    unless: v.optional(v.array(v.string())),
-    ship_stage: v.optional(v.union(v.literal("before_push"), v.literal("after_push"), v.literal("press"))),
-    // The Actions workflow file its deploys run as (deploy.yml): each run on the default branch records a deploy.
-    workflow: v.optional(v.string()),
-    // The inputs a rollback adds to `sha` and `actor` when codecast dispatches `workflow` (Union's components).
-    rollback_inputs: v.optional(v.record(v.string(), v.string())),
-    // The CI workflow file whose pass on main makes a commit green (ci.yml): a rollback's pause waits for it.
-    ci_workflow: v.optional(v.string()),
-    // The checkout that published it and the machine it is on: where a deploy of it runs.
-    // The machine a pinned target runs on (DeployTarget.machine): only a publish from it moves the target.
-    machine: v.optional(v.string()),
-    // The Actions workflow that sends a deploy its machine cannot (DeployTarget.fallback_workflow, deploySenders.ts).
-    fallback_workflow: v.optional(v.string()),
+    ...targetFields,
     device_id: v.optional(v.string()),
     root: v.optional(v.string()),
     // The machines that take a send `device_id` cannot (DeployTarget.standby, deploySenders.ts), in order: each with
     // the device and checkout it published from, once it has.
     standby: v.optional(v.array(v.object({ machine: v.string(), device_id: v.optional(v.string()), root: v.optional(v.string()) }))),
-    // How long a send may take to go live, in ms (DeployTarget.deadline): the release sweep calls a target late past it.
-    // A publish from a cast that does not send it clears it, and the sweep holds the target to its kind's default.
-    deadline: v.optional(v.number()),
-    // "merge": an auto target sent when its commit lands, CI still running, one send at a time (DeployTarget.start).
-    start: v.optional(v.literal("merge")),
     publisher_user_id: v.id("users"),
     // The commit the publishing checkout was at, and when it was made: a publish from an older commit is refused, so
     // a stale clone or a feature worktree never puts back a target main no longer declares.
     head_sha: v.optional(v.string()),
     head_at: v.optional(v.number()),
     // What a json reader last read, so a poll records a deploy only when it changes.
-    last_read: v.optional(v.object({ sha: v.optional(v.string()), version: v.optional(v.string()), at: v.number(), error: v.optional(v.string()) })),
+    last_read: v.optional(v.object({ sha: v.optional(v.string()), version: v.optional(v.string()), at: v.number(), /* when it last named a commit; `at` moves on a failed read too */ sha_at: v.optional(v.number()), error: v.optional(v.string()) })),
+    // Why the automatic deploy last sent nothing though commits wait, and since when; absent when nothing holds them.
+    auto_held: v.optional(v.object({ why: v.string(), at: v.number() })),
+    // Its live commit lacks a main commit that passed CI longer ago than its deadline (deployBehind.ts): the oldest
+    // such commit, when it passed, what the target ran then, and when its owner was told. Cleared once it catches up.
+    behind: v.optional(v.object({ sha: v.string(), passed_at: v.number(), running: v.string(), told_at: v.number() })),
     // A target the checkout no longer declares keeps its row (its deploys still name it) and stops showing.
     retired_at: v.optional(v.number()),
     published_at: v.number(),
@@ -139,6 +158,8 @@ export const deployTables = {
     // a landing run that ran under it.
     same_config: v.optional(v.boolean()),
     jobs: v.optional(v.array(runnerJob)),
+    // Who recorded a runner row, and the machine their token is bound to (lib/ciRunner.ts); no device: an unbound token.
+    recorded_by: v.optional(runnerCaller),
     // A workflow run's file (`.github/workflows/ci.yml`), so a reader can ask for one workflow's verdict.
     path: v.optional(v.string()),
     status: v.string(),
@@ -165,10 +186,22 @@ export const deployTables = {
     // push: a commit on main; pull_request: a landing candidate (its branch in `landing`).
     event: v.union(v.literal("push"), v.literal("pull_request")),
     landing: v.optional(v.string()),
+    // The pull request a fork's head came from. Only the webhook path writes it, after GitHub confirmed its people's
+    // write access (ciForkGate.ts), and the host runs a sha off the repository's own branches only with it.
+    fork_pr: v.optional(v.number()),
     // The flow run that asked for a landing run (`cast ci request`, its station's run_id): the last to ask, when two did.
     // The pool serves the repository lease holder's run first (ciLeases.pending), matched by this against
     // repo_leases.holder_run_id, so its CI never waits behind landings of runs still waiting for the lease.
     asked_run_id: v.optional(v.string()),
+    // Every flow run that asked for it, while runs alone did (lib/ciClosing.ts): absent when anybody else wants it too,
+    // or it is from before this was kept, and then no run's end closes it.
+    askers: v.optional(v.array(v.string())),
+    // When it was last asked for on `landing`, and the other heads it was asked for on, the last one last. Each names
+    // its branch and, for a fork's, its pull request, as `landing` and `fork_pr` do. Absent when there is no other.
+    asked_at: v.optional(v.number()),
+    other_landings: v.optional(v.array(v.object({ landing: v.string(), fork_pr: v.optional(v.number()), asked_at: v.number() }))),
+    // Ended unrun because nobody needed it any more; any new request queues it again.
+    closed_unrun: v.optional(v.boolean()),
     // A push's previous head, so the run diffs what GitHub's push event would. A run that stands in for queued main
     // commits below it diffs from below them, and `parent` keeps its commit's own first parent (ciLeases widenBelow).
     before: v.optional(v.string()),
@@ -178,23 +211,54 @@ export const deployTables = {
     host: v.optional(v.string()),
     run_id: v.optional(v.string()),
     claimed_at: v.optional(v.number()),
+    // When the holder's run first recorded itself (ciVerdicts.record); absent until then, and again at each claim.
+    started_at: v.optional(v.number()),
+    // Who claimed it, as commit_ci.recorded_by.
+    claimed_by: v.optional(runnerCaller),
     heartbeat_at: v.optional(v.number()),
     // How many times the sha was claimed: above 1, a host died (or gave it back) mid-run.
     attempts: v.number(),
     // The previous holder a takeover replaced, and why.
     taken_from: v.optional(v.object({ host: v.string(), run_id: v.optional(v.string()), heartbeat_at: v.number() })),
+    // The runs the job was taken from, every one: a late report of theirs never speaks for it (ciLeases.runRecorded).
+    displaced: v.optional(v.array(v.string())),
     conclusion: v.optional(v.string()),
     // A push lease finished at birth with its sha's passed landing run (ciLeases.ts adoptLanding): that lease.
     verdict_from: v.optional(v.id("ci_leases")),
+    // The commit status GitHub took last for this lease's commit and kind of run (ciStatus.ts), and when.
+    posted: v.optional(v.object({ state: v.string(), description: v.string(), at: v.number() })),
+    // Set while GitHub has not taken the status of the lease's latest change: when the check posts it again
+    // (ciStatus.repostDue), how often it did, and what the last try failed on. Absent once GitHub took it.
+    mark_due_at: v.optional(v.number()),
+    mark_tries: v.optional(v.number()),
+    mark_error: v.optional(v.string()),
     queued_at: v.number(),
     updated_at: v.number(),
   })
+    .index("by_mark_due", ["mark_due_at"])
+    // One workspace's leases of a window (shipToLive.ciLeases).
+    .index("by_workspace_queued", ["workspace", "queued_at"])
     .index("by_repository_sha_lane", ["repository", "sha", "lane"])
     .index("by_repository_lane_status", ["repository", "lane", "status", "queued_at"])
-    // Landing runs before main runs (ciLeases.pending): the repository lease holder's landings first.
+    // No reader since by_workspace_repository_lane_status_event: drop it in a later deploy.
     .index("by_repository_lane_status_event", ["repository", "lane", "status", "event", "queued_at"])
+    // What waits on a lane, each kind on its own and one workspace's alone (lib/ciWaiting.ts).
+    .index("by_workspace_repository_lane_status_event", ["workspace", "repository", "lane", "status", "event", "queued_at"])
+    // A deleted branch's queued landings (lib/ciClosing.ts).
+    .index("by_workspace_repository_landing_status", ["workspace", "repository", "landing", "status"])
+    // The ones asked for on more than one head, whichever they wait on (lib/ciClosing.ts).
+    .index("by_workspace_repository_status_others", ["workspace", "repository", "status", "other_landings"])
     // The repository lease holder's queued landing runs (ciLeases.pending), however many older landings wait.
     .index("by_asked_run_status", ["asked_run_id", "status", "queued_at"]),
+
+  // The one job that measures how late scheduled jobs start (jobLag.ts): when it was asked for, and when it started.
+  job_probes: defineTable({
+    job_id: v.id("_scheduled_functions"),
+    asked_at: v.number(),
+    started_at: v.optional(v.number()),
+    // How late the probe before this one started, while this one has not (lib/optionalWork).
+    last_ms: v.optional(v.number()),
+  }),
 
   // A repository's CI pool as codecast knows it (ct-103161): which branch it watches and which lanes (linux, darwin)
   // its hosts run. Each pool host's daemon tick registers it hourly; GitHub's push and pull_request webhooks queue
@@ -210,6 +274,27 @@ export const deployTables = {
     // Land pushes onto the branch only a commit this pool passed as a landing run (`cast ci gate`, landingCi.ts);
     // absent is off. Switched here, never by a commit, so a dead pool cannot block the change that turns it off.
     landing_gate: v.optional(v.object({ on: v.boolean(), at: v.number(), by: v.string() })),
+    // The machines that may speak for the repository's CI besides the caller's own reserved for it (lib/ciRunner.ts,
+    // `cast ci runners`). Absent: any machine of a team admin.
+    runners: v.optional(v.array(v.object({ user_id: v.id("users"), device_id: v.string(), at: v.number(), by: v.id("users") }))),
+    // The pool controller's last pass with work waiting, or that failed: what it did and the hosts it found (ciPool.recordPass).
+    last_pass: v.optional(v.object({ saw: v.string(), at: v.number() })),
+    // The standing alert that no host picks up a landing's CI (ciUnclaimed.ts): the request it named and when it was
+    // told. Absent once a host claims again.
+    unclaimed: v.optional(v.object({ lease_id: v.id("ci_leases"), told_at: v.number() })),
+    // Hosts that held a job without showing a run for it, and since when they get none (ciLeases.heartbeat).
+    benched: v.optional(v.array(v.object({ host: v.string(), at: v.number() }))),
+    // The branch's tip when the pool controller last looked (ciPool.ts watchMain): what landed since is queued from here.
+    seen_head: v.optional(v.string()),
+    // How those looks go (ciPool.recordLook), for the alert when none has worked for a while (ciUnclaimed.checkLooks):
+    // the last one that worked, when recording began, the last failure since one worked, and the standing alert with
+    // the time it counted from. `told` is absent once a look works again and that was said.
+    look: v.optional(v.object({
+      ok_at: v.optional(v.number()),
+      from: v.number(),
+      error: v.optional(v.object({ text: v.string(), at: v.number() })),
+      told: v.optional(v.object({ at: v.number(), since: v.number() })),
+    })),
     last_host: v.string(),
     registered_at: v.number(),
     updated_at: v.number(),
@@ -226,8 +311,8 @@ export const deployTables = {
 
   // A repository's production paused (deploys.md DP17): nothing is sent to its targets while one stands, except
   // the rollback that paused it. Who paused and why, and what ends it: a commit green on main (a rollback's
-  // revert or fix forward, filed to the Release Captain as `task_id`), or nothing, when a person or the Release
-  // Captain lifts it. At most one stands per repository; a lifted row is kept as the record.
+  // revert or fix forward, filed to the responsible person as `task_id`), or nothing, when the person who paused
+  // lifts it. At most one stands per repository; a lifted row is kept as the record.
   deploy_pauses: defineTable({
     workspace: v.string(),
     team_id: v.optional(v.id("teams")),
@@ -292,6 +377,8 @@ export const deployTables = {
     // The workflow file (`.github/workflows/ci.yml`): what a candidate commit's runs are matched on.
     path: v.string(),
     run_id: v.string(),
+    // A run of codecast's own CI pool (mainRedRunner.ts), not of a GitHub workflow.
+    runner: v.optional(v.boolean()),
     attempt: v.number(),
     sha: v.string(),
     seq: v.number(),

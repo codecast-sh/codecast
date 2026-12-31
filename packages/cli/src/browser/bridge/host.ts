@@ -54,6 +54,7 @@ import { spawnScoped } from "../../memoryScope.js";
 import { entryArgv } from "../../bunIsolation.js";
 import { launchdJobPlistXml, startLaunchdJob } from "../../launchdJob.js";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -62,17 +63,19 @@ import { serveBridge, type BridgeSocket } from "./transport.js";
 import { spawnSync } from "../../proc.js";
 import { isPidAlive } from "../../workspace/chrome.js";
 import { browserHome } from "../profile.js";
-import { isRemoteDevice } from "../../remote/device.js";
+import { isCloudBrowserHost } from "../hostScreen.js";
+import { relocateStuckBridgePort } from "./peerPolicy.js";
 import { withSession, type CdpEndpoint } from "../cdp.js";
 import {
   BRIDGE_DEFAULT_PORT, BRIDGE_PROTOCOL, LINK_HOST_PORT_BASE, LINK_HOST_PORT_SPAN, BRIDGE_STORE_URL, bridgeProof, CLOSE_BAD_TOKEN, CLOSE_EXTENSION_STANDBY, CLOSE_HANDSHAKE_TIMEOUT, CLOSE_SESSIONS_DROPPED, isNonce, isWebAuthnMethod, randomNonce, secretMatches, tabIdOfTarget,
   targetIdOfTab, WEBAUTHN_REFUSAL, type BridgeGroup, type BridgeReply, type BridgeTab,
 } from "./protocol.js";
 import { eventMessage, RawJson, readEventFrame, readReplyFrame, replyId, replyMessage, TrafficMeter, UNRELAYED_EVENTS } from "./frames.js";
+import { TabDraw } from "./tabDraw.js";
 import { FrameSessions, type FrameOut, type FrameRoute } from "./frameSessions.js";
-import { COOKIE_READS, filterCookieReply, methodRefusal, needsScope, scopeRefusal, webHost } from "./guardrails.js";
+import { COOKIE_READS, filterCookieReply, hostFileRefusal, methodRefusal, needsScope, scopeRefusal, webHost } from "./guardrails.js";
 import { checkUrl, isInternalUrl, loadMachinePolicy, loadSitePolicy, type SitePolicy } from "../policy.js";
-import { humanInput } from "../humanInput.js";
+import { AS_SENT, humanInput, humanInputEnabled } from "../humanInput.js";
 import { hashHostToken, matchHostClient, newHostClient, scopedSession, visibleSessions, type HostClients } from "./hostClients.js";
 import { extensionProfiles, profileRef } from "./chromeProfiles.js";
 import { LEGACY_LINK_KEY, Links, TabIds, type ExtLink } from "./links.js";
@@ -87,6 +90,8 @@ import {
 // ---------------------------------------------------------------------------
 
 export interface BridgeState {
+  /** Loopback by default; a Tailscale peer link sets the peer's tailnet IPv4. */
+  host?: string;
   port: number;
   token: string;
   hostPid?: number;
@@ -99,6 +104,10 @@ export interface BridgeState {
   /** The paired extension lives in this cloud host's own Chrome, which cast
    *  launched and paired itself (hostExtension.ts), not in a human's Chrome. */
   hostChrome?: boolean;
+  /** When true, other devices of this user may not drive this machine's Chrome via peer browser commands. */
+  peerBrowserOff?: boolean;
+  /** Shared/team host device ids explicitly opted in by the person on this desktop. */
+  peerBrowserAllowedDevices?: string[];
   /** The Chrome profile directory ("Default", "Profile 2") the extension was
    *  last paired in. Pages for the extension and Chrome launches name it
    *  (chromeProfiles.ts), so they never land in a profile without it. */
@@ -145,6 +154,15 @@ export function readBridgeState(): BridgeState | null {
   }
 }
 
+/** Clear `hostChrome` once a person pairs their own Chrome profile on this machine. */
+export function clearHostChromeFlag(): void {
+  const cur = readBridgeState();
+  if (!cur?.hostChrome) return;
+  const next = { ...cur };
+  delete next.hostChrome;
+  writeBridgeState(next);
+}
+
 /** Atomic for the same reason as instance.json: concurrent CLI readers. */
 export function writeBridgeState(state: BridgeState): void {
   fs.mkdirSync(browserHome(), { recursive: true, mode: 0o700 });
@@ -171,20 +189,20 @@ export function updateBridgeHostState(
  * user gets their own, from their uid. A host's extension is paired with its
  * port explicitly (hostExtension.ts), so it needs no default to find it.
  */
-export function defaultPort(env: NodeJS.ProcessEnv = process.env, remote = isRemoteDevice(), uid = process.getuid?.() ?? 0): number {
+export function defaultPort(env: NodeJS.ProcessEnv = process.env, remote = isCloudBrowserHost(env), uid = process.getuid?.() ?? 0): number {
   const fromEnv = parseInt(env.CAST_BRIDGE_PORT ?? "", 10);
   if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv;
   return remote ? REMOTE_BRIDGE_PORT_BASE + (uid % REMOTE_BRIDGE_PORT_SPAN) : BRIDGE_DEFAULT_PORT;
 }
 
-/** Per-user bridge ports on a remote device: below the shared default and the laptop links' range (laptopLink.ts LINK_HOST_PORT_BASE). */
+/** Per-user bridge ports on a remote/shared host: below the shared default and the laptop links' range (laptopLink.ts LINK_HOST_PORT_BASE). */
 export const REMOTE_BRIDGE_PORT_BASE = 40_000;
 export const REMOTE_BRIDGE_PORT_SPAN = 1_700;
 
-/** Create the token+port config on first use; never regenerates an existing token. */
+/** Create the token+port config on first use; never regenerates an existing token (heals stuck port 41729 on shared hosts). */
 export function ensureBridgeConfig(): BridgeState {
   const existing = readBridgeState();
-  if (existing?.token) return existing;
+  if (existing?.token) return relocateStuckBridgePort(existing);
   const state: BridgeState = {
     port: existing?.port ?? defaultPort(),
     token: crypto.randomBytes(32).toString("hex"),
@@ -215,6 +233,8 @@ export function mintHostClientToken(hostId: string, label: string, holder = proc
   writeBridgeState({ ...state, hostClients: { ...(state.hostClients ?? {}), [hostId]: record } });
   return { token };
 }
+
+export { allowPeerBrowserDevice, disallowPeerBrowserDevice, isLocalRealBrowserReady, isPeerBrowserOff, isPeerDeviceAllowed, peerBrowserAllowedDevices, registerHostClientHash, revokePeerDeviceClients, setPeerBrowserOff } from "./peerPolicy.js";
 
 /** Forget one host's token (only if it is still `hash`, when given); the running bridge host drops its sockets within seconds. */
 export function revokeHostClient(hostId: string, hash?: string): boolean {
@@ -254,7 +274,7 @@ export function requestBrowserProfile(id: string | null | undefined): void {
 
 /** The CDP HTTP face of the bridge, for listTargets/CdpConnection.fromPort. */
 export function bridgeEndpoint(state: ProvenBridge, session?: string | null): Exclude<CdpEndpoint, number> {
-  return { port: state.port, token: state.token, ...(session ? { session } : {}), ...(requestedProfile ? { profile: requestedProfile } : {}) };
+  return { ...(state.host ? { host: state.host } : {}), port: state.port, token: state.token, ...(session ? { session } : {}), ...(requestedProfile ? { profile: requestedProfile } : {}) };
 }
 
 /**
@@ -265,12 +285,12 @@ export function bridgeEndpoint(state: ProvenBridge, session?: string | null): Ex
  * how a session finds its tab again after the host was restarted.
  */
 export async function grantTab(
-  state: { port: number; token: string },
+  state: { host?: string; port: number; token: string },
   session: string,
   targetId: string,
   opts: { own?: boolean } = {},
 ): Promise<boolean> {
-  const url = new URL(`http://127.0.0.1:${state.port}/grant`);
+  const url = new URL(`http://${state.host || "127.0.0.1"}:${state.port}/grant`);
   url.searchParams.set("token", state.token);
   url.searchParams.set("session", session);
   url.searchParams.set("target", targetId);
@@ -322,7 +342,7 @@ export class TabTakenBackError extends Error {
 
 /** The browser-level CDP socket, for any client that takes a URL (agent-browser's cdp option). */
 export function bridgeWsUrl(state: ProvenBridge): string {
-  return `ws://127.0.0.1:${state.port}/devtools/browser/${state.token}`;
+  return `ws://${state.host || "127.0.0.1"}:${state.port}/devtools/browser/${state.token}`;
 }
 
 /**
@@ -476,7 +496,9 @@ export const bridgeHostPlistXml = launchdJobPlistXml;
 /**
  * Respawn ourselves as the host, detached, writing to bridgeHostLogPath().
  * Under bun/node the entry script must be repeated; in the compiled binary
- * process.execPath IS the cast binary.
+ * process.execPath IS the cast binary. It runs in the home directory: the host
+ * serves every session on the machine, and one left in the worktree of the
+ * session that started it keeps `cast ws destroy` from removing that tree.
  */
 const respawnDetached: BridgeHostStarter = (state) => {
   const base = path.basename(process.execPath).toLowerCase();
@@ -486,7 +508,7 @@ const respawnDetached: BridgeHostStarter = (state) => {
   if (startLaunchdJob({ label: `sh.codecast.bridge-host.${state.port}`, argv: [command!, ...args], plistPath: path.join(browserHome(), "bridge-host.plist"), logPath: bridgeHostLogPath() })) return;
   const log = fs.openSync(bridgeHostLogPath(), "a", 0o600);
   try {
-    const child = spawnScoped("shared", command!, args, { detached: true, stdio: ["ignore", log, log] });
+    const child = spawnScoped("shared", command!, args, { detached: true, cwd: os.homedir(), stdio: ["ignore", log, log] });
     child.unref();
   } finally {
     fs.closeSync(log);
@@ -626,7 +648,7 @@ export interface BridgeProfileStatus {
 
 /** Ask a running host whether the extension is connected. */
 export async function bridgeStatus(state: ProvenBridge): Promise<BridgeHostStatus> {
-  const res = await fetchBridge(`http://127.0.0.1:${state.port}/status?token=${encodeURIComponent(state.token)}`, {
+  const res = await fetchBridge(`http://${state.host || "127.0.0.1"}:${state.port}/status?token=${encodeURIComponent(state.token)}`, {
     signal: AbortSignal.timeout(3000),
   });
   if (!res.ok) throw new Error(`bridge host answered ${res.status} — token mismatch? re-run \`cast browser extension setup\``);
@@ -1273,8 +1295,11 @@ export async function startBridgeHost(opts: {
     for (const c of clients) for (const t of c.sessions.values()) if (t === tabId) n++;
     return n;
   };
+  const draw = new TabDraw((tabId, method, params) => extCall("cdp", { tabId, method, params }, 10_000), (tabId) => holders(tabId) > 0);
   const release = (tabId: number): void => {
-    if (holders(tabId) === 0) extRequest("detach", { tabId }, 10_000).catch(() => {});
+    if (holders(tabId) !== 0) return;
+    draw.forget(tabId);
+    extRequest("detach", { tabId }, 10_000).catch(() => {});
   };
 
   const targetInfo = (t: BridgeTab) => ({
@@ -1307,6 +1332,7 @@ export async function startBridgeHost(opts: {
   /** Drop every session bound to a tab (it closed, or the user cancelled). Returns the clients that held one. */
   const dropTab = (tabId: number, reason: string): Client[] => {
     sendFrames(frames.dropTab(tabId));
+    draw.forget(tabId);
     const held: Client[] = [];
     for (const c of clients) {
       for (const [sessionId, t] of [...c.sessions]) {
@@ -1328,7 +1354,7 @@ export async function startBridgeHost(opts: {
       // From here on every tab id is the host's (links.ts).
       event.tabId = tabIds.host(link.id, event.tabId);
       traffic.note(event.method, raw.length);
-      if (UNRELAYED_EVENTS.has(event.method)) return;
+      if (UNRELAYED_EVENTS.has(event.method) || draw.isOwnEvent(event.tabId, event.method)) return;
       if (FRAME_EVENTS.has(event.method) && (event.session || event.method !== "Page.frameNavigated")) {
         let params: any;
         try {
@@ -1386,6 +1412,7 @@ export async function startBridgeHost(opts: {
         // An event in a shape frames.ts does not read. Fan out to every
         // session bound to that tab, stamped with ITS id.
         const session = typeof msg.session === "string" ? msg.session : undefined;
+        if (draw.isOwnEvent(msg.tabId, msg.method)) return;
         if (FRAME_EVENTS.has(msg.method)) {
           onFrameEvent(msg.tabId, session, msg.method, msg.params);
           if (msg.method !== "Page.frameNavigated") return;
@@ -1571,6 +1598,7 @@ export async function startBridgeHost(opts: {
         frames.dropSession(client, sessionId);
         client.sessions.delete(sessionId);
         sendJson(client.ws, { method: "Target.detachedFromTarget", params: { sessionId, targetId: targetIdOfTab(tabId) } });
+        void draw.unview(tabId, sessionId);
         release(tabId);
         return {};
       }
@@ -1580,6 +1608,8 @@ export async function startBridgeHost(opts: {
         if (client.host && !client.session) throw new Error("a cloud host opens tabs only for a session: connect with ?session=");
         const off = params?.url ? offPolicy(client.session ? [client.session] : [], String(params.url)) : null;
         if (off) throw new Error(`the cast bridge refuses to open ${params.url}: ${off}`);
+        // A page opened in a new tab is a load on its site like any other.
+        if (params?.url && humanInputEnabled()) await humanInput.beforeNavigate(String(params.url));
         const group = parseGroup(params?.castGroup) ?? client.group;
         const link = linkForCreate(client);
         // A tab is created in the background unless the client says
@@ -1654,7 +1684,9 @@ export async function startBridgeHost(opts: {
         if (method === "Page.navigate") {
           const off = offPolicy(sessionsOf(tabId), String(params?.url ?? ""));
           if (off) throw new Error(`the cast bridge refuses to navigate to ${params?.url}: ${off}`);
+          if (!frame && humanInputEnabled()) await humanInput.beforeNavigate(String(params?.url ?? ""));
         }
+        if (method === "Page.reload" && !frame && humanInputEnabled()) await humanInput.beforeNavigate(tabUrls.get(tabId) ?? "");
         let hosts: string[] | undefined;
         const scope = async () => (hosts ??= await clientHosts(client));
         if (needsScope(method, params)) {
@@ -1665,8 +1697,26 @@ export async function startBridgeHost(opts: {
         // and timing (humanInput.ts); it adjusts params.x/y in place, so it
         // runs before params are forwarded. Its own calls decode the reply.
         // A frame's coordinates are its own, not the tab's: its input goes as sent.
-        if (!frame) await humanInput.beforeInput(tabId, method, params, (m, p) => extCall("cdp", { tabId, method: m, params: p }).then((x) => x.result));
-        const r = await extCall("cdp", { tabId, ...(frame ? { sessionId: frame.chrome } : {}), method, params: params ?? {} }, undefined, true);
+        const send = (m: string, p: Record<string, unknown>) => extCall("cdp", { tabId, method: m, params: p }).then((x) => x.result);
+        // Input marked AS_SENT (a person's own from the live view, a secret) skips all of it.
+        const asSent = method.startsWith("Input.") && params?.[AS_SENT] === true;
+        if (asSent) {
+          const { [AS_SENT]: _, ...rest } = params;
+          params = rest;
+        } else if (!frame) {
+          if (method === "Input.insertText" && humanInputEnabled()) return (await humanInput.insertText(tabId, params ?? {}, send)) ?? {};
+          await humanInput.beforeInput(tabId, method, params, send);
+        }
+        if (method === "Page.stopScreencast" && !frame) {
+          await draw.unview(tabId, sessionId);
+          return {};
+        }
+        const run = () => extCall("cdp", { tabId, ...(frame ? { sessionId: frame.chrome } : {}), method, params: params ?? {} }, undefined, true);
+        if (method === "Page.startScreencast" && !frame) {
+          await draw.view(tabId, sessionId, run);
+          return {};
+        }
+        const r = await (method === "Page.captureScreenshot" && !frame ? draw.capture(tabId, run) : run());
         if (COOKIE_READS.has(method)) {
           const result = r.raw instanceof RawJson ? JSON.parse(r.raw.bytes.toString("utf-8")) : (r.result ?? {});
           return filterCookieReply(result, await scope());
@@ -1686,7 +1736,7 @@ export async function startBridgeHost(opts: {
     if (typeof msg.id !== "number" || typeof msg.method !== "string") return;
     try {
       if (isWebAuthnMethod(msg.method)) throw new Error(WEBAUTHN_REFUSAL);
-      const refused = methodRefusal(msg.method, msg.params);
+      const refused = methodRefusal(msg.method, msg.params) ?? (client.host ? hostFileRefusal(msg.method, msg.params) : null);
       if (refused) throw new Error(refused);
       let result: unknown;
       if (msg.sessionId) {
@@ -2025,6 +2075,7 @@ export async function startBridgeHost(opts: {
       }
       consumePairingCode(match.code.key);
       const { secret, record } = issueProfileKey(msg.key, { name: match.code.name, dir: match.code.dir, via: "code" });
+      if (!match.code.hostChrome) clearHostChromeFlag();
       return {
         key: msg.key, id: record.id, name: record.name, dir: record.dir, hash: record.hash,
         welcome: { proof: hmacHex(match.session, "host"), issue: xorHex(secret, hmacHex(match.session, "wrap")), profile: record.id },
@@ -2227,6 +2278,7 @@ export async function startBridgeHost(opts: {
         frames.dropClient(client);
         // Whatever this client held is released — after it is gone from the
         // set, so its own sessions do not count as holders.
+        for (const [sessionId, tabId] of client.sessions) void draw.unview(tabId, sessionId);
         for (const tabId of new Set(client.sessions.values())) release(tabId);
         client.sessions.clear();
       });

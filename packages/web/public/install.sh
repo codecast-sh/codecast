@@ -82,15 +82,75 @@ else
   exit 1
 fi
 
+WORK="$(mktemp -d)"
+trap 'rm -rf "${WORK}"' EXIT
+
+# The checks a cast already on the machine holds an update to. The two
+# functions are releaseTrust.ts's own text, compared by installerTerminal.test.ts.
+b64decode() { base64 -d 2>/dev/null || base64 -D; }
+
+# Is DIR/latest.json signed by a pinned key, per DIR/latest.json.sig? Needs an
+# openssl that speaks Ed25519 (OpenSSL 3; macOS's LibreSSL does not).
+manifest_signed() {
+  for ENTRY in 'cli-release-2026=4f1kzY89/uJGGB+hvoONtVag56qy1gOkVxhMzLdEc5M='; do
+    KEY_ID="$(printf '%s' "$ENTRY" | cut -d= -f1)"; KEY_B64="$(printf '%s' "$ENTRY" | cut -d= -f2-)"
+    SIG_B64="$(tr -d ' \t\r\n' < "$1/latest.json.sig" | tr '}' '\n' | grep -F "\"keyId\":\"$KEY_ID\"" | sed -n 's|.*"sig":"\([A-Za-z0-9+/=]*\)".*|\1|p' | head -n 1)"
+    [ -n "$SIG_B64" ] || continue
+    printf '%s' "$SIG_B64" | b64decode > "$1/sig.bin" 2>/dev/null || continue
+    # The DER prefix of an Ed25519 public key, then its 32 raw bytes.
+    { printf '\060\052\060\005\006\003\053\145\160\003\041\000'; printf '%s' "$KEY_B64" | b64decode; } > "$1/key.der" 2>/dev/null || continue
+    openssl pkeyutl -verify -pubin -keyform DER -inkey "$1/key.der" -rawin -in "$1/latest.json" -sigfile "$1/sig.bin" >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
+
+not_older_than() {
+  printf '%s' "$1" | grep -Eq '^[0-9]+(\.[0-9]+)*$' || return 1
+  awk -v a="$1" -v b="$2" 'BEGIN { n = split(a, x, "."); m = split(b, y, "."); k = n > m ? n : m; for (i = 1; i <= k; i++) { p = x[i] + 0; q = y[i] + 0; if (p > q) exit 0; if (p < q) exit 1 } exit 0 }'
+}
+
+# Is the file a valid darwin binary signed by our Apple team?
+team_signed() {
+  codesign --verify --strict -R '=anchor apple generic and identifier "sh.codecast.cli" and certificate leaf[subject.OU] = "WRG9THCK9Q"' -- "$1" >/dev/null 2>&1
+}
+
+# Whether this machine can check the release key's signature.
+case "$(openssl version 2>/dev/null)" in
+  "OpenSSL "[3-9]*|"OpenSSL "[1-9][0-9]*) CAN_VERIFY=1 ;;
+  *) CAN_VERIFY="" ;;
+esac
+
+if [ "${PLATFORM}" = linux ] && [ -z "${CAN_VERIFY}" ]; then
+  echo "Error: install OpenSSL 3 or newer to verify the release signature on Linux, then run the installer again."
+  exit 1
+fi
+
 # The release manifest names the exact binary for this platform and its
 # SHA-256. The installer takes the binary only from the release host and
 # refuses to install bytes whose digest does not match, so a wrong or altered
-# download never lands in PATH.
+# download never lands in PATH. The release key signs the manifest's exact
+# bytes, which are kept in a file for that.
 echo "Reading release manifest..."
-MANIFEST="$(fetch_text "${DOWNLOAD_HOST}/latest.json")" || {
-  echo "Error: could not read ${DOWNLOAD_HOST}/latest.json"
-  exit 1
-}
+TRY=1
+while :; do
+  fetch_text "${DOWNLOAD_HOST}/latest.json" > "${WORK}/latest.json" || {
+    echo "Error: could not read ${DOWNLOAD_HOST}/latest.json"
+    exit 1
+  }
+  [ -n "${CAN_VERIFY}" ] || break
+  if fetch_text "${DOWNLOAD_HOST}/latest.json.sig" > "${WORK}/latest.json.sig" && manifest_signed "${WORK}"; then
+    echo "Verified the release signature."
+    break
+  fi
+  # A release publishes the two files one after the other, so look again.
+  if [ "${TRY}" -ge 3 ]; then
+    echo "Error: the release manifest carries no valid signature by codecast's release key; refusing to install"
+    exit 1
+  fi
+  TRY=$((TRY + 1))
+  sleep "${CAST_INSTALLER_RETRY_SECONDS:-5}"
+done
+MANIFEST="$(cat "${WORK}/latest.json")"
 # Compact the JSON (no field of interest contains whitespace), cut this
 # platform's entry, then read its url and sha256 whatever their order.
 ENTRY="$(printf '%s' "${MANIFEST}" | tr -d ' \n\r\t' | sed -n "s/.*\"${PLATFORM_KEY}\":{\([^}]*\)}.*/\1/p")"
@@ -118,10 +178,20 @@ if ! printf '%s' "${EXPECTED_SHA}" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$'; then
   exit 1
 fi
 
+# Never put an older cast over a newer one: an old manifest keeps its signature.
+INSTALLED_VERSION=""
+if [ -x "${INSTALL_DIR}/codecast" ]; then
+  INSTALLED_VERSION="$(CODECAST_NO_AUTO_UPDATE=1 "${INSTALL_DIR}/codecast" --version 2>/dev/null </dev/null | tail -n 1 | tr -d ' \r')" || true
+fi
+if printf '%s' "${INSTALLED_VERSION}" | grep -Eq '^[0-9]+(\.[0-9]+)+$' && ! not_older_than "${RELEASE_VERSION}" "${INSTALLED_VERSION}"; then
+  echo "Error: the release manifest names v${RELEASE_VERSION}, older than the installed v${INSTALLED_VERSION}; refusing to install"
+  exit 1
+fi
+
 mkdir -p "${INSTALL_DIR}"
 
 echo "Downloading cast${RELEASE_VERSION:+ v${RELEASE_VERSION}}..."
-TEMP_FILE="$(mktemp)"
+TEMP_FILE="${WORK}/codecast"
 fetch_file "${DOWNLOAD_URL}" "${TEMP_FILE}"
 
 ACTUAL_SHA="$(digest_of "${TEMP_FILE}")"
@@ -131,6 +201,24 @@ if [ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]; then
   exit 1
 fi
 echo "Verified SHA-256."
+# Every Mac can check Apple's signature, also where its openssl cannot check the
+# manifest's.
+if [ "${PLATFORM}" = "darwin" ]; then
+  if ! team_signed "${TEMP_FILE}"; then
+    echo "Error: the downloaded binary is not signed by codecast's Apple team; refusing to install"
+    exit 1
+  fi
+  echo "Verified the Apple signature."
+  # On stock Macs the manifest is unverified. Only the signed CLI can say
+  # which version we downloaded. Check it before touching the daemon.
+  chmod +x "${TEMP_FILE}"
+  if ! BINARY_VERSION="$(CODECAST_NO_AUTO_UPDATE=1 "${TEMP_FILE}" --version </dev/null 2>/dev/null)" ||
+     [ "${BINARY_VERSION}" != "${RELEASE_VERSION}" ] ||
+     ! not_older_than "${BINARY_VERSION}" 0; then
+    echo "Error: signed CLI version does not match the release manifest; refusing to install"
+    exit 1
+  fi
+fi
 
 # Stop running daemon before replacing binary
 PID_FILE="${HOME}/.codecast/daemon.pid"

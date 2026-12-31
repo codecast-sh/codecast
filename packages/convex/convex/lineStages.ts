@@ -13,6 +13,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { query } from "./functions";
 import type { Doc } from "./_generated/dataModel";
 import { canAccessProject } from "./lib/access";
+import { accountOfRunFor } from "./lib/poolLogins";
 import { momentView } from "./lib/momentBody";
 import { EMBEDDING_MODEL } from "./lib/embeddings";
 import { CHEAP_MODEL } from "./lib/anthropic";
@@ -241,9 +242,10 @@ export const reviews = query({
     const rows: Doc<"agent_reviews">[] = await ctx.db.query("agent_reviews").withIndex("by_judge_created", (q: any) => q.eq("judge_id", judge._id)).order("desc").collect();
     const counts = { queued: 0, running: 0, done: 0, failed: 0, cancelled: 0 };
     for (const r of rows) counts[r.status]++;
+    const accountOf = await accountOfRunFor(ctx, await getAuthUserId(ctx));
     const view = (r: Doc<"agent_reviews">) => ({
       review: r.short_id, moment: r.moment_short_id, subject: r.subject, status: r.status, batch: r.batch ?? null, attempts: r.attempts,
-      device: r.claim_device ?? null, account: r.account ?? null, started_at: r.started_at ?? null, finished_at: r.finished_at ?? null,
+      device: r.claim_device ?? null, account: accountOf(r), started_at: r.started_at ?? null, finished_at: r.finished_at ?? null,
       took_ms: r.took_ms ?? null, turns: r.turns ?? null, notional_usd: r.notional_usd ?? null, findings: r.findings ?? null, filed: r.filed ?? null,
       transcript: !!r.transcript_key, error: r.error ?? null,
     });

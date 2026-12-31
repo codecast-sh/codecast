@@ -3,7 +3,7 @@ import { stream } from "hono/streaming";
 import { readFile } from "fs/promises";
 import { join } from "path";
 import { SHARED_OBJECT_KINDS, type SharedObjectKind } from "@codecast/shared/entities";
-import { fetchShared } from "./shareData";
+import { cachesShare, fetchShared } from "./shareData";
 
 /**
  * Share pages, made fast.
@@ -198,7 +198,7 @@ function shareHandler(kind: SharedObjectKind) {
     const path = new URL(c.req.url).pathname;
 
     c.header("Content-Type", "text/html; charset=utf-8");
-    c.header("Cache-Control", SHARE_HTML_CACHE);
+    c.header("Cache-Control", cachesShare(kind) ? SHARE_HTML_CACHE : "private, no-store");
     return stream(c, async (out) => {
       await out.write(shell.pre);
       const [result, render] = await Promise.all([

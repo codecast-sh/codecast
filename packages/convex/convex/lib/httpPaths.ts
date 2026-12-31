@@ -17,6 +17,9 @@ export const CONNECTOR_CALLBACK_PATH = "/api/webhooks/oauth-connector/callback";
 export const SHARED_CALL_VIDEO_PATH = "/cli/share/call/video";
 /** Where a shared call's audio is served (lib/sharedCallMedia.ts). */
 export const SHARED_CALL_AUDIO_PATH = "/cli/share/call/audio";
+/** The issuer of the sign-in tokens the key service signs, and its public keys (lib/signInTokens.ts). */
+export const signInIssuer = (site: string) => `${site}/sign-in`;
+export const SIGN_IN_KEYS_PATH = "/.well-known/sign-in-keys.json";
 export const VAULT_BODY_UPLOAD_PATH = "/cli/vault/upload";
 export const INGEST_PREFIXES = ["/api/ingest/", "/cli/ingest/"];
 /** The path the replay SDK posts sign requests to, on either prefix the proxy forwards. */

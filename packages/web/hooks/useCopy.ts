@@ -4,9 +4,11 @@ import { useMountEffect } from "./useMountEffect";
 /**
  * Copy text and say how it went for a moment: `state` is "copied" or "failed"
  * for 1.4s after a press, then "idle" again. `get` may fetch the text first;
- * none, or a clipboard that refuses, is a failure.
+ * none, or a clipboard that refuses, is a failure. `write` does the copying
+ * where the control also says so elsewhere (copyText's toast); resolving to
+ * false is a failure too.
  */
-export function useCopy() {
+export function useCopy(write: (text: string) => Promise<boolean | void> = (text) => navigator.clipboard.writeText(text)) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   const reset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useMountEffect(() => () => clearTimeout(reset.current));
@@ -19,8 +21,7 @@ export function useCopy() {
     try {
       const text = await get();
       if (!text) return show("failed");
-      await navigator.clipboard.writeText(text);
-      show("copied");
+      show((await write(text)) === false ? "failed" : "copied");
     } catch {
       show("failed");
     }

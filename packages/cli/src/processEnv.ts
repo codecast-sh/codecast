@@ -5,13 +5,16 @@
 // yet still names the session. A process's exec environment never changes,
 // so each one is read once per process generation.
 import fs from "node:fs";
+import path from "node:path";
+import { darwinExecStrings, darwinProcess, darwinProgram } from "./darwinProcess.js";
 import { AGENT_START_JITTER_MS, type ProcessInfo } from "./resourceMonitor.js";
 import { sessionIdFromEnv } from "./sessionIdentity.js";
 import { execFileAsync } from "./proc.js";
 import { noTerminal } from "./psTerminal.js";
+import { tmuxSocketDir } from "./tmuxRoute.js";
 
 /** The variables that name the session a process works for (sessionIdFromEnv reads them). */
-export const SESSION_ENV_KEYS = ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODECAST_SESSION_ID", "CODECAST_MANAGED_SESSION"];
+export const SESSION_ENV_KEYS = ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CODECAST_SESSION_ID", "CODECAST_MANAGED_SESSION"];
 /** Env credentials Claude bills ahead of its credential store, so an inherited
  *  one (a dotfile, a unit's EnvironmentFile, tmux) survives every switch. */
 export const STORE_OUTRANKING_ENV = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"] as const;
@@ -51,50 +54,38 @@ export function pickEnv(strings: Iterable<string>): Env {
   return out;
 }
 
-/** KERN_PROCARGS2 layout: int argc, exec path, NUL padding, argc args, then env strings until an empty one. */
-export function parseProcArgs2(buf: Uint8Array): Env {
-  if (buf.length < 4) return {};
-  const argc = new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getInt32(0, true);
-  const dec = new TextDecoder();
-  let i = 4;
-  const next = () => { const start = i; while (i < buf.length && buf[i] !== 0) i++; const s = dec.decode(buf.subarray(start, i)); i++; return s; };
-  next(); // exec path
-  while (i < buf.length && buf[i] === 0) i++;
-  for (let a = 0; a < argc && i < buf.length; a++) next();
-  const env: string[] = [];
-  while (i < buf.length) { const s = next(); if (!s) break; env.push(s); }
-  return pickEnv(env);
-}
-
-let darwinReader: ((pid: number) => Env | null) | null | undefined;
-function darwinEnv(pid: number): Env | null {
-  if (darwinReader === undefined) {
-    darwinReader = null;
-    try {
-      const { dlopen, FFIType, ptr } = require("bun:ffi") as typeof import("bun:ffi");
-      const lib = dlopen("libSystem.B.dylib", { sysctl: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64], returns: FFIType.i32 } });
-      const buf = new Uint8Array(1 << 20); // kern.argmax
-      const mib = new Int32Array([1 /* CTL_KERN */, 49 /* KERN_PROCARGS2 */, 0]);
-      const len = new BigUint64Array(1);
-      darwinReader = (p) => {
-        mib[2] = p;
-        len[0] = BigInt(buf.length);
-        if (lib.symbols.sysctl(ptr(mib), 3, ptr(buf), ptr(len), null, 0) !== 0) return null;
-        return parseProcArgs2(buf.subarray(0, Number(len[0])));
-      };
-    } catch {
-      // No FFI (not under bun): attribution falls back to the process tree alone.
-    }
-  }
-  return darwinReader ? darwinReader(pid) : null;
+function readEnvStrings(pid: number): string[] | null {
+  try {
+    if (process.platform === "linux") return fs.readFileSync(`/proc/${pid}/environ`, "latin1").split("\0");
+    if (process.platform === "darwin") return darwinExecStrings(pid)?.env ?? null;
+  } catch {}
+  return null;
 }
 
 function readEnv(pid: number): Env | null {
+  const strings = readEnvStrings(pid);
+  return strings && pickEnv(strings);
+}
+
+/**
+ * Whether the environment a tmux server was started with puts it on the default
+ * socket tmux answers from under `env`. tmux takes the socket TMUX names, else
+ * `default` under TMUX_TMPDIR, else under /tmp. False whenever that cannot be
+ * shown: a kill rests on it. An environment without PATH was hidden by the
+ * kernel or overwritten, and a socket directory that is gone names nothing.
+ */
+export function onDefaultTmuxSocket(pid: number, env: NodeJS.ProcessEnv = process.env, read: (pid: number) => string[] | null = readEnvStrings): boolean {
+  const strings = read(pid);
+  const value = (key: string) => strings?.find((s) => s.startsWith(`${key}=`))?.slice(key.length + 1);
+  if (!value("PATH")) return false;
+  const socket = value("TMUX")?.split(",")[0] || path.join(tmuxSocketDir({ TMUX_TMPDIR: value("TMUX_TMPDIR") }), "default");
+  if (!path.isAbsolute(socket)) return false;
   try {
-    if (process.platform === "linux") return pickEnv(fs.readFileSync(`/proc/${pid}/environ`, "latin1").split("\0"));
-    if (process.platform === "darwin") return darwinEnv(pid);
-  } catch {}
-  return null;
+    const real = (p: string) => path.join(fs.realpathSync(path.dirname(p)), path.basename(p));
+    return real(socket) === real(path.join(tmuxSocketDir(env), "default"));
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -110,6 +101,11 @@ export function terminalProgramOf(pid: number, read: (pid: number) => Env | null
 /** The Orca pane ("<tabId>:<leafId>") a process was started in; orca.ts finds its live terminal from it. */
 export function orcaPaneKeyOf(pid: number, read: (pid: number) => Env | null = readEnv): string | undefined {
   return read(pid)?.ORCA_PANE_KEY || undefined;
+}
+
+/** The tmux session a process was started in, as `<server pid>,<session number>`: a program that detached itself still carries it. */
+export function tmuxSessionKeyOf(pid: number, read: (pid: number) => Env | null = readEnv): string | undefined {
+  return read(pid)?.TMUX?.split(",").slice(-2).join(",") || undefined;
 }
 
 /**
@@ -128,6 +124,9 @@ export function followsCredentialStore(pid: number, storeDir: string, read: (pid
 
 type TtyRow = { ppid: number; tty: string; comm: string };
 async function psTtyRow(pid: number): Promise<TtyRow | null> {
+  const p = darwinProcess(pid);
+  // `comm` as ps prints it: the program the process was exec'd as, with its path.
+  if (p !== undefined) return p && { ppid: p.ppid, tty: p.tty, comm: darwinProgram(p) };
   try {
     const m = (await execFileAsync("ps", ["-o", "ppid=,tty=,comm=", "-p", String(pid)], { timeout: 5_000 })).stdout.trim().match(/^(\d+)\s+(\S+)\s+(.+)$/);
     return m ? { ppid: Number(m[1]), tty: m[2], comm: m[3] } : null;
@@ -177,7 +176,9 @@ export async function terminalProgramOnTty(pid: number, read: (pid: number) => E
   return undefined;
 }
 
-const cache = new Map<number, { startedAt?: number; env: Env | null }>();
+type EnvCache = Map<number, { startedAt?: number; env: Env | null }>;
+/** One per reader: a test's made-up pids never meet the machine's own. */
+const caches = new WeakMap<(pid: number) => Env | null, EnvCache>();
 /** Reads per periodic sample. A daemon's first sample meets every process at once; the rest are read on later samples. */
 const READS_PER_SAMPLE = 400;
 
@@ -191,6 +192,8 @@ export type EnvSession = { sessionId: string; via: "tmux" | "background" };
  * agent's shell, its children all carry that agent's id).
  */
 export function envSessionLookup(snapshot: Map<number, ProcessInfo>, sessions: Map<string, number>, read: (pid: number) => Env | null = readEnv, self = process.pid, budget = READS_PER_SAMPLE): (p: ProcessInfo) => EnvSession | undefined {
+  const cache: EnvCache = caches.get(read) ?? new Map();
+  caches.set(read, cache);
   for (const pid of cache.keys()) if (!snapshot.has(pid)) cache.delete(pid);
   let reads = 0;
   const env = (pid: number): Env | null => {

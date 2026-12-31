@@ -2,12 +2,16 @@
 // was decided, and the full notes folded below (convex lib/callNotes). A
 // topic's or decision's clock scrolls the transcript to the lines it cites.
 
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type Ref } from 'react';
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
+import { callAnchorHref } from '@codecast/shared/contracts';
 import type { CallNotes } from '@codecast/shared/contracts/callNotes';
-import { formatCallTime } from '@codecast/shared/entities';
+import { CODECAST_BASE_URL, formatCallTime } from '@codecast/shared/entities';
 import { firstName } from '@codecast/web/components/calls/speakers';
-import { seqClock, talkShare } from '@codecast/web/components/calls/recapNotesModel';
+import { formatSpanClock, formatTopicText, seqClock, talkShare } from '@codecast/web/components/calls/recapNotesModel';
+import { copyToClipboard } from '@/lib/clipboard';
+import { showActionSheet } from '@/lib/popups';
+import { showNotice } from '@/lib/undoBar';
 import { Text } from '@/components/Themed';
 import { BorderRadius, FontSize, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 
@@ -20,16 +24,45 @@ export function CallNotesBlock({
   status,
   segments,
   onJump,
+  callRef,
+  focusTopic = null,
+  focusRef,
 }: {
   notes: CallNotes | null;
   status?: string | null;
   segments: Seg[];
   onJump: (seq: number) => void;
+  callRef?: string;
+  focusTopic?: number | null;
+  /** Set on the topic `focusTopic` names, for the screen to scroll to. */
+  focusRef?: Ref<View>;
 }) {
   const Theme = useTheme() as Record<string, any>;
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(focusTopic !== null);
+  const [openedFor, setOpenedFor] = useState<number | null>(focusTopic);
+  if (focusTopic !== null && focusTopic !== openedFor) {
+    setOpenedFor(focusTopic);
+    setOpen(true);
+  }
   const share = useMemo(() => talkShare(segments), [segments]);
   const clock = useMemo(() => seqClock(segments), [segments]);
+  const copy = (text: string, said: string) =>
+    void copyToClipboard(text).then(() => showNotice(said), () => showNotice("Couldn't copy"));
+  const topicMenu = (t: CallNotes['topics'][number], i: number) =>
+    showActionSheet(t.title, [
+      {
+        label: 'Copy section',
+        onPress: () => copy(formatTopicText(t, formatSpanClock(clock, t.from, t.to)), 'Section copied'),
+      },
+      ...(callRef
+        ? [
+            {
+              label: 'Copy link',
+              onPress: () => copy(`${CODECAST_BASE_URL}${callAnchorHref(callRef, { kind: 'topic', index: i })}`, 'Link copied'),
+            },
+          ]
+        : []),
+    ]);
   // One color per speaker by how much they said, as on the web recap.
   const rank = new Map(share.map((s, i) => [s.id, i]));
   const tint = (id: string) => {
@@ -93,7 +126,13 @@ export function CallNotesBlock({
             <View style={styles.full}>
               <Text style={styles.body}>{notes.overview}</Text>
               {notes.topics.map((t, i) => (
-                <View key={i} style={[styles.topic, { borderLeftColor: tone(i) }]}>
+                <TouchableOpacity
+                  key={i}
+                  ref={focusTopic === i ? focusRef : undefined}
+                  activeOpacity={0.85}
+                  onLongPress={() => topicMenu(t, i)}
+                  style={[styles.topic, { borderLeftColor: tone(i) }, focusTopic === i && styles.topicFocused]}
+                >
                   <Text style={styles.topicTitle}>
                     <Text style={{ color: tone(i) }}>{i + 1} </Text>
                     {t.title}
@@ -106,7 +145,7 @@ export function CallNotesBlock({
                       <Text style={styles.point}>{p}</Text>
                     </View>
                   ))}
-                </View>
+                </TouchableOpacity>
               ))}
               {notes.disagreements.length ? <Text style={styles.label}>WHERE THEY DIFFERED</Text> : null}
               {notes.disagreements.map((d, i) => (
@@ -174,6 +213,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   fullTitle: { fontSize: FontSize.md, fontWeight: '600', color: Theme.violet },
   full: { gap: Spacing.md },
   topic: { borderLeftWidth: 3, paddingLeft: Spacing.md, gap: Spacing.xs },
+  topicFocused: { backgroundColor: Theme.bgHighlight, borderRadius: BorderRadius.sm, paddingVertical: Spacing.xs, paddingRight: Spacing.sm },
   topicTitle: { fontSize: FontSize.md, fontWeight: '600', color: Theme.text },
   split: { gap: Spacing.xs },
   side: { borderLeftWidth: 3, paddingLeft: Spacing.sm, paddingVertical: 2, gap: 2 },

@@ -34,7 +34,7 @@
 // and the load event is not, so once nothing has answered, the load event may
 // no longer claim the pane is showing a page.
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import { useMountEffect } from "../../../hooks/useMountEffect";
 import { useEventListener } from "../../../hooks/useEventListener";
@@ -49,7 +49,14 @@ import {
 import { openBrowserPane, stageFocus } from "../../../lib/stage";
 import { useTabContext } from "../../../lib/tabParams";
 import { openIn } from "../../../lib/openIntent";
+import { useInboxStore } from "../../../store/inboxStore";
+import { usePageBody } from "../../../hooks/usePageBody";
+import { usePageEmbedFeed, type PageInfo } from "../../../hooks/usePageInfo";
+import { KEPT_PAGE_SANDBOX, keptDocument } from "../../../lib/pageBodies";
+import { keepableVersion } from "../../../lib/pageConfirmed";
+import { canvasPageAt } from "../../../lib/publishedPageUrls";
 import type { BackendProps } from "./types";
+
 
 /** How often a pane with nothing behind it asks again. A dev server that is
  *  down is usually a dev server about to come up, and the pane should flip to
@@ -63,8 +70,20 @@ function blockedAsMixedContent(url: string): boolean {
   return window.location.protocol === "https:" && url.startsWith("http://") && !isLoopbackUrl(url);
 }
 
+/** Keeps the page's live row fed while a pane shows it. Its own component, so a pane on any other site asks nothing. */
+function PageRowFeed({ slug }: { slug: string }) {
+  usePageEmbedFeed(useMemo(() => [{ slug }], [slug]), "publicOnly");
+  return null;
+}
+
 export function FrameBackend({ source, reloadToken, onTitle, onUrl, onState }: BackendProps) {
   const url = source.kind === "url" ? source.url : "";
+  // A published page kept on this machine draws from its body while the server says it is open.
+  const page = useMemo(() => canvasPageAt(url), [url]);
+  const open = useInboxStore((s) => !!page && keepableVersion((s as any).pageEmbeds?.[page.slug] as PageInfo | undefined) === page.version);
+  const kept = usePageBody(page?.slug ?? "", open ? page!.version : undefined);
+  // Whether the address has to answer: not while a kept body is read, nor once it is drawn.
+  const served = kept === null;
   const frameRef = useRef<HTMLIFrameElement>(null);
   const leafId = useTabContext()?.leafId;
   // A published page in a pane follows the codecast light or dark setting.
@@ -94,6 +113,7 @@ export function FrameBackend({ source, reloadToken, onTitle, onUrl, onState }: B
     }
     onState({ kind: "loading" });
     nothingAnswered.current = false;
+    if (!served) return;
     let live = true;
     // Runs beside the frame, not before it: the frame starts loading on the
     // same tick either way, and the probe only ever adds an honest verdict.
@@ -110,7 +130,7 @@ export function FrameBackend({ source, reloadToken, onTitle, onUrl, onState }: B
     return () => {
       live = false;
     };
-  }, [url, reloadToken, revival]);
+  }, [url, reloadToken, revival, served]);
 
   // Ask again every few seconds while the window is visible. A hidden window
   // waits for visibilitychange instead of probing a port nobody is looking at.
@@ -209,13 +229,16 @@ export function FrameBackend({ source, reloadToken, onTitle, onUrl, onState }: B
   if (!url || blockedAsMixedContent(url)) return null;
 
   return (
-    <iframe
+    <>
+    {page && <PageRowFeed slug={page.slug} />}
+    {kept !== undefined && <iframe
       // The key is what makes a reload a reload: same src, new element.
-      key={`${url}#${reloadToken}#${revival}`}
+      key={`${url}#${reloadToken}#${revival}#${kept ? "kept" : "served"}`}
       ref={frameRef}
       // Not `url`: a codecast route is asked to render as a pane's page
       // rather than as the whole app (paneSrc in lib/browserPane).
-      src={paneSrc(url)}
+      src={kept ? undefined : paneSrc(url)}
+      srcDoc={kept ? keptDocument(kept, url) : undefined}
       onLoad={() => {
         postFrameTheme();
         handleLoad();
@@ -223,8 +246,9 @@ export function FrameBackend({ source, reloadToken, onTitle, onUrl, onState }: B
       title={url}
       referrerPolicy="no-referrer"
       allow="clipboard-read 'none'; clipboard-write 'none'; camera 'none'; microphone 'none'; display-capture 'none'"
-      sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
+      sandbox={kept ? KEPT_PAGE_SANDBOX : "allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"}
       className="w-full h-full border-0 bg-white"
-    />
+    />}
+    </>
   );
 }

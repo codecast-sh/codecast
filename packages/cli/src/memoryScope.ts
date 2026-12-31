@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { osUserName } from "./agentEnv.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { execFileAsync, spawn, type ChildProcess, type SpawnOptions } from "./proc.js";
 import { agentBinaryFromPsRow } from "./sessionProcessMatcher.js";
@@ -109,7 +110,7 @@ export const fullSlice = (ram: number, active: number) => memoryLimits("agent", 
 /** Why scopes cannot be used here. Without linger systemd stops the user manager, and every scope in it, at the last logout. */
 export function managerProblem(lingerDir = "/var/lib/systemd/linger"): string | undefined {
   if (!fs.existsSync("/run/user/" + uid + "/bus")) return "This user has no systemd manager.";
-  const user = os.userInfo().username;
+  const user = osUserName();
   if (!fs.existsSync(path.join(lingerDir, user))) return "Linger is off for " + user + ", so systemd would end the agents at logout. Turn it on with: loginctl enable-linger " + user;
 }
 
@@ -303,9 +304,13 @@ export async function scopePane(target: string, tmux: (args: string[]) => string
   } catch (error) { warn("Starting pane without isolation. " + String(error)); }
 }
 
+export type MemoryKillSync = Pick<SyncService, "setSessionError"> & {
+  addMessage(m: { conversationId: string; messageUuid: string; role: "system"; subtype: string; content: string; timestamp: number }): Promise<unknown>;
+};
+
 /** A killed child is a line in the conversation of an agent that works on. session_error is for an agent that is gone: the apps show it as failed. */
-export async function reportMemoryKill(sync: Pick<SyncService, "addMessage" | "setSessionError">, conversationId: string, message: string, agentAlive: boolean) {
-  if (agentAlive) await sync.addMessage({ conversationId, role: "system", subtype: "informational", content: message + " The agent is still running.", timestamp: Date.now() });
+export async function reportMemoryKill(sync: MemoryKillSync, conversationId: string, message: string, agentAlive: boolean) {
+  if (agentAlive) await sync.addMessage({ conversationId, messageUuid: `memory-kill-${randomUUID()}`, role: "system", subtype: "informational", content: message + " The agent is still running.", timestamp: Date.now() });
   else await sync.setSessionError(conversationId, message, { force: true });
 }
 

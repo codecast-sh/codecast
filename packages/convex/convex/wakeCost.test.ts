@@ -38,10 +38,10 @@ describe("wakeCost", () => {
     expect(wakeCost({ updated_at: NOW - 2 * PROMPT_CACHE_LIFETIME_MS }, NOW).cacheCold).toBe(true);
   });
 
-  test("killed is either the inbox kill stamp or a completed status", () => {
+  test("killed is the inbox kill stamp alone: a completed status only says the process ended", () => {
+    const completed = { status: "completed", inbox_killed_at: null };
     expect(wakeCost({ inbox_killed_at: NOW - 1 }, NOW).killed).toBe(true);
-    expect(wakeCost({ status: "completed" }, NOW).killed).toBe(true);
-    expect(wakeCost({ status: "active" }, NOW).killed).toBe(false);
+    expect(wakeCost(completed, NOW).killed).toBe(false);
   });
 
   test("formatTokens climbs from plain digits to k to M", () => {

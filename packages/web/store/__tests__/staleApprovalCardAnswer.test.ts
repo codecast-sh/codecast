@@ -10,7 +10,7 @@ mock.module("../../lib/analytics", () => ({ ...analytics, captureError: (e: unkn
 
 const { toast } = await import("sonner");
 const { useInboxStore } = await import("../inboxStore");
-const { makeDispatchBinding } = await import("../../lib/dispatchBinding");
+const { makeAppDispatch } = await import("../../lib/hostedKick");
 
 const s = () => useInboxStore.getState() as any;
 const D = "e".repeat(32);
@@ -18,7 +18,7 @@ const NOW = Date.now();
 const owner = {};
 const sent: Array<{ action: string; patches: any }> = [];
 // The server as it is now: it takes the late write and returns, writing nothing.
-beforeAll(() => s()._setDispatch(makeDispatchBinding(async ({ action, patches }) => { sent.push({ action, patches }); return null; }), { owner }));
+beforeAll(() => s()._setDispatch(makeAppDispatch(async ({ action, patches }) => { sent.push({ action, patches }); return null; }, async () => {}), { owner }));
 afterAll(() => s()._clearDispatch(owner));
 
 const card = (over: Record<string, unknown> = {}) => ({

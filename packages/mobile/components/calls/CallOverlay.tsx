@@ -18,6 +18,7 @@ import {
   getCallSnapshot,
   setMuted,
   subscribeCall,
+  joiningWords,
 } from "@/lib/calls/callManager";
 import { startRinging, stopRinging } from "@/lib/calls/ringtone";
 import { callKitAvailable } from "@/lib/calls/callKit";
@@ -239,7 +240,7 @@ export function CallOverlay() {
             )}
             <Text style={styles.pillText} numberOfLines={1}>
               {call.phase === "connecting"
-                ? "connecting…"
+                ? joiningWords(call)
                 : call.reconnecting
                   ? "reconnecting…"
                   : call.phase === "error"

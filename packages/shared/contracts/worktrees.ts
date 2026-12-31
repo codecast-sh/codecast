@@ -105,6 +105,14 @@ export function checkoutRootOfPath(path: string): string {
 }
 
 /**
+ * Whether a checkout in a device's `git_plane` carries what its daemon's sweep
+ * found there. A main checkout no session works in is listed so a run can be
+ * placed in it, with nothing measured: it has no health to show.
+ */
+export const checkoutMeasured = (r: { origin_ok: boolean; fetch_ok?: boolean; needs_access?: boolean }): boolean =>
+  !r.origin_ok || r.fetch_ok !== undefined || !!r.needs_access;
+
+/**
  * The deepest of `roots` that holds `path` (itself or an ancestor), else null.
  * A session whose cwd is a plain subfolder (~/src/video-runs/gen-04) belongs
  * to the machine's project folder that contains it (~/src/video-runs), not to

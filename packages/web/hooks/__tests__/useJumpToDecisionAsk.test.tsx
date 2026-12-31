@@ -39,8 +39,8 @@ const DECISION = "d".repeat(32);
 const prior = useInboxStore.getState();
 let jump: (() => Promise<boolean>) | null = null;
 let at = "";
-function Probe() {
-  jump = useJumpToDecisionAsk(CONV, DECISION, "Ship it?");
+function Probe({ talk }: { talk?: boolean }) {
+  jump = useJumpToDecisionAsk(CONV, DECISION, "Ship it?", talk);
   const loc = useLocation();
   at = loc.pathname + loc.search;
   return null;
@@ -99,5 +99,48 @@ describe("useJumpToDecisionAsk", () => {
     // A nested asker is adopted: it stands alone in the inbox from now on.
     expect(st.sessions[CONV].inbox_adopted_at).toBeGreaterThan(0);
     await act(async () => root.unmount());
+  });
+
+  it("under the owners model, puts a non-owned non-standing session into the viewer's inbox without touching standing roles", async () => {
+    const { putSessionInInbox } = await import("../../lib/putSessionInInbox");
+    const ME = "u".repeat(32);
+    const ROLE_HAND = "h".repeat(32);
+    const SEAT = "s".repeat(32);
+    const ownersCalls: Array<[string, any]> = [];
+    const realApply = useInboxStore.getState().applySessionOwners;
+    useInboxStore.setState({
+      currentUser: { _id: ME, name: "Me" },
+      sessions: {
+        [ROLE_HAND]: { _id: ROLE_HAND, title: "Worker", owners_model: true, owned_by_me: false, org_role_id: "r1" },
+        [SEAT]: { _id: SEAT, title: "CEO", owners_model: true, owned_by_me: false, standing_role_id: "r_ceo", is_anchor: true },
+      },
+      applySessionOwners: ((id: string, change: any) => { ownersCalls.push([id, change]); }) as any,
+    } as any);
+
+    putSessionInInbox(ROLE_HAND);
+    putSessionInInbox(SEAT);
+    expect(ownersCalls).toEqual([[ROLE_HAND, { add: [ME] }]]);
+    useInboxStore.setState({ applySessionOwners: realApply } as any);
+  });
+
+  it("opening the ask leaves a teammate's session's owners alone; a Talk press adds the viewer", async () => {
+    const ME = "u".repeat(32);
+    const ownersCalls: Array<[string, any]> = [];
+    const realApply = useInboxStore.getState().applySessionOwners;
+    const row = { _id: CONV, title: "Sam's session", user_id: "o".repeat(32), owners_model: true, owned_by_me: false };
+    useInboxStore.setState({
+      currentUser: { _id: ME, name: "Me" },
+      applySessionOwners: ((id: string, change: any) => { ownersCalls.push([id, change]); }) as any,
+    } as any);
+    for (const talk of [false, true]) {
+      useInboxStore.setState({ sessions: { [CONV]: { ...row } }, currentSessionId: null, viewingDismissedId: null, pendingNavigateId: null } as any);
+      const root = createRoot(document.getElementById("root")!);
+      await act(async () => root.render(<MemoryRouter initialEntries={["/decisions/sd-1"]}><Probe talk={talk} /></MemoryRouter>));
+      await act(async () => { void jump!(); });
+      expect(useInboxStore.getState().currentSessionId).toBe(CONV);
+      expect(ownersCalls).toEqual(talk ? [[CONV, { add: [ME] }]] : []);
+      await act(async () => root.unmount());
+    }
+    useInboxStore.setState({ applySessionOwners: realApply } as any);
   });
 });

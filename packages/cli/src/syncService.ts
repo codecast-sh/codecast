@@ -10,45 +10,29 @@ import { readFile, stat } from "node:fs/promises";
 import * as os from "node:os";
 import * as nodePath from "node:path";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { lookupByHash, lookupByPath, storeUpload } from "./imageCache.js";
 import { decodeImageBase64, detectImageMediaType, hashImageBytes } from "./imagePayload.js";
 import { countingSemaphore } from "./semaphore.js";
-import { redactSecrets } from "./redact.js";
+import { redactSecrets, redactSecretsDeep } from "./redact.js";
+import { vaultSettled, whenVaultSettled } from "./knownValueRedaction.js";
 import { deviceId } from "./remote/device.js";
 import { hashPath } from "./hash.js";
 import { isManagedExcludedPath, POLICY_EXCLUDED_SESSION } from "./config/managedPolicy.js";
 import { currentTranscriptDeadline } from "./workers/ingestDeadline.js";
-import { AuthExpiredError, WriteBudgetBackoff, isAuthError, isWriteBudgetRefusal, gateOnTokenRejection, withNormalizedOutgoingRemotes, type TokenRejectionHooks } from "./syncRefusals.js";
+import { AuthExpiredError, PlanDocGoneError, WriteBudgetBackoff, isAuthError, isWriteBudgetRefusal, gateOnTokenRejection, withNormalizedOutgoingRemotes, type TokenRejectionHooks } from "./syncRefusals.js";
 export { AuthExpiredError, isAuthError, type TokenRejectionHooks };
 import type { OpenTaskReport, AgentStatus, LoopState, ReplyStreamPushResult, SessionBrowserReport, TriggerFiringSource, TriggerPrecheckResult } from "@codecast/shared/contracts";
 import { argumentValidationProblem, withoutDeliveryId } from "@codecast/shared/contracts";
+import type { PlanSaveRequest } from "./planMode/versions.js";
 import type { DeliveryEchoLedger } from "./deliveryEchoLedger.js";
 import { MAX_USER_FILE_SIZE, fileBasename, mediaTypeForFile } from "@codecast/shared/files";
 import { filesForWire, type SyncFile } from "./userFiles.js";
 import { callFrameAtPath, referenceCallFrames } from "./callFrameRefs.js";
 import type { DriftMessage, FolderDriftTracker } from "./folderDrift.js";
+import { wellFormedJsonBody } from "./wellFormedJson.js";
+export { wellFormedJsonBody };
 export { filesForWire, type SyncFile } from "./userFiles.js";
-
-// The backend parses every request's args with serde_json, which refuses a
-// string escape holding half of a UTF-16 surrogate pair; the call then fails
-// as "Invalid arguments provided" before any function runs, on every retry.
-// Transcripts hold such halves wherever a tool or the agent cut an emoji, so
-// one old message could make a whole addMessages chunk undeliverable (dropped
-// after 15 retries, 2026-12-14).
-//
-// JSON.stringify writes a paired surrogate as the raw character and only a
-// lone half as a `\udXXX` escape, so in its output every such escape preceded
-// by an odd run of backslashes is a lone half. Each becomes U+FFFD, the same
-// replacement the backend makes on writes (convex/lib/wellFormed.ts): a cut
-// emoji costs one character, not the message.
-const LONE_SURROGATE_ESCAPE = /(?<!\\)((?:\\\\)*)\\u[dD][89a-fA-F][0-9a-fA-F]{2}/g;
-
-/** A JSON.stringify output with every lone-surrogate escape replaced by U+FFFD. */
-export function wellFormedJsonBody(body: string): string {
-  LONE_SURROGATE_ESCAPE.lastIndex = 0;
-  if (!LONE_SURROGATE_ESCAPE.test(body)) return body;
-  return body.replace(LONE_SURROGATE_ESCAPE, "$1\\ufffd");
-}
 
 const fetchWithIngestDeadline = ((input, init) => {
   const deadline = currentTranscriptDeadline();
@@ -261,6 +245,7 @@ export interface ConversationLifecycle {
   agentType?: string | null;
   /** Its /loop state; undefined on the status fallback or from an older server. */
   loopState?: LoopState | null;
+  limitedSession?: { session?: string; device?: string } | null;
   /** True only when the hide fields were actually fetched (source === "lifecycle"). */
   hideStateKnown: boolean;
   source: "lifecycle" | "status-fallback";
@@ -356,9 +341,26 @@ function withoutDeliveryIds<T extends { delivery_ids?: unknown }>(message: T): O
   return rest;
 }
 
+/** The arguments in which a call carries plain text for people: an error, a command's output, a run's summary. */
+const TEXT_ARGS = ["error", "message", "notice", "output", "reason", "summary", "title"];
+
+/** `args` with every plain text field through redactSecrets; the rest, and `args` itself, stay as they are. */
+export function withCleanText(args: Record<string, unknown>): Record<string, unknown> {
+  const text = TEXT_ARGS.filter((k) => typeof args[k] === "string").map((k) => [k, redactSecrets(args[k] as string)]);
+  return text.length ? { ...args, ...Object.fromEntries(text) } : args;
+}
+
+/** What a card may keep as rules. A rule with a secret in it is never kept: its patterns go out redacted, opaque and
+ *  with nothing for "always", and Claude's suggestions stay off the card. */
+export function keepableTerms(rule: PermissionRuleRequest | undefined, suggestions: unknown[] | undefined): { rule?: PermissionRuleRequest; suggestions?: unknown[] } {
+  const shown = redactSecretsDeep(rule);
+  if (!isDeepStrictEqual(shown, rule)) return { rule: { ...shown!, always: [], opaque: true } };
+  return { rule, ...(isDeepStrictEqual(redactSecretsDeep(suggestions), suggestions) && { suggestions }) };
+}
+
 export class SyncService {
   /** Stores the snapshot; the answer names the sessions a person put at background priority on this machine, and (work_queue on) each local session's rank. */
-  async reportMachineResources(snapshot: import("@codecast/shared/contracts").MachineResourceSnapshot): Promise<{ accepted?: boolean; background_sessions?: string[]; unattended_sessions?: string[]; ranks?: Record<string, number>; idle_park_requested_at?: number } | undefined> {
+  async reportMachineResources(snapshot: import("@codecast/shared/contracts").MachineResourceSnapshot): Promise<{ accepted?: boolean; background_sessions?: string[]; unattended_sessions?: string[]; ranks?: Record<string, number>; idle_park_requested_at?: number; push_checks?: boolean } | undefined> {
     try {
       return await this.mutate("machineResources:report" as any, { api_token: this.apiToken, snapshot }) as any;
     } catch (err) {
@@ -452,10 +454,11 @@ export class SyncService {
   // wait exceeds ADD_MESSAGES_BATCH_TIMEOUT_MS, so callers time out while
   // their abandoned entries still run, retries re-enqueue duplicates, and
   // sync clogs against a perfectly healthy backend.
+  // Its plain text fields are cleaned here (withCleanText), so no caller has to.
   // `backoff: false` keeps a caller's refusal out of the shared backoff, so a
   // write nothing waits on (a live reply) can never pause message sync.
   private mutate(name: string, args: Record<string, unknown>, { backoff = true } = {}): Promise<any> {
-    return this.client.mutation(name as any, args, { skipQueue: true }).catch((err: unknown) => {
+    return this.client.mutation(name as any, withCleanText(args), { skipQueue: true }).catch((err: unknown) => {
       if (backoff && isWriteBudgetRefusal(err)) this.writeBudget.refused();
       throw err;
     });
@@ -781,6 +784,11 @@ export class SyncService {
     return queued === null || queued === undefined ? null : String(queued);
   }
 
+  /** Hand a parked session's armed wakeup to the server's scheduler. A probe only asks whether it would be taken. */
+  transferLoop(ticket: import("./loopTransfer.js").LoopTicket, probe: boolean): Promise<"ready" | "scheduled" | "stale"> {
+    return this.mutate("loopTransfer:transferLoop", { ...ticket, probe, api_token: this.apiToken });
+  }
+
   // After this (primary) daemon pushes a CHANGED credential to the remote
   // Macs, nudge their auth-blocked sessions with "continue" — CC re-reads the
   // credential store on its next turn, so the nudge is the whole recovery.
@@ -874,25 +882,18 @@ export class SyncService {
     });
   }
 
-  private async existingMessageUuids(conversationId: string, messageUuids: string[]): Promise<Set<string> | null> {
+  /** A failure throws. To a retry, no answer read as "none of them" would write an old copy over the line the server has. */
+  private async existingMessageUuids(conversationId: string, messageUuids: string[]): Promise<Set<string>> {
     if (messageUuids.length === 0) return new Set();
     await this.throttle();
-    try {
-      return await this.guarded(async () => {
-        const existing = await this.client.query(
-          "messages:existingMessageUuids" as any,
-          {
-            conversation_id: conversationId,
-            message_uuids: messageUuids,
-            api_token: this.apiToken,
-          }
-        );
-        return new Set(Array.isArray(existing) ? existing : []);
-      });
-    } catch (error) {
-      if (error instanceof AuthExpiredError) throw error;
-      return null;
-    }
+    return this.guarded(async () => {
+      const existing = await withTimeout(
+        this.client.query("messages:existingMessageUuids" as any, { conversation_id: conversationId, message_uuids: messageUuids, api_token: this.apiToken }),
+        ADD_MESSAGES_BATCH_TIMEOUT_MS,
+        "existingMessageUuids"
+      );
+      return new Set(Array.isArray(existing) ? existing : []);
+    });
   }
 
   /** One stat or read of a file an agent named, bounded (LOCAL_FILE_IO_TIMEOUT_MS). */
@@ -923,6 +924,7 @@ export class SyncService {
    * silently disappears is the bug this whole path exists to fix.
    */
   async offloadFiles(messages: Array<{ files?: SyncFile[] }>): Promise<void> {
+    await whenVaultSettled();
     const uploads = countingSemaphore(IMAGE_UPLOAD_CONCURRENCY);
 
     const resolveFile = async (file: SyncFile): Promise<SyncFile> => {
@@ -975,6 +977,7 @@ export class SyncService {
     messages: Array<{ images?: Array<{ mediaType: string; data?: string; localPath?: string; storageId?: string; toolUseId?: string }> }>,
     _conversationId?: string,
   ): Promise<void> {
+    await whenVaultSettled();
     type Img = { mediaType: string; data?: string; localPath?: string; storageId?: string; toolUseId?: string };
 
     // A frame of a call the agent looked at syncs as the moment's reference,
@@ -1250,6 +1253,7 @@ export class SyncService {
     // The backstop for every client's sync pass: a session under a folder the
     // organization keeps on the device never reaches the server.
     if (params.projectPath && isManagedExcludedPath(params.projectPath)) throw new Error(POLICY_EXCLUDED_SESSION);
+    await whenVaultSettled();
     await this.throttle();
     const projectHash = params.projectPath
       ? hashPath(params.projectPath)
@@ -1266,7 +1270,7 @@ export class SyncService {
           project_hash: projectHash,
           project_path: params.projectPath,
           slug: params.slug,
-          title: params.title,
+          title: params.title && redactSecrets(params.title),
           ...(params.titleIsCustom ? { title_is_custom: true } : {}),
           started_at: params.startedAt,
           parent_message_uuid: params.parentMessageUuid,
@@ -1283,7 +1287,7 @@ export class SyncService {
           worktree_branch: gitInfo?.worktreeBranch,
           worktree_path: gitInfo?.worktreePath,
           worktree_status: gitInfo?.worktreeName ? "active" : undefined,
-          subagent_description: params.subagentDescription,
+          subagent_description: params.subagentDescription && redactSecrets(params.subagentDescription),
           is_subagent: params.isSubagent || undefined,
           runs_in_parent: params.runsInParent,
           agent_task_id: params.agentTaskId,
@@ -1319,6 +1323,7 @@ export class SyncService {
   }
 
   async linkSessions(parentConversationId: string, childConversationId: string, subagentDescription?: string): Promise<void> {
+    if (subagentDescription) await whenVaultSettled();
     await this.throttle();
     return this.guarded(async () => {
       await this.mutate(
@@ -1326,7 +1331,7 @@ export class SyncService {
         {
           parent_conversation_id: parentConversationId,
           child_conversation_id: childConversationId,
-          subagent_description: subagentDescription,
+          subagent_description: subagentDescription && redactSecrets(subagentDescription),
           api_token: this.apiToken,
         }
       );
@@ -1385,25 +1390,26 @@ export class SyncService {
     });
   }
 
-  async syncPlanFromPlanMode(params: {
-    sessionId: string;
-    planContent: string;
-    projectPath?: string;
-  }): Promise<string | null> {
+  async syncPlanFromPlanMode(params: PlanSaveRequest): Promise<string | null> {
+    // Loaded here: only the daemon saves plans, and every cast command loads this file (bench/bootGraph.guard.test.ts).
+    const { planAnswerOf, planCreateArgs } = await import("./planMode/versions.js");
+    await whenVaultSettled();
     await this.throttle();
     return this.guarded(async () => {
-      const result = await this.mutate(
-        "docs:create" as any,
-        {
-          api_token: this.apiToken,
-          title: "",
-          content: params.planContent,
-          source: "plan_mode",
-          conversation_id: params.sessionId,
-          project_path: params.projectPath,
-        }
-      );
-      return result?.plan_short_id || null;
+      if (params.docId) {
+        const doc = await this.client.query("docs:get" as any, { api_token: this.apiToken, id: params.docId });
+        if (!doc || doc.archived_at) throw new PlanDocGoneError();
+      }
+      let result: any;
+      try {
+        result = await this.mutate("docs:create" as any, { api_token: this.apiToken, ...planCreateArgs(params) });
+      } catch (err) {
+        if (!params.sourceFile || !argumentValidationProblem(err)) throw err;
+        // A server older than this CLI refuses the version fields, and a save under the key would write over the doc and keep no copy of what a person typed there. So a later version waits for a server that knows them, and a first one goes without the key: it makes a doc and never replaces one.
+        if (params.docId) throw new Error("the server is older than this CLI and keeps no plan versions, so the version waits");
+        result = await this.mutate("docs:create" as any, { api_token: this.apiToken, ...planCreateArgs({ ...params, sourceFile: undefined }) });
+      }
+      return planAnswerOf(result, params.onDoc);
     });
   }
 
@@ -1414,14 +1420,15 @@ export class SyncService {
     planShortId?: string;
     clientKey?: string;
   }): Promise<string | null> {
+    await whenVaultSettled();
     await this.throttle();
     return this.guarded(async () => {
       const result = await this.mutate(
         "tasks:create" as any,
         {
           api_token: this.apiToken,
-          title: params.title,
-          description: params.description,
+          title: redactSecrets(params.title),
+          description: params.description && redactSecrets(params.description),
           task_type: "task",
           status: "open",
           priority: "medium",
@@ -1484,7 +1491,9 @@ export class SyncService {
     model?: string;
     usage?: import("./parser.js").ClaudeUsage;
     apiMessageId?: string;
+    coversUntil?: number;
   }): Promise<string> {
+    await whenVaultSettled();
     await this.throttle();
     await this.rescueLocalImageLinks([params]);
     // Before the images are copied out of the message: a frame's reference
@@ -1557,6 +1566,7 @@ export class SyncService {
           timestamp: params.timestamp,
           usage: params.usage,
           api_message_id: params.apiMessageId,
+          covers_until: params.coversUntil,
           api_token: this.apiToken,
         }
       );
@@ -1580,8 +1590,11 @@ export class SyncService {
       model?: string;
     usage?: import("./parser.js").ClaudeUsage;
     apiMessageId?: string;
+      coversUntil?: number;
     /** The uuid the turn was sent under, when Claude recorded it under its own (parser.ts ParsedMessage.sourceUuid). Read by the ledger stamp; never uploaded. */
     sourceUuid?: string;
+    /** A line of a live stream, sent again under its uuid as it grows. A retry holds the newest copy, so it is sent also when the server has the line. */
+    grows?: boolean;
     /** Set by the ledger stamp below; a caller never passes it. */
     deliveryIds?: string[];
     }>;
@@ -1592,6 +1605,7 @@ export class SyncService {
     if (params.messages.length === 0) {
       return { inserted: 0, ids: [] };
     }
+    await whenVaultSettled();
     const echoes = this.deliveryEchoes;
     if (echoes) params = { ...params, messages: echoes.stamp(params.conversationId, params.messages) };
     params = { ...params, messages: params.messages.map((m) => (m.role === "human" && m.content.includes(' delivery="') ? { ...m, content: withoutDeliveryId(m.content) } : m)) };
@@ -1666,25 +1680,10 @@ export class SyncService {
         timestamp: msg.timestamp,
         usage: msg.usage,
         api_message_id: msg.apiMessageId,
+        covers_until: msg.coversUntil,
         ...(msg.deliveryIds?.length ? { delivery_ids: msg.deliveryIds } : {}),
       });
       preparedIndexes?.set(preparedMessages[preparedMessages.length - 1], inputIndex);
-    }
-
-    let sendMessages = preparedMessages;
-    if (params.reconcileRemoteExisting) {
-      const uuids = sendMessages
-        .map((msg) => msg.message_uuid)
-        .filter((uuid): uuid is string => typeof uuid === "string" && uuid.length > 0);
-      if (uuids.length > 0) {
-        const existing = await this.existingMessageUuids(params.conversationId, uuids);
-        if (existing && existing.size > 0) {
-          sendMessages = sendMessages.filter((msg) => !msg.message_uuid || !existing.has(msg.message_uuid));
-          if (sendMessages.length === 0) {
-            return { inserted: 0, ids: [] };
-          }
-        }
-      }
     }
 
     // Batch by bytes, not just count. A single message can carry a large
@@ -1695,11 +1694,19 @@ export class SyncService {
     // every retry identically, and because sync advances the file position only
     // after a batch lands, the whole tail behind it stays stuck forever. An
     // oversized single message still goes out alone (one message can't split).
-    const batches = chunkMessagesBySize(sendMessages);
-
+    //
     // Serialize the actual writes per conversation so concurrent sync triggers
-    // don't stampede the one conversation doc (see conversationWriteChains).
+    // don't stampede the one conversation doc (see conversationWriteChains). What
+    // the server has is asked in here too: a pass that holds the lock may be sending it.
     return this.withConversationLock(params.conversationId, async () => {
+      let sendMessages = preparedMessages;
+      if (params.reconcileRemoteExisting) {
+        const uuids = sendMessages.map((msg) => msg.message_uuid).filter((uuid): uuid is string => typeof uuid === "string" && uuid.length > 0);
+        const existing = await this.existingMessageUuids(params.conversationId, uuids);
+        const growing = new Set(params.messages.flatMap((msg) => (msg.grows && msg.messageUuid) || []));
+        sendMessages = sendMessages.filter((msg) => !msg.message_uuid || !existing.has(msg.message_uuid) || growing.has(msg.message_uuid));
+      }
+      const batches = chunkMessagesBySize(sendMessages);
       let totalInserted = 0;
       const allIds: string[] = [];
 
@@ -1823,10 +1830,11 @@ export class SyncService {
 
   /** `provider`: the title is the provider's own name for the session (conversations.updateTitle's title_is_custom and replaces). */
   async updateTitle(conversationId: string, title: string, provider?: { replaces: string[] }): Promise<void> {
+    await whenVaultSettled();
     return this.guarded(async () => {
       await this.mutate("conversations:updateTitle" as any, {
         conversation_id: conversationId,
-        title,
+        title: redactSecrets(title),
         api_token: this.apiToken,
         ...(provider ? { title_is_custom: true, replaces: provider.replaces } : {}),
       });
@@ -1835,10 +1843,11 @@ export class SyncService {
 
   /** The local agent's own name for the session, kept only until a title pass names it (conversations.updateTitle's agent_guess). */
   async updateAgentTitle(conversationId: string, title: string): Promise<void> {
+    await whenVaultSettled();
     return this.guarded(async () => {
       await this.mutate("conversations:updateTitle" as any, {
         conversation_id: conversationId,
-        title,
+        title: redactSecrets(title),
         api_token: this.apiToken,
         agent_guess: true,
       });
@@ -2053,6 +2062,7 @@ export class SyncService {
             hasPendingMessages: res.has_pending_messages ?? undefined,
             agentType: res.agent_type ?? null,
             loopState: res.loop_state,
+            limitedSession: res.limited_session,
             hideStateKnown: true,
             source: "lifecycle",
           };
@@ -2207,7 +2217,7 @@ export class SyncService {
     }
   }
 
-  async getProjectInfo(conversationId: string, opts: { strict?: boolean } = {}): Promise<{ project_path: string | null; git_root: string | null; git_remote_url: string | null; effort: string | null; cc_account: string | null; cc_account_auto?: boolean; claude_profile?: string | null; claude_profile_model?: string | null; codex_profile?: string | null; codex_profile_model?: string | null; opencode_profile?: string | null; opencode_profile_model?: string | null; execution_protocol_state: string | null } | null> {
+  async getProjectInfo(conversationId: string, opts: { strict?: boolean } = {}): Promise<{ project_path: string | null; git_root: string | null; git_remote_url: string | null; git_remote_own?: boolean; effort: string | null; cc_account: string | null; cc_account_auto?: boolean; cc_pin_fixed?: boolean; claude_profile?: string | null; claude_profile_model?: string | null; codex_profile?: string | null; codex_profile_model?: string | null; opencode_profile?: string | null; opencode_profile_model?: string | null; execution_protocol_state: string | null } | null> {
     try {
       return await this.guarded(async () => {
         const result = await this.client.query("conversations:getProjectInfo" as any, {
@@ -2219,6 +2229,7 @@ export class SyncService {
           project_path: result.project_path ?? null,
           git_root: result.git_root ?? null,
           git_remote_url: result.git_remote_url ?? null,
+          ...(result.git_remote_own === true ? { git_remote_own: true } : {}),
           effort: result.effort ?? null,
           cc_account: result.cc_account ?? null,
           claude_profile: result.claude_profile ?? null,
@@ -2228,6 +2239,7 @@ export class SyncService {
           opencode_profile: result.opencode_profile ?? null,
           opencode_profile_model: result.opencode_profile_model ?? null,
           ...(result.cc_account_auto === true ? { cc_account_auto: true } : {}),
+          ...(result.cc_pin_fixed === true ? { cc_pin_fixed: true } : {}),
           execution_protocol_state: result.execution_protocol_state ?? null,
         };
       });
@@ -2255,8 +2267,8 @@ export class SyncService {
     messageId: string;
     status: "pending" | "injected" | "delivered" | "failed" | "undeliverable";
     deliveredAt?: number;
-    // The paste was seen in the composer and the Enter accepted: the only
-    // "injected" a status ack may terminalize (managedSessions.ackableInjectedRow).
+    // Paste seen in composer and Enter accepted: if no echo arrives, the healer
+    // fails the row visibly as unconfirmed instead of re-typing automatically.
     pasteVerified?: boolean;
   }): Promise<void> {
     return this.guarded(async () => {
@@ -2311,12 +2323,13 @@ export class SyncService {
 
   // With holdReason the row is re-pended WITHOUT spending a retry: the paste was
   // refused because the terminal waits for a human, not because it failed.
+  // The screen excerpt is left out until the first Vault poll after a start; the next retry brings it.
   async retryMessage(messageId: string, opts?: { holdReason?: string; holdScreen?: string }): Promise<void> {
     return this.guarded(async () => {
       await this.mutate("pendingMessages:retryMessage" as any, {
         message_id: messageId,
         ...(opts?.holdReason ? { hold_reason: opts.holdReason } : {}),
-        ...(opts?.holdReason && opts.holdScreen ? { hold_screen: opts.holdScreen } : {}),
+        ...(opts?.holdReason && opts.holdScreen && vaultSettled() ? { hold_screen: redactSecrets(opts.holdScreen) } : {}),
         api_token: this.apiToken,
         device_id: deviceId(),
       });
@@ -2351,7 +2364,7 @@ export class SyncService {
   // looping session keeps working out of the user's active queue; a plain
   // stash pops back into the inbox on the wake. Human/agent sends omit it.
   // A `clientId` makes a retried send land once.
-  async sendMessageToSession(conversationId: string, content: string, origin?: "scheduler", clientId?: string): Promise<string | null> {
+  async sendMessageToSession(conversationId: string, content: string, origin?: "scheduler", clientId?: string, triggerClaim?: { task_id: string; generation: number; daemon_id: string }): Promise<string | null> {
     if (!this.apiToken) return null;
     return this.guarded(async () => {
       const result = await this.mutate(
@@ -2361,6 +2374,7 @@ export class SyncService {
           content,
           ...(origin ? { origin } : {}),
           ...(clientId ? { client_id: clientId } : {}),
+          ...(triggerClaim ? { trigger_claim: triggerClaim } : {}),
           api_token: this.apiToken,
         },
       );
@@ -2503,7 +2517,7 @@ export class SyncService {
    * continue on — then the server rewrites the row and answers with the
    * corrected pin. Falls back to the raw row read when the call fails, so an
    * old server or a blip never blocks a resume. */
-  async pinForResume(conversationId: string): Promise<{ cc_account: string | null; cc_account_auto?: boolean } | null> {
+  async pinForResume(conversationId: string): Promise<{ cc_account: string | null; cc_account_auto?: boolean; cc_pin_fixed?: boolean } | null> {
     if (!this.apiToken) return null;
     try {
       const res = await this.mutate("accountSwitch:pinForResume" as any, {
@@ -2514,7 +2528,7 @@ export class SyncService {
       // `cc_account_auto`: the machine chose this pin, so a launch may move off
       // it when its account is spent (chooseLaunchAccount). An old server omits it.
       return res && typeof res === "object"
-        ? { cc_account: (res as any).cc_account ?? null, ...((res as any).cc_account_auto === true ? { cc_account_auto: true } : {}) }
+        ? { cc_account: (res as any).cc_account ?? null, ...((res as any).cc_account_auto === true ? { cc_account_auto: true } : {}), ...((res as any).cc_pin_fixed === true ? { cc_pin_fixed: true } : {}) }
         : null;
     } catch {
       return null;
@@ -2590,8 +2604,8 @@ export class SyncService {
           api_token: this.apiToken,
           ...(permissionMode ? { permission_mode: permissionMode } : {}),
           ...(openTasks ? { open_tasks: openTasks } : {}),
-          // The daemon's own post-injection presumption — painted, never taken
-          // as delivery proof (managedSessions.activeStatusAcksInjected).
+          // The daemon's own post-injection presumption — painted so the session
+          // reads live at once; agent status never proves delivery of a row.
           ...(presumed ? { presumed: true } : {}),
           ...(hibernatedAt !== undefined ? { hibernated_at: hibernatedAt } : {}),
           ...(settle?.sessionBoundary ? { session_boundary: true } : {}),
@@ -2618,13 +2632,13 @@ export class SyncService {
     }
   }
 
-  async checkManagedSession(conversationId: string): Promise<{ managed: boolean; session_id?: string; pid?: number } | null> {
+  async checkManagedSession(conversationId: string): Promise<{ managed: boolean; session_id?: string; pid?: number; permission_mode?: string } | null> {
     try {
-      const result = await this.client.query("managedSessions:isSessionManaged" as any, {
+      // A resume waits on this: a half-open connection must not hold it.
+      return await withTimeout(this.client.query("managedSessions:isSessionManaged" as any, {
         conversation_id: conversationId,
         api_token: this.apiToken,
-      });
-      return result;
+      }), 5_000, "isSessionManaged");
     } catch {
       return null;
     }
@@ -2638,23 +2652,25 @@ export class SyncService {
     suggestions?: unknown[];
     rule_request?: PermissionRuleRequest;
   } & PermissionSource): Promise<string> {
+    await whenVaultSettled();
     return this.guarded(async () => {
       const base = {
         conversation_id: params.conversation_id,
         session_id: params.session_id,
         tool_name: params.tool_name,
-        arguments_preview: params.arguments_preview,
+        arguments_preview: redactSecrets(params.arguments_preview),
         api_token: this.apiToken,
       };
       const create = (args: Record<string, unknown>) => this.mutate("permissions:createPermissionRequest" as any, args);
-      const bounded = params.rule_request && (await ruleBounds()).boundedRuleRequest(params.rule_request);
+      const kept = keepableTerms(params.rule_request, params.suggestions);
+      const bounded = kept.rule && (await ruleBounds()).boundedRuleRequest(kept.rule);
       const extras = {
-        ...(params.suggestions?.length && { suggestions: params.suggestions }),
+        ...(kept.suggestions?.length && { suggestions: kept.suggestions }),
         ...(params.subagent_type && { subagent_type: params.subagent_type }),
         ...(params.subagent_conversation_id && { subagent_conversation_id: params.subagent_conversation_id }),
         ...(params.safety_check && { safety_check: true }),
-        ...(params.intent && { intent: params.intent }),
-        ...(params.removals?.length && { removals: params.removals }),
+        ...(params.intent && { intent: redactSecrets(params.intent) }),
+        ...(params.removals?.length && { removals: redactSecretsDeep(params.removals) }),
         ...(bounded && { rule_request: bounded }),
       };
       if (Object.keys(extras).length === 0) return (await create(base)) as string;
@@ -2773,7 +2789,7 @@ export class SyncService {
           conversation_id: params.conversation_id,
           type: params.type,
           title: params.title,
-          message: params.message,
+          message: vaultSettled() ? redactSecrets(params.message) : "Open the session to see it.",
         }
       );
     } catch {
@@ -2820,7 +2836,7 @@ export class SyncService {
     if (!this.apiToken) return [];
     const result = await this.client.query(
       "agentTasks:getDueTasks" as any,
-      { api_token: this.apiToken, limit }
+      { api_token: this.apiToken, limit, run_pins: true }
     );
     return (result as any[]) || [];
   }
@@ -2830,18 +2846,23 @@ export class SyncService {
     if (!this.apiToken) return null;
     return await this.mutate(
       "agentTasks:claimTask" as any,
-      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, ...(requireWatch ? { require_watch: true } : {}) }
+      // run_pins: this daemon launches every client and honors a trigger's account pins; one without it is refused such a trigger.
+      // device_id: a trigger moved to another machine since the poll is left due for that one.
+      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, device_id: deviceId(), run_pins: true, delivery_protocol: "claim-v1", ...(requireWatch ? { require_watch: true } : {}) }
     );
   }
 
-  /** `cast trigger add --as`: the definition a spawned run launches as. */
+  /** `cast trigger add --as`: the definition a spawned run launches as. Null means it no longer exists. A read that
+   *  fails throws: the answer decides what the run may do (a read-only mode lives in it), so no guess stands in. */
   async resolveAgentDefinition(name: string): Promise<any | null> {
-    if (!this.apiToken) return null;
-    try {
-      return await this.client.query("agentDefinitions:resolve" as any, { api_token: this.apiToken, name });
-    } catch {
-      return null;
-    }
+    if (!this.apiToken) throw new Error("not signed in");
+    return await this.client.query("agentDefinitions:resolve" as any, { api_token: this.apiToken, name });
+  }
+
+  /** Gives back firings this daemon claimed and never started. Throws when the backend does not answer. */
+  async handBackFirings(firings: Array<{ task_id: string; claimed_at?: number }>, daemonId: string): Promise<number> {
+    if (!this.apiToken) return 0;
+    return await this.mutate("agentTasks:handBackFirings" as any, { api_token: this.apiToken, daemon_id: daemonId, firings });
   }
 
   async renewTaskLease(taskId: string, daemonId: string): Promise<boolean | null> {
@@ -2857,7 +2878,7 @@ export class SyncService {
     }
   }
 
-  async completeTaskRun(taskId: string, daemonId: string, summary?: string, conversationId?: string, runSessionUuid?: string): Promise<boolean> {
+  async completeTaskRun(taskId: string, daemonId: string, summary?: string, conversationId?: string, runSessionUuid?: string, firingGeneration?: number): Promise<boolean> {
     if (!this.apiToken) return false;
     try {
       const result = await this.mutate(
@@ -2869,6 +2890,7 @@ export class SyncService {
           summary,
           conversation_id: conversationId,
           run_session_uuid: runSessionUuid,
+          ...(firingGeneration !== undefined ? { firing_generation: firingGeneration } : {}),
         }
       );
       return result as boolean;
@@ -2877,12 +2899,12 @@ export class SyncService {
     }
   }
 
-  async failTaskRun(taskId: string, daemonId: string, error?: string, runSessionUuid?: string): Promise<boolean> {
+  async failTaskRun(taskId: string, daemonId: string, error?: string, runSessionUuid?: string, firingGeneration?: number): Promise<boolean> {
     if (!this.apiToken) return false;
     try {
       const result = await this.mutate(
         "agentTasks:failTaskRun" as any,
-        { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, error, run_session_uuid: runSessionUuid }
+        { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, error, run_session_uuid: runSessionUuid, ...(firingGeneration !== undefined ? { firing_generation: firingGeneration } : {}) }
       );
       return result as boolean;
     } catch {

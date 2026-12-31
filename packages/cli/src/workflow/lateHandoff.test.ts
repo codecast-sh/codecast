@@ -6,6 +6,7 @@
 // node's timeout. The hand reads finished with no pin, the runner asks it for
 // its handoff, and it pins dormant on the check, which holds it until it hands
 // off or the node times out.
+import { rowAfterKill } from "../test-helpers/stoppedRow.js";
 import { describe, test, expect, beforeEach, afterEach, setSystemTime, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -50,6 +51,7 @@ describe("workflow/runner (a builder's handoff lands after its turn ends)", () =
   let pinned: { state: string; status: string };
   // Inbox reads on which the hand sits parked on a usage limit.
   let limitReads: (n: number) => boolean;
+  let limitRow: Record<string, unknown>; // what its row reads beside the limit
   // A jump is time the machine was awake: the node's clock runs on
   // performance.now(), which setSystemTime leaves alone (parkedClock.ts).
   let awakeShift: number;
@@ -72,6 +74,7 @@ describe("workflow/runner (a builder's handoff lands after its turn ends)", () =
     jumpMs = 0;
     pinned = { state: "", status: "" };
     limitReads = () => false;
+    limitRow = {};
     awakeShift = 0;
     const realAwake = performance.now.bind(performance);
     awakeSpy = spyOn(performance, "now").mockImplementation(() => realAwake() + awakeShift);
@@ -86,7 +89,9 @@ describe("workflow/runner (a builder's handoff lands after its turn ends)", () =
         if (reads === jumpAt) jump(jumpMs);
         if (reads === handoffAt) task = { ...task, status: "in_review", execution_status: handoffStatus, verification_evidence: "cannot build: x" };
         // The hand ended its turn on a backgrounded check: live, needs input, nothing pinned.
-        return reply({ sessions: [{ id: "conv_hand", work_state: "needs_input", is_live: true, message_count: 40, ...(limitReads(reads) ? { blocked_on: "limit" } : {}) }] });
+        const row = { id: "conv_hand", work_state: "needs_input", is_live: true, agent_status: "idle", message_count: 40, ...(limitReads(reads) ? { blocked_on: "limit", ...limitRow } : {}) };
+        // A server that says who stopped a session, once the run has stopped this one.
+        return reply({ sessions: [calls.some((c) => c.route === "/cli/sessions/kill") ? rowAfterKill(calls, row) : row] });
       }
       // Asked for its handoff, the hand pins dormant on its check.
       if (route === "/cli/messages/send") pinned = { state: "Waiting on the project check", status: "dormant" };
@@ -221,6 +226,19 @@ describe("workflow/runner (a builder's handoff lands after its turn ends)", () =
     expect(failReason()).not.toContain("killed after");
   }, 30000);
 
+  test("a hand whose process ended on the limit, as Codex's does, is waited out with its clock stopped, not killed at its station's limit", async () => {
+    // Two reviewers stopped seconds into their work and were killed four hours later (ct-121860, ct-121895).
+    limitRow = { is_live: false, agent_status: "stopped" };
+    limitReads = (n) => n >= 3 && n <= 6;
+    jumpAt = 5;
+    jumpMs = 5 * 60 * 60_000;
+    handoffAt = 9;
+    expect(await run(builders[0]!)).toBe("completed");
+    expect(logs.some((l) => l.includes("parked on limit"))).toBe(true);
+    expect(logs.some((l) => l.includes("gone quiet"))).toBe(false);
+    expect(failReason()).toBe("");
+  }, 30000);
+
   test.each(builders)("%s: a hand parked on a usage limit outlives the node's timeout and routes on its handoff after", async (id) => {
     // 18 hands sat on Claude's "wait for limit reset" dialog after the pool's
     // accounts hit their limits, and were killed at their node timeout (2026-10-24).
@@ -232,6 +250,57 @@ describe("workflow/runner (a builder's handoff lands after its turn ends)", () =
     expect(reached("verify")).toBe(true);
     expect(logs.some((l) => l.includes("parked on limit"))).toBe(true);
     expect(failReason()).not.toContain("killed after");
+  }, 30000);
+
+  test("a hand out of usage goes on as the other agent and is told to go on", async () => {
+    // Eight changes sat in Review on a Codex account spent until Jan 4 (2026-12-30).
+    limitReads = (n) => n >= 3 && !calls.some((c) => c.route === "/cli/sessions/switch");
+    handoffAt = 12;
+    const graph = graphFor(builders[0]);
+    for (const n of graph.nodes.values()) if (n.id === builders[0] || n.agent) n.agent = "codex";
+    expect(await runWorkflow(graph, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, handLimitMs: 1 } as any)).toBe("completed");
+    expect(calls.filter((c) => c.route === "/cli/sessions/switch").map((c) => [c.body.session, c.body.agent_type])).toEqual([["conv_hand", "claude_code"]]);
+    expect(calls.filter((c) => c.route === "/cli/messages/send" && /goes? on|go on from here/.test(c.body.body))).toHaveLength(1);
+    expect(logs.some((l) => l.includes("it goes on as the other agent"))).toBe(true);
+  }, 30000);
+
+  test("a station with one brief: back before the wait is over, a hand out of usage routes on its handoff, with no switch and no word to it", async () => {
+    // Union's landing refuses the verdict of a reviewer that got any message after its brief.
+    limitReads = (n) => n <= 9;
+    handoffAt = 9;
+    const graph = graphFor(builders[0]);
+    for (const n of graph.nodes.values()) if (n.id === builders[0]) { n.agent = "codex"; n.one_brief = true; }
+    expect(await runWorkflow(graph, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as any)).toBe("completed");
+    expect(logs.some((l) => l.includes("parked on limit"))).toBe(true);
+    expect(calls.filter((c) => c.route === "/cli/sessions/switch" || c.route === "/cli/messages/send")).toEqual([]);
+  }, 30000);
+
+  // Nothing resumes such a hand, and a park stops the node's clock: the run waited on it forever.
+  test.each([
+    ["limit", { is_live: true, agent_status: "idle" }],
+    ["limit", { is_live: false, agent_status: "stopped" }],
+    ["throttle", { is_live: true, agent_status: "idle" }],
+    ["connection", { is_live: true, agent_status: "idle" }],
+    ["auth", { is_live: true, agent_status: "idle" }],
+  ])("a station with one brief: a hand that stays stopped (%s, %o) fails it with the reason, unwoken", async (kind, stoppedRow) => {
+    limitReads = () => true;
+    limitRow = { stopped: null, blocked_on: kind, ...stoppedRow }; // `stopped`: a server that says who stopped a session
+    jumpAt = 5;
+    jumpMs = 6 * 60_000;
+    const graph = graphFor(builders[0]);
+    graph.nodes.get(builders[0])!.one_brief = true;
+    expect(await runWorkflow(graph, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as any)).toBe("failed");
+    expect(failReason()).toContain(kind === "auth" ? "stopped on an auth error before doing the work" : `stopped before it left an outcome (${kind})`);
+    expect(calls.filter((c) => c.route === "/cli/sessions/switch" || c.route === "/cli/messages/send")).toEqual([]);
+    expect(calls.some((c) => c.route === "/cli/sessions/kill")).toBe(true);
+  }, 30000);
+
+  test("a station with one brief: a hand that ends without a handoff is not asked for it, and the station fails", async () => {
+    const graph = graphFor(builders[0]);
+    graph.nodes.get(builders[0])!.one_brief = true;
+    expect(await runWorkflow(graph, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as any)).toBe("failed");
+    expect(calls.filter((c) => c.route === "/cli/messages/send")).toEqual([]);
+    expect(failReason()).toContain("before it left an outcome");
   }, 30000);
 
   test.each(builders)("%s: a hand on a weekly-limit banner whose flag was cleared has it re-stamped, and parks", async (id) => {

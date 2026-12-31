@@ -12,7 +12,8 @@ import { deploysOf, type DeployTargetRow, type TeamDeployRow } from "./targets";
 import { NO_BRANCH, VIEWS, type BoardRow, type BoardView, type Carried, type CarriedCommit, type OpenPr } from "./board";
 
 export type DeployFocus =
-  | { kind: "pr"; pr: number }
+  /** `repository`: whose number it is, where the link says. */
+  | { kind: "pr"; pr: number; repository?: string }
   | { kind: "sha"; sha: string }
   | { kind: "task"; id: string }
   | { kind: "session"; id: string }
@@ -26,7 +27,12 @@ export const FOCUS_PARAMS = ["deploy", "pr", "sha", "task", "session", "branch"]
 /** What makes an address a link that opens as it names: a thing to focus, the switch's view or Mine. An address that
  *  names none opens the view and Mine the viewer last chose (lib/rememberedFilters). A personal page's projects are
  *  remembered on their own (PERSONAL_PROJECTS_FILTER), so a team page's address never names them. */
-export const LINK_PARAMS = [...FOCUS_PARAMS, "show", "mine"] as const;
+export const LINK_PARAMS = [...FOCUS_PARAMS, "show", "mine", "view"] as const;
+
+/** How a team's page draws every change at once (`view=`): down a list, or along the track. */
+export const EVERY_VIEWS = ["list", "track"] as const;
+export type EveryView = (typeof EVERY_VIEWS)[number];
+export const everyViewOf = (p: { get(name: string): string | null }): EveryView => EVERY_VIEWS.find((v) => v === p.get("view")) ?? "list";
 
 /** Where the projects a viewer last turned on in their own workspace are remembered (lib/rememberedFilters' bag). */
 export const PERSONAL_PROJECTS_FILTER = "deploys-projects";
@@ -40,7 +46,8 @@ type Params = { get(name: string): string | null };
  */
 export function focusOf(p: Params): DeployFocus | null {
   const pr = Number(p.get("pr")?.replace(/^#/, ""));
-  if (Number.isInteger(pr) && pr > 0) return { kind: "pr", pr };
+  const repository = p.get("repo")?.trim().toLowerCase();
+  if (Number.isInteger(pr) && pr > 0) return { kind: "pr", pr, ...(repository?.includes("/") ? { repository } : {}) };
   const sha = p.get("sha")?.trim().toLowerCase();
   if (sha && /^[0-9a-f]{4,40}$/.test(sha)) return { kind: "sha", sha };
   const task = p.get("task")?.trim();
@@ -52,6 +59,10 @@ export function focusOf(p: Params): DeployFocus | null {
   const deploy = p.get("deploy")?.trim();
   return deploy ? { kind: "deploy", id: deploy } : null;
 }
+
+/** Whether a pull request of `repository` can be the one a link names; a link that names no repository means any. */
+export const inFocusRepository = (repository: string | null | undefined, f: DeployFocus): boolean =>
+  f.kind !== "pr" || !f.repository || !repository || repository.toLowerCase() === f.repository;
 
 /** The view each kind of link lists its thing in. */
 const VIEW_OF_KIND: Record<DeployFocus["kind"], BoardView | null> = { pr: "prs", sha: "shas", task: "tasks", session: "sessions", branch: "branches", deploy: null };
@@ -104,7 +115,7 @@ export function runMatches(r: Pick<ShippingRun, "task_short_id" | "task_id" | "p
   if (!f) return false;
   switch (f.kind) {
     case "task": return r.task_short_id === f.id || r.task_id === f.id;
-    case "pr": return r.pr?.number === f.pr;
+    case "pr": return r.pr?.number === f.pr && inFocusRepository(r.pr.repository, f);
     case "session": return sameSessionId(r.spawner_conversation_id, f.id) || sameSessionId(r.primary_conversation_id, f.id);
     case "branch": return r.merge?.branch === f.name;
     default: return false;
@@ -112,9 +123,9 @@ export function runMatches(r: Pick<ShippingRun, "task_short_id" | "task_id" | "p
 }
 
 /** Whether an open pull request no run carries is the thing the link names: by its number, or by its branch. */
-export function prMatches(pr: Pick<OpenPr, "number" | "head_ref">, f: DeployFocus | null): boolean {
+export function prMatches(pr: Pick<OpenPr, "number" | "head_ref"> & Partial<Pick<OpenPr, "repository">>, f: DeployFocus | null): boolean {
   if (!f) return false;
-  if (f.kind === "pr") return pr.number === f.pr;
+  if (f.kind === "pr") return pr.number === f.pr && inFocusRepository(pr.repository, f);
   return f.kind === "branch" && !!pr.head_ref && pr.head_ref === f.name;
 }
 
@@ -139,6 +150,7 @@ export function rowMatches(row: BoardRow, carried: Carried, f: DeployFocus | nul
   const holds = (c: CarriedCommit) =>
     row.session ? c.session === row.session
     : row.task ? c.tasks.includes(row.task)
+    : row.shas ? row.shas.includes(c.sha)
     : row.sessions ? !!c.session && row.sessions.includes(c.session)
     : row.key === NO_BRANCH ? !c.branch
     : row.branch ? c.branch === row.branch

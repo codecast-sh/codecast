@@ -1,5 +1,5 @@
 // The phone's twin of web components/priorities/PriorityGoalLine (design doc
-// pl-1202): under the title of a priority its session runs, its goal on one
+// pl-1202): under a priority's title, its goal on one
 // line, led by its own glyph (web GoalGlyph, drawn natively), a flag, dashed
 // with "No goal agreed yet" while none is written; opening the priority's screen,
 // which holds the goal whole. The line says the goal's brief (`goal_brief`,
@@ -9,7 +9,11 @@
 // its end, when its session next checks the goal ("in 40m", "check due"; web
 // lib/priorityList checkLabel). It never draws the session's state: the session
 // shows among the work while it needs you (web lib/priorityList workModel).
-// And the priority screen's Goal section, Go to orchestrator session and Discuss with
+// At its right end its owner has a 44pt icon: Start orchestrator, opening the
+// new session sheet, which starts nothing until its first message is sent, or,
+// once there is one (a closed one too), Discuss with orchestrator, opening its
+// session. With no goal and none started, Start orchestrator is the whole line.
+// And the priority screen's Goal section, Start orchestrator, Go to orchestrator session and Discuss with
 // orchestrator. Every press opens a native screen.
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -28,6 +32,8 @@ import { SvgGlyph } from '@/components/marks/WebGlyph';
 import { svgOf } from '@/lib/webSvg';
 import { prioritySessionRoute } from '@/lib/prioritiesList';
 import { mixColor } from '@/lib/solColor';
+import { openCompose } from '@/lib/compose';
+import { useCanStartOrchestrator } from '@codecast/web/hooks/useCanStartOrchestrator';
 
 /** The goal's glyph, a written goal's flag or the dashed one, drawn natively from web's; filled in the rank's cyan while its session evaluates the goal. */
 function GoalMark({ defined, evaluating, size, testID }: { defined: boolean; evaluating?: boolean; size: number; testID?: string }) {
@@ -50,16 +56,38 @@ export function HourglassMark({ size, testID }: { size: number; testID?: string 
   return <SvgGlyph viewBox="0 0 24 24" nodes={HOURGLASS} root={STROKE} color={Theme.textDim} size={size} testID={testID} />;
 }
 
-/** Its goal line, opening the priority's screen; nothing for a priority no session runs. */
-export function PriorityGoalLine({ row }: { row: Pick<PriorityRow, 'short_id' | 'session_run' | 'done_when' | 'goal_brief' | 'status' | 'check_at' | 'progress'> }) {
+const startOrchestrator = (row: Pick<PriorityRow, 'short_id'>) => openCompose(null, [], { priority: row.short_id, orchestrator: true });
+
+/** The goal line's action at its right end, a 44pt icon: words there would take half the line from the goal. */
+function LineAction({ icon, label, onPress, testID }: { icon: 'edit' | 'message-square'; label: string; onPress: () => void; testID: string }) {
+  const Theme = useTheme();
+  return (
+    <TouchableOpacity style={styles.action} onPress={onPress} activeOpacity={0.6} accessibilityRole="button" accessibilityLabel={label} testID={testID}>
+      <Feather name={icon} size={15} color={Theme.textDim} />
+    </TouchableOpacity>
+  );
+}
+
+/** Its goal line, opening the priority's screen, with its owner's Start or Discuss with orchestrator at the end, or Start orchestrator alone while there is no goal; nothing where there is no goal, no session and none to start. `session` is its own session's line. */
+export function PriorityGoalLine({ row, session }: { session?: PrioritySessionLine; row: Pick<PriorityRow, 'short_id' | 'mine' | 'session_id' | 'session_run' | 'done_when' | 'goal_brief' | 'status' | 'check_at' | 'progress'> }) {
   const Theme = useTheme();
   const router = useRouter();
-  if (!row.session_run) return null;
+  const canStart = useCanStartOrchestrator(row);
   const goal = row.goal_brief?.trim() || row.done_when?.trim();
+  const discuss = useDiscuss(row.mine ? session : undefined, !!goal);
+  if (!goal && canStart) {
+    return (
+      <TouchableOpacity style={styles.line} onPress={() => startOrchestrator(row)} activeOpacity={0.6} accessibilityRole="button" accessibilityLabel="Start orchestrator" testID={`priorities-start-orchestrator-${row.short_id}`}>
+        <RNView style={styles.mark}><Feather name="edit" size={13} color={Theme.textDim} /></RNView>
+        <RNText style={[styles.text, { color: Theme.textDim }]} numberOfLines={1}>Start orchestrator</RNText>
+      </TouchableOpacity>
+    );
+  }
+  if (!goal && !row.session_run && !row.session_id) return null;
   const evaluating = row.status === 'evaluating';
-  return (
+  const line = (
     <TouchableOpacity
-      style={styles.line}
+      style={[styles.line, styles.goal]}
       onPress={() => router.push(`/priority/${row.short_id}` as never)}
       activeOpacity={0.6}
       accessibilityRole="link"
@@ -75,6 +103,13 @@ export function PriorityGoalLine({ row }: { row: Pick<PriorityRow, 'short_id' | 
       {row.progress ? <ProgressMeter progress={row.progress} /> : null}
       {evaluating && row.check_at != null ? <CheckAt at={row.check_at} /> : null}
     </TouchableOpacity>
+  );
+  return (
+    <RNView style={styles.row}>
+      {line}
+      {discuss ? <LineAction icon="message-square" label="Discuss with orchestrator" onPress={discuss} testID={`priorities-discuss-${row.short_id}`} />
+        : canStart ? <LineAction icon="edit" label="Start orchestrator" onPress={() => startOrchestrator(row)} testID={`priorities-start-orchestrator-${row.short_id}`} /> : null}
+    </RNView>
   );
 }
 
@@ -152,6 +187,18 @@ export function GoalSection({ goal, evaluating, progress, reset }: { goal: strin
   );
 }
 
+/** The priority screen's Start orchestrator, for its owner while none was ever started. */
+export function StartOrchestratorButton({ row }: { row: Pick<PriorityRow, 'short_id' | 'mine' | 'status' | 'session_id'> }) {
+  const Theme = useTheme();
+  if (!useCanStartOrchestrator(row)) return null;
+  return (
+    <TouchableOpacity style={styles.button} onPress={() => startOrchestrator(row)} accessibilityRole="button" accessibilityLabel="Start orchestrator" testID="priority-start-orchestrator">
+      <Feather name="edit" size={13} color={Theme.textMuted} />
+      <RNText style={[styles.buttonText, { color: Theme.text }]}>Start orchestrator</RNText>
+    </TouchableOpacity>
+  );
+}
+
 /** The priority screen's Go to orchestrator session: its own session's screen, its state beside the words. Nothing when no session runs it for the reader. */
 export function OpenSessionButton({ session }: { session?: PrioritySessionLine }) {
   const Theme = useTheme();
@@ -167,18 +214,17 @@ export function OpenSessionButton({ session }: { session?: PrioritySessionLine }
 }
 
 /**
- * The priority screen's Discuss with orchestrator (web PriorityGoalLine's
- * hover action): its own session's screen with the composer started on the
+ * Discuss with orchestrator's press (web PriorityGoalLine's hover action): its
+ * own session's screen, a closed one too, with the composer started on the
  * goal, or on agreeing one, under whatever draft it already held, and only
- * once however often it is pressed. Nothing is sent. Nothing when no session
- * runs it for the reader.
+ * once however often it is pressed. Nothing is sent. Null when it has no
+ * session the reader can open.
  */
-export function DiscussButton({ session, goal }: { session?: PrioritySessionLine; goal: boolean }) {
-  const Theme = useTheme();
+function useDiscuss(session: PrioritySessionLine | undefined, goal: boolean): (() => void) | null {
   const router = useRouter();
   const route = session ? prioritySessionRoute(session) : null;
   if (!session || !route) return null;
-  const discuss = () => {
+  return () => {
     // The session that opens (the href's target, which a live verdict can move on from the row's own).
     const opens = session.href.startsWith('/conversation/') ? session.href.slice('/conversation/'.length) : session.id;
     const store = useInboxStore.getState();
@@ -187,6 +233,13 @@ export function DiscussButton({ session, goal }: { session?: PrioritySessionLine
     if (text != null) store.setDraft(opens, { ...store.getDraft(opens), draft_message: text }, { seed: true });
     router.push(route as never);
   };
+}
+
+/** The priority screen's Discuss with orchestrator (useDiscuss); nothing when no session runs it for the reader. */
+export function DiscussButton({ session, goal }: { session?: PrioritySessionLine; goal: boolean }) {
+  const Theme = useTheme();
+  const discuss = useDiscuss(session, goal);
+  if (!discuss) return null;
   return (
     <TouchableOpacity style={styles.button} onPress={discuss} accessibilityRole="button" testID="priority-discuss">
       <Feather name="message-square" size={13} color={Theme.textMuted} />
@@ -198,6 +251,9 @@ export function DiscussButton({ session, goal }: { session?: PrioritySessionLine
 const styles = themedStyles((Theme) => StyleSheet.create({
   // One 44pt line, as an item's (components/priorities/Items): its 16pt mark column, then the words on one line.
   line: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, minHeight: 44, paddingVertical: 13 },
+  row: { flexDirection: 'row', alignItems: 'flex-start' },
+  goal: { flex: 1, minWidth: 0 },
+  action: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   mark: { width: 16, height: 18, alignItems: 'center', justifyContent: 'center' },
   text: { flex: 1, minWidth: 0, fontSize: 13.5, lineHeight: 18 },
   check: { flexShrink: 0, fontSize: 12, lineHeight: 18, fontVariant: ['tabular-nums'] },

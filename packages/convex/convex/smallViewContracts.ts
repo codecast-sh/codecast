@@ -63,8 +63,10 @@ const CURRENT_USER_METADATA_FIELDS = [
   "voice_id_enabled",
   // Dictation switch (dictation.ts): the mic reads it off currentUser.
   "dictation_enabled",
-  // The ask observer opt-in, read by Settings > Agents. Absent is off.
-  "ask_observer_enabled",
+  // Read aloud (dictation.ts): the reply action reads it off currentUser. Absent is off.
+  "read_aloud",
+  // Read new replies (dictation.ts): the reply watcher reads it off currentUser. A dropped field reads as off.
+  "read_aloud_replies",
   // Clear-on-pr switches (Settings > Profile): absent is off, and a dropped field would read as off.
   "clear_sessions_on_pr",
   // Telemetry opt-out (Settings > Profile): absent is off, and a dropped field would read as off.
@@ -122,6 +124,7 @@ export function projectPrincipalTeam(team: Record<string, any>, membership: Reco
     ...(team.apps_install !== undefined ? { apps_install: team.apps_install } : {}),
     ...(team.apps_full_access !== undefined ? { apps_full_access: team.apps_full_access } : {}),
     ...(team.record_huddles !== undefined ? { record_huddles: team.record_huddles } : {}),
+    ...(team.vault_admins_only !== undefined ? { vault_admins_only: team.vault_admins_only } : {}),
     role: membership.role,
     joined_at: membership.joined_at,
     visibility: currentMembershipVisibility(membership),

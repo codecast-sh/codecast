@@ -20,9 +20,12 @@ import type { Config } from "../../config/types.js";
 import {
   credentialContentReason, homeRelative, kindForPath, parseGitConfigList, parseJsonLoose, portableText, projectClaudeMcp, renderGitconfig, type GitConfigPair, type MirrorKind,
 } from "./transform.js";
+import { isFolderGone } from "./heldProjects.js";
+import { isKeyAt, isListedKey, KEY_FILE_REASON } from "./keyFiles.js";
 import type { TouchLedger } from "./ledger.js";
 
 import {
+  GONE_PROJECT_REASON,
   AGENT_CONTEXT_ROOTS, CONTEXT_SIZE_CAP, INSTRUCTION_FILE_RE, LOCAL_BIN_ROOT, LOCAL_BIN_SCRIPT_CAP, SHELL_ENV_FILES, SKILL_STATE_FILES, commandCompatibilityWarnings, configPatterns,
   activeContextReferences, isPortableScript, contextReferences, isAccessError, isAccountDataPath, isContextEntry, isActiveConfig, isDefaultExcluded, isDeniedPath, isNativeBinary, isReferencedDirectory, matchesContextPattern, portableHooks,
 } from "./discovery.js";
@@ -40,6 +43,8 @@ export interface MirrorEntry {
   bytes: Buffer;
   /** The managed root it belongs to (first path segment(s)), for size reports. */
   root: string;
+  /** Where the file is once links are resolved, home-relative. */
+  real?: string;
 }
 
 export interface SkippedEntry {
@@ -57,11 +62,14 @@ export interface CollectOptions {
   /** Extra process env for the git call (tests pin GIT_CONFIG_GLOBAL). */
   gitEnv?: NodeJS.ProcessEnv;
   maxBytes?: number;
+  /** Registered project folders gone from this machine: a reference into one is skipped, since the host keeps its copy. */
+  goneRoots?: readonly string[];
   /** Records every path the walk touches, so a later tick can ask "did any of it change" with stats alone. */
   ledger?: TouchLedger;
 }
 
 export interface Inventory {
+  /** What travels. A key that stays (keyFiles.ts) is in `skipped`, with KEY_FILE_REASON. */
   entries: MirrorEntry[];
   skipped: SkippedEntry[];
   excludesApplied: string[];
@@ -120,6 +128,7 @@ export async function collectMirrorSources(opts: Omit<CollectOptions, "hostHome"
   const referenceQueue: MirrorEntry[] = [];
   const collectedDirs = new Set<string>();
   const skippedPaths = new Map<string, SkippedEntry>();
+  const goneRoots = new Set(opts.goneRoots);
 
   const skip = (rel: string, reason: string) => {
     const previous = skippedPaths.get(rel);
@@ -194,7 +203,8 @@ export async function collectMirrorSources(opts: Omit<CollectOptions, "hostHome"
       bytes = await fd.readFile();
     } finally { await fd.close(); }
     if (script && !isPortableScript(bytes, home)) { totalBytes -= stat.size; skip(rel, "not a portable text script"); return; }
-    const credential = !shell && !isActiveConfig(kind) && credentialContentReason(bytes);
+    // Whether a key travels is decided by its path at the end of the walk, whatever is in it.
+    const credential = !shell && !isKeyAt(rel, homeRelative(real, realHome) ?? rel) && !isActiveConfig(kind) && credentialContentReason(bytes);
     if (credential) { totalBytes -= stat.size; skip(rel, credential); return; }
     const hooks = await portableHooks(bytes, path.join(home, rel), home, kind);
     bytes = hooks.bytes;
@@ -202,7 +212,7 @@ export async function collectMirrorSources(opts: Omit<CollectOptions, "hostHome"
     const text = portableText(bytes);
     if (text !== null) warnings.push(...commandCompatibilityWarnings(text, rel));
     totalBytes += bytes.length - stat.size;
-    const entry = { path: rel, kind, mode: fileMode(stat), bytes, root: rootOf(rel) };
+    const entry = { path: rel, kind, mode: fileMode(stat), bytes, root: rootOf(rel), real: homeRelative(real, realHome) ?? rel };
     entries.set(rel, entry);
     if (shell) shellEnv.add(rel);
     referenceQueue.push(entry);
@@ -252,6 +262,12 @@ export async function collectMirrorSources(opts: Omit<CollectOptions, "hostHome"
       try { projection = projectClaudeMcp(parseJsonLoose(bytes.toString("utf8"))); }
       catch { throw new Error(`cannot parse Claude MCP source: ${source}`); }
       projection.projects = Object.fromEntries(Object.entries(projection.projects ?? {}).filter(([root]) => homeRelative(root, home) !== null));
+      // A server scoped to a project folder that is gone has nothing to run for, whether or not this host has the folder registered.
+      for (const [root, settings] of Object.entries(projection.projects)) {
+        if (!Object.keys((settings as { mcpServers?: object }).mcpServers ?? {}).length) continue;
+        ledger?.note(root);
+        if (await isFolderGone(root).catch(() => false)) goneRoots.add(root);
+      }
       const entry: MirrorEntry = { path: ".claude.json", kind: "claude-mcp", mode: "0600", bytes: Buffer.from(JSON.stringify(projection)), root: ".claude.json" };
       entries.set(entry.path, entry);
       referenceQueue.push(entry);
@@ -293,6 +309,7 @@ export async function collectMirrorSources(opts: Omit<CollectOptions, "hostHome"
     for (const ref of new Set([...contextReferences(text, path.join(home, entry.path), home), ...required])) {
       const rel = homeRelative(ref, home);
       if (!rel || entries.has(rel) || collectedDirs.has(rel) || skippedPaths.has(rel) && !required.has(ref)) continue;
+      if ([...goneRoots].some((root) => homeRelative(ref, root) !== null)) { skip(rel, GONE_PROJECT_REASON); continue; }
       try {
         const resolved = await resolveEntry(rel, !required.has(ref));
         if (!resolved) {
@@ -312,6 +329,13 @@ export async function collectMirrorSources(opts: Omit<CollectOptions, "hostHome"
     }
   }
 
+
+  // Here, so the push and the setup report (cloud/env) agree on what stays. What a key names was followed like any other file's references.
+  for (const { path: rel, real = rel } of [...entries.values()]) {
+    if (!isKeyAt(rel, real) || isListedKey(rel, real, includes)) continue;
+    entries.delete(rel);
+    skipped.push({ path: rel, reason: KEY_FILE_REASON });
+  }
 
   const list = [...entries.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const total = list.reduce((n, e) => n + e.bytes.length, 0);

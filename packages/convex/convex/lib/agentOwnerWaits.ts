@@ -9,7 +9,7 @@
 // and the inbox and the needs-input push both read that one audience.
 import type { Id } from "../_generated/dataModel";
 import { formatScheduledTask, isClosedSession, waitReachedPeople, agentOwnerOfRow, type InboxAgentOwner } from "@codecast/shared/contracts";
-import { routeUpHears, routeUpWaitingSession } from "./roleRouteUp";
+import { routeUpHears, routeUpWaitingSession, waitAlreadyTold, waitEpisode, type RoutedWait } from "./roleRouteUp";
 import { enqueuePendingMessage } from "../pendingMessages";
 import { inboxOwnersOf, unseatedChild } from "./inboxOwners";
 export { escalateWait } from "./inboxOwners";
@@ -50,6 +50,22 @@ export async function agentOwnerHears(ctx: any, conv: any, agent: InboxAgentOwne
   return (await reachableParent(ctx, agent.id)) ? "hears" : "unreachable";
 }
 
+/** What a session that owns another does about its wait, named by `ref`. */
+export const ownedWaitAdvice = (ref: string) =>
+  `You own it, so its waits are yours to answer: read it with cast read ${ref} and answer with cast send ${ref}. If a person must decide, pass it up with cast own ${ref} --pass-up.`;
+
+/** The wait goes to the session's people instead of the session that owns it
+ *  (passed up, or that session cannot hear). The stamp keeps its count and
+ *  drops its line: the next turn ends the escalation, and the same block then
+ *  has to be told to the owner again or nobody holds it. A spawned worker's
+ *  stamp belongs to its settle report (workerSettle). */
+export async function waitLeftOwner(ctx: any, conv: any): Promise<void> {
+  if (!conv.hand_wake_notified_key || isSpawnedWorker(conv)) return;
+  const stamp = { hand_wake_notified_key: `${String(conv.hand_wake_notified_key).split(":")[0]}:` };
+  await ctx.db.patch(conv._id, stamp);
+  Object.assign(conv, stamp);
+}
+
 /** Deliver the wait to the agent owner, once per ask (the route up's own
  *  hand_wake_notified_key episode). A session waiting on its own open
  *  decision tells nobody: a decision goes to people (sessionDecisions
@@ -58,7 +74,7 @@ export async function routeWaitToAgentOwner(
   ctx: any,
   conv: any,
   agent: InboxAgentOwner,
-  wait: { why: string; since: number; stuck?: boolean },
+  wait: RoutedWait,
 ): Promise<AgentOwnerRoute> {
   if (agent.kind === "role") return routeUpWaitingSession(ctx, conv, wait);
   if (conv.inbox_killed_at || isClosedSession(conv)) return "nobody";
@@ -70,20 +86,32 @@ export async function routeWaitToAgentOwner(
     .first();
   if (openDecision) return "already";
   const parent = await reachableParent(ctx, agent.id);
-  if (!parent) return "unreachable";
+  if (!parent) {
+    if (!wait.reach) await waitLeftOwner(ctx, conv);
+    return "unreachable";
+  }
   // A spawned worker already reports its settle to the session it nests under
   // (workerSettle.tellParent), stalls and blocks included.
   if (isSpawnedWorker(conv) && String(parent._id) === String(conv.parent_conversation_id) && String(parent.user_id) === String(conv.user_id)) return "told";
   const state = String(conv.thread_state ?? "").split("\n")[0].slice(0, 200);
-  const episode = `${conv.message_count ?? 0}:${state}`;
-  if (conv.hand_wake_notified_key === episode) return "already";
+  const episode = waitEpisode(conv);
+  if (waitAlreadyTold(conv, wait)) {
+    // The same block, further on: the stamp follows it unsent, so the wait still
+    // counts as standing if the parent ends (notifications standingWait).
+    if (!wait.reach && conv.hand_wake_notified_key !== episode) await ctx.db.patch(conv._id, { hand_wake_notified_key: episode });
+    return "already";
+  }
+  if (wait.reach) {
+    wait.reach.set(parent._id, "owner");
+    return "told";
+  }
   // The parent reads and answers by this ref: one that picks out this session even when another shares its short id.
   const shortId = await distinctShortRef(ctx, conv);
   await enqueuePendingMessage(ctx, parent, parent.user_id, {
     content: formatScheduledTask({
       title: `Session ${shortId} waits on you`,
       waiting: { short_id: shortId, title: (conv.title ?? "").slice(0, 80), why: wait.why, since: wait.since, state },
-      body: `You own it, so its waits are yours to answer: read it with cast read ${shortId} and answer with cast send ${shortId}. If a person must decide, pass it up with cast own ${shortId} --pass-up.`,
+      body: ownedWaitAdvice(shortId),
     }),
     origin: "scheduler",
     client_id: `owner-waits:${conv._id}:${episode}`,

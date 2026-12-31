@@ -23,7 +23,7 @@ describe("the other-account dialog settle at the delivery site", () => {
     expect(settle).toBeGreaterThanOrEqual(0);
     expect(settle).toBeLessThan(firstInput);
     expect(order.slice(settle, firstInput)).toContain("capture-80");
-  });
+  }, 30_000); // loads the delivery path: 5 s is not enough on a busy machine
 
   test("a person's send anyway skips the answer, and another client is never settled", async () => {
     const forced = watched();

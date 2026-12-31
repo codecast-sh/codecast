@@ -4,18 +4,20 @@
 // users.ts.
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
-import { recoveryModeOf, runsOwnFleet, withPersonRecovery } from "../ccAccountsShared";
+import { isDeviceOnline, recoveryModeOf, runsOwnFleet, withPersonRecovery } from "../ccAccountsShared";
+import { isRecordsReservation } from "@codecast/shared/contracts";
 
 /**
  * The machine one recovery pass judges and moves. Without a device_id it is
  * the person's laptop, as it always was. With one it is that cloud host, when
  * the host runs on a fleet store of its own (line-pool copies, runsOwnFleet):
  * the host's parks and meters are about its own accounts, which the laptop's
- * pass can neither see nor move. The host pass runs under the person's
- * recovery mode (withPersonRecovery, whether or not their laptop is online), with
- * ask-first taken as auto: putting an account in the line pool is the
- * approval, and nobody sits at a host to answer an ask. Returns the host row
- * carrying that mode, so every rule below reads it as it reads a laptop's.
+ * pass can neither see nor move.
+ * A saved choice applies directly, even if there is no laptop. For people
+ * still using per-device settings, a pooled host can still rotate accounts
+ * within the approved pool when laptop recovery is enabled.
+ * A host kept for its records has no pass: nothing there continues or moves by
+ * itself (recordsHold.ts).
  */
 export async function recoveryFleet(
   ctx: { db: any },
@@ -26,16 +28,61 @@ export async function recoveryFleet(
 ): Promise<Doc<"devices"> | undefined> {
   if (!deviceId) return laptop;
   const host = online.find((d) => d.device_id === deviceId && runsOwnFleet(d));
-  if (!host) return undefined;
+  if (!host || isRecordsReservation(host)) return undefined;
+  const user = await ctx.db.get(userId);
+  if (user?.cc_recovery_mode) return withPersonRecovery(host, user);
   const person: Doc<"devices"> | undefined = laptop ?? (await ctx.db
     .query("devices")
     .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
     .collect())
     .filter((d: Doc<"devices">) => !d.is_remote)
     .sort((a: Doc<"devices">, b: Doc<"devices">) => b.last_seen - a.last_seen)[0];
-  const user = await ctx.db.get(userId);
-  const on = !!person && recoveryModeOf(withPersonRecovery(person, user)) !== "off";
+  const on = !!person && recoveryModeOf(person) !== "off";
   return { ...host, cc_auto_switch: on, cc_recovery_ask: false, cc_auto_continue: false };
+}
+
+type DbAndScheduler = { db: any; scheduler: { runAfter: (ms: number, fn: any, args: any) => Promise<any> } };
+
+/**
+ * The laptop whose staged release (limit_probe) the person's tick carries on: the one that holds it, since with two
+ * laptops online the freshest may be the other one. Without a release it is that freshest one.
+ */
+export function releasingLaptop(online: Doc<"devices">[], laptop: Doc<"devices"> | undefined): Doc<"devices"> | undefined {
+  return online.find((d) => !d.is_remote && d.cc_auto_switch_state?.limit_probe) ?? laptop;
+}
+
+/**
+ * A staged release whose tick finds its machine offline waits for it: the release stays on the machine's row and loses
+ * its booked time, which tells the machine's next beat to book the tick again (resumeRecovery). `deviceId` as in
+ * recoveryFleet.
+ */
+export async function pauseReleases(ctx: { db: any }, userId: Id<"users">, deviceId: string | undefined, now: number): Promise<void> {
+  const devices: Doc<"devices">[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  for (const d of devices) {
+    const state = d.cc_auto_switch_state;
+    if ((deviceId ? d.device_id !== deviceId : d.is_remote) || isDeviceOnline(d, now)) continue;
+    if (!state?.limit_probe || state.throttle_check_at === undefined || state.throttle_check_at > now) continue;
+    await ctx.db.patch(d._id, { cc_auto_switch_state: { ...state, throttle_check_at: undefined } });
+  }
+}
+
+/**
+ * Called on every beat with the machine's row as it stood before it. Books what the machine's recovery missed while it
+ * was offline: the next tick of a release that waits for it (pauseReleases), and a pass when a booked check came due in
+ * between. Nothing else would, because the stopped sessions were counted when they stopped and book no check again.
+ */
+export async function resumeRecovery(ctx: DbAndScheduler, userId: Id<"users">, device: Doc<"devices">, now: number): Promise<void> {
+  const state = device.cc_auto_switch_state;
+  if (!state || (device.is_remote && !runsOwnFleet(device))) return;
+  const machine = { user_id: userId, ...(device.is_remote ? { device_id: device.device_id } : {}) };
+  if (state.limit_probe && state.throttle_check_at === undefined) {
+    await ctx.scheduler.runAfter(0, internal.accountSwitch.throttleContinueCheck, machine);
+    await ctx.db.patch(device._id, { cc_auto_switch_state: { ...state, throttle_check_at: now } });
+  }
+  const due = state.next_check_at;
+  if (!isDeviceOnline(device, now) && due !== undefined && due > device.last_seen && due <= now) {
+    await ctx.scheduler.runAfter(0, internal.accountSwitch.autoSwitchCheck, { ...machine, due_at: now });
+  }
 }
 
 /** How often one local machine may book a switch-ahead check. Its meters

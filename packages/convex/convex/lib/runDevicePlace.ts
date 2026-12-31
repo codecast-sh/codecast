@@ -57,6 +57,6 @@ export function placeRunOnDevice(o: {
   const same = (c: { origin?: string | null }) => !!c.origin && normalizeGitOrigin(c.origin) === origin;
   // A line slot is a checkout the machine offers for runs; any checkout its git plane reports will do after it.
   const checkout = (row.line_slots ?? []).find(same) ?? (row.git_plane ?? []).find(same);
-  if (!checkout) return { refusal: `${name} has no checkout of ${origin}: clone it there, then run this again` };
+  if (!checkout) return { refusal: `${name} reports no checkout of ${origin}: clone it there, or start a session in the one it has, then run this again` };
   return { device: row.device_id, project_path: checkout.root.replace(/\/+$/, "") || "/", row };
 }

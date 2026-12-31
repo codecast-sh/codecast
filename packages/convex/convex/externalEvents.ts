@@ -20,6 +20,7 @@ import { Doc, Id } from "./_generated/dataModel";
 import { requireUser } from "./lib/auth";
 import { normalizeRepository } from "./lib/gitRefs";
 import { markEventDirty } from "./lib/changesDirty";
+import { lateMadeAt } from "./lib/lateNews";
 import { externalEventDataValidator } from "./ingestSchema";
 import {
   canAccessConversation,
@@ -127,6 +128,8 @@ type RecordArgs = {
   group_id?: Id<"event_groups">;
   data?: Doc<"external_events">["data"];
   created_at?: number;
+  /** When GitHub says it happened: kept as `made_at` when we heard late (lib/lateNews). */
+  happened_at?: number;
 };
 
 /**
@@ -160,6 +163,8 @@ export async function recordExternalEventOnce(ctx: { db: any }, args: RecordArgs
   const pr = args.pr_id && args.pr_number === undefined ? await ctx.db.get(args.pr_id) : null;
 
   const taskIds = args.task_ids ?? [];
+  const createdAt = args.created_at ?? Date.now();
+  const madeAt = lateMadeAt(args.happened_at ?? createdAt, createdAt);
   const id = await ctx.db.insert("external_events", {
     team_id: args.team_id,
     source: args.source,
@@ -189,9 +194,11 @@ export async function recordExternalEventOnce(ctx: { db: any }, args: RecordArgs
     group_id: args.group_id,
     data: args.data,
     dedupe_key: args.dedupe_key,
-    created_at: args.created_at ?? Date.now(),
+    created_at: createdAt,
+    ...(madeAt ? { made_at: madeAt } : {}),
   });
-  await markEventDirty(ctx, { ...args, created_at: args.created_at ?? Date.now() });
+  for (const task_id of new Set(taskIds.slice(1))) await ctx.db.insert("external_event_tasks", { task_id, event_id: id, created_at: createdAt });
+  await markEventDirty(ctx, { ...args, created_at: createdAt });
   return { id, created: true };
 }
 

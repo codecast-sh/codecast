@@ -35,6 +35,18 @@ test('Codex project metadata survives long session headers on initial and increm
   }
 });
 
+test('a compaction summary is filed at its boundary wherever the read window starts', async () => {
+  const boundary = row({ type: 'system', subtype: 'compact_boundary', uuid: 'b', content: 'Conversation compacted', timestamp: '2026-12-24T09:10:52.403Z' });
+  const summary = row({ type: 'user', uuid: 'sum', isCompactSummary: true, isVisibleInTranscriptOnly: true, timestamp: '2026-12-24T08:06:24.030Z', message: { role: 'user', content: 'This session is being continued from a previous conversation.' } });
+  await fixture(prefix() + boundary + summary, async job => {
+    const end = job.identity.size - Buffer.byteLength(summary);
+    for (const offset of [end - Buffer.byteLength(boundary), end]) {
+      const filed = (await readIngestJob({ ...job, offset })).messages.find(m => m.uuid === 'sum')!;
+      expect([filed.timestamp, filed.coversUntil]).toEqual([Date.parse('2026-12-24T09:10:52.403Z'), Date.parse('2026-12-24T08:06:24.030Z')]);
+    }
+  });
+});
+
 test('production metadata finds a summary beyond the original tail behind a large native row', async () => {
   const primary = prefix();
   await fixture(primary + row({ type: 'summary', summary: 'recovered title' }) + assistant('😀'.repeat(5000)), async job => {

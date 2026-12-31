@@ -1,3 +1,4 @@
+import { BARE_ID_AFTER, BARE_ID_BEFORE, truncateEntityLabel } from "@codecast/shared/entities";
 import { Hash, BellOff, Clock, PhoneCall, X } from "lucide-react";
 import { CommentAvatar } from "../comments/CommentAvatar";
 import type { ChatToastTier } from "../../lib/chatTimeline";
@@ -151,11 +152,17 @@ export function ChatToast({
   );
 }
 
+// Keep links and longer tokens intact. A named mention already supplies its label.
+const taskReference = new RegExp(
+  String.raw`https?://\S+|@\[([^\]]+?)\s+ct-\d+\]|${BARE_ID_BEFORE}(ct-\d+)${BARE_ID_AFTER}(:\s+(?=\S))?`,
+  "gi",
+);
+
 /** Strip a message body down to one glanceable line.
  *
  *  Markdown syntax reads as noise at toast size, and a fenced block would blow
  *  the card's height, so code becomes a short label rather than its contents. */
-export function toastPreview(markdown: string, max = 160): string {
+export function toastPreview(markdown: string, max = 160, taskTitle?: (id: string) => string | undefined): string {
   let text = markdown
     // Fenced blocks first, before their contents can be mistaken for prose.
     .replace(/```[\s\S]*?```/g, " [code] ")
@@ -167,6 +174,17 @@ export function toastPreview(markdown: string, max = 160): string {
     .replace(/(\*\*|__|\*|_|~~)/g, "")
     .replace(/\s+/g, " ")
     .trim();
+  if (taskTitle) {
+    text = text.replace(taskReference, (match, label, id, separator = "", offset) => {
+      if (label) return truncateEntityLabel(label, 28);
+      if (!id) return match;
+      const title = taskTitle(id)?.trim();
+      if (title) return truncateEntityLabel(title, 28) + separator;
+      // A cold store can still show the update after a leading task prefix.
+      if (offset === 0 && separator) return "";
+      return (offset === 0 ? "This task" : "this task") + separator;
+    });
+  }
   if (text.length > max) text = text.slice(0, max - 1).trimEnd() + "…";
   return text;
 }

@@ -16,7 +16,8 @@
 // arrow, words and pills on one vertical centre.
 import type { ReactNode, MouseEvent } from "react";
 import { X } from "lucide-react";
-import type { SessionActivity, ShippingActivity } from "@codecast/shared/contracts/sessionActivity";
+import { SHIP_STAGES, SHIP_STAGE_LABEL, type SessionActivity, type ShippingActivity } from "@codecast/shared/contracts/sessionActivity";
+import { askedOfWords, askingWords } from "@codecast/shared/contracts/sessionActivityWords";
 import Link from "next/link";
 import { useInboxStore, type InboxSession } from "../../store/inboxStore";
 import { shipActionHref } from "../../lib/railActivity";
@@ -25,6 +26,7 @@ import { Mark } from "../Mark";
 import { ChangeTrack } from "../changes/ChangeChip";
 import { CHANGE_STAGES, type Lifecycle, type StageState } from "../../lib/changes/lifecycle";
 import { fmtDuration } from "../triggerCadence";
+import { waitedFor } from "../../lib/threadState";
 import type { TriggerRow } from "../triggerTasks";
 import { DORMANT_CLAIM_TITLE, dormantWakeLabel } from "./dormantWake";
 import { WakeWhen } from "./DormantWakeRows";
@@ -34,8 +36,7 @@ import "./activityLine.css";
 
 export type RowActivity = SessionActivity<TriggerRow>;
 
-const SHIP_STAGES = ["ci", "review", "merge", "deploy", "live"] as const;
-const SHIP_LABEL = ["Check", "Review", "Merge", "Deploy", "Live"];
+const SHIP_LABEL = SHIP_STAGES.map((s) => SHIP_STAGE_LABEL[s]);
 
 /** The PR pill's five-segment track (ChangeTrack), grey, the current segment filled; ✕ after it only on a failed step. */
 export function ShipBar({ stage, failed }: { stage: (typeof SHIP_STAGES)[number]; failed: boolean }) {
@@ -53,7 +54,6 @@ export function ShipBar({ stage, failed }: { stage: (typeof SHIP_STAGES)[number]
   );
 }
 
-const sinceWords = (since: number | null, now: number) => (since != null ? `since ${fmtDuration(Math.max(0, now - since))}` : null);
 
 /** A reference the row waits on. Only a person keeps its colour: the rest are neutral, nothing to act on. */
 /** A reference the row waits on (contracts/waitingOn). A session's ref is its
@@ -154,8 +154,12 @@ function activityParts(activity: RowActivity, session: InboxSession, now: number
           {kind === "task" ? <span className="shrink-0">landing</span> : kind === "pr" ? <span className="shrink-0">to merge</span> : null}
         </>
       ),
-      right: sinceWords(activity.since, now),
+      right: activity.since != null ? waitedFor(activity.since, now) : null,
     });
+  }
+  if (activity.flavor === "asking") {
+    const words = askingWords(activity.by);
+    return parts({ label: "What wakes this session", body: <span className="truncate">{words}</span>, title: words });
   }
   if (activity.flavor === "stalled") {
     const back = activity.wake.back;
@@ -221,14 +225,16 @@ export function ActivityChip({ session, activity, now, onOpenTrigger }: {
   const status = CHIP_STATUS[activity.state];
   const tone = warn ? "text-sol-yellow/90" : "text-sol-text-dim";
   const kind = activity.state === "sleeping" ? activity.flavor : activity.state;
+  // A narrow header keeps only the word, and "Sleeping" would hide that a prompt is open.
+  const asking = activity.state === "sleeping" && activity.flavor === "asking" ? activity : null;
   const inner = (
     <>
       <span className="flex shrink-0 items-center gap-1" aria-label={label}>
         <SessionStatusMark status={status} labeled />
-        <SessionStatusWord status={status} className="font-medium" />
+        <SessionStatusWord status={status} className="font-medium" word={asking ? "Waiting" : null} title={asking ? title ?? undefined : undefined} />
       </span>
       <span data-dormant-sep aria-hidden className="shrink-0 text-sol-text-dim">·</span>
-      <span data-dormant-what className={`flex min-w-0 flex-1 items-center gap-1 overflow-hidden whitespace-nowrap ${tone}`}>{body}</span>
+      <span data-dormant-what className={`flex min-w-0 flex-1 items-center gap-1 overflow-hidden whitespace-nowrap ${tone}`}>{asking ? <span className="truncate">{askedOfWords(asking.by)}</span> : body}</span>
       {right != null && (
         <span className={`shrink-0 whitespace-nowrap tabular-nums ${tone}`}>
           <span data-dormant-sep>· </span>{right}

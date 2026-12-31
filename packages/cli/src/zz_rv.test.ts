@@ -21,6 +21,7 @@ import {
   STABLE_FEED_HOOK,
 } from "./stableContext";
 import { codecastDirFollowsHome } from "./test-helpers/codecastDir.js";
+import { stableHooks } from "./test-helpers/stableHooks.js";
 
 codecastDirFollowsHome();
 const originalFetch = globalThis.fetch;
@@ -209,43 +210,31 @@ describe("stable-context at session start", () => {
 
   test("a launch's block is rendered ahead and the hook prints it once with no process to start", async () => {
     const home = scratch();
-    const ccDir = path.join(home, ".codecast");
-    const cacheDir = path.join(ccDir, "stable-cache");
+    const { cacheDir, run } = stableHooks(home);
     globalThis.fetch = serve();
     await prepareLaunchStableContext(config, { mode: "team", global: false, cwd: "/repo", session: "jx7dddddddddddddddd", cacheDir });
-    const hook = path.join(home, "hook.sh");
-    fs.writeFileSync(hook, STABLE_FEED_HOOK, { mode: 0o755 });
-    // No codecast on PATH: only the rendered file can answer.
-    const run = () => Bun.spawnSync(["/bin/bash", hook], { env: { HOME: home, CODECAST_DIR: ccDir, CODECAST_STABLE_MODE: "team", CODECAST_CONVERSATION_ID: "jx7dddddddddddddddd", PATH: "/usr/bin:/bin" } }).stdout.toString();
-    const first = run();
-    expect(first).toContain("Spawned by: jx7bbbb Lead");
-    expect(first).toContain("Prior work");
-    expect(run()).toBe("");
+    const env = { CODECAST_STABLE_MODE: "team", CODECAST_CONVERSATION_ID: "jx7dddddddddddddddd" };
+    const first = await run({}, env);
+    expect(first.org).toContain("Spawned by: jx7bbbb Lead");
+    expect(first.rest).toContain("Prior work");
+    expect((await run({}, env)).all).toBe("");
   });
 
   test("a terminal start prints its folder's block from the script; resumes and exclusions take the full path", async () => {
     const home = scratch();
-    const ccDir = path.join(home, ".codecast");
-    const cacheDir = path.join(ccDir, "stable-cache");
+    const { cacheDir, ccDir, run } = stableHooks(home);
     fs.mkdirSync(ccDir, { recursive: true });
     fs.writeFileSync(path.join(ccDir, "config.json"), JSON.stringify({ stable_mode: "team", stable_global: false }, null, 2));
     globalThis.fetch = serve();
     await refreshStableCache(config, { mode: "team", global: false, cwd: "/repo", cacheDir });
-    const hook = path.join(home, "hook.sh");
-    fs.writeFileSync(hook, STABLE_FEED_HOOK, { mode: 0o755 });
-    const run = (payload: object, env: Record<string, string> = {}) => Bun.spawnSync(["/bin/bash", hook], {
-      stdin: Buffer.from(JSON.stringify(payload)),
-      // No codecast on PATH: only the folder's block can answer.
-      env: { HOME: home, CODECAST_DIR: ccDir, PATH: "/usr/bin:/bin:/sbin", ...env },
-    }).stdout.toString();
-    const block = run({ session_id: "0b7e2f3c-1111-2222-3333-444455556666", cwd: "/repo", source: "startup" });
-    expect(block).toContain("<org-context workspace=\"Acme\">");
-    expect(block).toContain("Prior work");
-    expect(block).not.toContain("This session:");
-    expect(run({ session_id: "0b7e2f3c-1111-2222-3333-444455556666", cwd: "/repo", source: "startup" })).toBe(block);
-    expect(run({ session_id: "s1", cwd: "/repo", source: "resume" })).toBe("");
-    expect(run({ session_id: "s1", cwd: "/repo", source: "startup" }, { CODECAST_STABLE_EXCLUDE: "conversation1" })).toBe("");
-    expect(run({ session_id: "s1", cwd: "/elsewhere", source: "startup" })).toBe("");
+    const block = await run({ session_id: "0b7e2f3c-1111-2222-3333-444455556666", cwd: "/repo", source: "startup" });
+    expect(block.org).toContain("<org-context workspace=\"Acme\">");
+    expect(block.rest).toContain("Prior work");
+    expect(block.all).not.toContain("This session:");
+    expect(await run({ session_id: "0b7e2f3c-1111-2222-3333-444455556666", cwd: "/repo", source: "startup" })).toEqual(block);
+    expect((await run({ session_id: "s1", cwd: "/repo", source: "resume" })).all).toBe("");
+    expect((await run({ session_id: "s1", cwd: "/repo", source: "startup" }, { CODECAST_STABLE_EXCLUDE: "conversation1" })).all).toBe("");
+    expect((await run({ session_id: "s1", cwd: "/elsewhere", source: "startup" })).all).toBe("");
   });
 
   test("a served folder block is recorded against the session that got it", async () => {
@@ -272,15 +261,12 @@ describe("stable-context at session start", () => {
 
   test("a session launched in a project gets its project block, in a workspace with no roles", async () => {
     const home = scratch();
-    const ccDir = path.join(home, ".codecast");
-    const cacheDir = path.join(ccDir, "stable-cache");
+    const { cacheDir, run } = stableHooks(home);
     globalThis.fetch = (async (input: unknown, init?: RequestInit) =>
       String(input).endsWith("/cli/org/where") ? new Response(JSON.stringify(roleless), { status: 200 }) : serve()(input as any, init)) as typeof fetch;
     await prepareLaunchStableContext(config, { mode: "team", global: false, cwd: "/repo", session: "jx7eeeeeeeeeeeeeeee", cacheDir });
-    const hook = path.join(home, "hook.sh");
-    fs.writeFileSync(hook, STABLE_FEED_HOOK, { mode: 0o755 });
-    const out = Bun.spawnSync(["/bin/bash", hook], { env: { HOME: home, CODECAST_DIR: ccDir, CODECAST_STABLE_MODE: "team", CODECAST_CONVERSATION_ID: "jx7eeeeeeeeeeeeeeee", PATH: "/usr/bin:/bin" } }).stdout.toString();
-    expect(out).not.toContain("<org-context");
+    const { org, rest: out } = await run({}, { CODECAST_STABLE_MODE: "team", CODECAST_CONVERSATION_ID: "jx7eeeeeeeeeeeeeeee" });
+    expect(org.trim()).toBe("");
     expect(out).toMatch(/^<project-context-[0-9a-f]{8} project="pj-t1">/);
     expect(out).toContain("Use bun.");
     expect(out).toContain("d1 Fact A: Alpha.");

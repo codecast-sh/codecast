@@ -143,6 +143,7 @@ describe("a project row from a server that may not drive this machine", () => {
       resolveCanonical: async (id) => (await svc.getProjectInfo(id).catch(() => null))?.git_remote_url ?? undefined,
       onRemoteUsable: () => {},
       log: () => {},
+      refreshReservation: async () => {},
     }, 0);
     expect(states[0].origin_ok).toBe(false);
     expect(execFileSync("git", ["-C", repo, "remote"], { encoding: "utf-8" }).trim()).toBe("");

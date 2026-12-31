@@ -1,5 +1,4 @@
 import { isMediaDenial, mediaFailureReason, participantTiles, type ParticipantTile } from "./callMedia";
-import { teamMembersOf } from "../activeTeam";
 export { mediaFailureReason, listDevices, grantDeviceNames, type ParticipantTile } from "./callMedia";
 export { getMicLevel, subscribeMicLevel } from "./localMicLevel";
 // The media plane's one owner. Exactly one LiveKit Room lives here (module
@@ -26,8 +25,8 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { toast } from "sonner";
 import { useInboxStore } from "../../store/inboxStore";
 import { mutateOnUnload } from "../keepaliveMutation";
-import { memberDisplayName } from "../liveEntities";
-import { RING_STUB, RING_STUB_MS, isRingStub, ringStubId, settleRingIn, unsettleRingIn, type RingStub } from "./ringStubs";
+import { RING_STUB, settleRingIn, unsettleRingIn } from "./ringStubs";
+import { reportRingOutcomes, ringStubs, type RingOutcome } from "./ringOut";
 import { getScribeStatus, startScribe, stopScribe } from "./transcription";
 import type { ScribeRoute } from "./scribeEngine";
 import { chosenDevice, readJoinPrefs, rememberCamera, rememberDevice, rememberMic, rememberNoiseCancellation } from "./joinPrefs";
@@ -51,16 +50,19 @@ import {
   isCallPanelWindow,
   isElectron,
   sendVoiceCommand,
-  showCallPanel,
   voiceHostElsewhere,
 } from "../desktop";
 import { callTakenOverBy, shouldRejoinAfterDisconnect } from "./callHandoff";
 import { track as trackEvent } from "../analytics";
+import { bindOwnCall } from "../voiceHostPulse";
 import { bindRoomChannels } from "./roomChannels";
 import { attachAudio, audioElementCount, clearAudio, detachAudio, markAudioBlocked, playRoomAudio, rebuildRoomAudio, repairOwnMic, roomBlocked, startAudioWatch } from "./remoteAudio";
+import { CALL_OVER, forgetFailedAsk, isConnectionLoss, rememberFailedAsk, repeatFailedAsk, untilConnected } from "./joinRetry";
+import { watchStall } from "./joinStall";
 import { announceScreenShare } from "./shareBanner";
 import { traceScribeAsk, traceScribeSeat } from "./scribeTrace";
 import { beginSeat, endSeat, isDeliberateRoom, joinSeatOnPurpose } from "./deliberateRoom";
+import { beginAnswer, endAnswer, isAnswering, newSeatPress, seatPressed, seatPressStands } from "./seatPress";
 import { focusExistingHuddle, huddleInOtherWindow } from "./huddleWindow";
 import { getMicLevel, startLevelMeter, stopLevelMeter } from "./localMicLevel";
 import { peekOsPermissions, permissionHint, refreshOsPermissions } from "../osPermissions";
@@ -87,8 +89,17 @@ let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 // SFU rooms and leaks A's live mic.
 let callGen = 0;
 
-// React binds the live Convex client here (useCallSync); everything below
-// no-ops politely until it has.
+bindOwnCall(() => useInboxStore.getState().call.phase !== "idle");
+
+/** A press before this window has its connection fails out loud, with the same
+ *  Try again as any other failed join. */
+function failUnready(roomKey: string, again: () => Promise<void>): void {
+  setCall({ phase: "error", roomKey, error: "Could not reach the huddle", errorFix: null });
+  rememberFailedAsk(roomKey, again);
+}
+
+// React binds the live Convex client here (useCallSync). Until it has, a press
+// fails out loud (failUnready) and everything else no-ops.
 export function bindConvex(client: ConvexHandle) {
   convex = client;
   // The prewarm holds its own Room and mints its own token, so it needs the
@@ -126,6 +137,7 @@ export function bindWalkieUpgrade(fn: (roomKey: string) => boolean): void {
 
 function setCall(patch: Parameters<ReturnType<typeof useInboxStore.getState>["setCallState"]>[0]) {
   useInboxStore.getState().setCallState(patch);
+  watchStall();
 }
 
 let tilesSnapshot: ParticipantTile[] = [];
@@ -322,6 +334,9 @@ export type JoinOpts = {
    *  the team, its record kept to the people in it. Only a join that opens an
    *  empty room starts a huddle, so it means nothing anywhere else. */
   private?: boolean;
+  /** The person asked to leave the call they are on for this room (a face card
+   *  naming a teammate elsewhere), so the host does not hold them to it. */
+  switchRoom?: boolean;
 };
 
 /**
@@ -422,14 +437,24 @@ export async function joinCall(roomKey: string, opts?: JoinOpts): Promise<void> 
 /** Send a join to the voice host. A room this window warmed cannot cross to
  *  the host, and left connected it holds our identity in the very room the
  *  host is about to join, so it is let go first. */
-function seatViaHost(command: "joinCall" | "startHuddle" | "acceptInvite", args: unknown[]): Promise<boolean> {
+function seatViaHost(command: "joinCall" | "startHuddle" | "acceptInvite" | "retryJoin", args: unknown[]): Promise<boolean> {
   releasePrewarm();
   return sendVoiceCommand(command, args);
 }
 
+/** Try again on a join or a start that failed: the same request, repeated. */
+export async function retryJoin(roomKey: string): Promise<void> {
+  if (voiceHostElsewhere() && (await seatViaHost("retryJoin", [roomKey]))) return;
+  return retryJoinHere(roomKey);
+}
+
+const retryJoinHere = (roomKey: string) =>
+  repeatFailedAsk(roomKey, () => joinCallHere(roomKey, { intent: "deliberate" }));
+
 async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
   if (opts?.intent === "deliberate" && huddleInOtherWindow() && await focusExistingHuddle()) return;
-  if (!convex) return;
+  if (!convex) return opts?.intent === "deliberate" ? failUnready(roomKey, () => joinCallHere(roomKey, { ...opts, micTrack: undefined })) : undefined;
+  if (opts?.intent === "deliberate") seatPressed(roomKey);
   // A person stepping into a room the walkie holds IS the upgrade, whichever
   // button they pressed to do it (bindWalkieUpgrade). Decided before either
   // path below, so the engine's clock is stopped before any await.
@@ -458,6 +483,7 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
   }
   const rejoin = !!opts?.rejoin;
   if (!rejoin) {
+    forgetFailedAsk();
     beginSeat(roomKey, opts?.intent === "deliberate" || !!opts?.handoff);
     // A fresh seat starts unstamped; `controlJoin` records the stamp if this
     // join carries one.
@@ -501,6 +527,11 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
   // would evict it from the SFU as a duplicate identity.
   const warm = takePrewarmedRoom(roomKey);
   let r: Room | undefined = warm ?? undefined;
+  // A rejoin has a retry loop of its own around the whole join.
+  const attempt = <T,>(step: () => Promise<T>) => (rejoin ? step() : untilConnected(step, () => gen !== callGen));
+  // LiveKit reports a handshake that failed as a `Disconnected` too. Until the
+  // room has been up once there is no call to lose, only a join to try again.
+  let wasUp = !!warm;
   try {
     // THE SEAT ROW DOES NOT GATE THE VOICE.
     //
@@ -521,7 +552,7 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     if (superseded(r)) return;
     const conn = warm
       ? null
-      : await convex.action(api.calls.mintAccessToken, { room_key: roomKey });
+      : await attempt(() => convex!.action(api.calls.mintAccessToken, { room_key: roomKey }));
     if (superseded(r)) return;
     // THE DEVICES THE PERSON LAST CHOSE, on every join, not only deliberate
     // ones: which microphone is a fact about their desk, and a burst arriving
@@ -616,7 +647,7 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
       // still on (`superseded`, the catch below), and that CLIENT_INITIATED
       // read as the call's own drop: it left the room the newer join had just
       // seated, and the far side saw the person leave and come back.
-      if (room !== self) return;
+      if (room !== self || !wasUp) return;
       // A window going away: its unload hook already settled the seat, as a
       // handoff or a leave, and there is nothing left here to rejoin.
       if (pageLeaving) return;
@@ -672,8 +703,9 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     // so this is the whole of what a prewarm buys and the reason it is worth
     // holding one: the join goes straight from here to publishing a microphone.
     if (conn) {
-      await r.connect(conn.url, conn.token);
+      await attempt(() => self.connect(conn.url, conn.token));
       if (superseded(r)) return;
+      wasUp = true;
     } else {
       // THE TRACKS THAT ARRIVED BEFORE ANYBODY WAS LISTENING.
       //
@@ -758,8 +790,12 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     const message =
       isMediaDenial(err)
         ? "Microphone permission denied"
+        : isConnectionLoss(err)
+        ? "Could not reach the huddle"
         : humanizeConvexError(err, "Could not join the huddle");
     setCall({ phase: "error", error: message });
+    // Without the microphone track: whoever handed it over ends it.
+    rememberFailedAsk(roomKey, () => joinCallHere(roomKey, { ...opts, micTrack: undefined }));
     // Free the control-plane row so occupancy doesn't show a ghost.
     convex?.mutation(api.calls.leaveRoom, { room_key: roomKey }).catch(() => {});
   }
@@ -887,9 +923,10 @@ async function yieldRoomToOtherWindow(onOtherDevice: string | null = null): Prom
  *  A leave is a hang-up (the person pressed End) unless `hangup: false` says
  *  the call fell away under them: the server stops a recording the moment
  *  the last teammate hangs up, and gives a fall-away the time to come back
- *  (calls.leaveRoom). */
-export async function leaveCall(roomKey?: string, opts?: { hangup?: boolean }): Promise<void> {
+ *  (calls.leaveRoom). `idle`: the walkie giving back a seat nobody chose. */
+export async function leaveCall(roomKey?: string, opts?: { hangup?: boolean; idle?: boolean }): Promise<void> {
   const hangup = opts?.hangup !== false;
+  if (hangup && !opts?.idle) newSeatPress();
   if (voiceHostElsewhere() && !currentRoomKey) {
     // The host hangs up; this window lets go of the row at the press too.
     noteLeft(roomKey ?? useInboxStore.getState().call.roomKey);
@@ -1268,7 +1305,7 @@ export async function startHuddle(opts: StartHuddleOpts): Promise<void> {
 
 async function startHuddleHere(opts: StartHuddleOpts): Promise<void> {
   if (huddleInOtherWindow() && await focusExistingHuddle()) return;
-  if (!convex) return;
+  if (!convex) return failUnready(opts.roomKey, () => startHuddleHere(opts));
   setCall({ phase: "ringing_out" as const, roomKey: opts.roomKey, error: null, errorFix: null, muted: !readJoinPrefs().micOn });
   // The ring is on the row from the press: the join takes a second, and the
   // invite goes out only after it, so the stub rings stand from here until
@@ -1276,8 +1313,10 @@ async function startHuddleHere(opts: StartHuddleOpts): Promise<void> {
   ringStubs(opts.roomKey, opts.toUserIds, true);
   try {
     await joinCall(opts.roomKey, { intent: "deliberate", private: opts.private });
-    if (useInboxStore.getState().call.phase !== "connected") {
+    const { phase, roomKey } = useInboxStore.getState().call;
+    if (phase !== "connected" || roomKey !== opts.roomKey) {
       ringStubs(opts.roomKey, opts.toUserIds, false);
+      if (phase === "error" && roomKey === opts.roomKey) rememberFailedAsk(opts.roomKey, () => startHuddleHere(opts));
       return;
     }
     await ringInto(opts.roomKey, opts.toUserIds, opts.anchorTitle, { ringChannel: opts.ringChannel });
@@ -1286,14 +1325,6 @@ async function startHuddleHere(opts: StartHuddleOpts): Promise<void> {
     setCall({ phase: "error", error: humanizeConvexError(err, "Could not start the huddle") });
   }
 }
-
-export type RingOutcome = {
-  to_user: string;
-  busy: boolean;
-  cooldown: boolean;
-  in_room?: boolean;
-  refused?: string;
-};
 
 // Ring people into a room you are already in ("add people"). The ring is
 // their grant: a teammate outside the room's anchor may answer it while the
@@ -1332,57 +1363,6 @@ export async function ringInto(
     ringStubs(roomKey, toUserIds, false);
     toast.error(humanizeConvexError(err, opts?.failMessage ?? "Could not ring them"));
     return [];
-  }
-}
-
-/** Put up (or withdraw) a stub ring per person in myCalls.outgoing while the
- *  invite is in flight (lib/calls/ringStubs). A person the server's own list
- *  already shows ringing gets no stub. A person with a stub gets it again
- *  with a fresh clock: startHuddle stubs at the press and ringInto stubs
- *  again once the join lands, and a join that outlived the first clock would
- *  otherwise leave the stub to expire inside the invite's round trip (the
- *  face reads online, then ringing again when the row lands). A withdrawal
- *  expires the stub's clock, and the list's merge drops it. */
-function ringStubs(roomKey: string, toUserIds: string[], on: boolean): void {
-  const st = useInboxStore.getState();
-  const cur = st.myCalls ?? { incoming: [], outgoing: [], membership: null };
-  const outgoing: any[] = cur.outgoing ?? [];
-  const now = Date.now();
-  let next: any[];
-  if (on) {
-    const members = teamMembersOf(st);
-    const listed = (id: string) =>
-      outgoing.some((r) => !isRingStub(r) && String(r.to_user) === id && r.room_key === roomKey && (r.status ?? "ringing") === "ringing");
-    const stubs: RingStub[] = toUserIds.filter((id) => !listed(id)).map((id) => ({
-      _id: ringStubId(roomKey, id),
-      room_key: roomKey,
-      to_user: id,
-      to_name: memberDisplayName(members.find((m: any) => String(m._id) === id), "Teammate"),
-      status: "ringing",
-      created_at: now,
-      until: now + RING_STUB_MS,
-    }));
-    if (!stubs.length) return;
-    const ids = new Set(stubs.map((s) => s._id));
-    next = [...outgoing.filter((r) => !ids.has(String(r._id))), ...stubs];
-  } else {
-    const ids = new Set(toUserIds.map((id) => ringStubId(roomKey, id)));
-    if (!outgoing.some((r) => ids.has(String(r._id)))) return;
-    next = outgoing.map((r) => (ids.has(String(r._id)) ? { ...r, until: 0 } : r));
-  }
-  st.syncTable("myCalls", { ...cur, outgoing: next });
-}
-
-// The outcomes worth a sentence. Busy rings quietly and shows as ringing;
-// in_room needs no news (they are already here); cooldown and refused mean
-// "not rung", which a caller who just promised to ring N people must hear.
-function reportRingOutcomes(results: RingOutcome[]): void {
-  const members = teamMembersOf(useInboxStore.getState());
-  const nameOf = (id: string) =>
-    memberDisplayName(members.find((m: any) => String(m._id) === id), "A teammate");
-  for (const r of results) {
-    if (r.refused) toast.error(`${nameOf(r.to_user)} can't be rung`, { description: "They aren't on this huddle's team." });
-    else if (r.cooldown) toast(`${nameOf(r.to_user)} declined a moment ago`, { description: "Try again in a minute." });
   }
 }
 
@@ -1443,7 +1423,14 @@ export function releaseRing(invite: { _id: unknown }): void {
   st.syncTable("myCalls", { ...cur, incoming: [...(cur.incoming ?? []), invite] });
 }
 
-async function acceptInviteHere(inviteId: string, roomKey: string): Promise<void> {
+/** Is this call the person's by their own press: joined, handed over from
+ *  another window, or a ring they are answering? */
+export function callChosen(roomKey: string | null): boolean {
+  return isDeliberateRoom(roomKey) || isAnswering(roomKey);
+}
+
+async function acceptInviteHere(inviteId: string, roomKey: string, again = false): Promise<void> {
+  forgetFailedAsk();
   if (huddleInOtherWindow() && await focusExistingHuddle()) return;
   if (!convex) return;
   // Local-first: the dock paints "connecting" the instant Join is clicked;
@@ -1460,6 +1447,7 @@ async function acceptInviteHere(inviteId: string, roomKey: string): Promise<void
   // an intent), so a "connecting" painted here would never be painted over.
   const seated = prior.roomKey === roomKey && prior.phase === "connected";
   if (!seated) setCall({ phase: "connecting", roomKey, error: null, errorFix: null, speaking: [] });
+  const press = beginAnswer(roomKey);
   try {
     const res = await convex.mutation(api.calls.respondInvite, {
       invite_id: inviteId,
@@ -1471,9 +1459,13 @@ async function acceptInviteHere(inviteId: string, roomKey: string): Promise<void
     // there is wrong twice over — the call was still ringing, and the caller
     // is usually still in the room waiting. Answer late and you join anyway
     // whenever the call is genuinely still going; only an empty room ends it.
-    if (res?.expired && !(await roomStillLive(roomKey))) {
+    // Asked too when the answer is repeated after a failed join: the invite
+    // reads accepted by then, whether or not the caller waited.
+    const over = (res?.expired || again) && !(await roomStillLive(res?.room_key ?? roomKey));
+    if (!seatPressStands(press)) return;
+    if (over) {
       if (switching) setCall({ ...prior });
-      else setCall({ phase: "error", error: "That call already ended" });
+      else setCall({ phase: "error", error: CALL_OVER });
       return;
     }
     // Release the old seat immediately — joinCall tears down its media, but
@@ -1485,10 +1477,17 @@ async function acceptInviteHere(inviteId: string, roomKey: string): Promise<void
     // new room after the toast captured the old key. Answering a ring is the
     // most deliberate join there is — somebody called and they picked up — so
     // the mic opens and the camera comes back the way they left it.
-    await joinCall(res?.room_key ?? roomKey, { intent: "deliberate" });
+    const answered = res?.room_key ?? roomKey;
+    await joinCall(answered, { intent: "deliberate" });
+    const { phase, roomKey: at } = useInboxStore.getState().call;
+    if (phase === "error" && at === answered) rememberFailedAsk(answered, () => acceptInviteHere(inviteId, answered, true));
   } catch (err: any) {
-    if (switching) setCall({ ...prior });
-    else setCall({ phase: "error", error: humanizeConvexError(err, "Could not join the huddle") });
+    if (!seatPressStands(press)) return;
+    if (switching) return setCall({ ...prior });
+    setCall({ phase: "error", error: humanizeConvexError(err, "Could not join the huddle") });
+    rememberFailedAsk(roomKey, () => acceptInviteHere(inviteId, roomKey, true));
+  } finally {
+    endAnswer(press);
   }
 }
 
@@ -1592,26 +1591,16 @@ export async function admitKnock(roomKey: string, userId: string): Promise<void>
  * `runVoiceCommand` hands the ones it does not own here). The same functions
  * the remote would have run, minus the forwarding they begin with.
  *
- * A deliberate join for a room OTHER than the one this host is already
- * talking in does what the remote's own join used to do when a huddle lived
- * in another window: it raises the huddle rather than switching rooms under
- * the person mid-sentence.
+ * Whether a join may leave the call the person is on is settled before it gets
+ * here (walkie's `joinMayGo`).
  */
 export async function runCallCommand(cmd: string, args: unknown[]): Promise<void> {
   const a = args as any[];
   switch (cmd) {
-    case "joinCall": {
-      const roomKey = String(a[0]);
-      const opts = (a[1] && typeof a[1] === "object" ? a[1] : {}) as JoinOpts;
-      const call = useInboxStore.getState().call;
-      const busy = call.roomKey && call.roomKey !== roomKey && (call.phase === "connected" || call.phase === "connecting");
-      if (opts.intent === "deliberate" && busy && !opts.walkieJoin) {
-        await showCallPanel();
-        return;
-      }
-      return joinCallHere(roomKey, opts);
-    }
+    case "joinCall":
+      return joinCallHere(String(a[0]), (a[1] && typeof a[1] === "object" ? a[1] : {}) as JoinOpts);
     case "leaveCall":
+      if (a[1] !== false) newSeatPress();
       return leaveCallHere(typeof a[0] === "string" ? a[0] : undefined, a[1] !== false);
     case "setMuted":
       return setMutedHere(!!a[0], a[1] && typeof a[1] === "object" ? a[1] : undefined);
@@ -1626,6 +1615,8 @@ export async function runCallCommand(cmd: string, args: unknown[]): Promise<void
       return repairCallAudio(a[0] === true);
     case "startHuddle":
       return a[0] && typeof a[0] === "object" ? startHuddleHere(a[0]) : undefined;
+    case "retryJoin":
+      return retryJoinHere(String(a[0]));
     case "acceptInvite":
       return acceptInviteHere(String(a[0]), String(a[1]));
     default:

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { buildSettlePrompt, settleRequest, shapeSettleTail } from '../../../../convex/convex/idleSummary';
+import { buildSettlePrompt, settleRequest, shapeSettleTail, withAskSource } from '../../../../convex/convex/idleSummary';
 import { toRows, type CliReadMessage } from '../../adapters/convo';
 import type { Fixture } from '../../adapters/resolver';
 import { CALL_MODEL } from '../../models';
@@ -79,11 +79,11 @@ describe('settle fixtures', () => {
 
   test('each replay sends the request prod builds over the same tail, and nothing else', async () => {
     for (const { kase, fixture } of fixtures) {
-      const tail = shapeSettleTail(fixture.snapshot.newestFirst);
+      const tail = withAskSource(shapeSettleTail(fixture.snapshot.newestFirst), fixture.snapshot.rowsThen ?? []);
       const { sent } = await replayWith(fixture.snapshot, 'VERDICT: done\nSUMMARY: Did it.');
       expect(sent, kase).toHaveLength(1);
-      expect(sent[0]!.prompt, kase).toBe(buildSettlePrompt(tail));
-      expect(sent[0], kase).toEqual(settleRequest(tail));
+      expect(sent[0]!.prompt, kase).toBe(buildSettlePrompt(tail, fixture.snapshot.context));
+      expect(sent[0], kase).toEqual(settleRequest(tail, fixture.snapshot.context));
       expect(sent[0]!.model, kase).toBe(CALL_MODEL);
     }
   });
@@ -128,6 +128,14 @@ describe('settle snapshot', () => {
     expect(captured.anchor).toEqual({ kind: 'message', id: 'm42' });
     expect(captured.name).toBe('settle sess123:42');
     expect(captured.meta).toEqual({ conversation_id: 'sess123full', line: 42 });
+  });
+
+  test('capture reads past turns the agent passed on, to its last words', () => {
+    const wake = '<session-message from="jx7bm3n" intent="inform">\nCI is green.\n</session-message>';
+    const contents = ['Ship it', 'The release is live.', ...Array.from({ length: 40 }, (_, i) => (i % 2 ? '[pass]' : wake))];
+    const rows = toRows(contents.map((content, i): CliReadMessage => ({ id: `m${i + 1}`, line: i + 1, role: i % 2 ? 'assistant' : 'user', content, timestamp: new Date(Date.UTC(2026, 8, 1, 0, i + 1)).toISOString() })));
+    const snap = settleCapture({ conversation: { id: 'sess123full', title: 'A session' }, rows, at: rows.at(-1)!, line: 42 }).snapshot as SettleSnap;
+    expect(shapeSettleTail(snap.newestFirst).find((m) => m.isFinal)?.content).toBe('The release is live.');
   });
 
   test('capture refuses a ref with no line', async () => {

@@ -54,7 +54,7 @@ test("nothing to show renders nothing", async () => {
 test("an unproven address is offered a code, then proves it", async () => {
   answers["teamDiscovery:teamsForMyDomain"] = { domain: "acme.dev", needs_proof: true, teams: [] };
   await render(<TeamDomainBanner />);
-  expect(text()).toContain("Someone at @acme.dev may already be on codecast");
+  expect(text()).toContain("@acme.dev may already have a team");
   expect(text()).not.toContain("Acme");
   await click("Email me a code");
   expect(calls.map(([n]) => n)).toEqual(["teamDiscovery:sendWorkEmailCode"]);

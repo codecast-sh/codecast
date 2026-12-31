@@ -45,7 +45,9 @@ it stale; `index.ts` captures, replays and gates it.
 | anchor-brief | agent | a standing session's opening, and for a fixture the turns after it |
 | automatic-review | call | codecast's automatic review of a pull request no run is behind (`lib/automaticReview.ts`): one head's diff and the repository's mechanism definition, labelled with the mechanism answer a person expects |
 | card-write | agent | the line's presenting station (`workflow/presenter.md` with `line/card_write.md`), as the runner briefs it: the problem and its findings served from the record, the change built as a git repository in the rep, and the recording guard (`line-present-replay-bin/cast`) keeping the decision and the report it pins; gated on what the line itself refuses (ship over a failing check or a red proof, a finding the problem lacks) |
-| guidance | agent | the codecast sections an install writes into CLAUDE.md, loaded as the run's user-level CLAUDE.md (`prompt-dry-run.ts --claude-md`); each fixture is a request, graded on the first tool the agent reaches for |
+| priority-pass | call | the daily pass over a person's priorities (`lib/priorityPass.ts`): what it may start from a call, leave to an orchestrator, and file |
+| priority-listener | call | one call read for one person (`lib/priorityListener.ts`): what is kept with each priority, with or without a session running it, and what starts a new one |
+| guidance | agent | the codecast sections an install writes into CLAUDE.md, loaded as the run's user-level CLAUDE.md (`prompt-dry-run.ts --claude-md`); each fixture is a request, graded on the first tool the agent reaches for. A fixture may add the session-start priorities text or an orchestrator's brief; a `cleanChat` fixture sends the note a session gets when its person turns clean chat on or off, and is graded on what the agent tells them through `cast say` |
 
 Call surfaces build their request with the same exported function prod posts
 (`titleRequest`, `settleRequest`, `insightRequest` and the rest), so the prompt
@@ -125,6 +127,7 @@ lists every surface's ref forms.
 | `<owner/repo>#<n>@<owner/repo>:<path>` | automatic-review | a pull request's diff as GitHub shows it now, judged by the mechanism file the second part names on that repository's default branch; its label (`{"mechanism": true}`) is the answer a person expects |
 | `<team>:<ct-N>` | route | a task filed in a project or plan: its title and description are the request, the org tree as `cast org ls --team <team> --json` prints it is the roster, and the rule's owner for the task's anchor (`ownerOf`, which the router never sees) is the expected answer |
 | `<snapshotName>` | org-review | a served workspace under `EVALS_HOME/snapshots/org-review/`, such as `union-base8` |
+| `file:<path>` | guidance, priority-pass, priority-listener | a real request, or a real pass input, from a fixture-shaped file kept outside the repo |
 | `file:<path>` | changes-story, changes-edition | a real story or edition input, from a fixture-shaped file (`{asOf, snapshot}`) kept outside the repo: no access-checked read returns a story's gated inputs. The snapshot must carry `people` (everyone on the team) and, for a story, `withheld` (what the team gate kept out, `[]` when nothing); the no-leak gate reads both, so a file without them is refused |
 
 A real moment is captured into a snapshot: the exact inputs prod's selector

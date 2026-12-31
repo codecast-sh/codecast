@@ -656,6 +656,7 @@
 .walkie-stage-joining   { --stage-tone: var(--sol-violet); }
 .walkie-stage-incoming  { --stage-tone: var(--walkie-rx); }
 .walkie-stage-dropped,
+.walkie-stage-failed,
 .walkie-stage-mic-off   { --stage-tone: var(--sol-red); }
 .walkie-stage-open      { --stage-tone: var(--sol-text-dim); }
 .walkie-stage-open .walkie-stage-dot,

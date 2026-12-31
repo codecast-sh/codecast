@@ -1,5 +1,5 @@
 import {
-  Activity, AppWindow, Bell, Blocks, Brain, ChartColumn, CircleHelp, ClipboardCheck, Ellipsis, FileText, Flag,
+  Activity, AppWindow, Bell, Blocks, Brain, ChartColumn, CircleHelp, ClipboardCheck, Ellipsis, Diff, FileText, Flag,
   FlaskConical, FolderGit2, FolderKanban, Gauge, GitBranch, Globe, Inbox, KeyRound, Library, ListChecks, Map as MapIcon,
   MessageSquare, MessageSquareText, MessagesSquare, Network, Newspaper, NotebookText, Phone, Puzzle, Radar, Radio,
   Rocket, Rss, ScrollText, Search, Settings, Signpost, SlidersHorizontal, SquareTerminal, Target, Users, Waypoints, Workflow, Zap,
@@ -12,7 +12,7 @@ import type { NavIconName } from "../../lib/navRegistry";
 // Minimal resize rail icons by the data-rail-icon marker (app/globals.css).
 
 const ICONS: Record<NavIconName, LucideIcon> = {
-  Activity, AppWindow, Bell, Blocks, Brain, ChartColumn, CircleHelp, ClipboardCheck, Ellipsis, FileText, Flag,
+  Activity, AppWindow, Bell, Blocks, Brain, ChartColumn, CircleHelp, ClipboardCheck, Ellipsis, Diff, FileText, Flag,
   FlaskConical, FolderGit2, FolderKanban, Gauge, GitBranch, Globe, Inbox, KeyRound, Library, ListChecks, Map: MapIcon,
   MessageSquare, MessageSquareText, MessagesSquare, Network, Newspaper, NotebookText, Phone, Puzzle, Radar, Radio,
   Rocket, Rss, ScrollText, Search, Settings, Signpost, SlidersHorizontal, SquareTerminal, Target, Users, Waypoints, Workflow, Zap,

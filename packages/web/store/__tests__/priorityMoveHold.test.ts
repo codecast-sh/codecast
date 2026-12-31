@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
 import { useInboxStore } from "../inboxStore";
-import { makeDispatchBinding } from "../../lib/dispatchBinding";
+import { makeAppDispatch } from "../../lib/hostedKick";
 
 const ME = "u_me";
 const WS = "team:t1";
@@ -33,7 +33,7 @@ const answer = async (i: number, ok = true) => {
 beforeEach(() => {
   calls = [];
   useInboxStore.setState({ currentUser: { _id: ME, name: "Me" } as any, pending: {}, priorities: {} } as any);
-  st()._setDispatch(makeDispatchBinding((a) => new Promise((resolve, reject) => { calls.push({ action: a.action, resolve, reject }); })), { owner });
+  st()._setDispatch(makeAppDispatch((a) => new Promise((resolve, reject) => { calls.push({ action: a.action, resolve, reject }); }), async () => {}), { owner });
   push(SERVER);
 });
 afterEach(() => st()._clearDispatch(owner));

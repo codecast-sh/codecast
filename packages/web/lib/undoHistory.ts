@@ -95,6 +95,7 @@ const OBJECT_KINDS: Partial<Record<ClientSyncStoreKey, { noun: string; path?: (i
   chatChannels: { noun: "channel", path: (id) => `/chat/${id}` },
   decisionStacks: { noun: "stack", path: (id, row) => `/decisions/stacks/${row?.short_id ?? id}` },
   savedViews: { noun: "view" },
+  codeChanges: { noun: "change", path: (id, row) => `/changes/${row?.short_id || id}` },
 };
 
 const rowName = (row: any): string | undefined => row?.title ?? row?.display_title ?? row?.name ?? undefined;

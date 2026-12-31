@@ -1,4 +1,5 @@
-import { Suspense, lazy, type ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
+import { lazy } from "./lazyNamed";
 import { CodeBlock } from "../components/CodeBlock";
 import { MermaidDiagram } from "../components/MermaidDiagram";
 import { tryRenderCanvas } from "../components/HtmlSnippet";
@@ -16,6 +17,7 @@ const LineFence = lazy(() => import("../components/line/widgets/LineFence"));
 const ViewFence = lazy(() => import("../components/line/widgets/ViewFence"));
 // A flow of the pool, or one run of it (docs/architecture/flows.md FL6).
 const FlowFence = lazy(() => import("../components/line/widgets/FlowFence"));
+const VaultFence = lazy(() => import("../components/secrets/VaultFence"));
 // A thread and an agent's reply before and with a change, side by side.
 const ConversationFence = lazy(() => import("../components/ConversationFence"));
 
@@ -37,9 +39,10 @@ export function renderFlowCard(slug: string, fallback: ReactNode): ReactNode {
   return <Suspense fallback={<div className="my-2 h-24 max-w-[860px] rounded-xl border border-sol-border/30 bg-sol-bg-alt/40" aria-busy />}><FlowFence code={JSON.stringify({ flow: slug })} fallback={fallback} /></Suspense>;
 }
 
-export function renderFence(language: string | undefined, code: string, opts: { mermaid?: boolean } = {}): ReactNode {
+export function renderFence(language: string | undefined, code: string, opts: { mermaid?: boolean; at?: number } = {}): ReactNode {
   if (opts.mermaid && language === "mermaid") return <MermaidDiagram code={code} />;
-  const canvas = tryRenderCanvas(language, code);
+  if (language === "cast-vault") return <Suspense fallback={null}><VaultFence code={code} /></Suspense>;
+  const canvas = tryRenderCanvas(language, code, opts.at);
   if (canvas) return canvas;
   const castDiff = tryRenderCastDiff(language, code);
   if (castDiff) return castDiff;
@@ -59,7 +62,7 @@ export function renderPre(node: any, children: ReactNode, props: any, opts: { me
     const className = codeElement.properties?.className as string[] | undefined;
     const language = className?.find((cls) => cls.startsWith("language-"))?.replace("language-", "");
     const code = extractTextFromHast(codeElement);
-    if (code) return renderFence(language, code, opts);
+    if (code) return renderFence(language, code, { ...opts, at: node.position?.start?.offset });
   }
   return <pre {...props}>{children}</pre>;
 }

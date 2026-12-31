@@ -210,8 +210,10 @@ export function appendToDraft(existing: string, addition: string): string {
   const base = (existing || "").replace(/\s+$/, "");
   const add = (addition || "").trim();
   if (!add) return existing || "";
-  if (!base) return add;
-  return `${base}\n\n${add}`;
+  // A quote is there to be answered: the caret lands under it, past a blank
+  // line, since a line right after a quote reads as part of it.
+  const open = add.slice(add.lastIndexOf("\n") + 1).startsWith(">") ? `${add}\n\n` : add;
+  return base ? `${base}\n\n${open}` : open;
 }
 
 // Wrap the user's plan annotations in directive framing for a plan rejection.

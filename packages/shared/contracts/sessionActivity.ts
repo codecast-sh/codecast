@@ -15,11 +15,13 @@
 // waits. Pure and isomorphic: the
 // web rail, the phone and the server's `cast sessions` all call it.
 import { ACTIVE_AGENT_STATUSES } from "./agentStatus";
+import { agentAnswersRow, type OwnersModelRow } from "./inboxMembership";
 import { rowHeartbeatAliveAt, trustedStatusAt } from "./inboxProjection";
 import type { WaitingOn } from "./waitingOn";
 import { openTasksVouchForWaiting } from "./openTasks";
 import {
   isArmedTrigger,
+  isSpawnOnlyTrigger,
   runningWorkflowName,
   serverParkOf,
   sleepingWakeOf,
@@ -31,10 +33,12 @@ import {
 
 export type WorkKind = "subagents" | "workers" | "workflow" | "evals" | "command";
 export type WorkVerb = "reviewing" | "building" | "researching" | "measuring" | "testing";
-/** The ship pipeline's five segments: Check, Review, Merge, Deploy, Live. */
-export type ShipStage = "ci" | "review" | "merge" | "deploy" | "live";
+/** The ship pipeline's five segments, in the order a change passes them, as every inbox bar draws them. */
+export const SHIP_STAGES = ["review", "ci", "merge", "deploy", "live"] as const;
+export type ShipStage = (typeof SHIP_STAGES)[number];
+export const SHIP_STAGE_LABEL: Record<ShipStage, string> = { review: "Review", ci: "CI", merge: "Land", deploy: "Deploy", live: "Live" };
 
-/** Where the session's change is, as the caller resolves it (web: lib/ship/sessionShip; the server: the live change run). Only an in-flight change: a landed or stopped one is not shipping. */
+/** Where the session's change is, as the caller resolves it (web: lib/ship/sessionShip; the server: the live change run). An in-flight change, or one whose run stopped and that nothing has picked up since; a landed one is not shipping. */
 export interface ShipInput {
   stage: ShipStage;
   failed?: boolean;
@@ -48,7 +52,11 @@ export interface ShipInput {
   words?: string | null;
 }
 
-export interface SessionActivityRow extends DormantWakeSession {
+export interface SessionActivityRow extends DormantWakeSession, Omit<OwnersModelRow, "user_rest"> {
+  /** A question of its own is open. */
+  awaiting_input?: boolean | null;
+  /** The role that owns it, by handle. */
+  role?: { handle?: string } | null;
   hibernated_at?: number | null;
   waiting_on?: WaitingOn | null;
   /** The pull request this session shepherds, folded onto the row by the server. */
@@ -74,6 +82,8 @@ export interface SessionActivityInput<T extends DormantTriggerRow> {
   runName?: string | null;
   /** Its place in the work queue (1 = next) while start_queue_key is set, when the caller knows it. */
   queuePlace?: number | null;
+  /** The name of the machine it runs on, for a message that machine has not taken. */
+  machineName?: string | null;
   /** The session's own open pull request (its live change run's), when the caller knows it; else the row's pr_status while open. */
   ownPr?: PrRef | null;
   /** Whether the caller knows a pull request has merged or closed: a trigger on it is no longer shipping or a wait. */
@@ -85,7 +95,9 @@ export type WorkingActivity = { state: "working"; kind: WorkKind; verb: WorkVerb
 export type ShippingActivity = { state: "shipping"; stage: ShipStage; failed: boolean; words: string; holder?: "you" | "other"; pr?: string; target?: string };
 export type SleepingActivity<T extends DormantTriggerRow = DormantTriggerRow> =
   /** `on` is null for a task blocker or wait whose task the caller could not name; `wake` then carries it. */
-  | { state: "sleeping"; flavor: "waiting"; on: Omit<WaitingOn, "at"> | null; since: number | null; wake: Extract<DormantWake<T>, { kind: "blocker" | "worker" | "priority" | "spawn" | "wait" }> | null; hibernated: boolean }
+  | { state: "sleeping"; flavor: "waiting"; on: Omit<WaitingOn, "at"> | null; since: number | null; wake: Extract<DormantWake<T>, { kind: "blocker" | "worker" | "priority" | "spawn" | "wait" | "recovery" | "arriving" | "undelivered" }> | null; hibernated: boolean }
+  /** A question, plan or permission is open, and an agent answers it: `by` is its role's @handle, null when a session owns the row. */
+  | { state: "sleeping"; flavor: "asking"; by: string | null; wake: null; hibernated: boolean }
   /** An armed trigger, or (`background`) a command that only waits out a clock. */
   | { state: "sleeping"; flavor: "scheduled"; wake: Extract<DormantWake<T>, { kind: "trigger" | "trigger_unloaded" | "background" }>; hibernated: boolean }
   /** Nothing visible will wake it; it returns to the person at `wake.back`. */
@@ -116,12 +128,16 @@ export type ChildRunningRow = {
  * it is alive, as every other reader judges it: its heartbeat inside the
  * window and its status the trusted one (trustedStatusAt), never a closed row.
  */
+export function childRunningAt(c: ChildRunningRow, now: number): boolean {
+  if (c.inbox_killed_at || c.inbox_dismissed_at || !rowHeartbeatAliveAt(c, now)) return false;
+  const status = trustedStatusAt({ ...c, updated_at: c.updated_at ?? 0 }, now);
+  return (status != null && ACTIVE_AGENT_STATUSES.has(status)) || (c.producing_until != null && now < c.producing_until);
+}
+
 export function childrenRunningOf(children: ReadonlyArray<ChildRunningRow>, now: number): number {
-  return children.filter((c) => {
-    if (c.inbox_killed_at || c.inbox_dismissed_at || !rowHeartbeatAliveAt(c, now)) return false;
-    const status = trustedStatusAt({ ...c, updated_at: c.updated_at ?? 0 }, now);
-    return (status != null && ACTIVE_AGENT_STATUSES.has(status)) || (c.producing_until != null && now < c.producing_until);
-  }).length;
+  let count = 0;
+  for (const child of children) if (childRunningAt(child, now)) count++;
+  return count;
 }
 
 // ── Verbs ────────────────────────────────────────────────────────────────────
@@ -164,7 +180,7 @@ const textOf = (t: { description?: string; command?: string }) => `${t.descripti
 const STAGE_FAILED: Record<ShipStage, string> = {
   ci: "CI failed · fixing",
   review: "Changes requested · fixing",
-  merge: "Merge failed · fixing",
+  merge: "Landing failed · fixing",
   deploy: "Deploy failed · fixing",
   live: "Not live · fixing",
 };
@@ -174,7 +190,7 @@ export function shipWords(ship: ShipInput): string {
   switch (ship.stage) {
     case "ci": return ship.pr ? `CI running · ${ship.pr}` : "CI running";
     case "review": return "In review";
-    case "merge": return "Merging";
+    case "merge": return "Landing";
     case "deploy": return ship.target ? `Deploying ${ship.target}` : "Deploying";
     case "live": return "Checking it's live";
   }
@@ -280,7 +296,6 @@ const EVENT_STAGE: Record<string, ShipStage> = {
   pr_changes_requested: "review",
   pr_merged: "merge",
 };
-const STAGE_ORDER: ShipStage[] = ["ci", "review", "merge", "deploy", "live"];
 
 /** A pull request as the facts name it: its number, and its repository when known. */
 export type PrRef = { repository?: string | null; number: number };
@@ -303,12 +318,12 @@ function prEnded<T extends DormantTriggerRow>(input: SessionActivityInput<T>, pr
 }
 
 /** The armed pull request event triggers into the session, each with the stage it waits on and its PR. */
-function prTriggersOf(triggers: DormantTriggerRow[]): Array<{ stage: ShipStage; pr: PrRef }> {
+function prTriggersOf(triggers: DormantTriggerRow[], session?: Pick<DormantWakeSession, "agent_task_id">): Array<{ stage: ShipStage; pr: PrRef }> {
   const out: Array<{ stage: ShipStage; pr: PrRef }> = [];
   for (const r of triggers) {
     const filter = r.task.event_filter;
     const stage = filter ? EVENT_STAGE[filter.event_type] : undefined;
-    if (!stage || !filter?.pr_number || !isArmedTrigger(r)) continue;
+    if (!stage || !filter?.pr_number || !isArmedTrigger(r) || isSpawnOnlyTrigger(r, session)) continue;
     out.push({ stage, pr: { repository: filter.repository ?? null, number: filter.pr_number } });
   }
   return out;
@@ -327,9 +342,9 @@ function shipOfTriggers<T extends DormantTriggerRow>(input: SessionActivityInput
   const own = ownPrOf(input);
   if (!own || prEnded(input, own)) return null;
   let best: ShipInput | null = null;
-  for (const { stage, pr } of prTriggersOf(input.triggers)) {
+  for (const { stage, pr } of prTriggersOf(input.triggers, input.row)) {
     if (!samePr(pr, own)) continue;
-    if (!best || STAGE_ORDER.indexOf(stage) < STAGE_ORDER.indexOf(best.stage)) best = { stage, pr: `#${pr.number}` };
+    if (!best || SHIP_STAGES.indexOf(stage) < SHIP_STAGES.indexOf(best.stage)) best = { stage, pr: `#${pr.number}` };
   }
   return best;
 }
@@ -337,7 +352,7 @@ function shipOfTriggers<T extends DormantTriggerRow>(input: SessionActivityInput
 /** An armed trigger on a pull request that is not this session's own and has not ended: what it waits on. */
 function otherPrWaitOf<T extends DormantTriggerRow>(input: SessionActivityInput<T>): PrRef | null {
   const own = ownPrOf(input);
-  return prTriggersOf(input.triggers).map((t) => t.pr).find((pr) => !(own && samePr(pr, own)) && !prEnded(input, pr)) ?? null;
+  return prTriggersOf(input.triggers, input.row).map((t) => t.pr).find((pr) => !(own && samePr(pr, own)) && !prEnded(input, pr)) ?? null;
 }
 
 // ── The split ────────────────────────────────────────────────────────────────
@@ -410,6 +425,10 @@ function personFiledOf<T extends DormantTriggerRow>(row: SessionActivityRow, now
 function sleepingOf<T extends DormantTriggerRow>(input: SessionActivityInput<T>, commands: DormantWatch[]): SleepingActivity<T> {
   const { row, now } = input;
   const hibernated = hibernatedOf(row);
+  // An open prompt stops the agent whatever else could wake it.
+  if ((row.awaiting_input || row.agent_status === "permission_blocked") && agentAnswersRow(row)) {
+    return { state: "sleeping", flavor: "asking", by: row.role?.handle ? `@${row.role.handle}` : null, wake: null, hibernated };
+  }
   if (row.waiting_on) {
     const { kind, ref, label, at } = row.waiting_on;
     return { state: "sleeping", flavor: "waiting", on: { kind, ref, ...(label ? { label } : {}) }, since: at ?? null, wake: null, hibernated };
@@ -427,6 +446,10 @@ function sleepingOf<T extends DormantTriggerRow>(input: SessionActivityInput<T>,
     case "blocker":
     case "wait":
       return { state: "sleeping", flavor: "waiting", on: input.waitTask ? { kind: "task", ref: input.waitTask } : null, since: null, wake, hibernated };
+    case "undelivered":
+      return { state: "sleeping", flavor: "waiting", on: null, since: wake.since, wake: { ...wake, machine: input.machineName ?? null }, hibernated };
+    case "arriving":
+    case "recovery":
     case "worker":
     case "priority":
     case "spawn":

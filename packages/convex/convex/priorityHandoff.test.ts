@@ -2,11 +2,12 @@
 // sessions and the open tasks its owner held on it become the teammate's;
 // what others hold on it stays theirs. The world is prioritiesWorld.testkit.ts.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { NOW, pri, world } from "./prioritiesWorld.testkit";
+import { NOW, holdClock, pri, world } from "./prioritiesWorld.testkit";
 import { listSessionOwnerIds } from "./sessionOwners";
 import type { Id } from "./_generated/dataModel";
 
 setDefaultTimeout(60_000);
+holdClock();
 
 async function passed() {
   const w = await world();
@@ -94,8 +95,8 @@ describe("passing a priority to a teammate", () => {
     // Bea's own session is untouched: nobody was added to it.
     expect(after.beas).toEqual([]);
     expect(after.corrections).toEqual([String(bea)]);
-    // The notes go with it; the line quoted from her private session stays behind.
-    expect(after.told).toEqual([[String(bea), "ship the sync fix"], [String(bea), null]]);
+    // The notes go with it; the line quoted from her private session stays behind. The last one says who passed it.
+    expect(after.told).toEqual([[String(bea), "ship the sync fix"], [String(bea), null], [String(bea), null]]);
     expect(after.progress).toEqual([String(bea), String(bea)]);
     // Told once (no session per session or task).
     expect(after.notified.filter((type: string) => type === "task_assigned")).toEqual([]);

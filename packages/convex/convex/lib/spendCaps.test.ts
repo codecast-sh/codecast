@@ -22,6 +22,10 @@ describe("weeklyLimitUntil — a weekly park names the week that is already spen
   test("reads the dated reset, with or without 'at'", () => {
     expect(weeklyLimitUntil("You've hit your weekly limit · resets Nov 19, 7pm (UTC)", ts)).toBe(Date.UTC(2026, 10, 19, 19));
     expect(weeklyLimitUntil("You've hit your weekly limit · resets Nov 16 at 1pm (America/New_York)", ts)).toBe(Date.UTC(2026, 10, 16, 18));
+    // A reset in another year prints it, in either form.
+    expect(weeklyLimitUntil("You've hit your weekly limit · resets Jan 6, 2027 at 5am (America/New_York)", ts)).toBe(Date.UTC(2027, 0, 6, 10));
+    expect(weeklyLimitUntil("You've hit your weekly limit · resets Jan 4, 2027, 5pm (UTC)", ts)).toBe(Date.UTC(2027, 0, 4, 17));
+    expect(spendCapUntil("You've hit your org's monthly spend limit · your weekly limit resets Jan 4, 2027, 5pm (UTC)", ts)).toBe(Date.UTC(2027, 0, 4, 17));
     expect(weeklyLimitUntil("You’ve hit your weekly limit · resets Nov 19, 5am (UTC)", ts)).toBe(Date.UTC(2026, 10, 19, 5));
   });
   test("rolls into next year", () => {
@@ -97,16 +101,23 @@ describe("limit_resets — the park stores its resets so the readers skip the tr
   const session = "You've hit your 5-hour limit · resets 5:50am (UTC)";
   const banner = (content: string, timestamp: number) => ({ role: "assistant", content, timestamp });
   const reset = Date.UTC(2026, 10, 19, 19);
+  const window = Date.UTC(2026, 10, 13, 5, 50);
 
   test("a fresh park starts the list from its banner, and a later hop keeps it", () => {
     const first = limitResetsPatch({}, [banner(weekly, now - 30 * 60_000)], { pending: true, liftedAt: 0, now });
     expect(first).toEqual({ limit_resets: [reset] });
     const hop = limitResetsPatch({ pending_api_error: true, limit_resets: [reset] }, [banner(session, now - 60_000)], { pending: true, liftedAt: 0, now });
-    expect(hop).toBeNull();
+    expect(hop).toEqual({ session_limit: { until: window, at: now - 60_000 } });
+    // Its 5 hour banner stays on record through later banners of other kinds, and only a newer one replaces it.
+    const held = { pending_api_error: true, limit_resets: [reset], session_limit: { until: window, at: now - 60_000 } };
+    expect(limitResetsPatch(held, [banner(weekly, now)], { pending: true, liftedAt: 0, now })).toBeNull();
+    expect(limitResetsPatch(held, [banner(session, now - 90_000)], { pending: true, liftedAt: 0, now })).toBeNull();
+    expect(limitResetsPatch(held, [banner(session, now)], { pending: true, liftedAt: 0, now })).toEqual({ session_limit: { until: window, at: now } });
+    expect("session_limit" in limitResetsPatch(held, [], { pending: false, liftedAt: now, now })!).toBe(true);
   });
 
   test("a fresh park with no dated banner still writes an empty list", () => {
-    expect(limitResetsPatch({}, [banner(session, now)], { pending: true, liftedAt: 0, now })).toEqual({ limit_resets: [] });
+    expect(limitResetsPatch({}, [banner(session, now)], { pending: true, liftedAt: 0, now })).toEqual({ limit_resets: [], session_limit: { until: window, at: now } });
   });
 
   test("a lifted park clears the list; a real turn restarts it", () => {
@@ -116,7 +127,7 @@ describe("limit_resets — the park stores its resets so the readers skip the tr
       [banner(weekly, now - 120_000), { role: "user", content: "go on", timestamp: now - 60_000 }, banner(session, now)],
       { pending: true, liftedAt: now - 60_000, now },
     );
-    expect(reopened).toEqual({ limit_resets: [] });
+    expect(reopened).toEqual({ limit_resets: [], session_limit: { until: window, at: now } });
   });
 
   test("a park stamped before the field existed keeps scanning its tail", () => {

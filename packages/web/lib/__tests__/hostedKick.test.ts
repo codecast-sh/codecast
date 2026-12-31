@@ -22,15 +22,22 @@ async function run(action: string, args: unknown, landed: unknown = null): Promi
 }
 
 describe("hosted kick", () => {
+  it("hands the wrapped dispatch every argument, those DispatchFn has today and any it gains", async () => {
+    const got: unknown[][] = [];
+    const inner = async (...args: unknown[]) => { got.push(args); };
+    const sent = ["applySessionOwners", ["c"], { t: {} }, { r: 1 }, "cmd-1", { locks: [{ key: "k", lock: "L1" }] }, "a seventh"];
+    await (withHostedKick(inner as any, async () => {}) as (...args: unknown[]) => Promise<unknown>)(...sent);
+    expect(got).toEqual([sent]);
+  });
+
   afterEach(() => {
     const { [HOSTED]: _h, [LOCAL]: _l, ...rest } = useInboxStore.getState().sessions;
     useInboxStore.setState({ sessions: rest } as any);
   });
 
-  it("kicks a hosted conversation after a send, a release, a retry, and a hosted create lands", async () => {
+  it("kicks a hosted conversation after a send, a retry, and a hosted create lands", async () => {
     seed();
     expect(await run("sendMessage", [HOSTED, "hi", undefined, "client-1"])).toEqual([HOSTED]);
-    expect(await run("releaseQueued", [HOSTED])).toEqual([HOSTED]);
     expect(await run("retryPendingMessage", [HOSTED, { clientId: "client-1" }])).toEqual([HOSTED]);
     expect(await run("createSession", [{ agent_type: "codecast", session_id: "stub" }], NEW)).toEqual([NEW]);
   });

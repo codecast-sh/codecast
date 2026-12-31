@@ -162,7 +162,7 @@ function mountPaused(p: any, canLift: boolean, onLift = () => {}) {
   return { host, unmount: () => act(() => root.unmount()) };
 }
 
-test("a pause by hand says who and why, lifts by them or the Release Captain, and Lift is one press for its holder", () => {
+test("a pause by hand says who and why, lifts by them, and Lift is one press for its holder", () => {
   let lifted = 0;
   const p = { repository: "acme/app", by: "Ana", reason: "errors spiking", at: 1_000_000, lifts: "", rollback: null, until: null };
   const { host, unmount } = mountPaused(p, true, () => lifted++);
@@ -171,7 +171,7 @@ test("a pause by hand says who and why, lifts by them or the Release Captain, an
   expect(box.textContent).toContain("Ana");
   expect(box.textContent).toContain("3m");
   expect(box.querySelector("[data-deploy-pause-reason]")!.textContent).toBe("errors spiking");
-  expect(box.querySelector("[data-deploy-pause-lifts]")!.textContent).toBe("Ana or the Release Captain");
+  expect(box.querySelector("[data-deploy-pause-lifts]")!.textContent).toBe("Ana");
   expect(box.querySelector("[data-deploy-pause-migrations]")).toBeNull();
   act(() => (box.querySelector("[data-deploy-lift]") as HTMLButtonElement).click());
   expect(lifted).toBe(1);

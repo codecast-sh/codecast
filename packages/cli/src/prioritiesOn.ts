@@ -6,6 +6,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { writeFileAtomicAsync } from "./fsAtomic.js";
 import { defaultConfigDir } from "./config/configDir.js";
 
 /** A marker older than this means priorities have not been on here lately. */
@@ -15,11 +16,18 @@ function markerFile(): string {
   return path.join(defaultConfigDir(), "stable-cache", "priorities-on");
 }
 
-export function notePrioritiesOn(): void {
+export async function notePrioritiesOn(): Promise<void> {
+  const file = markerFile();
   try {
-    fs.mkdirSync(path.dirname(markerFile()), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(markerFile(), String(Date.now()));
-  } catch {}
+    const now = new Date();
+    await fs.promises.utimes(file, now, now);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") return;
+    try {
+      await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+      await writeFileAtomicAsync(file, String(Date.now()));
+    } catch {}
+  }
 }
 
 export function prioritiesRecentlyOn(now = Date.now()): boolean {

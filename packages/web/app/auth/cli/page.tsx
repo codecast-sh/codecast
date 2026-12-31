@@ -6,6 +6,7 @@ import { useAuthActions } from "@convex-dev/auth/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useState, Suspense, useRef } from "react";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
+import { useCodecastSignOut } from "../../../hooks/useCodecastSignOut";
 import { useSearchParams, useRouter } from "next/navigation";
 import { AppLoader } from "../../../components/AppLoader";
 import { buildDesktopDeepLink } from "../../../lib/desktop";
@@ -30,7 +31,8 @@ function CliAuthContent() {
   const depositCliAuth = useMutation(api.cliAuth.deposit);
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { signIn, signOut } = useAuthActions();
+  const { signIn } = useAuthActions();
+  const signOut = useCodecastSignOut();
   const [status, setStatus] = useState<"waiting" | "sending" | "success" | "error">("waiting");
   const [viaRelay, setViaRelay] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string>("");

@@ -8,6 +8,8 @@
 // it needs nothing from the server beyond what every target already records.
 // The station that runs it parks: while it waits the run holds no slot and no
 // session.
+import { ownLines, publisherWords, resultLine } from "./deployWords.js";
+import { liveOnGitHub, statusArgs, statusIn } from "./deployStatus.js";
 import { spawn } from "../proc.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -15,13 +17,14 @@ import * as path from "node:path";
 import { DEPLOY_WAIT_CAP_MS, deployDeadlineMs, fileShipsTo, NOT_YOUR_MACHINE, releaseOrder, type DeployTarget, type TargetPaths } from "@codecast/shared/contracts/deployTargets";
 import { mainRedSince, type MainRedPayload } from "@codecast/shared/contracts/mainRed";
 import { deployNoteHeadline } from "@codecast/shared/contracts/lineDeploy";
+import { fetchRemote, waitAtMost } from "../gitFetch.js";
 import { git, gitTry } from "../wipSnapshot.js";
 import { ciGateOf, decidingGate, runnerCiAt, type CiGate } from "./ciGate.js";
 export { ciGateOf, type CiGate };
 import { castVersionNeeded, landsConfig, republishLanded, withMergedTree, type Published } from "./republishLanded.js";
 
 /** One deploy of a target, as the targets read lists its history. */
-export type TargetDeploy = { short_id: string; status: string; sha?: string | null; created_at?: number; live_at?: number | null; finished_at?: number | null; note?: string | null };
+export type TargetDeploy = { short_id: string; status: string; sha?: string | null; created_at?: number; live_at?: number | null; finished_at?: number | null; note?: string | null; /** GitHub had no runner for it, so it tried nothing. */ no_runner?: boolean };
 export type DeployTargetRow = {
   name: string;
   paths?: string[];
@@ -40,7 +43,7 @@ export type TargetState =
   | { target: string; state: "live"; deploy: TargetDeploy }
   | { target: string; state: "failed"; deploy: TargetDeploy }
   | { target: string; state: "deploying"; deploy: TargetDeploy }
-  | { target: string; state: "waiting" };
+  | { target: string; state: "waiting"; /** The deploy no runner took, which the server sends again. */ unrun?: string };
 
 /** How often a Deploy station asks origin again when a fetch fails, and how long it waits between. */
 const FETCH_RETRY = { tries: 3, delayMs: 5000 };
@@ -162,32 +165,33 @@ export async function holds(cwd: string, ancestor: string, sha: string): Promise
  * A target the run owns: Live means every touched target carries the change. `send`: a release target that runs here,
  * which the stage sends and then waits on. `wait`: a push target (it deploys itself when main moves), an auto one (the
  * server sends it once CI on main is green), a release target in a flow that sends nothing (`send=""`), one a person
- * or a role sends (`others`: a press target, the line profile's own), or one Merge sent before the merge (`merge`: a
+ * sends (`others`: a press target, the line profile's own), or one Merge sent before the merge (`merge`: a
  * target whose `ship` step runs before_push), which the run only ever waits on.
  */
 export type Duty = {
   target: string;
   action: "send" | "wait";
   how: "release" | "push" | "auto" | "others" | "merge";
-  /** Who sends an `others` target: "a person", or the line's role ("@release"). */
+  /** Who sends an `others` target: "a person". */
   by?: string;
   deadlineMs: number;
   /** Its send waits for main CI's verdict: the CI its `ci_workflow` names, else its `ci` step's workflow or every check. */
   ci: CiGate | null;
   /** Touched targets that must be live with the commit before the run sends it. */
   after: string[];
+  /** A push target's own deploy status on GitHub (`live = "github-status:<context>"`), asked while the server's record waits. */
+  status?: string;
 };
 
 export type DeployDuties = { duties: Duty[]; /** Touched targets held back on purpose (`except`), which the run does not wait on. */ left: string[] };
 
 /**
- * The target a line profile's `[line.deploy]` sends, with who sends it: a person pressing Deploy, or the line's role.
+ * The target a line profile's `[line.deploy]` sends, with who sends it: a person pressing Deploy.
  * The run never sends it, whatever its policy says; it waits for it.
  */
-export function lineHeld(deploy: { command?: string | null; target?: string | null; trigger?: string | null; role?: string | null } | null | undefined): Record<string, string> {
+export function lineHeld(deploy: { command?: string | null; target?: string | null; trigger?: string | null } | null | undefined): Record<string, string> {
   if (!deploy?.command && !deploy?.target) return {};
-  const name = (deploy.target ?? "deploy").toLowerCase();
-  return { [name]: deploy.trigger === "role" && deploy.role ? `@${deploy.role}` : "a person" };
+  return { [(deploy.target ?? "deploy").toLowerCase()]: "a person" };
 }
 
 /**
@@ -219,30 +223,12 @@ export function deployDuties(declared: DeployTarget[], files: ReadonlyArray<stri
     if (opts.except?.includes(t.name)) left.push(`${t.name} is held back`);
     else if (t.runs === "here" && t.ship_stage === "before_push") duties.push({ target: t.name, action: "wait", how: "merge", by: "Merge", deadlineMs: t.deadline ?? MERGE_SENT_GRACE_MS, ci: null, after: [] });
     else if (held || (t.runs === "here" && t.policy === "press")) duties.push({ target: t.name, action: "wait", how: "others", by: held ?? "a person", deadlineMs: deployDeadlineMs(t, true), ci: null, after: [] });
-    else if (t.runs === "push") duties.push({ target: t.name, action: "wait", how: "push", deadlineMs: deployDeadlineMs(t), ci: null, after: [] });
+    else if (t.runs === "push") duties.push({ target: t.name, action: "wait", how: "push", deadlineMs: deployDeadlineMs(t), ci: null, after: [], ...(t.live?.kind === "github-status" ? { status: t.live.context } : {}) });
     else if (t.policy === "auto") duties.push({ target: t.name, action: "wait", how: "auto", deadlineMs: deployDeadlineMs(t), ci: decidingGate(t.ci_workflow) ?? gate({}), after: [] });
     else duties.push({ target: t.name, action: send ? "send" : "wait", how: "release", deadlineMs: deployDeadlineMs(t), ci: t.ci ? decidingGate(t.ci_workflow) ?? gate(ciGateOf(t.ci)) : null, after: t.after ?? [] });
   }
   // An `after` the change does not touch is not waited on, as a release has it.
   return { duties: duties.map((d) => ({ ...d, after: d.after.filter((a) => touched.has(a)) })), left };
-}
-
-/** Who sends a target another machine publishes, in words: their name and machine as the server names them. */
-function publisherWords(p: DeployTargetRow["publisher"]): string {
-  const name = p?.name?.trim();
-  const machine = p?.machine?.trim();
-  if (name && machine) return `${name}'s machine (${machine})`;
-  if (name) return `${name}'s machine`;
-  return machine ? `the machine that publishes it (${machine})` : "the machine that publishes it";
-}
-
-/** A release's result line for one target (`FAIL  cli  …`), when its output holds one. */
-const resultLine = (line: string, target: string) => new RegExp(`^\\s*(FAIL|live|-)\\s+${target}(\\s|$)`).test(line);
-
-/** A release's last lines, as far as they speak of one target: the others' lines ("- mobile not named") say nothing of it. */
-function ownLines(last: string, target: string): string {
-  const own = last.split(" | ").filter((l) => resultLine(l, target));
-  return own.length ? own.map((l) => l.trim().replace(/^FAIL\s+/, "").replace(/\s+/g, " ")).join("; ") : last;
 }
 
 /**
@@ -314,6 +300,8 @@ export type DeployWaitIO = {
   mainCi: (sha: string, gate: CiGate) => Promise<MainCi>;
   /** Where main went red at or before this commit, in words ("5e4d3c2", or the culprit and its subject), when known. */
   redSince: (sha: string, gate: CiGate) => Promise<string | null>;
+  /** Whether GitHub holds a success of this deploy status on `sha`. */
+  statusPassed?: (sha: string, context: string) => Promise<boolean>;
   /** Send these targets (`cast deploy`); resolves when that release ends, with its exit code and last lines. */
   send: (targets: string[]) => Promise<{ code: number; last: string }>;
   /** This machine's device id: a target another machine publishes is sent from there, never from here. */
@@ -418,6 +406,10 @@ export async function awaitDeploy(input: { sha: string; base: string; plan: Depl
           s = { target: d.target, state: "waiting" };
           if (ended.get(d.target)) { sent.delete(d.target); ended.delete(d.target); }
         }
+        // A deploy GitHub had no runner for tried nothing: the server passes over it (lastTriedDeploy) and sends an auto
+        // target's commit again, unless an older deploy ran and failed on it.
+        const unrun = s.state === "failed" && s.deploy.no_runner && d.how === "auto" ? s.deploy.short_id : null;
+        if (unrun) s = Object.assign(await targetState({ ...row!, history: row!.history?.filter((h) => !h.no_runner) }, io.carries), { unrun });
         states.set(d.target, s);
       }
       const failed = [...states.values()].filter((s): s is Extract<TargetState, { state: "failed" }> => s.state === "failed");
@@ -448,6 +440,10 @@ export async function awaitDeploy(input: { sha: string; base: string; plan: Depl
         return { code: 1, line: `No deploy carries ${short}: ${why.join("; ")}.${next}` };
       }
       for (const s of states.values()) if (s.state === "live") live.set(s.target, s.deploy.short_id);
+      for (const d of duties) {
+        const at = d.status && !live.has(d.target) && states.get(d.target)!.state === "waiting" ? await liveOnGitHub(d.status, [head ?? sha, sha], io) : null;
+        if (at) live.set(d.target, `${at.slice(0, 7)} (GitHub's status)`);
+      }
       if (watched().every((d) => live.has(d.target))) return { code: 0, line: `Live: ${short} on ${watched().map((d) => `${d.target} ${live.get(d.target)}`).join(", ")}.${tailOf()}` };
       const ciWords = async (at: string, g: CiGate, verdict: MainCi) => {
         if (verdict.state !== "failed") return verdict.state === "running" ? "running" : "no CI yet";
@@ -483,7 +479,7 @@ export async function awaitDeploy(input: { sha: string; base: string; plan: Depl
         else if (d.how === "merge") said.set(d.target, { words: `Merge sent it before the merge, but no recorded deploy carries ${short} yet: its send failed or was not recorded (the run's merge.log says which)` });
         else if (d.how === "release") said.set(d.target, d.action === "send" ? { words: `asking for a deploy of ${short}` } : { words: `waiting for the next \`cast deploy ${d.target}\` or a change run that sends it`, detail: unsentSince(rows.find((r) => r.name === d.target), d.target) });
         else if (d.how === "push") said.set(d.target, { words: `waiting for its push deploy to carry ${short}` });
-        else said.set(d.target, { words: `waiting for the server to send ${short} once main CI is green` });
+        else said.set(d.target, { words: s.state === "waiting" && s.unrun ? `GitHub had no runner free for ${s.unrun}; waiting for the server to send ${short} again` : `waiting for the server to send ${short} once main CI is green` });
       }
       if (started) io.clock.save(clock);
       if (batch.length) {
@@ -586,9 +582,8 @@ export async function runAwaitDeploy(opts: AwaitDeployOptions, env: AwaitDeployE
     now: () => Date.now(),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     mainHead: async () => {
-      await within("git", ["-C", here(), "fetch", "-q", "origin", opts.base], here(), CALL_MS);
-      const r = await within("git", ["-C", here(), "rev-parse", `origin/${opts.base}`], here(), CALL_MS);
-      return r.code === 0 ? r.out.trim() || null : null;
+      await waitAtMost(fetchRemote(here(), ["--quiet", "origin", opts.base]), CALL_MS);
+      return (await gitTry(here(), ["rev-parse", `origin/${opts.base}`])) || null;
     },
     targets: async () => {
       const r = await within(castCmd.cmd, [...castCmd.prefixArgs, "line", "deploy", "targets", "--json"], here(), CALL_MS);
@@ -609,6 +604,7 @@ export async function runAwaitDeploy(opts: AwaitDeployOptions, env: AwaitDeployE
       holds: async (culprit) => (await within("git", ["-C", here(), "merge-base", "--is-ancestor", culprit, at], here(), CALL_MS)).code === 0,
       walk: () => firstRed(here(), at, (c) => ciOf(c, gate)),
     }),
+    statusPassed: async (at, context) => !!repository && statusIn(await within("gh", statusArgs(repository, at), here(), CALL_MS), context),
     send: (targets) => sendDetached(here(), targets, merged.sha, opts.merge ? path.dirname(opts.merge) : os.tmpdir()),
     here: (await import("../remote/device.js")).deviceId(),
     // Inside a run the waiting lines go to the station on the card, and only the verdict is the station's output,
@@ -617,7 +613,7 @@ export async function runAwaitDeploy(opts: AwaitDeployOptions, env: AwaitDeployE
       if (!opts.run) console.log(text);
       else if (opts.node) void env.post("/cli/workflow-runs/progress", { run_id: opts.run, current_node_id: opts.node, node_id: opts.node, node_status: "running", result_preview: text }).catch(() => {});
     },
-    block: async (text) => { if (opts.task) await env.cast(["task", "comment", opts.task, text, "-t", "blocker"], here()); },
+    block: async (text) => { const on = process.env.change_id || opts.task; if (on) await env.cast((await import("./runNoteCmd.js")).noteCommand(on, text, "blocker"), here()); },
     clock: {
       // A handed clock first: without a merge file there is no clock file to read it back from.
       load: () => { if (back) return back.clock; try { return clockFile ? JSON.parse(fs.readFileSync(clockFile, "utf-8")) : null; } catch { return null; } },
@@ -699,7 +695,7 @@ function readMerge(file: string): { sha?: string; files?: string[] } | null {
   try { return JSON.parse(fs.readFileSync(file, "utf-8")); } catch { return null; }
 }
 
-/** A command's exit code and stdout, killed after `ms` so a hung fetch or read cannot hold the poll. */
+/** A command's exit code and stdout, killed after `ms` so a hung read cannot hold the poll. */
 function within(cmd: string, args: string[], cwd: string, ms: number, env?: NodeJS.ProcessEnv): Promise<{ code: number; out: string }> {
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { cwd, stdio: ["ignore", "pipe", "ignore"], ...(env ? { env } : {}) });

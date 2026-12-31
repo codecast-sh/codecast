@@ -1,10 +1,13 @@
 // The plain-git worktree path (daemon.ts createWorktree's fallback when a repo has
 // no workspace.toml): add the worktree under .codecast/worktrees, retrying git's
 // lock contention, and copy the setup files a checkout needs.
+import { MANIFEST_REL_PATH, readManifestFile } from "./workspace/manifest.js";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { execFileSync, execSync, spawn } from "./proc.js";
+import { worktreeDiskRefusal } from "./diskFull.js";
+import { makeWorktreesDir } from "./workspace/worktreesDir.js";
 
 /**
  * Run a command with stderr in a temp file rather than a pipe, and stdout
@@ -100,6 +103,14 @@ export function halfMadeWorktree(worktreePath: string, name: string): string {
   return `${worktreePath} exists but git does not see it as a checkout of its own (a half-made worktree, with no .git link); remove it (cast ws destroy ${name}) and start again`;
 }
 
+/**
+ * Throw when the folder at `worktreePath` is there and is no checkout of its own. Asked before anything resets, cleans or
+ * commits in a worktree found by its path: git would do it to the checkout around the folder. One that is gone passes.
+ */
+export function requireOwnCheckout(worktreePath: string, name = path.basename(worktreePath)): void {
+  if (fs.existsSync(worktreePath) && !ownCheckout(worktreePath)) throw new Error(halfMadeWorktree(worktreePath, name));
+}
+
 export function createWorktreeLegacy(repoRoot: string, name: string, log: (message: string) => void): WorktreeResult | { error: string } {
   const worktreeDir = path.join(repoRoot, CODECAST_WORKTREE_DIR);
   const worktreePath = path.join(worktreeDir, name);
@@ -122,7 +133,11 @@ export function createWorktreeLegacy(repoRoot: string, name: string, log: (messa
     };
   }
 
-  fs.mkdirSync(worktreeDir, { recursive: true });
+  // The daemon falls back to this when acquireWorkspace throws, so the disk's refusal holds here too.
+  const full = worktreeDiskRefusal(repoRoot);
+  if (full) return { error: full };
+
+  makeWorktreesDir(repoRoot);
 
   // Retry loop to handle concurrent git lock contention
   let created = false;
@@ -153,7 +168,7 @@ export function createWorktreeLegacy(repoRoot: string, name: string, log: (messa
     return { error: (e?.stderr?.toString().trim() || e?.message || String(lastErr)).split("\n").find((l) => /^(fatal|error):/.test(l.trim())) ?? (e?.message || String(lastErr)).split("\n")[0] };
   }
 
-  copySetupFiles(repoRoot, worktreePath);
+  copySetupFiles(repoRoot, worktreePath, log);
 
   return {
     worktreePath,
@@ -172,11 +187,20 @@ function assignPortIndex(repoRoot: string): number {
   return Math.min(existing.length - 1, 9);
 }
 
-function copySetupFiles(mainRoot: string, worktreePath: string): void {
+function copySetupFiles(mainRoot: string, worktreePath: string, log: (msg: string) => void): void {
+  // A written copy list wins whatever its length, `copy = []` included; a manifest that is there but cannot be read
+  // copies nothing. Only no file, or no copy key, keeps .wt-setup-files or the .env defaults.
+  const manifestFile = path.join(mainRoot, MANIFEST_REL_PATH);
+  const manifest = readManifestFile(manifestFile);
+  if (manifest.kind === "unreadable") {
+    log(`[WORKTREE] ${manifestFile} cannot be read, so no setup files were copied`);
+    return;
+  }
+  const written = manifest.kind === "read" && manifest.manifest.setup.copyWritten ? manifest.manifest.setup.copy : null;
   const configFile = path.join(mainRoot, ".wt-setup-files");
-  const patterns = fs.existsSync(configFile)
+  const patterns = written ?? (fs.existsSync(configFile)
     ? fs.readFileSync(configFile, "utf-8").split("\n").map(l => l.trim()).filter(l => l && !l.startsWith("#"))
-    : [".env", ".env.local"];
+    : [".env", ".env.local"]);
 
   for (const pattern of patterns) {
     const src = path.join(mainRoot, pattern);
@@ -186,7 +210,7 @@ function copySetupFiles(mainRoot: string, worktreePath: string): void {
       const destDir = path.dirname(dest);
       fs.mkdirSync(destDir, { recursive: true });
       if (fs.statSync(src).isDirectory()) {
-        execSync(`cp -r ${JSON.stringify(src)} ${JSON.stringify(dest)}`, { stdio: "ignore" });
+        fs.cpSync(src, dest, { recursive: true, verbatimSymlinks: true });
       } else {
         fs.copyFileSync(src, dest);
       }

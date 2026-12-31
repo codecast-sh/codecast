@@ -45,6 +45,8 @@ export interface Peak {
   bytes: number;
   outcome: PeakOutcome;
   root?: string;
+  /** The heap cap its tsc ran with. */
+  heapMb?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -184,9 +186,9 @@ export function readPeaks(repo: string, project: string): Peak[] {
 // Sizing
 // ---------------------------------------------------------------------------
 
-/** The most a watcher can grow to: tsc's heap cap (raised by CAST_CHECK_HEAP_MB or the asker's NODE_OPTIONS) plus what node holds outside the heap. */
-export function watcherCeilingBytes(env: NodeJS.ProcessEnv = process.env): number {
-  return Math.max(TSC_HEAP_MB, Number(env[CHECK_HEAP_ENV]) || 0, heapCapMb(env.NODE_OPTIONS) ?? 0) * MiB * MARGIN;
+/** The most a watcher can grow to: tsc's heap cap (raised by its project's `heapMb`, CAST_CHECK_HEAP_MB or the asker's NODE_OPTIONS) plus what node holds outside the heap. */
+export function watcherCeilingBytes(env: NodeJS.ProcessEnv = process.env, heapMb = 0): number {
+  return Math.max(TSC_HEAP_MB, heapMb, Number(env[CHECK_HEAP_ENV]) || 0, heapCapMb(env.NODE_OPTIONS) ?? 0) * MiB * MARGIN;
 }
 
 /**
@@ -444,7 +446,8 @@ export interface LearnedSize {
   ooms: number;
 }
 
-export function learnedSizes(ceiling = watcherCeilingBytes(), cold = ceiling): LearnedSize[] {
+/** `ceilingOf` gives the most a watcher with that heap cap can grow to. */
+export function learnedSizes(ceilingOf = (heapMb?: number) => watcherCeilingBytes(process.env, heapMb), cold?: number): LearnedSize[] {
   let files: string[] = [];
   try {
     files = fs.readdirSync(peaksDir()).filter((f) => f.endsWith(".jsonl"));
@@ -462,6 +465,7 @@ export function learnedSizes(ceiling = watcherCeilingBytes(), cold = ceiling): L
     const last = rows.at(-1);
     if (!last?.repo || !last.project) continue;
     const usable = usablePeaks(rows);
+    const ceiling = ceilingOf(last.heapMb);
     out.push({
       repo: last.repo,
       project: last.project,

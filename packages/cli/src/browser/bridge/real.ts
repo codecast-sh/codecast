@@ -21,7 +21,7 @@ import { browserHome } from "../profile.js";
 import { isPidAlive } from "../../workspace/chrome.js";
 import { withFileLockSync } from "../../lockFile.js";
 import { armRecorder } from "../observe.js";
-import { isRealSession, requestTabName, type EngineOptions } from "../engine.js";
+import { routedTab, isRealSession, requestTabName, type EngineOptions } from "../engine.js";
 import { agentSetupLines } from "@codecast/shared/contracts";
 import { fmt } from "../../colors.js";
 import {
@@ -32,8 +32,8 @@ import {
 import { bridgeBrowser, launchRealChrome, realChromeRunning, settlePairingPage, wakeExtension } from "./realChrome.js";
 import { realChromePid } from "../localChrome.js";
 import { BRIDGE_STORE_URL } from "./protocol.js";
-import { isRemoteDevice } from "../../remote/device.js";
-import { lastLinkedLaptop, probeLaptopLink, readLaptopLink, readLaptopLinkClosed, revokedVerdict, switchNotice, type LinkVerdict } from "./laptopLink.js";
+import { isCloudBrowserHost } from "../hostScreen.js";
+import { lastLinkedLaptop, ownUserId, pickLaptopLink, readLaptopLinks, probeLaptopLink, readLaptopLink, readLaptopLinkClosed, revokedVerdict, switchNotice, type LinkVerdict } from "./laptopLink.js";
 
 const cloneScope = new AsyncLocalStorage<boolean>();
 
@@ -87,19 +87,29 @@ function writeRealState(state: RealState): void {
  * and each wrote back its own copy dropped the other's claim, leaving that
  * session told it had no tab and its tab orphaned (soak ct-87421). `change`
  * returns the new state, or null to leave the file alone.
+ *
+ * Every verb passes through here and nearly all of them change nothing (the
+ * tab is already recorded, no tab closed), so those never take the lock: the
+ * file is replaced by rename, and a read without the lock sees a whole state.
+ * When every verb queued for it, a loaded machine had sessions giving up on
+ * the lock with nothing to write (ct-116976).
  */
 function updateRealState(change: (s: RealState) => RealState | null): void {
+  if (!change(readRealState())) return;
   withFileLockSync(`${realStatePath()}.lock`, () => {
     const next = change(readRealState());
     if (next) writeRealState(next);
-  });
+  }, { waitMs: REAL_STATE_WAIT_MS });
 }
+
+/** A claim that is not written leaves an open tab with no owner, so a real write outwaits a queue of slow writers. */
+const REAL_STATE_WAIT_MS = 30_000;
 
 /** Sessions with no key share one slot, same as the clone's activeTargetId. */
 const keyOf = (sessionKey: string | null): string => sessionKey ?? "global";
 
 export function setStickyTarget(sessionKey: string | null, mode: StickyMode): void {
-  updateRealState((s) => ({ ...s, stickyBySession: { ...(s.stickyBySession ?? {}), [keyOf(sessionKey)]: mode } }));
+  updateRealState((s) => (s.stickyBySession?.[keyOf(sessionKey)] === mode ? null : { ...s, stickyBySession: { ...(s.stickyBySession ?? {}), [keyOf(sessionKey)]: mode } }));
 }
 
 /** The choice a session made with `cast browser target`, or null when it never did. */
@@ -138,6 +148,9 @@ export function extensionPaired(): boolean {
 /** The laptop's bridge, proven this invocation, when this host reaches it with the extension on it. */
 let laptopBridge: (ProvenBridge & { laptop: string }) | null = null;
 let hostBrowserVerdict: LinkVerdict | null = null;
+let selectedDevice: string | undefined;
+// A subscription runs in another process, possibly after a different laptop links.
+export const browserDestination = () => selectedDevice;
 
 /**
  * Decide, once per invocation, which Chrome a cloud host's commands drive:
@@ -146,10 +159,31 @@ let hostBrowserVerdict: LinkVerdict | null = null;
  * choice changed since the last command here. A no-op off a remote device,
  * and on one with no link file or its own paired extension.
  */
-export async function selectHostBrowser(note: (line: string) => void = (l) => console.error(fmt.muted(l))): Promise<LinkVerdict | null> {
+export async function selectHostBrowser(
+  note: (line: string) => void = (l) => console.error(fmt.muted(l)),
+  on?: string,
+  opts?: { explicitDestination?: boolean },
+): Promise<LinkVerdict | null> {
   laptopBridge = null;
+  selectedDevice = undefined;
   hostBrowserVerdict = null;
-  if (!isRemoteDevice() || humanExtensionPaired()) return null;
+  if (on !== undefined) {
+    if (!hostHasNoHumanChrome()) throw new Error("--on requires a cloud host with a managed browser");
+    if (on === "host") {
+      if (opts?.explicitDestination !== false) selectedDevice = on;
+      return null;
+    }
+    if (!on.trim()) throw new Error("--on requires host, laptop, a laptop name or a device id");
+    const picked = pickLaptopLink(readLaptopLinks(browserHome(), ownUserId()), on);
+    if ("error" in picked) throw new Error(picked.error);
+    const verdict = await probeLaptopLink(picked.link);
+    if (verdict.mode !== "laptop") throw new Error(verdict.reason);
+    selectedDevice = opts?.explicitDestination === false ? undefined : (picked.link.device || picked.link.laptop);
+    laptopBridge = { ...verdict.bridge, laptop: verdict.laptop };
+    hostBrowserVerdict = verdict;
+    return verdict;
+  }
+  if (!isCloudBrowserHost() || humanExtensionPaired()) return null;
   const link = readLaptopLink();
   // The link's own connection removes the file when it ends, so a laptop
   // that just went away usually leaves no file at all: still a switch. A
@@ -251,23 +285,24 @@ export function extensionReady(): boolean {
 }
 
 /**
- * A remote device (a cloud host, a rented Mac) has no human at its screen and
- * no human's Chrome to reach: its browser is the box's own Chrome, painted on
- * the screen the live view and VNC show, with logins carried in by
- * `cast browser sync`. A remote box someone did pair an extension on keeps
- * the ordinary default.
+ * A cloud host, shared/team Linux host, rented Mac, or screenless Linux server
+ * has no human at its screen and no human's Chrome to reach: its browser is
+ * the box's own Chrome, painted on the screen the live view and VNC show, with
+ * logins carried in by `cast browser sync` or Vault saved sign-ins. A box
+ * someone did pair an extension on keeps the ordinary default.
  */
 export function hostOwnsBrowser(): boolean {
   return hostHasNoHumanChrome() && !laptopBridge;
 }
 
 /**
- * A remote device with no extension of its own: no human's Chrome sits on
- * it, whether or not its sessions reach the laptop's (selectHostBrowser).
- * What decides how its own Chrome's profile starts (managedBrowser.ts).
+ * A cloud/shared/screenless host with no human-paired extension of its own: no
+ * human's Chrome sits on it, whether or not its sessions reach a laptop's
+ * (selectHostBrowser). What decides how its own Chrome's profile starts
+ * (managedBrowser.ts).
  */
-export function hostHasNoHumanChrome(): boolean {
-  if (!isRemoteDevice()) return false;
+export function hostHasNoHumanChrome(isCloud = isCloudBrowserHost()): boolean {
+  if (!isCloud) return false;
   const state = readBridgeState();
   return !state?.token || !state.extensionSeenAt || !!state.hostChrome;
 }
@@ -281,6 +316,7 @@ export function hostHasNoHumanChrome(): boolean {
 export function stickyTarget(sessionKey: string | null, opts: { settle?: boolean } = {}): StickyMode {
   if (isAdvancedClone()) return "clone";
   if (hostOwnsBrowser()) return hostChromeLive ? "real" : "clone";
+  if (selectedDevice) return "real";
   if (explicitTarget(sessionKey) === "pane") return "pane";
   if (opts.settle) setStickyTarget(sessionKey, "real");
   return "real";
@@ -305,7 +341,7 @@ export function isRealMode(opts: TargetFlags, sessionKey: string | null): boolea
  * one verb, the same way it overrides everything else.
  */
 export function isPaneMode(opts: TargetFlags, sessionKey: string | null): boolean {
-  if (opts.real || opts.clone || isAdvancedClone() || hostOwnsBrowser()) return false;
+  if (opts.real || opts.clone || isAdvancedClone() || hostOwnsBrowser() || selectedDevice) return false;
   return opts.pane === true || explicitTarget(sessionKey) === "pane";
 }
 
@@ -315,7 +351,8 @@ export function isPaneMode(opts: TargetFlags, sessionKey: string | null): boolea
  * from where the bridge stands. Null when the session is already there.
  */
 export function realModeHint(sessionKey: string | null): string | null {
-  if (stickyTarget(sessionKey) === "real") return null;
+  // A host that owns its browser has no person's Chrome to send anyone to.
+  if (hostOwnsBrowser() || stickyTarget(sessionKey) === "real") return null;
   if (extensionReady()) {
     return "your real Chrome is paired and holds this login: `cast browser target real` moves this session there (`open --real <url>` for one verb)";
   }
@@ -393,6 +430,22 @@ export async function bridgeEndpointIfConfigured(session?: string | null): Promi
   }
 }
 
+/** A background watch or cleanup can run while the CLI drives another machine. */
+export async function routedBridge(session: string): Promise<ProvenBridge> {
+  const route = routedTab(session);
+  if (!route || !isRealSession(session)) throw new Error("No browser route for this tab.");
+  if (route.destination === "host") {
+    const state = readBridgeState();
+    if (!state?.hostChrome) throw new Error("The cloud browser is offline.");
+    return proveBridgeHost(state);
+  }
+  const link = readLaptopLinks(undefined, ownUserId()).find(l => l.port.toString(36) === route.destination);
+  if (!link) throw new Error("The selected laptop is offline.");
+  const result = await probeLaptopLink(link);
+  if (result.mode !== "laptop") throw new Error(result.reason);
+  return result.bridge;
+}
+
 /**
  * The engine options that reach the browser behind a session key: a `-real`
  * key (engine.ts realSessionKey) drives the bridge, any other key drives the
@@ -410,7 +463,8 @@ export async function engineBrowserFor(session: string, bridge?: ProvenBridge): 
   if (!isRealSession(session)) return { session };
   // The session rides on the socket URL: the host scopes what this engine
   // discovers to the tabs granted to that session (bridge/host.ts).
-  const state = bridge ?? laptopBridge ?? (await proveBridgeHost(requireBridgeConfigured()));
+  const state = bridge ?? (routedTab(session) ? await routedBridge(session)
+    : laptopBridge ?? await proveBridgeHost(requireBridgeConfigured()));
   return { session, cdp: withSession(bridgeWsUrl(state), bridgeEndpoint(state, session)) };
 }
 
@@ -422,11 +476,19 @@ export function ownedRealTab(sessionKey: string | null): string | undefined {
   return readRealState().tabsBySession?.[keyOf(sessionKey)];
 }
 
-/** Drop claims on tabs that no longer exist. */
-export function pruneRealTabs(live: Set<string>): void {
+const claimedRealTabs = (): Set<string> => new Set(Object.values(readRealState().tabsBySession ?? {}));
+
+/**
+ * Drop claims on tabs that no longer exist. `live` is Chrome's list as it was
+ * before this waits for the lock, so a tab another session opened and claimed
+ * since is missing from it too: only a tab in `claimed`, the claims on file
+ * before the list was read, counts as gone.
+ */
+export function pruneRealTabs(live: Set<string>, claimed: Set<string> = claimedRealTabs()): void {
+  const gone = new Set([...claimed].filter((id) => !live.has(id)));
   updateRealState((s) => {
     const tabs = s.tabsBySession ?? {};
-    const kept = Object.fromEntries(Object.entries(tabs).filter(([, id]) => live.has(id)));
+    const kept = Object.fromEntries(Object.entries(tabs).filter(([, id]) => !gone.has(id)));
     return Object.keys(kept).length === Object.keys(tabs).length ? null : { ...s, tabsBySession: kept };
   });
 }
@@ -584,8 +646,9 @@ export async function requireRealBridge(start?: BridgeHostStarter, deps?: RealCh
 
 /** Live page targets in the real Chrome; also prunes stale ownership. */
 export async function listRealTargets(state: ProvenBridge): Promise<CdpTarget[]> {
+  const claimed = claimedRealTabs();
   const targets = await listTargets(bridgeEndpoint(state));
-  pruneRealTabs(new Set(targets.map((t) => t.targetId)));
+  pruneRealTabs(new Set(targets.map((t) => t.targetId)), claimed);
   return targets;
 }
 

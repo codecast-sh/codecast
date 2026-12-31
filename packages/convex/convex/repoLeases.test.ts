@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import schema from "./schema";
-import { LEASE_MS, STALL_MS, WAITER_KEEP_MS, WAITER_REFRESH_MS, WAITER_STALE_MS, leaseCore, placeRunCore, runPlaceCore } from "./repoLeases";
+import { LEASE_MS, PARK_MS, STALL_MS, WAITER_KEEP_MS, WAITER_REFRESH_MS, WAITER_STALE_MS, leaseCore, placeRunCore, runPlaceCore } from "./repoLeases";
 import { ME, NOW, TEAM, YOU, runs, world } from "./repoLeases.testkit";
 
 // The lease on a repository's before-merge deploys through the landing push:
@@ -388,6 +388,127 @@ describe("repo leases", () => {
         expect(await r.place(1, NOW + 4 * 60_000)).toEqual({ repository: R, holds: false, position: 2, of: 3, since: NOW + 1000 });
         expect(await r.place(2, NOW + 4 * 60_000)).toEqual({ repository: R, holds: false, position: 2, of: 2, since: NOW + 2000 });
         expect(await r.place(1, NOW + 1000 + WAITER_KEEP_MS + 1)).toBeNull();
+      });
+
+      // ct-116047 (2026-12-21): a landing 25th in line had its command killed, its driver came back after the keep
+      // window, and it rejoined at the back. While its run is live, its place is kept for up to PARK_MS.
+      describe("whose run is still going", () => {
+        const MIN = 60_000;
+        /** Run 0 holds and keeps renewing, run 1 joined and went away, run 2 joined after it and keeps asking. */
+        const away = async (until: number, status = "running", more?: (r: ReturnType<typeof runs>) => void) => {
+          const r = runs(5);
+          for (const run of r.tables.workflow_runs) run.status = "running";
+          await r.take(0, NOW);
+          await r.take(1, NOW + 1000);
+          await r.take(2, NOW + 2000);
+          r.tables.workflow_runs[1].status = status;
+          more?.(r);
+          for (let t = NOW + 5 * MIN; t < until; t += 5 * MIN) {
+            await r.take(0, t);
+            await r.take(2, t + 1);
+          }
+          return r;
+        };
+        const release = (r: ReturnType<typeof runs>, i: number, at: number) =>
+          leaseCore(r.ctx, ME as any, { repository: R, op: "release", token: `t${i}`, run_id: r.ids[i] }, at);
+
+        for (const [name, gap] of [["20 minutes", 20 * MIN], ["3 hours", 180 * MIN]] as const) {
+          test(`keeps its place through ${name} and is next once it asks again`, async () => {
+            const back = NOW + 1000 + gap;
+            const r = await away(back);
+            expect(tokens(r)).toEqual(["t1", "t2"]);
+            await r.take(3, back - 1);
+            expect(await r.place(1, back)).toEqual({ repository: R, holds: false, position: 2, of: expect.any(Number), since: NOW + 1000 });
+            const again = await r.take(1, back);
+            expect(again).toMatchObject({ held: false, position: 2 });
+            expect(again).not.toHaveProperty("joined");
+            expect(r.tables.repo_leases[0].waiters[0]).toMatchObject({ token: "t1", since: NOW + 1000, seen_at: back });
+            await release(r, 0, back + 1000);
+            expect(await r.take(3, back + 2000)).toMatchObject({ held: false });
+            expect(await r.take(1, back + 3000)).toMatchObject({ held: true });
+          });
+        }
+
+        test("holds up nobody: those behind it are granted while it is away, and it stays ahead of the rest", async () => {
+          const at = NOW + 30 * MIN;
+          const r = await away(at);
+          await r.take(2, at);
+          await r.take(3, at);
+          await release(r, 0, at + 1000);
+          expect(await r.take(3, at + 2000)).toMatchObject({ held: false, holder: "merge of ct-2 on host-2 (next in line)", position: 2 });
+          expect(await r.take(2, at + 3000)).toMatchObject({ held: true });
+          await release(r, 2, at + 4000);
+          expect(await r.take(3, at + 5000)).toMatchObject({ held: true });
+          expect(tokens(r)).toEqual(["t1"]);
+          expect((await r.history(ME, at + 6000)).waiting).toEqual([]);
+          expect(await r.take(1, at + 7000)).toMatchObject({ held: false, position: 2 });
+        });
+
+        test("a paused run is still going", async () => {
+          expect(tokens(await away(NOW + 30 * MIN, "paused"))).toEqual(["t1", "t2"]);
+        });
+
+        for (const status of ["completed", "failed", "gone"]) {
+          test(`a run that is ${status} loses the place at the next write past 15 minutes, and its row says so`, async () => {
+            const back = NOW + 21 * MIN;
+            const r = await away(back, status, (w) => { if (status === "gone") w.tables.workflow_runs.splice(1, 1); });
+            expect(tokens(r)).toEqual(["t2"]);
+            if (status === "gone") return;
+            expect(r.tables.workflow_runs[1].lease_place).toBeUndefined();
+            expect(await r.place(1, back)).toBeNull();
+          });
+        }
+
+        test("a run that ends while its waiter is away past the window drops at the next write", async () => {
+          const at = NOW + 60 * MIN;
+          const r = await away(at);
+          expect(tokens(r)).toEqual(["t1", "t2"]);
+          r.tables.workflow_runs[1].status = "failed";
+          expect(await r.place(1, at)).toBeNull();
+          await r.take(2, at + 1);
+          expect(tokens(r)).toEqual(["t2"]);
+          expect(await r.take(1, at + 1000)).toMatchObject({ joined: true, position: 3 });
+        });
+
+        test("is gone after PARK_MS away, its run still going", async () => {
+          const back = NOW + 1000 + PARK_MS;
+          const r = await away(back - 1);
+          expect(tokens(r)).toEqual(["t1", "t2"]);
+          await r.take(0, back);
+          await r.take(2, back + WAITER_REFRESH_MS);
+          expect(tokens(r)).toEqual(["t2"]);
+          expect(await r.take(1, back + MIN)).toMatchObject({ held: false, joined: true, position: 3 });
+        });
+
+        test("without a run it drops at 15 minutes", async () => {
+          const r = await away(NOW + 21 * MIN, "running", (w) => { delete w.tables.repo_leases[0].waiters[0].run_id; });
+          expect(tokens(r)).toEqual(["t2"]);
+        });
+
+        test("a place its run has left for another drops at 15 minutes, so a run keeps one place", async () => {
+          const at = NOW + 30 * MIN;
+          const r = await away(at);
+          await r.take(1, at, R, "t1-new");
+          await r.take(2, at + MIN);
+          expect(tokens(r)).toEqual(["t2", "t1-new"]);
+          expect(await r.place(1, at + MIN)).toMatchObject({ since: at });
+        });
+
+        test("asks between refreshes write nothing, and a line that asked lately reads no waiter's run", async () => {
+          const at = NOW + 60 * MIN;
+          const r = await away(at);
+          await r.take(0, at);
+          await r.take(2, at);
+          const before = JSON.stringify(r.tables);
+          for (let t = at + 5000; t < at + WAITER_REFRESH_MS; t += 5000) await r.take(2, t);
+          expect(JSON.stringify(r.tables)).toBe(before);
+          await r.take(1, at + WAITER_REFRESH_MS);
+          const read: string[] = [];
+          const get = r.ctx.db.get;
+          r.ctx.db.get = (id: string) => { read.push(id); return get(id); };
+          await r.take(2, at + WAITER_REFRESH_MS - 1);
+          expect(read).not.toContain(r.ids[1]);
+        });
       });
 
       test("placeRun puts a lost place back where its first join puts it, dry unless told otherwise", async () => {

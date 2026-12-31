@@ -5,18 +5,21 @@ Usage: python3 measure.py [--data DIR] [--out FILE] [--days 7] [--trend-days 14]
   --days: the rolling window the headline, stages and outcomes cover (runs started in it).
   --trend-days: the daily trend, by the day a run reached Live (complete for every finished day).
 
-One run = one change-flow run (workflow_name == "change"). Repo comes from the run's project_path.
+One run = one change-flow run (`change`), of the repository the server read from its checkout's path (`repo`).
 Start = run created_at (the Ship press). Live:
   codecast repo: the Deploy segment's Live station completed (every target the change touched is live).
-  union repo: Land's Merged station completed (landed on main); landing → deployed reported beside it (codecast's deploys rows).
+  union repo: Land's or Drive's Merged station completed (landed on main); landing → deployed reported beside it (codecast's deploys rows)
+    for the landings whose commit the run recorded. A Drive run records none, so those are counted apart (no_commit).
 
 node_statuses keep only each station's LAST visit (started_at/completed_at) plus a visit count, so:
   - time inside a station's last visit is attributed to that station;
   - time covered by no last visit is a gap, labelled by the station that came next. In a run where some
     station was visited more than once, a gap may hold earlier visits as well as waiting; such runs are
     flagged `multi` and their gaps are reported apart from single-pass runs' gaps.
+  - a Drive run does its fix rounds, retests and CI inside one station visited once, so its rounds are unknown:
+    `multi` and `retests` are None, and it counts neither as single-pass nor as multi-pass.
 """
-import json, sys, time, re, collections, os
+import json, time, collections, os
 
 import argparse
 ap = argparse.ArgumentParser()
@@ -40,21 +43,16 @@ grants = jl("repo_lease_grants.jsonl")
 ci_leases = jl("ci_leases.jsonl")
 dps = {d["short_id"]: d for d in jl("deploys.jsonl")}
 
-def repo_of(r):
-    p = r.get("project_path") or ""
-    if "union-mobile" in p: return "union"
-    if "/codecast" in p and "union" not in p: return "codecast"
-    return None
-
 # ── station -> stage ─────────────────────────────────────────────────────────
 # kind: work (a machine or reviewer doing the step), fix (the change's own session fixing findings),
-# person (waiting on a human card), wait (a station whose job is waiting), book (bookkeeping, seconds)
+# mixed (one station holding work, fixes and waiting the record cannot split), person (waiting on a human card), wait (a station whose job is waiting), book (bookkeeping, seconds)
 def stage(node):
     n = node
     if n in ("start", "exit", "stopped"): return ("(bookkeeping)", "book")
     if n in ("direct_checks", "direct_joined"): return ("Check, Local CI and review", "work")
     if n.startswith("direct_check") or n == "direct_typecheck": return ("Check", "work")
     if n == "local_ci": return ("Local CI", "work")
+    if n == "direct_ci": return ("CI", "work")
     if n == "local_ci_fix": return ("Fix Local CI", "fix")
     if n == "checks_fix": return ("Fix findings", "fix")
     if n in ("direct_review", "review", "land__review"): return ("Review", "work")
@@ -64,6 +62,7 @@ def stage(node):
     if n == "land__rebase": return ("Land: rebase", "work")
     if n == "land__ship": return ("Land: lease + land", "work")
     if n in ("direct_deploy__wait", "deploy__wait"): return ("Deploy: until live", "wait")
+    if n == "drive__drive": return ("Drive to main (review, CI, fixes, land)", "mixed")
     if n in ("pr", "land__push", "land__pr"): return ("Push / PR", "work")
     if n in ("ci", "land__ci", "land__ci_alone"): return ("CI", "work")
     if n in ("land__prompt_panel", "land__prompt_review"): return ("Prompt panel", "work")
@@ -84,24 +83,25 @@ def pct(xs, p):
     return xs[k]
 
 # ── ends ─────────────────────────────────────────────────────────────────────
-END_RULES = [
-    (r"Cancelled by user", "Cancelled by a person"),
-    (r"No runner started it", "No runner picked it up"),
-    (r"could not run the project's check|No machine could run the project's check", "Check could not run (machine)"),
-    (r"sent the change back \d+ times", "Fix-round cap hit"),
-    (r"max_visits=\d+ exceeded on land__retest", "Retest cap hit (main kept moving)"),
-    (r"max_visits=\d+ exceeded on land__rebase", "Rebase cap hit (main kept moving)"),
-    (r"origin/main moved after CI tested", "Main kept moving"),
-    (r"CI could not be read|CI runner gave no verdict|CI unread", "CI unreadable"),
-    (r"could not be pushed|could not be opened", "Push / PR failed"),
-    # A no-session stop quotes Land's words, which can include a lease wait: it is the no-session end.
-    (r"came from no session", "No session to fix"),
-    (r"waiting for the lease", "Not merged: lease line"),
-    (r"no outgoing edge from land__unshipped", "Not merged (flow had no route)"),
-    (r"killed after \d+m", "Hand killed (no progress)"),
-    (r"reset or rebased the run's worktree", "Worktree moved under the run"),
-    (r"cannot resume on this machine|has commits origin does not|Could not make the worktree", "Could not start / resume"),
-]
+# The server names why a run stopped by a code (packages/convex/convex/lib/shipToLiveRows.ts stopCause): the reason's text never
+# leaves it. "stopped" says no more than that, so the station the run stopped at is asked first.
+STOP_CAUSES = {
+    "cancelled": "Cancelled by a person",
+    "no_runner": "No runner picked it up",
+    "check_could_not_run": "Check could not run (machine)",
+    "fix_round_cap": "Fix-round cap hit",
+    "retest_cap": "Retest cap hit (main kept moving)",
+    "rebase_cap": "Rebase cap hit (main kept moving)",
+    "main_moved": "Main kept moving",
+    "ci_unreadable": "CI unreadable",
+    "push_failed": "Push / PR failed",
+    "no_session": "No session to fix",
+    "lease_line": "Not merged: lease line",
+    "no_route": "Not merged (flow had no route)",
+    "hand_killed": "Hand killed (no progress)",
+    "worktree_moved": "Worktree moved under the run",
+    "could_not_start": "Could not start / resume",
+}
 NODE_ENDS = {
     "direct_rejected": "Rejected", "rejected": "Rejected", "land__rejected": "Rejected",
     "direct_unreviewed": "No verdict", "direct_changes": "Found work (no session)",
@@ -112,13 +112,12 @@ NODE_ENDS = {
 }
 
 def end_of(r):
-    st, node, fr = r["status"], r.get("current_node_id"), r.get("fail_reason") or ""
+    st, node, cause = r["status"], r.get("current_node_id"), r.get("stop_cause")
     if st in ("running", "pending"): return "In flight"
     if st == "paused": return "Paused: " + (NODE_ENDS.get(node) or node or "?")
-    for rx, label in END_RULES:
-        if re.search(rx, fr): return label
+    if cause in STOP_CAUSES: return STOP_CAUSES[cause]
     if node in NODE_ENDS: return NODE_ENDS[node]
-    if fr.startswith("Stopped"): return "Stopped (other)"
+    if cause == "stopped": return "Stopped (other)"
     return f"{st} at {node}"
 
 # ── per run ──────────────────────────────────────────────────────────────────
@@ -131,14 +130,15 @@ def live_at(r, repo):
             n = ns.get(k)
             if n and n.get("status") == "completed" and n.get("completed_at"): return n["completed_at"]
         return None
-    n = ns.get("land__landed")
-    if n and n.get("status") == "completed" and n.get("completed_at"): return n["completed_at"]
+    for k in ("land__landed", "drive__merged"):
+        n = ns.get(k)
+        if n and n.get("status") == "completed" and n.get("completed_at"): return n["completed_at"]
     if r.get("merge", {}).get("at") and not r.get("merge", {}).get("outside"): return r["merge"]["at"]
     return None
 
 PARALLEL = {"land__ci": "land__checks", "land__review": "land__checks", "land__prompt_panel": "land__checks",
             "ci": "checks", "review": "checks",
-            "direct_typecheck": "direct_checks", "local_ci": "direct_checks", "direct_review": "direct_checks"}
+            "direct_typecheck": "direct_checks", "local_ci": "direct_checks", "direct_ci": "direct_checks", "direct_review": "direct_checks"}
 
 def node_intervals(r):
     """Last-visit intervals. A station inside a parallel block keeps its FIRST visit's start (seen in the data), so it is
@@ -205,14 +205,8 @@ def union_shas(r):
         if r.get(k): shas |= {r[k].get("sha"), r[k].get("first_sha")}
     for sr in r.get("station_rebases") or []: shas |= {sr.get("from"), sr.get("to")}
     if r.get("pr"): shas |= {r["pr"].get("first_head_sha"), r["pr"].get("head_sha")}
-    shas.add(merged_sha(r))
+    shas.add(r.get("landed_sha"))
     return shas - {None}
-
-def merged_sha(r):
-    """The sha Merge put on main: the JSON in land__merge's output ('Landed on main as ...'), else the merge record."""
-    pv = node_map(r).get("land__merge", {}).get("result_preview") or ""
-    m = re.search(r'"sha":"([0-9a-f]{40})"', pv)
-    return m.group(1) if m else (r.get("merge") or {}).get("sha")
 
 def union_ci_leases(r, t0, t1):
     shas = union_shas(r)
@@ -229,16 +223,15 @@ def codecast_main_ci(r):
     return ci_split(ls) if ls else None
 
 def codecast_targets(r):
-    """The deploys the Deploy segment waited on ('Live: <sha> on cli dp-N, web dp-M'), timed from the merge:
+    """The deploys the Deploy segment waited on, timed from the merge:
     requested (codecast asked for the deploy: after main CI is green, on the target's schedule) and live."""
     ns = node_map(r)
-    pv = ns.get("direct_deploy__wait", {}).get("result_preview") or ns.get("deploy__wait", {}).get("result_preview") or ""
     merged = (r.get("merge") or {}).get("at") or ns.get("direct_deploy__wait", {}).get("started_at")
     out = []
-    for tgt, dp in re.findall(r"(\w+) (dp-\d+)", pv):
+    for dp in r.get("waited_deploys") or []:
         d = dps.get(dp)
         if not d or not merged: continue
-        out.append({"target": tgt, "dp": dp, "requested_ms": d["created_at"] - merged, "live_ms": d["updated_at"] - merged,
+        out.append({"target": d["target"], "dp": dp, "requested_ms": d["created_at"] - merged, "live_ms": d["updated_at"] - merged,
                     "deploying_ms": d["updated_at"] - d["created_at"]})
     if out: max(out, key=lambda t: t["live_ms"])["critical"] = True
     return out or None
@@ -254,9 +247,9 @@ union_live_deploys = sorted([d for d in dps.values() if (d.get("repository") or 
                              and d["target"] == "production" and d["status"] == "live"], key=lambda d: d.get("live_at") or d["updated_at"])
 landed_at = {}
 for r in runs:
-    if repo_of(r) != "union": continue
+    if r["repo"] != "union": continue
     t = live_at(r, "union")
-    sha = t and merged_sha(r)
+    sha = t and r.get("landed_sha")
     if sha: landed_at[sha] = min(t, landed_at.get(sha, t))
 def tip_landed(d):
     if d.get("sha") in landed_at: return landed_at[d["sha"]]
@@ -275,23 +268,22 @@ def deploy_lag(sha, landed):
 
 rows = []
 for r in runs:
-    if r.get("workflow_name") != "change" or r["created_at"] < READ_CUT: continue
-    repo = repo_of(r)
-    if not repo: continue
+    if not r["change"] or r["created_at"] < READ_CUT: continue
+    repo = r["repo"]
     ns = node_map(r)
     t0 = r["created_at"]
     t1 = live_at(r, repo)
     visits = {k: (v.get("visits") or 1) for k, v in ns.items()}
-    multi = any(v > 1 for k, v in visits.items() if stage(k)[1] != "book")
+    drive = "drive__drive" in ns
+    multi = None if drive else any(v > 1 for k, v in visits.items() if stage(k)[1] != "book")
     row = {
-        "id": r["_id"], "task": r.get("task_id"), "repo": repo, "team": r.get("team_id"), "created_at": t0,
-        "status": r["status"], "node": r.get("current_node_id"), "fail_reason": (r.get("fail_reason") or "")[:300],
+        "id": r["_id"], "task": r.get("task_id"), "repo": repo, "created_at": t0,
+        "status": r["status"], "node": r.get("current_node_id"),
         "end": "Live" if t1 else end_of(r), "live_at": t1, "total_ms": (t1 - t0) if t1 else None,
         "visits": visits, "multi": multi, "visits_reset": bool(r.get("visits_reset_at")),
-        "runner": r.get("runner_device"),
     }
     if repo == "codecast":
-        rounds = "direct_checks" if "direct_checks" in ns else "direct_check"
+        rounds = next((k for k in ("direct_checks", "direct_check") if k in ns), "direct_review")
         row["check_trips"] = max(0, visits.get(rounds, 1) - 1) if rounds in ns else None
         row["trip_causes"] = {k: visits.get(k, 0) for k in ("direct_fix", "direct_revise", "checks_fix", "direct_conflict", "direct_ci_red") if k in ns}
         row["local_ci_rounds"] = visits.get("local_ci", 0)
@@ -302,14 +294,14 @@ for r in runs:
         row["targets"] = codecast_targets(r) if t1 else None
     else:
         row["land_rounds"] = visits.get("land__push", visits.get("pr", 0))
-        row["check_trips"] = max(0, row["land_rounds"] - 1) if row["land_rounds"] else None
+        row["check_trips"] = max(0, row["land_rounds"] - 1) if row["land_rounds"] and not drive else None
         row["trip_causes"] = {k: visits.get(k, 0) for k in ("fix", "fix_conflict", "revise", "direct_revise", "direct_conflict") if k in ns}
-        row["retests"] = visits.get("land__retest", 0)
+        row["retests"] = None if drive else visits.get("land__retest", 0)
         row["merge_tries"] = visits.get("land__merge", 0)
         row["station_rebases"] = len(r.get("station_rebases") or [])
         row["lease"] = lease_for(r["_id"])
         row["ci"] = union_ci(r, t0, t1 or NOW)
-        sha = merged_sha(r)
+        sha = r.get("landed_sha")
         row["landed_sha"] = sha
         row["deploy"] = deploy_lag(sha, t1) if t1 else None
     if t1:
@@ -346,7 +338,7 @@ def agg(repo):
         kind = "gap" if nm.startswith("gap") else STAGE_KIND.get(nm, "book")
         stages.append({"stage": nm, "kind": kind, "runs": len(hit), "p50_all": pct(vals, 50), "p90_all": pct(vals, 90),
                        "p50_hit": pct(hit, 50), "p90_hit": pct(hit, 90), "sum_ms": sum(vals),
-                       "sum_single_ms": sum(x["stages"].get(nm, 0) for x in live if not x["multi"]),
+                       "sum_single_ms": sum(x["stages"].get(nm, 0) for x in live if x["multi"] is False),
                        "sum_multi_ms": sum(x["stages"].get(nm, 0) for x in live if x["multi"]),
                        "top_runs": [x["id"] for x in sorted(live, key=lambda x: -x["stages"].get(nm, 0))[:5]]})
     stages.sort(key=lambda s: -s["sum_ms"])
@@ -364,8 +356,9 @@ def agg(repo):
     out = {
         "runs": len(rs), "live": len(live), "ends": ends.most_common(),
         "p50_ms": pct(tot, 50), "p90_ms": pct(tot, 90), "p75_ms": pct(tot, 75),
-        "single_pass": {"n": sum(1 for x in live if not x["multi"]), "p50_ms": pct([x["total_ms"] for x in live if not x["multi"]], 50), "p90_ms": pct([x["total_ms"] for x in live if not x["multi"]], 90)},
+        "single_pass": {"n": sum(1 for x in live if x["multi"] is False), "p50_ms": pct([x["total_ms"] for x in live if x["multi"] is False], 50), "p90_ms": pct([x["total_ms"] for x in live if x["multi"] is False], 90)},
         "multi_pass": {"n": sum(1 for x in live if x["multi"]), "p50_ms": pct([x["total_ms"] for x in live if x["multi"]], 50), "p90_ms": pct([x["total_ms"] for x in live if x["multi"]], 90)},
+        "unknown_rounds": sum(1 for x in live if x["multi"] is None),
         "per_change": {"n": len(per_task), "p50_ms": pct([p["ms"] for p in per_task], 50), "p90_ms": pct([p["ms"] for p in per_task], 90),
                        "multi_run": sum(1 for p in per_task if p["runs"] > 1)},
         "stages": stages, "trips_live": sorted(trips.items()), "trips_all": sorted(trips_all.items()),
@@ -404,12 +397,12 @@ def agg(repo):
                      "live_since_data": sum(1 for x in live if CI_DATA_FROM and x["created_at"] >= CI_DATA_FROM)}
         dl = [x["deploy"] for x in live if x.get("deploy")]
         got = [d for d in dl if d.get("deploy_run")]
-        out["deploy"] = {"n": len(got), "undeployed": sum(1 for d in dl if not d.get("deploy_run")),
+        out["deploy"] = {"n": len(got), "no_commit": sum(1 for x in live if not x["landed_sha"]), "undeployed": sum(1 for d in dl if not d.get("deploy_run")),
                          "dispatch_p50": pct([d["dispatched_ms"] for d in got], 50), "dispatch_p90": pct([d["dispatched_ms"] for d in got], 90),
                          "deployed_p50": pct([d["deployed_ms"] for d in got], 50), "deployed_p90": pct([d["deployed_ms"] for d in got], 90),
                          "data_from": min((d["created_at"] for d in union_live_deploys), default=None)}
-        out["retests"] = sorted(collections.Counter(x["retests"] for x in live).items())
-        out["retests_all"] = sorted(collections.Counter(x["retests"] for x in rs).items())
+        out["retests"] = sorted(collections.Counter(x["retests"] for x in live if x["retests"] is not None).items())
+        out["retests_all"] = sorted(collections.Counter(x["retests"] for x in rs if x["retests"] is not None).items())
         out["merge_tries"] = sorted(collections.Counter(x["merge_tries"] for x in live).items())
         out["trip_causes"] = dict(sum((collections.Counter(x["trip_causes"]) for x in live), collections.Counter()))
     import datetime
@@ -435,7 +428,6 @@ def ci_queue_daily():
 oldest = min((r["created_at"] for r in runs), default=NOW)
 result = {"generated_at": NOW, "ci_queue_daily": ci_queue_daily(), "window_days": DAYS, "trend_days": TREND_DAYS, "from": CUT,
           "runs_read_from": oldest, "runs_cover_window": oldest <= READ_CUT, "codecast": agg("codecast"), "union": agg("union"),
-          "excluded_other_paths": sum(1 for r in runs if r.get("workflow_name") == "change" and r["created_at"] >= CUT and not repo_of(r)),
           "runs": [x for x in rows if x["created_at"] >= CUT]}
 os.makedirs(os.path.dirname(os.path.abspath(A.out)), exist_ok=True)
 json.dump(result, open(A.out + ".tmp", "w"), indent=1, default=str)
@@ -456,4 +448,3 @@ for repo in ("codecast", "union"):
     for k in ("rebases", "ship_tries", "local_ci_rounds", "retests", "retests_all", "merge_tries"):
         if k in a: print(f"  {k}:", a[k])
     print("  fix: runs", a["fix_runs"], "p50", m(a["fix_p50_hit"]), "share", round(a["fix_ms_total"] / max(1, a["total_ms_sum"]), 3))
-print("excluded (other paths):", result["excluded_other_paths"])

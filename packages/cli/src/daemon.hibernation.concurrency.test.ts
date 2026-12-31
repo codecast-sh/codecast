@@ -8,7 +8,7 @@ import path from "node:path";
 import os from "node:os";
 import {
   clearHibernationPark, flushHibernationStamps, hibernationConcurrencyForTests as h,
-  runHeartbeatFlush, setSyncServiceForTests, trackSessionPaneForTests,
+  runHeartbeatFlush, setClaudeSdkBackendForTests, setSyncServiceForTests, trackSessionPaneForTests,
 } from "./daemon.js";
 import type { SyncService } from "./syncService.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
@@ -246,4 +246,41 @@ test("acknowledgment deadlines settle every caller without releasing the transpo
   await h.sessionStatusWrites.get(sessionId);
   expect(writes).toEqual(["park", "wake"]);
   expect(h.sessionStatusQueues.has(sessionId)).toBe(false);
+});
+
+test("a running SDK session the server has no row for is registered again and keeps beating; one that ended is dropped", async () => {
+  // jx7ehbr, 2026-12-22: its one registration was lost, three beats later the daemon stopped beating it for good, and
+  // with no status row the server read it as finished in the middle of a ten minute check.
+  const sessionId = id(), conv = `conv-${sessionId}`;
+  let running = true, hasRow = false, answer: unknown = undefined;
+  const registered: unknown[][] = [], statuses: unknown[][] = [];
+  let beats: string[] = [];
+  setClaudeSdkBackendForTests({ conversationForSession: (s: string) => (s === sessionId ? conv : undefined), isRunning: () => running } as any);
+  setSyncServiceForTests({
+    heartbeatManagedSessionsBatch: async (rows: Array<{ session_id: string }>) => { beats = rows.map(r => r.session_id); return { unknown: hasRow ? [] : [sessionId] }; },
+    registerManagedSession: async (...args: unknown[]) => { registered.push(args); if (answer) hasRow = true; return answer; },
+    updateSessionAgentStatus: async (...args: unknown[]) => { statuses.push(args); return true; },
+  } as unknown as SyncService);
+  const flush = async (n: number) => { for (let i = 0; i < n; i++) await runHeartbeatFlush(); await new Promise(r => setTimeout(r, 0)); };
+  try {
+    trackSessionPaneForTests(sessionId, "unused", { status: "working" });
+    await flush(3);
+    expect(registered).toEqual([[sessionId, process.pid, undefined, conv, "sdk"]]);
+    expect(statuses).not.toContainEqual([conv, "working"]);
+    // Lost again: still beating, and tried again after the next strikes.
+    answer = {};
+    await flush(3);
+    expect(registered).toHaveLength(2);
+    expect(statuses).toContainEqual([conv, "working"]);
+    await flush(3);
+    expect(registered).toHaveLength(2);
+    expect(beats).toContain(sessionId);
+    // Its host is gone: nothing to register, and the beat stops.
+    running = false; hasRow = false;
+    await flush(3);
+    beats = [];
+    await flush(1);
+    expect(registered).toHaveLength(2);
+    expect(beats).not.toContain(sessionId);
+  } finally { setClaudeSdkBackendForTests(null); }
 });

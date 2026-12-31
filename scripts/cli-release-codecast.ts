@@ -22,9 +22,10 @@
 // --dry-run builds, signs and verifies the darwin binaries (the cut's dry run) and has finalize build the non-macOS
 // three and check the verdict, uploading, tagging and publishing nothing. Each phase's time is
 // printed and written to <out>/timings.json, with each step's time in the cut (when it runs here) and in finalize; the
-// last lines name each half's slowest steps.
+// last lines name the disk finalize took on its host and each half's slowest steps.
 //
-// Where each half runs: --mac and --linux take `local` (this machine), `host:<id>` (a codecast cloud host, reached with
+// --linux server queues cli-finalize on a published Linux release machine.
+// For manual runs: --mac and --linux take `local` (this machine), `host:<id>` (a codecast cloud host, reached with
 // `cast run --host <id>`, which runs the half unsandboxed in a fresh clone with the host's own cast and login), or an
 // ssh host that has cast and a login (CLI_RELEASE_MAC, CLI_RELEASE_LINUX). Over ssh a Linux CI pool host runs finalize
 // sandboxed; `local`, `host:` and a Mac run unsandboxed. A half's secrets come from the vault, read by the login of
@@ -36,17 +37,19 @@
 //
 // The source must be on main (the cut refuses any other). CI_WAIT_SECONDS bounds the verdict wait (default 3600).
 
+import { finalizeArgs, finalizeConfig, queueFinalize } from "./cli-release-finalize";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
-import { chainVerdict, decidingRow, type VerdictRow } from "./ci/release-ci-verdict";
+import { readChainVerdict, decidingRow, type VerdictRow } from "./ci/release-ci-verdict";
 import { type Chain, untilRed } from "./ci/release-ci-watch";
-import { slowestSteps, type StepTime, stepDurations } from "./cli-release-steps";
+import { failureLines, hostStepTimes, slowestSteps, type StepTime, stepDurations } from "./cli-release-steps";
+import { diskLine, diskSaid, hostWork } from "./cli-release-disk";
 import { allocateVersion, publishedThis, seenVersions, takeReleaseLock } from "./cli-release-version";
-import { SEND_CI_RED, SEND_NOTHING_SENT } from "../packages/shared/contracts/lineDeploy";
+import { FINALIZE_PUBLISHING, SEND_CI_RED, SEND_NOTHING_SENT } from "../packages/shared/contracts/lineDeploy";
 import { endStation, endStationsOnExit } from "../packages/cli/src/workflow/stationProcs";
 
 const args = process.argv.slice(2);
@@ -121,8 +124,7 @@ const git = (a: string[]) => {
  */
 const HOST_RUN_SCRIPT = [
   "set -euo pipefail",
-  'work=$(mktemp -d /tmp/cli-release.XXXXXX)',
-  'trap \'rm -rf "$work"\' EXIT',
+  hostWork(),
   'config="$PWD/$CLI_RELEASE_CONFIG"',
   'url="https://github.com/$CLI_RELEASE_REPOSITORY.git"',
   'mirror="$HOME/.cache/cli-release/${CLI_RELEASE_REPOSITORY//\\//_}.git"',
@@ -140,8 +142,8 @@ const HOST_RUN_SCRIPT = [
   // The trap deletes the run's directory, so a red run prints its job logs' ends first, or its failure is lost.
   'code=0; cast "${args[@]}" --repo "$work/repo" --config "$config" --unsandboxed --out "$work/out" || code=$?',
   'if (( code != 0 )); then for log in "$work"/out/jobs/*.log; do [[ -f "$log" ]] && { echo "── ${log##*/} (last 80 lines)"; tail -n 80 "$log"; }; done; fi',
-  // Each step's start time, so the time a half takes can be split by step from the driver's log alone.
-  'for log in "$work"/out/jobs/*.log; do [[ -f "$log" ]] && { grep -h "##\\[group\\]Run " "$log" | cut -c1-120 || true; }; done',
+  `for log in "$work"/out/jobs/*.log; do [[ -f "$log" ]] && { awk '${hostStepTimes}' "$log" || true; }; done`,
+  diskSaid,
   'exit "$code"',
 ].join("\n");
 
@@ -191,7 +193,8 @@ function runWorkflow(where: string, label: string, sha: string, workflow: string
   const child = local
     ? spawn(cast, [...castPre, ...runArgs], { detached: true, stdio: ["ignore", "pipe", "pipe"] })
     : host
-      ? spawn(cast, [...castPre, ...hostRunArgs(host, runArgs, config)], { cwd: hostRunSeed(config), stdio: ["ignore", "pipe", "pipe"] })
+      // A release goes to the host it names even while that host is reserved: a reservation must not stop releases.
+      ? spawn(cast, [...castPre, ...hostRunArgs(host, runArgs, config)], { cwd: hostRunSeed(config), stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, CAST_RUN_RESERVED: "a codecast CLI release finalizes on this host" } })
       : spawn("ssh", ["-o", "BatchMode=yes", where, `bash -lc ${quoted(["cast", ...runArgs].map(quoted).join(" "))}`], { detached: true, stdio: ["pipe", "pipe", "pipe"] });
   if (!host && child.pid) running.add(child.pid);
   if (!local && !host) {
@@ -234,11 +237,13 @@ async function verdictOn(sha: string): Promise<VerdictRow | null> {
 /** Where CI leaves a release of `source` now: its own verdict, else a later main commit's that holds it (chainVerdict). */
 async function ciNow(source: string): Promise<Chain> {
   const own = await verdictOn(source);
-  const now = chainVerdict(source, own, []);
-  if (now.state !== "waiting" || git(["fetch", "-q", "origin", "main"]).code !== 0) return now;
-  const later = git(["rev-list", "--first-parent", `--max-count=${LATER_COMMITS}`, `${source}..origin/main`]).out.split("\n").filter(Boolean)
-    .filter((sha) => git(["merge-base", "--is-ancestor", source, sha]).code === 0);
-  return chainVerdict(source, own, await Promise.all(later.map(verdictOn)));
+  return readChainVerdict(source, own, async () => {
+    if (git(["fetch", "-q", "origin", "main"]).code !== 0) return [];
+    const later = git(["rev-list", "--first-parent", `--max-count=${LATER_COMMITS}`, `${source}..origin/main`]);
+    if (later.code !== 0) return [];
+    const descendants = later.out.split("\n").filter((sha) => sha && git(["merge-base", "--is-ancestor", source, sha]).code === 0);
+    return Promise.all(descendants.map(verdictOn));
+  });
 }
 const redOn = (source: string, v: VerdictRow | null) => `CI ended ${v?.conclusion} on ${v?.sha?.slice(0, 10)}${v?.sha === source ? "" : `, which holds ${source.slice(0, 10)}`}`;
 
@@ -269,7 +274,8 @@ for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(sig, () =
 
 try {
   if (git(["fetch", "-q", "origin", "main", "--tags"]).code !== 0) throw new Error("git fetch origin main failed");
-  const workflowRef = flag("--workflow-ref") ?? git(["rev-parse", "origin/main"]).out;
+  const workflowRef = git(["rev-parse", "--verify", `${flag("--workflow-ref") ?? "origin/main"}^{commit}`]).out;
+  if (!/^[0-9a-f]{40}$/.test(workflowRef)) throw new Error("Could not resolve the release workflow revision");
   const named = flag("--source") ?? deploySha;
   const source = named ? git(["rev-parse", named]).out : workflowRef;
   if (!/^[0-9a-f]{40}$/.test(source)) throw new Error(`no commit ${named}`);
@@ -292,12 +298,15 @@ try {
       ["--os", "darwin", "--unsandboxed", "--input", `version=${version}`, ...(dryRun ? ["--input", "dry_run=true"] : []), ...(source !== workflowRef || !dryRun ? ["--input", `source_commit=${source}`] : [])], cutLocalDir);
     return dryRun ? run.code.then((done) => ({ done })) : untilRed(run.code, () => ciNow(source), () => endStation(run.pid), pollSeconds * 1000);
   });
-  if (mac === "local") recordSteps("cut", [path.join(cutLocalDir, "jobs", "build.log")]);
+  const cutLog = path.join(cutLocalDir, "jobs", "build.log");
+  if (mac === "local") recordSteps("cut", [cutLog]);
   if ("red" in cut) throw new CiRed(`${redOn(source, cut.red.row)}: the cut was stopped, nothing published`);
   const cutCode = cut.done;
+  // The job log is on this Mac only: what went wrong is printed here, so the deploy and its sessions show it.
+  if (cutCode !== 0 && mac === "local" && existsSync(cutLog)) console.log(`   why the cut failed:\n${failureLines(readFileSync(cutLog, "utf-8")).map((l) => `   ${l}`).join("\n")}`);
   if (cutCode !== 0) throw new Error(`the cut ended ${cutCode === 1 ? "red" : "infra"} (log: ${path.join(out, "cut.log")})`);
 
-  const manifest = JSON.parse(kept(mac, cutLocalDir, "build", "release-manifest.json")) as { version: string; source_commit: string };
+  const manifest = { ...JSON.parse(kept(mac, cutLocalDir, "build", "release-manifest.json")), workflow_ref: workflowRef };
   writeFileSync(path.join(out, "release-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   const uploadedAfter = dryRun ? new Date().toISOString().replace(/\.\d+Z$/, "Z") : kept(mac, cutLocalDir, "build", "uploaded-after");
   releaseCut();
@@ -317,18 +326,23 @@ try {
   writeFileSync(path.join(out, "ci-verdict.json"), `${JSON.stringify(verdict, null, 2)}\n`);
 
   const finDir = linux === "local" ? path.join(out, "finalize") : `/tmp/cli-release-runs/${Date.now().toString(36)}-finalize`;
+  const inputs = {
+    workflow_ref: workflowRef, version: manifest.version, source_commit: manifest.source_commit, artifact_manifest: JSON.stringify(manifest),
+    uploaded_after: uploadedAfter, ci_verdict: verdict ? JSON.stringify(verdict) : "", dry_run: dryRun,
+  };
   const finCode = await phase(dryRun ? "finalize dry run on Linux (identity, rebuilds, CI gate)" : "finalize on Linux (gate, immutable objects, tag, release, latest.json)", () =>
-    runWorkflow(linux, "finalize", workflowRef, ".github/workflows/finalize-cli-release.yml", ".codecast/release/finalize.toml", [
+    linux === "server"
+      ? queueFinalize(repo, inputs)
+      : runWorkflow(linux, "finalize", workflowRef, ".github/workflows/finalize-cli-release.yml", finalizeConfig(dryRun), [
       ...(linux === "local" ? ["--unsandboxed"] : []),  // host: adds it in HOST_RUN_SCRIPT
-      "--input", `version=${manifest.version}`,
-      "--input", `source_commit=${manifest.source_commit}`,
-      "--input", `artifact_manifest=${JSON.stringify(manifest)}`,
-      "--input", `uploaded_after=${uploadedAfter}`,
-      "--input", "wait_minutes=30",
-      "--input", `ci_verdict=${verdict ? JSON.stringify(verdict) : ""}`,
-      ...(dryRun ? ["--input", "dry_run=true"] : []),
+      ...finalizeArgs(inputs),
     ], finDir).code);
   recordSteps("finalize", linux === "local" ? [path.join(finDir, "jobs", "finalize.log")] : [path.join(out, "finalize.log")]);
+  if (linux === "server" && finCode === FINALIZE_PUBLISHING) {
+    console.log("Linux is publishing. The Live station will verify latest.json.");
+    process.exit(0);
+  }
+  if (finCode !== 0 && linux === "server") throw new Error("Linux finalize failed. See its deploy above.");
   if (finCode !== 0) throw new Error(`finalize ended ${finCode === 1 ? "red" : "infra"} (log: ${path.join(out, "finalize.log")})`);
   // latest.json now names this release: record the deploy live here rather than leave it to the server's 5-minute poll
   // of the target's live reader. When it names another (a newer release finished first and carries this one), the
@@ -340,6 +354,8 @@ try {
   else if (!dryRun && !ours) console.log(`   superseded: latest.json names ${live!.version} (${live!.sourceCommit?.slice(0, 10)}), not ${manifest.version}`);
   if (ours && deploy) shipMark(manifest.source_commit, manifest.version, deploy);
   // Last, where the deploy's preview of this log keeps them.
+  const disk = linux.startsWith("host:") ? diskLine(readFileSync(path.join(out, "finalize.log"), "utf-8")) : null;
+  if (disk) console.log(`   finalize ${disk}`);
   for (const [half, times] of Object.entries(steps)) console.log(`   slowest ${half} steps: ${slowestSteps(times)}`);
   console.log(`${dryRun ? "dry run passed" : ours ? `CLI ${manifest.version} released` : `CLI ${manifest.version} tagged`} from ${manifest.source_commit.slice(0, 12)} in ${Math.round((Date.now() - t0) / 1000)}s; timings in ${path.join(out, "timings.json")}`);
 } catch (err) {

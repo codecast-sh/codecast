@@ -11,6 +11,7 @@ import { daemonUnitScript } from "./provisionLinux.js";
 import { SHARED_HOST_MARKER, SHARED_HOST_PUSH_GUARD, SHARED_HOST_REFUSAL, SHARED_HOST_REFUSED_STATUS } from "../remote/sharedHostGuard.js";
 import { parseAgentAuthReceiverOutput } from "../remote/session-move.js";
 import { agentCliInstallScript } from "./provisionAgents.js";
+import { portBlocksStep } from "../portBlock.js";
 import { nodeInstallSnippet } from "../cloud/hostTools.js";
 import { hostReleaseScript } from "../hosts/installRelease.js";
 
@@ -43,7 +44,7 @@ describe("generated scripts", () => {
   for (const [name, script] of all) {
     test(`${name} parses and leaves no template placeholder`, () => {
       expect(parses(script)).toBe("");
-      expect(script).not.toContain("${");
+      expect(script.replaceAll("${CODECAST_DIR:-", "")).not.toContain("${"); // the shell's own default (agyUpdates.ts)
       expect(script).not.toContain("undefined");
     });
   }
@@ -253,6 +254,7 @@ describe("claude's first-run screens", () => {
     expect(r.stdout).toContain("claude-first-run=ok");
     const state = JSON.parse(fs.readFileSync(path.join(home, ".claude.json"), "utf-8"));
     expect(state.hasCompletedOnboarding).toBe(true);
+    expect(state.hasSeenAutoDefaultNudge).toBe(true);
     expect(state.theme).toBe("dark");
     expect(state.projects[home].hasTrustDialogAccepted).toBe(true);
     const settings = JSON.parse(fs.readFileSync(path.join(home, ".claude", "settings.json"), "utf-8"));
@@ -353,6 +355,8 @@ describe("joining and leaving", () => {
       const marker = path.join(dir, "shared");
       fs.writeFileSync(marker, "");
       const script = addUserRootScript("cam", undefined, { owner: "jhme" })
+        // The machine-wide ports are portBlock.test.ts's; the stand-in sudo below would set them for real under root.
+        .replace(portBlocksStep("cam"), "")
         .replaceAll("/etc/codecast/members", members)
         .replaceAll("/home/", home + "/")
         .replaceAll(SHARED_HOST_MARKER, marker);

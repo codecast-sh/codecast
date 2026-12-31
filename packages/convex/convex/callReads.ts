@@ -4,16 +4,17 @@
 // pulled from it). Plain helpers; the queries that use them stay in
 // transcripts.ts.
 import type { Doc, Id } from "./_generated/dataModel";
-import { isRoomlessKey, parseRoomKey } from "@codecast/shared/contracts";
+import { isRecRoomKey, isRoomlessKey, parseRoomKey } from "@codecast/shared/contracts";
 import { canAccessConversation, canAccessDoc, canAccessTask } from "./lib/access";
 import { agentIdentity } from "./callChat";
 import { mayPublishCall } from "./lib/callRecordingRuns";
 import { callGuestsOnRecord } from "./lib/callGuestAdmission";
-import { speakerRoster, speakersForClient } from "./lib/callSpeakers";
+import { callNames } from "./lib/callSpeakers";
 import type { Route } from "./transcripts";
 import { notFound } from "./lib/auth";
 import { isOwnerOnlyRoom } from "./callRoomOwnership";
 import { canReadCall } from "./lib/callReadAccess";
+import { storageUrl } from "./lib/storageUrl";
 
 /** A route as clients read it: whose it is, and whether its agent wears a face. */
 export function routeView(t: Doc<"transcripts">, r: Route) {
@@ -27,7 +28,8 @@ export function routeView(t: Doc<"transcripts">, r: Route) {
   };
 }
 
-export function shapeCallRow(t: Doc<"transcripts">) {
+/** `participants`: the call's roster as it is read (callNames). */
+export function shapeCallRow(t: Doc<"transcripts">, participants: { id: string; name: string }[]) {
   return {
     _id: t._id,
     short_id: t.short_id ?? null,
@@ -40,13 +42,15 @@ export function shapeCallRow(t: Doc<"transcripts">) {
     // When its summary landed: the calls page marks the people whose priorities pass has not read past it yet.
     summary_at: t.summary_at ?? null,
     title: t.title ?? null,
-    participants: t.participants ?? [],
+    participants,
     summary: t.summary ?? null,
     action_items: t.action_items ?? [],
     summary_status: t.summary_status ?? null,
-    // Absent on everything that got its words live, which is every huddle. A
-    // recording waiting on the server to read its audio says so with this.
+    // Absent on everything that got its words live. A recording waiting on
+    // the server to read its audio says so with this, and so does a huddle
+    // whose words are read from its video (recordedWords).
     transcribe_status: t.transcribe_status ?? null,
+    transcribe_error: t.transcribe_error ?? null,
     last_seq: t.last_seq,
     // For the calls page's recording scope chip: whose row this is, where it
     // is filed, and whether the creator shared it there. Routing facts plus
@@ -54,6 +58,9 @@ export function shapeCallRow(t: Doc<"transcripts">) {
     started_by: String(t.started_by),
     team_id: String(t.team_id),
     rec_shared: t.rec_shared ?? false,
+    // How many teammates a recording identified may read it (its huddle, a
+    // voice it named: recorded_people), so "private" is never said of it.
+    rec_readers: isRecRoomKey(t.room_key) ? (t.recorded_people ?? []).length : 0,
     // Readable only by the people in it: started private, or one person's
     // alone (a room of one, a session the team cannot read). The calls page
     // files these under Personal.
@@ -100,7 +107,7 @@ const CALL_LIST_SCAN_CAP = 400;
  *  keeps the team's out of its page; the client narrows it the rest of the
  *  way (web lib/calls/personalCalls callOnlyMine). */
 function personalCandidate(t: Doc<"transcripts">, userId: Id<"users">): boolean {
-  if (isRoomlessKey(t.room_key)) return !t.rec_shared;
+  if (isRoomlessKey(t.room_key)) return !t.rec_shared && !(isRecRoomKey(t.room_key) && t.recorded_people?.length);
   if (t.room_key === `dm:${userId}`) return true;
   return !!t.private && parseRoomKey(t.room_key)?.kind === "session";
 }
@@ -179,7 +186,7 @@ async function walkCalls(ctx: any, userId: Id<"users">, limit: number, personal:
     if (out.length >= limit) break;
     if (seen.has(String(t._id))) continue;
     seen.add(String(t._id));
-    out.push(shapeCallRow(t));
+    out.push(shapeCallRow(t, (await callNames(ctx, t, [])).people()));
   }
   return { calls: out, complete };
 }
@@ -195,6 +202,8 @@ async function isSilentHuddle(ctx: any, t: Doc<"transcripts">): Promise<boolean>
   // A huddle that was filmed and never transcribed is still a call: its
   // video is the content. The same rule the Video glyph reads.
   if (callFilmed(t)) return false;
+  // Its words were lost, which the history says rather than dropping the call.
+  if (t.transcribe_status === "failed") return false;
   const line = await ctx.db
     .query("call_chat_messages")
     .withIndex("by_transcript", (q: any) => q.eq("transcript_id", t._id))
@@ -215,8 +224,9 @@ export async function getCallCore(
     .query("transcript_segments")
     .withIndex("by_transcript_seq", (q: any) => q.eq("transcript_id", t._id))
     .collect();
+  const names = await callNames(ctx, t, segs);
   return {
-    ...shapeCallRow(t),
+    ...shapeCallRow(t, names.people()),
     // The full notes under the summary (lib/callNotes). The detail only: the
     // list rows stay thin.
     notes: t.notes ?? null,
@@ -229,9 +239,7 @@ export async function getCallCore(
     can_share_link: await mayPublishCall(ctx, userId, t),
     // Present only for a recording that finished uploading its audio; a
     // detail view offers playback when there is something to play.
-    recording_url: t.recording_storage_id
-      ? await ctx.storage.getUrl(t.recording_storage_id)
-      : null,
+    recording_url: await storageUrl(ctx, t.recording_storage_id),
     routes: t.routes.map((r: Route) => routeView(t, r)),
     sessions: await linkedSessions(ctx, userId, t._id),
     // The call's board (callStage.ensureCallBoard), when this viewer may open it.
@@ -245,19 +253,19 @@ export async function getCallCore(
     // segments below carry their written speaker_name; a client names a line
     // through resolveLineSpeaker(segment, speakers, roster), so an assignment
     // made on this device paints every line before the server answers.
-    speakers: speakersForClient(t),
+    speakers: names.voices(),
     // The names of every teammate those speakers name, so a client names
     // them whatever workspace it is in (callSpeakerRoster lays these over
     // its own team members).
-    speaker_names: await speakerRoster(ctx, t.speakers),
+    speaker_names: names.roster,
     segments: segs.map((s: Doc<"transcript_segments">) => ({
       seq: s.seq,
       speaker_id: s.speaker_id,
-      speaker_name: s.speaker_name,
+      speaker_name: names.written(s),
       text: s.text,
       t0: s.t0,
       t1: s.t1,
-      at: s._creationTime,
+      at: segmentTime(t, s),
     })),
   };
 }
@@ -342,4 +350,15 @@ export async function fromCallWorkspace(ctx: any, userId: Id<"users">, ref: stri
   if (!ref?.trim()) return undefined;
   const call = await resolveCallRef(ctx, userId, ref);
   return call && (await isOwnerOnlyRoom(ctx, call.room_key)) ? "personal" : undefined;
+}
+
+// Backfilled words can arrive hours after hangup. Preserve the live arrival
+// order for chat interleaving, and put late words on the recording clock.
+export function segmentTime(
+  call: { started_at: number; ended_at?: number },
+  line: { _creationTime: number; t0: number },
+): number {
+  return call.ended_at !== undefined && line._creationTime > call.ended_at
+    ? call.started_at + line.t0
+    : line._creationTime;
 }

@@ -9,7 +9,6 @@ import {
   AGENT_PICKER_OPTIONS,
   agentDisplayName,
   isPinnableAgentId,
-  launchRailOptions,
   findModelOption,
   agentSupportsExecutionTransport,
   agentSupportsFork,
@@ -25,6 +24,7 @@ import {
   type AgentClientId,
   type CapabilityKindSupport,
 } from "./agentClients";
+import { launchRailOptions } from "./modelRail";
 import { pinnedAgentIds, pinnableAgentIds, pinnedLaunchOptions, pinnedPickerOptions } from "./agentPins";
 import { CAPABILITY_KINDS, type CapabilityKind } from "./capabilities";
 
@@ -295,17 +295,18 @@ describe("capabilitySupport", () => {
       plugin: "unsupported",
       hook: "unsupported",
     },
-    // Verified 2026-11-22 (agy 1.5.14, planted files): a project AGENTS.md and
-    // a user ~/.gemini/GEMINI.md both reached `agy -p`. Skills, MCP, hooks and
-    // plugins appear only in agy's bundled docs, so they stay unsupported.
+    // Verified on agy 1.6.3: project AGENTS.md + user ~/.gemini/GEMINI.md
+    // instructions, ~/.gemini/skills + ~/.agents/skills + .agents/skills,
+    // ~/.gemini/config/mcp_config.json (`agy mcp`), ~/.gemini/config/hooks.json
+    // (`antigravity_hooks`), `--add-dir` session overlay, and `agy plugin`.
     antigravity: {
       snippet: "write",
-      skill: "unsupported",
+      skill: "write",
       command: "unsupported",
       subagent: "unsupported",
-      mcp: "unsupported",
-      plugin: "unsupported",
-      hook: "unsupported",
+      mcp: "native",
+      plugin: "native",
+      hook: "write",
     },
     // The hosted assistant runs in codecast's backend and reads no file on
     // any machine: every kind is honestly unsupported.

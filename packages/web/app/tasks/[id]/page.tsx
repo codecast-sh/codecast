@@ -16,7 +16,7 @@ import { useSyncTaskExternalEvents, useExternalEvents, externalEventsOldestFirst
 import { type ExternalEventRecord } from "../../../lib/externalEvents";
 import { useOpenLinkedSession } from "../../../hooks/useOpenLinkedSession";
 import { DetailSplitLayout } from "../../../components/DetailSplitLayout";
-import { IssueLink } from "../../../components/tasks/IssueLink";
+import { TaskIssueLink } from "../../../components/tasks/IssueLink";
 import { useIssueSyncSources } from "../../../hooks/useSyncIssueSyncSources";
 import { PaneLoader } from "../../../components/PaneLoader";
 import { TaskListContent } from "../page";
@@ -26,9 +26,12 @@ import { teamMembersOf } from "../../../lib/activeTeam";
 // TaskCommandPalette replaced by unified CommandPalette
 import { TaskDecisions } from "../../../components/decisions/TaskDecisions";
 import { useTaskIsBlocked } from "../../../hooks/useTaskDecisions";
-import { CollapsibleBody } from "../../../components/CollapsibleBody";
 import { TaskLineStory, TaskRunPanel } from "../../../components/tasks/TaskLineStory";
 import { ProblemSummary } from "../../../components/tasks/ProblemSummary";
+import { TaskChanges } from "../../../components/tasks/TaskChanges";
+import { MaybeFolded, RecordFold } from "./folds";
+import { useT } from "../../../hooks/useI18n";
+import { useTaskChangeView } from "../../../hooks/useTaskChangeView";
 import { TaskLineChip } from "../../../components/tasks/StationStrip";
 import { TaskEvidence } from "../../../components/tasks/TaskEvidence";
 import { TaskShipStation } from "../../../components/ShipControl";
@@ -64,7 +67,6 @@ import {
   Zap,
   ListChecks,
   ShieldCheck,
-  CornerDownRight,
 } from "lucide-react";
 import { closeTaskWithGuard } from "../../../lib/taskActions";
 import { statusVisual, taskStatusOf, useTeamTaskStatusList } from "../../../lib/taskStatuses";
@@ -213,51 +215,8 @@ export default function TaskDetailPage() {
   );
 }
 
-// Folds its child behind a toggle only while `folded` is true, and renders it
-// plainly otherwise. The child mounts once either way: a description holds an
-// editor with its own document state, and remounting it on every fold would
-// drop the caret and the undo history with it.
-function MaybeFolded({
-  folded,
-  expandLabel,
-  collapseLabel,
-  children,
-}: {
-  folded: boolean;
-  expandLabel: string;
-  collapseLabel: string;
-  children: React.ReactNode;
-}) {
-  if (!folded) return <>{children}</>;
-  return (
-    <CollapsibleBody
-      collapsedHeight={116}
-      toggleClassName="mt-1"
-      expandLabel={expandLabel}
-      collapseLabel={collapseLabel}
-      openOnFocus
-    >
-      {children}
-    </CollapsibleBody>
-  );
-}
-
-// A problem's page leads with its summary (ProblemSummary); the task's own
-// record (properties, description, sessions, activity) waits behind one
-// toggle. Any other task renders it plainly.
-function RecordFold({ on, count, children }: { on: boolean; count?: number; children: React.ReactNode }) {
-  const [open, setOpen] = useState(false);
-  if (!on) return <>{children}</>;
-  return (
-    <div className="mb-6 border-t border-sol-border/30 pt-3" data-problem-record>
-      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="inline-flex items-center gap-1.5 text-[12px] text-sol-text-dim hover:text-sol-text">
-        <CornerDownRight className={`w-3 h-3 transition-transform ${open ? "rotate-90" : ""}`} />
-        Activity, sessions and notes{count ? <span className="tabular-nums opacity-70">{count}</span> : null}
-      </button>
-      {open && <div className="mt-4">{children}</div>}
-    </div>
-  );
-}
+/** A comment a person wrote themselves: a session's and a run's name the conversation they came from. */
+const wroteHere = (c: { author_user_id?: string; conversation_id?: string }) => !!c.author_user_id && !c.conversation_id;
 
 export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, closeHref = "/tasks" }: {
   taskId?: string;
@@ -270,6 +229,7 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
 } = {}) {
   const params = useParams();
   const router = useRouter();
+  const t = useT();
   // Where another task opens from here: inside the host's place (a project's
   // own task stays in the project), else its own page.
   const taskHref = useTaskHref();
@@ -288,6 +248,8 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
   // writes the thread to the store, and a task opened before paints it from
   // the cache.
   const comments = useTaskComments(data?._id);
+  // Its code changes, and whether their rows stand for the task's runs and review (docs/architecture/changes.md CH13).
+  const codeChanges = useTaskChangeView(data);
   const taskFileCtx = useFolderPathContext(data?.project_path);
   const taskTeamId = data?.team_id as string | undefined;
   // A blocking question outranks the description: nothing in the body can be
@@ -532,6 +494,11 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
   const status = statusVisual(taskStatusOf(data as any, taskStatuses), taskStatuses);
   // A line problem (learning-loop.md LL6) leads with its summary, its record folded.
   const isProblem = !!(data as any).cause;
+  // A task that exists only because a run needed one leads with what it carried: the change is the page's head. One a
+  // person had written on by the time the page opened opens with its record unfolded under it.
+  const carrier = !isProblem && codeChanges.carrier;
+  const folded = isProblem || carrier;
+  const showFlow = !isProblem && !codeChanges.replaces;
   const head = { data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close: () => { if (isInline && onClose) onClose(); else navClose(); } };
   const titleEdit: TaskTitleEdit = { editing: editingTitle, draft: titleDraft, setDraft: setTitleDraft, commit: commitTitle, cancel: () => setEditingTitle(false), start: startEditTitle, inputRef: titleRef };
 
@@ -548,31 +515,37 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
             <p className="text-sol-cyan text-sm font-medium">Drop images to attach</p>
           </div>
         )}
-        {modern && <TaskModernHeader {...head} status={status} edit={titleEdit} />}
+        {modern && <TaskModernHeader {...head} status={status} edit={titleEdit} carrier={carrier} />}
         <div ref={bodyScrollRef} className="flex-1 overflow-y-auto">
         <div className="flex flex-col min-h-full">
         <div className={isInline ? "flex-1 px-4 py-4 w-full" : "flex-1 max-w-4xl mx-auto px-6 py-6 w-full"}>
           {!modern && <TaskHeadIdRow {...head} />}
 
-          {!isProblem && <RepositoryLinks taskId={data._id} conversationIds={linkedIds} sessions={linkedConversations} repository={taskRepository(data) ?? undefined} />}
+          {!isProblem && !carrier && <RepositoryLinks taskId={data._id} conversationIds={linkedIds} sessions={linkedConversations} repository={taskRepository(data) ?? undefined} />}
 
           <SupersededBanner task={data} />
 
           {(data as any).parent_id && <TaskParentLine parent={parentRow} onOpen={() => parentRow && router.push(taskHref(parentRow._id))} />}
 
-          {!modern && <TaskHeadTitle title={data.title} status={status} edit={titleEdit} />}
+          {!modern && !carrier && <TaskHeadTitle title={data.title} status={status} edit={titleEdit} />}
 
-          {isProblem && <ProblemSummary task={data as any} />}
+          {isProblem && <ProblemSummary task={data as any} flow={!codeChanges.replaces} />}
+
+          {folded && <TaskChanges view={codeChanges} />}
 
           {/* Decisions bound to a problem lead its record: the card is the next move. */}
-          {isProblem && <TaskDecisions taskId={data._id} />}
+          {folded && <TaskDecisions taskId={data._id} />}
 
-          <RecordFold on={isProblem} count={comments.length + linkedConversations.length}>
+          <RecordFold key={data._id} on={folded} open={carrier && comments.some(wroteHere)} needed={carrier && editingTitle} count={comments.length + linkedConversations.length}
+            label={carrier ? <><status.icon className={`w-3.5 h-3.5 ${status.color}`} aria-hidden />{t("Task {id}", { id: data.short_id })}</> : "Activity, sessions and notes"}>
+          {/* The change above names it; the task's own name and where its code is are part of its record. */}
+          {carrier && <TaskHeadTitle title={data.title} status={status} edit={titleEdit} />}
+          {carrier && <RepositoryLinks taskId={data._id} conversationIds={linkedIds} sessions={linkedConversations} repository={taskRepository(data) ?? undefined} />}
           {/* Primary properties — inline, editable (the card look) */}
           <div className="flex items-center gap-1 flex-wrap mb-4 -ml-1">
             <TaskStatusPicker task={data as any} shortcutHint="s to cycle" />
             {/* A problem's head already says where its run stands. */}
-            {!isProblem && <TaskLineChip task={data as any} watch={false} />}
+            {showFlow && <TaskLineChip task={data as any} watch={false} />}
             <PropertyDropdown value={data.priority} options={PRIORITY_OPTIONS} onChange={(v) => handleUpdate({ priority: v })} shortcutHint="p to cycle" />
             <button
               onClick={() => openCmd("assign")}
@@ -591,10 +564,13 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
 
           {/* The line (the-line.md L3, LM7, LE16): the station strip, and for a
               cause the story under it: where it is, its goal, signals, card answer and runs */}
-          {!isProblem && <TaskLineStory task={data as any} />}
+          {showFlow && <TaskLineStory task={data as any} />}
 
           {/* The flow the task's run is going through: every station, where it stands, each one click away. */}
-          {!isProblem && (data as any).workflow_run_id && <FlowContext runId={(data as any).workflow_run_id} className="mb-6" />}
+          {showFlow && (data as any).workflow_run_id && <FlowContext runId={(data as any).workflow_run_id} className="mb-6" />}
+
+          {/* Its code changes, each its own page */}
+          {!folded && <TaskChanges view={codeChanges} />}
 
           {/* Secondary properties */}
           <div className="mb-6 rounded-lg border border-sol-border/15 overflow-hidden">
@@ -606,7 +582,7 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
               <div className="grid grid-cols-[7rem_1fr] items-start px-4 py-1.5 hover:bg-sol-bg-alt/30 transition-colors">
                 <span className="text-xs text-sol-text-dim pt-0.5">Issue</span>
                 <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-sol-text-muted min-w-0">
-                  <IssueLink external={data.external} />
+                  <TaskIssueLink external={data.external} />
                   {data.external.state_name && <span>{data.external.state_name}</span>}
                   {data.external.assignee_label && !data.assignee && (
                     <span className="text-sol-text-dim">assigned to {data.external.assignee_label}</span>
@@ -703,14 +679,14 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
           {/* Decisions bound to this task (D3): open cards, settled ones
               folded. A blocking one renders ABOVE the description — the
               reader's next move is the answer, not the body. */}
-          {blockedOnDecision && !isProblem && <TaskDecisions taskId={data._id} />}
+          {blockedOnDecision && !folded && <TaskDecisions taskId={data._id} />}
 
           {/* Description. Folded to a few lines while a decision blocks the
               task, so the card above stays in view; it opens on the toggle,
               and on its own the moment the reader puts a caret in it. */}
           <div className="mb-6">
             <MaybeFolded
-              folded={blockedOnDecision && !isProblem}
+              folded={blockedOnDecision && !folded}
               expandLabel="Read the description"
               collapseLabel="Fold the description"
             >
@@ -736,13 +712,13 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
             <TaskSessionSection session={ownerSession} task={data} onOpen={openLinkedSession} active={paneActive} rowOnly={isInline} />
           ) : null}
 
-          {!blockedOnDecision && !isProblem && <TaskDecisions taskId={data._id} />}
+          {!blockedOnDecision && !folded && <TaskDecisions taskId={data._id} />}
 
           {/* The run (L10): its gate renders the decision card */}
-          {!isProblem && <TaskRunPanel task={data as any} />}
+          {showFlow && <TaskRunPanel task={data as any} />}
 
           {/* Evidence at the station (the-line.md L6) */}
-          <TaskEvidence task={data as any} />
+          <TaskEvidence task={data as any} changes={codeChanges.replaces ? codeChanges.changes : undefined} />
 
           {/* One Ship control at the review station (docs/architecture/ship.md) */}
           <TaskShipStation task={data as any} />

@@ -14,6 +14,11 @@ describe('tapPollOption', () => {
     expect(JSON.parse(r.send!)).toEqual({ __cc_poll: true, keys: ['2'], display: 'B' });
   });
 
+  test('the answer names the call the card answers, and without one it is as it was', () => {
+    expect(JSON.parse(tapPollOption([q('one')], {}, 0, 1, 'toolu_ask').send!)).toEqual({ __cc_poll: true, keys: ['2'], display: 'B', tool_use_id: 'toolu_ask' });
+    expect(JSON.parse(buildPollPayload([q('one'), q('two')], { 0: [{ key: '1', label: 'A' }], 1: [{ key: '2', label: 'B' }] }, 'toolu_ask')).tool_use_id).toBe('toolu_ask');
+  });
+
   test('several questions collect picks and send nothing until every one is answered', () => {
     const questions = [q('one'), q('two'), q('three')];
     let sels = tapPollOption(questions, {}, 0, 0);

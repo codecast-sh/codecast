@@ -1,4 +1,5 @@
 // A reviewer read as finished with no verdict is asked once to finish before its station settles (verdictAsk.ts).
+import { rowAfterKill } from "../test-helpers/stoppedRow";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -28,7 +29,7 @@ describe("workflow/runner (a reviewer that settles with no verdict)", () => {
     origFetch = globalThis.fetch;
     calls = [];
     // ct-102683's reviewer: live, its last message a tool call, read needs_input.
-    row = { id: "conv_rev", work_state: "needs_input", is_live: true, message_count: 30 };
+    row = { id: "conv_rev", work_state: "needs_input", is_live: true, agent_status: "idle", message_count: 30 };
     pinned = null;
     task = { status: "in_progress" };
     onAsk = () => {};
@@ -38,7 +39,7 @@ describe("workflow/runner (a reviewer that settles with no verdict)", () => {
       calls.push({ route, body });
       const reply = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
       if (route === "/cli/spawn") return reply({ conversation_id: "conv_rev", short_id: "jx7rev" });
-      if (route === "/cli/inbox") return reply({ sessions: [row] });
+      if (route === "/cli/inbox") return reply({ sessions: [rowAfterKill(calls, row as { id: string })] });
       if (route === "/cli/sessions/state/get") return reply(pinned);
       if (route === "/cli/work/get") return reply(task);
       if (route === "/cli/messages/send") onAsk();
@@ -52,15 +53,15 @@ describe("workflow/runner (a reviewer that settles with no verdict)", () => {
     fs.rmSync(tmpDir, { recursive: true });
   });
 
-  const run = (grace = 60_000) => runWorkflow(parseWorkflowSource(`digraph change {
+  const run = (grace = 60_000, attrs = "", more: Partial<RunOptions> = {}) => runWorkflow(parseWorkflowSource(`digraph change {
     start [shape=Mdiamond]
-    review [label="Review", backend=session, agent=claude, reviewer=true, prompt="review it"]
+    review [label="Review", backend=session, agent=claude, reviewer=true, prompt="review it"${attrs}]
     shipped [shape=Msquare]
     unreviewed [shape=Msquare, stop="No verdict: $review.output"]
     start -> review
     review -> shipped [condition="review.json.verdict = ship"]
     review -> unreviewed
-  }`), { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, verdictAskGraceMs: grace } as RunOptions);
+  }`), { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, handLimitMs: 0, verdictAskGraceMs: grace, ...more } as RunOptions);
   const asks = () => calls.filter((c) => c.route === "/cli/messages/send");
 
   test("it is asked once to finish, and the verdict it then pins routes the run", async () => {
@@ -72,6 +73,21 @@ describe("workflow/runner (a reviewer that settles with no verdict)", () => {
     expect(asks()).toHaveLength(1);
     expect(asks()[0]!.body).toMatchObject({ to: "conv_rev", from: "conv_run", wake: true });
     expect(asks()[0]!.body.body).toContain("you have left no verdict");
+    expect(calls.find((c) => c.route === "/cli/spawn")!.body).not.toHaveProperty("one_brief");
+  }, 30000);
+
+  test("at a station with one brief it is not asked: the run goes the flow's own way for no verdict", async () => {
+    expect(await run(60_000, ", one_brief=true")).toBe("failed");
+    expect(asks()).toHaveLength(0);
+    // The server holds account recovery off the session it starts, by this field.
+    expect(calls.find((c) => c.route === "/cli/spawn")!.body.one_brief).toBe(true);
+  }, 30000);
+
+  test("at a station with one brief, a verdict left before the limit still routes the run", async () => {
+    row = { ...row, blocked_on: "limit" };
+    pinned = { state: "ship", status: "done", result: '{"verdict": "ship"}', at: Date.now() + 1000 };
+    expect(await run(60_000, ", one_brief=true", { handLimitMs: 1 })).toBe("completed");
+    expect(asks()).toHaveLength(0);
   }, 30000);
 
   test("one that takes the ask and settles again with no verdict goes the flow's own way, without waiting out the grace", async () => {
@@ -93,7 +109,7 @@ describe("workflow/runner (a reviewer that settles with no verdict)", () => {
   test("a reviewer stopped on an error it does not come back from is not asked or held: it fails as such", async () => {
     row = { ...row, blocked_on: "auth" };
     expect(await run()).toBe("failed");
-    expect(asks()).toHaveLength(0);
+    expect(asks().filter((c) => /verdict-ask/.test(String(c.body.client_id)))).toHaveLength(0);
     const failed = calls.find((c) => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed");
     expect(String(failed?.body.fail_reason)).toContain("stopped on an auth error");
   }, 30000);

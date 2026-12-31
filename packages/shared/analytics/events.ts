@@ -71,6 +71,20 @@ export const CODECAST_EVENTS = defineCatalog({
   },
   desktop_dmg_downloaded: { version: { type: "string", max: 32 } },
 
+  // One model call for a session overview (Convex sessionNarrativeWriter), on the
+  // session's owner. Tokens and model rather than dollars, so a price can be
+  // corrected later. `estimated`: the API reported no usage.
+  session_overview_model_call: {
+    kind: { type: "string", values: ["notes", "overview"] },
+    model: { type: "string", max: 48 },
+    ok: { type: "boolean" },
+    estimated: { type: "boolean" },
+    // Why it gave no answer.
+    error: { type: "string", max: 120, optional: true },
+    input_tokens: COUNT,
+    output_tokens: COUNT,
+  },
+
   // The weekly card (convex weeklyCards.ts): built (Convex, by the person or the
   // Monday sweep), published and shared (client), and its public page opened
   // by a person (web server, personless). Footer clicks arrive as
@@ -83,7 +97,18 @@ export const CODECAST_EVENTS = defineCatalog({
   weekly_card_share_pressed: { target: { type: "string", values: ["copy", "x", "bluesky", "reddit"] } },
   weekly_card_viewed: {},
 
+  // How late scheduled jobs start (convex jobLag.ts, every two minutes, personless): the last probe's delay, or how
+  // long the one still waiting has waited so far.
+  scheduled_job_lag: { seconds: COUNT, waiting: { type: "boolean" } },
+  // Copies to machines kept for their records, since a daemon's last beat (convex lib/recordsCopies.ts, personless):
+  // sign-ins renewed there, other copies refused, and copies refused because the reservation could not be read. A beat
+  // whose answer was lost counts twice, and an event the service did not take in time is missing.
+  records_machine_copies: { renewed: COUNT, refused: COUNT, unread: COUNT },
+
   // Install and activation funnel (Convex, identified by users._id).
+  phone_panel_opened: { source: { type: "string", values: ["setup", "notifications", "settings"] } },
+  phone_pairing_started: {},
+  phone_paired: {},
   setup_token_generated: {},
   cli_authed: { method: { type: "string", values: ["browser", "setup_token"] } },
   cli_daemon_connected: {
@@ -131,6 +156,9 @@ export const CODECAST_EVENTS = defineCatalog({
     window: { type: "string", max: 32 },
     visible: { type: "boolean" },
   },
+  // The desktop's call window took a press (Start, Join, a talk key) and never
+  // answered it. `command` is the press by name, never what it was sent with.
+  call_window_silent: { command: { type: "string", max: 32 }, shell: { type: "string", max: 32 } },
   synclog_crawl_healed: { namespace: { type: "string", values: ["tasks", "docs"] }, count: COUNT },
 
   // Inbox digest compare: does the client's own projection agree with the
@@ -243,6 +271,11 @@ export const CODECAST_EVENTS = defineCatalog({
     room: { type: "string", values: ["dm", "channel", "session", "other"] },
     outcome: { type: "string", values: ["scribe", "not_scribe", "error", "no_convex", "no_room", "other_room", "in_flight"] },
     error: { type: "string", max: 32, optional: true },
+  },
+  // A running scribe found a voice with no recognizer on its live track.
+  call_scribe_repair: {
+    room: { type: "string", values: ["dm", "channel", "session", "other"] },
+    who: { type: "string", values: ["me", "other"] },
   },
   call_rejoined: { attempts: COUNT, ms: COUNT },
   call_rejoin_failed: { attempts: COUNT, ms: COUNT },

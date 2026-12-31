@@ -15,6 +15,7 @@ import { dmOtherIds } from "@codecast/shared/chat";
 import { currentPagePath } from "./renamedPages";
 import { orgRefOfPath } from "../components/org/company/sheetStack";
 import { modernRecordTitle } from "./modernRecordTitle";
+import { runAttemptOf } from "./changes/attempt";
 
 // Tab title derivation, kept out of TabBar.tsx so that module exports only
 // components: a helper export next to a component breaks React Fast Refresh
@@ -65,7 +66,7 @@ export function initiativeTabTitle(path: string, initiatives: Record<string, { s
 
 /** The records a tab can be titled by, read by key only (never a scan, so
  *  the window title can derive on every store tick). */
-export type TabRecords = { tasks?: Record<string, any>; projects?: Record<string, any>; workflowRuns?: Record<string, any>; orgTree?: { roles?: readonly unknown[] } | null; teamMembers?: readonly unknown[]; clientState?: unknown; pendingMessages?: Record<string, ReadonlyArray<{ role?: string; content?: unknown }>> };
+export type TabRecords = { tasks?: Record<string, any>; projects?: Record<string, any>; workflowRuns?: Record<string, any>; codeChangeDetails?: Record<string, any>; orgTree?: { roles?: readonly unknown[] } | null; teamMembers?: readonly unknown[]; clientState?: unknown; pendingMessages?: Record<string, ReadonlyArray<{ role?: string; content?: unknown }>> };
 
 /** A task, project, run, role or person tab reads its record's name once the
  *  store holds the row: the task's title, the project's title (by Convex id
@@ -93,6 +94,11 @@ export function recordTabTitle(path: string, records: TabRecords | undefined): s
   if (kind === "workflows" && ref === "runs" && sub) {
     const run = records.workflowRuns?.[sub];
     if (!run) return null;
+    // The change's own tab holds its title; its run says which attempt, once the change is held.
+    if (run.change_short_id) {
+      const n = runAttemptOf({ _id: sub, change_short_id: run.change_short_id }, records.codeChangeDetails?.[run.change_id])?.n;
+      return n ? `${run.change_short_id} attempt ${n}` : `${run.change_short_id} run`;
+    }
     return run.task_short_id ? `${run.task_short_id} run` : run.workflow_name ? `${run.workflow_name} run` : null;
   }
   return null;

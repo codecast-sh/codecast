@@ -10,10 +10,10 @@ import type { PriorityRankLabel } from '@codecast/web/store/priorityOrder';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { PriorityRankTag } from '@/components/PriorityRankTag';
 
-/** One decision in the person's queue, as a line of the inbox's Needs you
- *  block: the question itself, who asked and how long ago. A tap opens the
- *  decision. One a role's lead holds is not theirs to answer yet: it sits
- *  under the "With a lead" heading, reads quieter and offers no Decide. */
+/** One decision in the person's queue, as a line of the inbox's Decisions
+ *  section: the question itself, who asked and how long ago. A tap opens the
+ *  decision. One a role's lead holds is not theirs to answer yet: it reads
+ *  quieter and says "lead", as web's row does, where Decide would be. */
 /** `rankOf`: the inbox's reader of a session's priority rank, while any workspace has priorities on. */
 export function DecisionRow({ item, now, onOpen, rankOf }: { item: QueueItem; now: number; onOpen: (item: QueueItem) => void; rankOf?: (s: { priority_id?: string | null }) => PriorityRankLabel }) {
   const Theme = useTheme();
@@ -43,7 +43,7 @@ export function DecisionRow({ item, now, onOpen, rankOf }: { item: QueueItem; no
       </View>
       <View style={styles.side}>
         <Text style={styles.age} maxFontSizeMultiplier={CHROME_FONT_CAP}>{formatTimeAgo(item.createdAt, now)}</Text>
-        {!withLead && (
+        {withLead ? <Text style={styles.age} maxFontSizeMultiplier={CHROME_FONT_CAP}>lead</Text> : (
           <View style={[styles.verb, { borderColor: Theme.orange + '66', backgroundColor: Theme.orange + '1a' }]}>
             <Text style={[styles.verbText, { color: Theme.orange }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>Decide</Text>
           </View>
@@ -53,7 +53,7 @@ export function DecisionRow({ item, now, onOpen, rankOf }: { item: QueueItem; no
   );
 }
 
-/** Many decisions as one line of the Needs you block, so they never push the
+/** Many decisions as one line of the Decisions section, so they never push the
  *  sessions off the screen: how many, and the question to answer first. A tap
  *  opens the Decisions screen, which answers them one at a time. */
 export function DecisionStackRow({ count, next, withLead, onOpen }: { count: number; next: QueueItem; withLead?: boolean; onOpen: () => void }) {

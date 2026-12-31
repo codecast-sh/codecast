@@ -39,21 +39,27 @@ export interface HarnessHook {
 /**
  * Machine settings the web changes through the device's apply_snippet
  * command, by the name the command carries -> the key in the device's
- * config.json and in its heartbeat-reported settings. All on unless turned off.
+ * config.json and in its heartbeat-reported settings.
  */
 export const MACHINE_SETTINGS = {
   hooks: "hooks_enabled",
   auto_update: "auto_update",
   session_trailer: "session_trailer",
+  rewind: "wip_snapshots_enabled",
 } as const;
 export type MachineSetting = keyof typeof MACHINE_SETTINGS;
-/** Each machine setting's value as a device reports it (true unless off). */
+/** Each machine setting's value as a device reports it. */
 export type MachineSettingValues = { [K in (typeof MACHINE_SETTINGS)[MachineSetting]]?: boolean };
+
+/** Automatic snapshots can publish uncommitted files to a Git remote. */
+export function rewindEnabled(config?: { wip_snapshots_enabled?: unknown } | null): boolean {
+  return config?.wip_snapshots_enabled === true;
+}
 
 /** The values a device reports, read from its config.json. */
 export function machineSettingValues(config: Record<string, unknown> | null | undefined): Required<MachineSettingValues> {
   const out = {} as Required<MachineSettingValues>;
-  for (const key of Object.values(MACHINE_SETTINGS)) out[key] = config?.[key] !== false;
+  for (const key of Object.values(MACHINE_SETTINGS)) out[key] = key === MACHINE_SETTINGS.rewind ? rewindEnabled(config) : config?.[key] !== false;
   return out;
 }
 
@@ -146,9 +152,20 @@ export const HARNESS_HOOKS: readonly HarnessHook[] = [
     feature: "stable",
     installedElsewhere: true,
     affectsAgent: true,
+    name: "Organization at session start",
+    purpose: "Tells every new session where it sits in your organization: its role, its lead, and who to bring questions and findings to.",
+    withoutIt: "New sessions start without knowing which roles and people are around them.",
+  },
+  {
+    file: "stable-feed-rest.sh",
+    events: ["SessionStart"],
+    kind: "hook",
+    feature: "stable",
+    installedElsewhere: true,
+    affectsAgent: true,
     name: "Stable context feed",
-    purpose: "Adds a feed of your recent sessions to the start of every new session.",
-    withoutIt: "New sessions start without the recent history of your other sessions.",
+    purpose: "Adds your priorities, the session's project and a feed of your recent sessions to the start of every new session.",
+    withoutIt: "New sessions start without your priorities, their project or the recent history of your other sessions.",
   },
   {
     file: "codecast-session-trailer.sh",

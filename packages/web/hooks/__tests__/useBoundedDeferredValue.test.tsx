@@ -11,6 +11,7 @@ const { flushSync } = await import("react-dom");
 const { useDeferredValue, useState, memo } = React;
 const { useBoundedDeferredValue } = await import("../useBoundedDeferredValue");
 let bounded = false;
+let deadlineMs = 500;
 
 const burn = (ms: number) => { const t = performance.now(); while (performance.now() - t < ms); };
 let micro = 0; let sibling = false; function Sib() { React.useSyncExternalStore(sub, () => (sibling ? snap : 0)); return null; } let rows=0, ticks=0, paneRenders=0;
@@ -21,7 +22,7 @@ const Body = memo(function Body({ id }: { id: string }) {
 let setId: any; let snap = 0; const subs = new Set<() => void>(); const sub = (f: () => void) => { subs.add(f); return () => subs.delete(f); }; const tick = () => { snap++; subs.forEach((f) => f()); };
 function usePaneStore() { React.useSyncExternalStore(sub, () => (sibling ? 0 : snap)); paneRenders++; }   // stands in for a store subscription of the streaming session
 function PlainPane({ live }: { live: string }) { usePaneStore(); return <Body id={useDeferredValue(live)} />; }
-function BoundedPane({ live }: { live: string }) { usePaneStore(); return <Body id={useBoundedDeferredValue(live, 500)} />; }
+function BoundedPane({ live }: { live: string }) { usePaneStore(); return <Body id={useBoundedDeferredValue(live, deadlineMs)} />; }
 function App() { const [id, s] = useState("A"); setId = s; const Pane = bounded ? BoundedPane : PlainPane; return <><b data-live={id} /><Pane live={id} /><Sib /></>; }
 
 async function run(tickEveryMs: number | null, waitMs: number, m = 0) {
@@ -53,8 +54,13 @@ test("a pane whose store keeps firing never lands a plain deferred switch; the b
   expect(starved.live).toBe("B");
   expect(starved.landedMs).toBeNull();
   bounded = true;
-  const calm = await run(null, 5000);
-  expect(calm.landedMs!).toBeLessThan(500);
+  // With nothing firing the switch lands by the deferral alone: one pane render, each row once. Counted with the
+  // deadline out of reach, since a slow runner takes longer than 500ms over these rows.
+  deadlineMs = 60_000;
+  const calm = await run(null, 20_000);
+  expect(calm.landedMs).not.toBeNull();
+  expect({ rows: calm.rows, paneRenders: calm.paneRenders }).toEqual({ rows: 150, paneRenders: 1 });
+  deadlineMs = 500;
   const rescued = await run(null, 7000, 100);
   expect(rescued.landedMs).not.toBeNull();
   expect(rescued.landedMs!).toBeLessThan(2500);

@@ -19,12 +19,12 @@ const group = (over: Partial<OpsGroup> = {}): OpsGroup => ({
 const byPhone = (n: string, over: Partial<OpsGroup> = {}) => group({ title: `GET /api/contacts/by-phone/${n} answers 404`, ...over });
 
 test("a path's records read as its route: ids, phone numbers and emails", () => {
-  expect(routeTitle("GET /api/contacts/by-phone/%2B447754757715 answers 404")).toBe("GET /api/contacts/by-phone/:id answers 404");
+  expect(routeTitle("GET /api/contacts/by-phone/%2B447700900123 answers 404")).toBe("GET /api/contacts/by-phone/:id answers 404");
   expect(routeTitle("TypeError: x is undefined")).toBeNull();
 });
 
 test("one endpoint failing for two callers folds into one row titled by its route, however short the title", () => {
-  const rows = [byPhone("%2B447754757715", { _id: "a", count: 5 }), byPhone("%2B17864864391", { _id: "b", count: 2 }), group({ _id: "c", title: "GET /api/contacts/:id answers 404" })];
+  const rows = [byPhone("%2B447700900123", { _id: "a", count: 5 }), byPhone("%2B15550100123", { _id: "b", count: 2 }), group({ _id: "c", title: "GET /api/contacts/:id answers 404" })];
   const out = foldIssueRows(rows, (g) => g, (g) => g.count);
   expect(out.map((c) => c.map((g) => g._id))).toEqual([["a", "b"], ["c"]]);
   expect(foldedTitle(out[0].map((g) => g.title))).toBe("GET /api/contacts/by-phone/:id answers 404");
@@ -36,7 +36,7 @@ test("another status on the same route is another failure", () => {
 });
 
 test("the home lists the folded pair once, with no phone number in its title", () => {
-  const groups = [byPhone("%2B447754757715", { _id: "a", short_id: "eg-2062", first_seen: NOW - H }), byPhone("%2B17864864391", { _id: "b", short_id: "eg-2059", first_seen: NOW - H })];
+  const groups = [byPhone("%2B447700900123", { _id: "a", short_id: "eg-1002", first_seen: NOW - H }), byPhone("%2B15550100123", { _id: "b", short_id: "eg-1001", first_seen: NOW - H })];
   const items = attentionItems({ sources: [source()], groups, watches: [], replays: [] }, NOW, () => undefined).filter((it) => it.kind === "issue");
   expect(items).toHaveLength(1);
   expect(itemTitle(items[0])).toBe("GET /api/contacts/by-phone/:id answers 404");

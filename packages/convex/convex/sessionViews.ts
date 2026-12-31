@@ -11,6 +11,8 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalMutation, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
+import type { MutationCtx } from "./_generated/server";
+import { RECORDS_KEPT } from "./lib/recordsKept";
 import { verifyApiToken } from "./apiTokens";
 import { isMachineDeliveredMessage } from "@codecast/shared/contracts";
 import { canAccessConversation } from "./lib/access";
@@ -198,15 +200,18 @@ export const closeStale = internalMutation({
 });
 
 /** Delete rows older than the log keeps. */
+export async function pruneOldViews(ctx: MutationCtx, kept = RECORDS_KEPT): Promise<number> {
+  if (kept) return 0;
+  const old = await ctx.db
+    .query("session_views")
+    .withIndex("by_since", (q) => q.lt("since", Date.now() - VIEW_RETENTION_MS))
+    .take(SWEEP_BATCH);
+  for (const row of old) await ctx.db.delete(row._id);
+  if (old.length === SWEEP_BATCH) await ctx.scheduler.runAfter(1000, (internal as any).sessionViews.prune, {});
+  return old.length;
+}
+
 export const prune = internalMutation({
   args: {},
-  handler: async (ctx): Promise<number> => {
-    const old = await ctx.db
-      .query("session_views")
-      .withIndex("by_since", (q) => q.lt("since", Date.now() - VIEW_RETENTION_MS))
-      .take(SWEEP_BATCH);
-    for (const row of old) await ctx.db.delete(row._id);
-    if (old.length === SWEEP_BATCH) await ctx.scheduler.runAfter(1000, (internal as any).sessionViews.prune, {});
-    return old.length;
-  },
+  handler: (ctx): Promise<number> => pruneOldViews(ctx),
 });

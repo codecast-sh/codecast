@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { getFunctionName } from "convex/server";
 import { commitStatusFrom, commitStatusOf, leaseStatusOf, post, postLease, statusContext } from "./ciStatus";
 
 // Our runner's verdict as a GitHub commit status (`codecast/<name>`, a landing run's `codecast/<name>-landing`): what each run reads as, and the post through
@@ -36,8 +37,8 @@ describe("post", () => {
   afterEach(() => { globalThis.fetch = realFetch; });
 
   const ctxWith = (stored: any, permissions: Record<string, string> | undefined = { statuses: "write" }) => ({
-    runQuery: async (_fn: unknown, args: any) => ("user_id" in args ? { installation_id: 7 } : stored),
-    runAction: async () => ({ token: "ghs_test", permissions }),
+    runQuery: async (ref: any, args: any) =>
+      getFunctionName(ref) === "ciStatus:leaseOfRun" ? null : getFunctionName(ref) === "githubApp:getCachedToken" ? { token: "ghs_test", expires_at: Date.now() + 3_600_000, permissions } : "user_id" in args ? { installation_id: 7 } : stored,
   }) as any;
   const args = { team_id: "t" as any, user_id: "u" as any, repository: REPO, sha: SHA, name: "union-ci" };
 
@@ -89,8 +90,12 @@ describe("postLease", () => {
     const finished = { ...running, status: "done", conclusion: "not_triggered", updated_at: 2 };
     const reads = [running, finished, finished];
     const ctx = {
-      runQuery: async () => { const lease = reads.shift(); return { lease, leases: [lease], row: null, name: "union-ci", installation_id: 7 }; },
-      runAction: async () => ({ token: "ghs_test", permissions: { statuses: "write" } }),
+      runQuery: async (ref: any) => {
+        if (getFunctionName(ref) === "githubApp:getCachedToken") return { token: "ghs_test", expires_at: Date.now() + 3_600_000, permissions: { statuses: "write" } };
+        const lease = reads.shift();
+        return { lease, leases: [lease], row: null, name: "union-ci", installation_id: 7 };
+      },
+      runMutation: async () => null,
     } as any;
     const sent: string[] = [];
     globalThis.fetch = (async (_url: string, init: any) => { sent.push(JSON.parse(init.body).state); return new Response("{}", { status: 201 }); }) as any;
@@ -106,6 +111,53 @@ describe("commitStatusFrom", () => {
     expect(commitStatusFrom([lease({ conclusion: "success" }), lease({ status: "running", host: "mac" })], null, "union-ci")?.state).toBe("pending");
     expect(commitStatusFrom([lease({ conclusion: "not_triggered" }), lease({ conclusion: "success" })], null, "union-ci")?.description).toBe("union-ci passed");
     expect(commitStatusFrom([], null, "union-ci")).toBeNull();
+  });
+
+  test("a running lease whose own run has recorded its verdict reads as that verdict, another run's does not count", () => {
+    const running = lease({ status: "running", run_id: "r1" });
+    expect(commitStatusFrom([running], row({ run_id: "castci-r1" }), "union-ci")?.state).toBe("success");
+    expect(commitStatusFrom([running], row({ run_id: "castci-r0" }), "union-ci")?.state).toBe("pending");
+    expect(commitStatusFrom([running, lease({ status: "running", run_id: "r2" })], row({ run_id: "castci-r1" }), "union-ci")?.state).toBe("pending");
+  });
+
+  test("a stored run stands in for a lease when it is the commit's newer word", () => {
+    const infra = lease({ conclusion: "infra", run_id: "r1", lane: "linux", claimed_at: 5, updated_at: 10 });
+    const state = (leases: any[], over: Record<string, unknown>) => commitStatusFrom(leases, row({ run_id: "castci-byhand", started_at: 15, updated_at: 20, ...over }), "union-ci")?.state;
+    const going = { status: "in_progress", conclusion: undefined };
+    // A verdict outranks a lease that has none, whichever came first.
+    for (const conclusion of ["infra", "refused", "superseded by abc"]) {
+      expect(state([lease({ ...infra, conclusion })], {})).toBe("success");
+      expect(state([lease({ ...infra, conclusion })], { conclusion: "failure" })).toBe("failure");
+      expect(state([lease({ ...infra, conclusion })], { started_at: 1, updated_at: 2 })).toBe("success");
+    }
+    expect(state([infra], { run_id: "castci-r1" })).toBe("success");
+    // Between two verdicts the later run decides.
+    const passed = lease({ conclusion: "success", run_id: "r1", claimed_at: 5, updated_at: 10 });
+    expect(state([passed], { conclusion: "failure" })).toBe("failure");
+    expect(state([passed], { conclusion: "failure", started_at: 1 })).toBe("success");
+    // A run that judged nothing says nothing, one still going only when it is newer.
+    for (const l of [infra, passed]) expect(state([l], { conclusion: "infra" })).toBe(state([l], { ...going, updated_at: 5 }));
+    expect(state([infra], { conclusion: "infra" })).toBe("error");
+    expect(state([passed], { conclusion: "infra" })).toBe("success");
+    expect(state([infra], going)).toBe("pending");
+    // A commit queued after it waits for its run, and so does one the pool is running.
+    expect(state([lease({ status: "queued", queued_at: 10 })], {})).toBe("success");
+    expect(state([lease({ status: "queued", queued_at: 30 })], {})).toBe("pending");
+    expect(state([lease({ status: "running", run_id: "r2", claimed_at: 10 })], {})).toBe("pending");
+  });
+
+  test("a run by hand counts as the linux lane's when only darwin has a lease", () => {
+    const state = (darwin: string, conclusion: string) => commitStatusFrom([lease({ conclusion: darwin, run_id: "r2", lane: "darwin" })], row({ run_id: "castci-byhand", conclusion }), "union-ci")?.state;
+    expect(state("success", "failure")).toBe("failure");
+    expect(state("success", "success")).toBe("success");
+    expect(state("success", "infra")).toBe("success");
+    expect(state("infra", "success")).toBe("error");
+  });
+
+  test("a stored run never speaks for another lane", () => {
+    const darwin = lease({ conclusion: "infra", run_id: "r2", lane: "darwin", updated_at: 10 });
+    const linux = lease({ conclusion: "success", run_id: "r1", lane: "linux", updated_at: 10 });
+    for (const run_id of ["castci-r1", "castci-byhand"]) expect(commitStatusFrom([linux, darwin], row({ run_id, updated_at: 20 }), "union-ci")?.state).toBe("error");
   });
 
   test("a stored failure keeps the failed jobs' names on GitHub", () => {

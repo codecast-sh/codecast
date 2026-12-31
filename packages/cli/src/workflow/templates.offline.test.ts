@@ -2,6 +2,7 @@
 // so the routing on the task's ground fields, handoff, verdict and node JSON is
 // exercised without a daemon. The template's parse and station script tests
 // live in templates.test.ts.
+import { rowAfterKill } from "../test-helpers/stoppedRow";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
@@ -97,7 +98,7 @@ describe("line.cast offline run through the session path", () => {
       } else if (route === "/cli/inbox") {
         const id = body.session_ids[0];
         effects[stationOf[id]]?.();
-        out = { sessions: [{ id, work_state: "done", is_live: false }] };
+        out = { sessions: [rowAfterKill(calls, { id, work_state: "done", is_live: true, agent_status: "idle" })] };
       } else if (route === "/cli/sessions/state/get") {
         // Each read is a fresh pin, so a presenter the run went back to reads as answering again.
         out = { ok: true, status: pinnedStatus[stationOf[body.session]] ?? "done", state: pinned[stationOf[body.session]] ?? null, at: calls.length };

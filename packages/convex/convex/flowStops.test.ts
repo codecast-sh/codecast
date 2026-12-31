@@ -1,5 +1,5 @@
 // Run-stop incidents (pl-1146 piece 1): runs stopped by the shared pipeline on
-// different changes become one incident owned by @release, their tasks wait on
+// different changes become one incident owned by whoever's change broke it, their tasks wait on
 // it, and closing it resumes each run where it stopped. The graph is Union's
 // change shape, parsed from .cast text by the CLI's own parser: every segment
 // stop routes through its exit step to one generic `stopped` exit. Through the
@@ -71,6 +71,8 @@ async function world(o: { release?: boolean; lines?: boolean; incidents?: boolea
     const team = await ctx.db.insert("teams", { name: "Acme", created_at: T0, features: { line: o.lines !== false, org: true, run_incidents: o.incidents !== false } });
     await ctx.db.insert("team_memberships", { user_id: me, team_id: team, role: "member", joined_at: T0 });
     const ws = `team:${team}`;
+    // The machine the runs below ran on, reporting now: a close resumes a run only on a machine that is there.
+    await ctx.db.insert("devices", { user_id: me, device_id: "laptop", label: "laptop", display_name: "Ana's Mac", platform: "darwin", last_seen: Date.now() });
     const release = o.release === false ? null : await ctx.db.insert("org_roles", {
       name: "Release", handle: "release", host_user_id: me, team_id: team, scope: { project_ids: [], plan_ids: [] }, status: "active", created_at: T0, updated_at: T0,
     });
@@ -123,16 +125,17 @@ async function world(o: { release?: boolean; lines?: boolean; incidents?: boolea
     return rows[0]?.task_id ? ((await get(rows[0].task_id)) as any) : null;
   };
   /** Closes a task, then runs the resumes its close scheduled. */
+  const told = () => t.run(async (ctx: any) => (await ctx.db.query("pending_messages").collect()).filter((m: any) => m.content.includes("yours to clear")).map((m: any) => [String(m.conversation_id), m.content]));
   const close = async (taskId: any, status: "done" | "dropped" = "done") => {
     await t.run(async (ctx: any) => moveTaskStatus(ctx, await ctx.db.get(taskId), status, { actorUserId: ids.me }));
     await drain();
   };
-  return { t, ids: { ...ids, runs }, newRun, report, stopAt, redMain, resume, get, signals, cause, close, drain };
+  return { t, ids: { ...ids, runs }, newRun, report, stopAt, redMain, resume, get, signals, cause, close, drain, told };
 }
 
 describe("a pipeline stop shared by two changes is one incident", () => {
-  test("two runs on two tasks stopped by red main: one cause, @release holds it, both tasks wait on it, each resumes at the station that failed", async () => {
-    const { t, ids, redMain, report, get, signals, cause } = await world();
+  test("two runs on two tasks stopped by red main: one cause, the first change stopped holds it (never @release), both tasks wait on it, each resumes at the station that failed", async () => {
+    const { told, t, ids, redMain, report, get, signals, cause } = await world();
     await redMain(ids.runs[0], "main CI stayed red on 4f2a9c1 for 4h");
     const first: any = await get(ids.runs[0]);
     // Not the segment's exit step (land__red_main), which only echoes the exit and fails again.
@@ -149,12 +152,13 @@ describe("a pipeline stop shared by two changes is one incident", () => {
     const second: any = await get(ids.runs[1]);
     expect(second.stop_fingerprint).toBe(first.stop_fingerprint);
     const incident = await cause(ids.runs[1]);
-    expect(incident.assignee).toBe(String(ids.release));
+    expect(incident.assignee).toBe(String(ids.me));
+    expect(await told()).toEqual([[String(ids.conv), expect.stringContaining(`${incident.short_id} "main_red on 2 changes" stops other changes, and it is yours to clear.`)]]);
     expect(incident.cause.signal_count).toBe(2);
     expect((await signals(first.stop_fingerprint)).map((r: any) => String(r.task_id))).toEqual([String(incident._id), String(incident._id)]);
     for (const r of ids.runs.slice(0, 2)) expect(String(((await get(r)) as any).incident_task_id)).toBe(String(incident._id));
     for (const task of ids.tasks.slice(0, 2)) expect(((await get(task)) as any).blocked_by).toEqual([incident.short_id]);
-    // @release's, never fix work: Ground does not ground it, and the role's line does not start a hand on it, even
+    // Its owner's, never fix work: Ground does not ground it, and the role's line does not start a hand on it, even
     // filed under a project the role looks after.
     expect(isUngroundedCause(incident)).toBe(false);
     const role = await t.run(async (ctx: any) => {
@@ -218,7 +222,7 @@ describe("a pipeline stop shared by two changes is one incident", () => {
     await redMain(ids.runs[1], log);
     const incident = await cause(ids.runs[1]);
     // Not the station it resumes at, no station output, and not the exit's label (free text in a flow file): the title
-    // reaches @release's session (announceAssignment).
+    // reaches its owner's session (handIncident).
     expect(incident.title).toBe("main_red on 2 changes");
     expect(incident.description).toContain("FAIL web/inbox.test.tsx");
     // The whole stop text stays on the signal.
@@ -288,7 +292,7 @@ describe("a pipeline stop shared by two changes is one incident", () => {
     await redMain(ids.runs[0]);
     await redMain(ids.runs[1]);
     const incident = await cause(ids.runs[1]);
-    // @release set the cause blocked by its fix, ct-903; the fix's run then hits red main too.
+    // Its owner set the cause blocked by its fix, ct-903; the fix's run then hits red main too.
     await t.run(async (ctx: any) => addDepCore(ctx, ids.me, { short_id: incident.short_id, blocked_by: "ct-903" }));
     await redMain(ids.runs[2]);
     // The edge back would close a loop: had it thrown, the whole filing would roll back and leave no stop fields.
@@ -325,47 +329,139 @@ describe("a pipeline stop shared by two changes is one incident", () => {
     expect(await t.run((ctx: any) => ctx.db.query("signals").collect())).toEqual([]);
   });
 
-  test("the cause is handed to @release by its own owner, not by whichever stopped run read first", async () => {
-    const { t, ids, report, drain, redMain, cause } = await world({ release: false });
-    await redMain(ids.runs[0]);
-    await redMain(ids.runs[1]);
-    const incident = await cause(ids.runs[1]);
-    expect(incident.assignee).toBeUndefined();
-    // @release appears, then a teammate's run stops the same way: the newest stop, so the first run read. Its runner
-    // reports as Ana's token, and the run is Bo's by the time its stop is filed.
-    const { bo, release } = await t.run(async (ctx: any) => {
-      const bo = await ctx.db.insert("users", { name: "Bo" });
-      await ctx.db.insert("team_memberships", { user_id: bo, team_id: ids.team, role: "member", joined_at: T0 });
-      const release = await ctx.db.insert("org_roles", { name: "Release", handle: "release", host_user_id: ids.me, team_id: ids.team, scope: { project_ids: [], plan_ids: [] }, status: "active", created_at: T0, updated_at: T0 });
-      return { bo, release };
+  /** Bo, whose commit CI judged broke main, with a session that made it. */
+  const culprit = (t: any, ids: any, o: { exact?: boolean; pushedBy?: string } = {}) => t.run(async (ctx: any) => {
+    const bo = await ctx.db.insert("users", { name: "Bo", github_username: "bo" });
+    await ctx.db.insert("team_memberships", { user_id: bo, team_id: ids.team, role: "member", joined_at: T0 });
+    const conv = await ctx.db.insert("conversations", { user_id: bo, team_id: ids.team, agent_type: "claude_code", session_id: "sess-bo", status: "active", message_count: 1, started_at: T0, updated_at: T0, is_private: false, team_visibility: "full" });
+    const sha = "b".repeat(40);
+    await ctx.db.insert("commits", { sha, message: `Break CI\n\nCodecast-Session: ${conv}`, author_name: "Bo", author_email: "bo@x", author_login: "bo", pushed_by: o.pushedBy ?? "bo", timestamp: T0, main_at: T0, files_changed: 1, insertions: 1, deletions: 0, repository: "acme/app", team_id: ids.team, branch: "main" });
+    await ctx.db.insert("main_reds", {
+      workspace: ids.ws, team_id: ids.team, repository: "acme/app", jobs: [], newest_red_seq: 1, status: "red", seen_at: T0, created_at: T0, updated_at: T0,
+      payload: { repo: "acme/app", branch: "main", culprit_sha: sha, culprit_exact: o.exact !== false, candidates: ["c".repeat(40), sha], culprit_subject: null, culprit_author: null, culprit_session: null, culprit_run: null, culprit_task: null, red_shas: [sha], first_red_at: T0, ci_run_url: null, reran: false, failing: [] },
     });
-    const bos = ids.runs[2];
-    for (const [node, status] of [["land__pr", "completed"], ["land__ci", "failed"], ["land__wait_main", "failed"], ["land__red_main", "failed"]] as const) {
-      await report(bos, { current_node_id: node, node_id: node, node_status: "running" });
-      await report(bos, { current_node_id: node, node_id: node, node_status: status, outcome: status === "failed" ? "failure" : "success" });
-    }
-    await report(bos, { current_node_id: "stopped", node_id: "stopped", node_status: "failed", run_status: "failed", fail_reason: "Stopped: main stayed red" });
-    await t.run((ctx: any) => ctx.db.patch(bos, { user_id: bo }));
-    await drain();
-    const handed: any[] = await t.run((ctx: any) => ctx.db.query("task_history").collect());
-    const hand = handed.filter((h) => String(h.task_id) === String(incident._id) && h.field === "assignee");
-    expect(hand.map((h) => [h.new_value, String(h.user_id)])).toEqual([[String(release), String(incident.user_id)]]);
-    expect(String(incident.user_id)).not.toBe(String(bo));
+    return { bo, conv };
   });
 
-  test("@release is found from the team the cause is routed to, not from its access key", async () => {
-    const { t, ids, redMain, cause } = await world({ release: false });
+  for (const exact of [true, false]) {
+    test(`a red main goes to the session of the ${exact ? "commit judged its culprit" : "newest candidate codecast knows"}, not to a change it stopped`, async () => {
+      const { t, ids, redMain, cause, told } = await world();
+      const { bo, conv } = await culprit(t, ids, { exact });
+      await redMain(ids.runs[0]);
+      await redMain(ids.runs[1]);
+      const incident = await cause(ids.runs[1]);
+      expect(incident.assignee).toBe(String(bo));
+      expect((await told()).map((m: any) => m[0])).toEqual([String(conv)]);
+      // Codecast's own act, in no person's name.
+      const hand = (await t.run((ctx: any) => ctx.db.query("task_history").collect())).filter((h: any) => String(h.task_id) === String(incident._id) && h.field === "assignee");
+      expect(hand.map((h: any) => [h.new_value, h.actor_type, h.user_id])).toEqual([[String(bo), "system", undefined]]);
+      // A third change stopped the same way tells nobody again.
+      await redMain(ids.runs[2]);
+      expect(await told()).toHaveLength(1);
+    });
+  }
+
+  test("a culprit whose session may not be told (someone else pushed the commit) is told themselves", async () => {
+    const { t, ids, redMain, cause, told } = await world();
+    const { bo } = await culprit(t, ids, { pushedBy: "ana" });
+    await redMain(ids.runs[0]);
+    await redMain(ids.runs[1]);
+    expect((await cause(ids.runs[1])).assignee).toBe(String(bo));
+    expect(await told()).toEqual([]);
+    const notes = await t.run((ctx: any) => ctx.db.query("notifications").collect());
+    expect(notes.filter((n: any) => n.type === "task_assigned").map((n: any) => String(n.recipient_user_id))).toEqual([String(bo)]);
+  });
+
+  test("a cause only its owner can read is never handed to a teammate, even the first one stopped", async () => {
+    const { t, ids, redMain, cause } = await world();
     await redMain(ids.runs[0]);
     await redMain(ids.runs[1]);
     const incident = await cause(ids.runs[1]);
-    expect(incident.assignee).toBeUndefined();
-    // Routed to the team, readable only by its owner; the team's @release appears.
-    const release = await t.run(async (ctx: any) => {
-      await ctx.db.patch(incident._id, { workspace: `user:${ids.me}` });
-      return ctx.db.insert("org_roles", { name: "Release", handle: "release", host_user_id: ids.me, team_id: ids.team, scope: { project_ids: [], plan_ids: [] }, status: "active", created_at: T0, updated_at: T0 });
+    await t.run(async (ctx: any) => {
+      const bo = await ctx.db.insert("users", { name: "Bo" });
+      await ctx.db.insert("team_memberships", { user_id: bo, team_id: ids.team, role: "member", joined_at: T0 });
+      for (const task of ids.tasks.slice(0, 2)) await ctx.db.patch(task, { workspace: `user:${ids.me}` });
+      for (const s of await ctx.db.query("signals").collect()) await ctx.db.patch(s._id, { workspace: `user:${ids.me}` });
+      await ctx.db.patch(ids.runs[0], { user_id: bo });
+      await ctx.db.patch(incident._id, { workspace: `user:${ids.me}`, assignee: undefined });
     });
     expect(await t.run((ctx: any) => openIncidentIfShared(ctx, incident._id, Date.now()))).toBe(true);
-    expect(((await t.run((ctx: any) => ctx.db.get(incident._id))) as any).assignee).toBe(String(release));
+    expect(((await t.run((ctx: any) => ctx.db.get(incident._id))) as any).assignee).toBe(String(ids.me));
+  });
+
+  test("an incident still with the retired @release goes to its owner at the next stop; one a person reassigned stays theirs", async () => {
+    const { t, ids, redMain, cause, get, told } = await world();
+    await redMain(ids.runs[0]);
+    await redMain(ids.runs[1]);
+    const incident = await cause(ids.runs[1]);
+    await t.run(async (ctx: any) => {
+      for (const m of await ctx.db.query("pending_messages").collect()) await ctx.db.delete(m._id);
+      await ctx.db.patch(ids.release, { status: "retired" });
+      await ctx.db.patch(incident._id, { assignee: String(ids.release) });
+    });
+    await redMain(ids.runs[2]);
+    expect(((await get(incident._id)) as any).assignee).toBe(String(ids.me));
+    expect(await told()).toHaveLength(1);
+
+    const bo = await t.run(async (ctx: any) => {
+      const bo = await ctx.db.insert("users", { name: "Bo" });
+      await ctx.db.patch(incident._id, { assignee: String(bo) });
+      return bo;
+    });
+    expect(await t.run((ctx: any) => openIncidentIfShared(ctx, incident._id, Date.now()))).toBe(true);
+    expect(((await get(incident._id)) as any).assignee).toBe(String(bo));
+    expect(await told()).toHaveLength(1);
+  });
+
+  test("the hourly pass hands on an existing incident still with a retired @release, with no new stop, once; a person's and other work stay", async () => {
+    const { t, ids, redMain, resume, cause, get, told, drain } = await world();
+    await redMain(ids.runs[0]);
+    await redMain(ids.runs[1]);
+    const incident = await cause(ids.runs[1]);
+    const pass = async () => {
+      await t.mutation(anyApi.flowStops.handOnReleaseIncidents, {});
+      // Pass, page, incident: each schedules the next.
+      for (let i = 0; i < 4; i++) await drain();
+    };
+    const backToRelease = () => t.run(async (ctx: any) => {
+      for (const m of await ctx.db.query("pending_messages").collect()) await ctx.db.delete(m._id);
+      await ctx.db.patch(incident._id, { assignee: String(ids.release) });
+    });
+    const stops = () => t.run(async (ctx: any) => (await ctx.db.query("signals").collect()).length);
+    const before = await stops();
+    await backToRelease();
+    const later = await t.run(async (ctx: any) => {
+      await ctx.db.patch(ids.release, { status: "retired" });
+      await ctx.db.patch(ids.tasks[2], { assignee: String(ids.release) });
+      // More of the role's own work than one page holds, then an incident past it.
+      for (let i = 0; i < 60; i++) await ctx.db.insert("tasks", { user_id: ids.me, team_id: ids.team, workspace: ids.ws, short_id: `ct-old${i}`, title: "Old", status: incident.status, task_type: "task", priority: "medium", source: "human", assignee: String(ids.release), created_at: T0, updated_at: T0 });
+      const { _id, _creationTime, ...row } = await ctx.db.get(incident._id);
+      return ctx.db.insert("tasks", { ...row, short_id: "ct-later" });
+    });
+    await pass();
+    expect(((await get(later)) as any).assignee).toBe(String(incident.user_id));
+    expect(((await get(incident._id)) as any).assignee).toBe(String(ids.me));
+    expect((await told()).map((m: any) => m[0])).toEqual([String(ids.conv)]);
+    expect(await stops()).toBe(before);
+    // Only incidents move, and what they hold is as it was.
+    expect(((await get(ids.tasks[2])) as any).assignee).toBe(String(ids.release));
+    for (const r of ids.runs.slice(0, 2)) expect(String(((await get(r)) as any).incident_task_id)).toBe(String(incident._id));
+    const history = () => t.run(async (ctx: any) => (await ctx.db.query("task_history").collect()).length);
+    const rows = await history();
+    await pass();
+    expect(await history()).toBe(rows);
+    expect(await told()).toHaveLength(1);
+
+    const bo = await t.run((ctx: any) => ctx.db.insert("users", { name: "Bo" }));
+    await t.run((ctx: any) => ctx.db.patch(incident._id, { assignee: String(bo) }));
+    await pass();
+    expect(((await get(incident._id)) as any).assignee).toBe(String(bo));
+
+    // No run left stopped by it: the person it was filed under.
+    await backToRelease();
+    for (const r of ids.runs.slice(0, 2)) await resume(r);
+    await pass();
+    expect(((await get(incident._id)) as any).assignee).toBe(String(incident.user_id));
   });
 
   test("a held stop over a day old stays held when the incident opens: only live stops join it", async () => {
@@ -405,14 +501,14 @@ describe("a pipeline stop shared by two changes is one incident", () => {
     expect(String(((await get(ids.runs[0])) as any).incident_task_id)).toBe(String(incident._id));
   });
 
-  test("a repeat stop changes nothing more, and with no @release the incident still blocks", async () => {
+  test("a repeat stop changes nothing more, and the incident still blocks", async () => {
     const { ids, redMain, resume, get, cause } = await world({ release: false });
     await redMain(ids.runs[0]);
     await redMain(ids.runs[1]);
     await resume(ids.runs[1]);
     await redMain(ids.runs[1]);
     const c = await cause(ids.runs[1]);
-    expect(c.assignee).toBeUndefined();
+    expect(c.assignee).toBe(String(ids.me));
     for (const task of ids.tasks.slice(0, 2)) expect(((await get(task)) as any).blocked_by).toEqual([c.short_id]);
   });
 });
@@ -556,6 +652,100 @@ describe("closing an incident", () => {
     expect(await t.run(async (ctx: any) => heldByIncident(ctx, await ctx.db.get(ids.runs[0])))).toBe(false);
     expect(await t.run(async (ctx: any) => heldByIncident(ctx, await ctx.db.get(ids.runs[1])))).toBe(true);
     expect((await t.run((ctx: any) => openFlowStopIncidents(ctx, ids.ws))).map((i) => [i.short_id, i.runs.map((r) => r.task_short_id)])).toEqual([["ct-901", ["ct-902"]]]);
+  });
+});
+
+describe("closing an incident leaves a run that cannot go on failed, and says why", () => {
+  const PR = { repository: "acme/app", number: 5528, first_head_sha: "a".repeat(40), head_sha: "a".repeat(40), at: T0 };
+  /** Two runs held by one incident; the first carries `run` and, when given, its pull request's row in `state`. */
+  async function held(o: { run?: Record<string, unknown>; state?: "open" | "closed" | "merged" } = {}) {
+    const w = await world();
+    if (o.run) await w.t.run((ctx: any) => ctx.db.patch(w.ids.runs[0], o.run));
+    if (o.state) await w.t.run((ctx: any) => ctx.db.insert("pull_requests", {
+      team_id: w.ids.team, github_pr_id: 1, repository: "acme/app", number: 5528, title: "Refresh", body: "", state: o.state, author_github_username: "ana", linked_session_ids: [], created_at: T0, updated_at: T0,
+    }));
+    await w.redMain(w.ids.runs[0]);
+    await w.redMain(w.ids.runs[1]);
+    const incident = await w.cause(w.ids.runs[0]);
+    const notes = (task: any) => w.t.run(async (ctx: any) => (await ctx.db.query("task_comments").withIndex("by_task_id", (q: any) => q.eq("task_id", task)).collect()).map((c: any) => c.text).filter((x: string) => x.startsWith("Not resumed")));
+    const sent = () => w.t.run(async (ctx: any) => (await ctx.db.query("daemon_commands").collect()).filter((c: any) => c.command === "run_workflow").map((c: any) => JSON.parse(c.args).workflow_run_id));
+    return { ...w, incident, notes, sent };
+  }
+
+  test("its machine is offline: no command waits for it, and the run does not read running", async () => {
+    const { t, ids, incident, close, get, notes, sent } = await held();
+    await t.run(async (ctx: any) => { for (const d of await ctx.db.query("devices").collect()) await ctx.db.patch(d._id, { last_seen: Date.now() - 10 * 60_000 }); });
+    await close(incident._id);
+    expect(await get(ids.runs[0])).toMatchObject({ status: "failed", fail_reason: expect.stringContaining("Stopped: ") });
+    expect(await sent()).toEqual([]);
+    expect(await notes(ids.tasks[0])).toEqual([`Not resumed when ${incident.short_id} closed: Ana's Mac, the machine it ran on, is offline. The run stays failed. Once it is back: \`cast workflow resume ct-901 --at land__wait_main\`.`]);
+  });
+
+  test("its machine was removed from the account: the same", async () => {
+    const { t, ids, incident, close, get, notes } = await held();
+    await t.run(async (ctx: any) => { for (const d of await ctx.db.query("devices").collect()) await ctx.db.delete(d._id); });
+    await close(incident._id);
+    expect(((await get(ids.runs[0])) as any).status).toBe("failed");
+    expect(await notes(ids.tasks[0])).toHaveLength(1);
+  });
+
+  test("ct-104339: its pull request was closed, so it stays failed; the run beside it resumes", async () => {
+    const { ids, incident, close, get, notes, sent } = await held({ run: { pr: PR }, state: "closed" });
+    await close(incident._id);
+    expect(((await get(ids.runs[0])) as any).status).toBe("failed");
+    expect(await notes(ids.tasks[0])).toEqual([`Not resumed when ${incident.short_id} closed: its pull request acme/app#5528 is closed. The run stays failed. If the change is still wanted, start a new run.`]);
+    expect(((await get(ids.runs[1])) as any).status).toBe("running");
+    expect(await sent()).toEqual([String(ids.runs[1])]);
+    expect(await notes(ids.tasks[1])).toEqual([]);
+  });
+
+  test("a line's run on a machine that is away is still queued, as the line's sweep resumes it once the machine is back; a removed machine never comes back", async () => {
+    for (const [change, queued] of [[(ctx: any, d: any) => ctx.db.patch(d._id, { last_seen: Date.now() - 3 * 60_000 }), true], [(ctx: any, d: any) => ctx.db.delete(d._id), false]] as const) {
+      const { t, ids, redMain, incident, close, get, notes } = await held();
+      await redMain(ids.runs[2]);
+      await t.run(async (ctx: any) => { for (const d of await ctx.db.query("devices").collect()) await change(ctx, d); });
+      await close(incident._id);
+      const run: any = await get(ids.runs[2]);
+      expect(run.status).toBe("failed");
+      expect(run.resume_queued?.at).toBe(queued ? "land__wait_main" : undefined);
+      expect(await notes(ids.tasks[2])).toHaveLength(queued ? 0 : 1);
+    }
+  });
+
+  test("an open pull request resumes, and so does a merged one: a run whose own merge could not be recorded stops at a failed deploy with no merge on its row", async () => {
+    for (const state of ["open", "merged"] as const) {
+      const { ids, incident, close, get, notes } = await held({ run: { pr: PR }, state });
+      await close(incident._id);
+      expect([state, ((await get(ids.runs[0])) as any).status, await notes(ids.tasks[0])]).toEqual([state, "running", []]);
+    }
+  });
+
+  test("a pull request codecast holds no row of: the run resumes, and its machine is told to look", async () => {
+    const { t, ids, incident, close, get } = await held({ run: { pr: PR } });
+    await close(incident._id);
+    expect(((await get(ids.runs[0])) as any).status).toBe("running");
+    const told = async (run: any) => ((await t.mutation(api.workflow_runs.getForDaemon, { api_token: TOKEN, run_id: run })) as any).run.pr_unseen;
+    expect(await told(ids.runs[0])).toBe(true);
+    expect(await told(ids.runs[1])).toBeUndefined();
+  });
+
+  test("an incident reopened and closed again says it once", async () => {
+    const { t, ids, incident, close, notes } = await held({ run: { pr: PR }, state: "closed" });
+    await close(incident._id);
+    await t.run(async (ctx: any) => moveTaskStatus(ctx, await ctx.db.get(incident._id), "in_progress", { actorUserId: ids.me }));
+    await close(incident._id);
+    expect(await notes(ids.tasks[0])).toHaveLength(1);
+  });
+
+  test("its checkout is gone, which only its machine sees: the machine's refusal fails the run again and the task says so", async () => {
+    const { t, ids, incident, close, get, report, drain } = await held();
+    await close(incident._id);
+    expect(((await get(ids.runs[0])) as any).status).toBe("running");
+    await report(ids.runs[0], { current_node_id: "land__wait_main", run_status: "failed", fail_reason: "cannot resume on this machine: its checkout /w/cs-1 is gone" });
+    await drain();
+    expect(((await get(ids.runs[0])) as any).status).toBe("failed");
+    const said = await t.run(async (ctx: any) => (await ctx.db.query("task_comments").withIndex("by_task_id", (q: any) => q.eq("task_id", ids.tasks[0])).collect()).map((c: any) => c.text));
+    expect(said.filter((x: string) => x.includes("the checkout the run ran from is gone"))).toHaveLength(1);
   });
 });
 

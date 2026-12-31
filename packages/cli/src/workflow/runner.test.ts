@@ -1,4 +1,5 @@
-import { describe, test, expect, beforeEach, afterEach, setSystemTime } from "bun:test";
+import { describe, test, expect, beforeEach, afterEach, setSystemTime, spyOn } from "bun:test";
+import { rowAfterKill } from "../test-helpers/stoppedRow";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
@@ -408,82 +409,6 @@ describe("workflow/runner (gate payload)", () => {
   });
 });
 
-// ── Node fidelity (the-line.md L8) ───────────────────────────────────────────
-
-describe("workflow/graphToPushPayload", () => {
-  test("the push payload carries definition, reviewer, timeout, temperature, doc and category", () => {
-    const g = parseWorkflowSource(`digraph g {
-      start  [shape=Mdiamond]
-      impl   [label="Implement", prompt="do it", definition="coder", timeout=30, temperature=0.2, max_visits=2]
-      review [label="Review", prompt="check it", reviewer=true]
-      gate   [shape=hexagon, asker=review, prompt="Ship?", category="review"]
-      exit   [shape=Msquare]
-      start -> impl -> review -> gate
-      gate -> exit [label="[A] Approve :: ships"]
-    }`);
-    const { nodes, edges } = graphToPushPayload(g);
-    const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
-    expect(byId.impl).toMatchObject({ definition: "coder", timeout: 30, temperature: 0.2, max_visits: 2, prompt: "do it" });
-    expect(byId.review).toMatchObject({ reviewer: true });
-    expect(byId.gate).toMatchObject({ asker: "review", category: "review" });
-    expect(byId.start.definition).toBeUndefined();
-    expect(edges.find((e) => e.from === "gate")).toEqual({ from: "gate", to: "exit", label: "[A] Approve :: ships" });
-  });
-
-  test("a station that parks says so in the push payload, and no other station does", () => {
-    const g = parseWorkflowSource(`digraph g {
-      start  [shape=Mdiamond]
-      wallet [label="Wallet", shape=parallelogram, script="true", parks=true]
-      exit   [shape=Msquare]
-      start -> wallet -> exit
-    }`);
-    const byId = Object.fromEntries(graphToPushPayload(g).nodes.map((n) => [n.id, n]));
-    expect(byId.wallet).toMatchObject({ parks: true });
-    expect("parks" in byId.start).toBe(false);
-  });
-
-  test("a parking station's room reaches the push payload, the graph convex stores and reads", () => {
-    const g = parseWorkflowSource(`digraph g {
-      start [shape=Mdiamond]
-      queue [label="Queue", shape=parallelogram, script="true", parks=true, room=8]
-      odd   [label="Odd", shape=parallelogram, script="true", parks=true, room=0]
-      exit  [shape=Msquare]
-      start -> queue -> odd -> exit
-    }`);
-    const byId = Object.fromEntries(graphToPushPayload(g).nodes.map((n) => [n.id, n]));
-    expect(byId.queue).toMatchObject({ parks: true, room: 8 });
-    expect("room" in byId.odd).toBe(false);
-    expect("room" in byId.start).toBe(false);
-  });
-
-  test("the push payload carries the graph stack, and omits it when the graph has none", () => {
-    const withStack = parseWorkflowSource(`digraph g {
-      graph [stack="Release gates"]
-      start [shape=Mdiamond]
-      exit  [shape=Msquare]
-      start -> exit
-    }`);
-    expect(graphToPushPayload(withStack).stack).toBe("Release gates");
-    const without = parseWorkflowSource(`digraph g { start [shape=Mdiamond]; exit [shape=Msquare]; start -> exit }`);
-    expect("stack" in graphToPushPayload(without)).toBe(false);
-  });
-
-  test("every workflow push in the CLI goes through graphToPushPayload", () => {
-    // A push serializes its graph itself, or through filePushBody, which does.
-    const count = (src: string, s: string) => src.split(s).length - 1;
-    expect(count(fs.readFileSync(path.resolve(__dirname, "filePush.ts"), "utf-8"), "graphToPushPayload(graph)")).toBe(1);
-    let total = 0;
-    for (const file of ["../index.ts", "../flowVersionsCommand.ts"]) {
-      const src = fs.readFileSync(path.resolve(__dirname, file), "utf-8");
-      const pushes = count(src, "/cli/workflows/upsert");
-      total += pushes;
-      expect(count(src, "graphToPushPayload(graph)") + count(src, "filePushBody(")).toBe(pushes);
-      expect(src).not.toContain("...(n.goal_gate !== undefined ? { goal_gate: n.goal_gate } : {})");
-    }
-    expect(total).toBeGreaterThanOrEqual(3);
-  });
-});
-
 // ── plan-to-polish workflow file ──────────────────────────────────────────────
 
 describe("plan-to-polish workflow (file parse + dry-run)", () => {
@@ -806,6 +731,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
   let origFetch: typeof fetch;
   let calls: Array<{ route: string; body: any }>;
   let pinned: { state: string; status: string; result?: string | null };
+  let decisionReads: Array<Array<{ blocking: boolean; status: string; silent?: boolean; trial?: boolean; resolved_at?: number }>>;
   let pinnedReads: Array<typeof pinned>;
   let workState: string;
   let inboxReads: Array<{ id: string; work_state: string; is_live: boolean }>;
@@ -820,6 +746,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     pinned = { state: "Grounded ct-9", status: "done" };
     workState = "needs_input";
     inboxReads = [];
+    decisionReads = [];
     pinnedReads = [];
     globalThis.fetch = (async (url: any, init: any) => {
       const route = String(url).replace(/^https?:\/\/[^/]+/, "");
@@ -829,7 +756,10 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
       if (route === "/cli/spawn") return reply({ conversation_id: "conv_hand", short_id: "jx7hand" });
       if (route === "/cli/inbox") {
         const next = inboxReads.shift();
-        return reply({ sessions: [next ?? { id: "conv_hand", work_state: workState, is_live: false }] });
+        return reply({ sessions: [rowAfterKill(calls, next ?? { id: "conv_hand", work_state: workState, is_live: true, agent_status: "idle" } as any)] });
+      }
+      if (route === "/cli/decide" && body.action === "ls" && body.session_id === "conv_hand") {
+        return reply({ decisions: decisionReads.shift() ?? [] });
       }
       if (route === "/cli/sessions/state/get") return reply(pinnedReads.shift() ?? pinned);
       if (route === "/cli/workflow-runs/poll-gate") return reply(gateReply);
@@ -854,7 +784,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     decide -> ship [label="[S] Ship"]
     ship -> exit
   }`);
-  const run = () => runWorkflow(graph(), { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as RunOptions);
+  const run = (flow = graph(), over: Partial<RunOptions> = {}) => runWorkflow(flow, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, ...over } as RunOptions);
 
   test("a spawn that lost a write race on every server retry is sent again, and the station runs", async () => {
     const inner = globalThis.fetch;
@@ -895,14 +825,18 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     const spawn = calls.find(c => c.route === "/cli/spawn")!;
     expect(spawn.body.parent_session).toBe("conv_run");
     expect(spawn.body.title).toBe("Ground");
-    expect(stationTitle({ id: "prove", label: "Prove" }, { task_id: "ct-9" })).toBe("Prove · ct-9");
+    expect(stationTitle({ id: "prove", label: "Prove" }, { task_id: "ct-9" })).toBe("Prove");
+    expect(stationTitle({ id: "prove", label: "Prove" }, { task_id: "ct-9", task_title: "Graded sims hidden\nby world runs" })).toBe("Prove · Graded sims hidden by world runs");
+    expect(stationTitle({ id: "prove", label: "Prove" }, { plan_id: "pl-3", goal: "Match advisors" })).toBe("Prove · Match advisors");
+    expect(stationTitle({ id: "prove", label: "Prove" }, { plan_id: "pl-3", plan_title: "Advisor matching" })).toBe("Prove · Advisor matching");
+    expect(stationTitle({ id: "prove", label: "Prove" }, { plan_id: "pl-3", plan_title: "Advisor matching", goal: "Take the plan to done" })).toBe("Prove · Advisor matching");
     expect(stationTitle({ id: "prove", label: "" }, {})).toBe("prove");
     // The presenting station is named by its problem: its title is what a person meets in the decision's chat and page.
     expect(stationTitle({ id: "present", label: "Present" }, { task_id: "ct-9", task_title: "Graded sims hidden\nby world runs" }, true)).toBe("Graded sims hidden by world runs");
-    expect(stationTitle({ id: "present", label: "Present" }, { task_id: "ct-9" }, true)).toBe("Present · ct-9");
+    expect(stationTitle({ id: "present", label: "Present" }, { task_id: "ct-9" }, true)).toBe("Present");
     // A named task names the station a person talks the fix over with.
     expect(stationTitle({ id: "present", label: "Present" }, { task_id: "ct-9", task_title: "Bankers, lawyers and accountants are only ever matched to each other", task_name: "Advisor matching" }, true)).toBe("Advisor matching");
-    expect(stationTitle({ id: "prove", label: "Prove" }, { task_id: "ct-9", task_name: "Advisor matching" })).toBe("Prove · ct-9");
+    expect(stationTitle({ id: "prove", label: "Prove" }, { task_id: "ct-9", task_name: "Advisor matching" })).toBe("Prove · Advisor matching");
   }, 30000);
 
   test("a live hand that reads needs input once, then works on, is not taken as settled", async () => {
@@ -916,7 +850,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
   }, 30000);
 
   test("a live hand that stays on needs input settles on the second read", async () => {
-    const live = (work_state: string) => ({ id: "conv_hand", work_state, is_live: true });
+    const live = (work_state: string) => ({ id: "conv_hand", work_state, is_live: true, agent_status: "idle" });
     inboxReads = [live("needs_input"), live("needs_input")];
     workState = "working";
     expect(await run()).toBe("completed");
@@ -925,7 +859,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
 
   // Oct 26: restarted outside the daemon, a hand's statuses were refused and its row read needs input while it worked.
   test("a hand whose transcript is still growing is at work, whatever its status reads", async () => {
-    const asking = (message_count: number) => ({ id: "conv_hand", work_state: "needs_input", is_live: true, message_count });
+    const asking = (message_count: number) => ({ id: "conv_hand", work_state: "needs_input", is_live: true, agent_status: "idle", message_count });
     inboxReads = [asking(4), asking(6), asking(9), asking(9)];
     workState = "working";
     expect(await run()).toBe("completed");
@@ -943,6 +877,53 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     expect(await run()).toBe("completed");
     expect(calls.filter(c => c.route === "/cli/inbox").length).toBe(4);
   }, 30000);
+
+  test("advisory, silent and withdrawn cards leave the station free to finish", async () => {
+    pinned = { state: "", status: "" };
+    workState = "done";
+    decisionReads = [[
+      { status: "pending", blocking: false },
+      { status: "pending", blocking: true, silent: true },
+      { status: "pending", blocking: true, trial: true },
+      { status: "withdrawn", blocking: true },
+    ]];
+    expect(await run()).toBe("completed");
+    expect(decisionReads).toHaveLength(0);
+    expect(calls.filter(c => c.route === "/cli/inbox")).toHaveLength(1);
+  }, 60000);
+
+  for (const [work_state, status] of [["done", "dormant"], ["done", null], ["dormant", null], ["dormant", "dormant"]] as const) {
+    test(`a blocking card outlives the station limit on a ${work_state} row with ${status ?? "no"} pin`, async () => {
+      const flow = graph();
+      flow.nodes.get("ground")!.timeout = 3;
+      const row = { id: "conv_hand", work_state, is_live: false, agent_status: "hibernated" };
+      inboxReads = [row, row];
+      pinnedReads = Array(2).fill({ state: null, status });
+      decisionReads = Array(2).fill([{ status: "pending", blocking: true }]);
+      // Six seconds pass between the first two polls while the person has the card.
+      const timer = spyOn(performance, "now").mockImplementation(() => inboxReads.length ? 0 : 6000);
+      try {
+        expect(await run(flow)).toBe("completed");
+        expect(decisionReads).toHaveLength(0);
+      } finally {
+        timer.mockRestore();
+      }
+    }, 60000);
+  }
+
+  test("an unpinned station waits through its blocking card and the wake after the answer", async () => {
+    workState = "done";
+    const parked = { id: "conv_hand", session_id: "sdk-hand", work_state: "done", is_live: false, agent_status: "hibernated" };
+    inboxReads = [parked, parked, parked, parked];
+    pinnedReads = Array(4).fill({ state: null, status: null });
+    decisionReads = ["checking", "pending", "answered", "answered"].map(status => [
+      { blocking: true, status, resolved_at: status === "answered" ? Date.now() : undefined },
+    ]);
+    expect(await run()).toBe("completed");
+    expect(inboxReads).toHaveLength(0);
+    expect(decisionReads).toHaveLength(0);
+    expect(calls.filter(c => c.route === "/cli/inbox")).toHaveLength(5);
+  }, 60000);
 
   test("a hand that pinned dormant is not taken as settled until it pins its answer", async () => {
     // ct-59998, 2026-10-16: the Implement hand committed its fix, started a
@@ -1026,7 +1007,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 0 } as any];
     expect(await run()).toBe("failed");
     expect(handEnded("failed")).toBe(true);
-    expect(calls.some(c => c.route === "/cli/workflow-runs/poll-gate")).toBe(false);
+    expect(calls.some(c => c.route === "/cli/workflow-runs/gate")).toBe(false);
   }, 30000);
 
   test("a hand whose start failed fails the station with the error, not at the node's timeout", async () => {
@@ -1055,10 +1036,21 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     // The Mac mini's line runs, 2026-10-14: every station answered "Not logged
     // in", settled as a pass, and the run routed on the task's old fields.
     pinned = { state: "", status: "" };
-    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 2, blocked_on: "auth" } as any];
-    expect(await run()).toBe("failed");
-    expect(calls.some(c => c.route === "/cli/workflow-runs/poll-gate")).toBe(false);
+    inboxReads = Array(4).fill({ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 2, blocked_on: "auth" } as any);
+    expect(await run(undefined, { handLimitMs: 0 })).toBe("failed"); // its other agent is signed out too
+    expect(calls.some(c => c.route === "/cli/workflow-runs/gate")).toBe(false);
     expect(cap.logs.some(l => l.includes("jx7hand stopped on an auth error"))).toBe(true);
+  }, 30000);
+
+  test("a hand signed out on both agents fails the station though a progress pin still stands; its done pin is an answer", async () => {
+    const signedOut = () => Array(4).fill({ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 2, blocked_on: "auth" } as any);
+    pinned = { state: "reading the diff", status: "working" };
+    inboxReads = signedOut();
+    expect(await run(undefined, { handLimitMs: 0 })).toBe("failed");
+    expect(cap.logs.some(l => l.includes("jx7hand stopped on an auth error"))).toBe(true);
+    pinned = { state: "done", status: "done" };
+    inboxReads = signedOut();
+    expect(await run(undefined, { handLimitMs: 0 })).toBe("completed");
   }, 30000);
 
   test("a station routed on its outcome whose hand died fails its run with the hand's reason", async () => {
@@ -1066,7 +1058,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     // access token has expired" and the run failed as "no outgoing edge from
     // refine (outcome failure)", which names no cause.
     pinned = { state: "", status: "" };
-    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 4, blocked_on: "auth", session_error: "API Error: 401 OAuth access token has expired" } as any];
+    inboxReads = Array(4).fill({ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 4, blocked_on: "auth", session_error: "API Error: 401 OAuth access token has expired" } as any);
     const routed = parseWorkflowSource(`digraph line {
       start [shape=Mdiamond]
       refine [label="Refine", backend=session, agent=claude, prompt="refine it"]
@@ -1074,7 +1066,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
       start -> refine
       refine -> exit [condition="outcome = success"]
     }`);
-    expect(await runWorkflow(routed, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as RunOptions)).toBe("failed");
+    expect(await runWorkflow(routed, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, handLimitMs: 0 } as RunOptions)).toBe("failed");
     const failed = calls.find(c => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed");
     expect(String(failed?.body.fail_reason)).toContain("hand jx7hand at refine stopped on an auth error before doing the work: API Error: 401");
   }, 30000);
@@ -1225,7 +1217,8 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
   test("a resumed run does not wait again on a hand that was stopped", async () => {
     // A Ctrl-C ends the run and the server stops its hands; a later resume
     // that reattached to the stopped hand read it as settled, with half a turn.
-    inboxReads = [{ id: "conv_left", work_state: "needs_input", is_live: true, is_killed: true, message_count: 9 } as any];
+    const stopped = { id: "conv_left", work_state: "needs_input", is_live: true, is_killed: true, message_count: 9 } as any;
+    inboxReads = [stopped, stopped, stopped]; // as it was found, then before and after the run's own kill
     const outcome = await runWorkflow(graph(), { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, resumed: { node_id: "ground", hands: { ground: "conv_left" } } } as any);
     expect(outcome).toBe("completed");
     expect(calls.filter(c => c.route === "/cli/spawn")).toHaveLength(1);
@@ -1237,7 +1230,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
   // about to come back, or read the dead one as settled.
   test("a resumed run waits for the hand it left to come back, without spawning another", async () => {
     const dead = (work_state: string) => ({ id: "conv_left", work_state, is_live: false, agent_status: "stopped", message_count: 40 });
-    inboxReads = [dead("working"), dead("needs_input"), dead("needs_input"), { ...dead("working"), is_live: true, agent_status: "working" }, dead("done")] as any;
+    inboxReads = [dead("working"), dead("needs_input"), dead("needs_input"), { ...dead("working"), is_live: true, agent_status: "working" }, { ...dead("done"), thread_state_status: "done" }] as any;
     pinned = { state: "Halfway through the check", status: "working" };
     pinnedReads = [{ state: "Grounded ct-9", status: "done" }];
     const outcome = await runWorkflow(graph(), { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, resumed: { node_id: "ground", hands: { ground: "conv_left" } } } as any);
@@ -1312,7 +1305,7 @@ describe("workflow/runner (a station whose edges route on the handoff)", () => {
       if (route === "/cli/spawn") return reply({ conversation_id: "conv_hand", short_id: "jx7hand" });
       if (route === "/cli/inbox") {
         if (calls.filter(c => c.route === "/cli/inbox").length >= handsOffAtRead) task = handedOff;
-        return reply({ sessions: [inboxReads.length > 1 ? inboxReads.shift() : inboxReads[0]] });
+        return reply({ sessions: [rowAfterKill(calls, (inboxReads.length > 1 ? inboxReads.shift() : inboxReads[0]) as any)] });
       }
       if (route === "/cli/sessions/state/get") return reply(pinned);
       if (route === "/cli/work/get") return reply(task);
@@ -1336,7 +1329,7 @@ describe("workflow/runner (a station whose edges route on the handoff)", () => {
     implement -> verify [condition="handoff = done"]
     verify -> exit
   }`);
-  const run = () => runWorkflow(graph(), { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, handoffAskGraceMs: 50 } as RunOptions);
+  const run = (over: Partial<RunOptions> = {}) => runWorkflow(graph(), { cwd: tmpDir, runId: "run-1", runSession: "conv_run", taskId: "ct-9", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, handoffAskGraceMs: 50, ...over } as RunOptions);
 
   test("a hand that handed off is done, though a dormant pin and its background work keep it parked", async () => {
     // ct-58311, ct-61013, ct-58686 (2026-10-22): each Implement hand handed
@@ -1353,9 +1346,9 @@ describe("workflow/runner (a station whose edges route on the handoff)", () => {
   test("a hand read as finished without a handoff is asked once, and its handoff then routes the run", async () => {
     // ct-60376, ct-57854, ct-61269, ct-58286: the hand read idle in the middle
     // of a tool call and the run routed on an empty handoff.
-    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 22 }];
+    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: true, agent_status: "idle", message_count: 22 }];
     handsOffAtRead = 4;
-    expect(await run()).toBe("completed");
+    expect(await run({ handoffAskGraceMs: 5_000 })).toBe("completed");
     const asks = calls.filter(c => c.route === "/cli/messages/send");
     expect(asks.length).toBe(1);
     expect(asks[0]!.body.to).toBe("conv_hand");
@@ -1363,11 +1356,56 @@ describe("workflow/runner (a station whose edges route on the handoff)", () => {
   }, 30000);
 
   test("a hand that settles again without a handoff fails the station instead of routing", async () => {
-    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 22 }];
+    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: true, agent_status: "idle", message_count: 22 }];
     expect(await run()).toBe("failed");
     expect(calls.filter(c => c.route === "/cli/messages/send").length).toBe(1);
     const failed = calls.find(c => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed");
     expect(String(failed?.body.fail_reason)).toContain("ended its turn without a handoff, also after being asked for one");
+  }, 30000);
+
+  const asks = () => calls.filter(c => c.route === "/cli/messages/send").length;
+  const reads = (n: number, row: Record<string, unknown>) => Array.from({ length: n }, () => ({ id: "conv_hand", is_live: true, ...row }));
+
+  test("a long foreground tool call is work: the hand is not asked while one runs", async () => {
+    // ct-116606, 2026-12-22: a check with a 590 s limit synced nothing for 7.5 minutes.
+    inboxReads = reads(80, { work_state: "working", agent_status: "working", message_count: 61 });
+    handsOffAtRead = 80;
+    expect(await run()).toBe("completed");
+    expect(asks()).toBe(0);
+  }, 30000);
+
+  test("a hand that answers the ask and starts another tool call is not closed when the grace runs out", async () => {
+    inboxReads = [
+      ...reads(3, { work_state: "needs_input", agent_status: "idle", message_count: 61 }),
+      ...reads(120, { work_state: "working", agent_status: "working", message_count: 65 }),
+    ];
+    handsOffAtRead = 120;
+    expect(await run()).toBe("completed");
+    expect(asks()).toBe(1);
+  }, 30000);
+
+  test("a row with no daemon status is not read as finished while its transcript is only late", async () => {
+    // The server had no status row for ct-116606's builder and guessed needs_input from the quiet; the messages it
+    // had written since landed later.
+    inboxReads = [
+      ...reads(40, { work_state: "needs_input", message_count: 61 }),
+      ...reads(40, { work_state: "needs_input", message_count: 70 }),
+    ];
+    handsOffAtRead = 80;
+    expect(await run({ unjudgedQuietMs: 5000 })).toBe("completed");
+    expect(asks()).toBe(0);
+    expect(cap.logs.some(l => l.includes("no status from its daemon"))).toBe(true);
+  }, 30000);
+
+  test("a hand that truly ended is asked once and then fails the station, with a daemon status or without", async () => {
+    for (const agent_status of ["idle", undefined]) {
+      calls.length = 0;
+      inboxReads = reads(1, { work_state: "needs_input", agent_status, message_count: 61 });
+      expect(await run({ unjudgedQuietMs: 60 })).toBe("failed");
+      expect(asks()).toBe(1);
+      const failed = calls.find(c => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed");
+      expect(String(failed?.body.fail_reason)).toContain("ended its turn without a handoff, also after being asked for one");
+    }
   }, 30000);
 
   test("a task still in review from the last round goes back in progress when the station starts", async () => {
@@ -1408,6 +1446,7 @@ describe("workflow/runner (LE1.4: a refused or failed registration stops a cause
     expect(runRegistrationIsFatal({ taskId: "ct-7" })).toBe(true);
     expect(runRegistrationIsFatal({ planId: "pl-3" })).toBe(true);
     expect(runRegistrationIsFatal({ detach: true })).toBe(true);
+    expect(runRegistrationIsFatal({ answered: true })).toBe(true);
   });
   test("an unbound local run carries on unregistered", () => {
     expect(runRegistrationIsFatal({})).toBe(false);
@@ -1442,6 +1481,9 @@ describe("gatePayload asker", () => {
     const g = parseWorkflowSource(merging);
     const node = g.nodes.get("decide")!;
     expect(gatePayload(node, g, { repo_name: "acme-app", branch: "codecast/change-ct-1" }).prompt).toBe("In acme-app: Ship?");
+    // One driver session that lands the change is a landing station too (Union's Drive).
+    const driven = parseWorkflowSource(merging.replace('ship [shape=parallelogram, script="true"]', 'drive [backend=session, prompt="Land it."]').replace("decide -> ship", "decide -> drive"));
+    expect(gatePayload(driven.nodes.get("decide")!, driven, { repo_name: "acme-app", branch: "b" }).prompt).toBe("In acme-app: Ship?");
     const named = parseWorkflowSource(merging.replace('prompt="Ship?"', 'prompt="Ship this acme-app fix?"'));
     expect(gatePayload(named.nodes.get("decide")!, named, { repo_name: "acme-app", branch: "b" }).prompt).toBe("Ship this acme-app fix?");
     expect(gatePayload(node, g, { repo_name: "acme-app" }).prompt).toBe("Ship?");
@@ -1526,7 +1568,7 @@ describe("workflow/runner (a station that presents a decision, sent back to)", (
       if (route === "/cli/inbox") {
         // Brought back, it works a while and then pins again.
         if (readsSinceSend >= 0 && ++readsSinceSend === 4) pin = { state: "Corrected the decision", status: "done", at: 200 };
-        return reply({ sessions: [{ id: "conv_presenter", work_state: pin.status || "working", is_live: readsSinceSend > 0, message_count: 12 }] });
+        return reply({ sessions: [{ id: "conv_presenter", work_state: pin.status || "working", is_live: readsSinceSend > 0, message_count: 12, thread_state_status: pin.status }] });
       }
       if (route === "/cli/sessions/state/get") return reply(pin);
       return reply({ ok: true });

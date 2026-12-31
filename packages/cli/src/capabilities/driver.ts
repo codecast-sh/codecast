@@ -15,6 +15,7 @@ import { recordHarnessChange, removeHarnessFile, writeHarnessFile } from "../har
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { deepestRealPathSync } from "../realPath.js";
 import { findOwnedSections, getProjectSnippetTargets, getSnippetTargets, writeOwnedSection, type SectionSpec } from "../snippets.js";
 import { contentHash, judgeOwnedFile, type OwnedFileRecord } from "./handEdit.js";
 import { checkProjectWrite, type ProjectWritesSetting } from "./projectWrites.js";
@@ -88,18 +89,7 @@ export function allowedRoots(home = os.homedir()): string[] {
 /** Resolve symlinks on the deepest EXISTING ancestor, so a link planted inside
  *  an allowed root cannot smuggle a write outside it. */
 export function realTarget(p: string): string {
-  let probe = path.dirname(p);
-  const tail: string[] = [path.basename(p)];
-  for (;;) {
-    try {
-      return path.join(fs.realpathSync(probe), ...tail);
-    } catch {
-      tail.unshift(path.basename(probe));
-      const up = path.dirname(probe);
-      if (up === probe) return p;
-      probe = up;
-    }
-  }
+  return path.join(deepestRealPathSync(path.dirname(p)), path.basename(p));
 }
 
 /** Normalized equality: parsed for JSON, trailing-whitespace-insensitive for

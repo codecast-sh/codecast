@@ -31,5 +31,9 @@ export const AUTHORITY_EVENT_KINDS = [
   "vault_group_deleted",
   "vault_group_member_added",
   "vault_group_member_removed",
+  // The team's Vault opened to its admins only, or no longer (vaultAccess.setAdminsOnly).
+  "vault_admins_only_changed",
+  // The GitHub token of one CLI release, given to the machine sending it (convex releaseToken.ts).
+  "release_token_given",
 ] as const;
 export type AuthorityEventKind = (typeof AUTHORITY_EVENT_KINDS)[number];

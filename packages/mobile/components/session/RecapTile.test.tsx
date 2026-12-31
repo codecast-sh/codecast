@@ -24,11 +24,15 @@ type World = {
   recap: unknown;
   waiting: unknown[];
   asked?: string;
+  featureEnabled?: boolean;
 };
 let world: World;
 let recapCalls: Array<{ id: string; point: number; enabled: boolean }> = [];
 let opened: boolean[] = [];
-mock.module('@codecast/web/hooks/useRecapSettings', () => ({ useRecapSettings: () => ({ prefs: world.prefs, open: world.open, setOpen: (o: boolean) => opened.push(o) }) }));
+mock.module('@codecast/web/hooks/useRecapSettings', () => ({
+  useSessionRecapEnabled: () => world.featureEnabled ?? true,
+  useRecapSettings: () => ({ prefs: world.prefs, open: world.open, setOpen: (o: boolean) => opened.push(o) }),
+}));
 mock.module('@codecast/web/hooks/useRecap', () => ({ useRecap: (id: string, point: number, enabled: boolean) => { recapCalls.push({ id, point, enabled }); return world.recap; } }));
 mock.module('@codecast/web/hooks/useSessionWaiting', () => ({ useSessionWaiting: () => world.waiting }));
 mock.module('@codecast/web/hooks/useCoarseNow', () => ({ useCoarseNow: () => NOW }));
@@ -70,6 +74,13 @@ const has = (root: import('react-test-renderer').ReactTestInstance, testID: stri
 const note = (status: 'pending' | 'ready' | 'failed', bullets: unknown[] = []) => ({ status, mode: 'messages', bullets, point: 1000 });
 
 describe('when the tile is drawn', () => {
+  test('when the session_recap feature is off, draws nothing and asks for nothing', () => {
+    world.featureEnabled = false;
+    world.prefs = { mode: 'always', min: 10, session: 'always' };
+    expect(has(render(), 'recap-tile')).toBe(false);
+    expect(recapCalls).toEqual([]);
+  });
+
   test('a visit below the default count draws nothing, and asks for nothing', () => {
     const root = render({ ...visit, new_count: 3 });
     expect(has(root, 'recap-tile')).toBe(false);

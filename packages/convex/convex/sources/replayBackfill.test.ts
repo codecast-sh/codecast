@@ -2,7 +2,8 @@
 // page at a time, skipping what is already ours, waiting out a 429, advancing
 // the cursor only past a finished page, and stopping the source on a refused
 // token.
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { knowPublicHosts } from "../lib/publicDns.testkit";
 import schema from "../schema";
 import { makeFakeDb, schemaIndexes } from "../testDb";
 import { REPLAY_BACKFILL_PAGE, REPLAY_FOLLOW, listPostHogPage, runBackfillPage, savePage, tend, tendImport, type BackfillVendor } from "./replayBackfill";
@@ -144,6 +145,8 @@ describe("runBackfillPage", () => {
 });
 
 describe("listPostHogPage", () => {
+  beforeEach(() => knowPublicHosts("us.posthog.com"));
+
   const conn = { token: "phx_secret", host: "https://us.posthog.com", project_id: "42" };
 
   test("asks for one page inside the pinned window and answers the next offset", async () => {
@@ -293,6 +296,6 @@ describe("tend", () => {
     const row = (await db.get("s1" as any))!;
     expect(row.replay_backfill.status).toBe("running");
     // The active PostHog source also gets its facts pass (sources/replayFacts.ts), its rest sweep and its hourly tally of cut copies (sources/replayRest.ts), its daily recount of each person's recordings (replayTallies.ts), then its tended import.
-    expect(scheduled).toEqual([{ source_id: "s1" }, { source_id: "s1" }, { source_id: "s1" }, { source_id: "s1" }, { source_id: "s1", run: row.replay_backfill.started_at }]);
+    expect(scheduled).toEqual([{ source_id: "s1" }, { source_id: "s1", gen: 1 }, { source_id: "s1" },{ source_id: "s1" }, { source_id: "s1", run: row.replay_backfill.started_at }]);
   });
 });

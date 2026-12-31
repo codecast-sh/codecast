@@ -2,6 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { onPersonsMachineEachTest } from "../test-helpers/personsMachine.js";
+
+onPersonsMachineEachTest();
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -33,7 +36,13 @@ if (args[0] === "snapshot") {
     console.error("tabs.list did not answer within 20000ms");
     process.exit(1);
   }
-  reply({ origin: "https://fixture.test/", lifecycle: { reused: true }, refs: { e1: {role: "button", name: "Save"}, e2: {role: "button", name: "Save"} }, snapshot: '- button "Save" [ref=e1]\\n- button "Save" [ref=e2]' });
+  if (process.env.FIXTURE_SCENARIO === "unattachable" && !fs.existsSync(process.env.FIXTURE_RETRIED)) {
+    fs.writeFileSync(process.env.FIXTURE_RETRIED, "1");
+    console.error("CDP error (Target.attachToTarget): Cannot attach to this target");
+    process.exit(1);
+  }
+  if (!args.includes("--json")) console.log('- textbox "Card number" [ref=e3]: 4242 4242 4242 4242\\n- button "Save" [ref=e1]');
+  else reply({ origin: "https://fixture.test/", lifecycle: { reused: true }, refs: { e1: {role: "button", name: "Save"}, e2: {role: "button", name: "Save"} }, snapshot: '- button "Save" [ref=e1]\\n- button "Save" [ref=e2]' });
 } else if (args[0] === "screenshot") {
   const file = args.find((a) => a.endsWith(".png"));
   fs.copyFileSync(process.env.FIXTURE_IMAGE, file);
@@ -135,7 +144,8 @@ for (const driver of ["direct", "engine"] as const) {
 
     test("shot prints file metadata without an inline marker or encoded pixels", async () => {
       const result = await command(driver, ["shot", "--json", ...(driver === "engine" ? ["--annotate"] : [])]);
-      expect(result.stderr).toBe("");
+      // The fixture's page answers no script in its frames, so the picture is not vouched for; stdout stays pure JSON.
+      expect(result.stderr).toContain("could not be reached to hide its payment and password fields");
       expect(result.code).toBe(0);
       const json = JSON.parse(result.stdout);
       expect(json).toMatchObject({ width: 720, height: 480, scale: 2, bytes: 24 });
@@ -176,3 +186,15 @@ test("JSON snapshot keeps the existing retry for a stalled bridge", async () => 
   expect(JSON.parse(result.stdout).refs).toHaveLength(2);
   expect(result.calls.filter((call) => call[0] === "snapshot")).toHaveLength(2);
 }, 15000);
+
+describe("a snapshot cast runs again by itself", () => {
+  for (const scenario of ["stall", "unattachable"]) {
+    test(`hides field values after a first run that failed (${scenario})`, async () => {
+      const result = await command("engine", ["snapshot"], scenario);
+      expect(result.code).toBe(0);
+      expect(result.calls.filter((call) => call[0] === "snapshot").length).toBeGreaterThan(1);
+      expect(result.stdout).toContain('textbox "Card number" [ref=e3]: [filled, hidden]');
+      expect(result.stdout).not.toContain("4242");
+    }, 20000);
+  }
+});

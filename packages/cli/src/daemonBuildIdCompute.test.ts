@@ -51,6 +51,10 @@ describe("findRepoRoot", () => {
 });
 
 describe("computeDaemonBuildId", () => {
+  test("a relative root hashes the same imported files as its absolute path", () => {
+    expect(computeDaemonBuildId(path.relative(process.cwd(), root))).toEqual(computeDaemonBuildId(root));
+  });
+
   test("is deterministic across runs", () => {
     expect(computeDaemonBuildId(root).id).toBe(computeDaemonBuildId(root).id);
   });
@@ -127,6 +131,10 @@ describe("computeDaemonBuildId", () => {
 });
 
 describe("scanSpecifiers", () => {
+  test("division after a string does not hide the import between slashes", () => {
+    expect(scanSpecifiers('const ratio = "1" / (await import("factor")).value / 2;')).toEqual(["factor"]);
+  });
+
   test("takes static, dynamic and bare import specifiers", () => {
     const specs = scanSpecifiers(
       `import a from "./a.js";\nexport * from "./b.js";\nimport "./c.js";\nawait import("./d.js");\n`,

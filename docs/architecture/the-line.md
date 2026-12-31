@@ -56,7 +56,11 @@ Handoff (`cast task handoff <ct> --status done|blocked|needs_context
 `execution_status`, `verification_evidence`, `files_changed`, attaches the
 named pages (L6), posts a `review` comment and moves the task to `in_review`.
 Verdict (`cast task verdict <ct> approve|changes|reject --note -`) writes
-`review_verdict`; approve closes, changes reopens to `in_progress`, reject
+`review_verdict`; approve closes (a task whose change is not on the default
+branch yet stays in review, approved, and closes when that change lands, not
+one that only mentions the task; an open pull request linked to it holds
+the approve until it closes, though a line run that ships closes its problem
+all the same: lib/unlandedChange, lib/taskLanded), changes reopens to `in_progress`, reject
 reopens as blocked. A verdict is a recorded fact about the task; who wrote
 it never decides whether a close is allowed.
 
@@ -150,6 +154,49 @@ the open decisions by `by_task`.
   `--report` uses) and sets it; the JSON spec accepts `page` per option. The
   document page renders option pages as a comparison row above the option
   list: thumbnail, title, open in a pane, open in full.
+- A page a card publishes is closed from its first version: it opens for its
+  owner, every signed-in member of the card's team, also when the card's
+  session is private, and whoever may read the card. A personal card, or one
+  whose team is in doubt, opens it for no team. Asked of the card on every load
+  (`artifacts.card_gate`, `convex/lib/cardPages.ts`). `cast decide --public`
+  or the page's own sharing panel opens it to anyone with the link, and marks
+  it as opened on purpose (`artifacts.opened_on_purpose`). An open page that
+  existed before the card closes to the same people when the card is posted
+  (`takeCardPages`, `convex/lib/cardPageClose.ts`), unless it was opened on
+  purpose, has a password or an email wall, or belongs to another account. An
+  edit, or the same question asked again, closes only the pages it adds. The
+  asking session is told once which pages closed or could not be closed.
+  `cast publish set <page> --team` closes a page by hand
+  (`audienceChange`; `set -` takes a list, `--dry-run` changes nothing). A list
+  includes decisions readable through direct shares or session ownership
+  and leaves open a page another readable decision shows too (`lib/pagesShown.ts`).
+  A derived page-to-decision index stores references only; the shared mutation
+  writer maintains it and lookup checks the live decision's readability.
+  A deployed five-minute cron starts or recovers a one-time automatic legacy
+  fill in small, spaced pages, without waiting for a list lookup. A tick during
+  a running fill creates no second continuation; after completion it only reads
+  the marker. Lists change nothing until its final page marks completion and
+  tell the caller to retry later, not to close pages individually. No production
+  admin key or manual backfill is needed. Once complete, lookups read only indexed
+  references to the requested own pages; unrelated decisions cannot block a list.
+  A per-page lookup bound gives the same generic refusal as an unreadable or stale
+  reference from any workspace. Such a reference, or an incomplete preflight, leaves
+  every page unchanged with that refusal. The closing transaction checks
+  every current reference against its proposed gate, including late filings.
+  Named single-page closes are unchanged. The closing mutation checks the
+  limit again, so a late filing can hold a later page after earlier ones
+  closed; each row reports its actual outcome. Failed reads are never
+  treated as uncertain writes or given public-reopening advice. Pages already
+  closed before the run keep that status, including on retries, and are not
+  candidates for recovery advice. Older CLIs omit the list
+  flag and keep their old behavior until the CLI release installs it.
+  A file published again updates its closed page only from the session that
+  filed it; another session's card gets a page of its own (`pageToUpdate`),
+  and another session's plain publish a new page that starts closed
+  (`startsClosed`). Lists, the Threads inbox and tools name a closed page only
+  to the people it opens for (`mayNamePage`), and a card's reader sessions open
+  it with a key of the card's that ends with the last reader's verdict, and
+  after two hours at the latest (`readerKeyAdmits`).
 - `tasks.evidence({ task_id })` returns one object the task page and `cast
   task show` render: pages by station (with thumbnail urls), docs with the
   task in `task_ids`, images from bound sessions (`conversation_images`),
@@ -181,6 +228,18 @@ the task page. Existing rows are backfilled from their owner (personal key).
 Node fidelity. `definition`, `reviewer`, `timeout` and `temperature` are
 persisted on `workflows.nodes` (schema, `workflows.upsert`, the CLI push) so a
 run the daemon executes from the stored graph matches a local run.
+
+A run may write to its session after the brief: one out of usage goes on as the
+other agent, one that ends without a verdict or handoff is asked for it once,
+and one whose process died is woken. `one_brief=true` on a station turns all
+three off, for a reviewer whose verdict counts only when nothing reached it
+after its brief. The server marks the session it starts, so account recovery
+and the revive after a crash send it no "continue" either. A session that stops
+on a limit or a dropped connection therefore never resumes by itself: after
+five minutes the station takes the outcome it had already left, else fails with
+the reason, and the flow can start another. A gate cannot name such a station
+as its asker or answerer, since it writes to both. What still gets through is a
+person's Continue on that one session, and a message somebody sends it.
 
 ## L9. The sweep starts the line
 
@@ -286,6 +345,32 @@ or under a daemon gone dark is not quiet), as is one that reaches its node's
 fails its station, routes only on an edge that asks about the outcome, and
 otherwise returns the task to open with a comment. Two implement cycles, then the task goes
 to `in_review` blocked with a decision to the person (L4, failure gates).
+
+A hand's row can read `done` with its process dead, so a hand that is down has
+answered only if it pinned its outcome, handed off or recorded its verdict
+(`handRow.ts leftOutcome`). Any other is woken once in its own conversation.
+One that has not come back 20 minutes after the wake landed, or that died again
+soon after each of three wakes, is stopped, and its
+station fails on the same edge as above once its machine reports the process
+gone, so what that edge starts never works beside it. A hand asleep, still
+starting, or on a machine that has not taken the wake is waited for. Every other
+way a hand's station fails (an error it does not come back from, no handoff, no
+turn run, a time limit inside a fan-out) requires the same proof before the live
+run follows its failure edge. A separate resume keeps its existing rules. Without proof
+in 20 minutes the run ends there and says so, taking no edge. An offline machine
+is no proof: for one that will never be back, a person stops the session with
+`cast kill` and resumes the run.
+A server from before stops were recorded gives no such answer: there the run
+goes on once its kill was taken and the session reads not live, and a dead hand
+that was not waiting is left for its watchdog rather than woken.
+
+Every stop is recorded on the session with who made it (`conversations.stop_record`,
+`convex/lib/seatKill.ts`). A hand somebody stopped before it answered sets
+`<station>.stopped_by` to their name and routes only on an edge whose condition
+names `stopped_by` (`drive -> told [condition="drive.stopped_by"]`). An edge
+that asks only about the outcome does not take it, nor does `retry_target`:
+without one the run ends there, saying who. The same holds for a branch of a
+fan-out: its fan-in routes only on an edge naming `stopped_by`.
 
 ## L12. The merge step
 

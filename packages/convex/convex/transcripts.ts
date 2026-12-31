@@ -1,15 +1,7 @@
-// Huddle transcription control plane.
-//
-// The SCRIBE — the client that toggled Transcribe on — owns the run: it holds
-// every audio track in the room (its mic plus each subscribed remote track),
-// streams each one to ASR separately, and appends attributed segments here.
-// Speaker attribution is structural (track identity = participant), never
-// inferred. This module stores the segments, mints short-lived ASR credentials,
-// and delivers accumulated words to the transcript's routes: an agent session
-// (the same rails as `cast send`, so the agent answers in its own thread), a
-// doc (content append), or a linked Slack channel. Route mode "live" delivers
-// on the silence gaps the scribe detects via server VAD — the natural beat for
-// an agent to reply; "after" delivers once at stop.
+// Huddles use a server worker when available. Clients can take over after
+// the lease expires. Each microphone identifies its speaker. We store the
+// words here and route them to sessions, docs or Slack during the call or
+// when it ends.
 //
 // A RECORDING (`rec:<uuid>`, see callRooms) is the same machinery with one
 // track and no room: somebody presses record, their microphone becomes the
@@ -17,9 +9,10 @@
 // summary and action items, the calls page, `cast calls` — happens unchanged.
 // Only three things differ, and each is marked where it lives: the paths a
 // recording may walk pass `{ rec: true }` to authorizeRoom; `canReadCall`
-// answers a recording with its creator and nobody else; and the row carries
+// answers a recording with its creator and the teammates it identified; and the row carries
 // its own liveness (`last_beat`) because there are no seat leases to read it
 // off, plus the audio file it uploads when it stops.
+import { personNamer } from "./lib/personNaming";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import {
@@ -43,6 +36,7 @@ import { assertMayDropOwnRoute, isOwnerOnlyRoom, ownRouteAdder } from "./callRoo
 import { isTeamMember } from "./privacy";
 import { teamHasFeature } from "./lib/teamFeatureGuard";
 import { performSessionSend } from "./pendingMessages";
+import { routableSession, slackTokenForRoute } from "./lib/callRouteAccess";
 import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import {
   agentSpokenNames,
@@ -92,8 +86,9 @@ import { slackSend } from "./lib/slackSend";
 import { CHEAP_MODEL, postMessages, replyText, type SurfaceRequest } from "./lib/anthropic";
 import { callTranscriptPreamble, type CallSummaryKind } from "./lib/callNotes";
 import { mintRealtimeSecret, type RealtimeSession } from "./lib/realtimeMint";
+import { serverOwns, releaseScribe } from "./callScribe";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
-import { SEGMENT_WRITE_BATCH, parseTranscriptionSegments, transcribeAudio } from "./lib/recordingTranscription";
+import { RECORDING_SPEAKER, SEGMENT_WRITE_BATCH, parseTranscriptionSegments, transcribeAudio } from "./lib/recordingTranscription";
 export { parseTranscriptionSegments };
 import { HUDDLE_GRACE_MS, quietSince, withinHuddleGrace } from "./lib/huddleGrace";
 import { scribeLeaseLapsed } from "./lib/scribeLease";
@@ -101,10 +96,12 @@ import { CATCH_UP_QUIET_MS, CONTEXT_MIN_GAP_MS, deliveryClientId, sessionDeliver
 export { deliveryClientId, type Route };
 import { routeScreen } from "./lib/shareFrames";
 import { unsentScreenEvents } from "./lib/shareFrameRows";
-import { callSpeakerValidator, lineSpeakerNames } from "./lib/callSpeakers";
-import { callFilmed, callTasks, getCallCore, listCallsCore, listPersonalCallsCore, resolveCallRef, routeView, shapeCallRow } from "./callReads";
+import { claimRecording } from "./recordedWords";
+import { callNames, callSpeakerValidator, namesToStore } from "./lib/callSpeakers";
+import { segmentTime, callFilmed, callTasks, getCallCore, listCallsCore, listPersonalCallsCore, resolveCallRef, routeView, shapeCallRow } from "./callReads";
 import { canReadCall } from "./lib/callReadAccess";
 import { campplusEngine, runSpeechPipeline, scribeWordsSource } from "./lib/speechPipeline";
+import { readersAfterCorrection, vetSpeakers, voiceReaders } from "./lib/speechPassSpeakers";
 import {
   assignedSpeaker,
   confirmedSpeaker,
@@ -114,6 +111,7 @@ import {
   type SpeakerAssignment,
   type WireCallSpeaker,
 } from "@codecast/shared/contracts";
+import { storageBlob } from "./lib/storageUrl";
 export { HUDDLE_GRACE_MS };
 
 export { asrTranscriptionSession };
@@ -200,9 +198,9 @@ export async function syncAgentFeeds(ctx: any, t: Doc<"transcripts">): Promise<v
   if (t.status === "live") {
     for (const r of t.routes) {
       if (r.kind !== "session") continue;
-      const conv = await findConversationByAnyRefWhere(ctx, r.target, () => true);
-      if (!conv) continue;
       const addedBy = (r.added_by ?? t.started_by) as Id<"users">;
+      const conv = await routableSession(ctx, addedBy, t.room_key, r.target);
+      if (!conv) continue;
       // Every session route is a lasting link, whatever its mode; only a live
       // one makes the session a participant in the room.
       await linkCallSession(ctx, t._id, conv._id as Id<"conversations">, addedBy, { live: true });
@@ -418,6 +416,7 @@ export const start = mutation({
       await ensureOwnRoute(ctx, live, userId);
       const now = Date.now();
       const elapsed_ms = Math.max(0, now - live.started_at);
+      if (await serverOwns(ctx, live._id)) return { transcript_id: live._id, existing: true, role: "observer" };
       // A record a Record press made has an owner but no scribe yet: the
       // presser may be on a phone, which never scribes, so the first client
       // that asks takes the seat, whoever pressed.
@@ -625,6 +624,7 @@ export const addRoute = mutation({
       throw new Error("This Scribe invite no longer holds: it was withdrawn, or someone else invited Scribe");
     }
     if (t.routes.some((r) => r.kind === args.kind && r.target === args.target)) return;
+    if (args.kind === "session" && !(await routableSession(ctx, userId, t.room_key, args.target))) throw new Error("Session not found");
     await ctx.db.patch(t._id, {
       routes: [
         ...t.routes,
@@ -762,6 +762,7 @@ export const appendSegments = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
     const t = await requireOwnLiveTranscript(ctx, userId, args.transcript_id);
+    if (await serverOwns(ctx, t._id)) throw new Error("The server is transcribing this call");
     return { last_seq: await writeSegments(ctx, t, args.segments) };
   },
 });
@@ -810,8 +811,9 @@ export async function writeSegments(
     guestNames.set(s.speaker_id, callSpeakerName(s.speaker_id, ours?.name ?? s.speaker_name));
     if (ours?.status === "admitted") await noteGuestAttendance(ctx, ours, t._id, t.started_at + s.t0);
   }
-  const nameOf = (s: { speaker_id: string; speaker_name: string }) =>
-    guestNames.get(s.speaker_id) ?? s.speaker_name;
+  const written = (s: { speaker_id: string; speaker_name: string }) => ({ speaker_id: s.speaker_id, speaker_name: guestNames.get(s.speaker_id) ?? s.speaker_name });
+  const stored = await namesToStore(ctx, t, segments.map(written));
+  const nameOf = (s: { speaker_id: string; speaker_name: string }) => stored(written(s));
   let seq = t.last_seq;
   for (const s of segments) {
     const text = s.text.trim();
@@ -1041,6 +1043,8 @@ export const attachRecording = mutation({
   args: {
     transcript_id: v.id("transcripts"),
     storage_id: v.id("_storage"),
+    // The desktop recorder's per-input loudness log (lib/trackLevels.ts).
+    track_levels_storage_id: v.optional(v.id("_storage")),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -1055,7 +1059,7 @@ export const attachRecording = mutation({
     if (!isRecRoomKey(t.room_key)) throw new Error("Not a recording");
     // An upload retried with the same file schedules nothing twice.
     if (t.recording_storage_id === args.storage_id) return;
-    await ctx.db.patch(t._id, { recording_storage_id: args.storage_id });
+    await ctx.db.patch(t._id, { recording_storage_id: args.storage_id, track_levels_storage_id: args.track_levels_storage_id });
     // A team with voice note speakers on reads EVERY voice note again from its
     // audio (Scribe words on their speakers, our voices named), replacing the
     // live lines. Everyone else keeps the whisper path below.
@@ -1145,6 +1149,7 @@ export async function endTranscript(
   endedAt: number = Date.now(),
 ): Promise<void> {
   if (t.status === "ended") return;
+  await releaseScribe(ctx, t._id);
   // The huddle is over, so is its video. Usually already stopped when the
   // room emptied (calls.leaveRoom); this covers the record the orphan sweep
   // or a later join ends.
@@ -1161,14 +1166,15 @@ export async function endTranscript(
   // The fed sessions leave the room with the words: an ended huddle has no
   // chat to mirror a reply into.
   await syncAgentFeeds(ctx, { ...t, status: "ended" });
-  await ctx.scheduler.runAfter(0, internal.transcripts.deliverRoutes, {
-    transcript_id: t._id,
-    include_after_routes: true,
-    ended: true,
-  });
-  await ctx.scheduler.runAfter(0, internal.transcripts.generateSummary, {
-    transcript_id: t._id,
-  });
+  // No words, but a video of them: they are read out of it first.
+  if (!(await claimRecording(ctx, t))) await closeCall(ctx, t._id);
+}
+
+/** What an ended call sets off, once its words are all in: the "after" routes
+ *  ship and the summary runs, which posts the digest and fires call_ended. */
+export async function closeCall(ctx: any, id: Id<"transcripts">): Promise<void> {
+  await ctx.scheduler.runAfter(0, internal.transcripts.deliverRoutes, { transcript_id: id, include_after_routes: true, ended: true });
+  await ctx.scheduler.runAfter(0, internal.transcripts.generateSummary, { transcript_id: id });
 }
 
 /** When the room's last leave emptied it, from the room's state row. */
@@ -1327,8 +1333,9 @@ export type { CallSummaryKind };
 /** A recording whose voices a speaker engine separated (it has `speakers`)
  *  is "diarized": its lines carry a name where someone is identified and
  *  `Speaker N` where nobody is, and the prompt says exactly that. */
-export function callSummaryKind(roomKey: string, speakers?: ReadonlyArray<unknown>): CallSummaryKind {
-  if (!isRecRoomKey(roomKey)) return "huddle";
+export function callSummaryKind(roomKey: string, speakers?: ReadonlyArray<unknown>, oneTrack = false): CallSummaryKind {
+  // `oneTrack`: a huddle whose words came off its video (recordedWords).
+  if (!isRecRoomKey(roomKey)) return oneTrack ? "recording" : "huddle";
   return speakers?.length ? "diarized" : "recording";
 }
 
@@ -1399,18 +1406,18 @@ export const getForSummary = internalQuery({
       .query("transcript_segments")
       .withIndex("by_transcript_seq", (q) => q.eq("transcript_id", t._id))
       .collect();
-    const nameOf = await lineSpeakerNames(ctx, t);
+    const names = await callNames(ctx, t, segs);
     return {
       title: t.title,
       room_key: t.room_key,
-      kind: callSummaryKind(t.room_key, t.speakers),
+      kind: callSummaryKind(t.room_key, t.speakers, segs.some((s) => s.speaker_id === RECORDING_SPEAKER.id)),
       team_id: t.team_id,
       status: t.status,
       started_at: t.started_at,
       ended_at: t.ended_at,
-      participants: t.participants ?? [],
+      participants: names.people(),
       last_seq: t.last_seq,
-      lines: segs.map((s) => ({ seq: s.seq, speaker: nameOf(s), text: s.text })),
+      lines: segs.map((s) => ({ seq: s.seq, speaker: names.line(s), text: s.text })),
     };
   },
 });
@@ -1475,7 +1482,7 @@ export const setSummary = internalMutation({
     // pressed stop, put the phone in a pocket, and the words, the summary and
     // the action items land minutes later with nothing on screen to see them
     // on. A huddle is the opposite — everyone was just in it — so it does not
-    // push, and nobody but the recording's creator can read it anyway.
+    // push. Teammates a recording identified can read it; only its creator is told.
     if (args.summary_status !== "done" || !isRoomlessKey(t.room_key)) return;
     const owner = await ctx.db.get(t.started_by);
     if (!owner) return;
@@ -1549,19 +1556,20 @@ async function scheduleHuddleDigest(
   if (!target || (t.last_seq <= 0 && !filmed)) return;
   const video = filmed ? await huddleVideoStretches(ctx, t) : null;
   let summary = verdict.summary ?? t.summary ?? null;
+  let segs: Doc<"transcript_segments">[] = [];
   if (!summary && verdict.summary_status === "skipped") {
-    const segs = await ctx.db
+    segs = await ctx.db
       .query("transcript_segments")
       .withIndex("by_transcript_seq", (q: any) => q.eq("transcript_id", t._id))
       .collect();
-    const nameOf = await lineSpeakerNames(ctx, t);
-    summary = formatChunk(segs.map((s: Doc<"transcript_segments">) => ({ speaker_name: nameOf(s), text: s.text }))) || null;
   }
+  const names = await callNames(ctx, t, segs);
+  if (segs.length) summary = formatChunk(segs.map((s) => ({ speaker_name: names.line(s), text: s.text }))) || null;
   const digest = {
     title: t.title ?? verdict.title ?? null,
     startedAt: t.started_at,
     endedAt: t.ended_at ?? null,
-    speakers: (t.participants ?? []).map((p) => p.name),
+    speakers: names.people().map((p) => p.name),
     summary,
     actionItems: verdict.action_items ?? t.action_items ?? [],
     summaryStatus: verdict.summary_status,
@@ -1738,16 +1746,8 @@ export const finishRecordingTranscript = internalMutation({
     }
     await ctx.db.patch(t._id, { transcribe_status: "done" });
     // Everything downstream of an ended transcript runs now, for the first
-    // time with something in it: the routes ship the words, and the summary
-    // and action items generate off them.
-    await ctx.scheduler.runAfter(0, internal.transcripts.deliverRoutes, {
-      transcript_id: t._id,
-      include_after_routes: true,
-      ended: true,
-    });
-    await ctx.scheduler.runAfter(0, internal.transcripts.generateSummary, {
-      transcript_id: t._id,
-    });
+    // time with something in it.
+    await closeCall(ctx, t._id);
   },
 });
 
@@ -1759,7 +1759,8 @@ export const finishRecordingTranscript = internalMutation({
  * that had delivered the whole draft counts the replacement as delivered
  * too, so an agent never hears the same note twice; one that had not
  * (an "after" route) receives the diarized lines. A voice note with a single
- * voice is its creator's own dictation: it is offered as their sample.
+ * voice is most likely its creator's own dictation: it is offered to confirm
+ * the voice they already gave. A voice the input log named ("track") is not.
  */
 export const writeSpeechPass = internalMutation({
   args: {
@@ -1786,17 +1787,12 @@ export const writeSpeechPass = internalMutation({
       seq++;
       await ctx.db.insert("transcript_segments", { transcript_id: t._id, seq, ...s });
     }
-    // Consent is read again at the write: a suggestion stands only for a
-    // person who still has recognition on and is still on the team.
-    const speakers: SpeakerRow[] = [];
-    for (const sp of args.speakers) {
-      const user = sp.user_id ? await ctx.db.get(sp.user_id) : null;
-      const allowed = !!user && user.voice_id_enabled === true && (await isTeamMember(ctx, sp.user_id!, t.team_id));
-      speakers.push(sp.user_id && !allowed ? { key: sp.key, source: sp.source } : sp);
-    }
+    const speakers = await vetSpeakers(ctx, t, args.speakers);
+    const readers = voiceReaders(t, speakers);
     await ctx.db.patch(t._id, {
       last_seq: seq,
       speakers,
+      ...(readers.length ? { recorded_people: [...(t.recorded_people ?? []), ...readers] } : {}),
       // Only a draft that had lines can have been delivered: with none
       // (last_seq 0, a phone's note), every route still owes the note.
       routes: t.routes.map((r) => (t.last_seq > 0 && r.sent_seq >= t.last_seq ? { ...r, sent_seq: seq } : r)),
@@ -1809,7 +1805,7 @@ export const writeSpeechPass = internalMutation({
         key: [...voices][0]!,
         user_id: t.started_by,
         kind: "self" as const,
-        match_required: false,
+        match_required: true, // nobody said whose voice it is
       });
     }
     return { written: true };
@@ -1841,7 +1837,7 @@ async function whisperTranscribe(ctx: any, transcriptId: Id<"transcripts">): Pro
     if (!row?.storage_id) throw new Error("no audio attached");
     // A regulated team's recording reaches OpenAI only once it has a BAA (lib/vendorGuard).
     const gate = { ctx, scope: { row: { table: "transcripts", id: transcriptId } } };
-    const audio = await ctx.storage.get(row.storage_id);
+    const audio = await storageBlob(ctx, row.storage_id);
     if (!audio) throw new Error("audio missing from storage");
     // The extension is what the API reads the container off. A phone records
     // m4a; the desktop recorder's MediaRecorder gives webm everywhere but
@@ -1933,6 +1929,8 @@ const WHISPER_MAX_BYTES = 24 * 1024 * 1024;export const getForTranscription = in
     const meta = t.recording_storage_id ? await ctx.db.system.get(t.recording_storage_id) : null;
     return {
       storage_id: t.recording_storage_id ?? null,
+      track_levels_storage_id: t.track_levels_storage_id ?? null,
+      started_by: t.started_by ?? null,
       size: meta?.size ?? null,
       content_type: meta?.contentType ?? null,
       started_at: t.started_at,
@@ -1968,6 +1966,7 @@ export const getLive = query({
       .withIndex("by_transcript_seq", (q) => q.eq("transcript_id", t._id))
       .order("desc")
       .take(tail);
+    const tailNames = await callNames(ctx, t, segs);
     return {
       transcript_id: t._id,
       // Who is writing the words: null while a record Record made waits for
@@ -1994,7 +1993,7 @@ export const getLive = query({
       scribe_claim: t.scribe_claim ? { by: String(t.scribe_claim.by), at: t.scribe_claim.at, ...(t.scribe_claim.removed ? { removed: true } : {}) } : null,
       tail: segs.reverse().map((s: Doc<"transcript_segments">) => ({
         seq: s.seq,
-        speaker_name: s.speaker_name,
+        speaker_name: tailNames.written(s),
         text: s.text,
         // Wall-clock arrival, so clients can age captions out — someone who
         // joins an hour into a lulled transcript must not see stale lines.
@@ -2056,8 +2055,8 @@ export async function lineAtMoment(ctx: any, t: Doc<"transcripts">, atMs: number
   const hit = lineSaidAt(near, atMs);
   if (!hit) return null;
   const s = near[hit.index];
-  const nameOf = await lineSpeakerNames(ctx, t);
-  return { seq: s.seq, speaker_id: s.speaker_id, speaker_name: nameOf(s), text: s.text, t0: s.t0, t1: s.t1, during: hit.during };
+  const names = await callNames(ctx, t, [s]);
+  return { seq: s.seq, speaker_id: s.speaker_id, speaker_name: names.line(s), text: s.text, t0: s.t0, t1: s.t1, during: hit.during };
 }
 
 async function callRefCore(
@@ -2067,7 +2066,8 @@ async function callRefCore(
 ) {
   const t = await resolveCallRef(ctx, userId, args.ref);
   if (!t) return null;
-  const row = shapeCallRow(t);
+  const names = await callNames(ctx, t, []);
+  const row = shapeCallRow(t, names.people());
   const lean = {
     _id: row._id,
     short_id: row.short_id,
@@ -2076,7 +2076,7 @@ async function callRefCore(
     started_at: row.started_at,
     ended_at: row.ended_at,
     title: row.title,
-    participants: row.participants,
+    participants: names.people(),
     summary: row.summary,
     // The call's board: a board marks the objects this call made "new" on its frames.
     board: t.board_doc_id ? String(t.board_doc_id) : null,
@@ -2092,7 +2092,7 @@ async function callRefCore(
       q.eq("transcript_id", t._id).gte("seq", from).lte("seq", to),
     )
     .take(CALL_EXCERPT_MAX_TURNS + 1);
-  const nameOf = await lineSpeakerNames(ctx, t);
+  const lines = await callNames(ctx, t, segs);
   return {
     ...lean,
     turns: {
@@ -2102,11 +2102,11 @@ async function callRefCore(
       segments: segs.slice(0, CALL_EXCERPT_MAX_TURNS).map((s: Doc<"transcript_segments">) => ({
         seq: s.seq,
         speaker_id: s.speaker_id,
-        speaker_name: nameOf(s),
+        speaker_name: lines.line(s),
         text: s.text,
         t0: s.t0,
         t1: s.t1,
-        at: s._creationTime,
+        at: segmentTime(t, s),
       })),
     },
   };
@@ -2186,14 +2186,14 @@ export const webSearchCalls = query({
           .withSearchIndex("search_text", (s) => s.search("text", q).eq("transcript_id", c._id))
           .take(CALL_SEARCH_LINES + 1);
         // The list row is shaped without speakers; read them only for a call with a hit.
-        const nameOf = await lineSpeakerNames(ctx, rows.length ? ((await ctx.db.get(c._id)) ?? {}) : {});
+        const names = await callNames(ctx, rows.length ? ((await ctx.db.get(c._id)) ?? {}) : {}, rows);
         return {
           _id: c._id,
           more: rows.length > CALL_SEARCH_LINES,
           lines: rows.slice(0, CALL_SEARCH_LINES).map((r) => ({
             seq: r.seq,
             speaker_id: r.speaker_id,
-            speaker_name: nameOf(r),
+            speaker_name: names.line(r),
             text: r.text,
             t0: r.t0,
           })),
@@ -2230,7 +2230,7 @@ export const webCallsForConversation = query({
         started_at: t.started_at,
         // What the header pill names an untitled call by (callTitle: the
         // people, a guest) and whether it marks it as filmed.
-        participants: t.participants ?? [],
+        participants: (await callNames(ctx, t, [])).people(),
         filmed: callFilmed(t),
         live: !!l.live,
         excerpts: l.excerpts ?? [],
@@ -2269,8 +2269,8 @@ export const linkExcerpt = mutation({
 // The triage gesture: a recording's creator files it into one of their teams
 // (or takes it back). Sharing sets BOTH fields on purpose — team_id so the
 // team's list walk finds the row, rec_shared so canReadCall opens the team
-// door. Unsharing only clears the flag: team_id is routing and keeps its last
-// honest value, and access never read it anyway.
+// door. Unsharing clears the flag and the teammates it identified: team_id is
+// routing, keeps its last honest value, and access never read it anyway.
 export const setRecordingScope = mutation({
   args: {
     transcript_id: v.id("transcripts"),
@@ -2287,7 +2287,7 @@ export const setRecordingScope = mutation({
       throw new Error("Recording not found");
     }
     if (!args.team_id) {
-      await ctx.db.patch(t._id, { rec_shared: false });
+      await ctx.db.patch(t._id, { rec_shared: false, ...(isRecRoomKey(t.room_key) ? { recorded_people: [] } : {}) }); // identified teammates leave too
       return;
     }
     if (!(await isTeamMember(ctx, userId, args.team_id))) {
@@ -2303,7 +2303,7 @@ export const setRecordingScope = mutation({
 // (docs/architecture/speaker-attribution.md). These are a person's
 // corrections: say who a voice is, confirm a voice match's suggestion, move
 // one line to another voice. Whoever may read the recording may correct it
-// (the creator, and the teammates it was shared with); a teammate named must
+// (the creator, and the teammates it identified or was shared with); one named must
 // be on the recording's team. The web store's assignCallSpeaker,
 // confirmCallSpeaker and moveCallLineSpeaker paint the same writes first.
 
@@ -2330,7 +2330,9 @@ async function requireSpeakerEditableCall(ctx: any, transcriptId: Id<"transcript
  *  sample), so it is never scheduled for someone with none. */
 async function writePersonSpeaker(ctx: any, t: Doc<"transcripts">, by: Id<"users">, entry: WireCallSpeaker): Promise<void> {
   const row = { ...entry, by, at: Date.now() } as SpeakerRow;
-  await ctx.db.patch(t._id, { speakers: withSpeaker(t.speakers, row) });
+  const speakers = withSpeaker(t.speakers, row);
+  const readers = isRecRoomKey(t.room_key) && (await readersAfterCorrection(ctx, t, speakers));
+  await ctx.db.patch(t._id, { speakers, ...(readers ? { recorded_people: readers } : {}) });
   if (!row.user_id) return;
   const person = await ctx.db.get(row.user_id);
   if (!person?.voice_id_enabled) return;
@@ -2491,11 +2493,11 @@ async function callPlaceNames(
     if (channel?.name) place.channel_name = channel.name;
   } else if (parsed?.kind === "dm") {
     const names: string[] = [];
+    const namer = personNamer(ctx, userId);
     for (const id of parsed.users) {
       if (id === String(userId)) continue;
       const u = await get("users", id);
-      const name = u?.name?.trim() || u?.email;
-      if (name) names.push(name);
+      if (u) names.push(await namer.name(u));
     }
     if (names.length) place.peer_name = names.join(", ");
   }
@@ -2530,10 +2532,10 @@ export const cliGetCall = query({
     // to open it; the page's share control is where a person copies a link.
     const { share_token, ...rest } = call;
     // The CLI prints speaker_name as is: name each line here.
-    const nameOf = await lineSpeakerNames(ctx, t!);
+    const names = await callNames(ctx, t!, rest.segments);
     return {
       ...rest,
-      segments: rest.segments.map((s: { speaker_id: string; speaker_name: string }) => ({ ...s, speaker_name: nameOf(s) })),
+      segments: rest.segments.map((s: { speaker_id: string; speaker_name: string }) => ({ ...s, speaker_name: names.line(s) })),
       shared: !!share_token,
       video_shared: shareIncludesVideo(t!),
       place: await callPlaceNames(ctx, auth.userId, t!.room_key),
@@ -2649,7 +2651,7 @@ export const readUnsent = internalQuery({
       if (!p || p.killed) dead.push(r.target);
       else pacing[r.target] = p;
     }
-    const nameOf = await lineSpeakerNames(ctx, t);
+    const names = await callNames(ctx, t, segs);
     return {
       now,
       dead,
@@ -2672,7 +2674,7 @@ export const readUnsent = internalQuery({
       segments: segs.map((s) => ({
         seq: s.seq,
         speaker_id: s.speaker_id,
-        speaker_name: nameOf(s),
+        speaker_name: names.line(s),
         text: s.text,
         // Wall clock of the utterance's end: the offsets are from started_at.
         ended_at: t.started_at + s.t1,
@@ -2797,25 +2799,8 @@ export const deliverToDoc = internalMutation({
 });
 
 export const slackTokenForChannel = internalQuery({
-  args: { channel: v.string(), team_id: v.id("teams") },
-  handler: async (ctx, args): Promise<string | null> => {
-    // A linked channel (anchor_channels) whose anchor belongs to the
-    // transcript's team; its workspace installation holds the bot token.
-    const rows = await ctx.db
-      .query("anchor_channels")
-      .withIndex("by_surface_channel", (q: any) =>
-        q.eq("surface", "slack").eq("channel_key", args.channel),
-      )
-      .collect();
-    for (const row of rows) {
-      const install = await ctx.db
-        .query("slack_installations")
-        .withIndex("by_workspace", (q: any) => q.eq("workspace_id", row.workspace_key))
-        .first();
-      if (install?.bot_token) return install.bot_token;
-    }
-    return null;
-  },
+  args: { channel: v.string(), team_id: v.id("teams"), as_user: v.id("users") },
+  handler: (ctx, args): Promise<string | null> => slackTokenForRoute(ctx, args),
 });
 
 export const deliverRoutes = internalAction({
@@ -2934,6 +2919,7 @@ export const deliverRoutes = internalAction({
           const token = await ctx.runQuery(internal.transcripts.slackTokenForChannel, {
             channel: route.target,
             team_id: transcript.team_id,
+            as_user: asUser,
           });
           if (!token) throw new Error("Slack channel not linked");
           const out = await slackSend(ctx, {

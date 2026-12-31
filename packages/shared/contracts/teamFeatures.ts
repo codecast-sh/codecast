@@ -10,7 +10,7 @@
 // the snippet fan-out can never disagree about which features exist or which
 // snippet belongs to which. PURE isomorphic data — no Node or DOM APIs.
 
-export type TeamFeatureKey = "chat" | "calls" | "org" | "changes" | "agent_faces" | "agent_realtime" | "agent_mute" | "ship" | "line" | "member_spend" | "team_sessions" | "reply_streaming" | "priorities" | "session_owners" | "close_advice" | "priority_classifier" | "voice_speakers" | "composer_suggestions" | "retire_on_live" | "run_incidents" | "work_queue";
+export type TeamFeatureKey = "chat" | "calls" | "org" | "changes" | "agent_faces" | "agent_realtime" | "agent_mute" | "ship" | "line" | "member_spend" | "team_sessions" | "reply_streaming" | "priorities" | "session_owners" | "close_advice" | "priority_classifier" | "voice_speakers" | "composer_suggestions" | "retire_on_live" | "run_incidents" | "work_queue" | "session_recap" | "session_overview";
 
 export interface TeamFeatureDescriptor {
   key: TeamFeatureKey;
@@ -85,7 +85,7 @@ export const TEAM_FEATURES: TeamFeatureDescriptor[] = [
   },
   {
     key: "changes",
-    name: "Changes",
+    name: "Daily edition",
     desc: "A daily edition of what the team shipped and why, written from commits and team-visible sessions. In development.",
     short: "A daily edition of what the team shipped",
     snippets: [],
@@ -143,8 +143,8 @@ export const TEAM_FEATURES: TeamFeatureDescriptor[] = [
   {
     key: "close_advice",
     name: "Close advice",
-    desc: "After a Close or Kill, the undo bar says when a session you had not seen under Needs You asked you something; also cast advise-close. In development.",
-    short: "Whether closing a session loses anything",
+    desc: "After Done, the undo bar says when a session you had not seen under Needs You asked you something; also cast advise-close. In development.",
+    short: "Whether finishing a session loses anything",
     inDevelopment: true,
     personal: true,
     snippets: [],
@@ -160,10 +160,10 @@ export const TEAM_FEATURES: TeamFeatureDescriptor[] = [
   {
     key: "voice_speakers",
     name: "Voice note speakers",
-    desc: "A finished voice note is transcribed again with each line on its speaker, and teammates who turned on voice recognition are suggested by name. In development.",
-    short: "Voice notes say who spoke each line",
+    desc: "A finished recording is transcribed again with each line on its speaker, teammates who turned on voice recognition are named, and a teammate named by voice can read the recording.",
+    short: "Recordings say who spoke each line",
     snippets: [],
-    inDevelopment: true,
+    onByDefault: true,
   },
   {
     key: "member_spend",
@@ -210,7 +210,7 @@ export const TEAM_FEATURES: TeamFeatureDescriptor[] = [
   {
     key: "run_incidents",
     name: "Shared run incidents",
-    desc: "Runs that stop at the same exit open one incident for @release, which blocks their tasks until it is fixed. In development.",
+    desc: "Runs that stop at the same exit open one incident for the responsible change's owner, which blocks their tasks until it is fixed. In development.",
     short: "Runs stopped by one cause share an incident",
     inDevelopment: true,
     snippets: [],
@@ -220,6 +220,24 @@ export const TEAM_FEATURES: TeamFeatureDescriptor[] = [
     name: "Work queue",
     desc: "A new session starts only when one of your machines has memory to spare; otherwise it waits its turn, ordered by its priority. In development.",
     short: "New sessions wait for a machine with room",
+    inDevelopment: true,
+    snippets: [],
+    personal: true,
+  },
+  {
+    key: "session_recap",
+    name: "Since you looked",
+    desc: "A line marking where you last stopped reading a session, with a collapsible recap under it of what the agent did and what changed since. In development.",
+    short: "Recap of what happened since you last looked",
+    inDevelopment: true,
+    snippets: [],
+    personal: true,
+  },
+  {
+    key: "session_overview",
+    name: "Session overview",
+    desc: "A panel beside each conversation that says what you asked for, how it changed, what came of it and where it stands now. In development.",
+    short: "What a session is about and where it stands",
     inDevelopment: true,
     snippets: [],
     personal: true,

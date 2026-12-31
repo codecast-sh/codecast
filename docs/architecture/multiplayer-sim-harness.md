@@ -207,7 +207,7 @@ boot(opts: { scope?: "mine" | { team: string } }): Promise<void>
 
 `boot` sets `currentUser` (the world's user row) and `clientState.ui` (`inbox_scope`, `active_team_id`) through `syncTable`, and sets `clientStateInitialized` and `syncRole` by hand as the app does after hydration. It then wires:
 
-- **Dispatch.** `_setDispatch(makeDispatchBinding(args => client.mutation(api.dispatch.dispatch, args), state?))`, using the U3 extraction, plus `_setDispatchError(applyDispatchFailure)`. `state` is a `DispatchAckState` from `newDispatchAckState()`; one per window keeps the ack latch per window.
+- **Dispatch.** `_setDispatch(makeAppDispatch(args => client.mutation(api.dispatch.dispatch, args), kick, state?))`, the dispatch the app itself runs (`lib/hostedKick.ts`: the U3 binding inside the app's wrapper; the sim's `kick` does nothing), plus `_setDispatchError(applyDispatchFailure)`. `state` is a `DispatchAckState` from `newDispatchAckState()`; one per window keeps the ack latch per window.
 - **Outbox.** `_setOutbox` backed by an in-memory Map per window (`w.outbox`).
 - **Write tee.** `_setIDBWrite` feeds `w.onWrite` listeners on every window and, on the host, the replication host runtime's `tee`.
 - **Follower tee.** Installed when the follower runtime reports synced, as production does: `_setActionTee(followerActionTee(channel, selfId))`, extracted from `startSyncReplication` into `store/syncReplication.ts`.
@@ -585,7 +585,7 @@ Candidates are memoized. The caps are 400 attempts and 10 minutes (`SHRINK_MAX_*
 | packages/web/store/gestureBridge.ts | U2 | `__gestureBridgeSimSlots()` for `sourceToken` |
 | packages/web/store/syncTransaction.ts | U2 | `__syncTransactionIdleForTests(): boolean` |
 | packages/web/store/viewNav.ts | U2 | `__viewNavSimSlots()` for `pendingSource`, `appliedNavCount` |
-| packages/web/hooks/useEnsureDispatch.ts | U3 | calls `makeDispatchBinding(call, state)` and `applyDispatchFailure` from lib/dispatchBinding.ts (the `ackFlagSupported` latch moves into a `DispatchAckState` object; the hook shares one module-level object across mounts, as before). `store/__tests__/orgSlice.intents.test.ts` reads the failure handler's source, so its path points at lib/dispatchBinding.ts |
+| packages/web/hooks/useEnsureDispatch.ts | U3 | calls `makeAppDispatch(call, kick, state)` from lib/hostedKick.ts, which wraps `makeDispatchBinding(call, state)`, and `applyDispatchFailure` from lib/dispatchBinding.ts (the `ackFlagSupported` latch moves into a `DispatchAckState` object; the hook shares one module-level object across mounts, as before). `store/__tests__/orgSlice.intents.test.ts` reads the failure handler's source, so its path points at lib/dispatchBinding.ts |
 | packages/web/hooks/useSyncInboxSessions.ts | U3 | extract the floor watch-effect body, including its `logStamped` gate, as `export function runInboxFloorStep(convex, flags): void`, with the gate inputs from `export function inboxFloorFlags(state, principalId)`; the hook subscribes to the same flags and calls it |
 | packages/web/hooks/useSyncTeamInboxSessions.ts | U3 | `export function applyTeamLivenessPayload(teamId, data)` and `teamInboxArgs(teamId)`; the hook calls them |
 | packages/web/hooks/useSyncCollection.ts | U3 | `export function applyCollectionFeed(key, data, select?, syncOpts?)`; the hook calls it |

@@ -152,7 +152,7 @@ cast decide pass <sd> [--note -]
 cast decide answer <sd> <n|"1,3"|"2>1>3"|--form key=value...>
 cast decide show <sd> | edit | cancel
 cast decide ls [--stack ds-N] [--task ct-x] [--mine]
-cast stack create "<title>" [--policy auto-default:<dur>] [--delegate @handle] | ls | show ds-N | add ds-N sd-N | remove ds-N sd-N | reorder ds-N sd-a,sd-b | policy ds-N ... | delegate ds-N @handle
+cast stack create "<title>" [--policy auto-default:<dur>] | ls | show ds-N | add ds-N sd-N | remove ds-N sd-N | reorder ds-N sd-a,sd-b | policy ds-N ...
 ```
 
 `resolve` must accept a person who is in `asked_user_ids` (not only the host)

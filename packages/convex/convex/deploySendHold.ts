@@ -55,10 +55,13 @@ async function sending(ctx: any, d: Doc<"deploys">, device: string, now: number)
  * dispatched what it sends: it named its deploy path's run (url, workflow_run), GitHub took its dispatch, its send's
  * command ran to an exit (sent_at), or its Send passed and a later step (gate, rollout, Live) failed. One that failed
  * before any of that (its runner died in Send, the machine was busy, its worktree timed out, the runner exited before
- * its first step) never tried the commit: dp-6075 failed so on Dec 16 and held Union's green commit for 75 minutes. A
- * deploy another path reported (a marker, a ship pass) is that path's own verdict, and ran.
+ * its first step) never tried the commit: dp-6075 failed so on Dec 16 and held Union's green commit for 75 minutes.
+ * Nor did one whose GitHub run ended before a runner took any of its jobs (`no_runner`), whoever dispatched it: dp-7978's
+ * macOS job waited 16 minutes for a runner on Dec 22 and was cancelled. Any other deploy another path reported (a
+ * marker, a ship pass) is that path's own verdict, and ran.
  */
 export async function deployRan(ctx: any, d: Doc<"deploys">): Promise<boolean> {
+  if (d.no_runner) return false;
   if (d.source !== "codecast") return true;
   if (d.url || d.workflow_run || d.dispatch?.state === "sent" || d.sent_at) return true;
   const run = d.run_id ? await ctx.db.get(d.run_id) : null;
@@ -69,27 +72,45 @@ export async function deployRan(ctx: any, d: Doc<"deploys">): Promise<boolean> {
 export const UNTRIED_COOLOFF_MS = 10 * 60_000;
 export const UNTRIED_COOLOFF_MAX_MS = 60 * 60_000;
 
+/**
+ * When a commit an automatic deploy tried and failed is sent once more, or null when that failure holds it. A commit
+ * is sent only while no CI has failed it, so when the send command fails on its own machine the machine is as likely at
+ * fault: dp-10035's build broke on the signing Mac on Dec 30, six minutes after the same Mac built the release before
+ * it, and seven commits then waited for somebody's next one. A second failure of the commit holds it. A deploy a person
+ * asked for, a rollback, one that named a GitHub run, passed its Send, or had begun to publish is never sent again.
+ */
+export async function sentOnceMoreAt(ctx: any, d: Doc<"deploys">): Promise<number | null> {
+  if (d.status !== "failed" || d.source !== "codecast" || d.trigger !== "schedule" || d.action === "rollback" || !d.sha || !d.sent_at) return null;
+  if (d.url || d.workflow_run || d.dispatch || d.finalize_deploy || d.finalize_parent || d.send_phase === "publishing") return null;
+  if ((await deployRunSteps(ctx, d)).some((s) => s.id === "send" && s.status === "completed")) return null;
+  // An earlier one that never ran (a busy machine) was no try of the commit.
+  for (const o of await targetDeploys(ctx, d.workspace, d.target, DEPLOYS_SCAN)) {
+    if (o._id !== d._id && o.sha === d.sha && o.status === "failed" && o.created_at <= d.created_at && (await deployRan(ctx, o))) return null;
+  }
+  return (d.finished_at ?? d.sent_at) + UNTRIED_COOLOFF_MS;
+}
+
 type HistoryRow = { _id: string; short_id: string; status: string; created_at: number };
 
 /**
  * A target's deploys (newest first) read for the automatic deploys. `last` is the newest that tried a commit: one that
- * failed before it dispatched anything says nothing about its commit, so it neither holds the commit back nor hides an
+ * failed before it ran anything says nothing about its commit, so it neither holds the commit back nor hides an
  * older failure that ran. Such failures still space the target's asks out (`cooling`): a machine that fails fast before
  * it sends (short of memory, a busy device) would otherwise be asked again the moment each failure lands, and every
  * failure tells the publisher. The next ask waits until UNTRIED_COOLOFF_MS after the failed one was asked, doubled for
  * each one in a row, so a deploy that sat stuck that long before it failed (a person closing it) is sent again at once.
  */
 export async function lastTriedDeploy<H extends HistoryRow>(ctx: any, history: H[], now = Date.now()): Promise<{ last?: H; cooling?: string }> {
-  const untried: H[] = [];
+  const untried: Array<H & { no_runner?: boolean }> = [];
   let last: H | undefined;
   for (const h of history) {
     const d = h.status === "failed" ? await ctx.db.get(h._id) : null;
     if (!d || (await deployRan(ctx, d))) { last = h; break; }
-    untried.push(h);
+    untried.push({ ...h, no_runner: d.no_runner });
   }
   const newest = untried[0];
   const until = newest ? newest.created_at + Math.min(UNTRIED_COOLOFF_MAX_MS, UNTRIED_COOLOFF_MS * 2 ** (untried.length - 1)) : 0;
-  const cooling = until > now ? `${newest!.short_id} failed before it sent anything (${untried.length} in a row); sent again after ${new Date(until).toISOString().slice(11, 16)} UTC` : undefined;
+  const cooling = until > now ? `${newest!.short_id} ${newest!.no_runner ? "found no GitHub runner free" : "failed before it sent anything"} (${untried.length} in a row); sent again after ${new Date(until).toISOString().slice(11, 16)} UTC` : undefined;
   return { last, ...(cooling ? { cooling } : {}) };
 }
 

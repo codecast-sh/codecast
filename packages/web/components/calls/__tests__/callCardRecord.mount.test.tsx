@@ -5,6 +5,9 @@
 // Mounted in jsdom.
 // Run: bun test --timeout 120000 components/calls/__tests__/callCardRecord.mount.test.tsx
 import { beforeAll, expect, test } from "bun:test";
+import { installModernDom } from "../../../test-helpers/modernDom";
+
+installModernDom("https://local.codecast.sh");
 
 let React: typeof import("react");
 let createRoot: typeof import("react-dom/client").createRoot;
@@ -14,12 +17,7 @@ let useInboxStore: typeof import("../../../store/inboxStore").useInboxStore;
 const ROOM = "channel:design";
 
 beforeAll(async () => {
-  const { JSDOM } = await import("jsdom");
-  const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "https://local.codecast.sh" });
-  for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "PointerEvent", "MouseEvent", "localStorage"]) {
-    Object.defineProperty(globalThis, key, { value: (dom.window as any)[key] ?? (dom.window as any).Event, configurable: true, writable: true });
-  }
-  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  document.body.innerHTML = "<div id='root'></div>";
   React = await import("react");
   ({ createRoot } = await import("react-dom/client"));
   ({ RecordButton } = await import("../RoomRecording"));
@@ -49,7 +47,7 @@ test("the card offers Record while connected, asks first, and steps aside while 
   expect(button?.className).toContain("engagement-card-toggle");
   // The first press asks the room's question, under the card.
   React.act(() => button!.click());
-  expect(host.querySelector('[role="dialog"][aria-label="Record this huddle?"]')).not.toBeNull();
+  expect(document.querySelector('[role="dialog"][aria-label="Record this huddle?"]')).not.toBeNull();
   // Recording: the card's mark is the Stop, so the button draws nothing.
   // The store tells its readers after the write settles: let it.
   await React.act(async () => {

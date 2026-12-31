@@ -1,0 +1,237 @@
+{
+  "about": "Sessions on a machine that stopped serving them (rowMachineWaitHeld, ct-116717). A dormant or done pin stands while only machine messages wait: queued for up to 72h from when the wait began, or a delivered turn unanswered for up to 2h. A declared block, no pin, a person's message in the queue, and a wait past its bound file under needs input.",
+  "epoch": "E",
+  "asking": [],
+  "rows": [
+    {
+      "_id": "away_dormant",
+      "status": "active",
+      "updated_at": "E-5m",
+      "message_count": 40,
+      "agent_status": "stopped",
+      "is_idle": false,
+      "is_unresponsive": true,
+      "has_pending_messages": true,
+      "pending_since": "E-4h",
+      "thread_state_status": "dormant",
+      "thread_state_at": "E-6h",
+      "last_turn_at": "E-7h"
+    },
+    {
+      "_id": "away_done",
+      "status": "active",
+      "updated_at": "E-6m",
+      "message_count": 40,
+      "is_idle": false,
+      "is_unresponsive": true,
+      "has_pending_messages": true,
+      "pending_since": "E-4h",
+      "thread_state_status": "done",
+      "thread_state_at": "E-6h",
+      "last_turn_at": "E-7h"
+    },
+    {
+      "_id": "away_just_queued",
+      "status": "active",
+      "updated_at": "E-10s",
+      "message_count": 40,
+      "agent_status": "stopped",
+      "is_idle": false,
+      "has_pending_messages": true,
+      "pending_since": "E-4h",
+      "thread_state_status": "dormant",
+      "thread_state_at": "E-6h",
+      "last_turn_at": "E-7h"
+    },
+    {
+      "_id": "away_blocked",
+      "status": "active",
+      "updated_at": "E-7m",
+      "message_count": 40,
+      "agent_status": "stopped",
+      "is_idle": false,
+      "is_unresponsive": true,
+      "has_pending_messages": true,
+      "pending_since": "E-4h",
+      "thread_state_status": "blocked",
+      "thread_state_at": "E-6h",
+      "last_turn_at": "E-7h"
+    },
+    {
+      "_id": "away_no_pin",
+      "status": "active",
+      "updated_at": "E-8m",
+      "message_count": 40,
+      "agent_status": "stopped",
+      "is_idle": false,
+      "is_unresponsive": true,
+      "has_pending_messages": true,
+      "pending_since": "E-4h",
+      "person_waiting_since": "E-4h",
+      "last_turn_at": "E-7h"
+    },
+    {
+      "_id": "away_person_queued",
+      "status": "active",
+      "updated_at": "E-9m",
+      "message_count": 40,
+      "agent_status": "stopped",
+      "is_idle": false,
+      "is_unresponsive": true,
+      "has_pending_messages": true,
+      "pending_since": "E-7h",
+      "person_waiting_since": "E-7h",
+      "thread_state_status": "dormant",
+      "thread_state_at": "E-6h",
+      "last_turn_at": "E-8h"
+    },
+    {
+      "_id": "away_past_72h",
+      "status": "active",
+      "updated_at": "E-11m",
+      "message_count": 40,
+      "agent_status": "stopped",
+      "is_idle": false,
+      "is_unresponsive": true,
+      "has_pending_messages": true,
+      "pending_since": "E-72h",
+      "thread_state_status": "dormant",
+      "thread_state_at": "E-80h",
+      "last_turn_at": "E-81h"
+    },
+    {
+      "_id": "away_unanswered_turn",
+      "status": "active",
+      "updated_at": "E-1h",
+      "message_count": 40,
+      "agent_status": "stopped",
+      "is_idle": true,
+      "is_unresponsive": true,
+      "last_role_is_user": true,
+      "last_turn_origin": "machine",
+      "thread_state_status": "dormant",
+      "thread_state_at": "E-6h",
+      "last_turn_at": "E-1h"
+    },
+    {
+      "_id": "away_unanswered_turn_2h",
+      "status": "active",
+      "updated_at": "E-2h",
+      "message_count": 40,
+      "agent_status": "stopped",
+      "is_idle": true,
+      "is_unresponsive": true,
+      "last_role_is_user": true,
+      "last_turn_origin": "machine",
+      "thread_state_status": "dormant",
+      "thread_state_at": "E-6h",
+      "last_turn_at": "E-2h"
+    }
+  ],
+  "expected": {
+    "truncated": [],
+    "tally": {
+      "shown": {
+        "questions": 0,
+        "pinned": 0,
+        "new": 0,
+        "needs_input": 5,
+        "done": 1,
+        "dormant": 3,
+        "working": 0,
+        "idle": 0,
+        "snoozed": 0,
+        "stashed": 0,
+        "dismissed": 0,
+        "hidden": 0
+      },
+      "folded": {
+        "questions": 0,
+        "pinned": 0,
+        "new": 0,
+        "needs_input": 0,
+        "done": 0,
+        "dormant": 0,
+        "working": 0,
+        "idle": 0,
+        "snoozed": 0,
+        "stashed": 0,
+        "dismissed": 0,
+        "hidden": 0
+      }
+    },
+    "set_digest": "7ee3c833dc88c935",
+    "placements": {
+      "awayblockedz11000000000000000000": [
+        "needs_input",
+        "needs_input",
+        false
+      ],
+      "awaydonez80000000000000000000000": [
+        "done",
+        "done",
+        false
+      ],
+      "awaydormantz11000000000000000000": [
+        "dormant",
+        "dormant",
+        false
+      ],
+      "awayjustqueuedz14000000000000000": [
+        "dormant",
+        "dormant",
+        false
+      ],
+      "awaynopinz9000000000000000000000": [
+        "needs_input",
+        "needs_input",
+        false
+      ],
+      "awaypast72hz11000000000000000000": [
+        "needs_input",
+        "needs_input",
+        false
+      ],
+      "awaypersonqueuedz160000000000000": [
+        "needs_input",
+        "needs_input",
+        false
+      ],
+      "awayunansweredturn2hz20000000000": [
+        "needs_input",
+        "needs_input",
+        false
+      ],
+      "awayunansweredturnz1800000000000": [
+        "dormant",
+        "dormant",
+        false
+      ]
+    },
+    "sort_at": {
+      "awayblockedz11000000000000000000": -420000,
+      "awaydonez80000000000000000000000": -360000,
+      "awaydormantz11000000000000000000": -300000,
+      "awayjustqueuedz14000000000000000": -10000,
+      "awaynopinz9000000000000000000000": -480000,
+      "awaypast72hz11000000000000000000": -660000,
+      "awaypersonqueuedz160000000000000": -540000,
+      "awayunansweredturn2hz20000000000": -7200000,
+      "awayunansweredturnz1800000000000": -3600000
+    },
+    "sort_order": {
+      "dormant": [
+        "awayunansweredturnz1800000000000",
+        "awaydormantz11000000000000000000",
+        "awayjustqueuedz14000000000000000"
+      ],
+      "needs_input": [
+        "awayblockedz11000000000000000000",
+        "awaynopinz9000000000000000000000",
+        "awaypersonqueuedz160000000000000",
+        "awaypast72hz11000000000000000000",
+        "awayunansweredturn2hz20000000000"
+      ]
+    }
+  }
+}

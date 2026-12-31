@@ -9,6 +9,7 @@ import {
 } from "./dev.js";
 import { detectProject } from "./detect.js";
 import { isPortFree } from "./ports.js";
+import { freePorts } from "./ports.testkit.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
 import type { ServiceSpec, WorkspaceManifest } from "./types.js";
 
@@ -24,20 +25,6 @@ afterAll(() => {
   else process.env.CODECAST_DIR = savedDir;
   fs.rmSync(tmp, { recursive: true, force: true });
 });
-
-/**
- * The first of `n` consecutive free ports, from a random start so concurrent runs do not collide. The range stays
- * below every OS's ephemeral range (Linux 32768+, macOS and Windows 49152+): isPortFree probes 127.0.0.1, and on
- * Linux an outbound connection holding the port on another address still refuses the 0.0.0.0 bind `serve` makes.
- */
-async function freePorts(n: number): Promise<number> {
-  for (let tries = 0; tries < 50; tries++) {
-    const base = 20_000 + Math.floor(Math.random() * 12_000);
-    const free = await Promise.all(Array.from({ length: n }, (_, i) => isPortFree(base + i)));
-    if (!free.includes(false)) return base;
-  }
-  throw new Error(`no ${n} consecutive free ports`);
-}
 
 function manifest(services: Record<string, ServiceSpec>, base: number): WorkspaceManifest {
   return {
@@ -69,6 +56,28 @@ describe("cast dev engine", () => {
     expect(await stopService(svc, checkout)).toBe(true);
     expect(isAlive(first.record.pid)).toBe(false);
     expect((await serviceStatus(svc, checkout, m)).state).toBe("stopped");
+  }, 60_000);
+
+  test("a test copy and an ordinary server under one name never pass for each other", async () => {
+    const checkout = fs.mkdtempSync(path.join(tmp, "repo-"));
+    const base = await freePorts(1);
+    const m = manifest({ "web-fixture": { mode: "isolated", start: SERVER, port: "web" } }, base);
+    const [ordinary] = devServices(m);
+    const testCopy = { ...ordinary, spec: { ...ordinary.spec, start: `: fixture; ${SERVER}` }, fixture: true as const };
+    const start = (svc: typeof ordinary) => ensureService(svc, { checkout, manifest: m, timeoutSec: 30 });
+    try {
+      for (const [running, asked] of [[ordinary, testCopy], [testCopy, ordinary], [testCopy, { ...testCopy, spec: { ...testCopy.spec, start: `: moved; ${SERVER}` } }]]) {
+        const first = await start(running);
+        expect(first.state).toBe("started");
+        expect(await start(asked)).toMatchObject({ state: "failed", reason: expect.stringContaining("another server runs here under the name web-fixture") });
+        // Left running, and still itself to whoever started it.
+        expect(await start(running)).toMatchObject({ state: "running", record: { pid: (first as any).record.pid } });
+        await stopService(running, checkout);
+      }
+      expect(await start(testCopy)).toMatchObject({ state: "started", record: { fixture: true } });
+    } finally {
+      await stopService(testCopy, checkout);
+    }
   }, 60_000);
 
   test("a server that exits is reported with its output", async () => {

@@ -4,8 +4,10 @@
 // holds.
 import type { DormantWake as SharedDormantWake } from "@codecast/shared/contracts/dormantWake";
 import { queuedWords } from "@codecast/shared/contracts";
+import { machineWaitTitle } from "../../lib/machineWait";
 import type { InboxSession } from "../../store/inboxStore";
 import { fmtClock, fmtDuration } from "../triggerCadence";
+import { waitedFor } from "../../lib/threadState";
 import { taskDisplayTitle, type TaskRow, type TriggerRow } from "../triggerTasks";
 
 export { dormantWakeOf, isLivePark, serverParkOf, type DormantWakeSession } from "@codecast/shared/contracts/dormantWake";
@@ -47,7 +49,13 @@ export function dormantWakeLabel(wake: DormantWake, now: number): DormantWakeLab
     case "priority":
       return { what: "its priority, asleep", when: "when the priority wakes", warn: null };
     case "spawn":
-      return { what: "a trigger it armed", when: "when a run reports", warn: null };
+      return { what: "a trigger it armed", when: "when a run wakes it", warn: null };
+    case "arriving":
+      return { what: "a message on its way", when: "when it arrives", warn: null };
+    case "undelivered":
+      return { what: machineWaitTitle(wake.machine ?? "its machine"), when: wake.since != null ? waitedFor(wake.since, now) : "", warn: null };
+    case "recovery":
+      return { what: wake.reason === "auth" ? "stopped by an expired sign-in" : "stopped by a usage limit", when: "continues by itself", warn: null };
     case "wait":
       return { what: "a pending wait", when: "when it clears", warn: null };
     case "unconfirmed":
@@ -67,12 +75,40 @@ export function dormantWakeLabel(wake: DormantWake, now: number): DormantWakeLab
   }
 }
 
+const triggerRowsIndexes = new WeakMap<TriggerRow[], { bySession: Map<string, number[]>; byTask: Map<string, number[]> }>();
+
 /** The trigger rows a session's card carries: the ones it originates or
  *  created, plus the trigger that spawned it (GlobalSessionPanel's
  *  scheduleBarRowsFor, for one session). */
 export function sessionTriggerRows(rows: TriggerRow[], session: Pick<InboxSession, "_id" | "agent_task_id">): TriggerRow[] {
-  return rows.filter((r) =>
-    r.task.originating_conversation_id === session._id ||
-    r.task.created_by_conversation_id === session._id ||
-    (!!session.agent_task_id && r.task._id === session.agent_task_id));
+  let index = triggerRowsIndexes.get(rows);
+  if (!index) {
+    const bySession = new Map<string, number[]>();
+    const byTask = new Map<string, number[]>();
+    const add = (map: Map<string, number[]>, id: string | undefined | null, i: number) => {
+      if (!id) return;
+      const held = map.get(id);
+      if (held) held.push(i); else map.set(id, [i]);
+    };
+    for (let i = 0; i < rows.length; i++) {
+      const task = rows[i].task;
+      add(bySession, task.originating_conversation_id, i);
+      if (task.created_by_conversation_id !== task.originating_conversation_id) add(bySession, task.created_by_conversation_id, i);
+      add(byTask, task._id, i);
+    }
+    triggerRowsIndexes.set(rows, index = { bySession, byTask });
+  }
+  const own = index.bySession.get(session._id) ?? [];
+  const spawned = session.agent_task_id ? index.byTask.get(session.agent_task_id) ?? [] : [];
+  // Merge the two ordered index lists, keeping each matching row once.
+  // Return a fresh array so a caller's sort cannot change the shared index.
+  const out: TriggerRow[] = [];
+  let a = 0, b = 0;
+  while (a < own.length || b < spawned.length) {
+    const i = Math.min(own[a] ?? Infinity, spawned[b] ?? Infinity);
+    out.push(rows[i]);
+    if (own[a] === i) a++;
+    if (spawned[b] === i) b++;
+  }
+  return out;
 }

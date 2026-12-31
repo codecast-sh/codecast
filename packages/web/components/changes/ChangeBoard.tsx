@@ -9,6 +9,7 @@ import { HoverCard } from "../ui/HoverCard";
 import { CHANGE_STAGES, STAGE_LABEL, nowElapsed, vehicleName } from "../../lib/changes/lifecycle";
 import { deployAgo } from "../../lib/deploys/deployPill";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
+import { useT } from "../../hooks/useI18n";
 import { useChangeReach } from "../../hooks/useRepoChanges";
 import { ChangeChip, ChangeJourney } from "./ChangeChip";
 import { VEHICLE_GLYPH } from "../../lib/changes/vehicleGlyph";
@@ -18,6 +19,7 @@ import "./changes.css";
 const MONO = new Set(["branch", "pr", "commit"]);
 
 const Row = memo(function Row({ row, at }: { row: ChangeRow; at: number }) {
+  const t = useT();
   const l = row.lifecycle;
   const v = l.vehicle;
   const Glyph = VEHICLE_GLYPH[v.kind];
@@ -47,7 +49,7 @@ const Row = memo(function Row({ row, at }: { row: ChangeRow; at: number }) {
           <div key={s.id} className="chb-cell" data-state={s.state} data-now={isNow ? "" : undefined} data-tone={isNow ? l.now.tone : undefined} title={s.line ?? undefined}>
             <span className="chb-bar" aria-hidden />
             <span className="chb-words">
-              {isNow && l.now.state !== "done" ? <>{l.now.word}{time ? <em> {time}</em> : null}{l.now.detail ? <em> · {l.now.detail}</em> : null}</> : s.short}
+              {isNow && l.now.state !== "done" ? <>{t(l.now.word)}{time ? <em> {time}</em> : null}{l.now.detail ? <em> · {l.now.detail}</em> : null}</> : s.short}
             </span>
           </div>
         );
@@ -56,7 +58,7 @@ const Row = memo(function Row({ row, at }: { row: ChangeRow; at: number }) {
       <ChangeChip lifecycle={l} hover={false} at={at} bare className="chb-compact" />
     </>
   );
-  const aria = `${vehicleName(v)}: ${l.now.word}`;
+  const aria = `${vehicleName(v)}: ${t(l.now.word)}`;
   const attn = attentionTone(row);
   return row.links?.href
     ? <Link href={row.links.href} className="chb-row" data-tone={l.now.tone} data-attn={attn} aria-label={aria} data-change-row={row.key}>{body}</Link>

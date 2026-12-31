@@ -30,8 +30,6 @@ describe("cast never loads the .env of the directory it runs in", () => {
     // through one of the helpers below that apply it. Test files and test-helpers spawn throwaway scripts, not cast.
     const applyFlag = /\b(?:noEnvFileArgs|entryArgv|selfExecArgv|resolveCastInvocation|mirrorProcessInvocation|workerInvocation|selfExecInfo|castArgv|selfArgv)\(/;
     const exempt: Record<string, string> = {
-      // Picks node or bun to run a stub script; it never starts cast (it names index.ts only in a comment).
-      "doctor.ts": "stub runtime, not a cast spawn",
       // Swaps in a newly installed compiled binary; a run from source never swaps (bun is not cast).
       "workflow/stationReexec.ts": "compiled binary only",
       // The worker e2e test's own fixture, run in the test's sandbox, not cast in a project's folder.

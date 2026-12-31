@@ -129,9 +129,10 @@ describe("output", () => {
     expect(lines.some((l) => l.includes("session jx7ada1: ten is the bar"))).toBe(true);
     expect(lines).toContain('      from "beta is done when ten people use it"');
     expect(lines.some((l) => l.includes("call cl-280:14 · woke it: Ada said ship it"))).toBe(true);
-    // A teammate, or an owner outside the rollout, is sent none of it, and sees none of it.
+    // A teammate is sent none of it, and sees none of it.
     expect(formatPriorityDetail(base, NOW).some((l) => l.startsWith("Session:") || l.startsWith("Notes"))).toBe(false);
     expect(formatPriorityDetail({ ...base, priority_session: null, notes_since: [] }, NOW).slice(-3)).toEqual(["Session: none yet", "", "No notes since you last looked."]);
+    expect(formatPriorityDetail({ ...base, priority_session: { short_id: "jx7pri1", state: "closed", host_offline: false } }, NOW)).toContain("Session: jx7pri1 closed");
     // Cut at its cap: it says how many more wait.
     const note = { source_kind: "settle", text: "x", wake: false, created_at: NOW } as const;
     expect(formatPriorityDetail({ ...base, notes_since: [note], notes_more: 7 }, NOW).at(-1)).toBe("  7 more: show it again to read them");
@@ -253,7 +254,7 @@ describe("cast priorities on the wire", () => {
 
   test("tell, set, link, unlink and done --at post their words with the calling session; the server stamps the rest", async () => {
     clearWorkspaceCache();
-    h.answer = (p, body) => (p === "/cli/priorities/tell" ? { short_id: body.short_id, delivered: !!body.wake, session: { state: "spawned", short_id: "jx7pri1" } }
+    h.answer = (p, body) => (p === "/cli/priorities/tell" ? { short_id: body.short_id, delivered: !!body.wake, session: { state: body.wake ? "running" : "none" } }
       : p === "/cli/priorities/set" ? { short_id: body.short_id, done_when: body.done_when }
         : p === "/cli/priorities/link" ? { short_id: body.short_id, ref: body.ref, linked: true }
           : row({ short_id: body.short_id }));
@@ -273,7 +274,7 @@ describe("cast priorities on the wire", () => {
       { path: "/cli/priorities/done", body: { short_id: "pri-3", at: new Date(2026, 11, 20).getTime(), conversation_id: "s1" } },
       { path: "/cli/priorities/done", body: { short_id: "pri-3", conversation_id: "s1" } },
     ]);
-    expect(h.logs.slice(0, 2)).toEqual(["ok note on pri-3; started its session jx7pri1", "ok note on pri-3, woke its session; started its session jx7pri1"]);
+    expect(h.logs.slice(0, 2)).toEqual(["ok note on pri-3; no orchestrator is running, so it is kept for the next one", "ok note on pri-3, woke its session"]);
   });
 
   test("set --goal posts the brief, refusing one over 100 characters; check posts its time", async () => {

@@ -50,3 +50,25 @@ export function isPresenceRequired(err: unknown): boolean {
 
 /** What a client's gated press answers when the person did not confirm with a passkey, so nothing was sent. */
 export const NOT_CONFIRMED = Symbol("not confirmed");
+
+/**
+ * Run a gated call: confirm first when the press is known to need it
+ * (`upfront`) and call with the grant string, and if the server still
+ * refuses with the presence code, answered or thrown (a grant that expired on
+ * its way, an Ask first switched on meanwhile), confirm once more and call
+ * again.
+ */
+export async function withPresence<T>(confirm: () => Promise<PresenceGrant | null>, call: (grant?: PresenceGrant) => T | Promise<T>, upfront: boolean): Promise<T | typeof NOT_CONFIRMED> {
+  const confirmed = async () => {
+    const grant = await confirm();
+    return grant ? await call(grant) : NOT_CONFIRMED;
+  };
+  let first: T | typeof NOT_CONFIRMED;
+  try {
+    first = upfront ? await confirmed() : await call();
+  } catch (e) {
+    if (isPresenceRequired(e)) return await confirmed();
+    throw e;
+  }
+  return first !== NOT_CONFIRMED && isPresenceRequired(first) ? await confirmed() : first;
+}

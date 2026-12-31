@@ -25,7 +25,7 @@ Pick **Switch agent → Codex** and the conversation keeps its id. The inbox car
 What happens next depends on what you changed:
 
 - **A different model on the same agent** (Fable to Sonnet, or a new effort level) usually needs no restart. Codecast sends the running agent the same `/model` command you would have typed, and the agent carries on with the next turn.
-- **A different agent** replaces the process. Codecast stops the old agent, interrupting its turn if it is mid-answer, rebuilds the conversation in the new agent's format on the machine that runs the session, and starts the new agent on it. A message you had queued for the old agent is delivered to the new one.
+- **A different agent** replaces the process. Codecast stops the old agent, interrupting its turn if it is mid-answer, rebuilds the conversation in the new agent's format on the machine that runs the session, and starts the new agent on it. A message still waiting for the old agent is delivered to the new one.
 - **A blank session** has nothing to rebuild, so it just launches as the new agent.
 
 Where the agent changed, a divider lands in the thread: a thin rule that reads "now using Codex", with the previous agent and model beside it. The divider is a real message, so it is also in the history the new agent reads. The new agent knows a switch happened and that the history above is the same thread.
@@ -87,7 +87,7 @@ What codecast does on a limit is a per-machine choice under Settings → Claude 
 
 On a laptop, every session codecast runs reads its Claude login from one shared store. A switch rewrites that store, and every running session picks up the new account within about 30 seconds, mid-turn, without a restart. Machines set up this way also switch ahead: they leave an account at 95% of its 5-hour window (97% of the weekly one) before anything gets parked. Workers follow their lead, since a Claude worker runs inside its lead's process.
 
-Codex accounts can be saved, but switching between them isn't supported yet. A Codex session recovers by continuing after its window resets.
+Saved Codex accounts switch from the header chip on the web, and **Switch automatically** covers them too. A Codex turn that is already running finishes on the old account, and the next turn uses the new one. With no other Codex account that has room, a Codex session continues after its window resets.
 
 ## Another machine: moving to a cloud host
 

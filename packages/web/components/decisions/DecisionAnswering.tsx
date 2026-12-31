@@ -11,11 +11,11 @@ import { toast } from "sonner";
 import { AlertTriangle, ShieldCheck, Undo2 } from "lucide-react";
 import { autonomyOn } from "@codecast/shared/contracts/roleAutonomy";
 import { answerOpenToChange } from "@codecast/shared/contracts";
-import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from "@codecast/shared/contracts/decisionChecking";
+import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, takesAnswerFrom, UNPASSED_LABEL, unpassedNote } from "@codecast/shared/contracts/decisionChecking";
 import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
 import { useInboxStore, useTrackedStore, type SessionDecisionItem, type DecisionDetailItem, type DecisionAnswerInput } from "../../store/inboxStore";
 import { answersForOthers, mayAnswerFromDocument } from "../../store/decisionAnswering";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useDecisionDetail, useSyncDecisionDetail } from "../../hooks/useSyncDecisionDetail";
 import { useWorkflowRun } from "../../hooks/useSyncWorkflows";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
@@ -23,11 +23,14 @@ import { approvalScope, closedDecisionWords, type ReportRun } from "../../lib/li
 import { lineRefHref } from "../../lib/line/lineWorkspaceUrl";
 import { causeDoubt } from "../../lib/line/lineTrace";
 import { chosenOptions, ladderRecommendation } from "../../lib/decisionLinks";
+import { isOwnWordsTalk } from "../../lib/decisionAnswer";
+import { useOpenSessionAfterTalk } from "../../hooks/useOpenSessionAfterTalk";
 import { EntityIdPill } from "../EntityIdPill";
 import { Button } from "../ui/button";
 import { AskAgain } from "../line/AskAgain";
 import { DecisionAnswerControls, DecisionRecordedAnswer } from "./DecisionAnswerControls";
 import { PersonChip } from "./DecisionParties";
+import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 import { SupersededNote } from "../SupersededNote";
 import { ReaskButton } from "../line/widgets/ReaskRun";
 import { answererNameOf, cardAnswerIndexes, cardOutcome, settledAgo } from "./ChangeCardView";
@@ -55,7 +58,7 @@ const causeByShortId = (tasks: Record<string, CauseRow> | undefined, ref: string
  * short id ("sd-N") or a Convex id.
  */
 export function useDecisionPage(id: string | undefined) {
-  const { ready, missing, error } = useSyncDecisionDetail(id);
+  const { ready, missing, gone, error } = useSyncDecisionDetail(id);
   const detail = useDecisionDetail(id);
   // The store holds the row before the page's context arrives (the queue, or the team's line decisions): the decision
   // paints from it at once, and the context (its doc, task, ladder) fills in when getWithDoc answers.
@@ -67,7 +70,7 @@ export function useDecisionPage(id: string | undefined) {
   // queue, not out of their hands (onAnswer adopts the detail's copy first).
   const decision: SessionDecisionItem | null = liveRow ?? detail?.decision ?? null;
   const shown = useMemo(() => detail ?? (liveRow ? rowOnlyDetail(liveRow) : null), [detail, liveRow]);
-  return { ready, missing, error: error ?? null, detail: shown, decision, answerable: !!liveRow || (!!detail && mayAnswerFromDocument(detail, meId)) };
+  return { ready, missing, gone, error: error ?? null, detail: shown, decision, answerable: !!liveRow || (!!detail && mayAnswerFromDocument(detail, meId)) };
 }
 
 /** A decision's page before its context arrives: the row alone, nothing yet known around it. */
@@ -94,8 +97,11 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
   const causeRow = useInboxStore((st) => (cardTask ? causeByShortId(st.tasks as unknown as Record<string, CauseRow>, cardTask) : null));
   const doubt = causeRow ? causeDoubt(causeRow) : null;
 
+  // A card still with its readers is its own people's to answer all the same (takesAnswerFrom); everyone else waits.
+  const askedIds = detail.asked_users.length ? detail.asked_users.map((u) => u._id) : decision.asked_user_ids;
+  const checkingForMe = isCheckingDecision(decision) && takesAnswerFrom({ ...decision, asked_user_ids: askedIds }, meId);
   // A decision a newer state of its line replaced waits on nobody: it reads as replaced, with no answers to press.
-  const pending = decision.status === "pending" && !detail.superseded;
+  const pending = (decision.status === "pending" || checkingForMe) && !detail.superseded;
   const rec = ladderRecommendation(decision);
   // An answer on record a person may still change (answerOpenToChange): the
   // controls stay up with the answer marked, and a new pick goes to the agent.
@@ -105,10 +111,12 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
   const verdictBar = (answerInOptions || changeable) && !!cardAnswerIndexes(decision);
   const chosen = new Set<number>(chosenOptions(decision));
 
+  const openAfterTalk = useOpenSessionAfterTalk();
   const onAnswer = useCallback((input: DecisionAnswerInput) => {
     adoptDecision(decision._id);
     answerDecision(decision._id, input);
-  }, [adoptDecision, answerDecision, decision._id]);
+    if (isOwnWordsTalk(decision, input)) openAfterTalk(decision.conversation_id);
+  }, [adoptDecision, answerDecision, decision, openAfterTalk]);
   const onDismiss = useCallback(() => onAnswer({ dismiss: true }), [onAnswer]);
   // The store action flips the row on the draft (the page re-renders as
   // pending at once); the reopenDecision side effect does the server write.
@@ -141,7 +149,7 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
       ? <>answered by policy: stack <span className="modern:font-mono">{detail.stack?.short_id ?? answeredBy.id.replace(/^stack:/, "")}</span> default</>
       : answeredBy.kind === "role"
         ? <>answered by {detail.holder_role?.name ?? detail.ladder.find((h) => h.role_id === answeredBy.id)?.role?.name ?? "a role"} under a grant</>
-        : <span className="inline-flex items-center gap-1.5 flex-wrap">answered by <PersonChip userId={answeredBy.id} fallbackName={answeredPerson?.name ?? (answeredBy.id === meId ? "you" : "a person")} fallbackImage={answeredPerson?.avatar_url} />{answeredBy.via && <>through their agent in <EntityIdPill id={answeredBy.via} type="session" compact /></>}</span>;
+        : <span className="inline-flex items-center gap-1.5 flex-wrap">answered by <PersonChip userId={answeredBy.id} fallbackName={answeredPerson?.name ?? (answeredBy.id === meId ? "you" : "a person")} fallbackImage={answeredPerson?.avatar_url} />{answeredBy.via && <>through their agent in <EntityIdPill id={answeredBy.via} type="session" compact /></>}{answeredBy.agent_tab && <>in an agent's tab</>}</span>;
 
   // A settled change card says what happened once: the verdict, who gave it and when, as the card's last line.
   const answererName = answererNameOf(detail, meId);
@@ -170,15 +178,28 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
   const reaskable = decision.status === "pending" && !trial && act && (detail.superseded?.why === "station_gone" || detail.superseded?.why === "line_changed")
     && run?.status === "paused" && !!run.task_id && !(run as { flow_versions?: unknown[] }).flow_versions?.length
     && !!meId && String((run as { user_id?: string }).user_id ?? "") === meId;
-  // With its readers: nobody may answer yet (the server refuses), so the page says what it waits on and offers no controls.
-  const checking = isCheckingDecision(decision);
+  // With its readers: only its own people may answer yet (the server refuses anyone else), so anyone else reads what
+  // it waits on and gets no controls, and its people get the controls with a line saying the readers are not done.
+  const checking = isCheckingDecision(decision) && !checkingForMe;
   const banner: ReactNode = checking ? (
     <span data-decision-checking><b className="font-semibold text-sol-text">{CHECKING_LABEL}.</b> {CHECKING_NEXT}</span>
+  ) : checkingForMe ? (
+    <span data-decision-checking><b className="font-semibold text-sol-text">{CHECKING_LABEL}.</b> {CHECKING_YOURS}</span>
   ) : decision.status === "pending" && detail.superseded ? (
     <span className="inline-flex flex-wrap items-center gap-3">
       <SupersededNote superseded={detail.superseded} runId={decision.workflow_run_id} />
       {reaskable && <ReaskButton at={decision.reask_at ?? detail.reask_at ?? 0} subject={decision.short_id ?? decision.question} onReask={() => reaskDecision(decision._id)} onRefused={() => useInboxStore.getState().reaskRefused(decision._id)} className="inline-flex items-center gap-1.5 rounded-md border border-sol-border px-2.5 py-1 text-[12px] text-sol-text hover:border-sol-text-dim disabled:opacity-60" />}
     </span>
+  ) : pending && decision.unpassed ? (
+    <div data-decision-unpassed>
+      <b className="font-semibold text-sol-text">{UNPASSED_LABEL}.</b> {unpassedNote(decision.unpassed)}
+      {(decision.checks ?? []).filter((c) => c.findings && c.verdict !== "pass").map((c) => (
+        <details key={c.angle} className="mt-2">
+          <summary className="cursor-pointer text-sol-text-muted hover:text-sol-text">{c.angle === "record" ? "What the fact check found" : "What the first read found"}</summary>
+          <div className="mt-1"><MarkdownRenderer content={c.findings} /></div>
+        </details>
+      ))}
+    </div>
   ) : closedWords && !act ? (
     <b className="font-semibold text-sol-text" data-banner-state>{closedWords.headline.split(":")[0]}{decision.resolved_at ? ` · ${settledAgo(decision.resolved_at, now)}` : ""}</b>
   ) : closedWords ? (
@@ -270,7 +291,7 @@ function GrantOffer({ offer, decisionId, ladder, grant }: {
 }) {
   const hop = ladder.find((h) => h.role_id === offer.role_id);
   const mayGrant = offer.may_grant;
-  const { data: brief } = useQueryNoThrow(api.org.brief, { role_id: offer.role_id });
+  const { data: brief } = useStoredQuery(api.org.brief, { role_id: offer.role_id });
   const trust: string | undefined = brief?.role?.trust;
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);

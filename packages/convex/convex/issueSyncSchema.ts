@@ -36,6 +36,8 @@ export const taskExternalValidator = v.object({
   gone: v.optional(v.boolean()),
   push_fields: v.optional(v.array(v.string())),
   push_queued: v.optional(v.array(v.string())),
+  /** Synced fields edited while the task was outside its issue's workspace: not sent, and not overwritten, until it is back (issue-sync.md S5). Names only. */
+  held_fields: v.optional(v.array(v.string())),
   assignee_label: v.optional(v.string()),
   state_name: v.optional(v.string()),
   last_error: v.optional(v.string()),
@@ -47,6 +49,8 @@ export const taskCommentExternalValidator = v.object({
   id: v.string(),
   url: v.optional(v.string()),
   author: v.optional(v.string()),
+  // When the provider last changed the text we hold, so an older edit that comes late does not replace it.
+  updated_at: v.optional(v.number()),
 });
 
 export const issueSyncSourceKindValidator = v.union(

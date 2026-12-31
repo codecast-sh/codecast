@@ -1,0 +1,12 @@
+digraph land {
+  graph [kind="segment", label="Land", description="Push one commit and fast-forward main", takes="task,branch"]
+  start [shape=Mdiamond]
+  push [label="Push", shape=parallelogram, script="echo push"]
+  merged [shape=Msquare, label="Merged"]
+  conflict [shape=Msquare, label="Does not fit main", stop="conflict"]
+  changes [shape=Msquare, label="Changes asked", stop="changes"]
+  start -> push
+  push -> merged [condition="outcome = success"]
+  push -> conflict [condition="outcome = failure and push.exit_code = 4", label="conflict"]
+  push -> changes [condition="outcome = failure"]
+}

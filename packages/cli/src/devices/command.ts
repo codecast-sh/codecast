@@ -5,24 +5,33 @@
  * does (devices.ts), so the two cannot disagree about what a change means.
  */
 
+import * as fs from "node:fs";
 import type { Command } from "commander";
 import {
+  CLOUD_AGENT_CREDENTIALS,
   CLOUD_AGENT_PROVIDERS,
   PROVIDER_KEYS,
   STALE_MACHINE_MS,
+  checkoutMeasured,
   cloudAgentSetupSentence,
   cliErrorMessage,
   deviceDisplayName,
   listedDeviceNames,
   getProviderKeySpec,
   isMachineSetting,
+  isRecordsReservation,
+  MACHINE_SETTINGS,
   machineOutOfService,
   snippetBySlug,
+  syncHoldOf,
+  VAULT_LIST_BLOCK,
   type AgentToolSetupStatus,
 } from "@codecast/shared/contracts";
+import { convexSiteOf } from "@codecast/shared/contracts/convexSite";
 import { commandGroup } from "../commandGroupLookup.js";
 import { fmt, icons } from "../colors.js";
 import { formatAgeShort } from "../publishCommand.js";
+import { fullConversationId } from "../fullConversationId.js";
 import { convexClient } from "../remote/convexClient.js";
 import { deviceId as localDeviceId } from "../remote/device.js";
 import { requireDestructiveConfirm } from "../destructiveCommands.js";
@@ -30,7 +39,7 @@ import { promptHiddenSecret } from "../hiddenSecret.js";
 import { encryptProviderKey } from "../providerKeyCrypto.js";
 import { deviceListView } from "./listView.js";
 import { deviceLine, pickDevice } from "./resolve.js";
-import { sshHostIntent } from "./sshHost.js";
+import { sshHostIntent, sshRouteLines } from "./sshHost.js";
 import { isCurrent, notCurrent, settle, summaryLine, unsettled, verdictLine, versionMark, type Verdict } from "./updateReport.js";
 
 export type Team = { _id: string; name: string; role?: string };
@@ -193,7 +202,7 @@ export function registerDevicesCommand(program: Command): void {
           line(t, fmt.muted(`${owner} · ${teamName}`));
         }
       }
-      const stale = own.filter((d) => !d.online && machineOutOfService(d, own, now));
+      const stale = own.filter((d) => !d.online && !d.reserved_for?.trim() && machineOutOfService(d, own, now));
       if (stale.length) console.log(fmt.muted(`\n${stale.length} inactive (not seen in ${STALE_MACHINE_MS / 3_600_000}h): cast devices rm --stale`));
       if (view.hiddenTeam) console.log(fmt.muted(`${stale.length ? "" : "\n"}${view.hiddenTeam} team machine${view.hiddenTeam === 1 ? "" : "s"} out of service not shown: cast devices --all`));
     });
@@ -230,15 +239,20 @@ export function registerDevicesCommand(program: Command): void {
         `auto-update ${s.auto_update === false ? "off" : "on"}`,
         `stable ${s.stable_mode ?? "off"}${s.stable_global ? " (global)" : ""}`,
       ].join(", "));
+      const rounds = s.change_checks_per_machine;
+      if (rounds !== undefined) row("change runs", rounds === 0 ? fmt.warning("none (change_checks.per_machine is 0)") : `${rounds} checked at once, the rest wait in line`);
       if (on.length) row("snippets", on.join(", "));
       row("keys", (d.managed_provider_ids?.length ?? 0) ? d.managed_provider_ids.join(", ") : fmt.muted("none managed"));
+      const hold = syncHoldOf(d);
+      if (hold) row("sync", fmt.warning(hold));
       for (const blk of d.cloud_agent_blocks ?? []) {
+        if (blk.provider === VAULT_LIST_BLOCK) continue;
         const spec = (CLOUD_AGENT_PROVIDERS as Record<string, any>)[blk.provider];
         row("cloud agent", fmt.warning(spec ? cloudAgentSetupSentence(spec, blk, deviceDisplayName(d)) : `${blk.provider}: ${blk.kind.replace(/_/g, " ")}${blk.reason ? ` (${blk.reason})` : ""}`));
       }
       if (d.pending_sync_count) row("sync", fmt.warning(`${d.pending_sync_count} pending`));
       if (d.loop_freeze_1h_ms) row("freezes", `${Math.round(d.loop_freeze_1h_ms / 1000)}s in the last hour${d.loop_freeze_top ? ` (${d.loop_freeze_top})` : ""}`);
-      for (const g of d.git_plane ?? []) {
+      for (const g of (d.git_plane ?? []).filter(checkoutMeasured)) {
         const state = g.needs_access ? fmt.warning("needs access") : !g.origin_ok ? fmt.error("no usable origin") : g.fetch_ok === false ? fmt.error("fetch failing") : fmt.success("ok");
         row("repo", `${g.root}  ${g.branch ?? ""} ${state}`);
       }
@@ -274,6 +288,16 @@ export function registerDevicesCommand(program: Command): void {
     });
 
   devices
+    .command("rename <device> [name...]")
+    .description("Name one of your machines, as every screen shows it; with no name it goes back to its automatic one")
+    .action(async (needle: string, words: string[]) => {
+      const b = await backend();
+      const d = await ownDevice(b, needle);
+      const { display_name } = await b.client.mutation(b.api.deviceAppearance.renameDevice, { api_token: b.token, device_id: d.device_id, name: words.join(" ") });
+      console.log(`${fmt.success("ok")} ${deviceDisplayName(d)} is now called ${deviceDisplayName({ ...d, display_name })}`);
+    });
+
+  devices
     .command("reserve <device> <purpose...>")
     .description("Keep one of your machines for one job: automatic placement skips it, so work lands there only by name (--device, a move, a line slot)")
     .action(async (needle: string, words: string[]) => {
@@ -283,6 +307,28 @@ export function registerDevicesCommand(program: Command): void {
       const d = await ownDevice(b, needle);
       const res = await b.client.mutation(b.api.deviceReservation.setDeviceReservation, { api_token: b.token, device_id: d.device_id, purpose });
       console.log(`${fmt.success("ok")} ${deviceDisplayName(d)} is reserved for ${res.reserved_for}`);
+    });
+
+  devices
+    .command("allow <device> [sessions...]")
+    .description("On a machine kept for its records: the sessions that may still go on over a usage limit, each when it is named alone. <session>:move may change account too, which cast accounts use --continue --session needs. The list you give replaces the one before, none empties it, and no list prints it")
+    .action(async (needle: string, refs: string[]) => {
+      const b = await backend();
+      const d = await ownDevice(b, needle);
+      if (refs.length) {
+        const at = { siteUrl: convexSiteOf(b.raw.url) ?? die("this server has no address for the command line"), apiToken: b.token };
+        const allow = await Promise.all(refs.filter((ref) => ref !== "none").map(async (ref) => {
+          const move = ref.endsWith(":move");
+          return { conversation_id: await fullConversationId(at, move ? ref.slice(0, -5) : ref), ...(move ? { move } : {}) };
+        }));
+        await b.client.mutation(b.api.deviceReservation.setDeviceReservation, { api_token: b.token, device_id: d.device_id, allow });
+      }
+      // Read back from the server, so what is printed is what stands.
+      const now = refs.length ? await ownDevice(b, d.device_id) : d;
+      const list = now.records_allow ?? [];
+      console.log(`${deviceDisplayName(now)} · ${now.reserved_for ? `reserved for ${now.reserved_for}` : "not reserved"}`);
+      if (!isRecordsReservation(now)) console.log("  not kept for its records: no list applies, and none holds a session back here");
+      else console.log(list.length ? list.map((a: any) => `  ${a.conversation_id}  ${a.move ? "goes on when named, may change account" : "goes on when named, on the account it has"}`).join("\n") : "  no session may go on over a usage limit");
     });
 
   devices
@@ -305,12 +351,12 @@ export function registerDevicesCommand(program: Command): void {
       const own = await ownDevices(b);
       const now = Date.now();
       const targets = o.stale
-        ? own.filter((d) => !d.online && machineOutOfService(d, own, now))
+        ? own.filter((d) => !d.online && !d.reserved_for?.trim() && machineOutOfService(d, own, now))
         : needles.map((n) => { const r = pickDevice(own, n, "machine of yours"); if ("error" in r) die(r.error); return r.device; });
       if (!targets.length) { console.log(o.stale ? "no inactive machines" : "name machines to remove, or pass --stale"); return; }
       const res = await b.client.mutation(b.api.devices.removeDevices, { api_token: b.token, device_ids: targets.map((d: any) => d.device_id) });
       for (const id of res.removed) console.log(`${fmt.success("removed")} ${deviceLine(own.find((d) => d.device_id === id) ?? { device_id: id })}`);
-      for (const s of res.skipped) console.log(`${fmt.warning("kept")}    ${deviceLine(own.find((d) => d.device_id === s.device_id) ?? { device_id: s.device_id })}: ${s.reason === "online" ? "online; stop its daemon (cast stop) first" : s.reason}`);
+      for (const s of res.skipped) console.log(`${fmt.warning("kept")}    ${deviceLine(own.find((d) => d.device_id === s.device_id) ?? { device_id: s.device_id })}: ${s.reason === "online" ? "online; stop its daemon (cast stop) first" : s.reason === "reserved" ? "reserved; cast devices unreserve it first" : s.reason}`);
       if (res.skipped.length) process.exitCode = 1;
     });
 
@@ -404,7 +450,7 @@ export function registerDevicesCommand(program: Command): void {
 
   devices
     .command("ssh-host <device> [host]")
-    .description("How to reach a machine over ssh, for attach commands: no host prints the saved one, a host sets it, --clear removes it; an admin may set a team agent box's")
+    .description("How to reach a machine over ssh, for attach commands: no host prints the saved one and whether codecast has a key for it here, a host sets it, --clear removes it; an admin may set a team agent box's")
     .option("--clear", "Remove the saved ssh host")
     .action(async (needle: string, host: string | undefined, o: { clear?: boolean }) => {
       const intent = sshHostIntent(host, o);
@@ -416,7 +462,16 @@ export function registerDevicesCommand(program: Command): void {
       if ("error" in r) die(r.error);
       const d = r.device;
       if (intent.kind === "show") {
-        console.log(d.ssh_host ? `${deviceDisplayName(d)}: ssh ${d.ssh_host}` : `${deviceDisplayName(d)} has no ssh host saved (set one: cast devices ssh-host ${needle} <host>)`);
+        const [{ readHosts, toRemoteHost }, { readCheckHosts }, { sshCommandTo }] = await Promise.all([
+          import("../browser/cloudHost.js"), import("../hosts/adopt.js"), import("../remote/session-move.js"),
+        ]);
+        const manager = own.find((m) => m.device_id === d.cloud_host?.managed_by);
+        for (const l of sshRouteLines({
+          name: deviceDisplayName(d), saved: d.ssh_host, isSelf: d.device_id === localDeviceId(), deviceId: d.device_id,
+          cloudHost: d.cloud_host, registered: readHosts(), checkHosts: readCheckHosts(), keyExists: fs.existsSync,
+          sshCommand: (h) => sshCommandTo(toRemoteHost(h)), managedHere: d.cloud_host?.managed_by === localDeviceId(),
+          ...(manager ? { managerName: deviceDisplayName(manager) } : {}),
+        })) console.log(l);
         return;
       }
       const res = await b.client.mutation(b.api.devices.setDeviceSshHost, {
@@ -428,9 +483,11 @@ export function registerDevicesCommand(program: Command): void {
       console.log(res.ssh_host ? `${fmt.success("ok")} ${deviceDisplayName(d)}: ssh ${res.ssh_host}` : `${fmt.success("ok")} cleared ${deviceDisplayName(d)}'s ssh host`);
     });
 
+  // app_push is the server's own switch (convex lib/hostPushAccess.ts): no daemon knows the name.
+  const settings = [...Object.keys(MACHINE_SETTINGS), "app_push"].join(", ");
   devices
     .command("set <device> <setting> <value>")
-    .description("Turn a snippet or machine setting on or off on a machine (hooks, auto_update, session_trailer, any `cast install` snippet), or set stable to solo|team|off")
+    .description(`Turn a setting (${settings}) or an installed snippet on or off, or set stable to solo|team|off. app_push lets a listed cloud machine push through the codecast GitHub App, which is for the machine's person to decide`)
     .option("--global", "stable only: inject in every project, not just this one")
     .action(async (needle: string, setting: string, value: string, o: { global?: boolean }) => {
       // The setting and value are checked before any network call, so a typo
@@ -441,15 +498,15 @@ export function registerDevicesCommand(program: Command): void {
         if (!["solo", "team", "off"].includes(v)) die(`stable takes solo, team or off (got "${value}"): cast devices set ${needle} stable team`);
         args = { snippet: "stable", enabled: v !== "off", mode: v, global: !!o.global };
       } else {
-        const name = isMachineSetting(setting) ? setting : snippetBySlug(setting)?.slug;
-        if (!name) die(`unknown setting "${setting}": hooks, auto_update, session_trailer, stable, or a snippet (cast install --help lists them)`);
+        const name = setting === "app_push" || isMachineSetting(setting) ? setting : snippetBySlug(setting)?.slug;
+        if (!name) die(`unknown setting "${setting}": ${settings}, stable, or a snippet (cast install --help lists them)`);
         if (!["on", "off", "true", "false"].includes(v)) die(`${setting} takes on or off (got "${value}"): cast devices set ${needle} ${setting} off`);
         args = { snippet: name, enabled: v === "on" || v === "true" };
       }
       const b = await backend();
       const d = await ownDevice(b, needle);
       await b.client.mutation(b.api.devices.setDeviceSnippet, { api_token: b.token, device_id: d.device_id, ...args });
-      console.log(`${fmt.success("ok")} ${setting} ${v} on ${deviceDisplayName(d)}${d.online ? "" : fmt.warning(" (offline: lands only if it is back within 5 minutes)")}`);
+      console.log(`${fmt.success("ok")} ${setting} ${v} on ${deviceDisplayName(d)}${d.online || setting === "app_push" ? "" : fmt.warning(" (offline: lands only if it is back within 5 minutes)")}`);
     });
 
   devices
@@ -481,19 +538,24 @@ export function registerDevicesCommand(program: Command): void {
     .command("login <device> <provider>")
     .description(`Check or start a cloud agent sign-in on a machine (${Object.keys(CLOUD_AGENT_PROVIDERS).join(", ")}); starting prints the page and code to finish it anywhere`)
     .option("--start", "Start a sign-in rather than check the current one")
+    .option("--replace <what>", "With --start: end what the machine signs in with now, a login (on every machine that has it) or an api_key")
     .option("--wait <seconds>", "How long to wait for the machine's answer", "60")
     .option("--json", "Machine-readable")
-    .action(async (needle: string, provider: string, o: { start?: boolean; wait: string; json?: boolean }) => {
+    .action(async (needle: string, provider: string, o: { start?: boolean; replace?: string; wait: string; json?: boolean }) => {
+      const replaces = CLOUD_AGENT_CREDENTIALS.find((c) => c === (o.replace ?? "none"));
+      if (!replaces) die(`--replace takes login or api_key (got "${o.replace}")`);
       if (!Object.prototype.hasOwnProperty.call(CLOUD_AGENT_PROVIDERS, provider)) die(`unknown provider "${provider}": ${Object.keys(CLOUD_AGENT_PROVIDERS).join(", ")}`);
       const b = await backend();
       const d = await ownDevice(b, needle);
       const res = await b.client.mutation(b.api.devices.enqueueCloudAgentLoginCommand, {
-        api_token: b.token, device_id: d.device_id, provider, op: o.start ? "start" : "check", ...(o.start ? { device_code: true } : {}),
+        api_token: b.token, device_id: d.device_id, provider, op: o.start ? "start" : "check", ...(o.start ? { device_code: true, replaces } : {}),
       });
       await reportOutcome(b, d, res.command_id, Number(o.wait) || 0, !!o.json, (out) => {
         if (out.login) console.log(`${provider} on ${deviceDisplayName(d)}: ${out.login === "signed_in" ? fmt.success("signed in") : fmt.warning(out.login.replace("_", " "))}${out.account ? ` (${out.account})` : ""}`);
         if (out.url) console.log(`  open ${out.url}${out.detail ? ` and enter ${fmt.highlight(out.detail)}` : ""}`);
         else if (out.detail) console.log(`  ${out.detail}`);
+        // A start answered with the login's state started nothing: the machine has something the command did not name.
+        if (o.start && out.login && out.login !== "unreachable") console.log(out.login === "signed_out" && !out.detail ? "  Nothing was started: there is no credential to replace. Leave out --replace." : `  Nothing was started. To sign in anyway, add --replace ${out.login === "signed_out" ? "api_key" : "login, which ends that login on every machine that has it"}.`);
       });
     });
 

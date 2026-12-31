@@ -7,11 +7,9 @@
 // starts or stops, whoever or whatever stopped it; that nothing LiveKit films
 // goes untracked (a late answer, a lost answer, an egress with no row); and
 // that the files a reader gets line up with the transcript's clock.
-import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { convexTest } from "convex-test";
+import { beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { anyApi } from "convex/server";
-import { CALL_RECORDING_STATUSES, CALL_RECORDING_URL_WINDOW_MS, callRecordingUrlWindow, dmRoomKey, guestIdentity, isRecordingFilming, locateCallMoment, recordingStoppedItselfWords } from "@codecast/shared/contracts";
-import schema from "./schema";
+import { CALL_RECORDING_STATUSES, CALL_RECORDING_URL_WINDOW_MS, callRecordingUrlWindow, guestIdentity, isRecordingFilming, locateCallMoment, recordingStoppedItselfWords } from "@codecast/shared/contracts";
 import { hashToken } from "./apiTokens";
 import { sha256Hex } from "./lib/hash";
 import { mayWatchLive, ORPHAN_OBJECT_GRACE_MS, orphanedRecordingObjects, walkAccountedRecordingObjects, roomRecordingEnd, sharedCallVideoKey, signForCli, signingMoment, SIGNING_LEAD_MS, startFailure } from "./callRecordings";
@@ -19,7 +17,7 @@ import { LivekitApiError } from "./lib/livekitServer";
 import { stableSigningWindow } from "./lib/r2";
 import { claimShareToken } from "./publicShare";
 import { roomNotice } from "./callGuests";
-import { ENV, fakeWorld, NS } from "./callRecordings.testkit";
+import { ENV, NS, TOKEN, setupRecordingTests, settle, quietLoops } from "./callRecordings.testkit";
 import { EGRESS_BEGIN_TIMEOUT_MS, EGRESS_FINISHING_SAVE_TIMEOUT_MS, EGRESS_SAVE_TIMEOUT_MS, EGRESS_UNREACHABLE_FAIL_MS, filmedSpan, restampRunShare, roomRecordingState } from "./lib/callRecordingRuns";
 
 // The first test pays for loading the calls module graph.
@@ -27,89 +25,11 @@ setDefaultTimeout(60_000);
 
 const api = anyApi as any;
 const internal = anyApi as any;
-const TOKEN = "r".repeat(64);
 const GUEST_SECRET = "s".repeat(32);
 
-const modules = {
-  "./_generated/server.ts": () => import("./_generated/server"),
-  "./syncOutbox.ts": () => import("./syncOutbox"),
-  "./callRecordings.ts": () => import("./callRecordings"),
-  "./callRecordingStart.ts": () => import("./callRecordingStart"),
-  "./calls.ts": () => import("./calls"),
-  "./callGuests.ts": () => import("./callGuests"),
-  "./transcripts.ts": () => import("./transcripts"),
-  "./callChat.ts": () => import("./callChat"),
-  "./publicShare.ts": () => import("./publicShare"),
-  "./dispatch.ts": () => import("./dispatch"),
-  "./teamFeatures.ts": () => import("./teamFeatures"),
-  "./orgRoles.ts": () => import("./orgRoles"),
-};
-
-const saved: Record<string, string | undefined> = {};
-let world: ReturnType<typeof fakeWorld>;
-// Every backend a test made. A run's loop keeps its own clock, and fetch is
-// global: a loop left alive would look at the NEXT test's fake LiveKit (the
-// room keys repeat, since convex-test ids do). So each test's loops retire
-// when it ends.
-const backends: any[] = [];
-beforeEach(() => {
-  for (const [k, v] of Object.entries(ENV)) {
-    saved[k] = process.env[k];
-    process.env[k] = v;
-  }
-  world = fakeWorld();
-});
-afterEach(async () => {
-  for (const t of backends.splice(0)) {
-    // Whatever the test left in flight (a start a last press scheduled)
-    // finishes against this test's world, then its loops retire.
-    await settle(t);
-    await quietLoops(t);
-  }
-  world.restore();
-  for (const k of Object.keys(ENV)) {
-    if (saved[k] === undefined) delete process.env[k];
-    else process.env[k] = saved[k];
-  }
-});
-
-// ── A team, a room, two people in it, one outsider ────────────────────────
-
-async function seed() {
-  const t = convexTest(schema, modules);
-  backends.push(t);
-  const now = Date.now();
-  const ids = await t.run(async (ctx) => {
-    const team = await ctx.db.insert("teams", { name: "T", created_at: now, invite_code: "x", features: { calls: true } } as any);
-    const other = await ctx.db.insert("teams", { name: "O", created_at: now, invite_code: "y", features: { calls: true } } as any);
-    const ana = await ctx.db.insert("users", { name: "Ana", email: "ana@example.com" } as any);
-    const ben = await ctx.db.insert("users", { name: "Ben" } as any);
-    const cat = await ctx.db.insert("users", { name: "Cat" } as any);
-    for (const u of [ana, ben]) await ctx.db.insert("team_memberships", { user_id: u, team_id: team, role: "member", joined_at: now } as any);
-    await ctx.db.insert("team_memberships", { user_id: cat, team_id: other, role: "member", joined_at: now } as any);
-    await ctx.db.insert("api_tokens", { user_id: ben, token_hash: await hashToken(TOKEN), name: "cli", created_at: now, last_used_at: now } as any);
-    const room = dmRoomKey(String(ana), String(ben));
-    for (const [u, name] of [[ana, "Ana"], [ben, "Ben"]] as const) {
-      await ctx.db.insert("call_members", { room_key: room, team_id: team, user_id: u, user_name: name, joined_at: now, last_seen: now, muted: false, camera: false, sharing: false } as any);
-    }
-    return { team, ana, ben, cat, room };
-  });
-  const as = (u: string) => t.withIdentity({ subject: `${u}|test` });
-  return { t, ...ids, as };
-}
-
-/** Let what was just scheduled at 0 run (startRun, stopEgresses, deletes). */
-async function settle(t: any) {
-  await new Promise((r) => setTimeout(r, 30));
-  await t.finishInProgressScheduledFunctions();
-}
-
-/** Retire every run's own loop, so a test drives each look by hand and a
- *  loop firing on its own clock mid-test cannot race it. */
-const quietLoops = (t: any) =>
-  t.run(async (ctx: any) => {
-    for (const l of await ctx.db.query("call_recording_loops").collect()) await ctx.db.patch(l._id, { gen: -1 });
-  });
+const { seed, world: recordingWorld } = setupRecordingTests();
+let world: ReturnType<typeof recordingWorld>;
+beforeEach(() => { world = recordingWorld(); });
 
 const rows = (t: any) => t.run(async (ctx: any) => await ctx.db.query("call_recordings").collect());
 const eventRows = (t: any) => t.run(async (ctx: any) => (await ctx.db.query("call_chat_messages").collect()).filter((r: any) => r.event));
@@ -304,12 +224,15 @@ describe("a team that records every huddle", () => {
     const { t, team, ana, room, as } = await seed();
     await recordsHuddles(t, team, true);
     const since = Date.now() - 1000;
-    // LiveKit's room is still empty: nothing starts, and it looks again.
-    world.setParticipants([]);
-    await auto(t, room, team, since);
-    expect(await rows(t)).toHaveLength(0);
-    expect(await scheduledAuto(t)).toHaveLength(1);
-    await cancelAuto(t);
+    // A worker can connect before anyone publishes a microphone.
+    const scribe = { identity: "agent-scribe-test", hidden: true, kind: 0, tracks: [] };
+    for (const participants of [[], [scribe]]) {
+      world.setParticipants(participants);
+      await auto(t, room, team, since);
+      expect(await rows(t)).toHaveLength(0);
+      expect(await scheduledAuto(t)).toHaveLength(1);
+      await cancelAuto(t);
+    }
 
     world.setParticipants([{ identity: String(ana), name: "Ana", tracks: [] }]);
     await auto(t, room, team, since);

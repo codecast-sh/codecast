@@ -15,6 +15,7 @@ import { childDone, spawn } from "../proc.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { writeInstallStamp } from "./installStamp.js";
+import { dropLinksSetupFills } from "./share.js";
 import type { WorkspaceManifest } from "./types.js";
 
 export type SetupPhase = "install" | "generate" | "migrate";
@@ -83,6 +84,8 @@ export async function runSetup(
   logStream.write(`detected: ${manifest.detected ?? "(none)"}\n\n`);
 
   try {
+    const willRun = PHASE_ORDER.filter((phase) => !skip.has(phase)).flatMap((phase) => manifest.setup[phase]);
+    for (const rel of dropLinksSetupFills(worktreePath, willRun)) logStream.write(`unlinked ${rel}: this setup may fill it\n`);
     for (const phase of PHASE_ORDER) {
       if (skip.has(phase)) {
         logStream.write(`--- ${phase}: SKIPPED (per options) ---\n\n`);

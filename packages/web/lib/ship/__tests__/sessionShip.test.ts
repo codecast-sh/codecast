@@ -49,7 +49,7 @@ describe("runShip", () => {
     expect(runShip(at("backend: waiting on main CI at 9f8e7d6 (red since 1a2b3c4: test-web; held 2m, then 45m)"))).toMatchObject({ words: "Waiting for green main", tone: "wait" });
     expect(runShip(at("backend: waiting on main CI at 9f8e7d6 (running; held 2m, then 45m)"))).toMatchObject({ words: "Waiting on main CI", tone: "wait" });
     expect(runShip(at("web: waiting for the server to send 4a6e413 once main CI is green (held 3m, then 30m)"))).toMatchObject({ words: "Waiting on main CI", tone: "wait" });
-    expect(runShip(at("web: waiting for Release Captain to send it (held 3m, then 1d)"))).toMatchObject({ words: "Waiting for Release Captain to deploy", tone: "wait" });
+    expect(runShip(at("web: waiting for a person to send it (held 3m, then 1d)"))).toMatchObject({ words: "Waiting for a person to deploy", tone: "wait" });
     expect(runShip(run("r", "c", { current_node_id: "deploy__wait", merge: { sha: "abc" } }))).toMatchObject({ words: "Waiting to deploy", tone: "wait" });
     expect(runShip(run("r", "c", { status: "completed", current_node_id: "ship__landed" }))).toMatchObject({ words: "Done", tone: "ok" });
     expect(runShip(run("r", "c", { status: "completed", current_node_id: "ship__landed", merge: { sha: "abc" } }))).toMatchObject({ words: "Merged", tone: "ok" });
@@ -139,7 +139,56 @@ describe("a card's ship word opens the Deploys page", () => {
     const landed = run("r", "c", { status: "completed", current_node_id: "exit", merge: { sha: SHA }, node_statuses: [{ node_id: "land__ship", status: "completed" }] });
     expect(runShip(landed)?.sha).toBe(SHA);
     expect(runShip({ ...landed, workspace: "team:T1" })).toMatchObject({ sha: SHA, team: "T1" });
+    // A completed Live run also carries its commit and team so clicking Live opens Deploys at that commit even before a deploy row matches.
+    const liveRun = run("r", "c", { status: "completed", workspace: "team:T1", current_node_id: "exit", merge: { sha: SHA }, node_statuses: [{ node_id: "deploy__wait", status: "completed" }] });
+    expect(runShip(liveRun)).toMatchObject({ words: "Live", tone: "ok", sha: SHA, team: "T1" });
+    expect(shipHref(runShip(liveRun)!)).toBe(`/deploys?team=T1&sha=${SHA}`);
     const waiting = { state: "waiting", targets: [target("production", "waiting")] } as any;
     expect(sessionShips([landed], [], { [SHA]: waiting }).get("c")).toMatchObject({ words: "Not live yet · production", sha: SHA });
+  });
+});
+
+test("unchanged deploy snapshots share the session index while newer snapshots replace it", () => {
+  let reads = 0;
+  const live = { ...dp("dp-old", "live", [], 5), get sessions() { reads++; return [{ conversation_id: "c" }]; } };
+  const deploys = [live];
+  for (let i = 0; i < 20; i++) expect(sessionShips([], deploys, {}, "u1", {}).get("c")?.deploy).toBe("dp-old");
+  expect(reads).toBe(1);
+  const newer = dp("dp-new", "failed", ["c"], 10);
+  expect(sessionShips([], [...deploys, newer]).get("c")?.deploy).toBe("dp-new");
+  expect(sessionShips([], []).get("c")).toBeUndefined();
+});
+
+
+test("the latest deployment preview is selected in one pass", () => {
+  let reads = 0;
+  const nodes = Array.from({ length: 100 }, (_, i) => ({ node_id: "deploy__wait", result_preview: i === 99 ? "web: waiting on main CI at abc (running; held 2m)" : "web: dp-13 sending abc", get started_at() { reads++; return i; } }));
+  const value = runShip(run("r", "c", { current_node_id: "deploy__wait", node_statuses: nodes }));
+  expect(value?.words).toBe("Waiting on main CI");
+  expect(reads).toBe(100);
+});
+
+describe("a card's ship word opens its change", () => {
+  test("before the deploy and the commit it also names", () => {
+    expect(shipHref({ change: "chg-3", deploy: "dp-9", sha: SHA, team: "T1" })).toBe("/changes/chg-3");
+  });
+
+  test("a live run's, a landed run's and a stopped run's word carry the change; a run with no record none", () => {
+    const at = (over: Record<string, unknown>) => sessionShips([run("r", "s", { change_short_id: "chg-3", ...over })], []).get("s");
+    expect(at({ status: "running", current_node_id: "review" })?.change).toBe("chg-3");
+    expect(at({ status: "completed", merge: { sha: SHA } })?.change).toBe("chg-3");
+    expect(at({ status: "failed", current_node_id: "ci" })?.change).toBe("chg-3");
+    expect(at({ status: "running", change_short_id: undefined })?.change).toBeUndefined();
+  });
+
+  test("a finished run gives its session's word to the change only when it landed it", () => {
+    const over = (r: Record<string, unknown>) => sessionShips([run("r", "s", { created_at: 10, updated_at: 12, change_short_id: "chg-3", ...r })], [dp("dp-2", "live", ["s"], 20, "production")]).get("s");
+    expect(over({ status: "completed", merge: { sha: SHA } })).toMatchObject({ run: "r", change: "chg-3" });
+    // It finished with nothing merged: what went live was other work of the session.
+    expect(over({ status: "completed" })?.change).toBeUndefined();
+    const stopped = run("r", "s", { status: "failed", created_at: 10, updated_at: 12, change_short_id: "chg-3" });
+    const ship = sessionShips([stopped], [dp("dp-2", "live", ["s"], 20, "production")]).get("s");
+    expect(ship).toMatchObject({ deploy: "dp-2" });
+    expect(ship?.change).toBeUndefined();
   });
 });

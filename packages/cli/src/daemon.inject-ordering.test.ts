@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 // within milliseconds; the daemon's JSONL watcher then syncs the message and calls
 // ackInjectedMessages (the daemon's ack at the time; echoes now settle by delivery id),
 // which only flips "injected" -> "delivered". If the ack runs
-// before the mark (a window observed as narrow as 36ms in David's daemon logs), it
+// before the mark (a window observed as narrow as 36ms in a user's daemon logs), it
 // finds no injected row and does nothing. The daemon's subsequent mark leaves the
 // row stuck as "injected", and the 120s retry cron resets it to "pending" and the
 // daemon re-delivers the same message -- producing two identical assistant replies.

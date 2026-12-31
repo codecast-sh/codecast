@@ -21,6 +21,8 @@ import * as http from "node:http";
 import type * as net from "node:net";
 import { hasBinary } from "./binaryProbe.js";
 import { pollUntil } from "./pollUntil.js";
+import { killProgramsUnder } from "./killProgramsUnder.js";
+import { loadScaledMs } from "./machineLoad.js";
 import { machineClaudeFeatureCache } from "./claudeFeatureCache.js";
 import { shellQuote, spawnTmuxPane as spawnPane, type SpawnTmuxPaneOptions } from "./tmuxPane.js";
 import { randomUUID } from "node:crypto";
@@ -444,6 +446,7 @@ export function seedClaudeHome(homeDir: string, projectCwd: string, opts: { mach
   fs.mkdirSync(path.join(homeDir, ".claude"), { recursive: true });
   fs.writeFileSync(path.join(homeDir, ".claude.json"), JSON.stringify({
     hasCompletedOnboarding: true,
+    hasSeenAutoDefaultNudge: true,
     theme: "dark",
     autoUpdates: false,
     installMethod: "native",
@@ -458,6 +461,28 @@ export function seedClaudeHome(homeDir: string, projectCwd: string, opts: { mach
     env: { DISABLE_AUTOUPDATER: "1" },
     ...(opts.tui ? { tui: opts.tui } : {}),
   }, null, 2));
+}
+
+/** The config.toml of a codex pane: the fake model provider, and the pane's folder (each name it goes by) trusted. */
+export function codexPaneConfig(endpointUrl: string, dirs: string[]): string {
+  return [
+    `model = "matrix"`,
+    `model_provider = "matrix"`,
+    `approval_policy = "never"`,
+    `sandbox_mode = "danger-full-access"`,
+    ``,
+    `[model_providers.matrix]`,
+    `name = "matrix"`,
+    `base_url = "${endpointUrl}/v1"`,
+    `env_key = "CODECAST_MATRIX_KEY"`,
+    `wire_api = "responses"`,
+    `request_max_retries = 0`,
+    `stream_max_retries = 0`,
+    ``,
+    // Once when the two are one path (Linux; a Mac's temp dir is a symlink):
+    // codex refuses a config that names a table twice, and exits.
+    ...[...new Set(dirs)].flatMap((dir) => [`[projects."${dir}"]`, `trust_level = "trusted"`, ``]),
+  ].join("\n");
 }
 
 /**
@@ -567,27 +592,7 @@ const CLIENT_RECIPES: Record<MatrixClientId, ClientRecipe> = {
       const real = fs.realpathSync(ctx.cwd);
       fs.mkdirSync(ctx.homeDir, { recursive: true });
       shareCodexBootstrap(ctx.homeDir);
-      fs.writeFileSync(path.join(ctx.homeDir, "config.toml"), [
-        `model = "matrix"`,
-        `model_provider = "matrix"`,
-        `approval_policy = "never"`,
-        `sandbox_mode = "danger-full-access"`,
-        ``,
-        `[model_providers.matrix]`,
-        `name = "matrix"`,
-        `base_url = "${ctx.endpointUrl}/v1"`,
-        `env_key = "CODECAST_MATRIX_KEY"`,
-        `wire_api = "responses"`,
-        `request_max_retries = 0`,
-        `stream_max_retries = 0`,
-        ``,
-        `[projects."${ctx.cwd}"]`,
-        `trust_level = "trusted"`,
-        ``,
-        `[projects."${real}"]`,
-        `trust_level = "trusted"`,
-        ``,
-      ].join("\n"));
+      fs.writeFileSync(path.join(ctx.homeDir, "config.toml"), codexPaneConfig(ctx.endpointUrl, [ctx.cwd, real]));
       return {
         env: { CODEX_HOME: ctx.homeDir, CODECAST_MATRIX_KEY: "codecast-injection-matrix" },
         command: AGENT_CLIENTS.codex.binary,
@@ -811,6 +816,8 @@ export function spawnClientPane(client: MatrixClientId, opts: { endpointUrl: str
       .join(" ");
     spawnedAt = Date.now();
     spawnTmuxPane({ session: tmuxSession, cwd, body: `cd ${shellQuote(cwd)} && exec env ${exports} ${command}` });
+    // A client that exits with an error keeps its pane, so a failure shows what it printed.
+    tmuxRun(["set-option", "-w", "-t", tmuxSession, "remain-on-exit", "failed"]);
   };
 
   start(recipe.launch(ctx).command);
@@ -845,6 +852,7 @@ export function spawnClientPane(client: MatrixClientId, opts: { endpointUrl: str
     tearDown: () => {
       tmuxRun(["kill-session", "-t", tmuxSession]);
       ACTIVE_SESSIONS.delete(tmuxSession);
+      killProgramsUnder(homeDir);
       // Every client keeps its state under one of these two: the pane's cwd and
       // the temp home its recipe configured. Nothing to clean anywhere else.
       for (const dir of [cwd, homeDir]) {
@@ -870,7 +878,7 @@ export async function deliverToPane(
   content: string,
   opts: { budgetMs?: number } = {},
 ): Promise<{ elapsedMs: number; attempts: number }> {
-  const budgetMs = opts.budgetMs ?? 60_000;
+  const budgetMs = loadScaledMs(opts.budgetMs ?? 60_000, 2);
   const started = Date.now();
   let attempts = 0;
   let lastErr: unknown = null;
@@ -881,11 +889,17 @@ export async function deliverToPane(
       return { elapsedMs: Date.now() - started, attempts };
     } catch (err) {
       lastErr = err;
+      // Taken after the submit window closed; the daemon sees the echo and never sends it twice.
+      if (pane.userMessages().some((m) => m.trimEnd() === content)) return { elapsedMs: Date.now() - started, attempts };
       // "No agent process in the pane" is a normal reading of a pane whose
       // client has not finished exec'ing yet — the daemon sees it during a
       // cold boot too. Only a tmux session that has actually gone away is
       // terminal here; everything else gets the next attempt.
       if (tmuxRun(["has-session", "-t", pane.tmuxSession]).status !== 0) break;
+      if (tmuxRun(["display-message", "-p", "-t", pane.target, "#{pane_dead}"]).stdout.trim() === "1") {
+        lastErr = `${pane.client} exited; the pane shows what it printed`;
+        break;
+      }
       await new Promise((r) => setTimeout(r, 1_000));
     }
   }

@@ -7,10 +7,12 @@ import type { PriorityHistory, PriorityRow } from "@codecast/shared/contracts/pr
 import { alignCounts, buildModels, itemSessionIds, itemsOf, type PriorityModel } from "../lib/priorityList";
 import { hostedStopsSig } from "../lib/hostedNotice";
 import {
+  reviveStampsOf,
   pendingSendWakeSig, placementDecisionsSig, resolveShowOld, sessionStructuralSig, sessionsWakeSig, teamInboxIdsOf, useInboxStore, useTrackedStore,
   type InboxSession, type SessionDecisionItem,
 } from "../store/inboxStore";
 import { makeCollectionSig } from "../store/wakeSig";
+import { isClosedHidden } from "@codecast/shared/contracts";
 import { inboxMarkOf, type DrawnMark, type MarkInbox } from "../store/inboxMark";
 import { INBOX_CLOCK_MS, subscribeCoarseTick, useCoarseNow } from "./useCoarseNow";
 import { useWatchEffect } from "./useWatchEffect";
@@ -46,6 +48,7 @@ const markFactsOf = (r: InboxSession): string => [
   sessionStructuralSig(r), r.thread_state_status ?? "", r.awaiting_input ? 1 : 0,
   r.pending_api_error ? 1 : 0, r.pending_api_error_kind ?? "", r.session_error ? 1 : 0, r.agent_status ?? "", r.status ?? "",
   r.hosted_stop ?? "", (r.message_count ?? 0) > 0 ? 1 : 0, r.is_connected ? 1 : 0, r.tool_call_open_at ? 1 : 0, r.agent_type ?? "",
+  isClosedHidden(r) ? 1 : 0, // a Close over a stash moves no structural field
 ].join(":");
 const markFactsByRow = new WeakMap<object, number>();
 /** FNV-1a over a row's mark facts, kept per row object: a row the store did not touch is not signed again. */
@@ -109,7 +112,7 @@ export function usePriorityLiveStates(ids: readonly string[], now: number, inbox
   const s = useTrackedStore([
     (st) => sessionsWakeSig(st.sessions),
     (st) => st.sessionsWithQueuedMessages,
-    (st) => st.blockedReviveRequestedAt,
+    (st) => reviveStampsOf(st),
     (st) => pendingSendWakeSig(st.pendingMessages),
     (st) => st.pendingSessionCreates,
     (st) => st.currentUser?._id,
@@ -143,7 +146,7 @@ export function usePriorityLiveStates(ids: readonly string[], now: number, inbox
   // Placed at the present whatever woke it (a tick or a store change); the last tick can be hours old.
   const marks = useMemo(() => marksAt(Math.max(now, Date.now())),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the wake signatures stand in for the churny refs placement reads
-    [key, rowsSig, inbox, focus, now, ticked, sessionsWakeSig(s.sessions), s.sessionsWithQueuedMessages, s.blockedReviveRequestedAt, pendingSendWakeSig(s.pendingMessages), s.pendingSessionCreates, s.currentUser?._id, s.clientState.ui?.inbox_scope, resolveShowOld(s.clientState.ui), teamInboxIdsOf(s), placementDecisionsSig(s.sessionDecisions), queuedDecisionsSig(s.sessionDecisions), s.questionResolutions, s.newSessionHolds, s.killedShelf?.ids, s.livenessHeldAt, hostedStopsSig(s.sessions, s.messages)]);
+    [key, rowsSig, inbox, focus, now, ticked, sessionsWakeSig(s.sessions), s.sessionsWithQueuedMessages, reviveStampsOf(s), pendingSendWakeSig(s.pendingMessages), s.pendingSessionCreates, s.currentUser?._id, s.clientState.ui?.inbox_scope, resolveShowOld(s.clientState.ui), teamInboxIdsOf(s), placementDecisionsSig(s.sessionDecisions), queuedDecisionsSig(s.sessionDecisions), s.questionResolutions, s.newSessionHolds, s.killedShelf?.ids, s.livenessHeldAt, hostedStopsSig(s.sessions, s.messages)]);
   // On each tick, place again at the tick's instant over the store as it is now, and compare with what is drawn.
   const drawn = useMemo(() => marksSig(marks), [marks]);
   const latest = useRef({ marksAt, drawn });

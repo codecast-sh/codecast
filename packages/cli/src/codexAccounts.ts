@@ -20,6 +20,7 @@
 //   - save-on-fresher: whenever the live auth.json is newer than the saved
 //     profile covering it (a re-login or codex's own refresh), re-snapshot.
 
+import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { deriveProfileName, isLegacyDerivedName } from "./ccAccounts.js";
@@ -36,6 +37,7 @@ import {
 } from "./codexUsage.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { fetchCodexBackendUsage, mergeCodexUsage } from "./codexBackendUsage.js";
+import type { CodexLimitsSeen } from "./codexAppServer.js";
 import { nextUsageRetry, type UsageRetryState } from "./usageRetry.js";
 
 export class CodexAccountError extends Error {}
@@ -64,7 +66,7 @@ function activeAuthPath(): string {
 // auth.json identity (pure, unit-tested)
 // ---------------------------------------------------------------------------
 
-import { decodeCodexAuth, type CodexAuthSummary } from "./codexAuthDecode.js";
+import { codexAuthIdentity, decodeCodexAuth, type CodexAuthSummary } from "./codexAuthDecode.js";
 export { decodeCodexAuth, type CodexAuthSummary };
 
 export function readActiveCodexAuth(): string | null {
@@ -84,6 +86,7 @@ export function activeCodexSummary(): CodexAuthSummary {
 // ---------------------------------------------------------------------------
 
 export interface CodexProfileMeta {
+  reserved_for?: string;
   email?: string;
   account_id?: string;
   plan?: string;
@@ -115,10 +118,27 @@ const VALID_PROFILE_NAME = /^[a-z0-9][a-z0-9._-]{0,40}$/i;
 /** Snapshot the active login into a named profile dir. Refuses unusable blobs
  * (API-key-only or logged out) so a bad save can't poison a good profile. */
 export function saveCodexProfile(name: string, opts: { autoNamed?: boolean } = {}): CodexProfileMeta & { name: string } {
-  if (!VALID_PROFILE_NAME.test(name)) {
-    throw new CodexAccountError(`Invalid profile name "${name}"`);
+  return storeCodexLogin(name, readActiveCodexAuth(), opts.autoNamed);
+}
+
+/** A second sign-in gets its own temporary CODEX_HOME so a cancelled login
+ * cannot sign the machine out or overwrite the grant its sessions use. */
+export function enrollCodexLogin(raw: string): string {
+  const summary = decodeCodexAuth(raw);
+  if (!summary.usable || !summary.account_id || !summary.email) {
+    throw new CodexAccountError("Sign in with a ChatGPT account to add it to the pool");
   }
-  const raw = readActiveCodexAuth();
+  if (sameLogin(activeCodexSummary(), summary)) {
+    throw new CodexAccountError("This account is already active. Choose another ChatGPT account.");
+  }
+  const index = readProfileIndex();
+  const existing = profileCovering(index, summary);
+  const name = existing?.[0] ?? deriveProfileName(summary.email, Object.keys(index.profiles));
+  return storeCodexLogin(name, raw, !existing).name;
+}
+
+function storeCodexLogin(name: string, raw: string | null, autoNamed?: boolean) {
+  if (!VALID_PROFILE_NAME.test(name)) throw new CodexAccountError("Invalid Codex profile name");
   const summary = decodeCodexAuth(raw);
   if (!raw || !summary.usable) {
     throw new CodexAccountError(
@@ -136,12 +156,21 @@ export function saveCodexProfile(name: string, opts: { autoNamed?: boolean } = {
     account_id: summary.account_id,
     plan: summary.plan,
     saved_at: Date.now(),
-    ...(opts.autoNamed || index.profiles[name]?.auto_named === name ? { auto_named: name } : {}),
+    ...(index.profiles[name]?.reserved_for ? { reserved_for: index.profiles[name].reserved_for } : {}),
+    ...(autoNamed || index.profiles[name]?.auto_named === name ? { auto_named: name } : {}),
   };
   index.profiles[name] = meta;
   writeProfileIndex(index);
   invalidateCodexAccountsCache();
   return { name, ...meta };
+}
+
+export function reserveCodexProfile(name: string, purpose?: string): void {
+  const index = readProfileIndex();
+  if (!Object.hasOwn(index.profiles, name)) throw new CodexAccountError("Unknown Codex profile");
+  index.profiles[name].reserved_for = purpose?.trim() || undefined;
+  writeProfileIndex(index);
+  invalidateCodexAccountsCache();
 }
 
 export function readProfileAuth(name: string): string | null {
@@ -180,9 +209,7 @@ export function resolveCodexAccount(name?: string): CodexAccountTarget {
   const active = activeCodexSummary();
   const index = readProfileIndex();
   const usage = readUsageCache().accounts;
-  const isActive = (meta: CodexProfileMeta): boolean =>
-    !!((active.account_id && meta.account_id === active.account_id) ||
-      (active.email && meta.email === active.email));
+  const isActive = (meta: CodexProfileMeta) => sameLogin(active, meta);
 
   if (name) {
     const meta = index.profiles[name];
@@ -196,7 +223,7 @@ export function resolveCodexAccount(name?: string): CodexAccountTarget {
       email: meta.email,
       home: activeHere ? codexHome() : profileDir(name),
       active: activeHere,
-      usage: usage[account],
+      usage: usage[codexUsageKey(meta, index) ?? account],
     };
   }
 
@@ -209,12 +236,65 @@ export function resolveCodexAccount(name?: string): CodexAccountTarget {
     email: active.email,
     home: codexHome(),
     active: true,
-    usage: usage[account],
+    usage: usage[codexUsageKey(active, index) ?? account],
   };
 }
 
-/** The saved profile covering a login, matched by account_id with email as the
- * fallback. One predicate, because "is this account already saved", "which
+/** Older meters used the workspace ID. Keep that key for personal logins
+ * and split it as soon as two members share a workspace. */
+export function codexUsageKey(meta: CodexProfileMeta, index: ProfileIndex): string | undefined {
+  if (meta.account_id && meta.email && Object.values(index.profiles).some(p =>
+    p.account_id === meta.account_id && p.email && p.email !== meta.email
+  )) return JSON.stringify([meta.account_id, meta.email]);
+  return meta.account_id || meta.email;
+}
+
+function sameLogin(a: CodexProfileMeta, b: CodexProfileMeta): boolean {
+  if (a.account_id && b.account_id && a.account_id !== b.account_id) return false;
+  if (a.email && b.email) return a.email === b.email;
+  return !!a.account_id && a.account_id === b.account_id;
+}
+
+/** Keep the newest outgoing grant before changing the file Codex reads.
+ * A queued switch names both ends so a later sign-in invalidates it. */
+export function switchCodexAccount(name: string, expected?: { from: string; to: string }): string {
+  const index = readProfileIndex();
+  if (!VALID_PROFILE_NAME.test(name) || !Object.hasOwn(index.profiles, name)) {
+    throw new CodexAccountError("Unknown Codex profile");
+  }
+  const outgoing = readActiveCodexAuth();
+  const active = decodeCodexAuth(outgoing);
+  const raw = readProfileAuth(name);
+  const target = decodeCodexAuth(raw);
+  if (!raw || !target.usable || !sameLogin(target, index.profiles[name])) {
+    throw new CodexAccountError("Saved Codex login is missing or changed");
+  }
+  if (expected && index.profiles[name].reserved_for) throw new CodexAccountError("Codex profile is reserved");
+  if (expected && (!expected.from || !expected.to || active.email !== expected.from || target.email !== expected.to)) {
+    throw new CodexAccountError("Codex login changed since the switch was requested");
+  }
+  if (active.usable && sameLogin(active, target)) return name;
+  if (outgoing !== null || fs.existsSync(activeAuthPath())) {
+    if (!active.usable || !(active.email || active.account_id)) {
+      throw new CodexAccountError("Cannot preserve the current Codex login");
+    }
+    const previous = profileCovering(index, active);
+    if (previous) saveCodexProfile(previous[0]);
+    else autoSaveActiveCodexProfile();
+  }
+  if (readActiveCodexAuth() !== outgoing || readProfileAuth(name) !== raw) {
+    throw new CodexAccountError("Codex credentials changed during the switch");
+  }
+  atomicWriteFile(activeAuthPath(), raw, { mode: 0o600 });
+  atomicWriteFile(path.join(defaultConfigDir(), "codex-active.json"), JSON.stringify({
+    key: codexUsageKey(target, index), since: Date.now(),
+  }), { mode: 0o600 });
+  invalidateCodexAccountsCache();
+  return name;
+}
+
+/** The saved profile covering a login, matched by workspace and member when
+ * both are present. One predicate, because "is this account already saved", "which
  * profile do I re-snapshot into" and "which account is this pane on" are the
  * same question asked three times. */
 function profileCovering(
@@ -223,9 +303,7 @@ function profileCovering(
 ): [string, CodexProfileMeta] | undefined {
   if (!summary.usable || (!summary.account_id && !summary.email)) return undefined;
   return Object.entries(index.profiles).find(
-    ([, meta]) =>
-      (summary.account_id && meta.account_id === summary.account_id) ||
-      (summary.email && meta.email === summary.email),
+    ([, meta]) => sameLogin(summary, meta),
   );
 }
 
@@ -398,8 +476,8 @@ export async function refreshCodexUsageSnapshots(
   await Promise.resolve(opts.onLoginSettled?.()).catch(() => {});
 
   const active = activeCodexSummary();
-  const activeKey = active.account_id || active.email;
   const index = readProfileIndex();
+  const activeKey = codexUsageKey(active, index);
   const hasAnyCodex = !!activeKey || Object.keys(index.profiles).length > 0;
   if (!hasAnyCodex) return summary;
 
@@ -507,7 +585,7 @@ export async function refreshCodexUsageSnapshots(
     await probe("active", activeKey, codexHome(), true);
   }
   for (const [name, meta] of Object.entries(index.profiles)) {
-    const key = meta.account_id || meta.email;
+    const key = codexUsageKey(meta, index);
     if (!key) continue;
     if (activeKey && key === activeKey) {
       knownKeys.add(key);
@@ -534,18 +612,106 @@ export async function refreshCodexUsageSnapshots(
   return summary;
 }
 
+/** When a refused turn's own words say the limit ends ("try again at Jan 6th, 2027 1:50 AM", or only the time when that is
+ * today), in this machine's time zone, as Codex writes it. The words drop the seconds, so the answer is the minute after.
+ * Undefined when they name no time still ahead. */
+export function codexRefusalReset(message: string | undefined, now: number): number | undefined {
+  const m = message?.match(/try again at (?:([a-z]{3}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}):(\d{2}) ([ap])m/i);
+  if (!m) return undefined;
+  const at = new Date(now);
+  if (m[1]) {
+    const month = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].indexOf(m[1].toLowerCase());
+    if (month < 0) return undefined;
+    at.setFullYear(Number(m[3]), month, Number(m[2]));
+  }
+  at.setHours((Number(m[4]) % 12) + (m[6].toLowerCase() === "p" ? 12 : 0), Number(m[5]) + 1, 0, 0);
+  return at.getTime() > now ? at.getTime() : undefined;
+}
+
+const SAME_RESET_MS = 2 * 60 * 1000;
+const sameReset = (a?: number, b?: number) => a !== undefined && b !== undefined && Math.abs(a - b) <= SAME_RESET_MS;
+
+/** What a cloud host heard, apart from the probed meters: the receiver of the laptop's login deletes those at every push,
+ *  a token refresh included, and they are kept by workspace, which two members can share. Here each entry is one member's,
+ *  under a hash of the login, so a push loses nothing, a reading never passes to another member, and no address is left. */
+function heardLimitsPath(): string {
+  return path.join(defaultConfigDir(), "codex-limits-heard.json");
+}
+
+/** The login's entry, or undefined for one that names no member: an API key, or a ChatGPT login without a readable email. */
+function heardKey(login: string | undefined): string | undefined {
+  return login && /^chatgpt:[^:]+:.+$/.test(login) ? createHash("sha256").update(login).digest("hex") : undefined;
+}
+
+function readHeardLimits(): Record<string, CodexUsageSnapshot> {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(heardLimitsPath(), "utf-8"));
+    if (parsed?.accounts && typeof parsed.accounts === "object") return parsed.accounts;
+  } catch {}
+  return {};
+}
+
+/** What this machine heard of the limits of the login it holds now (recordCodexLimits). */
+export function heardCodexLimits(): CodexUsageSnapshot | undefined {
+  const key = heardKey(codexAuthIdentity(codexHome()));
+  return key ? readHeardLimits()[key] : undefined;
+}
+
+/**
+ * Save what Codex said of its limits while a turn ran, under the login that ran it. This is the only reading a cloud
+ * host has: it never probes, because a probe can rotate the login it shares with the laptop. A refused turn comes with an
+ * empty report, so a refusal fills the window its own time names, and a turn that was already running cannot lower it.
+ * Answers whether anything was saved.
+ */
+export function recordCodexLimits(login: string, seen: CodexLimitsSeen, now: number = Date.now()): boolean {
+  const key = heardKey(login);
+  if (!key) return false;
+  const accounts = readHeardLimits();
+  const prev = accounts[key];
+  const live: Pick<CodexUsageSnapshot, "session" | "weekly"> = {};
+  for (const k of ["session", "weekly"] as const) if ((prev?.[k]?.resets_at ?? 0) > now) live[k] = prev[k];
+
+  const next: CodexUsageSnapshot = { ...prev, session: live.session, weekly: live.weekly, fetched_at: now };
+  if (seen.refusal) {
+    const until = codexRefusalReset(seen.refusal.message, now);
+    if (!until) return false;
+    const spent = (["weekly", "session"] as const).find((k) => sameReset(live[k]?.resets_at, until))
+      ?? (until - now > 5 * 60 * 60 * 1000 + SAME_RESET_MS ? "weekly" : "session");
+    next[spent] = { percent: 100, resets_at: sameReset(live[spent]?.resets_at, until) ? live[spent]!.resets_at : until };
+  } else {
+    const read = parseRateLimitsReadResult({ rateLimits: seen.rateLimits }, now);
+    if (!read || (!isCodexWindowFilled(read.session) && !isCodexWindowFilled(read.weekly))) return false;
+    for (const k of ["session", "weekly"] as const) {
+      const w = read[k];
+      if (isCodexWindowFilled(w)) next[k] = sameReset(w.resets_at, live[k]?.resets_at) ? { ...w, percent: Math.max(w.percent, live[k]!.percent) } : w;
+    }
+    if (read.plan_type) next.plan_type = read.plan_type;
+    if (read.credits) next.credits = read.credits;
+    // Codex reports many times a turn: the same numbers within a minute are not worth a write.
+    const same = (["session", "weekly"] as const).every((k) => next[k]?.percent === prev?.[k]?.percent && (next[k]?.resets_at === prev?.[k]?.resets_at || sameReset(next[k]?.resets_at, prev?.[k]?.resets_at)));
+    if (same && now - prev!.fetched_at < 60_000) return false;
+  }
+  accounts[key] = next;
+  // An entry whose windows have all reset says nothing any more.
+  for (const [k, u] of Object.entries(accounts)) if (k !== key && !((u.session?.resets_at ?? 0) > now || (u.weekly?.resets_at ?? 0) > now)) delete accounts[k];
+  atomicWriteFile(heardLimitsPath(), JSON.stringify({ accounts }, null, 2), { mode: 0o600 });
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // Heartbeat payload (non-secret) — same shape as the Claude inventory
 // ---------------------------------------------------------------------------
 
 export interface CodexAccountsHeartbeatPayload {
   active_email?: string;
+  active_since?: number;
   active_uuid?: string; // account_id — same field name as the Claude payload
   /** When the active login's access token runs out: past it, this machine cannot read Codex Cloud until it signs in again. */
   active_expires_at?: number;
   profiles: Array<{
     name: string;
     email?: string;
+    reserved_for?: string;
     subscription?: string; // ChatGPT plan ("pro", "plus", …)
     usage?: Omit<CodexUsageSnapshot, "plan_type">;
   }>;
@@ -558,9 +724,10 @@ const payloadCache = createMtimeGatedCache<CodexAccountsHeartbeatPayload | null>
     try {
       const active = activeCodexSummary();
       const usage = readUsageCache().accounts;
-      const profiles = Object.entries(readProfileIndex().profiles)
+      const index = readProfileIndex();
+      const profiles = Object.entries(index.profiles)
         .map(([name, meta]) => {
-          const snap = usage[meta.account_id || meta.email || ""];
+          const snap = usage[codexUsageKey(meta, index) ?? ""];
           let usageOut: CodexAccountsHeartbeatPayload["profiles"][number]["usage"];
           let plan = meta.plan;
           if (snap) {
@@ -570,11 +737,16 @@ const payloadCache = createMtimeGatedCache<CodexAccountsHeartbeatPayload | null>
             // snapshot time (upgrades/downgrades show without a re-login).
             if (plan_type) plan = plan_type;
           }
-          return { name, email: meta.email, subscription: plan, usage: usageOut };
+          return { name, email: meta.email, subscription: plan, usage: usageOut, reserved_for: meta.reserved_for };
         })
         .sort((a, b) => a.name.localeCompare(b.name));
       if (active.email || active.account_id || profiles.length > 0) {
-        value = { active_email: active.email, active_uuid: active.account_id, ...(active.access_expires_at ? { active_expires_at: active.access_expires_at } : {}), profiles };
+        let active_since: number | undefined;
+        try {
+          const stamp = JSON.parse(fs.readFileSync(path.join(defaultConfigDir(), "codex-active.json"), "utf8"));
+          if (stamp.key === codexUsageKey(active, index) && Number.isFinite(stamp.since)) active_since = stamp.since;
+        } catch { /* no prior switch */ }
+        value = { active_since, active_email: active.email, active_uuid: active.account_id, ...(active.access_expires_at ? { active_expires_at: active.access_expires_at } : {}), profiles };
       }
     } catch {
       value = null;

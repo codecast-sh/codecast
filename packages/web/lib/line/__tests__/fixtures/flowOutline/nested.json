@@ -1,0 +1,192 @@
+{
+ "slug": "nested",
+ "label": "Nested",
+ "description": "A gate inside the landing",
+ "nodes": [
+  {
+   "id": "start",
+   "label": "start",
+   "shape": "Mdiamond",
+   "type": "start"
+  },
+  {
+   "id": "fix",
+   "label": "Fix",
+   "shape": "box",
+   "type": "agent",
+   "prompt": "You fix what the person sent back."
+  },
+  {
+   "id": "live",
+   "label": "Live",
+   "shape": "Msquare",
+   "type": "exit"
+  },
+  {
+   "id": "land__push",
+   "label": "Push",
+   "shape": "parallelogram",
+   "type": "command",
+   "segment": "land",
+   "segment_label": "Land",
+   "segment_flow": "gated",
+   "script": "echo push"
+  },
+  {
+   "id": "land__merged",
+   "label": "Merged",
+   "shape": "parallelogram",
+   "type": "command",
+   "segment": "land",
+   "segment_label": "Land",
+   "segment_flow": "gated",
+   "segment_exit": "done",
+   "script": "echo '{\"exit\": \"merged\"}'"
+  },
+  {
+   "id": "land__sent_back",
+   "label": "Sent back",
+   "shape": "parallelogram",
+   "type": "command",
+   "segment": "land",
+   "segment_label": "Land",
+   "segment_flow": "gated",
+   "segment_exit": "stop",
+   "stop": "sent back",
+   "script": "echo '{\"exit\": \"sent_back\"}'; exit 1"
+  },
+  {
+   "id": "land__gate__present",
+   "label": "Present",
+   "shape": "parallelogram",
+   "type": "command",
+   "segment": "land",
+   "segment_label": "Land",
+   "segment_flow": "gated",
+   "script": "echo present"
+  },
+  {
+   "id": "land__gate__approved",
+   "label": "Approved",
+   "shape": "parallelogram",
+   "type": "command",
+   "segment": "land",
+   "segment_label": "Land",
+   "segment_flow": "gated",
+   "segment_exit": "done",
+   "script": "echo '{\"exit\": \"approved\"}'"
+  },
+  {
+   "id": "land__gate__revise",
+   "label": "Revise",
+   "shape": "parallelogram",
+   "type": "command",
+   "segment": "land",
+   "segment_label": "Land",
+   "segment_flow": "gated",
+   "segment_exit": "stop",
+   "stop": "revise",
+   "script": "echo '{\"exit\": \"revise\"}'; exit 1"
+  },
+  {
+   "id": "land__gate__unpresented",
+   "label": "Not presented",
+   "shape": "parallelogram",
+   "type": "command",
+   "segment": "land",
+   "segment_label": "Land",
+   "segment_flow": "gated",
+   "segment_exit": "stop",
+   "stop": "nobody was asked",
+   "script": "echo '{\"exit\": \"unpresented\"}'; exit 1"
+  },
+  {
+   "id": "land__gate",
+   "label": "Gate",
+   "shape": "diamond",
+   "type": "conditional",
+   "segment": "land",
+   "segment_label": "Land",
+   "segment_flow": "gated",
+   "segment_entry": true,
+   "segment_description": "Ask a person whether it lands"
+  },
+  {
+   "id": "land",
+   "label": "Land",
+   "shape": "diamond",
+   "type": "conditional",
+   "segment": "land",
+   "segment_label": "Land",
+   "segment_flow": "gated",
+   "segment_entry": true,
+   "segment_description": "Ask, then push"
+  }
+ ],
+ "edges": [
+  {
+   "from": "start",
+   "to": "land"
+  },
+  {
+   "from": "fix",
+   "to": "land"
+  },
+  {
+   "from": "land__merged",
+   "to": "live",
+   "condition": "outcome = success"
+  },
+  {
+   "from": "land__sent_back",
+   "to": "fix",
+   "label": "sent back",
+   "condition": "outcome = failure and land__sent_back.json.exit = sent_back"
+  },
+  {
+   "from": "land",
+   "to": "land__gate"
+  },
+  {
+   "from": "land__push",
+   "to": "land__merged"
+  },
+  {
+   "from": "land__gate__approved",
+   "to": "land__push",
+   "condition": "outcome = success"
+  },
+  {
+   "from": "land__gate__revise",
+   "to": "land__sent_back",
+   "label": "revise",
+   "condition": "outcome = failure and land__gate__revise.json.exit = revise"
+  },
+  {
+   "from": "land__gate__unpresented",
+   "to": "land__sent_back",
+   "label": "revise",
+   "condition": "outcome = failure and land__gate__unpresented.json.exit = revise"
+  },
+  {
+   "from": "land__gate",
+   "to": "land__gate__present"
+  },
+  {
+   "from": "land__gate__present",
+   "to": "land__gate__approved",
+   "condition": "outcome = success"
+  },
+  {
+   "from": "land__gate__present",
+   "to": "land__gate__revise",
+   "label": "revise",
+   "condition": "outcome = failure and land__gate__present.exit_code = 4"
+  },
+  {
+   "from": "land__gate__present",
+   "to": "land__gate__unpresented",
+   "condition": "outcome = failure"
+  }
+ ]
+}

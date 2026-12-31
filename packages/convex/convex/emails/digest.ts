@@ -114,6 +114,7 @@ export function entityUrl(
       return `${siteUrl}/chat/${n.entity_id}${m}`;
     }
     if (n.entity_type === "priority") return `${siteUrl}/priorities/${encodeURIComponent(n.entity_id)}`;
+    if (n.entity_type === "change") return `${siteUrl}/changes/${encodeURIComponent(n.entity_id)}`;
   }
   if (n.conversation_id) return `${siteUrl}/conversation/${n.conversation_id}`;
   return `${siteUrl}/notifications`;

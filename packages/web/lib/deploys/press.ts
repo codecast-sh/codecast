@@ -108,7 +108,7 @@ export function pauseLedger(t: DeployTargetRow, targets: ReadonlyArray<DeployTar
       ...(going.length ? [{ k: "Cancels", v: "Queued, or before rollout", tone: "warn" as const, list: going.map((d) => `${d.short_id} to ${d.target}`) }] : []),
       { k: "Lets through", v: "A rollback" },
     ],
-    stop: "Lift: you or the Release Captain",
+    stop: "Lift: only you",
     confirm: "Pause production",
     keep: "Not now",
     ...(reason.trim() ? {} : { blocked: SAY_WHY }),
@@ -122,7 +122,7 @@ export function rollbackLedger(p: RollbackPress, deploys: ReadonlyArray<TeamDepl
   const rows: SwitchRow[] = [
     { k: "Pauses", v: `Every deploy of ${t.repository}`, tone: "warn" },
     ...(n.open ? [{ k: "Going out", v: `${n.open.short_id || "A deploy"}: cancelled before rollout, else waited for`, tone: "warn" as const }] : []),
-    { k: "Files", v: "A task for the Release Captain: revert, or fix forward past a migration" },
+    { k: "Files", v: "A task for the change's owner: revert, or fix forward past a migration" },
     { k: "Lifts", v: "Once that commit is green on main" },
     { k: "Goes live", v: "For everyone on it", tone: "warn" },
   ];

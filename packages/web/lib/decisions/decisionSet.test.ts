@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { decisionNav, decisionSetHref, flowDecisionsHref, parseDecisionSet, setPosition } from "./decisionSet";
+import { decisionNav, decisionQueueHref, decisionScope, decisionSetHref, flowDecisionsHref, nextOpenInSet, parseDecisionSet, setPosition } from "./decisionSet";
 
 test("a set reads from the address once each, lowercased", () => {
   expect(parseDecisionSet("sd-3, SD-1,sd-3,,sd-2")).toEqual(["sd-3", "sd-1", "sd-2"]);
@@ -66,4 +66,20 @@ test("an answered decision keeps its slot, so next is the one that slid into it"
 test("the last decision answered has no next", () => {
   const before = decisionNav({ named: [], list: [], queue: ["sd-1"] }, ["sd-1"], null);
   expect(decisionNav({ named: [], list: [], queue: [] }, ["sd-1"], before.slot)).toMatchObject({ next: null, prev: null });
+});
+
+const scopeOf = (href: string) => decisionScope(new URLSearchParams(href.split("?")[1] ?? ""));
+
+test("an address holds one decision, a named set, or the queue", () => {
+  expect(scopeOf("/decisions/sd-1")).toEqual({ kind: "one" });
+  expect(scopeOf("/decisions/sd-1?set=sd-1")).toEqual({ kind: "one" });
+  expect(scopeOf(decisionSetHref("sd-1", ["sd-1", "sd-2"]))).toEqual({ kind: "set", set: ["sd-1", "sd-2"] });
+  expect(scopeOf(decisionQueueHref("sd-1"))).toEqual({ kind: "queue" });
+});
+
+test("a set's next open decision comes after this one, then from the top, and never this one", () => {
+  const set = ["sd-1", "sd-2", "sd-3"];
+  expect(nextOpenInSet(set, ["sd-2"], () => true)).toBe("sd-3");
+  expect(nextOpenInSet(set, ["sd-2"], (r) => r === "sd-1")).toBe("sd-1");
+  expect(nextOpenInSet(set, ["sd-2"], (r) => r === "sd-2")).toBeNull();
 });

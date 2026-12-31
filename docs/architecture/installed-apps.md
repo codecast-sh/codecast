@@ -27,7 +27,10 @@ needs to differ, change this document first.
     (`process.execPath` in the running app; an update reinstalls in place).
 - **Registry**: Codecast's `settings.json` key `installedApps`, keyed by slug.
   Each record holds:
-  - `{slug, name, iconPath, installedAt, grantedVersion, grants: string[], bounds, trayBounds, gate}`.
+  - `{slug, name, iconPath, installedAt, grantedVersion, grants: string[], bounds, trayBounds, gate}`,
+    and `page: {base, server, own, proxy}` on an install from a self-hosted
+    server (see "Apps from your own server"). A record without `page` is a
+    codecast.sh install.
   - `gate` holds the page's gate keys. Secrets inside it are encrypted with
     Electron `safeStorage`. The stored facts carry no keys: appInfo's icon
     URLs are kept without them and get them back where main hands facts on.
@@ -296,8 +299,9 @@ implement the same adapter interface, documented at the top of
     never the shell preload;
   - gets `setAppDetails({appId, appIconPath, relaunchCommand, relaunchDisplayName})`,
     which gives it its own taskbar button and makes it pinnable.
-- Navigation is locked to `https://a.codecast.sh/<slug>` and paths under it.
-  Everything else opens in the default browser.
+- Navigation is locked to the app's page address (`https://a.codecast.sh/<slug>`,
+  or the address its own server named, see "Apps from your own server") and
+  paths under it. Everything else opens in the default browser.
 - Notifications are toasts shown through the app's AUMID, so they carry the
   app's name and icon. Each app shows one toast at a time (one PowerShell process),
   keeps at most three waiting (the oldest is dropped), and may call
@@ -476,6 +480,223 @@ An installed app is the page itself, not the page inside codecast's chrome.
 - **Icon check.** Publish refuses a declared `app.icon` that is not a square
   PNG of at least 512 px, with the reason.
 
+## Apps from your own server
+
+With a self-hosted server chosen in the menu (Codecast > Server), an install
+opens from that server's page address, not from `https://a.codecast.sh`. The
+Windows and Linux host sends the saved headers itself; the Mac shim gets the
+proxy's cookie instead (see "macOS: the proxy's cookie" below).
+
+- **Where the address comes from.** Only from the server the person confirmed
+  in the menu. Never from a page, a link, a renderer message or the
+  environment: the shell's install message carries an appInfo answer, and
+  nothing in it sets an address. A packaged app still takes no address from
+  its environment (`sourceOverrides.js`).
+- **How main asks.** The main process asks that server, over https, with that
+  server's saved access headers, for `GET <server>/a/<slug>` with the redirect
+  read and not followed. That is the route the web server already answers:
+  `ARTIFACT_EDGE_URL` when set (`<edge>/<slug>`), else the backend's own
+  `/cli/a/<slug>`. The `Location` must be an https address with no credentials
+  whose path ends in `/<slug>`, with no query and no fragment. What comes before the slug is the page address
+  (`base`, an origin and at most a plain path). No server route was added. An
+  older server that cannot say fails in words ("This server does not say where
+  its pages open from. Update it, or set ARTIFACT_EDGE_URL on it") and never
+  falls back to codecast.sh, and a server that sends its pages to
+  `a.codecast.sh` is refused ("Set ARTIFACT_EDGE_URL on it to a host of its
+  own"). A 401, a 403 or any redirect that is no page address (to
+  another host, or to the same host under a sign-in path such as
+  `/oauth2/sign_in`, which is how a proxy sends a request to sign in) says the
+  proxy refused and points to Access Headers. "Does not say" is for an answer
+  that is no redirect at all, and for a redirect to exactly `/a/<slug>`, which
+  is the web server sending the request to another name of itself (`www`).
+- **Kept with the install.** `page.base` and `page.server` are stored in the
+  record. A later switch of servers moves nothing: the app keeps opening from
+  its own address. Apps installed before this, and every install made with
+  codecast.sh chosen, have no `page` and behave as they always did.
+- **One install per page name.** A page of the same slug from another server
+  is not the installed one: the install is refused, not merged. This is checked
+  first, so a codecast.sh install of the same name says so on a Mac as well.
+- **HTTPS only, exact origin, nothing after a redirect to another origin.**
+  Discovery refuses an address that is not https. Every request main makes for
+  an app (its facts, its icon and tray icon) goes to its page origin only, with
+  redirects followed within that origin and a redirect anywhere else treated as
+  the proxy's refusal. The app window's partition sends the headers to the
+  exact origin only (`installedApps/appAccess.js`: the same rule as browser
+  panes, `pagesOnly`), and Chromium runs that hook for each leg of a redirect,
+  so a redirect to another origin carries none.
+- **A page host of its own when the server needs headers.** An installed page
+  runs with `allow-same-origin`, and the proxy usually sets its own cookie for
+  the whole host, on every port. A page on the backend's own host could reach
+  the rest of the backend with that cookie and no headers, so when headers are
+  saved for the server and its page address is on the backend's own host, the install is
+  refused ("Your proxy needs access headers, so the pages must open from a host
+  of their own. Set ARTIFACT_EDGE_URL to a host behind the same proxy"). With no
+  headers saved, such a page can be installed. Host names are compared, without
+  the port and without a dot at the end. The backend's own hosts are the
+  server's web host, its Convex cloud host (the Convex address saved with the
+  headers), that address's Convex site host (`.convex.cloud` becomes
+  `.convex.site`), and any address with the backend's `/cli/` in its path (a proxy can
+  serve those routes under `/http`), where the default of `/a/<slug>` lands on a
+  site host the app cannot otherwise name. A proxy cookie set for the whole
+  parent domain is not covered: the app cannot see it at install, and
+  `docs/SELF-HOSTING.md` says what to set.
+  The record keeps `own`, and it is worked out again from today's
+  addresses on every use, so a Convex address saved after the install counts: if
+  headers are saved later for a server whose app opens from its backend's own
+  host, the app stops and says what to set, and sends nothing.
+- **The app's own headers.** An installed app uses the headers saved for its
+  own server (`page.server`), read again on every request. They are kept, sealed
+  with the OS keystore, when another server is chosen: switching parks them in
+  `settings.servers[origin].access`, and removing a server forgets them. After
+  a switch the app never sends the new server's headers. The record keeps
+  `proxy` (headers were saved at install): when its headers are removed the
+  app stops, its window shows "Access headers removed", and the control opens
+  Codecast > Access Headers, or offers to switch to that server first, since
+  that window edits the chosen server's headers. The token stays in the main
+  process and the keystore: never in a bundle, a plist, a command line, a log,
+  or anything a page or renderer can read.
+- **Stopping at once.** The host has `accessChanged()`. main.js calls it when
+  Access Headers are saved or removed and when a server is removed. It looks at
+  every open surface of an app from a server: one whose state now stops it
+  (headers gone, or own origin) shows its cover, one showing a cover whose
+  state is ok again (or a refusal cover) loads its page, and a surface whose
+  state did not change is not reloaded.
+- **When the proxy refuses** (401, 403, or a redirect off the page host) the
+  window shows "Access refused", names the host, and links to Access Headers.
+  It never tries another address and never opens the sign-in host. Codecast's
+  own team-gate page is a 403 too: on a 401 or 403 of the main frame, main asks
+  `?app=1` for that page through the page fetch. A 403 whose body is exactly
+  `{"error":"Locked"}` as `application/json` is Codecast's own, comes back as
+  a response (no refusal, no blame on the proxy), and the gate page stays. Any
+  other answer is the proxy's.
+- **Another server's apps.** The shell is signed in to one server, the chosen
+  one. A record belongs to `page.server` (null for codecast.sh). When that is
+  not the chosen server, the shell's answers do not apply: `apps.list` leaves
+  out its `gate` and sets `elsewhere`, the web's facts feed mounts nothing for
+  it, `apps.facts` for it is ignored, and main asks its own page for its facts
+  (on focus and in the 60 s poll, shell alive or not, with that server's headers,
+  or a.codecast.sh for a codecast.sh install). Grants and uninstall stay the
+  person's. `cast.app.openInCodecast`, `cast.app.agent.ask` and the signed-out
+  cover's Open Codecast refuse for an app of another self-hosted server, in words
+  that name its server and say to switch to it. A codecast.sh app acts as before.
+- **The install sheet** shows the host and path the page opens from, with the
+  slug, in place of the server's `/a/<slug>` link. Settings > Installed apps
+  shows the same for such an app.
+- **What does not carry the headers.** A service worker, a request no page
+  made, a cross-origin iframe and the page's own `allow-same-origin` storage
+  are outside the rule: the first three get none, the last holds no header.
+  The main process asks with Node's fetch, so a client certificate and the
+  system proxy settings are not used for those requests (facts, icons and
+  discovery).
+
+### macOS: the proxy's cookie
+
+A Mac app is a `WKWebView`, which can put headers on the document request but
+not on the images and scripts the page then loads. So the shim never gets the
+headers. Codecast (main) sends them once to the page host and hands the shim
+only the cookie the proxy answers with. Decided with the maintainer on
+codecast-sh/codecast#693 ("B").
+
+- **The exchange** (`serverPages.js` `exchangeProxyCookies`, rules in
+  `proxyCookies.js`). `GET <base>/<slug>?app=1[&k&e&m]` through the same page
+  fetch the Windows host uses (`createPageFetch`: exact origin, https, a
+  redirect to another origin is the proxy's refusal, headers read fresh from
+  the app's own server). The cookies of that exchange (every hop within the
+  host) are taken from `Set-Cookie` and from nothing else. The answer must be
+  the page host's own: Codecast's locked JSON, or the `?app=1` JSON naming the
+  slug, so a proxy's sign-in page with a cookie is no pass.
+- **Which cookies are the proxy's.** All of them. Nothing that answers for a
+  page sets a cookie: the backend's page route (`artifactsHttp.ts`, the
+  `/cli/a/` handler in `http.ts`), the web redirect (`artifactRedirect.ts`) and
+  the artifact edge (`infra/artifact-edge`) send no `Set-Cookie`.
+  `packages/web/lib/__tests__/pageAnswersSetNoCookie.guard.test.ts` reads those
+  sources and goes red the day one of them does, so someone has to decide then how the two are told apart. What the page
+  sets itself, in the app, never leaves the app.
+- **A cookie that reaches the backend.** Domain is compared in lower case, with
+  leading and trailing dots dropped, in punycode. Only a cookie with no Domain,
+  or with exactly the page host as its Domain, may be handed over. A parent
+  domain is refused whether or not a host of the backend is known under it: the
+  Convex address may not be saved, or be saved later. So is a host-only cookie on
+  a page host that is the backend's host (another port is the same host to a
+  cookie), and a page host's own Domain with a backend host under it. Then
+  nothing is handed over: an install is refused ("cookie-domain"), and a cookie renewed
+  later is dropped with the same words on the app's cover. A Domain that does not
+  take in the page host is a cookie browsers refuse and is dropped. A page host
+  that is a subdomain of the backend's, with a host-only cookie, is fine. The
+  shim sets every cookie host-only for the page host, Secure, whatever the proxy
+  wrote, and `SameSite` Lax or Strict as the proxy set it.
+- **A session that reaches the backend.** A host-only cookie can still open the
+  backend when the proxy accepts one session on several hosts, and nothing in the
+  cookie says so. After the page opened with the cookie alone, `opensBackend` asks
+  every known origin of the backend (`backendOrigins`: the server, the saved
+  Convex address, its `.convex.site` twin) for `/`, once with the cookies and once
+  with nothing, no access header on either. What is compared is the status, where a
+  redirect goes (its path on the same host, the host alone for another one, never
+  the query, which differs each time), the content type and the title of a page. If the cookies change the answer, and to something other
+  than a 401 or a 403, the exchange ends as "cookie-domain". The same answer both
+  times is a session of the page host's own, or a host that is open anyway. A host
+  that cannot be asked, or answers 5xx to either request, proves nothing, so the
+  exchange ends as "unreachable". A host Codecast was never told of is not checked, so
+  `docs/SELF-HOSTING.md` asks for a separate access application for the page host.
+- **A server or its headers removed meanwhile.** The app's access is read once more
+  when the exchange ends, whether it got a cookie or failed, so one that was waiting
+  for the proxy ends as the stop, never as a cookie or as another reason. The whole exchange has 15 seconds.
+- **Install refuses** a proxy that sets no cookie ("no-cookie") and one that
+  refuses the page when it gets only the cookie, with no headers ("cookie-refused",
+  the strict setting: Cloudflare calls it Strict service token authentication).
+  The install makes that second request itself, before the sheet. The
+  confirmation shows the host the page opens from, as on Windows.
+- **The shim asks over the socket** (`proxy-cookies` at start, `proxy-retry` once
+  after a refusal, `access-headers` for its button) and answers come back as
+  `{state:"ok", cookies, host}` or `{state, title, detail, headers}`: the words and
+  the control are Codecast's JavaScript's (`covers.js noticeWords`, the Windows
+  texts), the shim only shows them. The shim refuses cookies for any other host.
+  Asks that come together share one exchange.
+- **No loop.** A refusal of the page (401, 403, or the redirect of the main frame
+  to a sign-in page: any redirect to another host while the request is unanswered, a
+  link inside the page and the tray's page included) or of a file (401, 403 of a same-origin
+  resource, seen by a watcher script in a content world of its own) is reported
+  once, only while the cookie is in use and no ask is running. The host answers
+  the first with a fresh exchange. A second within ten minutes of that retry gets
+  the message and no exchange. Editing the headers gives a final refusal another
+  try. A 403 that is Codecast's own team gate (`pageLocked`) is no refusal.
+- **Memory only.** A bundle behind a proxy carries `CodecastProxyCookie` in its
+  plist (nothing else of this: no cookie, no header). Its web views use
+  `WKWebsiteDataStore.nonPersistent()`, so the cookie is never in a file. The
+  price is that what the page keeps, localStorage, IndexedDB and its own cookies,
+  is gone when the app quits, like a private window. A persistent store would
+  keep the page's storage but the cookie would be at WebKit's mercy about disk;
+  that was not verified on a Mac, so the guarantee wins. Apps from codecast.sh
+  have no such key and keep the store they have.
+- **Stopping.** `accessChanged()`, and every connection of a shim, tell an app of a
+  proxy `host-access {state}`: headers removed, its server forgotten, or its page
+  host now the backend's. It is sent on every connection, `ok` too, since a
+  Codecast that restarted does not know that the shim was stopped. The shim deletes
+  every cookie in its store, blanks the page and shows the host's words. That
+  includes cookies the proxy set on the app's own requests (a sliding renewal) and
+  the page's own. The store's observer sweeps again when an answer still on its way
+  brings one. A stop that comes while the cookies are going into the store wins:
+  the page does not load (`ProxyState.stored`). New cookies go in only once every
+  earlier change of the store has ended (`proxyWrites`), since a late delete would
+  take a new cookie of the same name with it. Until the shim holds a cookie the
+  tray loads nothing either, and a click on it shows the window with the words.
+  `{state:"ok"}` after a stop asks again.
+- **Cookies the proxy sets in the app.** They come from the network, past the rules
+  above, so the same observer deletes one whose Domain is a parent of the page host
+  while the app runs (`ProxyCookies.unwanted`). Switching servers never
+  gives an app the other server's cookie: the exchange reads the headers of
+  `page.server`.
+- **Installed before the headers.** An app installed when its server had no saved
+  headers carries no `CodecastProxyCookie`, so it asks for nothing when they are
+  added. Its page host may well be open without them, so it is not stopped. If the
+  host needs the cookie, the app has to be installed again.
+- **Logs.** No log line, error or reply of `macHost.js`, `protocol.js` or the shim
+  carries a cookie (tests: `macHost.proxy.test.js`, `protocol.test.js`,
+  `appshim/proxyLogs.test.js`). The shim logs a count of cookies.
+- **Who can ask.** Another program of the same user can connect to
+  `apps.sock` (0600), name an app and ask for its cookie whenever Codecast runs.
+  It works for the page host only and expires. The token cannot be had that way.
+
 ## Facts: version, relation and policy
 
 The engine needs three facts per app: the page's current version, the
@@ -506,7 +727,7 @@ app. `packages/web/lib/desktop.ts` wraps it as `desktopApps()`, which returns
 null elsewhere.
 
 ```ts
-apps.list(): Promise<InstalledApp[]>          // {slug, name, iconUrl, version, grantedVersion, grants, requested, needsReview, platform, gate}
+apps.list(): Promise<InstalledApp[]>          // {slug, name, iconUrl, version, grantedVersion, grants, requested, needsReview, platform, gate | elsewhere}
                                               //   + on macOS {running, notifications, notificationSettingsUrl}
 apps.install(info: AppInfo): Promise<void>    // opens the install sheet for that page; resolves when the sheet closes
 apps.open(slug): Promise<void>

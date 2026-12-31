@@ -4,6 +4,7 @@ import { UnlistedBranch } from "./changes/UnlistedBranch";
 import { ChangeChip } from "./changes/ChangeChip";
 import { changeRowOf } from "../lib/changes/rows";
 import { useChangeReach, type RepoChange } from "../hooks/useRepoChanges";
+import { callPartDeepHref } from "@codecast/shared/contracts";
 import { repoObjectDeepHref } from "../lib/repoView";
 import { ShortId } from "./ShortId";
 import Link from "next/link";
@@ -33,6 +34,7 @@ import {
   Workflow,
   Hexagon,
   UserRound,
+  Diff,
 } from "lucide-react";
 import { taskVisual } from "./TaskStatusBadge";
 import { DECISION_STATE } from "../lib/entityCardAccent";
@@ -98,9 +100,9 @@ import { WorktreePill } from "./worktree/WorktreePill";
 import { ClaudeArtifactEmbed, ClaudeArtifactPill, LinkPreviewCard, PublishedPageEmbed, PublishedPagePill } from "./PublishedPageEmbed";
 import { useOpenLinkedSession } from "../hooks/useOpenLinkedSession";
 import { REF_NTH_ATTR, REF_NAMED_ATTR, REF_SUFFIX_ATTR } from "../lib/remarkEntityIds";
-import { REF_CERTAIN_ATTR } from "../lib/remarkEntityCards";
+import { CALL_PART_ATTR, REF_CERTAIN_ATTR } from "../lib/remarkEntityCards";
 import { useIsEstablishedRef } from "../hooks/entityMentionScope";
-import { describeTaskCadence, taskStateLabel } from "./triggerCadence";
+import { describeTaskCadence, stoppedByCloseText, taskStateLabel } from "./triggerCadence";
 import { chosenOptions } from "../lib/decisionLinks";
 import { useInboxStore, type SessionDecisionItem } from "../store/inboxStore";
 import { useWorkspaceFeature } from "../lib/teamFeatures";
@@ -116,10 +118,17 @@ import { replayFacts, replayTitle } from "./ops/opsModel";
 import { ModPaneEmbed } from "./mods/ModPaneEmbed";
 import { OBJECT_REF_PREFIX } from "@codecast/shared/contracts/mods";
 import { actionsRunKey } from "@codecast/shared/contracts/deploys";
+import { parseIssueLink } from "@codecast/shared/contracts/issueLinks";
+import { MessageIssueLink } from "./tasks/MessageIssueLink";
 import { DeployPillSuffix } from "./deploys/deployRefLook";
 import { OwnerFace, PriorityPill, RankMark } from "./priorities/PriorityRef";
 import { useTaskPriority } from "../hooks/useTaskPriority";
 import { DeployHoverContent, ProductionReach } from "./deploys/DeployHoverContent";
+import { ChangeHoverContent } from "./changes/ChangeHoverContent";
+import { ChangePillState } from "./changes/ChangePillState";
+import { CarriedChange } from "./changes/CarriedChange";
+import { ChangeUnread } from "./changes/ChangeUnread";
+import { changeOver } from "../lib/changes/reference";
 import { RefChangeSegment } from "./changes/RefChangeSegment";
 import { usePrFace } from "../hooks/useRefLifecycle";
 import { accentVar } from "../lib/externalEvents";
@@ -134,7 +143,7 @@ export { SessionHoverContent };
 /** Kinds whose hover card already names the kind (its own word, or GenericHoverContent's). */
 const KIND_IN_CARD = new Set<string>(["doc", "flow", "project", "proposal"]);
 /** Kinds whose pill draws the kind's own glyph. */
-const PILL_KINDS = new Set<string>(["session", "plan", "trigger", "doc", "project", "role", "person", "proposal", "call", "source", "replay", "flow", "priority", "commit"]);
+const PILL_KINDS = new Set<string>(["session", "plan", "trigger", "doc", "project", "role", "person", "proposal", "call", "source", "replay", "flow", "priority", "commit", "change"]);
 
 
 // `date:<iso>` optionally trailed by `|<label>` — the payload remarkEntityIds
@@ -443,7 +452,7 @@ function ReplayHoverContent({ replay, rawId }: { replay: any; rawId: string }) {
 // conversation strip use, so one trigger reads identically everywhere.
 function TriggerHoverContent({ trigger }: { trigger: any }) {
   const cadence = describeTaskCadence(trigger);
-  const state = taskStateLabel(trigger, Date.now());
+  const state = stoppedByCloseText(trigger) ?? taskStateLabel(trigger, Date.now());
   const failing = trigger.last_run_failed || trigger.last_run_needs_attention;
   const stateColor =
     trigger.status === "paused"
@@ -663,7 +672,9 @@ function safeDecode(text: string): string {
 }
 
 export function EntityAwareLink({ href, children, ...allProps }: any) {
-  const { mention, rest: props } = takeMentionProps(allProps);
+  const { mention, rest } = takeMentionProps(allProps);
+  // The part of a call a pasted link named (remarkEntityCards): its pill and card open there.
+  const { [CALL_PART_ATTR]: callPart, ...props } = rest as Record<string, any>;
   // The conversation this link sits in, when there is one: its repository is
   // what a bare `#3263` refers to.
   const pathCtx = useContext(FilePathContext);
@@ -704,6 +715,7 @@ export function EntityAwareLink({ href, children, ...allProps }: any) {
         <EntityObjectCard
           refId={cardMatch[2]}
           count={count}
+          to={callPart}
           unresolved={certainRef ? <EntityIdPill type={certainRef.type} id={cardMatch[2]} certain /> : undefined}
         />
       );
@@ -760,6 +772,10 @@ export function EntityAwareLink({ href, children, ...allProps }: any) {
       </span>
     );
   }
+  // A tracker's issue (GitHub, Linear, Jira, Basecamp): its logo and its name.
+  // The address is read before the words: a Jira key (`SD-12`) can look like one of our ids.
+  const issue = parseIssueLink(href);
+  if (issue) return <MessageIssueLink issue={issue} href={href}>{children}</MessageIssueLink>;
   const text = typeof children === "string" ? children : Array.isArray(children) ? children.map(String).join("") : String(children ?? "");
   // Docs have no short id, so a doc reference carries "doc:<convexId>" in the
   // link text (the entity:// href is stripped by react-markdown's url
@@ -806,6 +822,8 @@ export function EntityAwareLink({ href, children, ...allProps }: any) {
       <EntityIdPill
         shortId={text}
         mention={mention}
+        to={callPart}
+        copyAs={callPart ? publicUrl(callPart) : undefined}
         fallback={href ? <a href={href} target="_blank" rel="noopener noreferrer" {...props}>{children}</a> : <>{children}</>}
       />
     );
@@ -840,7 +858,8 @@ export function EntityAwareLink({ href, children, ...allProps }: any) {
     // text, or the `owner/repo#N` reference, and the page it opens offers the
     // GitHub link when the row is missing.
     const repoObject = entityRef.type === "pr" || entityRef.type === "commit";
-    const to = repoObject ? repoObjectDeepHref(href) ?? undefined : entityRef.to;
+    const part = entityRef.type === "call" ? callPartDeepHref(href, entityRef.id) : null;
+    const to = repoObject ? repoObjectDeepHref(href) ?? undefined : part ?? entityRef.to;
     return (
       <EntityIdPill
         type={entityRef.type}
@@ -1048,6 +1067,8 @@ export function EntityIdPill({
   bare = false,
   undimmed = false,
   idLabel,
+  was,
+  asTask = false,
 }: {
   shortId?: string;
   type?: EntityType;
@@ -1079,6 +1100,10 @@ export function EntityIdPill({
   bare?: boolean;
   /** A merged pull request at full colour, not dimmed as settled: a list where every one is merged (a Deploys board). */
   undimmed?: boolean;
+  /** The task that used to name this change (its run's carrier), which the reference still says; the hover card says so. */
+  was?: string;
+  /** The task itself, though it carried a change's run: that change is not one this reader can see. */
+  asTask?: boolean;
   /** Read as this ID whatever the object is titled or whoever the session is (a column of IDs); the hover card says the rest. */
   idLabel?: string;
 }) {
@@ -1086,7 +1111,7 @@ export function EntityIdPill({
   // local-first store seed, label and route — is the shared hook.
   const rawRef = (idProp ?? shortId ?? "").trim();
   const resolution = useEntityResolution(rawRef, typeProp);
-  const { rawId, type, entity, status, served } = resolution;
+  const { rawId, type, entity, status, served, denied } = resolution;
   // A surface with its own page for a task (/line's problem page) keeps the link inside it (taskHrefContext).
   const taskPlace = useTaskPlace();
   const href = to ?? (type === "task" && taskPlace ? taskPlace((entity as { short_id?: string } | null)?.short_id ?? rawRef) : null) ?? resolution.href;
@@ -1110,6 +1135,7 @@ export function EntityIdPill({
   const isTrigger = type === "trigger";
   const isPr = type === "pr";
   const isCommit = type === "commit";
+  const isChange = type === "change";
   const repoRef = isPr || isCommit ? parseRepoObjectId(rawId) : null;
   const githubHref = repoRef ? repoObjectGitHubUrl(repoRef) : null;
 
@@ -1137,9 +1163,11 @@ export function EntityIdPill({
   // A pull request wears its chips' face (lib/prStateGlyph): its life in the glyph, what it waits on after its name.
   const prFace = usePrFace(isPr ? entity : null, { reach: !bare });
   const PrAfter = bare ? undefined : prFace?.After;
-  // A pull request's wait or a commit's change follows its name, so its title is cut to keep it on the line; a bare one keeps its whole title.
-  const saysState = !bare && !!entity && (isCommit || !!PrAfter);
+  // A pull request's wait or a commit's change follows its name, so its title is cut to keep it on the line; a bare one keeps its whole title, and a change's wraps.
+  const saysState = !bare && !!entity && (isCommit || isChange || !!PrAfter);
   // An answered decision and a settled pull request dim alike; a list of nothing but merged ones (a Deploys board) keeps them bright.
+  const changeSettled = useMemo(() => isChange && !!entity && changeOver(entity), [isChange, entity]);
+  // A change that is over steps back in muted ink instead: its title and track are read long after it ended.
   const settled = decisionSettled || (!!prFace?.settled && !undimmed);
 
   // Who a session IS (session-characters.md S3): once a session wears a
@@ -1150,7 +1178,7 @@ export function EntityIdPill({
   const prefs = useIdentityPrefs();
   const identity = isSession && entity ? sessionIdentity(entity, prefs) : null;
   const persona = identity && identity.kind !== "plain" ? identity : null;
-  const pillLabel = idLabel ?? (persona ? persona.name : wide ? fullLabel : refLabel);
+  const pillLabel = idLabel ?? (persona ? persona.name : wide || (isChange && !compact) ? fullLabel : refLabel);
   const Icon = isSession
     ? MessageSquare
     : isPlan
@@ -1187,6 +1215,8 @@ export function EntityIdPill({
               ? prFace?.Pr ?? GitPullRequest
               : isCommit
                 ? GitCommitHorizontal
+              : isChange
+                ? Diff
                 : taskV.icon;
   const glyph = <Icon className={`w-[1em] h-[1em] block ${isTask ? taskV.color : type === "source" && status === "error" ? "text-sol-red" : deployV?.iconClass ?? ""}`} />;
   // The glyph's registered mark: a pill shows its object's title, never its
@@ -1255,6 +1285,8 @@ export function EntityIdPill({
               ? "bg-sol-green/[0.08] text-sol-green hover:bg-sol-green/[0.16]"
               : isCommit
                 ? "bg-sol-yellow/[0.08] text-sol-yellow hover:bg-sol-yellow/[0.16]"
+              : isChange
+                ? denied || (changeSettled && !undimmed) ? "bg-sol-text-dim/[0.08] text-sol-text-muted hover:bg-sol-text-dim/[0.16]" : "bg-sol-cyan/[0.08] text-sol-cyan hover:bg-sol-cyan/[0.16]"
                 : "bg-sol-violet/[0.08] text-sol-violet hover:bg-sol-violet/[0.16]";
 
 
@@ -1319,6 +1351,15 @@ export function EntityIdPill({
   if ((isPr || isCommit) && !entity && !certain) return fallback !== undefined ? <>{fallback}</> : <span className="modern:font-mono">{rawId}</span>;
   // A GitHub Actions run is a deploy only once codecast says so; until then, and for every CI run, it stays its link.
   if (type === "deploy" && !entity && runRefKey(rawId)) return <>{fallback}</>;
+  // A task that only carried a change's run draws as that change (changes.md CH11).
+  if (isTask && entity?.carrier_of && !asTask) {
+    const drawn = { mention, compact: compactProp, wide, bare, undimmed };
+    return (
+      <CarriedChange id={entity.carrier_of} fallback={<EntityIdPill shortId={rawRef} type="task" label={labelProp} to={to} copyAs={copyAs} idLabel={idLabel} asTask {...drawn} />}>
+        {(change) => <EntityIdPill shortId={change.short_id} type="change" was={entity.short_id} idLabel={idLabel ? change.short_id : undefined} {...drawn} />}
+      </CarriedChange>
+    );
+  }
   // A priority in hand is its own pill: the critical meter on the line, the card on hover, a sheet on a tap.
   if (type === "priority" && entity) return <PriorityPill row={entity} href={href} label={pillLabel} suffix={suffix} wide={wide} />;
 
@@ -1334,12 +1375,13 @@ export function EntityIdPill({
   // words do: its title wraps at the column edge like the prose around it,
   // instead of a box that jumps to a line of its own or stacks two lines
   // tall inside the sentence (ct-87448). `.entity-ref--flow` in globals.css.
-  const flows = !wide && !saysState && !deployV;
+  // A change flows too, its state held to its title's last word.
+  const flows = !wide && (!saysState || isChange) && !deployV;
   const linkLabel = deployV ? `${fullLabel} · ${deployPillSuffix(entity, Date.now())}` : prFace ? `${fullLabel} · ${prFace.phrase}` : undefined;
   // A cut or shortened label keeps its whole title on the words, never around
   // the glyph (its mark), but not while the hover card is open: the browser's
   // tooltip, slower than the card, drew a second copy of the title over it.
-  const labelTitle = !hoverOpen && (wide || saysState || fullLabel !== pillLabel) ? fullLabel : undefined;
+  const labelTitle = !hoverOpen && (wide || (saysState && !isChange) || fullLabel !== pillLabel) ? fullLabel : undefined;
   return (
     <>
     <Popover open={hoverOpen} onOpenChange={setHoverOpen}>
@@ -1356,7 +1398,7 @@ export function EntityIdPill({
           data-reveal-open={revealOpen ? "" : undefined}
           // A copy takes the reference, not the title (lib/copyRefs).
           data-copy-ref={copyAs ?? pillCopyRef(rawRef, type, (entity as { short_id?: string } | null)?.short_id)}
-          className={`not-prose entity-ref${compact ? " entity-ref-compact" : ""}${canReveal ? " entity-ref--split" : ""}${flows ? " entity-ref--flow" : " whitespace-normal inline-flex items-center gap-[0.2em] leading-none"} px-[0.2em] rounded-[0.2em] text-[1em] font-medium ${revealOpen ? "underline" : "no-underline"} ${colors}${settled ? " opacity-60" : ""}${wide ? " min-w-0 max-w-full" : saysState ? (canReveal ? " max-w-[calc(100%-1.3em)]" : " max-w-full") : ""} transition-colors cursor-pointer align-baseline hover:underline decoration-current/40 underline-offset-2`}
+          className={`not-prose entity-ref${compact ? " entity-ref-compact" : ""}${canReveal ? " entity-ref--split" : ""}${flows ? " entity-ref--flow" : " whitespace-normal inline-flex items-center gap-[0.2em] leading-none"} px-[0.2em] rounded-[0.2em] text-[1em] font-medium ${revealOpen ? "underline" : "no-underline"} ${colors}${settled ? " opacity-60" : ""}${wide ? " min-w-0 max-w-full" : saysState && !flows ? (canReveal ? " max-w-[calc(100%-1.3em)]" : " max-w-full") : ""} transition-colors cursor-pointer align-baseline hover:underline decoration-current/40 underline-offset-2`}
           aria-label={linkLabel}
         >
           <span className="entity-ref__icon relative flex-shrink-0 opacity-80 inline-flex items-center">
@@ -1377,8 +1419,8 @@ export function EntityIdPill({
           </span>
           {/* The label, not the icon, gives the pill its baseline, so the
               text sits on the line with the words around it. */}
-          {/* A pill that carries its state cuts its title, so the state stays on the line with it. */}
-          <span className={wide ? "self-baseline min-w-0 truncate leading-tight" : saysState ? "self-baseline min-w-0 max-w-[28ch] truncate leading-tight" : flows ? "entity-ref__label" : "self-baseline"} title={labelTitle}>{pillLabel}</span>
+          {/* A box that carries its state cuts its title, so the state stays on the line with it. */}
+          <span className={wide ? "self-baseline min-w-0 truncate leading-tight" : flows ? "entity-ref__label" : saysState ? "self-baseline min-w-0 max-w-[28ch] truncate leading-tight" : "self-baseline"} title={labelTitle}>{pillLabel}</span>
           {deployV && <DeployPillSuffix deploy={entity} />}
           {/* A pull request's wait in its glyph and color, as its chips draw it; a commit's change as the Branches page's track. */}
           {PrAfter && prFace ? (
@@ -1387,10 +1429,13 @@ export function EntityIdPill({
             </Mark>
           ) : null}
           {saysState && isCommit ? <RefChangeSegment type="commit" entity={entity} /> : null}
+          {saysState && isChange ? <ChangePillState change={entity} reading={!served && !resolution.failed} /> : null}
         </Link>
       </PopoverAnchor>
       {/* The other half of the pill: the caret opens the full page in a band
-          under this line, and points up to fold it away again. */}
+          under this line, and points up to fold it away again. A change's
+          state already follows its name, so its caret stays out of the line
+          until it is focused or open: its hover card has the press. */}
       {canReveal && (
         <button
           type="button"
@@ -1399,14 +1444,14 @@ export function EntityIdPill({
           aria-expanded={revealOpen}
           aria-label={revealOpen ? "Hide full page" : "Show full page here"}
           title={revealOpen ? "Hide full page" : "Show full page here"}
-          className={`not-prose entity-ref__expand ${colors.split(" ").filter((c) => c.startsWith("text-")).join(" ")}${settled ? " opacity-60" : ""}`}
+          className={`not-prose entity-ref__expand${isChange ? " entity-ref__expand--quiet" : ""} ${colors.split(" ").filter((c) => c.startsWith("text-")).join(" ")}${settled ? " opacity-60" : ""}`}
         >
           <ChevronDown aria-hidden className="entity-ref__caret" />
         </button>
       )}
       </KeepWithCaret>
       <PopoverContent
-        className={`${type === "doc" || type === "task" || cardReach ? "w-96" : "w-80"} max-w-[calc(100vw-16px)] bg-sol-bg border border-sol-border shadow-xl p-0 relative`}
+        className={`${type === "doc" || type === "task" || isChange || cardReach ? "w-96" : "w-80"} max-w-[calc(100vw-16px)] bg-sol-bg border border-sol-border shadow-xl p-0 relative`}
         side="top"
         align="start"
         sideOffset={6}
@@ -1423,7 +1468,7 @@ export function EntityIdPill({
         <HoverCardClose.Provider value={closeNow}>
         {/* A role's card is the one every place that names a role shows, a
             link of its own, so it is not wrapped in a second one. */}
-        {type === "role" && entity ? <RoleHoverContent role={entity} onOpen={handleOpen} /> : type === "deploy" && entity ? <DeployHoverContent deploy={entity} href={href} onOpen={handleOpen} showOpen={!canReveal} /> : (isPr || isCommit) && entity ? (
+        {type === "role" && entity ? <RoleHoverContent role={entity} onOpen={handleOpen} /> : isChange && entity ? <ChangeHoverContent change={entity} was={was} onOpen={handleOpen} /> : type === "deploy" && entity ? <DeployHoverContent deploy={entity} href={href} onOpen={handleOpen} showOpen={!canReveal} /> : (isPr || isCommit) && entity ? (
           // Its production rows are links of their own, so the card is links around them rather than inside one.
           <div className="p-3">
             {isPr
@@ -1449,7 +1494,7 @@ export function EntityIdPill({
             : <GenericHoverContent entity={entity} type={type} />
           ) : (isPr || isCommit) ? (
             <RepoObjectUnknownHoverContent rawId={rawId} served={served} />
-          ) : (
+          ) : isChange ? <ChangeUnread id={rawId.toLowerCase()} denied={denied} reading={!served && !resolution.failed} /> : (
             <div className="text-meta text-sol-text-dim">{pillLabel}</div>
           )}
         </Link>}
@@ -1467,17 +1512,16 @@ export function EntityIdPill({
             </a>
           </div>
         )}
-        {/* The card is the preview; the pill's caret opens the full page in
-            place. Said once here, where a reader hovering for the first time
-            is looking, so the split pill reads before they click. */}
+        {/* The card is the preview; this opens the full page in place, as the
+            pill's caret does. */}
         {isTask && entity ? (
           <TaskCardBand task={entity} open={canReveal ? <RevealOpenLink href={href} label={openLabel} onOpen={handleOpen} variant="compact" /> : null} />
         ) : canReveal && (
           <div className="flex items-center justify-between gap-2 border-t border-sol-border/60 px-3 py-1.5 text-meta text-sol-text-dim">
-            <span className="inline-flex min-w-0 items-center gap-1.5">
-              <ChevronDown className="h-3 w-3 shrink-0" />
-              <span className="truncate">Opens here</span>
-            </span>
+            <button type="button" onClick={handleExpand} className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 hover:text-sol-text" data-open-here>
+              <ChevronDown aria-hidden className="h-3 w-3 shrink-0" />
+              <span className="truncate">Open here</span>
+            </button>
             <RevealOpenLink href={href} label={openLabel} onOpen={handleOpen} variant="compact" />
           </div>
         )}

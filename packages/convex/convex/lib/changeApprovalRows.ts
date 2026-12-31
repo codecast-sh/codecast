@@ -3,13 +3,21 @@
 // Revise or Drop revoking it, and the re-post each of those owes. Plain functions over ctx.db so the modules that
 // write those moments (sessionDecisions, workflow_runs, orgLineMerge, githubWebhooks) call them inside their own
 // mutation, without importing the poster's module.
+import { rowsOfWork } from "./changeKey";
+import { changeEntity, changeOfPullFor, changeWords } from "./changeNotice";
+import { changeOfPull, liveRunOfChange } from "./codeChangeRead";
+import { openPressesOf, pressesFor } from "./pressedChange";
 import { isAuthorOnRow } from "./pullRequestAuthorFields";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { normalizeRepository, repositoryOwner } from "@codecast/shared/contracts";
+import { PRESENTER_SUBAGENT, subagentName } from "@codecast/shared/contracts/flowPool";
 import { optionIsShip, shipOption } from "./taskVerdicts";
 import { emitNotification } from "../notificationRouter";
+import { carriedByAgent } from "./answerRoute";
 import { mayBeJudged } from "./judgedDiff";
+import { runWorkflowOf, shipsChange } from "./runGraph";
+import { answeredInPerson, answersShip, approvalOutsideOwners } from "./decisionAccess";
 
 export type ApprovalGate = {
   installation_id: number;
@@ -20,9 +28,6 @@ export type ApprovalGate = {
   judges?: string[];
   engineers?: Array<{ user_id: string; name: string }>;
 };
-
-/** How long a Ship press waits for the run it asks for: the session starts it within a turn. */
-export const PRESS_CLAIM_MS = 60 * 60 * 1000;
 
 /** The status context a gate posts: `approval` once required, `approval (shadow)` while no ruleset may lean on it. */
 export const approvalContext = (mode: "shadow" | "required") => (mode === "required" ? "approval" : "approval (shadow)");
@@ -147,20 +152,31 @@ export async function scheduleRunApprovalPost(ctx: { db: any; scheduler: any }, 
  */
 export type ApprovalStamp = { repository: string; pr_number?: number; sha?: string; judged_key: string; whole_key?: string; files: string[]; run_id?: Id<"workflow_runs">; reason?: string; asked?: Id<"users">[]; held?: boolean };
 
+type ChangeRun = Pick<Doc<"workflow_runs">, "_id"> & Partial<Pick<Doc<"workflow_runs">, "change_id" | "task_id">>;
+
 /**
  * A landing's approvals of one diff key, or every one with no key: its run's, and those of any other run of the same
- * task, so an approval outlives a run that stopped and was run again while the diff it approved is unchanged.
+ * change (changes.md CH10), so an approval outlives a run that stopped and was run again while the diff it approved is
+ * unchanged. Runs with no change share their task's, among the approvals that name none.
  */
-export async function landingApprovals(ctx: { db: any }, run: { _id: Id<"workflow_runs">; task_id?: Id<"tasks"> }, key?: string): Promise<Doc<"change_approvals">[]> {
+export async function landingApprovals(ctx: { db: any }, run: ChangeRun, key?: string): Promise<Doc<"change_approvals">[]> {
   const byRun: Doc<"change_approvals">[] = await ctx.db.query("change_approvals").withIndex(key === undefined ? "by_run" : "by_run_key", (q: any) => (key === undefined ? q.eq("workflow_run_id", run._id) : q.eq("workflow_run_id", run._id).eq("judged_key", key))).collect();
-  const byTask: Doc<"change_approvals">[] = run.task_id ? await ctx.db.query("change_approvals").withIndex("by_task_key", (q: any) => (key === undefined ? q.eq("task_id", run.task_id) : q.eq("task_id", run.task_id).eq("judged_key", key))).collect() : [];
+  const by = (index: "by_change_key" | "by_task_key", field: "change_id" | "task_id", id: string): Promise<Doc<"change_approvals">[]> =>
+    ctx.db.query("change_approvals").withIndex(index, (q: any) => (key === undefined ? q.eq(field, id) : q.eq(field, id).eq("judged_key", key))).collect();
+  const ofChange = await rowsOfWork<Doc<"change_approvals">>(run, { change: (id) => by("by_change_key", "change_id", id), task: (id) => by("by_task_key", "task_id", id) });
   const seen = new Set(byRun.map((a) => String(a._id)));
-  return [...byRun, ...byTask.filter((a) => !seen.has(String(a._id)))];
+  return [...byRun, ...ofChange.filter((a) => !seen.has(String(a._id)))];
 }
 
-/** A Revise, Drop or dismissal of a run's change: every approval it stands on goes, its task's too for a landing. */
+/** What an approval says it was given on: the change, and the task, for its people to read. */
+export const givenOn = (run: Pick<ChangeRun, "change_id" | "task_id"> | null, taskId: Id<"tasks"> | undefined = run?.task_id) => ({
+  ...(run?.change_id ? { change_id: run.change_id } : {}), ...(taskId ? { task_id: taskId } : {}),
+});
+
+/** A Revise, Drop or dismissal of a run's change: every approval the change stands on goes, whichever of its runs asked. A
+ *  pull request's run with no change takes only its own. */
 async function revokeRunApprovals(ctx: { db: any }, run: any, now: number): Promise<void> {
-  const rows: Doc<"change_approvals">[] = run.landing ? await landingApprovals(ctx, run) : await ctx.db.query("change_approvals").withIndex("by_run", (q: any) => q.eq("workflow_run_id", run._id)).collect();
+  const rows: Doc<"change_approvals">[] = run.landing || run.change_id ? await landingApprovals(ctx, run) : await ctx.db.query("change_approvals").withIndex("by_run", (q: any) => q.eq("workflow_run_id", run._id)).collect();
   for (const a of rows) if (!a.revoked_at) await ctx.db.patch(a._id, { revoked_at: now });
 }
 
@@ -172,31 +188,33 @@ async function repostFor(ctx: { db: any; scheduler: any }, a: ApprovalStamp): Pr
 }
 
 /**
- * A run started from a session where a person pressed Ship moments before: the press is the run's approval. The
- * newest press of that session, untaken and unrevoked, within the hour, is the one this run answers.
+ * A run a person pressed Ship for moments before: the press is the run's approval, once (changes.md CH10). A run with a
+ * change takes the newest press within the hour that names that change, wherever it was pressed; one with none, the
+ * newest of the session it started from that names none. Asked again for a run that has its press, it changes nothing.
  */
 export async function claimPress(ctx: { db: any }, runId: Id<"workflow_runs">, conversationId: Id<"conversations"> | undefined, now: number): Promise<Id<"change_approvals"> | null> {
-  if (!conversationId) return null;
-  const presses: Doc<"change_approvals">[] = await ctx.db
-    .query("change_approvals")
-    .withIndex("by_conversation", (q: any) => q.eq("conversation_id", conversationId).gte("created_at", now - PRESS_CLAIM_MS))
-    .order("desc")
-    .take(10);
-  const press = presses.find((p) => p.source === "ship_press" && !p.workflow_run_id && !p.revoked_at);
-  if (!press) return null;
-  // The task rides along: a later run of the same task finds the press by it (taskApprovals).
   const run: any = await ctx.db.get(runId);
-  await ctx.db.patch(press._id, { workflow_run_id: runId, ...(run?.task_id ? { task_id: run.task_id } : {}) });
+  if (run?.pressed_approval_id) return run.pressed_approval_id;
+  const press = run?.change_id ? (await pressesFor(ctx, run.change_id, now))[0]
+    : conversationId ? (await openPressesOf(ctx, conversationId, now)).find((p) => !p.change_id) : undefined;
+  if (!press) return null;
+  // The task rides along: a later run of the same task with no change finds the press by it (landingApprovals).
+  await ctx.db.patch(press._id, { workflow_run_id: runId, ...givenOn(run) });
   await ctx.db.patch(runId, { pressed_approval_id: press._id });
   return press._id;
 }
 
 /**
- * What a card a run asks carries for its Ship to approve: the run's landing commit (or pull request) and the judged
- * diff as codecast last worked it out for that sha. Absent until the run reported one.
+ * What a card a run asks takes from its run: the change it is about, and for its Ship to approve, the run's landing
+ * commit (or pull request) and the judged diff as codecast last worked it out for that sha, absent until the run
+ * reported one.
  */
-export async function approvalStampFor(ctx: { db: any }, runId: Id<"workflow_runs"> | undefined): Promise<{ approval: ApprovalStamp } | {}> {
+export async function approvalStampFor(ctx: { db: any }, runId: Id<"workflow_runs"> | undefined): Promise<{ change_id?: Id<"code_changes">; approval?: ApprovalStamp }> {
   const run: any = runId ? await ctx.db.get(runId) : null;
+  return { ...(run?.change_id ? { change_id: run.change_id } : {}), ...(await shownDiffOf(ctx, run)) };
+}
+
+async function shownDiffOf(ctx: { db: any }, run: any): Promise<{ approval?: ApprovalStamp }> {
   if (run?.landing) {
     const a = run.landing.approval;
     if (!a?.judged_key || a.head_sha !== run.landing.sha) return {};
@@ -221,9 +239,9 @@ export async function approvalStampFor(ctx: { db: any }, runId: Id<"workflow_run
  */
 export async function settleCardApproval(
   ctx: { db: any; scheduler: any },
-  row: { _id: Id<"session_decisions">; workflow_run_id?: Id<"workflow_runs">; options: Array<{ label: string }>; task_id?: Id<"tasks">; conversation_id: Id<"conversations">; approval?: ApprovalStamp; approval_card?: boolean; trial?: boolean },
+  row: { _id: Id<"session_decisions">; user_id: Id<"users">; asked_user_ids?: Id<"users">[]; passed_to?: Doc<"session_decisions">["passed_to"]; workflow_run_id?: Id<"workflow_runs">; options: Array<{ label: string }>; task_id?: Id<"tasks">; conversation_id: Id<"conversations">; approval?: ApprovalStamp; approval_card?: boolean; trial?: boolean },
   verdict: { status: string; answer_index?: number },
-  by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations"> },
+  by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations">; agent_tab?: boolean; signed_in?: boolean; texted?: boolean },
   now: number,
 ): Promise<void> {
   if (verdict.status === "withdrawn") return;
@@ -234,12 +252,15 @@ export async function settleCardApproval(
   const offered = row.options.some((o) => shipOption(o));
   if (!offered) return;
   const ship = verdict.status === "answered" && shipOption(row.options[verdict.answer_index ?? -1]);
+  // A yes from someone the card did not ask is no answer to it: its gate asks the right people again (settleGateRun).
+  if (approvalOutsideOwners(row, verdict, by)) return;
   if (ship) {
     // Only a card that showed a judged diff ({pr, judged_key, files}) approves, and only that diff: an unstamped card's
     // Ship approves nothing, and the status asks again. The run's card read the change whole, so its Ship also binds to
     // the whole diff it showed, which covers a mechanism until any code changes.
     // A run's own card never clears a hold: only codecast's approval card for it does (settleApprovalCard).
-    const a = row.approval;
+    // Nor does one a session relayed or a token alone gave: the run goes on, and the status still asks the person.
+    const a = answeredInPerson(by) ? row.approval : undefined;
     if (a) for (const key of new Set([a.judged_key, ...(a.whole_key ? [a.whole_key] : [])])) {
       await ctx.db.insert("change_approvals", {
         repository: a.repository,
@@ -251,7 +272,7 @@ export async function settleCardApproval(
         source: "card",
         conversation_id: row.conversation_id,
         workflow_run_id: run._id,
-        ...(row.task_id ? { task_id: row.task_id } : {}),
+        ...givenOn(run, row.task_id),
         decision_id: row._id,
         created_at: now,
       });
@@ -277,8 +298,8 @@ export async function isPrAuthor(ctx: { db: any }, repository: string, prNumber:
  * Whether an answer may approve where the author must not: a person's own (no session answering for them, `via`), one
  * the card asked, and not the pull request's author.
  */
-async function mayClearHold(ctx: { db: any }, card: { asked?: Id<"users">[]; held?: boolean; repository: string; pr_number?: number }, by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations"> }): Promise<boolean> {
-  if (by.kind !== "user" || !by.user_id || by.via) return false;
+async function mayClearHold(ctx: { db: any }, card: { asked?: Id<"users">[]; held?: boolean; repository: string; pr_number?: number }, by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations">; agent_tab?: boolean }): Promise<boolean> {
+  if (by.kind !== "user" || !by.user_id || carriedByAgent(by)) return false;
   // Only a card posted while the pull request was held, showing the hold, releases it.
   if (!card.held || card.pr_number === undefined) return false;
   // The people the card asked when codecast posted it: a pass or an escalation adds no one. A run's own card has none.
@@ -296,7 +317,7 @@ async function mayClearHold(ctx: { db: any }, card: { asked?: Id<"users">[]; hel
 export async function approvalCardRefusal(
   ctx: { db: any },
   row: { approval_card?: boolean; status?: string; options: Array<{ label: string }>; asked_user_ids?: Id<"users">[]; approval?: ApprovalStamp },
-  by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations"> },
+  by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations">; agent_tab?: boolean; signed_in?: boolean; texted?: boolean },
   verdict?: { status: string; answer_index?: number },
 ): Promise<string | null> {
   if (!row.approval_card || !row.approval || verdict?.status === "withdrawn") return null;
@@ -310,15 +331,56 @@ export async function approvalCardRefusal(
   }))).filter(Boolean);
   const who = names.length ? names.join(" or ") : "the person it asks";
   if (by.kind !== "user" || !by.user_id) return `Only ${who} answers this approval card, in person: a role or a policy does not.`;
-  if (by.via) return `Only ${who} answers this approval card, in person: an answer a session gives for its person does not count. Answer it on the web, or from a plain shell.`;
+  if (carriedByAgent(by)) return `Only ${who} answers this approval card, in person: an answer a session gives for its person does not count. Answer it on the web or the phone.`;
   if (!asked.includes(String(by.user_id))) return `Only ${who} answers this approval card: it asks them, not you.`;
   const approving = verdict?.status === "answered" && shipOption(row.options[verdict.answer_index ?? -1]);
+  if (approving && !answeredInPerson(by)) return UNSIGNED_SHIP;
   const barred = !row.approval.run_id || row.approval.reason === "held";
   if (approving && barred && row.approval.pr_number !== undefined && await isPrAuthor(ctx, row.approval.repository, row.approval.pr_number, by.user_id)) {
     const others = names.length > 1 ? `; ${who} can, besides you` : "";
     return `You opened this pull request, so your approval of it does not count${others}.`;
   }
   return null;
+}
+
+/**
+ * Whether a run's Ship card is read by a landing check that takes only a Ship the person gave themself: a script
+ * station recorded the commit it lands (`run.landing`, `cast flow record-landing`), or a session of its flow has a
+ * presenter, the helper that writes the person's card (any other helper says nothing about the landing). The presenter
+ * is all there is to read on a flow that asks before it pushes anything, and on one a single session drives, which
+ * reports no landing commit.
+ */
+async function landsOnOwnShip(ctx: { db: any }, run: Doc<"workflow_runs">): Promise<boolean> {
+  return !!run.change_id || !!run.landing || !!(await runWorkflowOf(ctx, run))?.nodes.some((n) => n.subagent_of && subagentName(n.id) === PRESENTER_SUBAGENT);
+}
+
+/** A Ship that merges, given with an api token and no session named: nothing says a person pressed it. */
+const UNSIGNED_SHIP = "This Ship merges a change, so it counts only from a person signed in: press it on the web or the phone. Nothing was recorded and the card is still open.";
+
+/**
+ * Why a Ship would not land the change its card is about: one a session relays for its person (`cast decide answer
+ * --for-human`, `via`), or one a token alone gave. It is refused so the card stays open for the person instead of being asked again; null for any other answer.
+ * The run is the one the card gates, else its change's live run, else its task's unmerged run, since that landing check reads every card on the
+ * task: a driver's, which no gate takes up, or one another session posted. A relayed Revise or Drop lands nothing and
+ * stands.
+ */
+export async function landingShipRefusal(
+  ctx: { db: any },
+  row: { change_id?: Id<"code_changes">; short_id?: string; workflow_run_id?: Id<"workflow_runs">; task_id?: Id<"tasks">; options: Doc<"session_decisions">["options"]; card?: Doc<"session_decisions">["card"]; trial?: boolean },
+  by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations">; agent_tab?: boolean; signed_in?: boolean; texted?: boolean },
+  verdict?: { status: string; answer_index?: number; answer_text?: string },
+): Promise<string | null> {
+  if (by.kind !== "user" || row.trial || !verdict || answeredInPerson(by)) return null;
+  // A pick without a matching gate edge leaves the words to route the run.
+  const readings = [verdict, { status: verdict.status, answer_text: verdict.answer_text }];
+  if (!readings.some((v) => answersShip(row, v))) return null;
+  const task: Doc<"tasks"> | null = !row.workflow_run_id && !row.change_id && row.task_id ? await ctx.db.get(row.task_id) : null;
+  const runId = row.workflow_run_id ?? task?.workflow_run_id;
+  const change: Doc<"code_changes"> | null = !runId && row.change_id ? await ctx.db.get(row.change_id) : null;
+  const run: Doc<"workflow_runs"> | null = runId ? await ctx.db.get(runId) : change ? await liveRunOfChange(ctx, change) : null;
+  if (!run || (task && run.status === "completed") || !(await landsOnOwnShip(ctx, run))) return null;
+  if (!by.via) return UNSIGNED_SHIP;
+  return `Your human answers this one on the card: its Ship lands a change, and the landing counts only a Ship they give themself, so one you pass on would only have them asked again. Nothing was recorded and the card is still open. Point them to ${row.short_id ?? "the card"} and leave it to them.`;
 }
 
 /**
@@ -371,23 +433,35 @@ export const PRE_BUILD_STATION = "pre-build";
 /** A yes to building it: an approval card's Ship or Approve merge, or a plain Yes, Build or Approve. */
 const saysYes = (label: unknown) => optionIsShip(label) || /^(yes|build|approve)\b/i.test(String(label ?? "").trim());
 
+/** How many of a task's newest runs are read for the one that took a yes. */
+const YES_RUNS = 50;
+
+/** The run a yes given before the build is for: the first of the task's that ships code created after it (changes.md CH10). */
+async function runOfYes(ctx: { db: any }, taskId: Id<"tasks">, at: number): Promise<Id<"workflow_runs"> | null> {
+  const runs: Doc<"workflow_runs">[] = await ctx.db.query("workflow_runs").withIndex("by_task", (q: any) => q.eq("task_id", taskId)).order("desc").take(YES_RUNS);
+  for (const run of runs.filter((r) => r.created_at >= at).reverse()) if (run.change_id || (await shipsChange(ctx, run))) return run._id;
+  return null;
+}
+
 /**
  * The engineer's yes recorded before the run built anything (ct-98540): a card asked as the pre-build question
  * (`cast decide --station pre-build` on the run's task; the asker must use that station, recorded on ct-98540), answered yes in
- * person (a user's own answer, not given through a session) by someone main's engineers file lists, before the run's
+ * person (a user's own answer, not given through a session or by a token alone) by someone main's engineers file lists, before the run's
  * attempt began. The newest such answer, or null. It covers judged paths only, never a mechanism, and binds to the
- * judged diff the run first pushed (changeApprovals.settle records it then).
+ * judged diff the run first pushed (changeApprovals.settle records it then). A run with a change takes it only as the
+ * next run created after it (runOfYes).
  */
-export async function preBuildYes(ctx: { db: any }, run: { task_id?: Id<"tasks">; created_at: number; visits_reset_at?: number }, engineers: ReadonlyArray<{ user_id: string }>): Promise<{ user_id: Id<"users">; ref: string; decision_id: Id<"session_decisions"> } | null> {
+export async function preBuildYes(ctx: { db: any }, run: { _id?: Id<"workflow_runs">; change_id?: Id<"code_changes">; task_id?: Id<"tasks">; created_at: number; visits_reset_at?: number }, engineers: ReadonlyArray<{ user_id: string }>): Promise<{ user_id: Id<"users">; ref: string; decision_id: Id<"session_decisions"> } | null> {
   if (!run.task_id || !engineers.length) return null;
   const cards: any[] = await ctx.db.query("session_decisions").withIndex("by_task", (q: any) => q.eq("task_id", run.task_id).eq("status", "answered")).order("desc").take(50);
   // The run's attempt began here (orgLineMerge.runAttempt).
   const startedAt = run.visits_reset_at ?? run.created_at;
   for (const d of cards) {
     if (d.station !== PRE_BUILD_STATION) continue;
-    if (d.answered_by?.kind !== "user" || d.answered_by.via || (d.resolved_at ?? Infinity) > startedAt) continue;
+    if (d.answered_by?.kind !== "user" || carriedByAgent(d.answered_by) || d.answered_by.by_token || (d.resolved_at ?? Infinity) > startedAt) continue;
     if (!engineers.some((e) => e.user_id === String(d.answered_by.id))) continue;
     if (!saysYes(d.options?.[d.answer_index ?? -1]?.label)) continue;
+    if (run.change_id && String(await runOfYes(ctx, run.task_id, d.resolved_at)) !== String(run._id)) continue;
     return { user_id: d.answered_by.id, ref: d.short_id ?? "its card", decision_id: d._id };
   }
   return null;
@@ -404,23 +478,25 @@ async function settleApprovalCard(
   ctx: { db: any; scheduler: any },
   row: { _id: Id<"session_decisions">; options: Array<{ label: string }>; task_id?: Id<"tasks">; conversation_id: Id<"conversations">; asked_user_ids?: Id<"users">[]; approval: ApprovalStamp },
   verdict: { status: string; answer_index?: number },
-  by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations"> },
+  by: { kind: string; user_id?: Id<"users">; via?: Id<"conversations">; agent_tab?: boolean },
   now: number,
 ): Promise<void> {
   if (by.kind !== "user" || !by.user_id) return;
   const a = row.approval;
+  const run: any = a.run_id ? await ctx.db.get(a.run_id) : null;
   if (verdict.status === "answered" && shipOption(row.options[verdict.answer_index ?? -1])) {
     const asked = (a.asked ?? row.asked_user_ids ?? []).some((id) => String(id) === String(by.user_id));
     const authorBarred = !a.run_id || a.reason === "held";
-    if (by.via || !asked || (authorBarred && a.pr_number !== undefined && await isPrAuthor(ctx, a.repository, a.pr_number, by.user_id))) return;
+    if (carriedByAgent(by) || !asked || (authorBarred && a.pr_number !== undefined && await isPrAuthor(ctx, a.repository, a.pr_number, by.user_id))) return;
     if (await mayClearHold(ctx, { asked: a.asked, held: a.held, repository: a.repository, pr_number: a.pr_number }, by)) await clearHold(ctx, a.repository, a.pr_number!);
+    // Given before any run, it is the pull request's change's all the same: a run of that change stands on it, and its Revise or Drop revokes it.
+    const change = !run && a.pr_number !== undefined ? await changeOfPull(ctx, normalizeRepository(a.repository), a.pr_number) : null;
     await ctx.db.insert("change_approvals", {
       repository: a.repository, ...(a.pr_number !== undefined ? { pr_number: a.pr_number } : {}), ...(a.sha ? { head_sha: a.sha } : {}), judged_key: a.judged_key, files: a.files, user_id: by.user_id, source: "card",
-      conversation_id: row.conversation_id, ...(a.run_id ? { workflow_run_id: a.run_id } : {}), ...(row.task_id ? { task_id: row.task_id } : {}),
+      conversation_id: row.conversation_id, ...(a.run_id ? { workflow_run_id: a.run_id } : {}), ...givenOn(run ?? (change && { change_id: change._id }), row.task_id),
       decision_id: row._id, created_at: now,
     });
   } else {
-    const run: any = a.run_id ? await ctx.db.get(a.run_id) : null;
     if (run) await revokeRunApprovals(ctx, run, now);
     else {
       const held: Doc<"change_approvals">[] = a.run_id
@@ -443,14 +519,13 @@ export async function noticeCaptainRevertMerged(ctx: { db: any }, pr: Doc<"pull_
   const engineer = gate?.engineers?.[0];
   const id = engineer ? ctx.db.normalizeId("users", engineer.user_id) : null;
   if (!id || !(await ctx.db.get(id))) return false;
+  const change = await changeOfPullFor(ctx, id, pr.repository, pr.number);
   const what = a.judged_files?.length ? `touches ${a.judged_files.slice(0, 3).join(", ")}${a.judged_files.length > 3 ? ` (+${a.judged_files.length - 3})` : ""}` : "is a mechanism by its review";
   await emitNotification(ctx as any, {
     event_type: "change_shipped",
     actor_name: "Release Captain",
-    entity_type: "code",
-    entity_id: `${pr.repository}#${pr.number}`,
-    message: `merged a revert, ${pr.repository}#${pr.number}, on CI alone; it ${what}`,
-    link: `https://github.com/${pr.repository}/pull/${pr.number}`,
+    ...(change ? changeEntity(change) : { entity_type: "code" as const, entity_id: `${pr.repository}#${pr.number}`, link: `https://github.com/${pr.repository}/pull/${pr.number}` }),
+    message: `merged a revert, ${change ? changeWords(change) : `${pr.repository}#${pr.number}`}, on CI alone; it ${what}`,
     recipient_ids: [id],
   });
   await ctx.db.patch(pr._id, { approval: { ...a, engineer_told: true } });

@@ -30,14 +30,21 @@
  * goes once none does, whatever it holds (worktreeGc.ts). Only worktrees are
  * judged: in any other directory there (Union keeps its tree markers in one),
  * git would answer for the main checkout instead.
+ *
+ * What the host's never-touch list covers stays whatever it is (workspace/treePolicy.ts). A worktree nobody uses that
+ * holds work is kept, unless the host turned archiving on: then one unused for days is recorded and removed
+ * (worktreeArchive.ts).
  */
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync } from "./proc.js";
+import { gitRead } from "./gitRead.js";
+import { beyond, remotesNowFetched, type RemotesNow } from "./remoteNow.js";
 import { LANDED_REF, MOVE_CLONE_RE } from "./remote/session-move.js";
 import { releaseSessionWorktree, type GcVerdict, type RunTreesInUse } from "./worktreeGc.js";
-import { removeAtLowPriority, SWEEPING_PREFIX, sweepTrashAtLowPriority, TRASH_GRACE_MS, TRASH_PREFIX, worktreeRoots } from "./workspace/trash.js";
+import { heldReason, readTreePolicy } from "./workspace/treePolicy.js";
+import { removeAtLowPriority, sayKept, SWEEPING_PREFIX, sweepTrashAtLowPriority, TRASH_GRACE_MS, TRASH_PREFIX, worktreeRoots } from "./workspace/trash.js";
 
 async function git(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
@@ -69,9 +76,13 @@ export async function moveCloneKeepReason(dir: string): Promise<string | null> {
   if (await git(dir, ["status", "--porcelain"])) return "uncommitted changes";
   if (await git(dir, ["stash", "list"])) return "stashed work";
   if (!(await git(dir, ["rev-parse", "--verify", "--quiet", LANDED_REF]).catch(() => ""))) return "no record of what the move landed";
-  // Commits on any branch beyond what the move handed over or the remotes already hold.
-  if (Number(await git(dir, ["rev-list", "--count", "--branches", "--not", LANDED_REF, "--remotes"])) > 0) return "commits made on this host";
-  return null;
+  // Commits on any branch beyond what the move handed over, or the remotes hold now.
+  const own = async (tips: readonly string[]) => Number(await gitRead(dir, ["rev-list", "--count", "--branches", "--stdin"], { input: beyond([], [LANDED_REF, ...tips]) }));
+  if (!(await own([]))) return null;
+  const allThere = async (now: RemotesNow) => !(await own(now.tips));
+  const now = await remotesNowFetched(dir, allThere);
+  if ("failed" in now) return `commits made on this host, and ${now.failed}`;
+  return (await allThere(now)) ? null : "commits made on this host";
 }
 
 export type SweepResult = { released: string[]; kept: Array<{ path: string; reason: string }> };
@@ -130,6 +141,11 @@ export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkou
       continue;
     }
     if (inUse(dir, opts.inUsePaths)) continue;
+    const held = heldReason(dir);
+    if (held) {
+      result.kept.push({ path: dir, reason: held });
+      continue;
+    }
     const reason = await moveCloneKeepReason(dir).catch((err) => `could not inspect it: ${String(err).split("\n")[0]}`)
       ?? await usedNow(dir, dir).catch((err) => `could not tell who uses it now: ${String(err).slice(0, 80)}`);
     if (reason) {
@@ -151,11 +167,17 @@ export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkou
   return result;
 }
 
+/** Why a worktree is in use, a live session sitting in it included, or null. */
+export async function worktreeUse(repo: string, wt: string, opts: SweepOpts, startedAt: number): Promise<string | null> {
+  return inUse(wt, opts.inUsePaths) ? "a live session sits in it" : workspaceUseReason(repo, wt, opts, startedAt);
+}
+
 /** Why a worktree no live session sits in is still in use, or null. */
 async function workspaceUseReason(repo: string, wt: string, opts: SweepOpts, startedAt: number): Promise<string | null> {
   const { listStates } = await import("./workspace/contract.js");
   const state = listStates(repo).find((s) => path.resolve(s.path) === wt);
-  // Kept between a target's deploys so a send needs no checkout and install (deployAtCommit.ts keptTree).
+  // Kept between landings and deploys so neither needs a checkout and install of its own (workflow/landPlace.ts).
+  if (state?.purpose?.kind === "land-place") return "a landing's kept place";
   if (state?.purpose?.kind === "deploy-tree") return "a deploy target's kept tree";
   if (state && Date.parse(state.updatedAt) > startedAt) return "set up or changed since the sweep began";
   if (state?.sessions?.some((s) => opts.liveSessionIds?.has(s))) return "a live session acquired it";
@@ -181,7 +203,49 @@ async function sweepWorktrees(repo: string, opts: SweepOpts, result: SweepResult
       result.kept.push({ path: wt, reason: using });
       continue;
     }
-    const verdict: GcVerdict = await releaseSessionWorktree(wt, opts.log, undefined, opts.runTreesInUse, () => usedNow(repo, wt)).catch((err) => ({ action: "kept" as const, name, path: wt, reason: String(err).slice(0, 120) }));
+    if (archiving()) await archiveNested(wt, opts, result, startedAt, usedNow);
+    let verdict: GcVerdict = await releaseSessionWorktree(wt, opts.log, undefined, opts.runTreesInUse, () => usedNow(repo, wt)).catch((err) => ({ action: "kept" as const, name, path: wt, reason: String(err).slice(0, 120) }));
+    // What only its leftovers keep is recorded and removed on a host that turned that on (worktreeArchive.ts).
+    const on = verdict.action === "kept" && verdict.holdsWork ? archiving() : null;
+    if (on && verdict.action === "kept") {
+      const { archiveWorktree } = await import("./worktreeArchive.js");
+      verdict = await archiveWorktree({ repoRoot: repo, name, tree: wt, reason: verdict.reason, idleMs: on.idleMs, usedNow: () => usedNow(repo, wt), log: opts.log });
+    }
+    if (verdict.action === "released") result.released.push(wt);
+    else if (verdict.action === "kept") result.kept.push({ path: wt, reason: verdict.reason });
+  }
+}
+
+/** How long a tree must be unused before this host archives it, or null while it archives none. Asked per tree: a switch flipped mid-sweep counts at once. */
+function archiving(): { idleMs: number } | null {
+  const policy = readTreePolicy();
+  return "unreadable" in policy || !policy.archive.on ? null : { idleMs: policy.archive.idleDays * 86_400_000 };
+}
+
+/**
+ * Archive the unused worktrees inside `parent`, itself an unused worktree: a flow run started from a session's tree
+ * makes its own there, and nothing ever released it, or then the tree around it. They are always recorded, so what
+ * they held can be brought back after the tree around them is gone.
+ */
+async function archiveNested(parent: string, opts: SweepOpts, result: SweepResult, startedAt: number, usedNow: (repo: string, wt: string) => Promise<string | null>): Promise<void> {
+  const root = path.join(parent, ".codecast", "worktrees");
+  let names: string[] = [];
+  try { names = fs.readdirSync(root); } catch { return; }
+  for (const name of names) {
+    const wt = path.join(root, name);
+    if (name.startsWith(TRASH_PREFIX) || !isDir(wt) || !isRepo(wt)) continue;
+    const live = await opts.runTreesInUse?.(parent).catch(() => null);
+    const using = opts.runTreesInUse && !live ? "cannot tell whether a live run works in it"
+      : live?.has(name) ? "a live run works in it"
+      : await worktreeUse(parent, wt, opts, startedAt).catch((err) => `could not tell who uses it: ${String(err).slice(0, 80)}`);
+    const on = archiving();
+    if (using || !on) {
+      result.kept.push({ path: wt, reason: using ?? "archiving was turned off" });
+      continue;
+    }
+    await archiveNested(wt, opts, result, startedAt, usedNow);
+    const { archiveWorktree } = await import("./worktreeArchive.js");
+    const verdict = await archiveWorktree({ repoRoot: parent, name, tree: wt, reason: `a worktree inside ${path.basename(parent)}`, idleMs: on.idleMs, usedNow: () => usedNow(parent, wt), log: opts.log });
     if (verdict.action === "released") result.released.push(wt);
     else if (verdict.action === "kept") result.kept.push({ path: wt, reason: verdict.reason });
   }
@@ -192,6 +256,9 @@ async function sweepTrash(root: string, trashedBefore: ReadonlySet<string>, opts
   const trash = await sweepTrashAtLowPriority(root);
   if (trash.swept.length) opts.log(`[DISK] deleted ${trash.swept.length} destroyed worktree(s) in ${root}`);
   result.released.push(...trash.swept);
+  for (const h of trash.held) sayKept(h.path, opts.log);
+  result.kept.push(...trash.held);
+  for (const p of trash.waiting) if (trashedBefore.has(p)) result.kept.push({ path: p, reason: "another delete is running on this disk; a later sweep deletes it" });
   for (const p of trash.young) {
     if (path.basename(p).startsWith(SWEEPING_PREFIX)) result.kept.push({ path: p, reason: "an earlier sweep is deleting it" });
     else if (trashedBefore.has(p)) result.kept.push({ path: p, reason: `destroyed under ${TRASH_GRACE_MS / 60_000} min ago` });

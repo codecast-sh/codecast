@@ -18,8 +18,8 @@ import { callOnlyMine } from "../lib/calls/personalCalls";
 // whether the huddle is waiting out its idle grace, and a recording's scope.
 // Who spoke by id and the record's privacy too: Personal's filter reads them
 // (lib/calls/personalCalls).
-const listSig = (c: any) =>
-  `${c.title ?? ""}|${c.status}|${c.idle_since ?? ""}|${c.ended_at ?? ""}|${c.summary_at ?? ""}|${c.summary_status ?? ""}|${c.transcribe_status ?? ""}|${c.last_seq ?? ""}|${(c.participants ?? []).map((p: any) => `${p.id}:${p.name}`).join(",")}|${c.rec_shared ? 1 : 0}|${c.private ? 1 : 0}|${c.team_id ?? ""}`;
+export const listSig = (c: any) =>
+  `${c.title ?? ""}|${c.status}|${c.idle_since ?? ""}|${c.ended_at ?? ""}|${c.summary_at ?? ""}|${c.summary_status ?? ""}|${c.transcribe_status ?? ""}|${c.last_seq ?? ""}|${(c.participants ?? []).map((p: any) => `${p.id}:${p.name}`).join(",")}|${c.rec_shared ? 1 : 0}|${c.rec_readers ?? 0}|${c.private ? 1 : 0}|${c.team_id ?? ""}`;
 const newestFirst = (a: any, b: any) => (b.started_at ?? 0) - (a.started_at ?? 0);
 
 /** What one answer of the list is the whole truth about. The list is a delta

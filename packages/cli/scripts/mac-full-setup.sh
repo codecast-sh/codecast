@@ -45,7 +45,7 @@ await pushCodecastConfig(
 );
 ' || { echo "codecast config push failed"; exit 1; }
 # claude onboarding pre-seed
-$SSH 'python3 -c "import json,os; d={\"hasCompletedOnboarding\":True,\"theme\":\"dark\",\"bypassPermissionsModeAccepted\":True,\"projects\":{}}; json.dump(d,open(os.path.expanduser(\"~/.claude.json\"),\"w\"),indent=1)"'
+$SSH 'python3 -c "import json,os; d={\"hasCompletedOnboarding\":True,\"theme\":\"dark\",\"bypassPermissionsModeAccepted\":True,\"hasSeenAutoDefaultNudge\":True,\"projects\":{}}; json.dump(d,open(os.path.expanduser(\"~/.claude.json\"),\"w\"),indent=1)"'
 echo "[7/7] start daemon"
 bash "$(dirname "$0")/mac-daemon-bootstrap.sh"
 echo "=== done: cast remote hosts ==="

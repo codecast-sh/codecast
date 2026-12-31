@@ -207,6 +207,25 @@ test("a routine heartbeat preserves a still parked session", async () => {
   expect(statuses).toContainEqual(expect.objectContaining({ session_id: f.id, agent_status: "hibernated" }));
 });
 
+test("a park the server retired stops beating after three answers, one unanswered beat does not end it", async () => {
+  const f = fixture();
+  trackSessionPaneForTests(f.id, f.tmux, { parked: true, status: "hibernated" });
+  let unknown: string[] = [f.id];
+  setSyncServiceForTests({
+    heartbeatManagedSessionsBatch: async () => ({ updated: 0, unknown }),
+    updateSessionAgentStatus: async () => true,
+  } as unknown as SyncService);
+  await runHeartbeatFlush();
+  unknown = [];
+  await runHeartbeatFlush();
+  unknown = [f.id];
+  await runHeartbeatFlush();
+  await runHeartbeatFlush();
+  expect(sessionParkStateForTests(f.id)).toMatchObject({ parked: true, beating: true });
+  await runHeartbeatFlush();
+  expect(sessionParkStateForTests(f.id)).toMatchObject({ parked: false, beating: false });
+});
+
 test("a wake between heartbeat batches cannot resend the pre-wake parked status", async () => {
   const fleet = Array.from({ length: 26 }, fixture);
   const target = fleet.at(-1)!;

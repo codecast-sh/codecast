@@ -212,7 +212,10 @@ session stays bypass; requesting changes sends the feedback and keeps planning).
 is open closes the question and then goes in as the person's own message, as
 typing at the terminal does, so the transcript holds it and its pending row is
 acknowledged. The transcript check was made on a single-question
-AskUserQuestion; a multi-question form was not checked.
+AskUserQuestion; a multi-question form was not checked. An answer names the
+call it answers (`tool_use_id`) and is taken only while that call is among the
+host's pending requests; a late one is refused and said so in the session
+(`late-answers.md`).
 
 A card that expires (the card's own one hour bound) or could not be created
 denies the call: an SDK session has no terminal dialog to fall back on, and
@@ -319,7 +322,7 @@ sent with `verbatimPrompts`, so Claude dispatches commands):
 | Subagent permission cards | Handled differently: the card says the call comes from a subagent and links its conversation, but names no subagent type (the SDK's prompt carries the subagent's id, not its type). |
 | fork_session | Gap: a fork of an SDK conversation starts in tmux; the Fork row says so for an SDK session. |
 | Command queue during a slow SDK start | Gap: start_session waits for the host and Claude's initialize (seconds normally; up to about five minutes when Claude hangs at startup), and commands in the same batch wait behind it. |
-| Hibernation (`max_live_sessions`) | Gap: SDK hosts are not counted toward the cap or parked; an idle host lives until stopped. The "Runs in" SDK row says it is never parked. |
+| Hibernation | Works: parking stops the host and the next message resumes it. An SDK session is parked after 15 minutes of silence (`hibernate_sdk_idle_ms`, 0 turns it off), and by `cast hibernate` or a change run behind the same gates as a pane. `max_live_sessions` caps SDK hosts and panes separately. |
 | Turn snapshots | Works: requested from `turn_completed_at` in the status sink, which SDK activity carries. |
 | Bash edit capture and other codecast hooks besides the status hook | Works: they load with the user's settings. |
 | Terminal attach (watching the pane) | Gap by design: there is no pane. The header's SDK pill offers the switch to a terminal instead. |

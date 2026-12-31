@@ -200,8 +200,9 @@ function workSection(f: Facts, liveT: number, epochT: number, asking: boolean): 
   // Queued work a live daemon can deliver is work in flight.
   if (!unresponsive && st !== "stopped" && f.queued) return "working";
   // A process that exits after declaring done is the ordinary end of a run
-  // (isExitAfterDone); any other dead or unserved session needs a person.
-  if (st === "stopped") return f.pin === "done" && !f.queued && !unresponsive ? "done" : "needs_input";
+  // (isExitAfterDone), unless a person's message landed after the declaration;
+  // any other dead or unserved session needs a person.
+  if (st === "stopped") return f.pin === "done" && !f.lastRoleIsUser && !f.queued && !unresponsive ? "done" : "needs_input";
   if (unresponsive) return "needs_input";
 
   // isSessionIdle: a settled status past the anti-flicker grace measured from
@@ -283,7 +284,12 @@ export function holdCheck(m: Model) {
   const h = m.hold;
   if (!h.running) return;
   const now = m.t;
-  if (now - h.lastAlive > LIVENESS_SUSPEND_GAP_MS) holdAt(m, h.lastAlive);
+  const suspended = now - h.lastAlive > LIVENESS_SUSPEND_GAP_MS;
+  // A read in flight across a suspension or a dropped socket may never answer:
+  // it is dropped, and a new one starts. (One unanswered past its deadline is
+  // replaced too, for the same hold, so nothing here tells the two apart.)
+  if (!m.connected || suspended) h.probe = null;
+  if (suspended) holdAt(m, h.lastAlive);
   else if (!m.connected && h.heldAt == null) holdAt(m, h.lastAlive);
   if (m.connected) h.lastAlive = now;
   startProbe(m);

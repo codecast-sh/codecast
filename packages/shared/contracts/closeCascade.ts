@@ -112,9 +112,10 @@ export function adoptedByClose(child: { inbox_adopted_at?: number | null }, clos
  *  one per-child rule the server's cascade, the server's aside scan and the
  *  web's optimistic close all apply (convex cleanup.ts / lib/closeAside, web
  *  store closeInDraft, web lib/sessionClose). A close takes only the members
- *  that go down with the lead (goesDownWithLead); a kill or stash
- *  takes the group as before. `queued`: a message waits for it (the server's
- *  has_pending_messages, the web row's has_pending). */
+ *  that go down with the lead (goesDownWithLead); a kill also spares released
+ *  children with their own process. A stash takes the group as before.
+ *  `queued`: a message waits for it (the server's has_pending_messages, the
+ *  web row's has_pending). */
 export function cascadeTakesDownRow(
   child: ClosedFields & { session_id?: string | null; agent_type?: string | null; cli_flags?: string | null; agent_team_name?: string | null; agent_name?: string | null; inbox_stashed_at?: number | null; is_subagent?: boolean | null; parent_conversation_id?: unknown; [k: string]: any },
   field: "inbox_dismissed_at" | "inbox_stashed_at",
@@ -125,6 +126,8 @@ export function cascadeTakesDownRow(
   // A close stops only what goes down with the lead. (A close that sets the
   // lead aside is a stash, which takes what a stash takes.)
   if (opts.close && field === "inbox_dismissed_at" && !goesDownWithLead(child)) return false;
+  // Releasing a worker ends the lead's right to stop its independent process.
+  if (field === "inbox_dismissed_at" && child.parent_released_at != null && !goesDownWithLead(child)) return false;
   // A quiet re-assert never re-kills.
   if (child[field] && !opts.forceKill) return false;
   // A close leaves a killed member alone (it is retired, nothing of it wakes),

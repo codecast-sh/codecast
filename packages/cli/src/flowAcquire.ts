@@ -1,4 +1,6 @@
 // What `cast flow run` says when it could not make a change's worktree (flowCommand.ts).
+import { RUN_WORKTREE_WAIT_MS } from "@codecast/shared/contracts/runStart";
+
 /**
  * Why `cast ws acquire --json` left no worktree to run in, in words. A
  * worktree whose contract failed prints its JSON and exits 2: the failed
@@ -27,12 +29,8 @@ export function castResult(r: { status: number | null; stdout?: string | null; s
   return { code: r.status ?? 1, out: r.stdout ?? "", err: [r.stderr, r.error?.message].filter(Boolean).join("\n") };
 }
 
-/**
- * How long `cast flow run` waits for its worktree. Union's three installs take a few minutes on a Mac; a wait for a
- * place in the machine's materialize slot comes on top. An acquire that never returned held a run's start for 48
- * minutes and more with nothing said (ct-112040).
- */
-export const ACQUIRE_WAIT_MS = 20 * 60_000;
+/** An acquire that never returned held a run's start for 48 minutes and more with nothing said (ct-112040). */
+export const ACQUIRE_WAIT_MS = RUN_WORKTREE_WAIT_MS;
 
 /** A child acquire as acquireWithin reports it: castResult's fields, and `stopped` when it ran out of its wait. */
 export type AcquireRun = { code: number; out: string; err: string; stopped?: { afterMs: number; doing: string | null } };
@@ -43,7 +41,7 @@ export type AcquireRun = { code: number; out: string; err: string; stopped?: { a
  * stderr: the step it announced (`acquire: running setup install ...`, workspace/cli.ts) or the slot it was waiting
  * for (materializeSlot.ts). An acquire that exited is read once its output drains, or two seconds on (childDone).
  */
-export async function acquireWithin(args: string[], cwd: string, opts: { waitMs?: number; castArgv?: string[] } = {}): Promise<AcquireRun> {
+export async function acquireWithin(args: string[], cwd: string, opts: { waitMs?: number; castArgv?: string[]; env?: NodeJS.ProcessEnv } = {}): Promise<AcquireRun> {
   const { childDone, lastErrorLine, spawn } = await import("./proc.js");
   const { resolveCastInvocation } = await import("./castInvocation.js");
   const own = resolveCastInvocation();
@@ -60,7 +58,7 @@ export async function acquireWithin(args: string[], cwd: string, opts: { waitMs?
       clearTimeout(timer);
       resolve(stopped ? { ...r, stopped } : r);
     };
-    const child = spawn(cmd, [...prefix, ...args], { cwd, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(cmd, [...prefix, ...args], { cwd, env: opts.env ?? process.env, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout?.on("data", (d: Buffer) => { out += d.toString(); });
     child.stderr?.on("data", (d: Buffer) => { err += d.toString(); });
     const timer = setTimeout(() => {

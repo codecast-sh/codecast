@@ -1,3 +1,4 @@
+import { agentLaunchLine } from "../tmuxPaste.js";
 import { describe, test, expect } from "bun:test";
 import * as os from "os";
 import * as fs from "fs";
@@ -82,9 +83,9 @@ describe("spawnAgentTmux — arg sanitization", () => {
     // so the shell never sees `;` or `"` as syntax.
     const sendLiteral = calls.find((a) => a[0] === "send-keys" && a.includes("-l"));
     expect(sendLiteral).toBeDefined();
-    expect(sendLiteral).toContain(evil);
+    expect(sendLiteral!.at(-1)).toContain(evil);
     // The literal command is the LAST arg, after `-l` — not spliced into a shell line.
-    expect(sendLiteral![sendLiteral!.length - 1]).toBe(evil);
+    expect(sendLiteral![sendLiteral!.length - 1]).toBe(agentLaunchLine(evil));
     // No argv was ever assembled as a single interpolated shell command.
     expect(calls.some((a) => a.length === 1 && /rm -rf/.test(a[0]))).toBe(false);
   });
@@ -101,6 +102,19 @@ describe("spawnAgentTmux — arg sanitization", () => {
 });
 
 describe("spawnAgentTmux — managed-session tagging", () => {
+  test("tags @codecast_cc_account before the command is typed, and only when the run holds an account", async () => {
+    for (const ccAccount of ["work", undefined]) {
+      const { runner, calls } = recordingTmux();
+      await spawnAgentTmux({ tmuxSession: "ct-claude-acct01", cwd: REAL_DIR, agentType: "claude", command: "bash /tmp/run.sh", ccAccount }, baseDeps({ tmux: runner }));
+      const tag = calls.findIndex((a) => a[0] === "set-option" && a.includes("@codecast_cc_account"));
+      expect(tag >= 0).toBe(ccAccount !== undefined);
+      if (ccAccount) {
+        expect(calls[tag]).toContain("work");
+        expect(tag).toBeLessThan(calls.findIndex((a) => a[0] === "send-keys"));
+      }
+    }
+  });
+
   test("tags @codecast_session_id and @codecast_agent_type so orphans can't slip", async () => {
     const { runner, calls } = recordingTmux();
     const res = await spawnAgentTmux(
@@ -144,7 +158,7 @@ describe("spawnAgentTmux — launch token", () => {
     expect(res.ok).toBe(true);
 
     const sendLiteral = calls.find((a) => a[0] === "send-keys" && a.includes("-l"))!;
-    expect(sendLiteral[sendLiteral.length - 1]).toBe(`CODECAST_LAUNCH_TOKEN=${token} bash /tmp/run.sh`);
+    expect(sendLiteral[sendLiteral.length - 1]).toBe(agentLaunchLine(`CODECAST_LAUNCH_TOKEN=${token} bash /tmp/run.sh`));
   });
 
   test("a token that was not minted here never reaches the pane", async () => {
@@ -161,7 +175,7 @@ describe("spawnAgentTmux — launch token", () => {
     );
     expect(res.ok).toBe(true);
     const sendLiteral = calls.find((a) => a[0] === "send-keys" && a.includes("-l"))!;
-    expect(sendLiteral[sendLiteral.length - 1]).toBe("bash /tmp/run.sh");
+    expect(sendLiteral[sendLiteral.length - 1]).toBe(agentLaunchLine("bash /tmp/run.sh"));
   });
 });
 

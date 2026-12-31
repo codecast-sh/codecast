@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Mic } from "lucide-react";
 import { toast } from "sonner";
@@ -10,6 +11,7 @@ import { useLiveNowRooms } from "../../hooks/useLiveRooms";
 import { useSeatedRoomKey } from "../../hooks/useRoomRecording";
 import { useRecorderStatus } from "../../hooks/useRecorder";
 import { getRecorderStatus, startRecording } from "../../lib/calls/recorder";
+import { ASK_YES, ROOM_ASK } from "../../lib/calls/recordingAsk";
 
 // Rooms with someone seated RIGHT NOW — the same list the sidebar's Live now
 // cluster reads (calls.getLiveRooms via the store), so the two can never
@@ -50,10 +52,14 @@ export function LiveNowSection({ transcribedRoomKeys }: { transcribedRoomKeys: S
  * on the meeting software. Once running, the pill takes over — this button
  * points at the transcript instead of offering a second stop control that
  * could disagree with the one people already found.
+ *
+ * The people in the room are asked about first (sd-7532): the press turns the
+ * button into the question, and only a yes opens the microphone.
  */
 export function RecordMeetingButton() {
   const status = useRecorderStatus();
   const router = useRouter();
+  const [asking, setAsking] = useState(false);
   const running = status.phase === "recording" || status.phase === "stopping";
   const starting = status.phase === "starting";
 
@@ -69,18 +75,42 @@ export function RecordMeetingButton() {
     );
   }
 
+  if (asking) {
+    return (
+      <div className="mt-2.5 rounded-md border border-sol-red/40 bg-sol-red/8 px-3 py-2.5">
+        <div className="text-xs font-medium text-sol-text">{ROOM_ASK}</div>
+        <div className="mt-2 flex gap-2">
+          <button
+            autoFocus
+            onClick={() => {
+              setAsking(false);
+              void startRecording().then((id) => {
+                // A refused microphone is the common failure and the pill is not up
+                // to carry the news: nothing started, so nothing is showing.
+                if (id) router.push(`/calls/${id}`);
+                else if (getRecorderStatus().error) toast.error(getRecorderStatus().error!);
+              });
+            }}
+            className="flex-1 rounded-md bg-sol-red/15 px-3 py-1.5 text-xs font-medium text-sol-red transition-colors hover:bg-sol-red/25"
+          >
+            {ASK_YES}
+          </button>
+          <button
+            onClick={() => setAsking(false)}
+            className="rounded-md px-3 py-1.5 text-xs text-sol-text-muted transition-colors hover:bg-sol-bg-alt"
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <button
-      onClick={() =>
-        void startRecording().then((id) => {
-          // A refused microphone is the common failure and the pill is not up
-          // to carry the news — nothing started, so nothing is showing.
-          if (id) router.push(`/calls/${id}`);
-          else if (getRecorderStatus().error) toast.error(getRecorderStatus().error!);
-        })
-      }
+      onClick={() => setAsking(true)}
       disabled={starting}
-      title="Records your microphone into a private voice note. It does not film the huddle; use Record in the call for that."
+      title="Records your microphone into a voice note that you and teammates it names by voice can read. It does not film the huddle; use Record in the call for that."
       className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-md bg-sol-red/15 px-3 py-2 text-xs font-medium text-sol-red transition-colors hover:bg-sol-red/25 disabled:opacity-50"
     >
       <Mic className="h-3.5 w-3.5" />

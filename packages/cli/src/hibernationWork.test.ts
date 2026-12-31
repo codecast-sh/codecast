@@ -405,3 +405,51 @@ describe("a foreground command the harness moved to the background after it had 
     expect(scan.reason()).toBeNull();
   });
 });
+
+
+for (const name of ["ScheduleWakeup", "CronCreate"]) {
+  test(`${name} holds the current process even before the server sees the timer`, () => {
+    const scan = new HibernationWorkScan(sid, 1000);
+    scan.consume({ ...call(name), timestamp: new Date(500).toISOString() });
+    expect(scan.reason()).toBeNull();
+    scan.consume(call(name));
+    scan.consume(result("scheduled"));
+    expect(scan.reason()).toBe("local-timer");
+  });
+}
+
+test("only a successful stop releases a loop, and a separate cron still holds", () => {
+  const scan = new HibernationWorkScan(sid);
+  scan.consume(call("ScheduleWakeup"));
+  scan.consume(call("ScheduleWakeup", { stop: true }, "stop"));
+  expect(scan.reason()).toBe("local-timer");
+  scan.consume(result("stopped", "stop"));
+  expect(scan.reason()).toBeNull();
+  scan.consume(call("CronCreate", {}, "cron"));
+  scan.consume(call("ScheduleWakeup", { stop: true }, "stop2"));
+  scan.consume(result("stopped", "stop2"));
+  expect(scan.reason()).toBe("local-timer");
+});
+
+test("a wakeup that fired is over, an undue or cron-shared one still holds", () => {
+  const at = (ms: number) => ({ timestamp: new Date(ms).toISOString() });
+  const fire = (ms: number) => ({ type: "system", subtype: "scheduled_task_fire", ...at(ms) });
+  const armed = () => {
+    const scan = new HibernationWorkScan(sid, 0);
+    scan.consume({ ...call("ScheduleWakeup", { delaySeconds: 600 }), ...at(1_000_000) });
+    scan.consume({ ...result("scheduled"), ...at(1_000_100) });
+    return scan;
+  };
+  const undue = armed();
+  undue.consume(fire(1_300_000));
+  expect(undue.reason()).toBe("local-timer");
+  const fired = armed();
+  fired.consume(fire(1_600_500));
+  expect(fired.reason()).toBeNull();
+  fired.consume({ ...call("ScheduleWakeup", { delaySeconds: 600 }, "again"), ...at(1_700_000) });
+  expect(fired.reason()).toBe("local-timer");
+  const shared = armed();
+  shared.consume({ ...call("CronCreate", {}, "cron"), ...at(1_000_200) });
+  shared.consume(fire(1_600_500));
+  expect(shared.reason()).toBe("local-timer");
+});

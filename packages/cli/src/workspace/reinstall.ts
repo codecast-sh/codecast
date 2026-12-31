@@ -15,8 +15,11 @@
  * change both together.
  */
 
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { spawnSync } from "../proc.js";
 import { git as gitWrite } from "../wipSnapshot.js";
+import { requireOwnCheckout } from "../worktreeLegacy.js";
 import { resolveManifest } from "./resolver.js";
 import { fileDepDirs, installKey, LOCKFILES, readByInstall, readInstallStamp, writeInstallStamp } from "./installStamp.js";
 import { runSetup } from "./setup.js";
@@ -108,9 +111,10 @@ export async function reinstallIfStale(tree: string, from?: string): Promise<Sta
  * Reset a tree to `tip` (a change run's worktree: flowChange.ts putChangeInWorktree and refreezeSessionChange), then
  * install again when what an install reads moved, said on stderr. The new tip can sit on a main that added a
  * dependency: ct-114906 failed Check and Local CI on "Cannot find module 'jpeg-js'". Throws only when the reset fails,
- * with git's words; a failed install is said and left to the station that needs the dependencies.
+ * with git's words, or when `tree` is no checkout of its own; a failed install is said and left to the station that needs the dependencies.
  */
 export async function resetAndReinstall(tree: string, tip: string): Promise<void> {
+  requireOwnCheckout(tree);
   const was = git(tree, ["rev-parse", "HEAD"]);
   await gitWrite(tree, ["reset", "--quiet", "--hard", tip]);
   const r = await reinstallIfStale(tree, was.ok ? was.out.trim() : undefined);
@@ -130,4 +134,28 @@ export async function runWsInstall(tree: string, since?: string): Promise<number
     console.error(`install failed: ${(err as Error).message}`);
     return 1;
   }
+}
+
+/**
+ * The first `file:` dependency in bun.lock whose installed copy differs from its folder in `tree` (or has none), said in
+ * a few words, or null when every copy matches. bun keeps the copy it made under node_modules/.bun and never refreshes it
+ * when the folder changes under the same path, so a tree moved to another commit can run an older package
+ * (.codecast/workspace.toml's install purges them for that reason). Local CI's refresh_packages makes the same check.
+ */
+export function staleFileDepCopy(tree: string): string | null {
+  const lock = path.join(tree, "bun.lock");
+  if (!fs.existsSync(lock)) return null;
+  const deps = new Set([...fs.readFileSync(lock, "utf-8").matchAll(/"([^" ]+)@file:([^"]+)"/g)].map((m) => `${m[1]}\0${m[2]}`));
+  for (const dep of deps) {
+    const [name, dir] = dep.split("\0") as [string, string];
+    const store = path.join(tree, "node_modules", ".bun");
+    const prefix = `${name.replace(/\//g, "+")}@file+`;
+    const copies = fs.existsSync(store) ? fs.readdirSync(store).filter((e) => e.startsWith(prefix)).map((e) => path.join(store, e, "node_modules", name)).filter((c) => fs.existsSync(c)) : [];
+    if (!copies.length) return `no installed copy of ${name}`;
+    for (const copy of copies) {
+      const same = spawnSync("diff", ["-rq", "-x", "node_modules", path.join(tree, dir), copy], { encoding: "utf-8" });
+      if (same.status !== 0) return `the installed copy of ${name} differs from ${dir}`;
+    }
+  }
+  return null;
 }

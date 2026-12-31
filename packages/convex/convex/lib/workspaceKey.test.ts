@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "../testDb";
 import {
   workspaceKey,
@@ -266,7 +267,7 @@ describe("propagation — the stored key follows the linked conversation", () =>
     plans: [{ _id: "p1", user_id: OWNER, team_id: TEAM, created_from_conversation_id: "c1", workspace: "user:u_owner", title: "plan" }],
     docs: [
       { _id: "d1", user_id: OWNER, team_id: TEAM, conversation_id: "c1", workspace: "user:u_owner", title: "doc" },
-      // Array-only link: reached through its indexed first id.
+      // Only lists the session, was not made in it: keeps its own key throughout.
       { _id: "d2", user_id: OWNER, team_id: TEAM, related_conversation_ids: ["c1"], first_linked_conversation: "c1", workspace: "user:u_owner", title: "related" },
       // Unrelated row: must not be touched.
       { _id: "d3", user_id: OWNER, team_id: TEAM, workspace: "team:t_team", title: "unrelated" },
@@ -284,26 +285,26 @@ describe("propagation — the stored key follows the linked conversation", () =>
   test("SHARE: locking off private flips every linked row to the team key", async () => {
     const db = seed();
     const n = await patchConversationVisibility({ db } as any, db._tables.conversations[0], { is_private: false });
-    expect(n).toBe(4);
-    expect(keys(db)).toEqual({ t1: "team:t_team", p1: "team:t_team", d1: "team:t_team", d2: "team:t_team", d3: "team:t_team" });
+    expect(n).toBe(3);
+    expect(keys(db)).toEqual({ t1: "team:t_team", p1: "team:t_team", d1: "team:t_team", d2: "user:u_owner", d3: "team:t_team" });
     // And access follows immediately.
     expect(await canAccessTask({ db } as any, MATE as any, db._tables.tasks[0])).toBe(true);
   });
 
-  test("a task that moved is handed to the job that cuts its edges across workspaces", async () => {
+  test("a task that moved is handed to the jobs that cut its edges across workspaces and send its held fields", async () => {
     const db = seed();
     db._tables.tasks[0].short_id = "ct-1";
     const runs: any[] = [];
-    const scheduler = { runAfter: async (_delay: number, _fn: unknown, args: unknown) => void runs.push(args) };
+    const scheduler = { runAfter: async (_delay: number, fn: any, args: any) => void runs.push([getFunctionName(fn), args.task_ids]) };
     await patchConversationVisibility({ db, scheduler } as any, db._tables.conversations[0], { is_private: false });
-    expect(runs).toEqual([{ task_ids: ["t1"] }]);
+    expect(runs).toEqual([["taskLinks:cutCrossedEdges", ["t1"]], ["issuePush:resume", ["t1"]]]);
   });
 
   test("UNSHARE / LOCK PRIVATE: revokes already-derived access — the bug this field exists to close", async () => {
     const db = seed();
     await patchConversationVisibility({ db } as any, db._tables.conversations[0], { is_private: false });
     const n = await patchConversationVisibility({ db } as any, db._tables.conversations[0], { is_private: true, team_visibility: "private" });
-    expect(n).toBe(4);
+    expect(n).toBe(3);
     expect(keys(db)).toEqual({ t1: "user:u_owner", p1: "user:u_owner", d1: "user:u_owner", d2: "user:u_owner", d3: "team:t_team" });
     expect(await canAccessTask({ db } as any, MATE as any, db._tables.tasks[0])).toBe(false);
     expect(await canAccessPlan({ db } as any, MATE as any, db._tables.plans[0])).toBe(false);
@@ -332,7 +333,7 @@ describe("propagation — the stored key follows the linked conversation", () =>
     await patchConversationVisibility({ db } as any, db._tables.conversations[0], { is_private: false });
     await patchConversationVisibility({ db } as any, db._tables.conversations[0], { team_id: OTHER_TEAM });
     expect(keys(db).t1).toBe("team:t_other");
-    expect(keys(db).d2).toBe("team:t_other");
+    expect(keys(db).d1).toBe("team:t_other");
     expect(keys(db).d3).toBe("team:t_team"); // unlinked, untouched
   });
 
@@ -382,7 +383,7 @@ describe("propagation — the stored key follows the linked conversation", () =>
     };
     await patchConversationVisibility({ db } as any, db._tables.conversations[0], { is_private: false });
     await patchConversationVisibility({ db } as any, db._tables.conversations[0], { is_private: true, team_visibility: "private" });
-    expect(keys(db).d2).toBe("user:u_owner");
+    expect(keys(db).d1).toBe("user:u_owner");
   });
 
   test("a no-op visibility patch rewrites nothing", async () => {

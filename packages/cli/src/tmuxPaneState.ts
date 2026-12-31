@@ -6,7 +6,8 @@
 
 import { isClaudeAutoContinueLine, localAgentClient } from "@codecast/shared/contracts";
 import type { AgentClientId, LivenessVerdict } from "@codecast/shared/contracts";
-import { isComposerRow, limitDialogOnPane, parseSelectDialog } from "./interactivePrompt.js";
+import { isAntigravityLoginScreen, isCursorLoginScreen } from "./agentLoginScreens.js";
+import { CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, COMPOSER_CARET_ROW, isComposerRow, isMenuFooterRow, isTitledRule, limitDialogOnPane, parseSelectDialog } from "./interactivePrompt.js";
 
 // Codex's working-directory picker, as the TUI renders it (0.153):
 //
@@ -49,7 +50,18 @@ export function isResumeCwdPicker(text: string): boolean {
 // each carried their own trust patterns, and the launch one knew only claude's
 // wording, so a cold codex pane in an untrusted directory classified "booting"
 // for its whole 120s budget and never bound (ct-49609, ct-49749).
+//
+// 0.169 reworded it, and asks once the first message is submitted (ct-117244):
+//
+//   › 1. Trust and continue
+//     2. Back to Agent Command Center
+//     enter continue · esc back
+//
+// Matched on the row that trusts and codex's own footer: the other row names
+// wherever this launch came from.
 export function isCodexTrustDialog(text: string): boolean {
+  if (/^[^\S\n]*(?:[›❯>][^\S\n]*)?\d+[.)][^\S\n]*Trust and continue[^\S\n]*$/im.test(text)
+    && /^[^\S\n]*enter continue · esc \w+[^\S\n]*$/im.test(text)) return true;
   return /^[^\S\n]*(?:[›❯>][^\S\n]*)?\d+[.)][^\S\n]*Yes,\s*continue\b/im.test(text)
     && /^[^\S\n]*(?:[›❯>][^\S\n]*)?\d+[.)][^\S\n]*No,\s*quit\b/im.test(text);
 }
@@ -75,6 +87,28 @@ export function isClaudeBypassWarning(text: string, stillPainted = false): boole
   return /running in Bypass Permissions mode/i.test(text) && /^[^\S\n]*[❯›>]?[^\S\n]*(?:\d+[.)][^\S\n]*)?Yes,\s*I accept\b/im.test(text);
 }
 
+// Claude Code's one-time offer to make auto mode the default (2.1.356):
+//
+//   Make auto mode your default permission mode?
+//   Auto mode lets Claude handle permission prompts automatically. …
+//   ❯ Yes, set auto mode as my default permission mode
+//     No, keep bypass permissions
+//   enter to confirm · esc to decline
+//
+// claudeOnboarding.ts declines it before launch; this finds one already open
+// when the daemon starts. The whole question, both options and the footer must
+// be the last rows painted: the same words quoted in a conversation, or an
+// offer worded for another mode, are not it. Rows are trimmed and compared
+// whole, so a blank-heavy pane costs one pass.
+export const CLAUDE_KEEP_BYPASS_OPTION = "No, keep bypass permissions";
+export function isClaudeAutoDefaultOffer(text: string): boolean {
+  const rows = text.split("\n").map((line) => line.trim()).filter(Boolean).map((row) => (row.startsWith("❯") ? row.slice(1).trim() : row));
+  return rows.at(-1) === "enter to confirm · esc to decline"
+    && rows.at(-2) === CLAUDE_KEEP_BYPASS_OPTION
+    && rows.at(-3) === "Yes, set auto mode as my default permission mode"
+    && rows.slice(-12, -3).includes("Make auto mode your default permission mode?");
+}
+
 // Claude Code's idle-resume dialog ("This conversation has been inactive for
 // … Resume / Start a new conversation"). CLAUDE_CODE_RESUME_* does not silence it.
 export function isClaudeIdleResumeDialog(text: string): boolean {
@@ -97,11 +131,14 @@ export function isIdleResumeOptionRow(line: string, label = MACHINE_WAKE_IDLE_RE
   return line.replace(/^\s*[❯›>]?\s*/, "").replace(/^\d+[.)]\s*/, "").split(/\s{3,}/)[0].trim() === label;
 }
 
+// Codex's "Update available" menu, matched on its three option rows and a footer
+// that says what Enter does. The rows held from 0.147 to 0.169; the footer went
+// from "Press enter to continue" to "enter continue · esc skip" (ct-117244).
 export function isCodexUpdateDialog(text: string): boolean {
   return /^[^\S\n]*(?:[›❯>][^\S\n]*)?\d+[.)][^\S\n]*Update now\b/im.test(text)
     && /^[^\S\n]*(?:[›❯>][^\S\n]*)?\d+[.)][^\S\n]*Skip[^\S\n]*$/im.test(text)
     && /^[^\S\n]*(?:[›❯>][^\S\n]*)?\d+[.)][^\S\n]*Skip until next version[^\S\n]*$/im.test(text)
-    && /Press enter to continue/i.test(text);
+    && /\benter (?:to )?continue\b/i.test(text);
 }
 
 // Grok 1.0.30 first-launch folder-trust dialog, verified against a live pane in
@@ -148,13 +185,6 @@ export function isCursorTrustDialog(text: string): boolean {
   return !/Trusting workspace|Cursor Agent|→ /.test(after.slice(after.search(/\[q\]\s*Quit/i) + 1));
 }
 
-// cursor-agent's signed-out splash ("Press any key to log in..."). Any key
-// starts a browser login nobody at the web can finish, so the pane is held,
-// never typed into, until the machine's cursor-agent is logged in again.
-export function isCursorLoginScreen(text: string): boolean {
-  return /Press any key to log in/i.test(text);
-}
-
 // Codex's signed-out screen, drawn when its login can no longer refresh
 // (codex 0.167/0.169, MacBook-Pro-2, 2026-11-14):
 //
@@ -186,10 +216,11 @@ export function isGrokLoginScreen(text: string): boolean {
 }
 
 /** Which agent's own login screen the pane shows, or null. */
-export function agentAtLoginScreen(text: string): "cursor" | "codex" | "grok" | null {
+export function agentAtLoginScreen(text: string): "cursor" | "codex" | "grok" | "antigravity" | null {
   if (isCursorLoginScreen(text)) return "cursor";
   if (isCodexLoginScreen(text)) return "codex";
   if (isGrokLoginScreen(text)) return "grok";
+  if (isAntigravityLoginScreen(text)) return "antigravity";
   return null;
 }
 
@@ -206,18 +237,23 @@ export const GROK_TRUST_PANE_CAPTURE_LINES = 80;
 // Claude Code's first-run setup (claudeOnboarding.ts seeds the config that skips it).
 /**
  * Claude Code's first-run theme step, as the last thing the pane painted: its
- * heading, then the "/theme" row and a theme option under a ❯, with no composer
- * rule (a run of ─) after it. Anchored that way because a live session's own
- * transcript can quote the heading (a session working on this code), and that
- * pane is ready, not on the picker. The picker's own rules are dashed (╌).
+ * heading on a row of its own, then the "/theme" row and a theme option under a
+ * ❯, no composer rule (a run of ─) after it, and its own last row at the bottom.
+ * Anchored that way because a relaunch closes the pane, and a live session can
+ * quote the whole picker in its transcript or its input box. Every such pane
+ * ends in a composer or a footer instead; Codex draws no rule, so the last row
+ * is what tells there. The picker's own rules are dashed (╌).
  */
+const CLAUDE_ONBOARDING_HEADING = /^ {0,2}Choose the text style that looks best with your terminal *$/im;
+const CLAUDE_ONBOARDING_LAST_ROW = /^ {0,3}(?:↑\/↓ to navigate · enter to continue\b.*|Syntax theme: .*|╌{8,} *)$/;
 export function isClaudeOnboardingScreen(pane: string): boolean {
-  const at = pane.search(/Choose the text style that looks best with your terminal/i);
+  const at = pane.search(CLAUDE_ONBOARDING_HEADING);
   if (at < 0) return false;
   const after = pane.slice(at);
   return /To change this later, run \/theme/i.test(after)
     && /^\s*❯\s*(?:✔\s*)?(?:Auto \(match terminal\)|(?:Dark|Light) mode)/m.test(after)
-    && !/─{8,}/.test(after);
+    && !/─{8,}/.test(after)
+    && CLAUDE_ONBOARDING_LAST_ROW.test(after.trimEnd().split("\n").at(-1) ?? "");
 }
 
 export const CLAUDE_ONBOARDING_HOLD_REASON = "Claude Code is showing its first-run setup on this machine";
@@ -266,6 +302,13 @@ export function livenessFromTmuxState(state: TmuxLiveState): LivenessVerdict {
   if (state === "exited") return "exited";
   if (state === "unknown") return "unverifiable";
   return "live";
+}
+
+/** Codex is replaying a resumed session and discards what is typed. It exits from here when it finds no such session. */
+export const CODEX_RESUMING_LINE = /^\s*Resuming session[.…]/mi;
+/** Codex holds a submitted message in its composer until startup ends. Clearing keys delete that message, and typed text joins it. */
+export function codexHoldsMessageForStartup(region: string): boolean {
+  return /^\s*Waiting for startup\s*· esc cancel\s*$/.test(region.trimEnd().split("\n").at(-1) ?? "");
 }
 
 // The part of the region below its newest box-drawing separator — the last frame
@@ -323,15 +366,7 @@ export function claudeTurnRunningOnPane(region: string): boolean {
   return TURN_SPINNER_OR_INTERRUPT.test(region) || CLAUDE_TURN_STATUS_LINE.test(region);
 }
 
-// A draft taller than Claude Code's composer scrolls inside the box, and the
-// box's rules then count the hidden lines: "─── ↑ 74 more ───…" on top, where
-// the ❯ row has scrolled out of view, and "─── ↓ 3 more ───…" at the bottom.
-// With no ❯ in view the pane read "unknown", and a typed scheduled task that
-// had not been submitted held every message to its session for hours
-// (2026-11-17: six messages to two sessions, 2h+ each). One line each.
-// The top rule also carries a named session's title: "─── ↑ 46 more ───… name ─".
-export const CLAUDE_COMPOSER_SCROLLED_ABOVE = /^\s*[─━]{2,}\s+↑\s*\d+\s+more\s+[─━]{2,}(?:\s+[^─━\s](?:[^─━\n]*[^─━\s])?\s+[─━]+)?\s*$/;
-export const CLAUDE_COMPOSER_SCROLLED_BELOW = /^\s*[─━]{2,}\s+↓\s*\d+\s+more\s+[─━]{2,}\s*$/;
+export { CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW };
 
 // Claude Code's slash-command menu hangs under the composer's bottom rule and
 // marks its selected row with the same ❯, indented ("  ❯ /drive   Take an ask
@@ -411,7 +446,8 @@ export function classifyTmuxLiveState(region: string): TmuxLiveState {
   // the prompt (ct-49614: nine stacked copies, none submitted). Checked before
   // busy: "not reading input yet" is a stronger statement than "a turn is
   // running", and the type-ahead paste busy allows is exactly what is unsafe here.
-  if (/^\s*Resuming session[.…]/mi.test(newestPaintedFrame(region))) return "starting";
+  if (CODEX_RESUMING_LINE.test(newestPaintedFrame(region))) return "starting";
+  if (codexHoldsMessageForStartup(region)) return "starting";
   if (TURN_SPINNER_OR_INTERRUPT.test(region)) return "busy";
   // Claude Code's own turn status line: a cycling asterisk glyph, a verb, an
   // ellipsis, then the elapsed time in parentheses — "✶ Perambulating… (50s ·
@@ -491,6 +527,8 @@ export function classifyTmuxLiveState(region: string): TmuxLiveState {
   // last few lines, so "Update available!" has usually scrolled out of it by the
   // time we classify. What is always in view is a numbered option row carrying
   // the selection cursor, together with the "Press enter to continue" footer.
+  // 0.169's footer is "enter continue · esc skip"; that menu is known by its
+  // three option rows (isCodexUpdateDialog).
   //
   // That pair is specific enough to be safe. A Claude warning banner has the same
   // footer but no numbered options, so it stays "warning" and still gets Enter. An
@@ -509,7 +547,7 @@ export function classifyTmuxLiveState(region: string): TmuxLiveState {
   if (isResumeCwdPicker(region)) return "cwd_picker";
   const regionLines = region.split("\n");
   const numberedCursorRow = regionLines.some((line, i) => /^\s*[›❯>]\s*\d+[.)]\s/.test(line) && !isComposerRow(regionLines, i));
-  if (numberedCursorRow && /Press enter to continue|Update available!/i.test(region)) {
+  if (numberedCursorRow && (isCodexUpdateDialog(region) || /Press enter to continue|Update available!/i.test(region))) {
     return "update_menu";
   }
   // An unnumbered select dialog draws its highlight with the same ❯ glyph, so
@@ -654,4 +692,96 @@ export function paneReconcileObservation(
   }
   const region = extractLiveRegion(paneContent);
   return { state: classifyTmuxLiveState(region), turnRunning: claudeTurnRunningOnPane(region) };
+}
+
+// The Claude Code TUI renders its live UI (input box, or modal that replaces it) at the
+// very bottom of the pane, bracketed by box-drawing separator runs. Everything above
+// those separators is transcript — immutable history rendered as text — and must not
+// influence inject decisions. Extracting the live region first means scrollback can
+// never produce a false positive (the original bug: stale "Interrupted · What should
+// Claude do instead?" transcript matched forever).
+export function extractTmuxLiveRegion(paneContent: string): string {
+  // The first-run picker draws no solid rule, so the short tail below would drop
+  // its heading, the one row that names it.
+  if (isClaudeOnboardingScreen(paneContent)) return paneContent.slice(paneContent.search(CLAUDE_ONBOARDING_HEADING)).trimEnd();
+  const lines = paneContent.replace(/\s+$/, "").split("\n");
+  const TAIL = 25;
+  const tail = lines.slice(-TAIL);
+  const codexPrompt = tail.map((line) => /^\s*›(?:\s|$)/.test(line)).lastIndexOf(true);
+  if (codexPrompt >= 0) {
+    // Full-screen Codex (0.169) pins the composer to the bottom, a screen below this line.
+    const above = lines.slice(0, lines.length - tail.length + codexPrompt).filter((line) => line.trim()).at(-1);
+    if (above && CODEX_RESUMING_LINE.test(above)) return [above, ...tail.slice(codexPrompt)].join("\n");
+    const beforePrompt = tail.slice(0, codexPrompt);
+    const queue = beforePrompt.map((line) => /^\s*• Messages to be submitted after next tool call \(press esc to interrupt and send immediately\)\s*$/.test(line)).lastIndexOf(true);
+    if (queue >= 0 && beforePrompt.slice(queue + 1).every((line) => !line.trim() || /^\s{2,}\S/.test(line))) {
+      return tail.slice(queue).join("\n");
+    }
+    const working = beforePrompt.map((line) => /^\s*• .+\([^\n]*esc to interrupt\)\s*$/.test(line)).lastIndexOf(true);
+    if (working >= 0 && beforePrompt.slice(working + 1).every((line) => !line.trim())) {
+      return tail.slice(working).join("\n");
+    }
+  }
+  const isSep = (line: string) => /^[─━]{20,}\s*$/.test(line) || isTitledRule(line) || CLAUDE_OVERPAINTED_RULE.test(line);
+  const sepIdx: number[] = [];
+  for (let i = 0; i < tail.length; i++) {
+    if (isSep(tail[i])) sepIdx.push(i);
+  }
+  // A composer box taller than the tail leaves only its bottom rule in it: a
+  // long typed draft renders in full, where a paste collapses to one chip line.
+  // The pane then read "unknown" with no ❯ in view, and every later message
+  // held until a person pressed Enter (jx76rqh, 2026-10-05). When nothing under
+  // that lone rule is a dialog and the nearest rule above it opens onto the
+  // composer caret, the box runs from there.
+  let rows = tail;
+  let boxTop = sepIdx.length >= 2 ? sepIdx[sepIdx.length - 2] : -1;
+  if (sepIdx.length === 1) {
+    const below = tail.slice(sepIdx[0] + 1);
+    if (!below.some((line) => /[❯›]/.test(line) || isMenuFooterRow(line))) {
+      const bottom = lines.length - tail.length + sepIdx[0];
+      for (let i = bottom - 1; i >= 0; i--) {
+        if (!isSep(lines[i])) continue;
+        // A composer scrolled past its ❯ row opens onto the end of its draft,
+        // not the caret; its own top rule names it.
+        if (COMPOSER_CARET_ROW.test(lines[i + 1] ?? "") || CLAUDE_COMPOSER_SCROLLED_ABOVE.test(lines[i])) { rows = lines; boxTop = i; }
+        break;
+      }
+    }
+  }
+  if (boxTop >= 0) {
+    // Input box: take the box body AND everything below the box (the footer).
+    // The footer is where Claude Code renders "esc to interrupt" while it is
+    // generating — and the input box (❯) stays visible the whole time for
+    // type-ahead. Slicing to `bot` (box body only) hid that marker, so a busy
+    // agent showing its input box was misclassified "idle" and we pasted into
+    // it; the queued text never submitted, never acked, and retried forever.
+    // Nothing but the live footer renders below the box, so this can't pull in
+    // scrollback (the reason the region is narrowed in the first place).
+    const top = boxTop;
+    // Claude Code v2.1.270 stopped printing "esc to interrupt" in that footer.
+    // The running turn's only marker is now its own status line, rendered
+    // above the box ("✶ Perambulating… (50s · ↓ 161 tokens)"). Carry that line
+    // in from anywhere below the newest transcript item (⏺): Claude Code renders
+    // queued messages, a "⎿ Tip:" line and notices like "✔ Update installed"
+    // between the two, and reading only the nearest line classified a busy pane
+    // idle, which licensed a second write of a message the agent had queued
+    // (2026-09-29, jx74ek4). It cannot be scrollback: the finished form reads
+    // differently, and everything above the newest ⏺ is left out.
+    let status: string[] = [];
+    for (let i = top - 1; i >= 0 && !/^⏺/.test(rows[i]); i--) {
+      if (CLAUDE_TURN_STATUS_LINE.test(rows[i])) { status = [rows[i]]; break; }
+    }
+    // The box's top rule stays in the region: it is how the classifier tells
+    // the composer row ("❯ 5) …", a typed draft) from a dialog's cursor row
+    // (isComposerRow).
+    return [...status, ...rows.slice(top)].join("\n");
+  }
+  if (sepIdx.length === 1) {
+    // Modal or busy indicator: one separator, content lives below it. The
+    // rule stays in, as for a box (isComposerRow).
+    return tail.slice(sepIdx[0]).join("\n");
+  }
+  // No separators visible — could be spinner-only or unusual UI. Use a tight tail
+  // (5 lines) so transcript text from older turns can't reach the classifier.
+  return tail.slice(-5).join("\n");
 }

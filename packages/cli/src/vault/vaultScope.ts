@@ -12,6 +12,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as fsp from "fs/promises";
 import * as path from "path";
+import { deepestRealPathSync } from "../realPath.js";
 import {
   isAllowedProseDotDir,
   isRepoIgnoredSegment,
@@ -325,26 +326,6 @@ function realpathOrSelf(target: string): string {
   }
 }
 
-/** Real path of `target`, resolving symlinks on however much of it exists. A
- *  path whose leaf doesn't exist yet (a file about to be created) still gets its
- *  existing ancestors resolved, so a symlinked parent can't smuggle a write out
- *  of the vault. */
-function realpathDeepest(target: string): string {
-  const trailing: string[] = [];
-  let cur = target;
-  for (;;) {
-    try {
-      const real = fs.realpathSync(cur);
-      return trailing.length === 0 ? real : path.join(real, ...trailing.reverse());
-    } catch {
-      const parent = path.dirname(cur);
-      if (parent === cur) return target;
-      trailing.push(path.basename(cur));
-      cur = parent;
-    }
-  }
-}
-
 function sameOrInside(root: string, candidate: string): boolean {
   const a = foldCase(root);
   const b = foldCase(candidate);
@@ -386,7 +367,8 @@ export function resolveVaultPath(
   const realRoot = realVaultRoot(root);
   const target = rel === "" ? realRoot : path.join(realRoot, ...rel.split("/"));
   if (!sameOrInside(realRoot, target)) return null;
-  if (!sameOrInside(realRoot, realpathDeepest(target))) return null;
+  // A leaf not there yet still gets its existing ancestors resolved, so a symlinked parent can't smuggle a write out.
+  if (!sameOrInside(realRoot, deepestRealPathSync(target))) return null;
 
   try {
     if (fs.lstatSync(target).isSymbolicLink()) return null;
@@ -403,7 +385,7 @@ export function vaultRelativePath(root: string, absPath: string): string | null 
   // Resolve the candidate too: the watcher reports paths under the root as it
   // was registered (/var/... on macOS), which is a symlink to the real root
   // (/private/var/...) — comparing the two unresolved would drop every event.
-  const abs = realpathDeepest(path.resolve(absPath));
+  const abs = deepestRealPathSync(absPath);
   if (!sameOrInside(realRoot, abs)) return null;
   const rel = path.relative(realRoot, abs);
   if (rel === "") return "";

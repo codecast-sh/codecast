@@ -6,11 +6,14 @@ import { memo, type ReactNode } from 'react';
 import { EntityKindIcon, PlanStatusMark, TaskStatusMark } from '@/components/marks';
 import { Pressable, StyleSheet, View as RNView } from 'react-native';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
+import { useChangeReference } from '@codecast/web/hooks/useChangeReference';
+import { changeMatchedBy } from '@codecast/web/hooks/useChangeSearch';
 import type { ObjectHit as Hit } from '@codecast/web/hooks/useObjectSearch';
 import { memberAvatarUrl } from '@codecast/web/lib/liveEntities';
 import { describeTaskCadence } from '@codecast/web/components/triggerCadence';
 import { parseQueryTerms, snippetAround, termSpans } from '@codecast/shared/search';
 import { Text as RNText } from '@/components/Themed';
+import { ChangeWords } from '@/components/ChangeText';
 import { STATUS_CONFIG, PRIORITY_CONFIG } from '@/components/TaskItem';
 import { PLAN_STATUS_CONFIG } from '@/components/PlanItem';
 import { DOC_TYPE_CONFIG } from '@/components/DocItem';
@@ -48,12 +51,19 @@ function lookOf(hit: Hit, Theme: ReturnType<typeof useTheme>): Look {
       const color = e.status === 'paused' ? Theme.accent : Theme.orange;
       return { icon: 'bolt', mark: <EntityKindIcon type="trigger" size={16} color={color} />, color, state: describeTaskCadence(e), stateColor: Theme.textMuted0 };
     }
+    case 'change': return { icon: 'code-fork', mark: <EntityKindIcon type="change" size={16} />, color: Theme.cyan };
     case 'project': return { icon: 'folder-o', mark: <EntityKindIcon type="project" size={16} />, color: Theme.textMuted };
     case 'initiative': return { icon: 'flag-o', mark: <EntityKindIcon type="initiative" size={16} />, color: Theme.magenta };
     case 'role': return { icon: 'cube', mark: <EntityKindIcon type="role" size={16} />, color: Theme.violet, state: e.handle ? `@${e.handle}` : undefined, stateColor: Theme.textMuted0 };
     case 'page': return { icon: 'globe', color: Theme.cyan };
     default: return { icon: 'circle-o', color: Theme.textMuted0 };
   }
+}
+
+/** Where a found change stands, as the palette draws it: a row reads nothing of its own. */
+function FoundChangeState({ id }: { id: string }) {
+  const { at } = useChangeReference(id, false);
+  return at ? <RNText style={styles.state} testID={`change-hit-state-${id}`}><ChangeWords at={at} leads /></RNText> : null;
 }
 
 export const ObjectHit = memo(function ObjectHit({ hit, highlight, onPress }: { hit: Hit; highlight: string; onPress: (hit: Hit) => void }) {
@@ -68,6 +78,8 @@ export const ObjectHit = memo(function ObjectHit({ hit, highlight, onPress }: { 
   // routine's instruction): the stretch that matched shows under the title.
   const body: string | undefined = spans.length === 0 ? hit.entity?.goal || hit.entity?.prompt : undefined;
   const why = body && termSpans(body, terms).length > 0 ? snippetAround(body.replace(/\s+/g, ' '), terms, 90) : undefined;
+  // Found by its branch, its pull request or the task it was: that is what it says.
+  const by = hit.kind === 'change' ? changeMatchedBy(hit.entity, highlight) : null;
   return (
     <Pressable onPress={() => onPress(hit)} style={({ pressed }) => [styles.row, pressed && styles.pressed]} accessibilityRole="button" accessibilityLabel={hit.title}>
       <RNView style={styles.mark}>
@@ -77,8 +89,10 @@ export const ObjectHit = memo(function ObjectHit({ hit, highlight, onPress }: { 
       </RNView>
       <RNView style={styles.words}>
         <HighlightText text={title} query={highlight} style={[styles.title, done && styles.titleDone]} numberOfLines={1} />
+        {!!by && <HighlightText text={by} query={highlight} style={styles.why} numberOfLines={1} />}
         {!!why && <HighlightText text={why} query={highlight} style={styles.why} numberOfLines={2} />}
       </RNView>
+      {hit.kind === 'change' && <FoundChangeState id={hit.key} />}
       {!!look.state && <RNText style={[styles.state, { color: look.stateColor }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_CAP}>{look.state}</RNText>}
       {hit.at ? <RNText style={styles.time} maxFontSizeMultiplier={CHROME_FONT_CAP}>{formatRelativeTime(hit.at)}</RNText> : null}
     </Pressable>

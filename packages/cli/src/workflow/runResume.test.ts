@@ -57,7 +57,7 @@ describe("workflow/runResume (a run outlives its runner)", () => {
     gateAnswer = null;
     spawned = 0;
     runId = `run-resume-${Math.random().toString(36).slice(2, 10)}`;
-    handRow = (id) => ({ id, work_state: "done", is_live: false });
+    handRow = (id) => ({ id, work_state: "done", thread_state_status: "done", is_live: false });
     globalThis.fetch = (async (url: any, init: any) => {
       const route = String(url).replace(/^https?:\/\/[^/]+/, "");
       const body = JSON.parse(init?.body || "{}");

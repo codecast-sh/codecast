@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { buildWakePrompt, pickWakeReason } from "./lib/prWakePrompt";
+import { MAX_WAKE_RETRIES, SHEPHERD_MAX_RUNTIME_MS, totalWakeWaitMs, wakeRetryDelay } from "./lib/prWakeRetry";
 import {
   patchPullRequest,
   recomputeReviewDecision,
   refreshConversationPrStatus,
+  wakeLimits,
   wakeShepherd,
 } from "./prShepherd";
 
@@ -112,7 +114,7 @@ describe("buildWakePrompt", () => {
       ],
       reason: "review_comment_created",
     });
-    expect(prompt).toContain("## Unresolved review comments");
+    expect(prompt).toContain("## Comments waiting for an answer");
     expect(prompt).toMatch(/<untrusted-[0-9a-f]{8} source="GitHub review comment by @samvit \(author_association unknown\) on src\/foo\.ts:42">\nthis leaks\n<\/untrusted-[0-9a-f]{8}>\nhttps:\/\/gh\/c\/1/);
   });
 
@@ -242,9 +244,54 @@ describe("wakeShepherd", () => {
         { _id: TASK, user_id: "user_1", title: "t", prompt: "p", status: "running", schedule_type: "event", retry_count: 0, run_count: 0, created_at: 0, mode: "apply" },
       ],
     });
-    const result = await wakeShepherd(ctx, PR, "check_failed", undefined, 5);
+    await wakeShepherd(ctx, PR, "check_failed");
+    expect(ctx.db._tables.pull_requests[0].shepherd_pending_reasons).toEqual(["check_failed"]);
+    const chain = ctx._scheduled[0].args.chain;
+    expect(ctx.db._tables.pull_requests[0].shepherd_wake_chain_until).toBe(chain);
+    ctx._scheduled.length = 0;
+    const result = await wakeShepherd(ctx, PR, "check_failed", undefined, MAX_WAKE_RETRIES, chain);
     expect(result.reason).toBe("still_running");
     expect(ctx._scheduled).toHaveLength(0);
+    // Let go of the reasons and the mark, so nothing passes for a chain in flight.
+    expect(ctx.db._tables.pull_requests[0].shepherd_pending_reasons).toEqual([]);
+    expect(ctx.db._tables.pull_requests[0].shepherd_wake_chain_until).toBeUndefined();
+  });
+
+  test("the retries wait out the run's own limit, with waits that grow to a ceiling", () => {
+    expect(wakeRetryDelay(0)).toBe(20_000);
+    expect(wakeRetryDelay(1)).toBeGreaterThan(wakeRetryDelay(0));
+    expect(wakeRetryDelay(MAX_WAKE_RETRIES)).toBeLessThanOrEqual(120_000);
+    expect(totalWakeWaitMs()).toBeGreaterThan(SHEPHERD_MAX_RUNTIME_MS);
+  });
+
+  test("one chain per pull request: later reasons join it, and a retry costs no write", async () => {
+    const ctx = context({
+      pull_requests: [pullRequest({ checks_state: "failure", mergeable: false })],
+      agent_tasks: [
+        { _id: TASK, user_id: "user_1", title: "t", prompt: "p", status: "running", schedule_type: "event", retry_count: 0, run_count: 0, created_at: 0, mode: "apply" },
+      ],
+    });
+    expect((await wakeShepherd(ctx, PR, "check_failed")).reason).toBe("retry_scheduled");
+    expect((await wakeShepherd(ctx, PR, "conflict")).reason).toBe("joined");
+    expect((await wakeShepherd(ctx, PR, "review_comment_created")).reason).toBe("joined");
+    expect(ctx._scheduled).toHaveLength(1);
+
+    const chain = ctx._scheduled[0].args.chain;
+    const writes = ctx.db._patched.length;
+    for (let attempt = 1; attempt < 5; attempt++) await wakeShepherd(ctx, PR, "check_failed", undefined, attempt, chain);
+    expect(ctx.db._patched.length).toBe(writes);
+    expect(ctx._scheduled).toHaveLength(5);
+  });
+
+  test("a retry that finds nothing waiting stops, and a shepherd turned off forgets what waited", async () => {
+    const ctx = context();
+    expect((await wakeShepherd(ctx, PR, "check_failed", undefined, 3, 123.5)).reason).toBe("delivered");
+    expect(ctx._scheduled).toHaveLength(0);
+
+    const off = context({ pull_requests: [pullRequest({ shepherd_enabled: false, shepherd_pending_reasons: ["check_failed"], shepherd_wake_chain_until: Date.now() + 60_000 })] });
+    expect((await wakeShepherd(off, PR, "check_failed")).reason).toBe("disabled");
+    expect(off.db._tables.pull_requests[0].shepherd_pending_reasons).toEqual([]);
+    expect(off.db._tables.pull_requests[0].shepherd_wake_chain_until).toBeUndefined();
   });
 
   test("a shepherd that was turned off stays quiet", async () => {
@@ -367,7 +414,7 @@ describe("a review thread is a conversation, not a note", () => {
       ],
     });
     await wakeShepherd(ctx, PR, "review_comment_created");
-    expect(ctx.db._tables.agent_tasks[0].prompt).not.toContain("Unresolved review comments");
+    expect(ctx.db._tables.agent_tasks[0].prompt).not.toContain("Comments waiting for an answer");
   });
 
   test("a reviewer comment nobody answered is still outstanding", async () => {
@@ -375,7 +422,7 @@ describe("a review thread is a conversation, not a note", () => {
     await wakeShepherd(ctx, PR, "review_comment_created");
 
     const prompt = ctx.db._tables.agent_tasks[0].prompt;
-    expect(prompt).toContain("Unresolved review comments");
+    expect(prompt).toContain("Comments waiting for an answer");
     expect(prompt).toContain("please rename this");
   });
 
@@ -390,7 +437,7 @@ describe("a review thread is a conversation, not a note", () => {
     await wakeShepherd(ctx, PR, "review_comment_created");
 
     const prompt = ctx.db._tables.agent_tasks[0].prompt;
-    expect(prompt).toContain("Unresolved review comments");
+    expect(prompt).toContain("Comments waiting for an answer");
     // The ask is what opened the thread, not the follow-up.
     expect(prompt).toContain("please rename this");
   });
@@ -403,7 +450,7 @@ describe("a review thread is a conversation, not a note", () => {
       ],
     });
     await wakeShepherd(ctx, PR, "review_comment_created");
-    expect(ctx.db._tables.agent_tasks[0].prompt).not.toContain("Unresolved review comments");
+    expect(ctx.db._tables.agent_tasks[0].prompt).not.toContain("Comments waiting for an answer");
   });
 });
 
@@ -497,5 +544,30 @@ describe("a patch that changes nothing writes nothing", () => {
     expect(prRows()).toHaveLength(1);
     expect(prRows()[0].patch).not.toHaveProperty("state");
     expect((await ctx.db.get(PR)).head_sha).toBe("9999999999999999999999999999999999999999");
+  });
+});
+
+describe("what keeps reviewers from waking it", () => {
+  const ask = (viewer: string, owner: Record<string, any>, pr: Record<string, any> = {}) => {
+    const ctx: any = context({
+      pull_requests: [pullRequest(pr)],
+      users: [{ _id: "user_1", ...owner }, { _id: "user_2" }, { _id: "user_3" }],
+      team_memberships: [{ _id: "m1", user_id: "user_1", team_id: TEAM }, { _id: "m2", user_id: "user_2", team_id: TEAM }],
+    });
+    ctx.auth = { getUserIdentity: async () => ({ subject: `${viewer}|session` }) };
+    return (wakeLimits as any)._handler(ctx, { pr_id: PR });
+  };
+
+  test("an owner with no linked GitHub account, told apart from a teammate", async () => {
+    expect(await ask("user_1", {})).toEqual({ owner_unlinked: true, mine: true });
+    expect(await ask("user_2", {})).toEqual({ owner_unlinked: true, mine: false });
+  });
+
+  test("nothing for a linked owner, a shepherd that is off, an ended pull request or someone outside the team", async () => {
+    expect(await ask("user_1", { github_username: "a" })).toBeNull();
+    expect(await ask("user_1", { github_id: "1" })).toBeNull();
+    expect(await ask("user_1", {}, { shepherd_enabled: false })).toBeNull();
+    expect(await ask("user_1", {}, { state: "merged" })).toBeNull();
+    expect(await ask("user_3", {})).toBeNull();
   });
 });

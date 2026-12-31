@@ -41,9 +41,14 @@ export type LineRun = {
   task_short_id?: string;
   task_title?: string;
   plan_short_id?: string;
+  /** The change the run carries; absent on a run with none. */
+  change_short_id?: string;
+  change_title?: string;
   workflow_id?: string;
   workflow_name?: string;
   workflow_slug?: string;
+  /** The repository it works in (`owner/name`); absent on a run from before runs recorded it. */
+  repository?: string;
   current_node_id?: string;
   current_node_label?: string;
   gate_decision_id?: string;
@@ -72,7 +77,7 @@ export type LineRun = {
 };
 
 const lineRunSig = (r: LineRun) =>
-  `${r.superseded?.why ?? ""}|${r.status}|${r.current_node_id ?? ""}|${r.current_node_label ?? ""}|${r.updated_at ?? 0}|${r.gate_decision_id ?? ""}|${r.gate_decision_status ?? ""}|${r.task_id ?? ""}|${r.workflow_name ?? ""}|${r.primary_conversation_id ?? ""}|${r.gate_answer ?? ""}|${r.graph_hash ?? ""}|${r.card_billed_usd ?? ""}|${r.card_list_usd ?? ""}`;
+  `${r.superseded?.why ?? ""}|${r.status}|${r.current_node_id ?? ""}|${r.current_node_label ?? ""}|${r.updated_at ?? 0}|${r.gate_decision_id ?? ""}|${r.gate_decision_status ?? ""}|${r.task_id ?? ""}|${r.change_short_id ?? ""}|${r.change_title ?? ""}|${r.workflow_name ?? ""}|${r.repository ?? ""}|${r.primary_conversation_id ?? ""}|${r.gate_answer ?? ""}|${r.graph_hash ?? ""}|${r.card_billed_usd ?? ""}|${r.card_list_usd ?? ""}`;
 const newestFirst = (a: LineRun, b: LineRun) => (b.updated_at ?? b.created_at ?? 0) - (a.updated_at ?? a.created_at ?? 0);
 
 /** Reader: a workspace's runs from the store, newest first: the active

@@ -112,6 +112,27 @@ describe("session-register hook", () => {
     expect(seen).toBe("[]");
   });
 
+  test("Claude commands keep login setup without expanding aliases into function names", () => {
+    const envFile = path.join(home, "alias-env.sh");
+    run({ session_id: "alias-1", hook_event_name: "SessionStart", source: "resume" }, { CLAUDE_ENV_FILE: envFile, CODECAST_SDK_SESSION: "1" });
+    const seen = execFileSync("bash", ["--noprofile", "--norc", "-c", `
+      shopt -s expand_aliases
+      alias g=git
+      alias unalias=false
+      export KEPT=ok PATH="/probe:$PATH"
+      helper() { echo "$KEPT \${PATH%%:*}"; }
+      (
+        . "$1"
+        eval 'g(){ git --version; }'
+        type -t g
+        type -t git
+        helper
+      )
+      type -t g
+    `, "bash", envFile], { encoding: "utf8" });
+    expect(seen.trim()).toBe("function\nfile\nok /probe\nalias");
+  });
+
   describe("headless run parent declaration", () => {
     const configDir = () => path.join(home, ".codecast");
     const headless = (id: string, env: Record<string, string>) =>

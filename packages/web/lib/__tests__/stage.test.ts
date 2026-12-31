@@ -514,7 +514,7 @@ describe("paneSessionId", () => {
     expect(paneSessionId(`/conversation/${id}`)).toBe(id);
   });
   it("a share link carries its token in the query: the conversation page must present and redeem it, not a bare pane", () => {
-    // Rachel opened /conversation/<id>?share=<token> while signed in and saw
+    // A person opened /conversation/<id>?share=<token> while signed in and saw
     // "This session is no longer available": the stage rendered a SessionPane
     // for the id, dropping the token, and getConversation denied the id-only
     // read (no redemption was ever recorded because ConversationPageClient

@@ -5,9 +5,11 @@
 // waited) and its owner, whose
 // face opens the assign step for this row. A fact the row's group already
 // names is left off the row.
-import { memo, type ReactNode } from "react";
+import { memo, useMemo, type ReactNode } from "react";
 import { ArrowUpRight, CircleDot, SquareStack, Terminal, UserRoundPlus, Users } from "lucide-react";
-import type { SessionDecisionItem } from "../../store/inboxStore";
+import { useInboxStore, type SessionDecisionItem } from "../../store/inboxStore";
+import { flowName } from "@codecast/shared/contracts/flowPool";
+import { flowContext, flowPlace } from "../../lib/flowContext";
 import type { ItemRowState } from "../ListRowShell";
 import { ShortId } from "../ShortId";
 import { ageShort } from "../../lib/lineFlow";
@@ -58,7 +60,9 @@ export const DecisionListRow = memo(function DecisionListRow({ d, state, ctx }: 
         {!!d.problem_findings && <span className="flex items-center gap-0.5 tabular-nums" title={`${d.problem_findings} ${d.problem_findings === 1 ? "finding" : "findings"}`} data-decision-findings><SquareStack className="w-3 h-3" aria-hidden />{d.problem_findings}</span>}
         {band && <span className={`tabular-nums ${SEV_CLASS[band] ?? ""}`} title={`Worst finding: severity ${d.problem_severity} of 10`}>{d.problem_severity}</span>}
         {terminal && <span className="flex items-center gap-1 px-1.5 rounded border border-sol-border/40" data-decision-terminal={terminal}><Terminal className="w-3 h-3" aria-hidden />{terminal === "permission" ? "Permission prompt" : "In a terminal"}</span>}
-        {!terminal && !ctx.compact && !ctx.grouped.has("kind") && <span className="px-1.5 rounded border border-sol-border/40">{DECISION_KIND_LABEL[decisionKindOf(d)]}</span>}
+        {!terminal && !ctx.compact && !ctx.grouped.has("kind") && (d.workflow_run_id
+          ? <RowStep d={d} fallback={DECISION_KIND_LABEL[decisionKindOf(d)]} />
+          : <span className="px-1.5 rounded border border-sol-border/40">{DECISION_KIND_LABEL[decisionKindOf(d)]}</span>)}
         {!ctx.compact && !ctx.grouped.has("source") && source !== SESSION_SOURCE && <span className="max-w-[9rem] truncate cq-hide-compact">{source}</span>}
         {!ctx.compact && !ctx.grouped.has("area") && d.area_project_id && <span className="max-w-[9rem] truncate cq-hide-compact">{ctx.areaName(d.area_project_id)}</span>}
         <span className="tabular-nums w-8 text-right" title={new Date(d.created_at).toLocaleString()}>{ageShort(ctx.now - d.created_at)}</span>
@@ -72,3 +76,22 @@ export const DecisionListRow = memo(function DecisionListRow({ d, state, ctx }: 
     </div>
   );
 });
+
+/** A flow's card in the list says which step of which flow it is ("Change step 7 Decide"), read from the run the store
+ *  already holds; a run not cached yet keeps the kind's word. The card itself says the whole of it (DecisionSource). */
+function RowStep({ d, fallback }: { d: Pick<SessionDecisionItem, "_id" | "status" | "workflow_run_id" | "gate_node_id">; fallback: string }) {
+  const run = useInboxStore((s) => (d.workflow_run_id ? (s.workflowRuns as any)[d.workflow_run_id] : undefined));
+  const graph = useInboxStore((s) => (run?.workflow_id ? (s.workflows as any)[run.workflow_id] : undefined));
+  const place = useMemo(() => {
+    if (!run) return null;
+    const p = flowPlace(flowContext(run, graph, { decisionId: d._id, nodeId: d.gate_node_id }), graph, d.status === "pending");
+    const name = flowName({ label: graph?.label ?? run.workflow_label, name: graph?.name ?? run.workflow_name }) || "Flow";
+    return p ? { name, ...p } : null;
+  }, [run, graph, d._id, d.gate_node_id, d.status]);
+  if (!place) return <span className="px-1.5 rounded border border-sol-border/40">{fallback}</span>;
+  return (
+    <span className="px-1.5 rounded border border-sol-violet/30 text-sol-text-muted max-w-[14rem] truncate" title={`${place.name} flow, step ${place.step}: ${place.label}`} data-decision-row-step={place.step}>
+      <span className="text-sol-violet">{place.name}</span> <span className="tabular-nums">step {place.step}</span> {place.label}
+    </span>
+  );
+}

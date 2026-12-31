@@ -14,7 +14,7 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { DEFAULT_LINE_CARDS_CAP } from "@codecast/shared/contracts/orgCapacity";
 import { autonomyOn } from "@codecast/shared/contracts/roleAutonomy";
 import { useInboxStore } from "../../../store/inboxStore";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { useOwnedFlows } from "../../../hooks/useOwnedFlows";
 import type { LineProject, RollupRow } from "../../../lib/lineFlow";
 import { limitChangeRows, limitsLedger, roleLines, type RoleLine } from "../../../lib/line/lineStarts";
@@ -69,7 +69,7 @@ const wholeIn = (text: string, min: number, max: number): number | null => {
 
 function RoleRow({ line }: { line: RoleLine }) {
   const { role } = line;
-  const { data: queue } = useQueryNoThrow(api.orgLine.queue, { role_id: role._id });
+  const { data: queue } = useStoredQuery(api.orgLine.queue, { role_id: role._id });
   const admission = admissionOf(role, queue);
   const cards = role.caps?.cards ?? DEFAULT_LINE_CARDS_CAP;
   const perDay = role.caps?.hands_per_day ?? null;

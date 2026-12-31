@@ -57,7 +57,7 @@ const CLASSIFIED: Record<string, Kind> = {
   "components/GlobalSessionPanel.tsx:decisionsSectionSig": { ignores: "a re-render signature; the section it wakes is InboxDecisionQueue" },
   "components/activity/useActivityItems.ts:decisionsSig": { ignores: "a re-render signature; useActivityItems leaves cards out (a chokepoint below)" },
   "components/conversation/HostedApprovalCard.tsx:HostedApprovalCard": { ignores: "a hosted session's permission ask, never a decide row" },
-  "components/conversation/RecapTile.tsx:WaitingRow": { ignores: "draws the items useSessionWaiting hands it, which keeps only sessionAsk rows, so a card never reaches it" },
+  "components/conversation/WaitingRow.tsx:WaitingRow": { ignores: "draws the items useSessionWaiting hands it, which keeps only sessionAsk rows, so a card never reaches it" },
   "components/conversation/PermissionAsk.tsx:PermissionAskCard": { ignores: "a session's permission ask, never a decide row" },
   "components/conversation/blocks/castBlocks.tsx:CastDecideBlock": { ignores: "a `cast decide` the session ran itself; a pass's card is never asked from a transcript" },
   "components/decisions/DecisionDocument.tsx:DecisionNext": { ignores: "picks the next item in the person's queue, where a card belongs; a card has a decisionId, so it opens as its own decision, never as its session" },
@@ -71,6 +71,7 @@ const CLASSIFIED: Record<string, Kind> = {
   "components/line/widgets/LineDecision.tsx:LineDecisionBody": { ignores: "a line run's gate; a card is never a flow decision" },
   "components/line/widgets/OriginTrail.tsx:OriginTrail": { ignores: "a line card's path from its problem; a priority card has none" },
   "components/org/orgDecisions.ts:orgDecisions": { ignores: "pure over the items it is handed; useOrgAsks leaves cards out (a chokepoint below)" },
+  "components/trial/TrialCardBody.tsx:TrialDecisionFrame": { ignores: "a trial run's own card; a priority card is never a trial card" },
   "components/simple/lane.ts:isOpenApproval": { ignores: "a session's own approval, never a decide row" },
   "hooks/inboxWarm.ts:warmDecisionsSig": { ignores: "prefetch order only; warming a session draws nothing" },
   "hooks/inboxWarm.ts:warmOrder": { ignores: "prefetch order only; warming a session draws nothing" },
@@ -84,6 +85,8 @@ const CLASSIFIED: Record<string, Kind> = {
   "lib/decisionQueue.ts:numberedQueue": { ignores: "the queue under the chip filter, numbered; decisionGroupKey files a card on its own" },
   "lib/decisionQueue.ts:askingOutsideQueue": { ignores: "the asking sessions with no ask in the queue; it reads sessions, never a card" },
   "lib/decisionQueue.ts:hostedDeclinedSince": { ignores: "a hosted session's declined approvals, never a card" },
+  "components/changes/object/ChangeWaiting.tsx:WaitingCard": { ignores: "the card open on a code change, named by the change's own record; a priority card is on no change" },
+  "hooks/useAnswerDecision.ts:useAnswerDecision": { ignores: "answers the row a card surface hands it; it jumps to the session only for own-words talk, which a card's answers never are" },
   "lib/liveEntities.ts:resolveTaskRelatedDocs": { ignores: "a task's docs; a card has no task" },
 };
 

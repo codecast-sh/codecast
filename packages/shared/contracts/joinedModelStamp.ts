@@ -36,13 +36,14 @@ export function splitJoinedModelEffort(
     const base = model.slice(0, -suffix.length);
     if (!base) continue;
     const staticHit = cfg.models.find((m) => m.key !== "default" && m.key === base);
-    if (staticHit) {
+    if (staticHit && (agentKey !== "antigravity" || agyModelTakesEffort(base))) {
       return { model: staticHit.key, effort, label: staticHit.label };
     }
     // Antigravity's bare dynamic catalog also appends effort suffixes to
-    // versioned Gemini/Claude families (`claude-opus-5-5-high`, etc.), while
-    // leaving standalone rows (`gpt-oss-120b-medium`) unsplit.
-    if (agentKey === "antigravity" && (agyModelTakesEffort(base) || /^claude-(?:opus|sonnet|haiku)-\d/.test(base))) {
+    // adjustable Gemini/Claude families (`gemini-3.8-flash-high`,
+    // `claude-opus-5-5-high`, etc.), while leaving standalone rows
+    // (`gpt-oss-120b-medium`, `gemini-pro-orchestrator-neon`) unsplit.
+    if (agentKey === "antigravity" && agyModelTakesEffort(base)) {
       const opt = findModelOption(agentType, base);
       if (opt) return { model: opt.key, effort, label: opt.label };
     }

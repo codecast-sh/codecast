@@ -178,8 +178,8 @@ export function Switchboard() {
         </div>
         <div className="mt-6 space-y-3 text-[14.5px] leading-[1.65]" style={{ color: SOL.base01 }}>
           <p>
-            <b style={{ color: SOL.base02 }}>Busy sessions are not interrupted.</b> If the shepherd is mid-run, the wake retries every
-            20 seconds, up to 5 times, and collects the reasons as they pile up.
+            <b style={{ color: SOL.base02 }}>Busy sessions are not interrupted.</b> If the shepherd is mid-run, the wake keeps
+            trying, at most two minutes apart, for longer than a run can last, and collects the reasons as they pile up.
           </p>
           <p>
             <b style={{ color: SOL.base02 }}>The most urgent reason leads.</b> When several reasons wait, the briefing opens with the most urgent:
@@ -208,7 +208,7 @@ function Briefing() {
     <div className="rounded-xl border overflow-hidden" style={{ borderColor: "rgba(42,161,152,0.4)", backgroundColor: PAPER, boxShadow: "0 18px 40px -28px rgba(0,43,54,0.45)" }}>
       <div className="flex flex-wrap items-center gap-2 px-4 py-2.5 font-mono text-meta" style={{ backgroundColor: "rgba(42,161,152,0.08)", borderBottom: "1px solid rgba(42,161,152,0.25)", color: SOL.base00 }}>
         <RadioIcon color={SOL.cyan} />
-        <span style={{ color: SOL.cyan, fontWeight: 600 }}>Shepherd PR #{PR_NUMBER}</span>
+        <span style={{ color: SOL.cyan, fontWeight: 600 }}>Shepherd {PR_TITLE}</span>
         <span>{TRIGGER}</span>
         <span className="ml-auto">arrives in <SessionPill>{SESSION.id}</SessionPill> as a new turn</span>
       </div>
@@ -219,7 +219,7 @@ function Briefing() {
         State: changes_requested{"\n"}
         Woken because a reviewer asked for changes.{"\n"}
         Also since the last wake: a reviewer left a comment on the code.{"\n\n"}
-        {h("## Unresolved review comments")}{"\n"}
+        {h("## Comments waiting for an answer")}{"\n"}
         {NOTES.map((n) => `- ${REVIEWER} on ${n.file}:${n.line}: ${n.text}\n`).join("")}{"\n"}
         {h("## Reviews")}{"\n"}
         - {REVIEWER} changes_requested: Two notes, then good to go.{"\n\n"}

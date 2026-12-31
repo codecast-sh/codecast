@@ -6,22 +6,28 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { atomicWriteFile } from "../../atomicWrite.js";
-import { CODECAST_OWNED_HOME_PATHS } from "../../codecastOwned.js";
+import { CODECAST_OWNED_HOME_PATHS, CODEX_HOOK_APPROVAL_REL } from "../../codecastOwned.js";
 import { readLocalConfig } from "../../config/readLocalConfig.js";
 import { defaultConfigDir } from "../../config/configDir.js";
 
 import { isCloudMirrorEnabled, type Config } from "../../config/types.js";
 import { deviceId as localDeviceId } from "../../remote/device.js";
 import { claudeProjectDirName } from "../../projectPathResolver.js";
+import { homeRefused } from "../../remote/recordsHost.js";
 import { remoteHome, sshBase, sshDestination, type RemoteHost } from "../../remote/session-move.js";
-import { featureSwitches, withMirrorLock, type ApplyResult, type MirrorStamp } from "./apply.js";
+import { withMirrorLock, type ApplyResult, type MirrorStamp } from "./apply.js";
+import { featureSwitches } from "./features.js";
 import { pullHostMemory, sshMemoryReader, type PulledMemory } from "./memoryBack.js";
 import { buildMirrorBundle, sha256, type BuiltBundle } from "./bundle.js";
 import { MIRROR_MANAGED_ROOTS, collectMirrorSources, renderInventoryForHost, type Inventory, type MirrorSources } from "./inventory.js";
 import { TouchLedger, ledgerUnchanged, signLedger, type MirrorLedger } from "./ledger.js";
 import { projectDestination, projectPathMappings, readProjectRegistrations, unregisterProjectContext, type ProjectRegistration } from "./projectRefresh.js";
-import { AGENT_RUNTIME_ROOTS, collectProjectContextAsync, type ProjectContext } from "./discovery.js";
-import { transformByKind, type MirrorKind } from "./transform.js";
+import { codecastHookTrustKeys, codexHookApproval } from "../../codexHookTrust.js";
+import { goneSourceRoots, noteGone } from "./heldProjects.js";
+import { AGENT_RUNTIME_ROOTS, GONE_PROJECT_REASON, collectProjectContextAsync, type ProjectContext } from "./discovery.js";
+import { KEY_FILE_REASON, KeyFiles, keyCheckouts } from "./keyFiles.js";
+import { transformByKind, type MirrorKind, type TransformContext } from "./transform.js";
+import { castMissingOrOlder, lastJsonLine, readVerifyReply, receiverKeepsTracked, unsafeReceiver, type SshReply } from "./receiver.js";
 import { CLOUD_START_RUN_MS } from "@codecast/shared/contracts";
 
 const gzipAsync = promisify(gzip);
@@ -68,6 +74,10 @@ export interface HomeMirrorSummary {
   gitIdentity: Inventory["gitIdentity"];
   totalBytes: number;
   warnings: string[];
+  /** Registered project folders gone from this machine, left out of the bundle. */
+  goneProjects: string[];
+  /** Key files by name or folder, left out of the bundle. */
+  keysLeft: string[];
 }
 
 export interface HomeMirror extends BuiltBundle {
@@ -84,7 +94,8 @@ export interface HomeMirror extends BuiltBundle {
  */
 export class MirrorSourceCache {
   readonly ledger = new TouchLedger();
-  inventory?: Promise<MirrorSources>;
+  /** Keyed by the gone project folders whose references it skips: hosts share one unless their registrations differ there. */
+  readonly inventories = new Map<string, Promise<MirrorSources>>();
   readonly discoveries = new Map<string, Promise<ProjectContext>>();
   signed?: Promise<MirrorLedger>;
   /** One stat pass per remembered ledger per tick, however many hosts share it. */
@@ -100,7 +111,7 @@ export class MirrorSourceCache {
    * ledger stays; it only ever names paths to watch.
    */
   invalidate(): void {
-    this.inventory = undefined;
+    this.inventories.clear();
     this.discoveries.clear();
     this.signed = undefined;
     this.checks.clear();
@@ -129,28 +140,35 @@ export interface BuildHomeMirrorOptions {
 export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<HomeMirror> {
   const home = opts.home ?? (process.env.HOME || os.homedir());
   const sources = opts.sources ?? new MirrorSourceCache();
-  const inv = renderInventoryForHost(await (sources.inventory ??= collectMirrorSources({ home, config: opts.config, localGitRoot: opts.localGitRoot, gitEnv: opts.gitEnv, ledger: sources.ledger })), opts.hostHome);
   const projects = (opts.projects ?? []).filter((p) => !p.retired);
+  // A gone folder has no context to read, so its target is named as held
+  // (heldProjects.ts). Its path mapping, memory and MCP scope come from the
+  // home and travel as before.
+  const goneRoots = await goneSourceRoots(projects, opts.localGitRoot, sources.ledger);
+  const present = projects.filter((p) => !goneRoots.includes(p.sourceRoot));
+  const goneKey = goneRoots.join("\0");
+  let inventory = sources.inventories.get(goneKey);
+  if (!inventory) {
+    inventory = collectMirrorSources({ home, config: opts.config, localGitRoot: opts.localGitRoot, gitEnv: opts.gitEnv, goneRoots, ledger: sources.ledger });
+    sources.inventories.set(goneKey, inventory);
+  }
+  const inv = renderInventoryForHost(await inventory, opts.hostHome);
   const retired = (opts.projects ?? []).filter((p) => p.retired);
   const canonicalProjects = [...projects].sort((a, b) => a.targetRoot.length - b.targetRoot.length || a.targetRoot.localeCompare(b.targetRoot));
   const discoveries = new Map<string, ProjectContext>();
-  for (const project of projects) if (!discoveries.has(project.sourceRoot)) {
-    const discoveryKey = `${project.sourceRoot}\0${opts.narrowProjects ? "narrow" : "wide"}`;
+  for (const project of present) if (!discoveries.has(project.sourceRoot)) {
+    const discoveryKey = `${project.sourceRoot}\0${opts.narrowProjects ? "narrow" : "wide"}\0${goneKey}`;
     let discovery = sources.discoveries.get(discoveryKey);
     if (!discovery) {
-      discovery = (async () => {
-        sources.ledger.note(project.sourceRoot);
-        if (!(await fs.promises.stat(project.sourceRoot)).isDirectory()) throw new Error(`project context root is not a directory: ${project.sourceRoot}`);
-        return collectProjectContextAsync({ root: project.sourceRoot, home, includeTracked: !opts.narrowProjects, agentContextOnly: opts.narrowProjects, includeAncestors: true, config: opts.config, ledger: sources.ledger });
-      })();
+      discovery = collectProjectContextAsync({ root: project.sourceRoot, home, includeTracked: !opts.narrowProjects, agentContextOnly: opts.narrowProjects, includeAncestors: true, config: opts.config, goneRoots, ledger: sources.ledger });
       sources.discoveries.set(discoveryKey, discovery);
     }
     discoveries.set(project.sourceRoot, await discovery);
   }
   const mappings = (project: ProjectRegistration) => projectPathMappings(project, home, opts.hostHome, discoveries.get(project.sourceRoot)?.files.map((f) => f.sourcePath));
-  const ctx = { fromHome: home, toHome: opts.hostHome, pathMappings: canonicalProjects.flatMap(mappings) };
+  const ctx: TransformContext = { fromHome: home, toHome: opts.hostHome, pathMappings: canonicalProjects.flatMap(mappings), keptHookTrust: codecastHookTrustKeys(home) };
   const scrubbed: string[] = [];
-  const skipped = [...inv.skipped];
+  const skipped = [...inv.skipped, ...goneRoots.map((root) => ({ path: root, reason: GONE_PROJECT_REASON }))];
   const warnings = [...(inv.warnings ?? [])];
   const entries: Array<{ path: string; kind: MirrorKind; mode: "0600" | "0700"; bytes: Buffer }> = [];
   const byPath = new Map<string, (typeof entries)[number]>();
@@ -182,16 +200,25 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
     byPath.set(e.path, entry);
     for (const item of transformed.scrubbed) scrubbed.push(`${e.path}: ${item}`);
   };
+  const keys = new KeyFiles(home, opts.hostHome, opts.config?.cloud_mirror_include);
+  const memoryCopies = (source: string) => projects.flatMap((project) => {
+    const prefix = `.claude/projects/${claudeProjectDirName(project.sourceRoot)}/memory/`;
+    return source.startsWith(prefix) ? [{ project, dest: `.claude/projects/${claudeProjectDirName(project.targetRoot)}/memory/${source.slice(prefix.length)}` }] : [];
+  });
+  const homeKeys = inv.skipped.filter((s) => s.reason === KEY_FILE_REASON).map((s) => s.path);
+  for (const key of homeKeys) for (const dest of [key, ...memoryCopies(key).map((m) => m.dest)]) keys.left.set(dest, key);
   for (const e of inv.entries) {
-    add(e);
-    for (const project of projects) {
-      const prefix = `.claude/projects/${claudeProjectDirName(project.sourceRoot)}/memory/`;
-      if (e.path.startsWith(prefix)) add({ ...e, path: `.claude/projects/${claudeProjectDirName(project.targetRoot)}/memory/${e.path.slice(prefix.length)}` }, { fromHome: home, toHome: opts.hostHome, pathMappings: mappings(project) });
-    }
+    const checkouts = keyCheckouts(e, present, home, opts.hostHome);
+    for (const { project, dest } of checkouts) add({ ...e, path: dest }, { fromHome: home, toHome: opts.hostHome, pathMappings: mappings(project) });
+    if (!checkouts.length) add(e);
+    for (const { project, dest } of memoryCopies(e.path)) add({ ...e, path: dest }, { fromHome: home, toHome: opts.hostHome, pathMappings: mappings(project) });
   }
-  for (const project of projects) {
+  const targetRel = (project: ProjectRegistration) => path.posix.relative(opts.hostHome, project.targetRoot);
+  const heldTargets = projects.filter((p) => !present.includes(p)).map(targetRel);
+  const namedBy: Record<string, string[]> = {};
+  for (const project of present) {
     const discovered = discoveries.get(project.sourceRoot)!;
-    skipped.push(...discovered.skipped);
+    skipped.push(...keys.skippedBut(discovered.skipped, project, byPath));
     warnings.push(...discovered.warnings);
     const context = { fromHome: home, toHome: opts.hostHome, pathMappings: mappings(project) };
     const strandedLinks = new Set<string>();
@@ -216,9 +243,16 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
       }
       const scoped = file.scope === "project" || dest !== path.relative(home, file.sourcePath);
       if (!scoped && dest === ".gitconfig") continue;
+      const source = path.relative(home, file.sourcePath);
+      if (keys.stays(source, file.realPath)) { if (!byPath.has(dest)) keys.left.set(dest, source); continue; }
+      if (keys.isListed(source, file.realPath)) continue; // the home walk sent it
       add({ path: dest, kind: file.kind, mode: file.mode, bytes: file.bytes }, scoped ? context : ctx);
+      if (!dest.startsWith(`${targetRel(project)}/`)) (namedBy[dest] ??= []).push(targetRel(project));
     }
   }
+  skipped.push(...keys.sources().filter((file) => !homeKeys.includes(file)).map((file) => ({ path: file, reason: KEY_FILE_REASON })));
+  const approval = await codexHookApproval(home);
+  if (approval) entries.push({ path: CODEX_HOOK_APPROVAL_REL, kind: "verbatim", mode: "0600", bytes: Buffer.from(JSON.stringify(approval) + "\n") });
   const staleCommands = skipped.filter((s) => s.path.startsWith(".local/bin/") && /dangling/i.test(s.reason));
   warnings.push(...staleCommands.map((s) => `omitted unavailable local command ${s.path}`));
   const failures = skipped.filter((s) => !staleCommands.includes(s) && /unparseable|unreadable|read failed|failed to read|missing reference|dangling/i.test(s.reason));
@@ -232,11 +266,14 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
       cast_version: opts.castVersion ?? "",
     },
     target_home: opts.hostHome,
-    project_roots: projects.map((p) => path.posix.relative(opts.hostHome, p.targetRoot)),
+    project_roots: present.map(targetRel),
+    held_projects: heldTargets,
+    named_by: namedBy,
     // Codecast-owned paths ride along as unmanaged so a host on an older cast
     // releases one it used to manage (the statusline hook) instead of reporting
-    // its own rewrite of it as a remote edit on every push.
-    unmanaged_roots: [...new Set([...AGENT_RUNTIME_ROOTS, ...CODECAST_OWNED_HOME_PATHS, ...retired.flatMap((p) => [path.posix.relative(opts.hostHome, p.targetRoot), `.claude/projects/${claudeProjectDirName(p.targetRoot)}/memory`])])],
+    // its own rewrite of it as a remote edit on every push. A held target rides
+    // along for a host too old to know holds: it releases it instead of pruning.
+    unmanaged_roots: [...new Set([...keys.left.keys(), ...AGENT_RUNTIME_ROOTS, ...CODECAST_OWNED_HOME_PATHS, ...heldTargets, ...retired.flatMap((p) => [path.posix.relative(opts.hostHome, p.targetRoot), `.claude/projects/${claudeProjectDirName(p.targetRoot)}/memory`])])],
     managed_roots: [...new Set([...MIRROR_MANAGED_ROOTS, ...entries.map((e) => e.path)])],
     take_over: opts.takeOver ?? false,
     features: featureSwitches(opts.config as Record<string, unknown> | null | undefined),
@@ -255,6 +292,8 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
       gitIdentity: inv.gitIdentity,
       totalBytes: built.header.files.reduce((n, f) => n + f.size, 0),
       warnings: [...new Set(warnings)],
+      goneProjects: goneRoots,
+      keysLeft: keys.sources(),
     },
     ledger: await (sources.signed ??= signLedger(sources.ledger.paths)),
   };
@@ -270,12 +309,6 @@ export interface MirrorPushOutcome {
   result?: ApplyResult;
   /** Why nothing was applied (a refusal, an older host). Transport errors throw. */
   reason?: string;
-}
-
-function lastJsonLine(out: string): unknown {
-  const line = out.trim().split("\n").reverse().find((l) => l.trimStart().startsWith("{"));
-  if (!line) return null;
-  try { return JSON.parse(line); } catch { return null; }
 }
 
 function isApplyResult(value: unknown): value is ApplyResult {
@@ -294,7 +327,7 @@ function applyFailure(r: ApplyResult): string {
  * `unknown command` reply is an older host. Neither the bundle nor the
  * host's stdout ever appears in an error message.
  */
-async function mirrorSsh(host: RemoteHost, command: string, opts: { input?: Buffer; timeoutMs: number; signal?: AbortSignal; what?: string }): Promise<{ code: number | null; stdout: string; stderr: string }> {
+async function mirrorSsh(host: RemoteHost, command: string, opts: { input?: Buffer; timeoutMs: number; signal?: AbortSignal; what?: string }): Promise<SshReply> {
   opts.signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn("ssh", [...sshBase(host), hostKey(host), command], { stdio: ["pipe", "pipe", "pipe"] });
@@ -357,9 +390,7 @@ export async function pushMirrorToHostAsync(host: RemoteHost, bundle: Buffer, op
   }
   if (!reply && stdout.trim().startsWith("{")) throw new Error("host returned an incomplete config mirror reply — update Codecast on the host and retry");
   if (code !== 0 && /unsupported mirror bundle version|not a mirror bundle \(bad magic\)/.test(String((reply as unknown as { error?: string })?.error ?? ""))) return { pushed: false, reason: OLDER_HOST_REASON };
-  // An older cast answers `unknown command`; a box with no cast on PATH at all
-  // answers `not found` / exit 127. Both are cured by provisioning.
-  if (code === 127 || /unknown command|error: unknown|not found/i.test(stderr)) return { pushed: false, reason: OLDER_HOST_REASON };
+  if (castMissingOrOlder({ code, stdout, stderr })) return { pushed: false, reason: OLDER_HOST_REASON };
   const brief = stderr.trim().split("\n").filter(Boolean).pop()?.slice(0, 160);
   throw new Error(`mirror push failed (exit ${code ?? "signal"})${brief ? `: ${brief}` : ""}`);
 }
@@ -367,22 +398,11 @@ export async function pushMirrorToHostAsync(host: RemoteHost, bundle: Buffer, op
 /** How long the stamp read may take: its reply lists every mirrored file (6.4 MB for 13,759 on 2026-10-05), and 20s ran out on a loaded laptop. */
 export const MIRROR_STAMP_TIMEOUT_MS = 120_000;
 
-/** The host stamp after verification against actual bytes and modes. */
-export async function readRemoteMirrorStamp(host: RemoteHost, timeoutMs = MIRROR_STAMP_TIMEOUT_MS, signal?: AbortSignal, command = MIRROR_APPLY_COMMAND.replace("--stdin", "--verify"), strict = false): Promise<MirrorStamp | null> {
-  const response = await mirrorSsh(host, command, { timeoutMs, signal, what: "reading the host's mirror stamp" });
-  if (strict && response.code !== 0) throw new Error(response.stderr.trim() || `mirror verification failed (exit ${response.code})`);
-  const out = response.code === 0 ? response.stdout : null;
-  if (!out) return null;
-  try {
-    const parsed = lastJsonLine(out) as MirrorStamp | null;
-    if (parsed === null) return null;
-    if (parsed && typeof parsed === "object" && typeof parsed.hash === "string") return parsed;
-    if (strict) throw new Error("receiver returned an invalid mirror stamp");
-    return null;
-  } catch (err) {
-    if (strict) throw err;
-    return null;
-  }
+const MIRROR_VERIFY_COMMAND = `${HOST_PATH_EXPORT}; cast --version; cast cloud mirror-apply --verify`;
+
+/** The host stamp after verification against actual bytes and modes, with the version of the cast that answered. */
+export async function readRemoteMirrorStamp(host: RemoteHost, timeoutMs = MIRROR_STAMP_TIMEOUT_MS, signal?: AbortSignal, command = MIRROR_VERIFY_COMMAND, strict = false): Promise<MirrorStamp | null> {
+  return readVerifyReply(await mirrorSsh(host, command, { timeoutMs, signal, what: "reading the host's mirror stamp" }), strict);
 }
 
 // ---------------------------------------------------------------------------
@@ -442,8 +462,8 @@ export interface MirrorHomeOptions {
 }
 
 export interface MirrorHomeOutcome extends MirrorPushOutcome {
-  /** Set when verification succeeds or a failed fast tick is backing off. */
-  skipped?: "in step" | "refused earlier";
+  /** Set when verification succeeds, a failed fast tick is backing off, or the host takes no home (recordsHost.ts; `reason` says why). */
+  skipped?: "in step" | "refused earlier" | "takes no home";
   changed: number;
 }
 
@@ -463,11 +483,6 @@ function resolveDeps(partial: Partial<MirrorDeps> = {}, signal?: AbortSignal): M
     retireProjects: partial.retireProjects ?? (partial.readLocalStamps ? async () => {} : defaults.retireProjects),
     pullMemory: partial.pullMemory ?? (partial.readLocalStamps ? async () => ({ written: 0, reconciled: [] }) : defaults.pullMemory),
   };
-}
-
-/** Whether a receiver's answer (a --verify read or an apply result) says it keeps tracked files. */
-function receiverKeepsTracked(answer: { capabilities?: string[] } | null | undefined): boolean {
-  return !!answer?.capabilities?.includes("keeps-tracked");
 }
 
 /**
@@ -490,14 +505,15 @@ async function saveHostStamp(deps: MirrorDeps, key: string, stamp: LocalMirrorSt
  * a transform and a credential scan of every file (2026-09-22: 139s and 32s of
  * CPU per host per minute, freezing the daemon).
  */
-const buildCache = new Map<string, { hash: string; ledger: MirrorLedger; files: Map<string, string>; warnings: Set<string> }>();
+interface RememberedBuild { hash: string; ledger: MirrorLedger; files: Map<string, string>; warnings: Set<string>; gone: string[] }
+const buildCache = new Map<string, RememberedBuild>();
 /**
  * The key carries the host's project set and the mirror config, so each change
  * to either leaves the old entry (a manifest of every file) behind for the
  * daemon's life. Past this many, the least recently built go.
  */
 export const BUILD_CACHE_CAP = 32;
-function rememberBuild(key: string, entry: { hash: string; ledger: MirrorLedger; files: Map<string, string>; warnings: Set<string> }): void {
+function rememberBuild(key: string, entry: RememberedBuild): void {
   buildCache.delete(key);
   buildCache.set(key, entry);
   while (buildCache.size > BUILD_CACHE_CAP) buildCache.delete(buildCache.keys().next().value!);
@@ -521,6 +537,8 @@ export function resetBuildCache(): void {
 }
 
 export async function mirrorHomeToHost(host: RemoteHost, opts: MirrorHomeOptions = {}): Promise<MirrorHomeOutcome> {
+  const why = homeRefused(host);
+  if (why) return { pushed: false, skipped: "takes no home", reason: why, changed: 0 };
   const deps = resolveDeps(opts.deps, opts.signal);
   return deps.lock(hostKey(host), async () => {
     const first = await mirrorUnderLock(host, opts, deps);
@@ -540,11 +558,12 @@ async function mirrorUnderLock(host: RemoteHost, opts: MirrorHomeOptions, deps: 
     if (!config?.user_id) return { pushed: false, reason: NOT_LOGGED_IN_REASON, changed: 0 };
     opts.signal?.throwIfAborted();
     const key = hostKey(host);
+    const say = opts.onProgress ?? deps.log;
     const projects = deps.readProjects(host);
     // Inside a repo, carry only agent context when the host's receiver
-    // releases tracked files instead of deleting them; an older receiver gets
-    // the wider bundle. The last answer picks the bundle the fast tick hashes;
-    // the --verify read below decides what is sent.
+    // releases tracked files instead of deleting them. The last answer picks
+    // the bundle the fast tick hashes; the --verify read below decides whether
+    // anything is sent, and which bundle.
     const buildOpts: BuildHomeMirrorOptions & { hostHome: string } = { config, hostHome: remoteHome(host), takeOver: opts.takeOver, localGitRoot: opts.localGitRoot, projects, sources: opts.sources, narrowProjects: !!deps.readLocalStamps()[key]?.keeps_tracked };
     const cacheKeyFor = () => JSON.stringify([key, buildOpts.hostHome, opts.takeOver ?? false, opts.localGitRoot ?? "", projects, config.cloud_mirror_include ?? "", config.cloud_mirror_exclude ?? "", buildOpts.narrowProjects]);
     let cacheKey = cacheKeyFor();
@@ -567,7 +586,9 @@ async function mirrorUnderLock(host: RemoteHost, opts: MirrorHomeOptions, deps: 
         deps.log(`bundle for ${key} changed (${changed.length} file(s)): ${changed.slice(0, 6).join(", ")}${changed.length > 6 ? ", …" : ""}`);
       }
       const warnings = summary?.warnings ?? [];
-      if (ledger) rememberBuild(cacheKey, { hash: built.hash, ledger, files, warnings: new Set(warnings) }); else buildCache.delete(cacheKey);
+      const gone = summary?.goneProjects ?? [];
+      noteGone(say, key, gone);
+      if (ledger) rememberBuild(cacheKey, { hash: built.hash, ledger, files, warnings: new Set(warnings), gone }); else buildCache.delete(cacheKey);
       // Compatibility warnings are worth a line when they are new. Any edit in a mirrored
       // file (memory notes change all day) rebuilds the bundle, and logging every warning
       // on each rebuild wrote ~10k lines a minute (2026-10-14).
@@ -582,7 +603,7 @@ async function mirrorUnderLock(host: RemoteHost, opts: MirrorHomeOptions, deps: 
     const settle = async () => {
       const cached = opts.force ? undefined : buildCache.get(cacheKey);
       built = undefined;
-      if (cached && await (opts.sources?.stillHolds(cached.ledger) ?? ledgerUnchanged(cached.ledger))) hash = cached.hash;
+      if (cached && await (opts.sources?.stillHolds(cached.ledger) ?? ledgerUnchanged(cached.ledger))) { hash = cached.hash; noteGone(say, key, cached.gone); }
       else { built = await build(); hash = built.hash; }
     };
     await settle();
@@ -603,6 +624,11 @@ async function mirrorUnderLock(host: RemoteHost, opts: MirrorHomeOptions, deps: 
     }
     try {
       const remote = await deps.readStamp(host);
+      const unsafe = unsafeReceiver(remote);
+      if (unsafe) {
+        await saveHostStamp(deps, key, { hash: "", at, last_failure: { reason: unsafe, at, hash } }, receiverKeepsTracked(remote));
+        return { pushed: false, reason: unsafe, changed: 0 };
+      }
       // The receiver installed now decides the bundle, not one an earlier
       // push talked to: a host back on an older cast keeps the stamp a newer
       // receiver wrote, and a narrow bundle would have it delete the tracked
@@ -633,6 +659,13 @@ async function mirrorUnderLock(host: RemoteHost, opts: MirrorHomeOptions, deps: 
       const wire = await bundle();
       opts.onProgress?.(`syncing ${wire.header.files.length} configuration files (${(wire.bytes.length / 1024 / 1024).toFixed(1)} MiB)…`);
       let r = await deps.push(host, wire.bytes);
+      if (r.result?.restored?.length) say(`${r.result.restored.length} tracked file(s) no longer sent went back to their committed version on ${key}: ${r.result.restored.slice(0, 3).join(", ")}${r.result.restored.length > 3 ? ", …" : ""}`);
+      for (const k of r.result?.kept?.slice(0, 3) ?? []) say(`${key} kept ${k.path}, no longer sent (${r.result!.kept!.length} such): ${k.error}`);
+      if (r.result?.linked?.length) say(`${key} did not get ${r.result.linked.length} file(s) that are links there to a file with other text: ${r.result.linked.slice(0, 3).map((l) => `${l.path} (link to ${l.to})`).join(", ")}${r.result.linked.length > 3 ? ", …" : ""}. Give both the same text here, or make them separate files there`);
+      const keys = (wire as Partial<HomeMirror>).summary?.keysLeft ?? [];
+      if (keys.length) say(`${keys.length} key file(s), by name or folder, stayed on this machine: ${keys.join(", ")}. To send one, add its exact path to cloud_mirror_include`);
+      if (r.result?.copied?.length) say(`${key} had ${r.result.copied.length} file(s) changed, replaced or deleted, each copied first: ${r.result.copied.slice(0, 3).map((k) => k.copy).join(", ")}${r.result.copied.length > 3 ? ", …" : ""}`);
+      if (r.result?.left?.length) say(`${key} has uncommitted work in ${r.result.left.length} file(s) this machine also sends, and keeps its own: ${r.result.left.slice(0, 3).join(", ")}${r.result.left.length > 3 ? ", …" : ""}. To take this machine's version, commit or discard the change there`);
       const keeps = r.result ? receiverKeepsTracked(r.result) : keepsTracked;
       let retiredTargets = false;
       if (r.result?.retired_projects?.length) {
@@ -734,7 +767,7 @@ export async function runMirrorTick(opts: MirrorTickOptions, partial: Partial<Mi
         report.pushed.push(key);
         deps.log(`mirrored ${r.changed} changed config file(s) to ${key} (${opts.reason}, ${(r.hash ?? "").slice(0, 8)})`);
         for (const failure of deps.loggedFailures) if (failure.startsWith(`${key}|`)) deps.loggedFailures.delete(failure);
-      } else if (r.skipped === "in step" || r.skipped === "refused earlier" || r.reason === NOT_LOGGED_IN_REASON) {
+      } else if (r.skipped || r.reason === NOT_LOGGED_IN_REASON) {
         report.skipped.push(key);
         if (r.reason) logFailureOnce(deps, key, r.reason, opts.reason);
       } else {

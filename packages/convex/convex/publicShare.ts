@@ -14,6 +14,7 @@ import { SHARE_TOKEN_SHAPE, writeShareToken, type ShareTable } from "./lib/share
 import { internalQuery, query } from "./functions";
 import { SHARED_CALL_AUDIO_PATH } from "./lib/sharedCallMedia";
 import { internal } from "./_generated/api";
+import { runSummaryForOthers } from "@codecast/shared/contracts/triggerAgent";
 import type { Doc, Id, TableNames } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { canAccessDoc, canAccessInitiative, canAccessPlan, canAccessProject, canAccessTask, isSameWorkspace, workspaceForResource } from "./lib/access";
@@ -27,13 +28,15 @@ import { userMayRead } from "./sessionDecisions";
 import { canReadStack } from "./decisionStacks";
 import { canViewTask } from "./agentTasks";
 import { canReadRun } from "./workflow_runs";
-import { CALL_LINK_REFUSED_WORDS, isRecRoomKey } from "@codecast/shared/contracts";
+import { canReadChange } from "./lib/codeChangeRead";
+import { CALL_LINK_REFUSED_WORDS, isRecRoomKey, RECORDING_LINK_REFUSED_WORDS } from "@codecast/shared/contracts";
 import { publicPersonLabel } from "./lib/personLabel";
 import { publicTaskComments } from "./lib/commentAuthors";
-import { lineSpeakerNames } from "./lib/callSpeakers";
+import { callNames } from "./lib/callSpeakers";
 import { publicWeekCard, weeklyCardAllowed, type WeekCardStats } from "@codecast/shared/contracts/weeklyCard";
 import { runWorkflowOf } from "./lib/runGraph";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
+import { storageUrl } from "./lib/storageUrl";
 
 export { SHARE_TOKEN_SHAPE, type ShareTable };
 
@@ -94,7 +97,7 @@ const SHARE_KINDS = {
       if (!(await canReadCall(ctx, u, row))) return false;
       if (!token || token === row.share_token || (await mayPublishCall(ctx, u, row))) return true;
       // A reader already knows the call is there, so the refusal says why.
-      throw new Error(CALL_LINK_REFUSED_WORDS);
+      throw new Error(isRecRoomKey(row.room_key) ? RECORDING_LINK_REFUSED_WORDS : CALL_LINK_REFUSED_WORDS);
     },
   },
   project: { table: "projects", canManage: (ctx: any, u: Id<"users">, row: any) => canAccessProject(ctx, u, row) },
@@ -104,6 +107,8 @@ const SHARE_KINDS = {
   stack: { table: "decision_stacks", canManage: (ctx: any, u: Id<"users">, row: any) => canReadStack(ctx, u, row) },
   trigger: { table: "agent_tasks", canManage: (ctx: any, u: Id<"users">, row: any) => canViewTask(ctx, u, row) },
   run: { table: "workflow_runs", canManage: (ctx: any, u: Id<"users">, row: any) => canReadRun(ctx, u, row) },
+  // Its public view is codeChanges.getShared, beside the page it is a part of.
+  change: { table: "code_changes", canManage: (ctx: any, u: Id<"users">, row: any) => canReadChange(ctx, u, row) },
   // A weekly card is its owner's alone, and only while the card is allowed to them (weeklyCardAllowed).
   card: {
     table: "weekly_cards",
@@ -195,7 +200,7 @@ export const getSharedCall = query({
       .withIndex("by_transcript_seq", (q) => q.eq("transcript_id", t._id))
       .collect();
     // A voice note's diarized lines show who each voice is (lib/callSpeakers).
-    const nameOf = await lineSpeakerNames(ctx, t);
+    const names = await callNames(ctx, t, segs);
     // Speakers are told apart by position, never by their user ids.
     const speakerKey = new Map<string, string>();
     const keyOf = (id: string) => {
@@ -208,7 +213,7 @@ export const getSharedCall = query({
       status: t.status,
       started_at: t.started_at,
       ended_at: t.ended_at ?? null,
-      participants: (t.participants ?? []).map((p) => ({ id: keyOf(p.id), name: p.name })),
+      participants: names.people().map((p) => ({ id: keyOf(p.id), name: p.name })),
       summary: t.summary ?? null,
       action_items: t.action_items ?? [],
       // Through the link-checked audio route, never a storage URL: a storage
@@ -224,7 +229,7 @@ export const getSharedCall = query({
       segments: segs.map((s) => ({
         seq: s.seq,
         speaker_id: keyOf(s.speaker_id),
-        speaker_name: nameOf(s),
+        speaker_name: names.line(s),
         text: s.text,
         t0: s.t0,
         t1: s.t1,
@@ -245,7 +250,7 @@ export const sharedCallAudioSource = internalQuery({
   handler: async (ctx, args): Promise<string | null> => {
     const t = await byShareToken(ctx, "transcripts", args.share_token);
     if (!t?.recording_storage_id || (await callTeamRetired(ctx, t))) return null;
-    return await ctx.storage.getUrl(t.recording_storage_id);
+    return await storageUrl(ctx, t.recording_storage_id);
   },
 });
 
@@ -418,7 +423,7 @@ export const getSharedTrigger = query({
       event: t.event_filter?.event_type ?? null,
       run_count: t.run_count,
       last_run_at: t.last_run_at ?? null,
-      last_run_summary: t.last_run_summary ?? null,
+      last_run_summary: runSummaryForOthers(t.last_run_summary, t) ?? null,
       last_run_failed: t.last_run_failed ?? false,
       created_at: t.created_at,
       user: await author(ctx, t.user_id),

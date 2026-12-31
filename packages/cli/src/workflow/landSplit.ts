@@ -1,20 +1,24 @@
 // A red batch split (ct-112403, step 3 of 4; design https://codecast.sh/a/E5J8l4xfbdaG §3 step 5), ported from Union's
 // landBatch red handling (union-mobile line.ts: the probes, redMarker, batchRedVerdict).
 //
-// CI failed twice on a batch's top (landBatch.ts), so landingCi.ts ran CI once on every shorter stack at once: the
-// holder's own tip, then the holder with its first mate, and so on. Main takes the longest stack proven green, and the
-// first red one is blamed on the landing it added: the holder exits 7 with the brief, a mate gets the brief as a marker
+// CI failed on a batch's top (landBatch.ts), and beside its second run landingCi.ts ran CI on every shorter stack: the
+// holder's own tip, then the holder with its first mate, and so on. A landing is blamed on two red runs that hold it:
+// the top's, and that of the shortest red stack, on a test they share. A top with no second verdict in time blames
+// nobody by itself, and the green stacks still land. Main takes the longest stack proven green, and the
+// first red one above it is blamed on the landing it added: the holder exits 7 with the brief, a mate gets the brief as a marker
 // commit on land-red/<run> (its waiting station reads it, landBatch.ts waitingLanding, and exits 7), with a blocker on
-// its task. Landings after it get nothing and keep their places. A stack with no verdict, or red only where main is red
+// its task. A stack CI passed lands whatever a shorter one said, and the blame starts above it. Landings after it get nothing and keep their places. A stack with no verdict, or red only where main is red
 // too, blames nobody: the green stacks below it still land. With none, a stack with no verdict holds as when the pool
 // does not answer (exit 4, poolHold), and one red only where main is exits 2.
+import { GIT_PUSH } from "../gitPush.js";
 import * as fs from "node:fs";
 import os from "node:os";
 import * as path from "node:path";
-import { undoneChanges, type Exec } from "../lineMerge.js";
-import { failingJobs, failureLabels, landingCi, readGate, redBrief, type Gate, type LandingCiArgs, type Probe, type Show } from "./landingCi";
-import { batchNames, makeBatch, redBranch, runName, type StackedMate } from "./landBatch";
-import { quickJudge, type QuickStep } from "./quickTests";
+import { contentsHeld, undoneChanges, type Exec } from "../lineMerge.js";
+import { failingJobs, failureLabels, greenLength, landingCi, ownPass, readGate, redBrief, shareFailure, type Gate, type LandingCiArgs, type Probe, type Show, type Split } from "./landingCi";
+import { batchMates, batchNames, forgetMates, makeBatch, redBranch, runName, type StackedMate } from "./landBatch";
+import { noteCommand } from "./runNoteCmd";
+import { quickJudge, type QuickRed, type QuickStep } from "./quickTests";
 
 type Kept = { top: string; stacked: StackedMate[]; names: string };
 type Post = (path: string, body: Record<string, unknown>) => Promise<any>;
@@ -33,6 +37,7 @@ export async function landingRound(o: { pr: number | null; post: Post; repositor
   let marked: string | null = null;
   try { marked = fs.readFileSync(path.join(o.runDir, UNCHECKED_FILE), "utf-8").trim(); } catch { marked = null; }
   if (marked === null || read?.on) return { gate: read };
+  if (!marked) return { code: 2, line: "nothing has judged this change: the landing gate is off, so CI does not, and no machine could run the project's check; nothing landed" };
   if (!o.repository || marked !== o.repository) return { code: 2, line: `the Rebase station left this change unchecked under ${marked ? `${marked}'s` : "a"} landing gate, but Land reads ${o.repository ? `${o.repository}'s gate` : "no repository here"}, so nothing judges it; nothing landed` };
   return { code: 3, line: `the Rebase station did not check this change because ${marked}'s landing gate was on, and the gate is off now; the change goes back to be checked` };
 }
@@ -68,12 +73,14 @@ function poolHold(o: { runDir: string; requeue: () => void }, line: string): { c
 }
 
 /** A direct landing's turn at CI: with the `gate` on (read once a round by the station), its own tip through the
- *  repository's quick tests (quickTests.ts), then the batch made behind it (landBatch.ts makeBatch) when `batching`,
- *  judged by landingCi.ts, split when it is red twice (blameBatch). What lands, or the station's exit and line; a turn
+ *  repository's quick tests (quickTests.ts), then the batch made behind it (landBatch.ts makeBatch) when `batching` and
+ *  CI has nothing on that tip yet (ownVerdict), judged by landingCi.ts, split when it is red (blameBatch). What lands, or the station's exit and line; a turn
  *  the pool gave no verdict on goes through poolHold. */
 export async function judgeLanding(o: {
   batching: boolean; gate: Gate | null; post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string | null | undefined;
   exec: Exec; at: string; into: string; onto: string; tip: string; unmarked?: string; runId: string; task?: string;
+  /** Runs the last question before the push held back this turn: they stay out of the batch. */
+  refused?: ReadonlySet<string>;
   log: (line: string) => void; ci?: Pick<LandingCiArgs, "sleep" | "now" | "budgetMs">; runDir: string; requeue: () => void;
   step: QuickStep;
 }): Promise<{ code: 2 | 4 | 7; line: string } | Kept> {
@@ -84,12 +91,21 @@ export async function judgeLanding(o: {
 }
 
 async function judgeOnce(o: Parameters<typeof judgeLanding>[0]): Promise<{ code: 2 | 4 | 7; line: string } | Kept> {
-  const undone = (base: string, landing: string, head: string) => undoneChanges(o.exec, o.at, base, landing, { head }).map((u) => u.file);
+  const held = contentsHeld(o.exec, o.at);
+  const undone = (base: string, landing: string, head: string) => undoneChanges(o.exec, o.at, base, landing, { head, held }).map((u) => u.file);
   const quick = o.gate?.on && o.repository ? quickJudge(o) : null;
-  const own = await quick?.(o.tip);
-  if (own) return redAlone(o, own.brief(`A quick test fails on this change rebased onto main at ${short(o.onto)} (${short(o.tip)}), so nothing landed and CI was not asked. The landings behind it keep their places.`));
-  const made = o.batching && o.gate?.on && o.repository ? await makeBatch({ ...o, repository: o.repository, undone, quick }) : { top: o.tip, stacked: [], names: "" };
+  const ownRed = (own: QuickRed) => redAlone(o, own.brief(`A quick test fails on this change rebased onto main at ${short(o.onto)} (${short(o.tip)}), so nothing landed and CI was not asked. The landings behind it keep their places.`));
+  const single = { top: o.tip, stacked: [], names: "" };
+  const batch = o.batching && o.gate?.on && o.repository ? { ...o, repository: o.repository, undone, quick } : null;
+  const mates = batch ? await batchMates(batch) : [];
+  const alone = !mates.length || (mates.length < WORTH_A_RUN && await ownPass({ ...batch!, runner: o.gate!.name }));
+  if (alone) forgetMates(o.exec, o.at, mates);
+  const made = alone ? single : await makeBatch({ ...batch!, mates });
+  if ("own" in made) return ownRed(made.own);
   if ("failed" in made) return { code: 2, line: made.failed };
+  // With nothing stacked the quick tests have not seen the change yet.
+  const own = made.stacked.length ? null : await quick?.(o.tip);
+  if (own) return ownRed(own);
   const prefixes = made.stacked.length ? [o.tip, ...made.stacked.slice(0, -1).map((b) => b.commit)] : undefined;
   const red = await landingCi({ repository: o.repository, runId: o.runId, tip: made.top, ...(o.unmarked ? { unmarked: o.unmarked } : {}), ...(o.gate ? { gate: o.gate } : {}),
     ...(prefixes ? { prefixes } : {}), onto: o.onto, at: o.at, post: o.post, exec: o.exec, log: o.log, taskId: o.task, ...o.ci });
@@ -97,6 +113,10 @@ async function judgeOnce(o: Parameters<typeof judgeLanding>[0]): Promise<{ code:
   if ("code" in red) return red;
   return blameBatch({ ...o, repository: o.repository!, stacked: made.stacked, split: red.split });
 }
+
+/** How many waiting landings make a batch worth its CI run to a holder CI has passed already. With fewer it lands alone
+ *  at once; on 2026-12-30 a holder did that with 90 waiting, one change in a turn of 10 minutes. */
+const WORTH_A_RUN = 4;
 
 const short = (sha: string) => sha.slice(0, 10);
 const tail = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean).slice(-3).join(" | ");
@@ -128,24 +148,28 @@ function marker(exec: Exec, at: string, commit: string, brief: string): { sha: s
   }
 }
 
-/** The holder's own change is red: the brief is its task's blocker, and its session's next turn (exit 7). */
+/** The holder's own change is red: the brief is a blocker on it, and its session's next turn (exit 7). */
 function redAlone(o: { exec: Exec; at: string; task?: string }, brief: string): { code: 7; line: string } {
-  if (o.task) o.exec("cast", ["task", "comment", o.task, brief, "-t", "blocker"], o.at);
+  if (o.task) o.exec("cast", noteCommand(o.task, brief, "blocker"), o.at);
   return { code: 7, line: brief };
 }
 
-/** What lands of a batch red twice on its top, given CI on each shorter stack (`probes`, the holder's own tip first):
+/** What lands of a batch red on its top, given CI on each shorter stack (`probes`, the holder's own tip first):
  *  the longest stack proven green, checked out, with the mates in it; or the holder's exit when none is. */
 export async function blameBatch(o: {
   exec: Exec; at: string; post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string;
   runId: string; task?: string; onto: string; tip: string; stacked: StackedMate[];
-  split: { top: Show; probes: Probe[]; runner: string }; log: (line: string) => void;
+  split: Split; log: (line: string) => void;
 }): Promise<{ code: 2 | 4 | 7; line: string } | Kept> {
-  const { runner } = o.split;
+  const { runner, reds } = o.split;
+  const failed = `CI (${runner}) failed ${reds > 1 ? "twice " : ""}on`;
   const stack = [o.tip, ...o.stacked.map((b) => b.commit)];
-  const verdicts: Probe[] = [...o.split.probes, { sha: stack.at(-1)!, branch: `land/${o.runId}`, state: "failed", show: o.split.top }];
-  let landed = 0;
-  while (verdicts[landed].state === "passed") landed++;
+  const verdicts: Probe[] = [...o.split.probes, { sha: stack.at(-1)!, branch: `land/${o.runId}`, state: reds > 1 ? "failed" : "unjudged", show: o.split.top, why: "it is red once, and its second run gave none in time" }];
+  // CI passed that exact tree, every landing below it included, so a shorter stack red or unjudged under it holds
+  // nothing back: on 2026-12-30 a flaky test on the first 2 kept a green 4 off main (ct-121840's batch).
+  const landed = greenLength(verdicts);
+  const passedOver = verdicts.slice(0, landed).filter((v) => v.state !== "passed").length;
+  if (passedOver) o.log(`CI (${runner}) passed the first ${landed} of the batch together, so ${passedOver} shorter stack${passedOver > 1 ? "s" : ""} it did not pass hold${passedOver > 1 ? "" : "s"} nothing back`);
   const first = verdicts[landed];
   const below = landed ? `the first ${landed} (${batchNames(o.runId, o.task, o.stacked.slice(0, landed - 1))})` : "";
   const keep = (why: string, code: 2 | 4 = 2): { code: 2 | 4; line: string } | Kept => {
@@ -162,14 +186,15 @@ export async function blameBatch(o: {
   };
 
   if (first.state === "unjudged") return keep(`CI (${runner}) gave no verdict on the first ${landed + 1} of the batch, ${runOf(first)}: ${first.why}`, 4);
+  // With the top red only once the turn ran out before CI could say more: the run keeps its place and asks again.
+  const unsure = reds > 1 ? 2 : 4;
   // A stack red on other tests than the top's says nothing about who made the top red: a flaky test, most likely.
-  const topFails = new Set(failureLabels(failingJobs(o.split.top)));
-  if (!topFails.size) return keep(`CI (${runner}) failed twice on the batch's top, but its verdict names no failing job to tell whose red it is`);
-  if (!failureLabels(failingJobs(first.show)).some((f) => topFails.has(f))) return keep(`CI (${runner}) failed on the first ${landed + 1} of the batch, ${runOf(first)}, on other tests than the batch's top`);
+  if (!failingJobs(o.split.top).length) return keep(`${failed} the batch's top, but its verdict names no failing job to tell whose red it is`, unsure);
+  if (!shareFailure(first.show, o.split.top)) return keep(`CI (${runner}) failed on the first ${landed + 1} of the batch, ${runOf(first)}, on other tests than the batch's top`, unsure);
   const main = await o.post("/cli/ci/show", { repository: o.repository, sha: o.onto }).catch((): Show => ({}));
   if (redOnlyWhereMainIs(first.show, main)) return keep(`CI (${runner}) failed on the first ${landed + 1} of the batch, ${runOf(first)}, only where main at ${short(o.onto)} fails too`);
 
-  const red = `CI (${runner}) failed twice on a batch of ${stack.length} landings stacked onto main at ${short(o.onto)} (${short(stack.at(-1)!)}), then on`;
+  const red = `${failed} a batch of ${stack.length} landings stacked onto main at ${short(o.onto)} (${short(stack.at(-1)!)}), then on`;
   if (!landed) {
     const brief = redBrief(first.show, { tip: first.sha, onto: o.onto }, runner, `${red} this change alone, ${runOf(first)}, so nothing landed. The landings behind it keep their places.`);
     return redAlone(o, brief);
@@ -180,9 +205,9 @@ export async function blameBatch(o: {
   const kept = land();
   if ("code" in kept) return kept;
   const made = marker(o.exec, o.at, culprit.commit, brief);
-  const pushed = "sha" in made ? o.exec("git", ["push", "-q", "--no-verify", "--force", "origin", `${made.sha}:refs/heads/${redBranch(culprit.mate.run)}`], o.at) : null;
+  const pushed = "sha" in made ? o.exec("git", [...GIT_PUSH, "-q", "--no-verify", "--force", "origin", `${made.sha}:refs/heads/${redBranch(culprit.mate.run)}`], o.at) : null;
   if (!pushed || pushed.status !== 0) o.log(`${runName(culprit.mate.run, culprit.mate.task)} made the batch red, but its brief could not be left on ${redBranch(culprit.mate.run)} (${"failed" in made ? made.failed : tail(pushed!.stderr)}); its own turn runs CI on it again`);
-  if (culprit.mate.task) o.exec("cast", ["task", "comment", culprit.mate.task, brief, "-t", "blocker"], o.at);
+  if (culprit.mate.task) o.exec("cast", noteCommand(culprit.mate.task, brief, "blocker"), o.at);
   o.log(`${runName(culprit.mate.run, culprit.mate.task)} is the first red in the batch, ${runOf(first)}; ${below} land, and the landings after it keep their places`);
   return kept;
 }

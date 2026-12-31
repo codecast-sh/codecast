@@ -31,6 +31,8 @@ import {
   sharedHostSetupScript,
   userToolPath,
 } from "../browser/sharedHost.js";
+import { osUserName } from "../agentEnv.js";
+import { portBlocksOff } from "../portBlock.js";
 
 const OK = fmt.success(icons.check);
 
@@ -190,7 +192,8 @@ export async function applyMemberChange(memberId: string, log: (m: string) => vo
       if (ownerId !== String(claim.user_id)) throw new Error(`the Linux user ${user} on this machine belongs to another codecast account`);
     }
     log(`creating ${user}…`);
-    runBash(addUserRootScript(user, claim.github, { pubkey: claim.ssh_pubkey, lenientKeys: true, owner: String(claim.user_id) }), { timeoutMs: 120_000 });
+    const off = portBlocksOff(runBash(addUserRootScript(user, claim.github, { pubkey: claim.ssh_pubkey, lenientKeys: true, owner: String(claim.user_id) }), { timeoutMs: 300_000 }));
+    if (off) log(off);
     await report({ step: "tools" });
     log(`installing ${user}'s tools…`);
     runBash(addUserSelfScript(readInstalledClientVersions()), { asUser: user, timeoutMs: 1_200_000 });
@@ -360,11 +363,13 @@ export function registerHostTeamCommand(hosts: Command): void {
       try {
         const out = runBash(sharedHostSetupScript(), { timeoutMs: 120_000 });
         if (!out.includes("SHARED-HOST-OK")) die(`shared host setup did not complete:\n${out.slice(-400)}`);
+        const off = portBlocksOff(out);
+        if (off) console.log(fmt.warning(`  ${off}`));
       } catch (err) {
         die(`shared host setup failed: ${(err as Error).message}`);
       }
       const existing = readTeamHostMarker() ?? {};
-      const linuxUser = os.userInfo().username;
+      const linuxUser = osUserName();
       const name = o.name ?? process.env.CODECAST_DEVICE_LABEL ?? os.hostname();
       const address = o.address ?? await ec2PublicAddress();
       const r = await b.client.mutation(b.api.teamHosts.register, {

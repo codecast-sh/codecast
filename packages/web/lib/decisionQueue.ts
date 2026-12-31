@@ -292,13 +292,24 @@ export function queuesDecision(d: Parameters<typeof isStackedAsk>[0] & Parameter
  *  prompt as placement reads it (placeInboxRows' pending_send overlay files the row Working), so the queue, the rail
  *  and the mark agree even in a window that lost its local answered mark (a reload, another window). */
 export function queuesOwnAsk(row: InboxSession, resolutions: Parameters<typeof sessionHasOpenQuestion>[1], inFlight?: ReadonlySet<string>): boolean {
-  return !agentAnswersRow(row as any) && !inFlight?.has(String(row._id)) && sessionHasOpenQuestion(row, resolutions);
+  return sessionHasOpenQuestion(row, resolutions) && !agentAnswersRow(row as any) && !inFlight?.has(String(row._id));
 }
 
 /** Whether a decision is the viewer's own, in or out of the queue: one their Close of its session took out of the queue
  *  (`asker_ended`) is still theirs to answer, never a teammate's. Labels read this; queue lists read askedOfViewer. */
 export function heldByViewer(d: { asked_user_ids?: string[]; in_queue?: boolean; asker_ended?: boolean }, meId: string | undefined): boolean {
   return askedOfViewer(d.asker_ended ? { ...d, in_queue: true } : d, meId);
+}
+
+/** Who a decision was asked of, when that is not the viewer ("" when it is): what a card says as "for <name>". The names
+ *  come with the decision's detail; until it loads, the row alone still says the question is somebody else's. */
+export function askedOfOthers(
+  d: Parameters<typeof heldByViewer>[0],
+  detail: { asked_users: ReadonlyArray<{ _id: string; name: string }> } | undefined,
+  meId: string | undefined,
+): string {
+  if (detail?.asked_users.length) return detail.asked_users.some((u) => u._id === meId) ? "" : detail.asked_users.map((u) => u.name).join(", ");
+  return heldByViewer(d, meId) ? "" : "someone else";
 }
 
 /** Whether a decision row is in the viewer's own queue. The store also holds the team's open line decisions (For you
@@ -551,13 +562,4 @@ export const decisionGroupKey = (item: QueueItem, priorityCard: boolean) => (pri
 export function askingOutsideQueue<T extends { _id: string }>(queue: readonly QueueItem[], extraSessions: readonly T[]): T[] {
   const covered = new Set(queue.map((i) => i.conversationId));
   return extraSessions.filter((s) => !covered.has(s._id));
-}
-
-/** The Decisions section's cards (InboxDecisionQueue): one per group of asks,
- *  one per asking session outside the queue. The rail's Filter counts read it
- *  (GlobalSessionPanel cardsFor). */
-export function decisionCardCount(fullQueue: readonly QueueItem[], priorityCard: (decisionId: string) => boolean, matches: ((conversationId: string) => boolean) | undefined, extraSessions: readonly { _id: string }[]): number {
-  const queue = numberedQueue(fullQueue, matches).map(({ item }) => item);
-  const groups = new Set(queue.map((item) => decisionGroupKey(item, !!item.decisionId && priorityCard(item.decisionId))));
-  return groups.size + askingOutsideQueue(queue, extraSessions).length;
 }

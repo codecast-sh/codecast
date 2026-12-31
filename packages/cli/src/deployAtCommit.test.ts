@@ -3,12 +3,13 @@
 // in a checkout 287 commits behind, where the ci-verdict.sh it calls did not exist yet, and dp-3789 ran a behind
 // checkout's own send script, which refused while a release was in flight where main's waits. The tree is kept between
 // deploys, so a send on a busy machine does not wait to make a checkout and an install (dp-5914 to dp-6201).
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { stepCheckout } from "./deployAtCommit";
+import * as fetches from "./gitFetch";
+import { hasCommit, stepCheckout } from "./deployAtCommit";
 import { deployProfileFor, runDeployStep } from "./lineDeploy";
 import { stopSteps } from "./workflow/mergeScratch";
 import { pollUntil } from "./test-helpers/pollUntil";
@@ -232,6 +233,18 @@ describe("where a deploy step runs", () => {
     expect(leftOver(checkout)).toEqual({ branches: "", worktrees: 2 });
   }, T);
 
+  test("a kept tree that lost its .git link is made again, and the checkout around it keeps its edits and its branch", async () => {
+    expect((await send(checkout, landed)).code).toBe(0);
+    fs.rmSync(path.join(kept(), ".git"));
+    const before = [git(checkout, "status", "--porcelain"), git(checkout, "symbolic-ref", "HEAD"), git(checkout, "rev-parse", "HEAD")];
+    expect((await send(checkout, landed)).code).toBe(0);
+    expect([git(checkout, "status", "--porcelain"), git(checkout, "symbolic-ref", "HEAD"), git(checkout, "rev-parse", "HEAD")]).toEqual(before);
+    expect(fs.readFileSync(path.join(checkout, "notes.md"), "utf8")).toBe("notes, edited by another session\n");
+    expect(fs.existsSync(path.join(checkout, "draft.txt"))).toBe(true);
+    expect(git(kept(), "rev-parse", "--show-toplevel")).toBe(kept());
+    expect(git(kept(), "rev-parse", "HEAD")).toBe(landed);
+  }, T);
+
   test("one step at a time holds the tree: another waits for it", async () => {
     const first = await stepCheckout(checkout, landed, "scripts/send.sh $sha", { target: "cli" });
     if ("error" in first) throw new Error(first.error);
@@ -261,3 +274,94 @@ describe("the targets a deploy reads", () => {
     expect(r.out).toContain(`new send from scripts/send.sh for ${landed} at ${landed}, verdict green`);
   }, T);
 });
+
+test("Send bounds a missing commit's silent origin and never starts publication", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "send-silent-"));
+  git(root, "init", "-q", "-b", "main");
+  git(root, "commit", "--allow-empty", "-qm", "local");
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 120,
+    fetch: () => new Promise<Response>(() => {}) });
+  git(root, "remote", "add", "origin", String(server.url));
+  const reports: any[] = [];
+  let started = false, timer: ReturnType<typeof setTimeout> | undefined;
+  const began = Date.now();
+  const send = runDeployStep({ step: "send", deploy: "dp-9", root, profile: { command: "./send.sh" },
+    read: async () => row("a".repeat(40)), post: async (_route, body) => { reports.push(structuredClone(body)); return {}; },
+    log: () => {}, exec: async () => { started = true; return 0; } });
+  try {
+    const result = await Promise.race([send, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Send still waiting after 95s on a silent origin")), 95_000);
+    })]);
+    expect(Date.now() - began).toBeLessThan(95_000);
+    expect(result.code).toBe(1);
+    expect(result.note).toContain("device cannot fetch commit:");
+    expect(result.note).toContain("origin");
+    expect(started).toBe(false);
+    expect(reports.some(body => body.sent)).toBe(false);
+  } finally {
+    clearTimeout(timer);
+    server.stop(true);
+    await send;
+  }
+}, 110_000);
+
+// Scale only the caller's wait by 100: the old 90s becomes 900ms, the fetch
+// limit becomes 12s. Real Git reads a local dumb-HTTP remote steadily for >900ms.
+for (const mode of ["missing commit", "HEAD not yet on origin/main"]) {
+  test(`a steady fetch outlasts the old caller limit: ${mode}`, async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "send-steady-"));
+    const source = path.join(root, "source"), checkout = path.join(root, "checkout"), remote = path.join(root, "remote.git");
+    fs.mkdirSync(source);
+    git(source, "init", "-q", "-b", "main");
+    git(source, "commit", "--allow-empty", "-qm", "old");
+    const old = git(source, "rev-parse", "HEAD");
+    git(root, "clone", "-q", "--bare", source, remote);
+    git(root, "clone", "-q", remote, checkout);
+    git(source, "commit", "--allow-empty", "-qm", "new");
+    const sha = git(source, "rev-parse", "HEAD");
+    git(source, "push", "-q", remote, "main");
+    git(remote, "update-server-info");
+    if (mode !== "missing commit") {
+      git(checkout, "fetch", "-q", remote);
+      git(checkout, "checkout", "-q", "--detach", sha);
+      git(checkout, "update-ref", "refs/remotes/origin/main", old);
+    }
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0,
+      fetch(req) {
+        const name = new URL(req.url).pathname.slice(1);
+        if (name !== "info/refs") return new Response(Bun.file(path.join(remote, name)));
+        const bytes = fs.readFileSync(path.join(remote, name));
+        let offset = 0, timer: ReturnType<typeof setInterval>;
+        return new Response(new ReadableStream({
+          start(controller) {
+            timer = setInterval(() => {
+              controller.enqueue(bytes.subarray(offset, offset += 5));
+              if (offset >= bytes.length) { clearInterval(timer); controller.close(); }
+            }, 150);
+          },
+          cancel() { clearInterval(timer); },
+        }), { headers: { "Content-Type": "text/plain" } });
+      },
+    });
+    git(checkout, "remote", "set-url", "origin", String(server.url));
+    const wait = fetches.waitAtMost, limits: number[] = [], pending: Promise<unknown>[] = [];
+    const scaled = spyOn(fetches, "waitAtMost").mockImplementation((run, ms) => {
+      limits.push(ms); pending.push(run); return wait(run, ms / 100);
+    });
+    const began = Date.now();
+    try {
+      if (mode === "missing commit") expect(await hasCommit(checkout, sha)).toBe(true);
+      else {
+        const at = await stepCheckout(checkout, sha, "./send.sh", { target: "cli", requireCommit: true,
+          tree: async () => { throw new Error("the fetched HEAD needs no worktree"); }, wait: () => {} });
+        expect(at).toMatchObject({ cwd: checkout });
+      }
+      expect(Date.now() - began).toBeGreaterThan(fetches.MAIN_WAIT_MS / 100);
+      expect(limits).toEqual([fetches.FETCH_LIMIT_MS]);
+    } finally {
+      scaled.mockRestore();
+      server.stop(true);
+      await Promise.all(pending);
+    }
+  }, 20_000);
+}

@@ -209,6 +209,12 @@ export function holdsNothing(err: unknown, argv: string[], procs: () => ProcRow[
   return true;
 }
 
+/** A missing server contributes no rows, but a busy one leaves the answer unknown. */
+export async function blockingTmuxFailure(failed: { error: unknown; argv: string[] }[], env: NodeJS.ProcessEnv) {
+  const procs = failed.some((f) => /no server running on |Connection refused/i.test(errText(f.error))) ? await snapshotProcessTableAsync() : [];
+  return failed.find((f) => !holdsNothing(f.error, f.argv, () => procs, env));
+}
+
 /**
  * Run one routed tmux call. `exec` throws on failure. A fleet listing answers
  * with every server, or fails as a single call would (holdsNothing).
@@ -244,8 +250,7 @@ export async function runRouted<T>(argvs: string[][], exec: (argv: string[]) => 
   }));
   const failed = settled.flatMap((r, i) => (r.ok ? [] : [{ error: r.error, argv: argvs[i] }]));
   if (failed.length) {
-    const procs = failed.some((f) => /no server running on |Connection refused/i.test(errText(f.error))) ? await snapshotProcessTableAsync() : [];
-    const blocking = failed.find((f) => !holdsNothing(f.error, f.argv, () => procs, env));
+    const blocking = await blockingTmuxFailure(failed, env);
     if (blocking) throw blocking.error;
   }
   const results = settled.flatMap((r) => (r.ok ? [r.value] : []));

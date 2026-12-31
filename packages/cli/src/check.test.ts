@@ -8,11 +8,12 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
 import * as os from "node:os";
+import { projectHeapMb } from "./checkConfig.js";
 import { heapCapMb, heapDeath, isNativeFrame, tscNodeOptions, TSC_HEAP_MB } from "./checkHeap.js";
 import { CheckFailure, summarize } from "./checkOutcome.js";
 import { acquireFileLock } from "./lockFile.js";
 import { EXIT_BUSY } from "./infraExit.js";
-import { checkHome, listWatchers, removeOwnState, stopWatcher, watcherIdentity, WATCHER_PID_TRUST_MS, checkProject, lastLogLine, logPath, classifyWatchLine, filesNotAsChecked, missingRoots, unlistedChanges, buildInfoPath, IDLE_EXIT_MS, STUCK_PASS_MS, watcherExit, tscBinary, tscInTree, nearestTsconfig, outputPath, readCheckConfig, readWatchState, resolveProjects, slugOf, watchDir, watchReducer, writeWatchState, type WatchState } from "./check.js";
+import { checkHome, listWatchers, lockFor, removeOwnState, stopWatcher, watcherIdentity, WATCHER_PID_TRUST_MS, checkProject, lastLogLine, logPath, classifyWatchLine, filesNotAsChecked, missingRoots, unlistedChanges, buildInfoPath, IDLE_EXIT_MS, STUCK_PASS_MS, watcherExit, tscBinary, tscInTree, nearestTsconfig, outputPath, readCheckConfig, readWatchState, resolveProjects, slugOf, watchDir, watchReducer, writeWatchState, type WatchState } from "./check.js";
 import { tscFileVersion } from "./tscFileVersion.js";
 import { machineMemoryProbe } from "./watcherMemory.js";
 
@@ -431,6 +432,20 @@ describe("which programs a tree carries", () => {
     expect(() => readCheckConfig(tree)).toThrow(/\[projects\] table/);
   });
 
+  test("[heap_gb] gives a project's tsc a larger heap, and names only projects there are", () => {
+    fs.mkdirSync(path.join(tree, ".codecast"));
+    const heap = (lines: string) => fs.writeFileSync(path.join(tree, ".codecast/check.toml"), `[projects]\na = "a/tsconfig.json"\n[heap_gb]\n${lines}\n`);
+    heap("a = 12");
+    expect(readCheckConfig(tree)).toHaveLength(1);
+    expect([projectHeapMb(tree, "a"), projectHeapMb(tree, "b")]).toEqual([12288, undefined]);
+    heap("b = 12");
+    expect(() => readCheckConfig(tree)).toThrow(/heap_gb.b names no project/);
+    heap('a = "big"');
+    expect(() => readCheckConfig(tree)).toThrow(/heap_gb.a must be a number/);
+    // Another tree's broken config never breaks an ask that only sizes its watcher.
+    expect(projectHeapMb(tree, "a")).toBeUndefined();
+  });
+
   test("without a config, the program nearest the caller's directory is the default", () => {
     expect(nearestTsconfig(tree, path.join(tree, "packages/b/deep"))).toBe("packages/b/tsconfig.json");
     expect(nearestTsconfig(tree, tree)).toBeNull();
@@ -523,12 +538,14 @@ describe("which TypeScript runs the check", () => {
 });
 
 describe("a watcher stopped for --fresh", () => {
-  test("a lock another live ask holds times out in the words lockFor reads as contention", async () => {
+  test("a lock another live ask holds times out as contention, not as a broken tool", async () => {
     const file = path.join(watchDir("/tree", "web"), "start.lock");
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const release = await acquireFileLock(file, { describe: "cast check web" });
     try {
-      await expect(acquireFileLock(file, { describe: "cast check web", waitMs: 300 })).rejects.toThrow(/\bhas held\b|\bwas still taking\b/);
+      const err = await lockFor(file, { describe: "cast check web", waitMs: 300 }).catch((e) => e);
+      expect(err).toBeInstanceOf(CheckFailure);
+      expect(err.kind).toBe("locked");
     } finally {
       release();
     }
@@ -692,6 +709,7 @@ describe("a tsc that runs out of heap", () => {
     const line = heapDeath({ project: "landing", signal: "SIGABRT", fatal, nodeOptions: tscNodeOptions(undefined), totalBytes: 64 * 2 ** 30 });
     expect(line).toStartWith("tsc ran out of memory on landing at its 8 GB heap cap");
     expect(line).toContain("NODE_OPTIONS=--max-old-space-size=12288 cast check --fresh landing");
+    expect(line).toEndWith("landing = 12 under [heap_gb] in .codecast/check.toml");
     expect(heapDeath({ project: "landing", signal: "SIGABRT", fatal: null, nodeOptions: "" })).toBeUndefined();
     expect(heapDeath({ project: "landing", signal: "SIGTERM", fatal, nodeOptions: "" })).toBeUndefined();
     expect(isNativeFrame("74: 0x181ad5d54 start [/usr/lib/dyld]")).toBe(true);

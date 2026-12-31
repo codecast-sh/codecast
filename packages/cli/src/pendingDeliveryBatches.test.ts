@@ -88,3 +88,66 @@ test("a push for a conversation mid-delivery runs once that delivery ends", asyn
   await first;
   expect(calls).toEqual(["first", "third"]);
 });
+
+test("a new human send gets a free slot before repeated background deliveries", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const started: string[] = [];
+  const dispatch = createPendingDeliveryBatches(async rows => {
+    started.push(rows[0].conversation_id);
+    await gate;
+  });
+  const busy = Array.from({ length: 8 }, (_, i) => ({ conversation_id: String(i) }));
+  const first = dispatch(busy);
+  await Bun.sleep(0);
+  const next = dispatch([...busy, { conversation_id: "person", human: true }]);
+  release();
+  await Promise.all([first, next]);
+  expect(started[8]).toBe("person");
+});
+
+test("a question replacing a waiting trigger takes the next slot without running the stale trigger", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const calls: string[] = [];
+  const dispatch = createPendingDeliveryBatches(async rows => {
+    calls.push(rows[0].human ? "question" : rows[0].conversation_id);
+    await gate;
+  });
+  const run = dispatch(Array.from({ length: 12 }, (_, i) => ({ conversation_id: String(i) })));
+  await Bun.sleep(0);
+  await dispatch([{ conversation_id: "11", human: true }]);
+  release();
+  await run;
+  expect(calls[8]).toBe("question");
+  expect(calls).not.toContain("11");
+});
+
+test("continuous direct sends still leave room for a waiting scheduled session", async () => {
+  const calls: string[] = [];
+  const dispatch = createPendingDeliveryBatches(async rows => { calls.push(rows[0].conversation_id); });
+  await dispatch([{ conversation_id: "scheduled" }, ...Array.from({ length: 32 }, (_, i) => ({ conversation_id: String(i), human: true }))]);
+  expect(calls.indexOf("scheduled")).toBeLessThan(16);
+});
+
+test("a wrapped human send can start while eight background deliveries stall", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const started: string[] = [];
+  const dispatch = createPendingDeliveryBatches<{ conversation_id: string; human?: boolean }>(async ([row]) => {
+    started.push(row.conversation_id);
+    await gate;
+  }, () => false); // A session-message wrapper looks automated to the content classifier.
+  const first = dispatch(Array.from({ length: 10 }, (_, i) => ({ conversation_id: String(i) })));
+  await Bun.sleep(0);
+  const direct = dispatch([{ conversation_id: "9", human: true }, { conversation_id: "10", human: true }]);
+  try {
+    await Bun.sleep(0);
+    expect(started.slice(8)).toEqual(["9"]);
+  } finally {
+    release();
+    await Promise.all([first, direct]);
+  }
+  expect(started).toHaveLength(11);
+  expect(new Set(started).size).toBe(11);
+});

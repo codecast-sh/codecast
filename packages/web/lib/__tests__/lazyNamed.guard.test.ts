@@ -12,18 +12,23 @@ import { walkSources, WEB_ROOT } from "./sourceWalk";
 //
 // The raw mapping is one shape among several (`(loaded = module.X)`, an async
 // lazy that indexes the module, `.then((m) => m.X)` handed to a wrapper), so
-// the guard also reads every React.lazy call: one that does more than
-// `lazy(() => import("./x"))` lives in a file that goes through lib/lazyNamed.ts.
+// the guard also reads every lazy call: one that does more than
+// `lazy(() => import("./x"))` lives in a file that reads its module through
+// lazyNamed, namedExport or loadedModule.
+//
+// ct-120849: React's own lazy reads `.default` off the same undefined, so no
+// file but lib/lazyNamed.ts takes it; `lazy` there is the one to import.
 
 // Lazies over loaders that resolve a whole module for its default export,
-// which is all React.lazy reads.
+// which is all lazy reads.
 const DEFAULT_MODULE_LOADERS = new Set([
   "src/App.tsx", // lazy(loadFlowsPage) and siblings: once(() => import("@/app/flows/page")) in src/earlyRoutes.ts
   "lib/tabLazyPages.ts", // lazyPage(key, loader): loader is typed () => Promise<{ default: ComponentType }>
 ]);
 const LAZY_CALL = /(?<![\w$.])(?:React\.)?lazy\(/g;
 const PLAIN_DEFAULT = /^\s*\(\)\s*=>\s*import\(\s*["'`][^"'`]+["'`]\s*\)\s*,?\s*$/;
-const USES_HELPER = /from\s+["'][./]*(?:lib\/)?lazyNamed["']/;
+const USES_HELPER = /import\s*\{[^}]*\b(?:lazyNamed|namedExport|loadedModule)\b[^}]*\}\s*from\s+["'][./]*(?:lib\/)?lazyNamed["']/;
+const REACT_LAZY = /\bReact\.lazy\(|import\s+(?:[\w$]+\s*,\s*)?\{[^}]*\blazy\b[^}]*\}\s*from\s+["']react["']/g;
 
 // The argument text of the call whose "(" sits at `open`.
 function callArgument(src: string, open: number): string {
@@ -35,7 +40,7 @@ function callArgument(src: string, open: number): string {
   return src.slice(open + 1);
 }
 
-const DIRS = ["app", "components", "hooks", "lib", "src", "store"];
+const DIRS = ["app", "components", "hooks", "lib", "src", "store", "tours"];
 const RAW_MAPPING = /\(\{\s*default:\s*([A-Za-z_$][\w$]*)\.[A-Za-z_$][\w$]*/g;
 
 test("no lazy loader picks a named export without lazyNamed", () => {
@@ -54,7 +59,24 @@ test("no lazy loader picks a named export without lazyNamed", () => {
   expect(offenders).toEqual([]);
 }, 120_000);
 
-test("every React.lazy beyond a plain default import goes through lazyNamed", () => {
+test("no file takes React's own lazy", () => {
+  const offenders: string[] = [];
+  for (const dir of DIRS) {
+    for (const file of walkSources(join(WEB_ROOT, dir))) {
+      const rel = file.slice(WEB_ROOT.length + 1);
+      if (rel === "lib/lazyNamed.ts") continue;
+      const src = readFileSync(file, "utf8");
+      for (const m of src.matchAll(REACT_LAZY)) {
+        const line = src.slice(0, m.index).split("\n").length;
+        if (src.split("\n")[line - 1].trim().startsWith("//")) continue;
+        offenders.push(`${rel}:${line}: import { lazy } from lib/lazyNamed instead`);
+      }
+    }
+  }
+  expect(offenders).toEqual([]);
+}, 120_000);
+
+test("every lazy beyond a plain default import reads its module through lazyNamed", () => {
   const offenders: string[] = [];
   for (const dir of DIRS) {
     for (const file of walkSources(join(WEB_ROOT, dir))) {

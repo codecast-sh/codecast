@@ -2,7 +2,7 @@ import type { Doc } from "./_generated/dataModel";
 // Single source of truth for the "agent is actively producing" set and the
 // stale-status trust TTL. Re-exported so existing `from "./inboxFilters"`
 // importers (incl. the tests) keep working unchanged.
-import { SUBAGENT_PRODUCING_GRACE_MS, SUBAGENT_TOOL_CALL_CAP_MS, openToolCallAt } from "@codecast/shared/contracts/subagentProducing";
+import { SUBAGENT_PRODUCING_GRACE_MS, SUBAGENT_TOOL_CALL_CAP_MS, openToolCallAt, toolCallIsWork } from "@codecast/shared/contracts/subagentProducing";
 import { ACTIVE_AGENT_STATUSES, TRUST_DECAYING_STATUSES, DECLARED_VERDICT_STATUSES, STATUS_TRUST_TTL_MS, AGENT_IDLE_GRACE_MS, HEARTBEAT_ALIVE_MS, WORK_STATES, isSessionIdle, isUnservedSession, trustedAgentStatus, type WorkState } from "@codecast/shared/contracts";
 
 export { ACTIVE_AGENT_STATUSES, STATUS_TRUST_TTL_MS, AGENT_IDLE_GRACE_MS, WORK_STATES, type WorkState };
@@ -20,7 +20,7 @@ export type ConversationDoc = Doc<"conversations">;
 // server scan and every replica's working-set selection (sync-convergence C4).
 // Re-exported so existing `from "./inboxFilters"` importers keep working.
 export { NOISE_TITLE_PREFIXES, isNoiseTitle, isOrphanOrSubagent, isAdoptedChild, isRunLog, shouldShowInInbox } from "@codecast/shared/contracts";
-import { shouldShowInInbox, isCompactionSummaryMessage, isNestedIdentity, isRunLog } from "@codecast/shared/contracts";
+import { shouldShowInInbox, isCompactionSummaryMessage, isTaskNotificationMessage, isNestedIdentity, isRunLog } from "@codecast/shared/contracts";
 
 // The three DISTINCT ways a session leaves the active inbox. They were reported
 // as a single "dismissed" figure back when kill was an event rather than a
@@ -249,8 +249,14 @@ export function newestSignificantMessage<T extends TurnShape & { timestamp?: num
 // full as before. Only the agent answering or a compaction that worked (its
 // summary row) proves it lifted. Counting queued messages as lifting deleted
 // the banner and cleared the park, so nothing recovered the session.
+//
+// No park is lifted by the harness's notice that a background command ended:
+// it arrives by itself, also in a session whose process has stopped. Counting
+// it as a turn hid that a reviewer had stopped on its usage limit (jx7bmej3).
+// When the notice does start a turn that works, the agent's answer lifts it.
 export function liftsPark(m: TurnShape, parkedKind: string | null | undefined): boolean {
   if (!isRealTurn(m)) return false;
+  if (m.role === "user" && !m.tool_results?.length && isTaskNotificationMessage(m.content)) return false;
   if (parkedKind !== "context" || m.role === "assistant") return true;
   return isCompactionSummaryMessage(m.content);
 }
@@ -311,8 +317,12 @@ export interface SessionActivityInput {
   updatedAt: number;
   /** Caller computes liveness from its own source (inbox maps vs a single managed row). */
   daemonAlive: boolean;
+  /** conv.activity, whose stamp says whether the newest message is a tool call still open (openToolCallAt). */
+  activity?: { at: number } | null;
   /** conv.agent_type: a hosted conversation is never unresponsive for want of a daemon. */
   agentType?: string;
+  /** runsInParentProcess(conv): a subagent inside its parent's process has no daemon of its own. */
+  runsInParent: boolean;
   now: number;
 }
 
@@ -346,6 +356,7 @@ export function deriveSessionActivity(input: SessionActivityInput): SessionActiv
   const isUnresponsive = isUnservedSession({
     status: input.status,
     agentType: input.agentType,
+    runsInParent: input.runsInParent,
     daemonAlive: input.daemonAlive,
     lastRoleIsUser,
     hasPending: input.hasPending,
@@ -360,6 +371,7 @@ export function deriveSessionActivity(input: SessionActivityInput): SessionActiv
     recentlyUpdated,
     daemonAlive: input.daemonAlive,
     now: input.now,
+    toolCallOpenAt: openToolCallAt({ last_message_role: input.lastMessageRole, activity: input.activity, updated_at: input.updatedAt }),
     agentType: input.agentType,
   });
 
@@ -407,7 +419,7 @@ export function subagentIsProducing(input: {
   // is still at work.
   if (input.reportedStatus && !ACTIVE_AGENT_STATUSES.has(input.reportedStatus)) return false;
   if (input.now - input.updatedAt < SUBAGENT_PRODUCING_GRACE_MS) return true;
-  if (input.toolCallOpenAt != null && input.now - input.toolCallOpenAt < SUBAGENT_TOOL_CALL_CAP_MS) return true;
+  if (toolCallIsWork(input.toolCallOpenAt, input.now)) return true;
   return input.isLive && ACTIVE_AGENT_STATUSES.has(input.agentStatus ?? "");
 }
 

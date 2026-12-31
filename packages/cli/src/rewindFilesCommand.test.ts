@@ -27,7 +27,7 @@ test("plan, a refused stage while busy, stage, a refused stage while one is open
     const s = (await createTurnSnapshot(root))!;
     rows.push({ sha: s.sha, base_sha: s.base, prev_sha: s.prev, taken_at: t, turn_completed_at: t });
   }
-  const deps = (busy: boolean) => ({ root, busy, rows: async () => ({ rows, truncated: false }), edited: async () => ({ edits: [{ path: "f.txt", at: [] }], complete: true }) });
+  const deps = (busy: boolean) => ({ root, busy, snapshotsOff: true, rows: async () => ({ rows, truncated: false }), edited: async () => ({ edits: [{ path: "f.txt", at: [] }], complete: true }) });
   const args = { conversation_id: "c", message_ts: 1500 };
 
   const plan = await runRewindFilesCommand({ ...args, op: "plan" }, deps(false));
@@ -72,7 +72,12 @@ test("refuses rather than guess: snapshots off, the last turn not recorded yet, 
   ];
   const ask = { conversation_id: "c", op: "plan" as const, message_ts: 500 };
   const base = { root, busy: false, rows: async () => ({ rows, truncated: false }), edited: async () => ({ edits: [{ path: "f.txt", at: [] }], complete: true }) };
-  expect((await runRewindFilesCommand(ask, { ...base, snapshotsOff: true })).refused).toMatch(/snapshots are off/);
+  let recordings = 0;
+  const off = { ...base, snapshotsOff: true, recordLastTurn: async () => { recordings++; } };
+  expect((await runRewindFilesCommand(ask, off)).refused).toBeUndefined();
+  expect(await runRewindFilesCommand(ask, { ...off, rows: async () => ({ rows: [], truncated: false }) })).toMatchObject({ snapshots_off: true });
+  expect(await runRewindFilesCommand(ask, { ...off, lastTurnEnd: 9000 })).toMatchObject({ snapshots_off: true });
+  expect(recordings).toBe(0);
   expect((await runRewindFilesCommand(ask, { ...base, lastTurnEnd: 9000 })).refused).toMatch(/not recorded yet/);
   expect((await runRewindFilesCommand(ask, { ...base, lastTurnEnd: 1000 })).refused).toBeUndefined();
   expect((await runRewindFilesCommand(ask, { ...base, edited: async () => null })).refused).toMatch(/can't say which files/);

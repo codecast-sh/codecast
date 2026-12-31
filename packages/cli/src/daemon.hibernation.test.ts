@@ -129,6 +129,22 @@ describe("cast hibernate", () => {
     expect(f.parked).toEqual([f.sessions[1]]);
   });
 
+  test("a named restart reads idle evidence only for its target", async () => {
+    const reads = new Set<number>();
+    const f = fixture({ count: 8, awakeIdleMs: (i) => { reads.add(i); return 60_000; } });
+    reads.clear();
+    const panes = await f.io.tmuxSessions();
+    const target = [...panes.keys()][1];
+    const queries: Array<string | undefined> = [];
+    const result = await hibernateSessionNow(f.sessions[1], undefined, {
+      ...f.io,
+      tmuxSessions: async (name) => { queries.push(name); return panes; },
+    });
+    expect(result.result).toBe("hibernated");
+    expect(new Set(queries)).toEqual(new Set([target]));
+    expect([...reads]).toEqual([1]);
+  });
+
   test("a session with no known live pane is not reported parked", async () => {
     const f = fixture({ count: 1 });
     expect(await f.hibernate("nobody-here")).toEqual({ result: "skipped_no-live-pane", error: "not parked: no-live-pane" });

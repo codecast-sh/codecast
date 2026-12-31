@@ -30,7 +30,7 @@ import {
   MessageSquare,
   Sparkles,
 } from "lucide-react";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { useProjectUpdates } from "../hooks/useProjectUpdates";
 import { useInboxStore } from "../store/inboxStore";
 import type { ProjectUpdateRow } from "../store/projectUpdatesSlice";
@@ -231,7 +231,7 @@ function EventBody({ event }: { event: TimelineEvent }) {
 }
 
 export function ProjectTimeline({ projectId, composer = true }: { projectId: string; /** The composer for the next update, on top. */ composer?: boolean }) {
-  const { data: events, error, retry } = useQueryNoThrow(
+  const { data: events, error, retry } = useStoredQuery(
     api.projectUpdates.webTimeline,
     projectId ? { project_id: projectId } : "skip",
   );

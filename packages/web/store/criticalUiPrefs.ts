@@ -8,7 +8,8 @@
 // is here: it decides the ARRANGEMENT at first paint. Seeded from localStorage
 // synchronously, a pinned split renders as a split immediately instead of
 // flashing a peek overlay until the server clientState arrives.
-const CRITICAL_UI_KEYS = ["sidebar_collapsed", "zen_mode", "inbox_shortcuts_hidden", "inbox_flat_view", "workspace", "nav_sections", "locale"] as const;
+// overview_open too: a closed overview must not slide open and shut on a reload.
+const CRITICAL_UI_KEYS = ["sidebar_collapsed", "zen_mode", "inbox_shortcuts_hidden", "inbox_flat_view", "workspace", "nav_sections", "locale", "overview_open"] as const;
 const CRITICAL_PREFS_LS_KEY = "codecast-critical-ui";
 
 export function readCriticalUiPrefs(): Record<string, any> {

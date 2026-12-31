@@ -30,7 +30,7 @@ import { markConnectionLost } from "../lib/sourceHealth";
 import { replayBackfillValidator } from "../ingestSchema";
 import { sourceViewOf } from "../lib/sourceStats";
 import { VendorCallError } from "./vendorReplay";
-import { TALLY_EVERY_MS } from "./replayRest";
+import { TALLY_EVERY_MS, queueSweep, tendSweep } from "./replayRest";
 import { connFor, importFor, posthogRequest, recordingRow, recordingsPath } from "./posthog";
 import { connectionIdForSource, tokenFor } from "../tokenConnectors";
 import { importSentryReplay, nextCursor, replayListIds, replaysListUrl, resolveProjectIds, sentryCall, sentryTarget } from "./sentry";
@@ -380,7 +380,7 @@ export const savePage = internalMutation({
         await ctx.scheduler.runAfter(0, internal.sources.replayFacts.run, { source_id: source._id });
       }
       // The run is over: the rest of every recording it cut short is read next (sources/replayRest.ts sweep).
-      if (finished && state.status === "done") await ctx.scheduler.runAfter(FACTS_FIRST_MS, internal.sources.replayRest.sweep, { source_id: source._id });
+      if (finished && state.status === "done") await queueSweep(ctx, source._id, FACTS_FIRST_MS);
     }
   },
 });
@@ -446,8 +446,8 @@ export const tend = internalMutation({
       for (const source of sources) {
         // PostHog's own length, activity and environment for each recording (sources/replayFacts.ts); a quiet source costs no PostHog call.
         if (provider === "posthog") await ctx.scheduler.runAfter(0, internal.sources.replayFacts.run, { source_id: source._id });
-        // The rest of every recording an import cut short, one at a time (sources/replayRest.ts sweep); nothing while a chain or this import runs.
-        if (provider === "posthog") await ctx.scheduler.runAfter(0, internal.sources.replayRest.sweep, { source_id: source._id });
+        // The rest of every recording an import cut short, one at a time (sources/replayRest.ts sweep); nothing while a sweep is queued, or a chain or this import runs.
+        if (provider === "posthog") await tendSweep(ctx, source, now);
         // How many copies are still cut short, for the Replays tab's import line; recounted hourly.
         if (provider === "posthog" && now - (source.replay_rest?.at ?? 0) >= TALLY_EVERY_MS) await ctx.scheduler.runAfter(0, internal.sources.replayRest.tally, { source_id: source._id });
         // Each person's recordings, counted whole once a day, for the list's total and People rows (lib/replayTallies.ts); live writes keep them between.

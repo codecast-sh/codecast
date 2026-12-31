@@ -17,8 +17,8 @@ let work: string;
 beforeAll(() => { work = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "cast-no-autoload-")); });
 afterAll(() => { fs.rmSync(work, { recursive: true, force: true }); });
 
-function compile(out: string, argv: string[]) {
-  const built = spawnSync(process.execPath, argv, { cwd: CLI, encoding: "utf8", timeout: 300_000 });
+function compile(out: string, argv: string[], env: Record<string, string> = {}) {
+  const built = spawnSync(process.execPath, argv, { cwd: CLI, encoding: "utf8", timeout: 300_000, env: { ...process.env, ...env } });
   expect(built.status, built.stderr).toBe(0);
   return out;
 }
@@ -26,7 +26,10 @@ function compile(out: string, argv: string[]) {
 describe("compiled cast", () => {
   test("the release build path ignores a checkout's bunfig.toml and .env", () => {
     const out = path.join(work, "cast");
-    compile(out, ["scripts/build-with-native.ts", "src/main.ts", "--compile", `--outfile=${out}`]);
+    // An empty stand-in for the Mac computer helper: a universal swift build needs full Xcode, and nothing here reads it.
+    const helper = path.join(work, "helper.tar");
+    fs.writeFileSync(helper, "");
+    compile(out, ["scripts/build-with-native.ts", "src/main.ts", "--compile", `--outfile=${out}`], { CODECAST_COMPUTER_HELPER_TAR: helper });
     expect(autoloadLeaks([out])).toEqual([]);
   }, 300_000);
 

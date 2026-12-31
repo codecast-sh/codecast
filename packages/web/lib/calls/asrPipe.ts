@@ -37,6 +37,8 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { openWebSocket } from "../openWebSocket";
 import {
   LIVE_TRANSCRIBE_MODEL,
+  ENDPOINTER_SAMPLE_RATE as SAMPLE_RATE,
+  MIN_COMMIT_SAMPLES,
   createEndpointer,
   samplesToMs,
   isUnexpectedTranscript,
@@ -113,13 +115,10 @@ export type AsrPcmSession = AsrPipe & {
   feedInt16(samples: Int16Array, sampleRate: number): void;
 };
 
-const SAMPLE_RATE = 24_000;
 /** How much speech may wait for a socket that has not opened yet. Generous
  *  next to a burst; the cap only exists so a pipe that never connects cannot
  *  grow without limit. */
 const BUFFER_CAP_SAMPLES = SAMPLE_RATE * 30;
-/** The least audio the server accepts in a commit (100 ms). */
-const MIN_COMMIT_SAMPLES = SAMPLE_RATE / 10;
 /** How long a release waits for the last words before giving up on them. */
 const FINISH_TIMEOUT_MS = 2_500;
 

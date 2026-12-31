@@ -20,7 +20,7 @@
  *   3. mints the device key eagerly at gitIdentity.ts's exact path — instead
  *      of waiting for the first failed fetch — so the grant can happen before
  *      any session runs there,
- *   4. mirrors the laptop's user.name/user.email (+ push.autoSetupRemote) into
+ *   4. mirrors the person's user.name/user.email (+ push.autoSetupRemote) into
  *      the host's ~/.gitconfig, or writes the `codecast <codecast@local>`
  *      placeholder when there is nothing to mirror (never git's auto identity,
  *      which leaks the box's internal hostname through every commit),
@@ -76,6 +76,8 @@ export const SSH_CONFIG_BLOCK_START = "# >>> codecast git >>>";
 export const SSH_CONFIG_BLOCK_END = "# <<< codecast git <<<";
 export const PLACEHOLDER_NAME = "codecast";
 export const PLACEHOLDER_EMAIL = "codecast@local";
+/** What a commit goes out under for a person who hides their address and has a GitHub login (shared contracts/teamHosts). */
+const NOREPLY_SUFFIX = "@users.noreply.github.com";
 
 // ---------------------------------------------------------------------------
 // Origin parsing
@@ -109,21 +111,37 @@ export function parseIdentityOverride(value: string | undefined): { name?: strin
 }
 
 /**
- * The identity a commit on the host should carry: the explicit override,
- * else the repo being prepared (so an `includeIf gitdir:` profile resolves),
- * else the laptop's global config. Either half may be missing.
+ * One identity key as git resolves it in `localGitRoot`, with the checkout's
+ * own value (its .git/config) kept apart from the person's. Asking inside the
+ * checkout is what makes an `includeIf gitdir:` profile in the global config
+ * resolve; git reports that profile's values with the global scope.
  */
-export function laptopIdentity(localGitRoot?: string, override?: string): { name?: string; email?: string } {
+function laptopConfig(key: string, localGitRoot?: string): { person?: string; checkout?: string } {
+  const found: { person?: string; checkout?: string } = {};
+  const out = gitOut([...(localGitRoot ? ["-C", localGitRoot] : []), "config", "--show-scope", "--get-all", key]);
+  for (const line of out?.split("\n") ?? []) {
+    const [scope, value] = line.split("\t", 2);
+    if (value) found[scope === "local" || scope === "worktree" ? "checkout" : "person"] = value; // git's last value wins
+  }
+  return found;
+}
+
+/**
+ * The identity commits on the host should carry: the explicit override, else
+ * the person's own config. Either half may be missing, and the host script
+ * then keeps the host's. What one checkout sets for itself is no guide to the
+ * whole host (a test can leave its fixture identity there), so it never fills
+ * a half: it counts only as a complete pair where the person has neither half,
+ * and `fromCheckout` then says so.
+ */
+export function laptopIdentity(localGitRoot?: string, override?: string): { name?: string; email?: string; fromCheckout: boolean } {
   const o = parseIdentityOverride(override);
-  if (o.name && o.email) return o;
-  const fromRepo = localGitRoot
-    ? { name: gitOut(["-C", localGitRoot, "config", "--get", "user.name"]), email: gitOut(["-C", localGitRoot, "config", "--get", "user.email"]) }
-    : { name: undefined, email: undefined };
-  const fromGlobal = { name: gitOut(["config", "--global", "--get", "user.name"]), email: gitOut(["config", "--global", "--get", "user.email"]) };
-  return {
-    name: o.name ?? fromRepo.name ?? fromGlobal.name,
-    email: o.email ?? fromRepo.email ?? fromGlobal.email,
-  };
+  const names = laptopConfig("user.name", localGitRoot);
+  const emails = laptopConfig("user.email", localGitRoot);
+  const name = o.name ?? names.person;
+  const email = o.email ?? emails.person;
+  if (!name && !email && localGitRoot && names.checkout && emails.checkout) return { name: names.checkout, email: emails.checkout, fromCheckout: true };
+  return { name, email, fromCheckout: false };
 }
 
 /**
@@ -165,6 +183,8 @@ export interface HostGitScriptOptions {
   lockWaitSeconds?: number;
   /** Write `identity` only where ~/.gitconfig has no user.email of its own (none, or the placeholder). */
   keepExistingIdentity?: boolean;
+  /** With keepExistingIdentity: an existing email equal to this one is replaced anyway (an identity written from the account's address before it was hidden). */
+  replaceEmail?: string;
   /** Keep ssh's default keys (~/.ssh/id_*) offered beside the device key, for a user whose own key already works. */
   keepDefaultKeys?: boolean;
 }
@@ -187,8 +207,10 @@ export const CREDENTIAL_USE_PATH_KEY = "credential.https://github.com.useHttpPat
  * up rather than replacing its own.
  */
 export const CREDENTIAL_HELPER_PATTERN = `^!.*cast ${CREDENTIAL_HELPER_VERB}$`;
-/** An askPass that answers nothing, so a credential prompt fails instead of blocking. */
-export const NO_ASKPASS = "/bin/true";
+/** An askPass that answers nothing, so a credential prompt fails instead of blocking. Linux and macOS both have it here. */
+export const NO_ASKPASS = "/usr/bin/true";
+/** What this script wrote before. macOS has no such file, so git there fell through to a prompt in the pane. */
+const OLD_NO_ASKPASS = "/bin/true";
 
 /** The keys ssh offers when no IdentityFile is configured; naming one IdentityFile drops them all. */
 export const SSH_DEFAULT_KEYS = ["~/.ssh/id_ed25519", "~/.ssh/id_ecdsa", "~/.ssh/id_rsa"] as const;
@@ -226,8 +248,8 @@ export function hostGitScript(opts: HostGitScriptOptions): string {
   if (opts.repoPath) assertSafe(opts.repoPath, "repo path", /^\/[^\n\r\0]*$/);
   if (opts.origin) assertSafe(opts.origin, "origin", /^[^\s\0-][^\n\r\0]*$/);
   if (opts.appOrigin) assertSafe(opts.appOrigin, "app origin", /^https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9._\/-]+$/);
-  const name = opts.identity?.name && opts.identity?.email ? opts.identity.name : "";
-  const email = opts.identity?.name && opts.identity?.email ? opts.identity.email : "";
+  const name = opts.identity?.name ?? "";
+  const email = opts.identity?.email ?? "";
   // awk -v processes \n escapes, so the block travels as one -v value.
   const blockFor = (yes: boolean) => sshConfigBlock(opts.sshHost, yes, opts.keepDefaultKeys === true).split("\n").join("\\n");
   const kh = opts.knownHostLines.length ? opts.knownHostLines.join("\n") + "\n" : "";
@@ -243,6 +265,7 @@ GC="$HOME/.gitconfig"
 ID_NAME=${shq(name)}
 ID_EMAIL=${shq(email)}
 KEEP_ID=${opts.keepExistingIdentity ? 1 : 0}
+REPLACE_EMAIL=${shq(opts.replaceEmail ?? "")}
 REPO=${shq(opts.repoPath ?? "")}
 ORIGIN=${shq(opts.origin ?? "")}
 APP_ORIGIN=${shq(opts.appOrigin ?? "")}
@@ -288,21 +311,23 @@ lock_held=0
 while [ "$lock_held" = 0 ]; do
   if ( set -C; printf '{"pid":%s,"token":"%s","at":"%s"}' "$$" "$lock_token" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$LOCK" ) 2>/dev/null; then lock_held=1; break; fi
   # An unreadable lock (a directory, no permission) is judged by its mtime
-  #  like an unparseable one; only a lock that vanished is retried at once.
-  seen=$(cat "$LOCK" 2>/dev/null) || { [ -e "$LOCK" ] || continue; seen=""; }
-  stale=0
-  holder=\${seen#*'"pid":'}
-  holder=\${holder#"\${holder%%[! ]*}"}
-  holder=\${holder%%[!0-9]*}
-  if [ -n "$holder" ]; then
-    kill -0 "$holder" 2>/dev/null || stale=1
-  else
-    lock_mtime=$(stat -c %Y "$LOCK" 2>/dev/null || stat -f %m "$LOCK" 2>/dev/null || echo 0)
-    [ $(( $(date +%s) - lock_mtime )) -gt 5 ] && stale=1
-  fi
-  if [ "$stale" = 1 ]; then
-    [ "$(cat "$LOCK" 2>/dev/null)" = "$seen" ] && rm -f "$LOCK" 2>/dev/null
-    [ -e "$LOCK" ] || continue
+  #  like an unparseable one. With no lock there it was just released, or it
+  #  cannot be made at all (its folder is gone): both wait for the next try, so
+  #  the deadline holds.
+  if seen=$(cat "$LOCK" 2>/dev/null) || [ -e "$LOCK" ]; then
+    stale=0
+    holder=\${seen#*'"pid":'}
+    holder=\${holder#"\${holder%%[! ]*}"}
+    holder=\${holder%%[!0-9]*}
+    if [ -n "$holder" ]; then
+      kill -0 "$holder" 2>/dev/null || stale=1
+    else
+      lock_mtime=$(stat -c %Y "$LOCK" 2>/dev/null || stat -f %m "$LOCK" 2>/dev/null || date +%s)
+      [ $(( $(date +%s) - lock_mtime )) -gt 5 ] && stale=1
+    fi
+    if [ "$stale" = 1 ] && [ "$(cat "$LOCK" 2>/dev/null)" = "$seen" ]; then
+      rm -f "$LOCK" 2>/dev/null && continue
+    fi
   fi
   [ "$(date +%s)" -ge "$lock_deadline" ] && break
   sleep 0.25
@@ -314,11 +339,21 @@ git config --file "$GC" --get-all include.path | grep -Fxq "$HOST_GIT" || git co
 # Either global file counts (~/.gitconfig, else git's XDG one; read by name,
 # since some gits skip the XDG file under --global once ~/.gitconfig exists);
 # an identity is still written to ~/.gitconfig.
+# The address this script wrote last is kept beside it: a GitHub noreply one that it wrote while the person hid their address
+# gives way to theirs once they show it again, and one they set themselves stays.
+wrote_email=$(git config --file "$HOST_GIT" --get codecast.identityEmail 2>/dev/null || true)
+case "$ID_EMAIL" in *${NOREPLY_SUFFIX}|"") ;; *) case "$wrote_email" in *${NOREPLY_SUFFIX}) [ -n "$REPLACE_EMAIL" ] || REPLACE_EMAIL=$wrote_email ;; esac ;; esac
 have_email=$(git config --file "$GC" --get user.email 2>/dev/null || git config --file "\${XDG_CONFIG_HOME:-$HOME/.config}/git/config" --get user.email 2>/dev/null)
-if [ "$KEEP_ID" = 1 ] && [ -n "$have_email" ] && [ "$have_email" != ${shq(PLACEHOLDER_EMAIL)} ]; then
-  :
-elif [ -n "$ID_NAME" ] && [ -n "$ID_EMAIL" ]; then
-  git config --file "$GC" user.name "$ID_NAME" && git config --file "$GC" user.email "$ID_EMAIL" && git config --file "$HOST_GIT" push.autoSetupRemote true && identity=mirrored
+if [ "$KEEP_ID" = 1 ] && [ -n "$have_email" ] && [ "$have_email" != ${shq(PLACEHOLDER_EMAIL)} ] && [ "$have_email" != "$REPLACE_EMAIL" ]; then
+  # An address other than the one written last is the person's own now: the record goes, so a noreply address they set later is not taken for ours.
+  [ "$have_email" = "$wrote_email" ] || git config --file "$HOST_GIT" --unset-all codecast.identityEmail 2>/dev/null || true
+elif [ -n "$ID_NAME" ] || [ -n "$ID_EMAIL" ]; then
+  # A half nobody gave stays the host's own, else the placeholder's.
+  [ -n "$ID_NAME" ] || ID_NAME=$(git config --file "$GC" --get user.name 2>/dev/null || git config --file "\${XDG_CONFIG_HOME:-$HOME/.config}/git/config" --get user.name 2>/dev/null || echo ${shq(PLACEHOLDER_NAME)})
+  [ -n "$ID_EMAIL" ] || ID_EMAIL=\${have_email:-${PLACEHOLDER_EMAIL}}
+  git config --file "$GC" user.name "$ID_NAME" && git config --file "$GC" user.email "$ID_EMAIL" && git config --file "$HOST_GIT" push.autoSetupRemote true && git config --file "$HOST_GIT" codecast.identityEmail "$ID_EMAIL" && identity=mirrored
+  # Commits under the placeholder email are nobody's, whatever the name beside it.
+  [ "$identity" = mirrored ] && [ "$ID_EMAIL" = ${shq(PLACEHOLDER_EMAIL)} ] && identity=placeholder
 elif [ -z "$have_email" ]; then
   git config --file "$GC" user.name ${shq(PLACEHOLDER_NAME)} && git config --file "$GC" user.email ${shq(PLACEHOLDER_EMAIL)} && identity=placeholder
 fi
@@ -340,7 +375,9 @@ git config --file "$GC" ${shq(CREDENTIAL_USE_PATH_KEY)} true 2>/dev/null || true
 # per-url form of this key, so it reaches EVERY https remote on the host, not
 # only github.com: nothing on the box can ask a human for a password after
 # this, which is what we want on a machine with no human at it.
-[ -n "$(git config --file "$GC" --includes --get core.askPass 2>/dev/null)" ] || git config --file "$HOST_GIT" core.askPass ${shq(NO_ASKPASS)} 2>/dev/null || true
+case "$(git config --file "$GC" --includes --get core.askPass 2>/dev/null)" in
+  ""|${OLD_NO_ASKPASS}) git config --file "$HOST_GIT" core.askPass ${shq(NO_ASKPASS)} 2>/dev/null || true ;;
+esac
 [ -f "$GC" ] && chmod 600 "$GC"
 if [ "$lock_held" = 1 ] && grep -q "$lock_token" "$LOCK" 2>/dev/null; then rm -f "$LOCK"; fi
 # 5b. gh: a wrapper ahead of the real gh hands it GH_TOKEN from the same
@@ -589,7 +626,8 @@ export function ensureHostGitReady(host: RemoteHost, opts: EnsureHostGitOptions 
   const script = hostGitScript({
     knownHostLines: known.lines,
     sshHost,
-    identity: identity.name && identity.email ? identity : undefined,
+    identity,
+    keepExistingIdentity: identity.fromCheckout,
     keyComment: deviceKeyComment(opts.keyComment ?? `cloud-${host.address}`),
     identitiesOnly: opts.identitiesOnly === true,
     repoPath: opts.repoPath,

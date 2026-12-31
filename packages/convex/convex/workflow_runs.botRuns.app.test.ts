@@ -59,7 +59,7 @@ describe("a team's admins answer for its bot's runs", () => {
   test("an admin of the bot's team cancels the bot's waiting run", async () => {
     const s = await seed();
     await s.as(s.admin).mutation(api.workflow_runs.cancel, { id: s.botWaiting });
-    expect(await s.row(s.botWaiting)).toMatchObject({ status: "failed", fail_reason: "Cancelled by user" });
+    expect(await s.row(s.botWaiting)).toMatchObject({ status: "failed", fail_reason: "Cancelled by user (Admin)" });
   });
 
   test("a member who is not an admin is refused, and the bot's runs stay as they were", async () => {

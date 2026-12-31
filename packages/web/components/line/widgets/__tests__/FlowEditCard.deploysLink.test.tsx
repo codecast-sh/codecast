@@ -9,7 +9,7 @@ mock.module("next/link", () => ({
 let runs: any[] = [];
 let journey: any = null;
 mock.module("../../../../hooks/useSyncWorkflows", () => ({ useSessionFlowRuns: () => runs }));
-mock.module("../../../../hooks/useFlowObject", () => ({ useRunFlow: () => ({ flow: {}, library: {} }), useNamedFlow: () => ({ flow: null, library: {} }) }));
+mock.module("../../../../hooks/useFlowObject", () => ({ useRunFlow: () => ({ flow: {}, library: {} }), useNamedFlow: () => ({ flow: null, library: {} }), useEditBase: () => null, useCardSession: (id: string | null) => id }));
 const realJourney = await import("../../../../lib/ship/journey");
 mock.module("../../../../lib/ship/journey", () => ({ ...realJourney, journeyOf: () => journey }));
 mock.module("../../../ship/Journey", () => ({ JourneyView: () => null }));

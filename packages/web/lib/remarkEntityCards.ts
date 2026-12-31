@@ -1,3 +1,4 @@
+import { callPartDeepHref } from "@codecast/shared/contracts";
 import { parseCallRef, parseReplayRef, replayRefStart } from "@codecast/shared/entities";
 import { parseEntityUrl, CONTEXTUAL_PR_REF_PREFIX, entityTypeFromId, type EntityType } from "./entityLinks";
 
@@ -9,11 +10,11 @@ const CARD_PREFIX = "card:";
  * (`cl-42`, or `cl-42:15-25` the words said then), a replay (`rp-12`, or
  * `rp-12@1:23` the recorded page playing from that second), the rest of Ops
  * (`eg-N` an issue's status, count and last 72 hours, `mw-N` a metric watch's
- * live chart, `src-N` a source, `dp-N` a deploy), and a flow drawn step by
- * step. A run of them on consecutive lines is a live dashboard. A lone task id
+ * live chart, `src-N` a source, `dp-N` a deploy), a flow drawn step by step,
+ * and a code change (`chg-N`, where it stands and what it asks). A run of them on consecutive lines is a live dashboard. A lone task id
  * keeps the inline pill it always had; team chat promotes every type.
  */
-export const ALONE_CARD_TYPES: readonly EntityType[] = ["proposal", "call", "replay", "issue", "metric", "source", "deploy", "flow"];
+export const ALONE_CARD_TYPES: readonly EntityType[] = ["proposal", "call", "replay", "issue", "metric", "source", "deploy", "flow", "change"];
 
 export type EntityCardsOptions = {
   /** Only these types are promoted; every other reference stays a pill. A
@@ -49,6 +50,11 @@ function cardEligible(payload: string, types?: readonly EntityType[]): boolean {
  *  holds no row for it (see EntityIdPill `certain`). */
 export const REF_CERTAIN_ATTR = "data-ref-certain";
 
+/** Set on a link that named a part of a call's recap by URL (`?part=topic-2`):
+ *  the call page path with that part. The reference itself is the whole call,
+ *  so it draws the call's own pill and card, and both open there. */
+export const CALL_PART_ATTR = "data-call-part";
+
 /** The plain text under an mdast node. */
 export function mdastText(node: any): string {
   if (!node) return "";
@@ -75,6 +81,8 @@ function normalizeEntityLinks(node: any) {
     if (child.type === "link") {
       const ref = parseEntityUrl(child.url);
       if (!ref) continue;
+      const part = ref.type === "call" ? callPartDeepHref(child.url, ref.id) : null;
+      if (part) child.data = { ...child.data, hProperties: { ...child.data?.hProperties, [CALL_PART_ATTR]: part } };
       const payload = ref.type === "doc" ? `doc:${ref.id}` : ref.id;
       child.url = `entity://${payload}`;
       child.children = [{ type: "text", value: payload }];

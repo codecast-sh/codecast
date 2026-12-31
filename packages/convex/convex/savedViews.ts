@@ -1,3 +1,4 @@
+import { personNamer } from "./lib/personNaming";
 import { v } from "convex/values";
 import { mutation, query } from "./functions";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -54,15 +55,21 @@ export const webList = query({
     const rows = [...mine, ...shared];
     // Name the author so the rail can say whose view a shared one is.
     const owners = new Map<string, any>();
+    const ownerNames = new Map<string, string>();
+    const namer = personNamer(ctx, userId);
     for (const row of rows) {
       const key = String(row.user_id);
-      if (!owners.has(key)) owners.set(key, await ctx.db.get(row.user_id));
+      if (!owners.has(key)) {
+        const owner = await ctx.db.get(row.user_id);
+        owners.set(key, owner);
+        if (owner) ownerNames.set(key, await namer.name(owner));
+      }
     }
     return rows.map((row: any) => {
       const owner = owners.get(String(row.user_id));
       return {
         ...row,
-        owner_name: owner?.name ?? owner?.email ?? undefined,
+        owner_name: ownerNames.get(String(row.user_id)),
         owner_image: owner?.image ?? undefined,
         is_mine: String(row.user_id) === String(userId),
       };
@@ -145,11 +152,11 @@ export const webUpdate = mutation({
     if (args.color !== undefined) patch.color = args.color;
     if (args.team_id !== undefined) patch.team_id = args.team_id;
 
-    if (args.shared !== undefined) {
-      const teamId = (args.team_id ?? row.team_id) as any;
-      patch.shared =
-        args.shared === true && !!teamId && (await isTeamMember(ctx, userId, teamId));
-    }
+    // A view stays shared only with a team its owner is on, whatever this write names: one who left, or who names a
+    // team they are not in, changes a view of their own.
+    const teamId = (args.team_id ?? row.team_id) as any;
+    if (args.shared ?? row.shared) patch.shared = !!teamId && (await isTeamMember(ctx, userId, teamId));
+    else if (args.shared !== undefined) patch.shared = false;
     await ctx.db.patch(args.id, patch);
     return args.id;
   },

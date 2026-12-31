@@ -79,6 +79,17 @@ describe("computeDaemonHealth", () => {
     });
   });
 
+  it("says why a machine's sync waits, with or without a backlog", () => {
+    const reason = "Syncing waits for the Vault list since Dec 26, 15:12 UTC. Last error: the server did not answer in time.";
+    const input = deviceHealthInput({ device_id: "d", last_seen: NOW - 5000, cloud_agent_blocks: [{ provider: "vault", kind: "access", reason }] });
+    const health = computeDaemonHealth(input, NOW);
+    expect(health).toMatchObject({ kind: "sync_stalled", reason });
+    expect(describeDaemonHealth(health)).toMatchObject({ label: "syncing waits", short: "sync waits" });
+    expect(describeDaemonHealth(health)?.detail).toContain(`${reason} Messages to agents still arrive.`);
+    // Another provider's entry is not a sync hold.
+    expect(computeDaemonHealth(deviceHealthInput({ device_id: "d", last_seen: NOW - 5000, cloud_agent_blocks: [{ provider: "codex", kind: "key_missing", reason: "x" }] }), NOW).kind).toBe("ok");
+  });
+
   it("reads a backlog with recent progress as syncing, not stalled", () => {
     // 904 messages drained in order keep the head old for minutes. The daemon
     // completed an op 20s ago, so the queue is moving: the chip says so in

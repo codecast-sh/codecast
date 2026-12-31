@@ -1,4 +1,4 @@
-// A reviewer read as finished with nothing pinned and no verdict on its task has left no verdict, and its station
+// A reviewer read as finished with nothing pinned and no verdict has left no verdict, and its station
 // routes on one (runner.ts waitOnStation). One read so in the middle of a tool call (ct-102683's reviewer settled two
 // minutes into a test run it waited on, its last message a Bash call, and its run stopped "no review") or stopped on a
 // question nobody here answers is asked once to finish. It has until it takes that ask and settles again, or the
@@ -8,6 +8,7 @@
 // that took over the wait asks nothing the last one already asked.
 import { CONTINUE_BANNER_KINDS } from "@codecast/shared/contracts";
 import { c } from "../colors.js";
+import { readVerdict, runRefOf, type RunIdentity } from "./runChange.js";
 
 type Call = (route: string, body: Record<string, any>) => Promise<any>;
 
@@ -19,19 +20,29 @@ export const VERDICT_ASK_GRACE_MS = 10 * 60_000;
 /** The one ask a reviewer's wait makes: when, and the transcript's length then. */
 export type VerdictAsk = { at: number; count: number } | null;
 
+/** Whether the run's task (or the run itself, runChange.ts) holds a verdict `by` this reviewer recorded since `since` (one that names no author counts), or
+ *  null when it could not be read. */
+export async function leftVerdict(call: Call, run: RunIdentity, since: number, by: string): Promise<boolean | null> {
+  if (!runRefOf(run)) return false;
+  const held = await readVerdict(call, run);
+  if (!held) return null;
+  const verdict = held.review_verdict;
+  return !!verdict && (verdict.at ?? 0) >= since && (!verdict.by_conversation_id || verdict.by_conversation_id === by);
+}
+
 /**
  * Whether a reviewer's settled read is held: it pinned nothing and recorded no verdict on the task since `since` (when
  * its hand started), and it is asked now (the first such read) or has not taken the ask within the grace. `state.ask`
  * keeps the ask; `runId` keys its client_id.
  */
-export async function holdForVerdict(call: Call, state: { ask: VerdictAsk }, o: {
-  row: { message_count?: number; is_killed?: boolean; blocked_on?: string | null }; pinned: { status?: string } | null; taskId?: string; since: number;
-  to: string; from?: string; shortId: string; runId?: string; graceMs?: number;
+export async function holdForVerdict(call: Call, state: { ask: VerdictAsk }, o: RunIdentity & {
+  row: { message_count?: number; is_killed?: boolean; blocked_on?: string | null }; pinned: { status?: string } | null; since: number;
+  to: string; from?: string; shortId: string; graceMs?: number;
 }): Promise<boolean> {
   const count = o.row.message_count ?? 0;
   if (o.row.is_killed || count === 0 || o.pinned?.status) return false;
   if (o.row.blocked_on && !CONTINUE_BANNER_KINDS.includes(o.row.blocked_on)) return false;
-  if (o.taskId && ((await call("/cli/work/get", { short_id: o.taskId }))?.review_verdict?.at ?? 0) >= o.since) return false;
+  if (await leftVerdict(call, o, o.since, o.to)) return false;
   if (!state.ask) {
     state.ask = { at: Date.now(), count };
     console.log(`${c.yellow}  ${o.shortId}: read as finished with no verdict; asking it once to finish the review${c.reset}`);

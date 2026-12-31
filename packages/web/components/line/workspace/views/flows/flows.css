@@ -19,7 +19,6 @@
 .flv-head { display: flex; align-items: baseline; gap: 10px; }
 .flv-head h1 { margin: 0; font-size: var(--lw-fs-xl); font-weight: 700; color: var(--lw-ink); letter-spacing: -.01em; }
 .flv-where { font-size: var(--lw-fs-xs); color: var(--lw-ink-3); }
-.flv-desc { margin: -4px 0 0; font-size: var(--lw-fs-base); color: var(--lw-ink-2); }
 .flv-diagram .fd { padding: 18px 16px 14px; }
 .flv-facts { display: flex; flex-wrap: wrap; gap: 8px 24px; }
 .flv-fact { display: inline-flex; align-items: center; gap: 8px; }
@@ -116,6 +115,8 @@ a.flo-count:hover { border-color: var(--lw-ink-3); }
 .fll-row .flv-row-name { display: inline-flex; align-items: baseline; gap: 8px; }
 .fll-tag { font-size: var(--lw-fs-2xs); font-weight: 600; padding: 0 6px; border-radius: 999px; border: 1px solid var(--lw-rule); color: var(--lw-ink-3); }
 .fll-tag[data-tag="spine"] { color: var(--sol-green); border-color: color-mix(in srgb, var(--sol-green) 45%, transparent); }
+.flv-row:not(.fll-row) .fll-tag { margin-left: 8px; }
+.fll-tag[data-tag="repo"] { font-weight: 500; font-family: var(--font-mono, monospace); max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fll-tag[data-tag="default"] { color: var(--sol-blue); border-color: color-mix(in srgb, var(--sol-blue) 45%, transparent); }
 .fll-changes { grid-column: 1; display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
 .fll-ch { display: inline-flex; align-items: baseline; gap: 5px; font-size: var(--lw-fs-2xs); padding: 1px 7px; border-radius: 6px; background: var(--lw-card-2); color: var(--lw-ink-2); }
@@ -157,7 +158,7 @@ a.flo-count:hover { border-color: var(--lw-ink-3); }
   .flv-list .flv-back { padding-left: 0; flex: none; margin-right: 4px; }
   .flv-list .flv-row { display: inline-flex; align-items: center; gap: 6px; width: auto; padding: 4px 10px; border: 1px solid var(--lw-rule-2); border-radius: 999px; }
   .flv-list .flv-row[aria-current="true"] { border-color: var(--lw-ink-3); background: var(--lw-card); }
-  .flv-list .flv-row-path, .flv-list .fll-changes, .flv-list .flv-row-n span, .flv-list .fll-tag { display: none; }
+  .flv-list .flv-row-path, .flv-list .fll-changes, .flv-list .flv-row-n span, .flv-list .fll-tag:not([data-tag="repo"]) { display: none; }
   .flv-list .flv-row-n { flex-direction: row; }
 }
 /* Narrower still: the steps drop their kind icons (their names stay) and their routes stack, so the flow stays whole. */

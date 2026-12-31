@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { parseFailures } from "@codecast/shared/contracts/ciFailures";
-import { parseDeadline } from "./ciStation.js";
+import { jobFailures, parseFailures } from "@codecast/shared/contracts/ciFailures";
+import { onMain, parseDeadline } from "./ciStation.js";
 import { BUN_LOG, BUN_TEST, STEP_END, bunLogBody, VITE_LOG, tests } from "./ciStation.testkit.js";
 
 describe("parseFailures", () => {
@@ -76,6 +76,55 @@ ${STEP_END()}`;
     expect(parseFailures("test-unit", log).map((f) => [f.test, f.file, f.assertion])).toEqual([
       ["ledger > totals > adds up", "tests/unit/ledger.test.ts", "expect(received).toBe(expected)"],
     ]);
+  });
+
+  describe("a step that reruns a file", () => {
+    const t = "2026-12-26T10:00:00.0Z";
+    const FILE = "tests/integration/purge.test.ts";
+    const bunRun = (...results: string[]) =>
+      ["bun test v1.4.4 (abc)", `##[group]${FILE}:`, ...results.map((r) => `(${r}) purge > reads once [4.00ms]`), "##[endgroup]", ` ${results.filter((r) => r === "fail").length} fail`];
+    const read = (...lines: string[]) => parseFailures("test-unit", `${lines.map((l) => `${t} ${l}`).join("\n")}\n${STEP_END()}`).map((f) => [f.test, f.file]);
+
+    test("a test that passes on the retry is no failure, and the file that broke the step is named", () => {
+      expect(read(...bunRun("fail"), "==> failures, retry 1/3...", ...bunRun("pass"), "ERROR: units failed (exit 1):", "136:FAIL tests/unit/spill.test.ts", "    time shared 0 tests/unit/other.test.ts"))
+        .toEqual([[null, "tests/unit/spill.test.ts"]]);
+    });
+
+    test("a test that fails every try is one failure, and so is one that fails again after a pass", () => {
+      expect(read(...bunRun("fail"), ...bunRun("fail"))).toEqual([["purge > reads once", FILE]]);
+      expect(read(...bunRun("fail"), ...bunRun("pass"), ...bunRun("fail"))).toEqual([["purge > reads once", FILE]]);
+    });
+
+    test("a pass in the same run is another test of that name and clears nothing", () => {
+      expect(read(...bunRun("fail", "pass"))).toEqual([["purge > reads once", FILE]]);
+    });
+
+    test("a step whose every named failure passed later is still red, with its tail", () => {
+      expect(read(...bunRun("fail"), ...bunRun("pass"), "fatal: coverage below the floor")).toEqual([[null, null]]);
+    });
+
+    describe("a file listed with no failed test", () => {
+      const SPILL = "tests/unit/spill.test.ts";
+      const named = (...under: string[]) => jobFailures("test-unit", `${[`FAIL ${SPILL}`, ...under].map((l) => `${t} ${l}`).join("\n")}\n${STEP_END()}`);
+      const mainHas = (main: string[], change: string[]) => onMain({ failed: true, failures: named(...main) }, named(...change)[0]!);
+
+      test("is main's only when main's file failed the same way", () => {
+        expect(mainHas(["error: DATABASE_URL missing"], ["error: Cannot find module './gone'"])).toBe(false);
+        expect(mainHas(["error: timed out after 4.1s"], ["error: timed out after 5.3s"])).toBe(true);
+      });
+
+      test("keeps only its own lines, so the order of the files listed after it changes nothing", () => {
+        const others = ["    time shared 0 tests/unit/a.test.ts", "    time shared 0 tests/unit/b.test.ts"];
+        const own = ["error: gone", `    at /work/app/${SPILL}:12:3`];
+        expect(named(...own, ...others)[0]!.failure.excerpt).toBe([`FAIL ${SPILL}`, ...own].join("\n"));
+        expect(mainHas(["error: gone", ...others], ["error: gone", ...[...others].reverse()])).toBe(true);
+      });
+
+      test("is the same failure whether another file or the runner's summary follows it", () => {
+        const summary = ["", "─".repeat(60), " 179 pass  0 skip  0 fail", " Ran 25 test files", "", " Failed files:", `   ${SPILL}`];
+        expect(mainHas(["error: gone", "", "FAIL tests/unit/a.test.ts", "error: a"], ["error: gone", ...summary])).toBe(true);
+      });
+    });
   });
 
   test("more failures than the log names is a failure with no test", () => {

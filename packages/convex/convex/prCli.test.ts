@@ -380,6 +380,15 @@ describe("the shepherd binding", () => {
     expect(retired).toHaveLength(1);
   });
 
+  test("an owner with no linked GitHub account is named, and only then", async () => {
+    const seed = await tables();
+    const linked = await call(shepherd, await ctx(), { api_token: TOKEN, number: 42, action: "on", bind_session: "jx7mine" });
+    expect(linked.pull_request.shepherd.owner_unlinked).toBe(false);
+    const unlinked = await ctx({ users: seed.users.map((u: any) => (u._id === MEMBER ? { ...u, github_username: undefined } : u)) });
+    const on = await call(shepherd, unlinked, { api_token: TOKEN, number: 42, action: "on", bind_session: "jx7mine" });
+    expect(on.pull_request.shepherd.owner_unlinked).toBe(true);
+  });
+
   test("status reads without writing", async () => {
     const testCtx = await ctx();
     const result = await call(shepherd, testCtx, { api_token: TOKEN, number: 42, action: "status" });
@@ -518,6 +527,17 @@ describe("naming a thread", () => {
   test("the file and line it sits on", async () => {
     expect((await find("src/auth.ts:12")).comment_id).toBe(C1);
     expect((await find("src/auth.ts:40")).comment_id).toBe(C3);
+  });
+
+  // Ids made close together can end alike. Either thread is named by its whole id.
+  test("a short id two threads share names neither", async () => {
+    const twin = "p17ddddddddddddddddddddd" + C1.slice(-8);
+    const row = (_id: string, line_number: number) => ({ _id, pull_request_id: "pr_1", content: "x", file_path: "a.ts", line_number, resolved: false, created_at: line_number });
+    const at = async (selector: string) => call(findComment, await ctx({ review_comments: [row(C1, 1), row(twin, 2)] }), { api_token: TOKEN, number: 42, selector });
+    const result = await at(C1.slice(-8));
+    expect(result.comment_id).toBeNull();
+    expect(result.matches.map((m: any) => m.short_id)).toEqual([C1, twin]);
+    expect((await at(twin)).comment_id).toBe(twin);
   });
 
   // Two open threads share src/auth.ts, so the file alone cannot mean one.

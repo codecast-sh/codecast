@@ -14,18 +14,15 @@ export default function ForgotPasswordPage() {
               Check your email
             </h1>
             <p className="text-sol-text-muted mt-2 text-sm">
-              We sent a reset code to {email}
+              We sent a reset link to {email}
             </p>
           </div>
 
           <div className="bg-sol-bg-alt/50 backdrop-blur border border-sol-border rounded-xl p-8 shadow-2xl text-center">
             <p className="text-sol-text-muted mb-6">
-              Enter the code from your email to reset your password.
+              Open it to choose a new password. It expires in 15 minutes.
             </p>
-            <Button asChild variant="amber" size="lg" className="w-full">
-              <Link href={`/reset-password?email=${encodeURIComponent(email)}`}>Enter Reset Code</Link>
-            </Button>
-            <p className="mt-6 text-sm text-sol-text-muted">
+            <p className="text-sm text-sol-text-muted">
               Didn&apos;t receive the email?{" "}
               <button
                 onClick={again}
@@ -48,7 +45,7 @@ export default function ForgotPasswordPage() {
             Forgot password?
           </h1>
           <p className="text-sol-text-muted mt-2 text-sm">
-            Enter your email and we&apos;ll send you a reset code
+            Enter your email and we&apos;ll send you a reset link
           </p>
         </div>
 
@@ -89,7 +86,7 @@ export default function ForgotPasswordPage() {
             disabled={loading}
             className="mt-6 w-full"
           >
-            {loading ? "Sending..." : "Send Reset Code"}
+            {loading ? "Sending..." : "Send Reset Link"}
           </Button>
 
           <p className="mt-6 text-center text-sm text-sol-text-muted">

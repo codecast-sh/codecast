@@ -14,7 +14,7 @@ import { policyTeamOf } from "@codecast/shared/contracts";
 import { ShareControl } from "../../../components/ShareControl";
 import { TaskHeadSessionControl } from "../../../components/tasks/TaskSessionAction";
 import { WatchButton } from "../../../components/WatchButton";
-import { IssueLink } from "../../../components/tasks/IssueLink";
+import { TaskIssueLink } from "../../../components/tasks/IssueLink";
 import { CallListFeeder, TaskCallChip } from "../../../components/tasks/TaskCallChip";
 import { TaskCostFact } from "../../../components/tasks/TaskCostFact";
 import { useTaskCost } from "../../../hooks/useTaskCost";
@@ -101,7 +101,7 @@ export function TaskHeadIdRow({ data, teamInfo, taskProject, taskTeamId, isInlin
               >
                 {data.short_id}
               </button>
-              {data.external && <IssueLink external={data.external} size="sm" />}
+              {data.external && <TaskIssueLink external={data.external} size="sm" />}
               {teamInfo && (
                 <span className="px-1.5 py-0.5 rounded bg-sol-cyan/10 text-sol-cyan border border-sol-cyan/20 text-meta truncate min-w-0">{teamInfo.name}</span>
               )}
@@ -212,7 +212,7 @@ function PriorityFact({ row }: { row: NonNullable<ReturnType<typeof useTaskPrior
 }
 
 /** Modern: the shared page header, pinned above the task's body. */
-export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close, status, edit }: HeadFacts & { status: TaskStatusLook; edit: TaskTitleEdit }) {
+export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close, status, edit, carrier }: HeadFacts & { status: TaskStatusLook; edit: TaskTitleEdit; /** Its change heads the page: the task says its id, and keeps its name in its record. */ carrier?: boolean }) {
   const StatusIcon = status.icon;
   const cost = useTaskCost(data.short_id, data.workspace);
   const linked = useTaskPriority(data);
@@ -223,13 +223,13 @@ export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isIn
       // Inside a reveal band the band's strip names and shares it (globals.css).
       data-page-head
       data-task-head
-      title={data.title}
+      title={carrier ? data.short_id : data.title}
       // The peek beside a list is part of the list's page: the list owns the way out.
       back={isInline ? false : undefined}
       crumbs={isInline ? null : undefined}
       titleLine
       glyph={<StatusIcon className={`size-4 ${status.color}`} />}
-      titleNode={edit.editing ? (
+      titleNode={carrier ? undefined : edit.editing ? (
         <input
           ref={edit.inputRef}
           value={edit.draft}
@@ -247,7 +247,7 @@ export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isIn
           {data.title}
         </h1>
       )}
-      status={
+      status={carrier ? undefined :
         <button
           type="button"
           onClick={() => { copyToClipboard(data.short_id); toast.success("Task ID copied"); }}
@@ -276,7 +276,7 @@ export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isIn
       {facts ? (
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-sol-text-dim">
           {linked && <PriorityFact row={linked} />}
-          {data.external && <IssueLink external={data.external} size="sm" />}
+          {data.external && <TaskIssueLink external={data.external} size="sm" />}
           {teamInfo && <span className={`${FACT} bg-sol-cyan/10 text-sol-cyan`}>{teamInfo.name}</span>}
           {taskProject && (
             <Link href={`/projects/${taskProject._id}`} className={`${FACT} bg-sol-bg-alt text-sol-text-muted no-underline hover:text-sol-text`} title={`Open project: ${taskProject.title}`}>

@@ -6,17 +6,23 @@
 // included, with the app's Developer ID, hardened runtime and a timestamp,
 // which is what notarization needs; install.js re-seals each copy ad hoc.
 //
-// build.sh is a no-op when the binary is newer than its sources. Other
-// platforms skip: the shim is macOS-only.
+// It builds the microphone-use helper the same way (micwatch/build.sh, shipped
+// at Contents/Resources/micwatch/CodecastMicUsers, which main.js runs on the
+// meeting-detection tick).
+//
+// Each build.sh is a no-op when its binary is newer than its sources. Other
+// platforms skip: both are macOS-only.
 const { execFileSync } = require("node:child_process");
 const path = require("node:path");
 
 const BUILD = path.join(__dirname, "..", "appshim", "build.sh");
 const BINARY = path.join(__dirname, "..", "appshim", "build", "CodecastAppShim");
+const MIC_BUILD = path.join(__dirname, "..", "micwatch", "build.sh");
 
 async function beforePack(context) {
   if (context && context.electronPlatformName && context.electronPlatformName !== "darwin") return;
   execFileSync(BUILD, { stdio: "inherit" });
+  execFileSync(MIC_BUILD, { stdio: "inherit" });
 }
 
 module.exports = beforePack;
