@@ -110,6 +110,40 @@ test("with no asker, role or task an old card goes to its person at once", async
   }
 });
 
+test("a role that drops its task keeps the card from its person, for good, with nothing withdrawn", async () => {
+  // Asked whether an old card is still needed, and asked to fix a newer one its readers refused.
+  for (const stale of [true, false]) {
+    const w = stale ? await old({ role: true, asker: DEAD, paused: true }) : await world({ role: true, asker: DEAD, reader: DEAD, checks: revised, paused: true });
+    expect(await w.step()).toBe(stale ? "stale" : "tell");
+    // The run wakes a stopped asker, so it is asked first.
+    await (stale ? askedEarlier(w, STALE_ASKER_MS) : w.later(3 * HOUR));
+    expect(await w.step()).toBe(stale ? "stale" : "tell");
+    const task = (await w.all("tasks")).find((t) => t.labels?.includes("stuck-card"));
+    expect(task.description).toContain("set this task to dropped");
+    expect(task.description).toContain("withdrawing the card can end that run");
+    const before = await w.get(w.card);
+    await w.patch(task._id, { status: "dropped" });
+    const past = (r: any) => r && { ...r, at: r.at - 30 * 24 * HOUR };
+    await w.patch(w.card, { read_rescue: { ...before.read_rescue, stale: past(before.read_rescue.stale), told: past(before.read_rescue.told) } });
+    expect((await w.sweep(true))[0].step).toBe("wait: its role says it is no longer needed");
+    expect(await w.step()).toBe("wait");
+    const after = await w.get(w.card);
+    expect([after.status, after.unpassed, after.readers]).toEqual(["checking", undefined, before.readers]);
+    expect((await w.get(after.workflow_run_id)).status).toBe("paused");
+    // Taken back, the card goes on.
+    await w.patch(task._id, { status: "open" });
+    expect(await w.step()).toBe("show");
+  }
+});
+
+test("only a card a run waits on carries the warning", async () => {
+  for (const paused of [true, false]) {
+    const w = await old({ paused });
+    await w.step();
+    expect((await w.sentTo(w.asker))[0].includes("can end that run")).toBe(paused);
+  }
+});
+
 test("a role that leaves its task open for a day does not hold the card", async () => {
   const w = await old({ role: true, asker: DEAD });
   const before = await seats(w);
