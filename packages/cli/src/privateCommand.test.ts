@@ -36,24 +36,25 @@ describe("cast private --list", () => {
 });
 
 const checked = (over: Partial<PrivateCheck> = {}): PrivateCheck =>
-  ({ conversation_id: "jx7mine0000", session_id: "uuid", title: "Pay review", marked: true, team: "none", link: false, people: 0, ...over });
+  ({ ref: "jx7mine", session_id: "uuid", title: "Pay review", marked: true, team: "none", link: false, message_links: 0, people: 0, ...over });
 
 describe("cast private --check", () => {
   test("is private only when marked, unseen by the team and without a share link", () => {
     expect(formatPrivateCheck(checked())).toEqual(["Private: jx7mine  Pay review"]);
     expect(formatPrivateCheck(checked({ people: 1 }))).toEqual(["Private: jx7mine  Pay review", "  1 other person was let in by name"]);
-    for (const over of [{ team: "content" }, { team: "summary" }, { link: true }, { marked: false }] as Partial<PrivateCheck>[]) {
+    for (const over of [{ team: "content" }, { team: "summary" }, { link: true }, { message_links: 1 }, { marked: false }] as Partial<PrivateCheck>[]) {
       expect(isPrivate(checked(over))).toBe(false);
       expect(formatPrivateCheck(checked(over))).toHaveLength(2);
       expect(formatPrivateCheck(checked(over))[0]).toBe("Not private: jx7mine  Pay review");
     }
+    expect(formatPrivateCheck(checked({ message_links: 2 }))[1]).toBe("  anyone with one of its 2 message links can read those messages");
   });
 
   test("names the session given either way, else the current one", () => {
     expect(checkedRef("jx7a", undefined, () => "me")).toBe("jx7a");
     expect(checkedRef(true, "jx7b", () => "me")).toBe("jx7b");
     expect(checkedRef(true, undefined, () => "me")).toBe("me");
-    expect(checkedRef(true, undefined, () => null)).toBeNull();
+    expect(checkedRef(true, undefined, () => undefined)).toBeUndefined();
   });
 });
 
@@ -84,7 +85,7 @@ describe("the command against a server", () => {
 
   const run = async (...argv: string[]) => {
     const program = new Command();
-    registerPrivateCommand(program, { readConfig: () => ({ convex_url: `http://127.0.0.1:${http.port}`, auth_token: "tok" }), detectCurrentSessionId: () => "current" } as any);
+    registerPrivateCommand(program, { readConfig: () => ({ convex_url: `http://127.0.0.1:${http.port}`, auth_token: "tok" }), flow: { callingSession: () => "current" }, detectCurrentSessionId: () => "a guess" } as any);
     process.exitCode = 0;
     try { await program.parseAsync(["node", "cast", "private", ...argv]); }
     catch (err) { return Number(/^exit (\d)$/.exec((err as Error).message)?.[1] ?? NaN); }
@@ -99,6 +100,9 @@ describe("the command against a server", () => {
     expect(await run("jx7a", "--check")).toBe(1);
     answer = () => null;
     expect(await run("--check", "jx7a")).toBe(2);
+    answer = () => ({ ambiguous: "jx7a names 2 of your sessions" });
+    expect(await run("--check", "jx7a")).toBe(2);
+    expect(out.at(-1)).toBe("Could not tell: jx7a names 2 of your sessions");
     answer = () => { throw new Error("no room"); };
     expect(await run("--check", "jx7a")).toBe(2);
     expect(out.at(-1)).toBe("Could not check the session: no room");
