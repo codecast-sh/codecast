@@ -223,6 +223,10 @@ describe("placeConversation — fenced by the park's token", () => {
     row = await again.get("conv_1");
     expect(row).toMatchObject({ owner_device_id: "box", cloud_machine_default: true });
 
+    const pooled = fixture({ ...failed, cloud_machine_default: "pool" });
+    await resumeConversationSession({ db: pooled } as any, user, "conv_1" as any);
+    expect((await pooled.get("conv_1")).cloud_machine_default).toBe("pool");
+
     const wrong = fixture(failed);
     await expect(resumeConversationSession({ db: wrong } as any, user, "conv_1" as any, { deviceId: "laptop" })).rejects.toThrow("Not a cloud host you own");
   });

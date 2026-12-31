@@ -235,9 +235,11 @@ export function machinePools<T extends DeviceNameSource & { device_id: string; r
     into.machines.push(d);
     pools.set(key, into);
   }
+  // A pool keeps its key when a team is chosen for it, so its open row stays open.
+  const keyOf = (p: MachinePool<T>) => ([...pools.values()].filter((x) => x.name === p.name).length > 1 ? p.key : p.name);
   const byName = (a: T, b: T) => deviceDisplayName(a).localeCompare(deviceDisplayName(b), undefined, { numeric: true }) || compareMachineChips(a, b);
   return {
     computers: computers.sort(byName),
-    pools: [...pools.values()].map((p) => ({ ...p, machines: p.machines.sort(byName) })).sort((a, b) => a.name.localeCompare(b.name)),
+    pools: [...pools.values()].map((p) => ({ ...p, key: keyOf(p), machines: p.machines.sort(byName) })).sort((a, b) => a.name.localeCompare(b.name)),
   };
 }

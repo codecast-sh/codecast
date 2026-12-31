@@ -58,11 +58,11 @@ export function cloudStartArgs(args: { conversation_id: string; cloud_device_id?
  * Why a placement stays on the host it was given, or undefined when it may go
  * to another. A machine someone named is binding, and one the server says
  * nothing about counts as named. A default may move, but uncommitted changes
- * go only to a machine somebody chose.
+ * go only to a machine somebody chose: that one, or any in the pool they picked.
  */
-export function placementStays(machineDefault: boolean, startFrom: CloudStartFrom, seedCwd: string): "named" | "changes" | undefined {
+export function placementStays(machineDefault: boolean, startFrom: CloudStartFrom, seedCwd: string, poolPicked = false): "named" | "changes" | undefined {
   if (!machineDefault) return "named";
-  return startFrom === "checkout" && hasUncommittedChanges(seedCwd) ? "changes" : undefined;
+  return !poolPicked && startFrom === "checkout" && hasUncommittedChanges(seedCwd) ? "changes" : undefined;
 }
 
 /** Whether a checkout holds changes no commit has. One git cannot read counts as changed: nothing moves on a guess. */
@@ -387,7 +387,7 @@ export function registerCloudCommand(program: Command): void {
       progress.step("host");
       const askedHost = hostPick.hostArg;
       progress.host(askedHost ?? "cloud host", parkedDevice);
-      const stay = mode === "shared" ? undefined : placementStays(target.machine_default === true, startFrom, seedCwd);
+      const stay = mode === "shared" ? undefined : placementStays(target.machine_default === true, startFrom, seedCwd, target.pool_picked === true);
       // A held machine (kept for its records, switched off) gives and takes no
       // session or checkout, this one included, so that is asked before a host is woken, once it is chosen
       // and once it is reached; the placement itself asks last.

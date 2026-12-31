@@ -365,7 +365,7 @@ export async function resumeConversationSession(
   if (conversation.cloud_placement === "pending" && conversation.cloud_placement_failed_at && conversation.owner_device_id) {
     const picked = opts.deviceId ? await resolveCloudDevice(ctx, conversation.user_id, opts.deviceId, conversation) : null;
     await parkOnCloudHost(ctx, conversation.user_id, conversation, picked?.device_id ?? conversation.owner_device_id, {
-      force: true, leaveOut: opts.leaveOut, machineDefault: !picked && !!conversation.cloud_machine_default,
+      force: true, leaveOut: opts.leaveOut, machineDefault: !picked && conversation.cloud_machine_default,
     });
     return { reparked: true };
   }

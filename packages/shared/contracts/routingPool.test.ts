@@ -40,3 +40,9 @@ test("a pooled session stays in its team's pool; any other never enters another 
   // Named for another team's session: allowed there, and its fallback stays off team a's machines.
   expect(placementScope(rows, "w1", "b")).toMatchObject({ pool: null, eligible: ["b1", "free"] });
 });
+
+test("a CLI release that puts every machine below the minimum version leaves the pool whole", () => {
+  const behind = [member("one"), member("two")].map((d) => ({ ...d, update_required: true }));
+  expect(poolChoices(behind)[0]!.members).toHaveLength(2);
+  expect(placementScope(behind, "one", "a").eligible).toEqual(["one", "two"]);
+});
