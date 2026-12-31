@@ -17,6 +17,7 @@ import type { AreaChange } from "@codecast/shared/contracts/orgAreas";
 import { type RoleEventSpec, ROLE_NEEDS_INPUT_SPEC, findRoleEventTrigger, roleMachineAway } from "./orgRoutine";
 import { reachableRole, enqueuePendingMessage } from "../pendingMessages";
 import { runnerDeviceOf } from "./runnerDevice";
+import { standingSessionOf } from "./sessionTell";
 import { isSpawnedWorker } from "./workerSettleTrigger";
 import type { PendingEvent } from "./eventFilterValidator";
 import { notPriorityCard } from "./priorityCardAccess";
@@ -208,6 +209,17 @@ export const waitEpisode = (conv: Doc<"conversations">) => `${conv.message_count
  *  up what a person must decide, but its session can stop on a usage limit or
  *  a dead sign-in, or read the ask and leave it, and then nobody hears it. */
 export const ROLE_ANSWER_MS = 2 * 60 * 60_000;
+
+/** The role's own session has written to this one since it pinned its state, so
+ *  what the pin asks has had its answer, whether or not the agent pinned again. */
+export async function roleWroteSincePin(ctx: { db: any }, roleId: string, conv: Doc<"conversations">): Promise<boolean> {
+  const standing = await standingSessionOf(ctx, { _id: roleId });
+  if (!standing) return false;
+  const last = await ctx.db.query("pending_messages")
+    .withIndex("by_from_conversation", (q: any) => q.eq("from_conversation_id", standing._id).eq("conversation_id", conv._id))
+    .order("desc").first();
+  return !!last && last.created_at > (conv.thread_state_at ?? 0);
+}
 
 export async function fireRoleNeedsInput(
   ctx: TaskCtx,

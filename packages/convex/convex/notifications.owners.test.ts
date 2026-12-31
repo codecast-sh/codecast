@@ -57,11 +57,12 @@ describe("agent owners answer a session's waits", () => {
   });
 
   test("a held ask goes to its people though a machine's turn came after its pin; the catch-up look books no other", async () => {
-    const asked = async (patch: Rec) => {
+    const asked = async (patch: Rec, messages: Rec[] = []) => {
       const { ctx, tables } = roleWorld(true);
       await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
       const conv = tables.conversations[0];
       Object.assign(conv, { thread_state: "Website chat wording\nYou: go on with it or drop it", last_turn_at: conv.thread_state_at + 1_000, last_turn_origin: "machine", pending_api_error: true, pending_api_error_kind: "limit", ...patch });
+      tables.pending_messages.push(...messages);
       const booked: number[] = [];
       (ctx as any).scheduler = { runAfter: async (ms: number) => { booked.push(ms); } };
       return [await performRaiseHeldAsk(ctx as any, { conversation_id: "conv1" as any, episode: conv.hand_wake_notified_key, once: true }), booked];
@@ -69,6 +70,12 @@ describe("agent owners answer a session's waits", () => {
     expect(await asked({})).toEqual(["raised", [0]]);
     // So does one the agent worked on past, still pinned blocked.
     expect(await asked({ pending_api_error: false })).toEqual(["raised", [0]]);
+    // Another session writing is no answer; the role's own word is, though the agent did not pin again.
+    const wrote = (from_conversation_id: string, at: number) => ({ _id: "pm_" + from_conversation_id, conversation_id: "conv1", from_conversation_id, content: "Go on with it", created_at: at });
+    expect(await asked({ pending_api_error: false }, [wrote("worker", now)])).toEqual(["raised", [0]]);
+    expect(await asked({ pending_api_error: false }, [wrote("standing_r", now - 60_000)])).toEqual(["raised", [0]]);
+    expect(await asked({ pending_api_error: false }, [wrote("standing_r", now)])).toEqual(["later", []]);
+    expect(await asked({}, [wrote("standing_r", now)])).toEqual(["later", []]);
     // The agent has said since that it waits on something else, a person opened the turn, or nothing is asked.
     expect(await asked({ pending_api_error: false, thread_state_status: "dormant" })).toEqual(["over", []]);
     expect(await asked({ last_turn_origin: "person" })).toEqual(["later", []]);
