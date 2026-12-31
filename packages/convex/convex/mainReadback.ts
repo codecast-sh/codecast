@@ -50,8 +50,10 @@ async function readBack(ctx: any, repository: string, sha: string): Promise<{ wh
   if (mine?.cannot && now - mine.asked_at < CANNOT_MS) return { why: mine.cannot, cannot: true };
   const why = mine?.error ? `reading main back from GitHub failed (${mine.error}), it is tried again` : "main is being read back from GitHub";
   if (rows.some((r) => now - r.asked_at < READ_EVERY_MS)) return { why };
-  for (const r of rows) if (r !== mine && now - r.asked_at >= CANNOT_MS) await ctx.db.delete(r._id);
+  // A row that has had its time is used again, so a repository keeps only a few.
+  const old = rows.find((r) => now - r.asked_at >= CANNOT_MS);
   if (mine) await ctx.db.patch(mine._id, { asked_at: now, cannot: undefined });
+  else if (old) await ctx.db.patch(old._id, { sha, asked_at: now, cannot: undefined, error: undefined });
   else await ctx.db.insert("main_readbacks", { repository, sha, asked_at: now });
   await ctx.scheduler.runAfter(0, internal.mainReadback.read, { repository, sha });
   return { why };

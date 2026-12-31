@@ -16,7 +16,7 @@
 //     it. An unhandled row left unprocessed sits in the unprocessed queue
 //     forever and every catch-up sweep pays for it again.
 
-import { fitWebhookPayload } from "./lib/webhookPayload";
+import { fitWebhookPayload, pushCommitFiles } from "./lib/webhookPayload";
 import { noteDeletedOnGithub, wasDeletedOnGithub } from "./lib/githubDeletedComments";
 import { recordLanded, releaseHeld } from "./lib/taskLanded";
 import { noPushLanding, recordBranchHead, recordPushLanded } from "./lib/codeChangeLanded";
@@ -1520,23 +1520,6 @@ export async function conversationForCommit(
   if (!branch) return undefined;
   const onBranch = await linkableSessionsOnBranch(ctx, branch, scope, 5);
   return onBranch.length === 1 ? onBranch[0]._id : undefined;
-}
-
-/** The files a push payload's commit names (added, modified, removed), in
- *  the commits table's file shape, capped so a sweeping commit stays a row. */
-export const PUSH_FILES_CAP = 200;
-export function pushCommitFiles(commit: { added?: string[]; modified?: string[]; removed?: string[] }): Array<{ filename: string; status: string; additions: number; deletions: number; changes: number }> {
-  const out: Array<{ filename: string; status: string; additions: number; deletions: number; changes: number }> = [];
-  const push = (names: string[] | undefined, status: string) => {
-    for (const filename of names ?? []) {
-      if (out.length >= PUSH_FILES_CAP) return;
-      if (typeof filename === "string" && filename) out.push({ filename, status, additions: 0, deletions: 0, changes: 0 });
-    }
-  };
-  push(commit.added, "added");
-  push(commit.modified, "modified");
-  push(commit.removed, "removed");
-  return out;
 }
 
 /**
