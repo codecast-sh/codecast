@@ -42,9 +42,29 @@ export async function holdOf(ctx: Ctx, userId: Id<"users">, folders: any[]): Pro
 /** Whether a hold still passes this row on: it is new, and nothing has rewritten it since (data_files.new_seq). */
 export const isNewRow = (row: any): boolean => row.new_seq !== undefined && row.new_seq === row.seq;
 
+type Switch = { on: boolean; at: number; how: "hand" | "reservation"; device?: string; reason?: string; seq?: number };
+
+/**
+ * Adds a switch to the person's history. The first one kept is preceded by the
+ * switch their folder rows carry, for a hold from before there was a history.
+ */
+export async function noteSwitch(ctx: Ctx, userId: Id<"users">, folders: any[], next: Switch): Promise<void> {
+  const log = (s: Switch) => ctx.db.insert("data_sync_switches", { user_id: userId, ...s });
+  if (!(await ctx.db.query("data_sync_switches").withIndex("by_user_at", (q: any) => q.eq("user_id", userId)).first())) {
+    const f = folders.find((f) => f.hold_since !== undefined || f.hold_off_at !== undefined);
+    const byHand = { how: "hand" as const, device: f?.hold_device, reason: f?.hold_reason };
+    if (f?.hold_since !== undefined) await log({ on: true, at: f.hold_since, ...(f.hold_on_by ? byHand : { how: "reservation" }) });
+    else if (f) await log({ on: false, at: f.hold_off_at, seq: f.hold_off_seq, ...byHand });
+  }
+  await log(next);
+}
+
 /** Writes a hold that is on onto every folder row, so removing the reservation or the machine does not end it. */
-export async function noteHold(ctx: Ctx, folders: any[], now: number): Promise<void> {
-  const since = folders.find((f) => f.hold_since !== undefined)?.hold_since ?? now;
+export async function noteHold(ctx: Ctx, userId: Id<"users">, folders: any[], now: number): Promise<void> {
+  if (!folders.length) return;
+  const noted = folders.find((f) => f.hold_since !== undefined)?.hold_since;
+  const since = noted ?? now;
+  if (noted === undefined) await noteSwitch(ctx, userId, folders, { on: true, at: now, how: "reservation" });
   for (const f of folders) if (f.hold_since === undefined) await ctx.db.patch(f._id, { hold_since: since });
 }
 
@@ -57,17 +77,19 @@ export const holdFields = (f: any) => f ? {
 /**
  * For a row that is on_hold: whether an entry of its path is still open, which
  * a lapsed deletion and a kept server version are not. When the path came back
- * (a live file was committed), its open deletions lapse first: they stay on
- * the list, and nobody carries them out any more. Reads the open deletions, at
- * most one per machine that lost the file since it was last there, and one
- * changed version, however long the path's list is.
+ * on a machine (it committed a live file there), that machine's own open
+ * deletions lapse first: they stay on the list, and nobody carries them out any
+ * more. Another machine's stay open, for its file never came back. Reads those
+ * deletions, one open deletion and one changed version, however long the path's
+ * list is.
  */
-export async function settleHeld(ctx: Ctx, userId: Id<"users">, folder: string, rel: string, cameBack: boolean, now: number): Promise<boolean> {
-  const ofKind = (kind: "deleted" | "changed") => ctx.db.query("data_sync_held").withIndex("by_user_path_kind", (q: any) =>
-    q.eq("user_id", userId).eq("folder", folder).eq("rel", rel).eq("kind", kind).eq("lapsed_at", undefined));
-  if (cameBack) for (const h of await ofKind("deleted").collect()) await ctx.db.patch(h._id, { lapsed_at: now });
-  else if (await ofKind("deleted").first()) return true;
-  return !!(await ofKind("changed").first());
+export async function settleHeld(ctx: Ctx, userId: Id<"users">, folder: string, rel: string, back: { deviceId: string | undefined } | null, now: number): Promise<boolean> {
+  const open = (kind: "deleted" | "changed", own?: { deviceId: string | undefined }) => ctx.db.query("data_sync_held").withIndex("by_user_path_open", (q: any) => {
+    const ofKind = q.eq("user_id", userId).eq("folder", folder).eq("rel", rel).eq("kind", kind).eq("lapsed_at", undefined);
+    return own ? ofKind.eq("device_id", own.deviceId) : ofKind;
+  });
+  if (back) for (const h of await open("deleted", back).collect()) await ctx.db.patch(h._id, { lapsed_at: now });
+  return !!(await open("deleted").first() ?? await open("changed").first());
 }
 
 type Version = { sha256: string; size: number; mtime: number; storage_id?: Id<"_storage"> };

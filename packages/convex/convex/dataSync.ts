@@ -9,7 +9,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { mutation, query } from "./functions";
 import type { Id } from "./_generated/dataModel";
 import { deviceTokenCaller } from "./apiTokens";
-import { bytesInUse, holdFields, holdOf, holdVersion, HOLD_REASON_MAX, isNewRow, keepReplaced, noteHold, refuseRecordsMachine, settleHeld, storedContent } from "./lib/dataSyncHold";
+import { bytesInUse, holdFields, holdOf, holdVersion, HOLD_REASON_MAX, isNewRow, keepReplaced, noteHold, noteSwitch, refuseRecordsMachine, settleHeld, storedContent } from "./lib/dataSyncHold";
 import { ownDevice } from "./lib/ownDevice";
 import { storageUrl } from "./lib/storageUrl";
 import {
@@ -70,7 +70,7 @@ export const declareFolders = mutation({
     // This moves no file, so a machine kept for its records may call it, and it is one of the two places a hold is noted.
     const rows = await foldersOf(ctx, userId);
     const hold = await holdOf(ctx, userId, rows);
-    if (hold.on && !hold.noted) await noteHold(ctx, rows, Date.now());
+    if (hold.on && !hold.noted) await noteHold(ctx, userId, rows, Date.now());
     return { added };
   },
 });
@@ -93,8 +93,9 @@ export const folders = query({
  */
 async function changesAfter(ctx: { db: any }, userId: Id<"users">, since: number, n: number): Promise<any[]> {
   const hold = await holdOf(ctx, userId, await foldersOf(ctx, userId));
-  // New rows only (isNewRow), in order of seq. The database reads past the ones older code rewrote and still fills the page.
-  const newRows = (upTo: number) => ctx.db.query("data_files").withIndex("by_user_new_seq", (q: any) => q.eq("user_id", userId).gt("new_seq", since).lte("new_seq", upTo))
+  // New rows only (isNewRow), in order of seq. The index leaves out the deleted ones, and the database reads past the ones
+  // older code edited and still fills the page.
+  const newRows = (upTo: number) => ctx.db.query("data_files").withIndex("by_user_live_new_seq", (q: any) => q.eq("user_id", userId).eq("deleted", false).gt("new_seq", since).lte("new_seq", upTo))
     .filter((q: any) => q.eq(q.field("new_seq"), q.field("seq"))).take(n);
   if (hold.on) return await newRows(Number.MAX_SAFE_INTEGER);
   const offSeq = hold.offSeq;
@@ -208,7 +209,7 @@ export const commit = mutation({
     // For a person without a hold and without an explicit off this reads all their device rows, on every commit, and a
     // heartbeat that writes one of them meanwhile can make the commit run again.
     const hold = await holdOf(ctx, userId, allFolders);
-    if (hold.on && !hold.noted) await noteHold(ctx, allFolders, Date.now());
+    if (hold.on && !hold.noted) await noteHold(ctx, userId, allFolders, Date.now());
     for (const c of args.changes) {
       const folder = await folderOf(c.folder);
       const problem = dataRelProblem(c.rel);
@@ -229,7 +230,7 @@ export const commit = mutation({
       }
       const now = Date.now();
       const same = prev ? prev.deleted === c.deleted && (c.deleted || prev.sha256 === c.sha256) : c.deleted;
-      let onHold = prev?.on_hold ? await settleHeld(ctx, userId, c.folder, c.rel, !c.deleted, now) : false;
+      let onHold = prev?.on_hold ? await settleHeld(ctx, userId, c.folder, c.rel, c.deleted ? null : { deviceId: args.device_id }, now) : false;
       if (hold.on && (prev || same)) {
         if (!same) {
           count(folder, await holdVersion(ctx, userId, c.folder, c.rel, args.device_id, c.deleted ? "deleted" : "changed", { sha256: c.sha256, size: c.size, mtime: c.mtime, storage_id: storageId }, now));
@@ -303,6 +304,8 @@ export const setHold = mutation({
     if (args.on ? rows.every((r: any) => r.hold_since !== undefined) : !(await holdOf(ctx, userId, rows)).on) return { on: args.on, changed: false };
     const device = boundDeviceId ?? "unknown";
     const offSeq = args.on ? undefined : await lastSeqOf(ctx, userId);
+    // Before the rows change: they carry the switch from before there was a history.
+    await noteSwitch(ctx, userId, rows, { on: args.on, at: now, how: "hand", device, reason, seq: offSeq });
     for (const r of rows) {
       await ctx.db.patch(r._id, {
         hold_since: args.on ? r.hold_since ?? now : undefined, hold_on_by: args.on ? userId : undefined,
@@ -312,6 +315,17 @@ export const setHold = mutation({
     }
     console.log(`data_sync_hold ${args.on ? "on" : "off"} by=${userId} device=${device} at=${new Date(now).toISOString()} reason=${JSON.stringify(reason ?? "")}`);
     return { on: args.on, changed: true };
+  },
+});
+
+/** Whether the caller's folders are on hold, and every switch of it, newest first. */
+export const holdState = query({
+  args: { api_token: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<{ on: boolean; switches: Array<{ on: boolean; at: number; how: "hand" | "reservation"; device: string | null; reason: string | null }> }> => {
+    const { userId } = await requireCaller(ctx, args.api_token);
+    const { on } = await holdOf(ctx, userId, await foldersOf(ctx, userId));
+    const log = await ctx.db.query("data_sync_switches").withIndex("by_user_at", (q: any) => q.eq("user_id", userId)).order("desc").take(DATA_SYNC_PAGE);
+    return { on, switches: log.map((s: any) => ({ on: s.on, at: s.at, how: s.how, device: s.device ?? null, reason: s.reason ?? null })) };
   },
 });
 

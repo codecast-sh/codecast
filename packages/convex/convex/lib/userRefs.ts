@@ -115,6 +115,7 @@ const ALSO_HELD: ReadonlyArray<UserRef> = [
   { table: "data_folders", field: "user_id", index: "by_user_path" },
   { table: "data_files", field: "user_id", index: "by_user_folder_rel" },
   { table: "data_sync_held", field: "user_id", index: "by_user_path_device" },
+  { table: "data_sync_switches", field: "user_id", index: "by_user_at" },
   { table: "vault_mirrors", field: "user_id", index: "by_user" },
   { table: "vault_notes", field: "user_id", index: "by_user_vault_device" },
   { table: "inbox_buckets", field: "user_id", index: "by_user_id" },

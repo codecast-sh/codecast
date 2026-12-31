@@ -43,7 +43,7 @@ export async function world() {
     const plain = await token();
     const device = (device_id: string, reserved_for?: string) =>
       t.run((ctx) => ctx.db.insert("devices", { user_id: user, device_id, label: `Label ${device_id}`, platform: "linux", last_seen: 1, status: "offline", reserved_for } as any));
-    const all = (table: "data_files" | "data_sync_held" | "data_folders"): Promise<any[]> =>
+    const all = (table: "data_files" | "data_sync_held" | "data_folders" | "data_sync_switches"): Promise<any[]> =>
       t.run(async (ctx) => (await (ctx.db.query(table) as any).collect()).filter((r: any) => r.user_id === user));
     return {
       user, token, plain, device,
@@ -56,6 +56,7 @@ export async function world() {
       files: () => all("data_files"),
       held: () => all("data_sync_held"),
       folders: () => all("data_folders"),
+      switches: () => all("data_sync_switches"),
       list: async () => (await t.query(api.dataSync.heldChanges, { api_token: plain })).rows,
       hold: (on: boolean, reason = "asked for") => t.mutation(api.dataSync.setHold, { api_token: plain, on, reason }),
       signedIn: t.withIdentity({ subject: `${user}|session` }),
@@ -122,6 +123,7 @@ export async function world() {
       },
     };
     const held: HeldApi = {
+      holdState: () => t.query(api.dataSync.holdState, { api_token }),
       heldTotals: () => t.query(api.dataSync.heldTotals, { api_token }),
       heldPage: (cursor) => t.query(api.dataSync.heldChanges, { api_token, cursor, limit }),
       heldFile: (id) => t.query(api.dataSync.heldFile, { api_token, id: id as any }),
