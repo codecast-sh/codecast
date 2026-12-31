@@ -43,8 +43,8 @@ import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { LIVE_TRIGGER_STATUSES, liveTasksOf } from "./dormancy";
 import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire, parkedRunDroppedBy } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
-import { continuedReportFields, releaseReplacedRun, firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
-import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
+import { parkedRunLook, releaseReplacedRun, runAgentStopped, runIsLimitParked, CONTINUED_BY_RECOVERY, firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
+import { DEFAULT_MAX_RETRIES, DEFAULT_MAX_RUNTIME_MS, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
 import { assertMayRewrite, claimView, CREATE_PIN_ARGS, DAEMON_SAYS_ARGS, dueFor, failureForArmingSession, copiedWithPins, PIN_ARGS, PIN_AND_AGENT_KEYS, PIN_FIELDS, pinPatchOf, pinSnapshotOf, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor, type PinArgs } from "./lib/agentTaskPins";
 import { accessibleConversationId, deleteTaskRow, firingRunConversation, lostFiringFields, offCadence } from "./lib/agentTaskRows";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
@@ -234,25 +234,6 @@ async function boundDeviceAway(ctx: TaskCtx, task: Doc<"agent_tasks">, now: numb
     .withIndex("by_user_device", (q: any) => q.eq("user_id", task.user_id).eq("device_id", task.created_device_id))
     .first();
   return isAwayDevice(device?.last_seen, now);
-}
-
-// The run's agent process is gone: the daemon stamps the managed session
-// "stopped" when the process it registered exits (its conversation row keeps
-// no such field). A run never registered is not known to be over.
-async function runAgentStopped(ctx: TaskCtx, runConv: Doc<"conversations">): Promise<boolean> {
-  const managed = await ctx.db
-    .query("managed_sessions")
-    .withIndex("by_session_id", (q: any) => q.eq("session_id", runConv.session_id))
-    .first();
-  return managed?.agent_status === "stopped";
-}
-
-// A run's agent parked at a usage limit: the CLI wrote its limit banner and
-// the process ended (a headless `claude -p` cannot wait at the dialog an
-// interactive session parks on). Stamped server-side from the banner, exactly
-// like an interactive session's park (pending_api_error_kind "limit").
-function runIsLimitParked(runConv: Doc<"conversations"> | null): boolean {
-  return runConv?.pending_api_error_kind === "limit";
 }
 
 // The conversation a run's notification opens: the schedule's home for an
@@ -1031,6 +1012,9 @@ export const claimTask = mutation({
     }
 
     const now = Date.now();
+    // A trigger parked at a limit looks at its run before it takes it again: it stands aside only for a run that went on,
+    // and never clears the limit flag while it keeps the parked id, so a launch that fails is taken again at the next claim.
+    if (task.parked_run_session_uuid && await parkedRunLook(ctx, task, now, task.max_runtime_ms ?? DEFAULT_MAX_RUNTIME_MS) !== "take") return null;
     const claim = nextFiringClaim(task, args.daemon_id, now, LEASE_DURATION_MS, args.delivery_protocol);
     const continues = triggerFiringContinues(firingClaimReply(task));
     // Through patchTask (scheduled → running are both armed statuses, so the
@@ -1262,20 +1246,24 @@ export const completeTaskRun = mutation({
       task.status === "completed" &&
       !task.last_run_summary &&
       !!args.summary;
-    // The report of a run account recovery took (lib/parkedRunOwner.ts): recorded, and no firing of the trigger's own ends.
-    const continued = !args.daemon_id && !!args.run_session_uuid && task.continued_run_session_uuid === args.run_session_uuid;
+
+    // The report of a run the trigger saw go on in its own session, after the trigger ended its firing (parkedRunLook): it
+    // is the summary of that run, counted once already. While the trigger runs a firing of its own the report is dropped,
+    // since it would end that one.
+    const afterContinued = task.last_run_summary === CONTINUED_BY_RECOVERY && !!args.summary && !!args.run_session_uuid && args.run_session_uuid === task.last_run_session_uuid;
+    if (afterContinued && task.status === "running") return false;
 
     if (
       task.status !== "running" &&
       task.status !== "scheduled" &&
       !isLateSummary &&
-      !continued
+      !afterContinued
     ) {
       return false;
     }
 
     const now = Date.now();
-    const updates = continued ? continuedReportFields(args) : completedTaskRunFields(task, now, args, isLateSummary);
+    const updates = completedTaskRunFields(task, now, args, isLateSummary || afterContinued);
 
     // Keep the run conversation attributable to its schedule even after a
     // later run overwrites last_run_*. This is the backfill for the daemon's

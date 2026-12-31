@@ -723,7 +723,6 @@ import type * as lib_pageWorkspace from "../lib/pageWorkspace.js";
 import type * as lib_pagesShown from "../lib/pagesShown.js";
 import type * as lib_paneRefusal from "../lib/paneRefusal.js";
 import type * as lib_parkedRetirement from "../lib/parkedRetirement.js";
-import type * as lib_parkedRunOwner from "../lib/parkedRunOwner.js";
 import type * as lib_parkedWake from "../lib/parkedWake.js";
 import type * as lib_peerBrowser from "../lib/peerBrowser.js";
 import type * as lib_peerLinkRows from "../lib/peerLinkRows.js";
@@ -2263,7 +2262,6 @@ declare const fullApi: ApiFromModules<{
   "lib/pagesShown": typeof lib_pagesShown;
   "lib/paneRefusal": typeof lib_paneRefusal;
   "lib/parkedRetirement": typeof lib_parkedRetirement;
-  "lib/parkedRunOwner": typeof lib_parkedRunOwner;
   "lib/parkedWake": typeof lib_parkedWake;
   "lib/peerBrowser": typeof lib_peerBrowser;
   "lib/peerLinkRows": typeof lib_peerLinkRows;

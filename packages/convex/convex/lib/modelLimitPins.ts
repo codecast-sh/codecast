@@ -20,7 +20,6 @@ import { poolUsageOverlay } from "../accountPool";
 import { fallbackProfiles, fleetRunsFamily, modelLimitFamily, type CcUsage } from "@codecast/shared/contracts";
 import { hasModelRoom, modelRoomPercent, repin, type ModelPin } from "./modelRoom";
 import { insertSwitchCommand } from "./switchCommands";
-import { settleParkedTrigger } from "./parkedRunOwner";
 
 /** An account a session was pinned to and parked on again is not tried again for that model this week. */
 const TRIED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -123,7 +122,6 @@ export async function pinModelLimitParks(
     moved.push({ conversation_id: conv._id, profile: target.name, family });
   }
   for (const [deviceId, convs] of byDevice) {
-    for (const c of convs) await settleParkedTrigger(ctx, c, now);
     await insertSwitchCommand(ctx, userId, "automatic: model limit check", deviceId, {
       conversation_ids: convs.map((c) => c._id),
       session_ids: Object.fromEntries(convs.map((c) => [c._id, c.session_id])),

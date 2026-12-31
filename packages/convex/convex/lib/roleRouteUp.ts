@@ -2,10 +2,10 @@
 // written trigger run (a role's event, a project's source). A leaf apart from
 // agentTasks.ts, so the needs-input path (notifications, idleSummary, owner
 // waits) does not load the whole trigger module.
-import { triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
+import { DAEMON_COMMAND_TTL_MS, triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
 import { BLOCKED_FLAG_CLEAR } from "../ccAccountsShared";
 import { withoutKeptNote } from "./blockedWorkers";
-import { type TaskCtx, messagesForFiring, patchTask, nextRecurringSlot, eventBatchAfterFiring } from "./agentTaskRows";
+import { type TaskCtx, messagesForFiring, patchTask, nextRecurringSlot, eventBatchAfterFiring, offCadence } from "./agentTaskRows";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
@@ -18,7 +18,7 @@ import { reportWaitsWords } from "@codecast/shared/contracts/personProfile";
 import { declaredStatus } from "@codecast/shared/contracts/inboxPlacement";
 import type { AreaChange } from "@codecast/shared/contracts/orgAreas";
 import { type RoleEventSpec, ROLE_NEEDS_INPUT_SPEC, findRoleEventTrigger, roleMachineAway } from "./orgRoutine";
-import { reachableRole, enqueuePendingMessage } from "../pendingMessages";
+import { reachableRole, enqueuePendingMessage, patchPendingMessageStatus } from "../pendingMessages";
 import { runnerDeviceOf } from "./runnerDevice";
 import { standingSessionOf } from "./sessionTell";
 import { isSpawnedWorker } from "./workerSettleTrigger";
@@ -441,10 +441,18 @@ export async function claimedTriggerFrameFor(ctx: TaskCtx, task: Doc<"agent_task
   return frame.replace("<scheduled-task", `<scheduled-task claim-v1="${claim}"`);
 }
 
-/** What the continued run's own report changes on its trigger: the summary and the attention flag. Nothing of the firing:
- *  the run was counted when recovery took it, and the trigger may be running its next slot meanwhile. */
-export function continuedReportFields(args: { summary?: string; needs_attention?: boolean }): Record<string, unknown> {
-  return { last_run_summary: args.summary, last_run_needs_attention: !!args.needs_attention, continued_run_session_uuid: undefined };
+// The run's agent process is gone: the daemon stamps the managed session "stopped" when the process it registered exits (its
+// conversation row keeps no such field). A run never registered is not known to be over.
+export async function runAgentStopped(ctx: TaskCtx, runConv: Doc<"conversations">): Promise<boolean> {
+  const managed = await ctx.db.query("managed_sessions").withIndex("by_session_id", (q: any) => q.eq("session_id", runConv.session_id)).first();
+  return managed?.agent_status === "stopped";
+}
+
+// A run's agent parked at a usage limit: the CLI wrote its limit banner and the process ended (a headless `claude -p` cannot
+// wait at the dialog an interactive session parks on). Stamped server-side from the banner, exactly like an interactive
+// session's park (pending_api_error_kind "limit").
+export function runIsLimitParked(runConv: Doc<"conversations"> | null): boolean {
+  return runConv?.pending_api_error_kind === "limit";
 }
 
 /** A claim that does not resume the parked run starts another in its place: the old conversation's limit flag goes, so
@@ -454,4 +462,65 @@ export async function releaseReplacedRun(ctx: TaskCtx, task: Pick<Doc<"agent_tas
   if (!uuid) return;
   const conv: Doc<"conversations"> | null = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", uuid)).filter((q: any) => q.eq(q.field("user_id"), task.user_id)).first();
   if (conv?.pending_api_error) await ctx.db.patch(conv._id, { ...BLOCKED_FLAG_CLEAR, ...withoutKeptNote(conv) });
+}
+
+/** The summary of a firing that ended because its run went on in its own session (parkedRunLook). */
+export const CONTINUED_BY_RECOVERY = "Continued in its own session after a usage limit";
+
+/** How soon a trigger looks again at a parked run that something else is working on. */
+export const LOOK_AGAIN_MS = 3 * 60_000;
+
+/** Whether a restart, switch or reset-credit command of account recovery that names `conv` is on its way: waiting for its
+ *  machine and not yet expired, or run without error a moment ago (the machine sends its continue after it ran). A failed or
+ *  expired one is not: the banner still standing then means nobody took the run. */
+async function recoveryCommandOnItsWay(ctx: TaskCtx, conv: Doc<"conversations">, now: number): Promise<boolean> {
+  const names = (c: Doc<"daemon_commands">) => {
+    if (c.command !== "switch_account" || !c.args?.includes(String(conv._id))) return false;
+    try { return (JSON.parse(c.args).conversation_ids ?? []).includes(String(conv._id)); } catch { return false; }
+  };
+  const waiting: Doc<"daemon_commands">[] = await ctx.db.query("daemon_commands").withIndex("by_user_pending", (q: any) => q.eq("user_id", conv.user_id).eq("executed_at", undefined)).take(200);
+  if (waiting.some((c) => now - c.created_at < DAEMON_COMMAND_TTL_MS && names(c))) return true;
+  const ran: Doc<"daemon_commands">[] = await ctx.db.query("daemon_commands").withIndex("by_user_pending", (q: any) => q.eq("user_id", conv.user_id).gt("executed_at", now - DAEMON_COMMAND_TTL_MS)).take(200);
+  return ran.some((c) => !c.error && names(c));
+}
+
+/** The continues recovery queued for `conv` that have not landed: the trigger takes the run, so none may land beside it. */
+async function withdrawContinues(ctx: TaskCtx, conv: Doc<"conversations">): Promise<void> {
+  for (const status of ["pending", "injected"] as const) {
+    const rows = await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", status)).take(50);
+    for (const row of rows) if (row.content === "continue") await patchPendingMessageStatus(ctx, row, { status: "cancelled" });
+  }
+}
+
+/** What a trigger parked at a usage limit does when it is due, read off the run's own conversation. Nothing of recovery's is
+ *  written on the trigger: whoever continues the run does it without telling the trigger, and the trigger sees it here.
+ *   - "take": the conversation still stands at a limit (the one it parked for, or a newer one), so nobody took the run, or
+ *     the take came to nothing, and no command of recovery's is on its way. The caller starts or resumes the run, and a
+ *     continue still waiting to land is withdrawn here, so it cannot land beside it. The caller's claim keeps the parked id
+ *     and the limit flag until the run is alive (renewLease), so a launch that fails reads as "take" again.
+ *   - "wait": the run went on without the trigger (recovery, or a person) and works, or a command of recovery's is on its
+ *     way. The trigger stays parked and armed, and looks again in LOOK_AGAIN_MS, which catches a second limit of that run.
+ *   - "ended": the run went on and stopped, or has gone on past the trigger's runtime cap (counted from the run's last
+ *     message of a person's or recovery's, the nearest the row knows to when it went on). The firing ends as the one run it
+ *     is: counted once, the next slot or completed, nobody woken. */
+export async function parkedRunLook(ctx: TaskCtx, task: Doc<"agent_tasks">, now: number, capMs: number): Promise<"take" | "wait" | "ended"> {
+  const uuid = task.parked_run_session_uuid;
+  const conv: Doc<"conversations"> | null = uuid ? await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", uuid)).filter((q: any) => q.eq(q.field("user_id"), task.user_id)).first() : null;
+  if (!conv) return "take"; // a run whose conversation has not synced yet is the trigger's own
+  const again = async (summary: string) => {
+    const runAt = now + LOOK_AGAIN_MS;
+    await patchTask(ctx, task, { ...offCadence(task, runAt), last_run_summary: `${summary}; looking again ${new Date(runAt).toISOString()}`, last_run_failed: false });
+    return "wait" as const;
+  };
+  if (runIsLimitParked(conv)) {
+    if (await recoveryCommandOnItsWay(ctx, conv, now)) return again("Parked at a usage limit; account recovery is moving it");
+    await withdrawContinues(ctx, conv);
+    return "take";
+  }
+  if (!(await runAgentStopped(ctx, conv)) && now - (conv.last_user_message_at ?? conv.updated_at ?? 0) < capMs) return again("Continued in its own session after a usage limit, and still running");
+  await patchTask(ctx, task, {
+    ...completedTaskRunFields(task, now, { summary: CONTINUED_BY_RECOVERY, conversation_id: String(conv._id), run_session_uuid: conv.session_id }),
+    requested_run_source: undefined,
+  });
+  return "ended";
 }
