@@ -615,6 +615,15 @@ describe("Vault values the redactor once dropped", () => {
     expect(redactWithMatcher(value.slice(640, 2000), m)).not.toContain(value.slice(704, 800));
   });
 
+  test("a stored list of paths leaves each path readable and is redacted printed whole", () => {
+    const secret = b64(24, 10);
+    const content = `services/backend\npackages/web/src\n${secret}`;
+    const m = fromVault("zz-paths", "file", { content });
+    expect(redactWithMatcher("open services/backend/src/index.ts", m)).toBe("open services/backend/src/index.ts");
+    expect(redactWithMatcher(`cat: ${content}`, m)).toBe("cat: [redacted:known:zz-paths]");
+    expect(redactWithMatcher(`line 3: ${secret}`, m)).toBe("line 3: [redacted:known:zz-paths]");
+  });
+
   test("one printed line of a multi-line key is redacted", () => {
     const [a, b] = [b64(30, 8), b64(30, 9)];
     const m = fromVault("zz-k", "key", { value: `${a}\n${b}` });
