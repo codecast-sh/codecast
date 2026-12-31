@@ -69,7 +69,20 @@ export function sendersOf(t: Pick<Doc<"deploy_targets">, "device_id" | "root" | 
 export function machineStoppedSend(note: string | undefined): string | null {
   const m = /^Stopped at Send: (.+)/.exec(note ?? "");
   if (!m) return null;
-  return /^device (?:short of memory|short of disk|cannot fetch commit|busy):|could not make a worktree|could not be set up/.test(m[1]) ? m[1].split("\n")[0].slice(0, 300) : null;
+  return MACHINE_STOP.test(m[1]) ? m[1].split("\n")[0].slice(0, 300) : null;
+}
+const MACHINE_STOP = /^device (?:short of memory|short of disk|cannot fetch commit|busy):|could not make a worktree|could not be set up/;
+
+/**
+ * The failure note a runner's exit stands in for, when its machine stopped the Send before the command ran and could
+ * not report it: the stop is in what the runner printed. dp-10394 (Dec 31) stopped so, its report timed out, and it
+ * read as running for over an hour with every CLI release behind it. Null when the Send may have begun, or another machine says it.
+ */
+export function unreportedSendStop(d: Doc<"deploys">, args: { api_token?: string; device_id?: string; status?: string; exited?: number; output?: string }): string | null {
+  if (args.status || !args.exited || d.status !== "running" || d.entered !== "send" || d.sent_at || d.url || d.send_phase === "publishing") return null;
+  if (!d.device_id || reportingDevice(args) !== d.device_id) return null;
+  const line = (args.output ?? "").split("\n").map((l) => l.trim()).filter((l) => /^device /.test(l) && MACHINE_STOP.test(l)).at(-1);
+  return line ? `Stopped at Send: ${line}` : null;
 }
 
 /** A machine whose daemon reported this recently can take a send. */

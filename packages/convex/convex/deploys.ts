@@ -43,7 +43,7 @@ import { afterFor, shapeView } from "./deploysView";
 import { devPushedOver, targetBehind } from "./deployTargetsState";
 import { pauseOfMachineTarget } from "./deployDispatch";
 import { kickAutoDeploy } from "./deployTargetsCi";
-import { failedStartToGithub, reportingDevice, reportSendPhase, moveStoppedSend, staleSender } from "./deploySenders";
+import { failedStartToGithub, reportingDevice, reportSendPhase, moveStoppedSend, staleSender, unreportedSendStop } from "./deploySenders";
 import { DEPLOY_FAILED_EVENT, DEPLOY_LIVE_EVENT } from "@codecast/shared/contracts";
 import {
   carriesForMarker,
@@ -561,6 +561,11 @@ export const report = mutation({
     if (d.finalize_deploy && (args.status === "failed" || args.status === "cancelled" || (!args.status && args.exited))) {
       if (await closeCut(ctx, d, Date.now())) return { short_id: d.short_id, status: d.status, waiting_for: d.finalize_deploy };
       if (!args.status && d.status === "running") args.status = "failed";
+    }
+    const stopped = unreportedSendStop(d, args);
+    if (stopped) {
+      await ctx.db.patch(d._id, { output_tail: keptTail(args.output!) });
+      args = { ...args, status: "failed", note: stopped };
     }
     const failing = args.status === "failed" || (args.status === undefined && !!args.exited);
     if (failing && (await failedStartToGithub(ctx, d, args))) {
