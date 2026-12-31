@@ -1,4 +1,4 @@
-// Where the new session sheet starts a session, and the machines it offers.
+// The machines the phone offers: where the new session sheet starts a session, and where a running one can move.
 import { compareMachineChips } from '@codecast/shared/contracts';
 import { defaultMachineId, everydayMachines, type MachineCandidate } from '@codecast/web/lib/machinePicker';
 
@@ -27,4 +27,14 @@ export function newSessionMachine<T extends SheetMachine>(
     // stamped like a pick; a heuristic default is left to routing.
     targetDeviceId: (opts.picked && opts.picked !== defaultDeviceId ? opts.picked : opts.intended) ?? undefined,
   };
+}
+
+/** The machines the assignment sheet lists for a running session: the everyday ones, and always the one it is on. */
+export function sessionMoveMachines<T extends Parameters<typeof everydayMachines>[0][number] & { is_remote: boolean; online: boolean }>(
+  roster: T[],
+  currentDeviceId: string | null | undefined,
+): T[] {
+  return everydayMachines(roster, currentDeviceId ?? null).sort(
+    (a, b) => Number(a.is_remote) - Number(b.is_remote) || Number(b.online) - Number(a.online) || b.last_seen - a.last_seen,
+  );
 }
