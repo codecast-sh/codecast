@@ -3,6 +3,7 @@ import { AUTH_STORAGE_KEYS } from "@/lib/localAuth";
 import { purgeDurableAuthValues } from "@/lib/durableAuthStorage";
 import { authPrincipal } from "@/lib/authPrincipal";
 import { markSignedOut } from "@/lib/signedOutMark";
+import { dropKeptPages } from "@/lib/pageBodies";
 import { purgeLocalCache } from "@/store/idbCache";
 import { clearProtectedInboxMemory } from "@/store/inboxStore";
 
@@ -27,6 +28,8 @@ export function useCodecastSignOut(): () => Promise<void> {
       markSignedOut(authPrincipal.current());
       clearProtectedInboxMemory();
     },
-    afterSignOut: () => purgeLocalCache({ reason: "signed-out-by-person" }),
+    afterSignOut: async () => {
+      await Promise.all([purgeLocalCache({ reason: "signed-out-by-person" }), dropKeptPages()]);
+    },
   });
 }

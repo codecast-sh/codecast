@@ -75,3 +75,10 @@ export function pagePreviewSrc(slug: string, version: number): string {
 export function canvasPageUrl(slug: string, version: number | undefined): string {
   return `${pageFrameSrc(slug)}${version != null ? `?r=v${version}` : ""}`;
 }
+
+/** The page and version a canvasPageUrl names; null for any other address. */
+export function canvasPageAt(url: string): { slug: string; version: number } | null {
+  const base = pageFrameSrc("");
+  const named = url.startsWith(base) ? /^([A-Za-z0-9]{6,32})\?r=v(\d+)$/.exec(url.slice(base.length)) : null;
+  return named && { slug: named[1]!, version: Number(named[2]) };
+}

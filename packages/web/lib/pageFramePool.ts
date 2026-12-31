@@ -122,24 +122,26 @@ export function frameKey(src: string, version: number | undefined): string | nul
   return version ? `${src.replace(/&r=v\d+/, "")}#v${version}` : null;
 }
 
-/** What a pooled frame holds: a page at an address, or a document of our own making (a live canvas). */
-export type FrameContent = { src: string } | { srcDoc: string };
+/** What a pooled frame holds: a page at an address (`srcDoc` beside it: its kept body, drawn in place of a load), or a document of our own making (a live canvas). */
+export type FrameContent = { src: string; srcDoc?: string } | { srcDoc: string };
 
 /** The attributes a frame of either kind is made with, whether React renders it or the pool does. */
-export function frameAttributes(content: FrameContent): { className: string; sandbox: string } {
+export function frameAttributes(content: FrameContent): { className: string; sandbox: string; referrerPolicy: "no-referrer" } {
   return "src" in content
-    ? { className: "page-embed__frame block h-full w-full", sandbox: "allow-scripts allow-popups allow-popups-to-escape-sandbox" }
-    : { className: "block h-full w-full border-0", sandbox: "allow-scripts" };
+    ? { className: "page-embed__frame block h-full w-full", sandbox: "allow-scripts allow-popups allow-popups-to-escape-sandbox", referrerPolicy: "no-referrer" }
+    : { className: "block h-full w-full border-0", sandbox: "allow-scripts", referrerPolicy: "no-referrer" };
 }
 
 /** A frame element for `content`. */
 export function makePageFrame(content: FrameContent): HTMLIFrameElement {
   const f = document.createElement("iframe");
-  const { className, sandbox } = frameAttributes(content);
+  const { className, sandbox, referrerPolicy } = frameAttributes(content);
   f.className = className;
   f.setAttribute("sandbox", sandbox);
+  // A page never learns which conversation shows it.
+  f.referrerPolicy = referrerPolicy;
+  if (content.srcDoc !== undefined) f.srcdoc = content.srcDoc;
   if ("src" in content) f.src = content.src;
-  else f.srcdoc = content.srcDoc;
   return f;
 }
 
