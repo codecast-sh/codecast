@@ -890,6 +890,8 @@ import type * as lib_teamRepositories from "../lib/teamRepositories.js";
 import type * as lib_teamSeats from "../lib/teamSeats.js";
 import type * as lib_teamSessionAnswer from "../lib/teamSessionAnswer.js";
 import type * as lib_templateHost from "../lib/templateHost.js";
+import type * as lib_temporaryPress from "../lib/temporaryPress.js";
+import type * as lib_temporaryTail from "../lib/temporaryTail.js";
 import type * as lib_textRail from "../lib/textRail.js";
 import type * as lib_threadStateWrite from "../lib/threadStateWrite.js";
 import type * as lib_titleSchedule from "../lib/titleSchedule.js";
@@ -2229,6 +2231,8 @@ declare const fullApi: ApiFromModules<{
   "lib/teamSeats": typeof lib_teamSeats;
   "lib/teamSessionAnswer": typeof lib_teamSessionAnswer;
   "lib/templateHost": typeof lib_templateHost;
+  "lib/temporaryPress": typeof lib_temporaryPress;
+  "lib/temporaryTail": typeof lib_temporaryTail;
   "lib/textRail": typeof lib_textRail;
   "lib/threadStateWrite": typeof lib_threadStateWrite;
   "lib/titleSchedule": typeof lib_titleSchedule;
