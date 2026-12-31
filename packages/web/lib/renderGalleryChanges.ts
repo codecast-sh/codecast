@@ -180,5 +180,6 @@ export const GALLERY_CHANGE_COMMANDS: ReadonlyArray<{ command: string; output: s
   { command: `cast change link --no-task ${id("ready")}`, output: `ok ${id("ready")}: for no task · ${REPO} gallery/pr-814` },
   { command: `cast change link ${id("reviewing")} --branch gallery/reviewing --pr=817 --repo ${REPO}`, output: `ok ${id("reviewing")}: ${REPO} gallery/reviewing #817` },
   { command: `cast change drop ${id("dropped")} --note "One box finds both."`, output: `ok Dropped ${id("dropped")}\n   closed ${REPO}#809` },
+  { command: "cast change switch minting on", output: "ok minting is on" },
   { command: `cast change show ${GALLERY_UNKNOWN_CHANGE}`, output: `error: ${GALLERY_UNKNOWN_CHANGE} not found` },
 ];

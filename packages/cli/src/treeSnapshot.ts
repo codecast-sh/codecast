@@ -44,6 +44,7 @@ import {
   snapshotSlots,
 } from "./wipSnapshot.js";
 import { holdHead, keepReplacedTip, readHead, writeHead, type ChainHead } from "./snapshotRefs.js";
+import { setupFilesStay } from "./workspace/leftOut.js";
 import { heldInCommits, indexChanges, isHeldPath, putBackHeld } from "./snapshotFiles.js";
 import { mainIsHere, remotesNowFetched } from "./remoteNow.js";
 import { keyedSerial } from "./invalidateSync.js";
@@ -196,9 +197,10 @@ async function dropUnwanted(top: string, head: string, env: NodeJS.ProcessEnv, o
   if (!opts.envFiles) await putBackHeld(top, changes, env);
   const drop: string[] = [];
   const files: string[] = [];
+  const stays = opts.envFiles ? () => false : setupFilesStay(top);
   for (const c of changes) {
     if (c.treeMode !== "000000" || (!opts.envFiles && isHeldPath(c.path))) continue;
-    if (c.mode === "160000") drop.push(c.path);
+    if (c.mode === "160000" || (c.mode !== "000000" && stays(c.path))) drop.push(c.path);
     else if (opts.ignored && c.mode !== "000000") files.push(c.path);
   }
   if (files.length) {
@@ -379,7 +381,10 @@ export async function snapshotToPush(cwd: string, snap: TurnSnapshot, opts: { re
   ]);
   if (top && captured === "") return snap;
   const names = [...new Set((captured || "").split("\0").filter(Boolean))];
-  if (top && names.length && !names.some(isHeldPath)) {
+  const setup = top ? names.filter(setupFilesStay(top)) : [];
+  // Git carries a setup file it tracks; one it does not is in an older snapshot from before the list.
+  const known = setup.length ? new Set((await gitTry(top!, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", snap.base]) ?? "").split("\0")) : null;
+  if (top && names.length && !names.some(isHeldPath) && setup.every((name) => known!.has(name))) {
     const ignored = await gitTry(top, ["check-ignore", "--no-index", "-z", "--stdin"], undefined, names.map((name) => "./" + name).join("\0"));
     if (ignored === "") return snap;
     const listed = ignored && await gitTry(top, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", snap.base]);

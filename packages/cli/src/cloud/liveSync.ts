@@ -37,6 +37,7 @@ import { GIT_PUSH } from "../gitPush.js";
 import { refuseCommitsHolding } from "../remote/leaveBehind.js";
 import { collectCopyFiles, copyEntriesOrUsual } from "../workspace/copyFiles.js";
 import { deepestRealPathSync } from "../realPath.js";
+import { copyNew, HeldBack, leftOutNames } from "../workspace/leftOut.js";
 import { heldBetween, isHeldPath } from "../snapshotFiles.js";
 import { runRemoteSide, runSide, type LandResult, type SnapshotResult, type SyncScope } from "./syncSide.js";
 
@@ -304,13 +305,15 @@ export const ensureSyncWorktree = async (repoRoot: string, name: string): Promis
 /**
  * Give a laptop copy the files the sync leaves out, from the checkout beside
  * it: what the project's setup copy names, of those named like a credential.
- * A file already there is never written over. Returns what it copied.
+ * A file already there is never written over, and a setting on the project's
+ * leave-out list is not in the copy. Returns what it copied.
  */
 export async function fillSyncCopy(repoRoot: string, dir: string, scope?: SyncScope): Promise<string[]> {
   const root = fs.realpathSync(repoRoot);
   const top = fs.realpathSync(dir);
   const filled: string[] = [];
-  const candidates = collectCopyFiles(root, copyEntriesOrUsual(root)).filter(isHeldPath);
+  const names = leftOutNames(root);
+  const candidates = collectCopyFiles(root, copyEntriesOrUsual(root)).filter((rel) => names.length || isHeldPath(rel));
   if (!candidates.length) return [];
   // Use the same scope-aware rule as both sync sides. Files allowed to travel
   // belong to the cloud snapshot, including when they are absent there.
@@ -323,7 +326,8 @@ export async function fillSyncCopy(repoRoot: string, dir: string, scope?: SyncSc
     // A folder that is a link would put the file outside the copy.
     if (!(deepestRealPathSync(path.dirname(dest)) + path.sep).startsWith(top + path.sep)) continue;
     fs.mkdirSync(path.dirname(dest), { recursive: true });
-    try { fs.copyFileSync(path.join(root, rel), dest, fs.constants.COPYFILE_EXCL); } catch (e) {
+    try { copyNew(path.join(root, rel), dest, rel, names); } catch (e) {
+      if (e instanceof HeldBack) { console.error(`  ${e.message}`); continue; }
       if ((e as NodeJS.ErrnoException).code === "EEXIST") continue;
       throw e;
     }

@@ -50,8 +50,9 @@ a.chg:hover, .chg:focus-visible, [data-state="open"] > .chg {
 }
 /* In a row or a card that names the change: no box of its own, and a long detail gives way before the word does. */
 .chg[data-bare] { padding: 0; background: none; box-shadow: none; }
+/* The detail's share is this large because a word short by half a pixel is already cut. */
 .chg[data-bare] .chg-word { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.chg[data-bare] .chg-detail { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chg[data-bare] .chg-detail { flex: 0 100000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .chg[data-tone="dim"] .chg-name { text-decoration: line-through; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); }
 
 .chg-glyph { width: 1.02em; height: 1.02em; flex: none; color: var(--sol-text-muted); }

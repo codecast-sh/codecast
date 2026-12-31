@@ -63,6 +63,19 @@ describe("workflow_runs.shippingRuns", () => {
     expect(rows.find((r: any) => r._id === t3).fail_reason).toBe("CI red");
   });
 
+  test("a stopped run leaves once its change reached main another way, and stays for a landing from before it began", async () => {
+    const { t, ids, run, task, read } = await setup();
+    const landed = (id: any, at: number) => t.run((ctx) => ctx.db.patch(id, { landed: { sha: "a".repeat(40), at, url: "https://example.com/c", repository: "o/r", branch: "main", own_at: at } } as any));
+    const [a, b, c] = [await task(11, "in_review"), await task(12), await task(13)];
+    await run({ task: a, status: "failed", at: NOW - 5000 });
+    await landed(a, NOW - 1000);
+    const older = await run({ task: b, status: "failed", at: NOW - 5000 });
+    await landed(b, NOW - 9000);
+    const live = await run({ task: c, status: "running", at: NOW - 5000 });
+    await landed(c, NOW - 1000);
+    expect((await read(ids.ana)).map((r: any) => r._id).sort()).toEqual([older, live].sort());
+  });
+
   test("one row per task, its newest run; a later merged round or a closed task leaves none", async () => {
     const { run, task, read, ids } = await setup();
     const a = await task(1);

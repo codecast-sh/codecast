@@ -41,7 +41,7 @@ beforeEach(async () => {
 
 test("only an open page with no expiry may be kept", () => {
   expect(keepableVersion(row("aaaaaaaa", 3))).toBe(3);
-  for (const r of [undefined, row("a", 3, { gated: true }), row("a", 3, { missing: true }), row("a", 3, { expires_at: 9 }), { slug: "a", version: 3 }, row("a", 0)])
+  for (const r of [undefined, row("a", 3, { gated: true }), row("a", 3, { missing: true }), row("a", 3, { expires_at: 9 }), row("a", 3, { kind: "bundle" }), { slug: "a", version: 3 }, row("a", 0)])
     expect(keepableVersion(r as any)).toBeUndefined();
 });
 
@@ -124,7 +124,14 @@ test("the server's word counts in this window, or shared by another within six m
   expect(isPageConfirmed("aaaaaaaa")).toBe(false);
   disk.set(key, value);
   expect([isPageConfirmed("aaaaaaaa"), isPageConfirmed("bbbbbbbb")]).toEqual([true, false]);
-  disk.set(key, JSON.stringify({ ...JSON.parse(value), at: Date.now() - 360_001 }));
+  // A window that just took over the syncing has no answers yet: it takes nothing away.
+  shareConfirmed(["aaaaaaaa"]);
+  confirmPages([row("cccccccc")]);
+  shareConfirmed(["aaaaaaaa", "cccccccc"]);
+  expect(Object.keys(JSON.parse(disk.get(key)!)).sort()).toEqual(["aaaaaaaa", "cccccccc"]);
+  confirmPages([{ slug: "aaaaaaaa", gated: true }]);
+  expect(isPageConfirmed("aaaaaaaa")).toBe(false);
+  disk.set(key, JSON.stringify({ aaaaaaaa: Date.now() - 360_001 }));
   expect(isPageConfirmed("aaaaaaaa")).toBe(false);
 });
 

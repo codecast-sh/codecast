@@ -81,7 +81,8 @@ export function FrameBackend({ source, reloadToken, onTitle, onUrl, onState }: B
   // A published page kept on this machine draws from its body while the server says it is open.
   const page = useMemo(() => canvasPageAt(url), [url]);
   const open = useInboxStore((s) => !!page && keepableVersion((s as any).pageEmbeds?.[page.slug] as PageInfo | undefined) === page.version);
-  const kept = usePageBody(page?.slug ?? "", open ? page!.version : undefined);
+  const loadedUrl = useRef<string | null>(null);
+  const kept = usePageBody(page?.slug ?? "", open ? page!.version : undefined, () => loadedUrl.current === url);
   // Whether the address has to answer: not while a kept body is read, nor once it is drawn.
   const served = kept === null;
   const frameRef = useRef<HTMLIFrameElement>(null);
@@ -240,6 +241,7 @@ export function FrameBackend({ source, reloadToken, onTitle, onUrl, onState }: B
       src={kept ? undefined : paneSrc(url)}
       srcDoc={kept ? keptDocument(kept, url) : undefined}
       onLoad={() => {
+        loadedUrl.current = url;
         postFrameTheme();
         handleLoad();
       }}

@@ -11,7 +11,8 @@ import type { Id } from "../_generated/dataModel";
 import { formatScheduledTask, isClosedSession, waitReachedPeople, agentOwnerOfRow, type InboxAgentOwner } from "@codecast/shared/contracts";
 import { routeUpHears, routeUpWaitingSession, waitAlreadyTold, waitEpisode, type RoutedWait } from "./roleRouteUp";
 import { enqueuePendingMessage } from "../pendingMessages";
-import { inboxOwnersOf, unseatedChild } from "./inboxOwners";
+import { inboxOwnersOf, unseatedChild, waitAudienceOf } from "./inboxOwners";
+import { pinAsksPerson } from "@codecast/shared/contracts/inboxPlacement";
 export { escalateWait } from "./inboxOwners";
 import { isSpawnedWorker } from "./workerSettleTrigger";
 import { distinctShortRef } from "../conversationSessionLookup";
@@ -64,6 +65,18 @@ export async function waitLeftOwner(ctx: any, conv: any): Promise<void> {
   const stamp = { hand_wake_notified_key: `${String(conv.hand_wake_notified_key).split(":")[0]}:` };
   await ctx.db.patch(conv._id, stamp);
   Object.assign(conv, stamp);
+}
+
+/** Whether a wait says more than the session's open cards already do. With none open it does. A card is an ask of its
+ *  own, put to whoever it names, so beside one the pin has to ask something in a "You:" line, and the wait has to reach
+ *  someone no card is in front of. */
+export async function asksBesideCards(ctx: { db: any }, conv: any): Promise<boolean> {
+  const cards: any[] = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "pending")).filter(notPriorityCard).take(50);
+  if (!cards.length) return true;
+  if (conv.thread_state_status !== "blocked" || !pinAsksPerson(conv)) return false;
+  const holds = new Set(cards.flatMap((d) => (d.asked_user_ids ?? [d.user_id]).map(String)));
+  const audience = await waitAudienceOf(ctx, conv, { agentReachable: false });
+  return !!audience?.people.some((id) => !holds.has(String(id)));
 }
 
 /** Deliver the wait to the agent owner, once per ask (the route up's own

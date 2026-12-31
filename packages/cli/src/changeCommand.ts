@@ -190,4 +190,13 @@ export function registerChangeCommand(program: Command, group: GroupDeps): void 
       const r = await post("note", { change: changeArg(ref), kind: o.type, text, ...(session ? { conversation_id: session } : {}) });
       ok(`Noted on ${c.cyan}${r.short_id}${c.reset}`);
     }));
+
+  // Platform staff's, for every team at once, so help does not list it (CH15).
+  change.command("switch <which> <state>", { hidden: true })
+    .description("Platform staff: record changes (minting), or have Land refuse a head no review covers (enforce), on or off")
+    .action(verb(async (which: string, state: string) => {
+      if (!["minting", "enforce"].includes(which) || !["on", "off"].includes(state)) throw new Error("Say which and how: cast change switch minting|enforce on|off");
+      const r = await post("switch", { which, on: state === "on" });
+      ok(`${r.which} is ${r.on ? "on" : "off"}`);
+    }));
 }

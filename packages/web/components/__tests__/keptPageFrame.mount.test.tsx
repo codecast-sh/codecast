@@ -120,6 +120,20 @@ test("a row left on disk is not the server's word: unconfirmed, the page is fram
   expect(m.frame()).toBeNull();
   await act(() => Bun.sleep(900));
   expect(m.frame()!.hasAttribute("srcdoc")).toBe(false);
+  // The server's word comes while that load is still going: the kept body takes over.
+  await act(async () => { confirmPages([{ slug: "Disk12345678", gated: false, version: 2 }]); await Bun.sleep(20); });
+  expect(m.frame()!.getAttribute("srcdoc")).toContain("local");
+  await m.unmount();
+});
+
+test("a page already on screen is left alone when the server's word comes late", async () => {
+  seed("Late12345678");
+  keep("Late12345678", false);
+  const m = await mount(<PublishedPageEmbed slug="Late12345678" />);
+  await act(() => Bun.sleep(900));
+  await act(async () => { m.frame()!.dispatchEvent(new dom.window.Event("load")); });
+  await act(async () => { confirmPages([{ slug: "Late12345678", gated: false, version: 2 }]); await Bun.sleep(20); });
+  expect(m.frame()!.hasAttribute("srcdoc")).toBe(false);
   await m.unmount();
 });
 

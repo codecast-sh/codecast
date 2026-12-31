@@ -148,7 +148,8 @@ export const UNPROVEN = {
 /cli/workflow-runs/progress /cli/workflow-runs/reask /cli/workflow-runs/rebase /cli/workflow-runs/respond-gate
 /cli/workflow-runs/resume /cli/workflow-runs/review-verdict /cli/workflow-runs/set-primary
 /cli/ci/post /cli/ci/runners /cli/ci/runners/set /cli/code-changes/drop /cli/code-changes/link /cli/code-changes/note
-/cli/code-changes/replaced /cli/code-changes/resolve /cli/code-changes/update /cli/deploys/queue-finalize
+/cli/code-changes/replaced /cli/code-changes/resolve /cli/code-changes/switch /cli/code-changes/update
+/cli/deploys/queue-finalize
 /cli/vault/restrict /cli/workflow-runs/ask-landing
 `.trim().split(/\s+/)),
 };

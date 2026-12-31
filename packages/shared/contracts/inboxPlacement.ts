@@ -206,7 +206,7 @@ type StoppedRow = { pending_api_error?: boolean | null; pending_api_error_kind?:
 const accountStopped = (row: StoppedRow) => row.pending_api_error === true && (row.pending_api_error_kind === "limit" || row.pending_api_error_kind === "auth");
 
 /** The pin's "You:" line: what the agent asks of the person. */
-const pinAsksPerson = (row: { thread_state?: string | null }) => !!row.thread_state && !!threadStateAskRow(threadStateRows(`.\n${row.thread_state}`));
+export const pinAsksPerson = (row: { thread_state?: string | null }) => !!row.thread_state && !!threadStateAskRow(threadStateRows(`.\n${row.thread_state}`));
 
 /** The pin asks something of the person and only machines have opened turns
  *  since: a blocked pin's ask, or any pin's when the account refused that turn

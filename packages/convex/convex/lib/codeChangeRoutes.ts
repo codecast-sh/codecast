@@ -12,5 +12,6 @@ export function registerCodeChangeRoutes(http: HttpRouter): void {
   registerCliRoute(http, "/cli/code-changes/link", async (ctx, body) => ctx.runMutation(api.codeChanges.linkFromCli, body));
   registerCliRoute(http, "/cli/code-changes/drop", async (ctx, body) => ctx.runMutation(api.codeChanges.dropFromCli, body));
   registerCliRoute(http, "/cli/code-changes/note", async (ctx, body) => ctx.runMutation(api.codeChanges.noteFromCli, body));
+  registerCliRoute(http, "/cli/code-changes/switch", async (ctx, body) => ctx.runMutation(api.systemConfig.setChangeSwitch, body));
   registerCliRoute(http, "/cli/code-changes/replaced", async (ctx, body) => ctx.runMutation(api.codeChanges.replacedFromCli, body));
 }

@@ -55,7 +55,7 @@ import { jobFailures, type CiFailure } from "../../packages/shared/contracts/ciF
 import { alwaysRunFiles, SUITES } from "./always-run-tests";
 import { aloneVerdict, settledJobs, sortFlaky, suiteOf } from "./local-flaky";
 import { classifyChangedPaths, injectionScope } from "./changed-path-scope";
-import { importClosure, jobTestFiles } from "./test-reach";
+import { importClosure, jobTestFiles, repoPath } from "./test-reach";
 import { shard as byTime } from "./test-shards";
 import { baseContext, condition, expandMatrix, ExprError, interpolate, runnerOs, type ExprContext, type Matrix } from "../../packages/shared/contracts/ciWorkflow";
 
@@ -229,10 +229,10 @@ function preloadClosure(dir: string): Set<string> {
   const bunfig = join(ROOT, dir, "bunfig.toml");
   if (!existsSync(bunfig)) return new Set();
   const preload = (Bun.TOML.parse(readFileSync(bunfig, "utf8")) as any).test?.preload ?? [];
-  return new Set([preload].flat().flatMap((file: string) => [...importClosure(join(ROOT, dir, file)).keys()].map((f) => relative(ROOT, f))));
+  return new Set([preload].flat().flatMap((file: string) => [...importClosure(join(ROOT, dir, file)).keys()].map(repoPath)));
 }
 
-const repoClosure = (test: string) => new Map([...importClosure(join(ROOT, test))].map(([file, hops]) => [relative(ROOT, file), hops]));
+const repoClosure = (test: string) => new Map([...importClosure(join(ROOT, test))].map(([file, hops]) => [repoPath(file), hops]));
 const sources = new Map<string, string>();
 const repoSource = (test: string) => sources.get(test) ?? sources.set(test, readFileSync(join(ROOT, test), "utf8")).get(test)!;
 

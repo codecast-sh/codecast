@@ -20,6 +20,7 @@ import type { ChildProcess } from "../proc.js";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawn, spawnSync } from "../proc.js";
+import { setupExcludes } from "../workspace/leftOut.js";
 import { createWipSnapshotStrict, CLOUD_SEED_EXCLUDES } from "../wipSnapshot.js";
 import { shq } from "../remote/session-move.js";
 import { mergeManifests } from "../workspace/resolver.js";
@@ -448,6 +449,9 @@ export interface SubmitInput {
   onAccepted?: (id: string) => void;
 }
 
+/** What a run's snapshot leaves here: under a leave-out list the project's setup files too, since it carries a file whole. */
+export const runExcludes = (root: string): string[] => [...CLOUD_SEED_EXCLUDES, ...setupExcludes(root)];
+
 /** Snapshot, push and submit. Returns the record once the host has accepted the run. */
 export async function submitRun(input: SubmitInput): Promise<RunRecord> {
   const { plan, transport: t } = input;
@@ -456,7 +460,7 @@ export async function submitRun(input: SubmitInput): Promise<RunRecord> {
   const lap = (name: string, since: number) => { timings[name] = Date.now() - since; return Date.now(); };
 
   let t0 = Date.now();
-  const snap = await createWipSnapshotStrict(plan.seedCwd, { exclude: CLOUD_SEED_EXCLUDES }).catch((e: Error) => {
+  const snap = await createWipSnapshotStrict(plan.seedCwd, { exclude: runExcludes(plan.seedCwd) }).catch((e: Error) => {
     throw new InfraError(`snapshot of ${plan.seedCwd} failed: ${lastLine(e.message)}`);
   });
   if (!snap) throw new InfraError(`${plan.seedCwd} has no commits to snapshot`, "commit once, then cast run");

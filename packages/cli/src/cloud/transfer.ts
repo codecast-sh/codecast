@@ -5,9 +5,7 @@ import * as path from "node:path";
 import { gitSshUrl, HOST_EXCLUDES, remoteHome, shq, sshBase, sshDestination, sshShell, type RemoteHost } from "../remote/session-move.js";
 import { hostProbeOrigin } from "./hostGit.js";
 import { MANIFEST_REL_PATH } from "../workspace/resolver.js";
-import { detectProject } from "../workspace/detect.js";
-import { parseManifest } from "../workspace/manifest.js";
-import { collectCopyFiles, manifestCopyEntries, sourceStat, validateRelativePath } from "../workspace/copyFiles.js";
+import { collectCopyFiles, manifestCopyEntries, namedCopyEntries, sourceStat, validateRelativePath } from "../workspace/copyFiles.js";
 import { buildMirrorBundle } from "./mirror/bundle.js";
 import { kindForPath, transformForHost } from "./mirror/transform.js";
 import { collectProjectContext } from "./mirror/discovery.js";
@@ -17,6 +15,7 @@ import { isLeftBehind, leaveBehindNames, leftBehindInRepo, reportLeft, withoutLe
 import { HOST_PATH_EXPORT, runSide, type Skipped, type SnapshotResult } from "./syncSide.js";
 import { GIT_PUSH } from "../gitPush.js";
 import { readSyncScope } from "./syncScope.js";
+import { HeldBack, leftOutNames, withoutNames } from "../workspace/leftOut.js";
 
 function checked(result: SpawnSyncReturns<string>, operation: string): string {
   if (result.error || result.status !== 0) {
@@ -388,16 +387,6 @@ export function listDanglingSeedRefs(host: RemoteHost, repoPath: string): string
 export const DANGLING_SEED_REFS_SCRIPT =
   `for n in $(git for-each-ref --format='%(refname:strip=3)' ${CLOUD_SEED_REF_PREFIX}); do [ -d ".codecast/workspaces/$n" ] || echo "$n"; done`;
 
-/** The copy entries the project wrote down itself: `[setup] copy` in its workspace manifest, else its .wt-setup-files. None when both are absent and copyFiles only guessed. */
-export function namedCopyEntries(root: string): string[] {
-  const setup = parseManifest(path.join(root, MANIFEST_REL_PATH))?.setup;
-  // A written list is the whole answer, `copy = []` (copy none) included; only a missing key falls to .wt-setup-files.
-  if (setup?.copyWritten) return setup.copy;
-  const named = setup?.copy ?? [];
-  if (named.length) return named;
-  return fs.existsSync(path.join(root, ".wt-setup-files")) ? detectProject(root).setup.copy : [];
-}
-
 /** The setup files a cloud start copies. The credential files that stay here are added to `left`: the ones this machine keeps, and with `namedOnly` the ones the project never named, only guessed from its folder. */
 export function cloudCopyFiles(localGitRoot: string, left: string[] = [], opts: { namedOnly?: boolean } = {}): string[] {
   const root = fs.realpathSync(localGitRoot);
@@ -553,12 +542,16 @@ export function copyCloudFiles(
   const root = fs.realpathSync(localGitRoot);
   const ctx = { fromHome: process.env.HOME || os.homedir(), toHome: remoteHome(host) };
   const staged: Array<{ rel: string; bytes: Buffer; mode: number }> = [];
+  const names = leftOutNames(root);
+  const warn = opts.warn ?? ((m: string) => console.error(`  ${m}`));
   const context = new Map(collectProjectContext({ root, includeTracked: false, includeAncestors: false, config: readLocalConfig() }).files.filter((f) => f.scope === "project").map((f) => [f.relativePath, f]));
   for (const rel of files) {
     validateRelativePath(rel);
     const discovered = context.get(rel);
     if (discovered) {
-      const bytes = transformForHost(rel, discovered.bytes, ctx);
+      const trimmed = withoutNames(rel, discovered.bytes, names);
+      if (trimmed.held !== undefined) { warn(new HeldBack(rel, trimmed.held).message); continue; }
+      const bytes = transformForHost(rel, trimmed.bytes, ctx);
       if (bytes === null) throw new Error(`project context cannot be parsed: ${rel}`);
       staged.push({ rel, bytes, mode: Number.parseInt(discovered.mode, 8) });
       continue;
@@ -566,8 +559,10 @@ export function copyCloudFiles(
     const stat = sourceStat(root, rel);
     if (!stat?.isFile()) throw new Error(`workspace copy source changed: ${rel}`);
     const fd = fs.openSync(path.join(root, rel), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-    let raw: Buffer;
-    try { raw = fs.readFileSync(fd); } finally { fs.closeSync(fd); }
+    let own: ReturnType<typeof withoutNames>;
+    try { own = withoutNames(rel, fs.readFileSync(fd), names); } finally { fs.closeSync(fd); }
+    if (own.held !== undefined) { warn(new HeldBack(rel, own.held).message); continue; }
+    const raw = own.bytes;
     const bytes = kindForPath(rel) === "verbatim" ? raw : transformForHost(rel, raw, ctx);
     if (bytes === null) throw new Error(`project context cannot be parsed: ${rel}`);
     staged.push({ rel, bytes, mode: 0o600 | (stat.mode & 0o100) });

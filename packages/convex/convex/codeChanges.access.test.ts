@@ -245,6 +245,22 @@ describe("the public link", () => {
 });
 
 describe("the CLI's routes", () => {
+  test("platform staff turn recording on and off, and the next start follows it", async () => {
+    const w = await makeWorld({ minting: false });
+    const post = async (verb: string, body: Record<string, unknown>) => {
+      const res = await w.t.fetch(`/cli/code-changes/${verb}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_token: w.tokenOf(w.ann), ...body }) });
+      return [res.status, await res.json()] as [number, any];
+    };
+    const make = async (title: string) => (await post("resolve", { source: "named", title, repository: "acme/app", project_path: "/work/app" }))[0];
+    expect((await post("switch", { which: "minting", on: true }))[0]).not.toBe(200);
+    expect(await make("Before")).not.toBe(200);
+    await w.run((db) => db.patch(w.ann, { staff: true }));
+    expect(await post("switch", { which: "minting", on: true })).toEqual([200, { which: "minting", on: true }]);
+    expect(await make("While on")).toBe(200);
+    await post("switch", { which: "minting", on: false });
+    expect(await make("After")).not.toBe(200);
+  });
+
   test("answer on their paths, with a status that says why a call was refused", async () => {
     const w = await makeWorld();
     await change(w);

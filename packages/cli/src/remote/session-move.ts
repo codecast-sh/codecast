@@ -39,6 +39,7 @@ import { CLAUDE_PROJECTS, resolveLocalSession } from "./localSession.js";
 import { applySnapshotFastForward, buildSnapshotMessage, CLOUD_SEED_EXCLUDES, createWipSnapshot, isWipSnapshotMessage, remoteSnapshotScript, SNAPSHOT_IDENTITY, snapshotTreeShell } from "../wipSnapshot.js";
 import { addHeld, blobHere, heldBackShell, heldElsewhere, heldOnTheWay, retreeShell, treeWithHeldOf, type HeldFile } from "../snapshotFiles.js";
 import { defaultConfigDir } from "../config/configDir.js";
+import { HeldBack, leftOutNames, sendTrimmed, setupExcludes, setupPathsStay } from "../workspace/leftOut.js";
 import { sshSocketOption, sshSocketPath } from "./sshSocket.js";
 import { readLocalCredential, readLocalCredentialAsync } from "../ccKeychain.js";
 import { remapContextPaths } from "../cloud/mirror/transform.js";
@@ -153,6 +154,8 @@ export function ssh(host: RemoteHost, command: string, timeoutMs?: number, opts:
   }
 }
 // `.git` under any case: a Mac opens `.GIT` as `.git`, and git there runs what its config names.
+/** What no snapshot of a move carries, on either side: under a leave-out list the setup files too, which go trimmed. */
+const moveExcludes = (root: string) => [...CLOUD_SEED_EXCLUDES, ...setupExcludes(root)];
 const FOLDER_EXCLUDES = [...FOLDER_EXCLUDED_NAMES, ".[gG][iI][tT]"].flatMap((p) => ["--exclude", p]);
 /**
  * What git ignores under `dir`, as anchored rsync patterns (empty outside a
@@ -176,7 +179,7 @@ const anchoredPattern = (rel: string) => `/${rel.replace(/[[*?\\]/g, "\\$&")}`;
 function rsyncFolder(localDir: string, flags: string[], from: string, to: string, keep: string[] = []) {
   const real = fs.existsSync(localDir) ? fs.realpathSync(localDir) : localDir;
   const left = [...leftBehindInFolder(localDir), ...keep].map((f) => path.relative(real, f)).filter((f) => !f.startsWith(".."));
-  const ignored = [...gitIgnoredPatterns(localDir), ...left.map(anchoredPattern)];
+  const ignored = [...gitIgnoredPatterns(localDir), ...[...left, ...setupPathsStay(real)].map(anchoredPattern)];
   const dir = ignored.length ? fs.mkdtempSync(path.join(os.tmpdir(), "cast-move-exclude-")) : null;
   try {
     const exclude = dir ? [`--exclude-from=${path.join(dir, "exclude")}`] : [];
@@ -384,7 +387,7 @@ export async function gitPushWorktree(
   seedFrom?: string,
 ): Promise<{ branch: string; head: string }> {
   const branch = currentBranch(localRoot);
-  const snap = await createWipSnapshot(localRoot, { exclude: CLOUD_SEED_EXCLUDES });
+  const snap = await createWipSnapshot(localRoot, { exclude: moveExcludes(localRoot) });
   if (!snap) throw new Error(`${localRoot} has no commit to move`);
   ensureRemoteRepo(host, localRoot, remotePath, seedFrom);
   // The repo's own ignore list (.git/info/exclude) is not something a push
@@ -450,7 +453,7 @@ export function hostFactLine(key: string, expr: string): string {
  */
 export async function rehearseLanding(host: RemoteHost, localRoot: string, remotePath: string): Promise<{ hostHas: boolean; error: string | null }> {
   if (!remoteRepoExists(host, remotePath)) return { hostHas: false, error: null };
-  const snap = await createWipSnapshot(localRoot, { exclude: CLOUD_SEED_EXCLUDES });
+  const snap = await createWipSnapshot(localRoot, { exclude: moveExcludes(localRoot) });
   if (!snap) return { hostHas: true, error: `${localRoot} has no commit to move` };
   try {
     await planLanding(host, localRoot, remotePath, gitSshUrl(host, remotePath), currentBranch(localRoot), snap.sha);
@@ -463,10 +466,10 @@ export async function rehearseLanding(host: RemoteHost, localRoot: string, remot
 const LANDING_FACTS = ["snap", "branch", "tip", "landed"] as const;
 
 /** Shell that snapshots the host checkout and reports what a landing plans from: its snapshot, branch, this branch's tip and the last landing (empty when absent). */
-export function landingFactsScript(remotePath: string, branch: string): string {
+export function landingFactsScript(remotePath: string, branch: string, exclude = CLOUD_SEED_EXCLUDES): string {
   const fact = (k: string) => `${HOST_FACT_MARK}${k}=%s\\n`;
   return [
-    `snap=$(${remoteSnapshotScript({ cwd: remotePath, ref: HOST_TREE_REF, exclude: CLOUD_SEED_EXCLUDES })})`,
+    `snap=$(${remoteSnapshotScript({ cwd: remotePath, ref: HOST_TREE_REF, exclude })})`,
     `cd ${shq(remotePath)}`,
     `printf '${LANDING_FACTS.map(fact).join("")}' "$snap" "$(git rev-parse --abbrev-ref HEAD)" "$(git rev-parse -q --verify ${shq(`refs/heads/${branch}`)})" "$(git rev-parse -q --verify ${LANDED_REF})"`,
   ].join(" && ");
@@ -475,7 +478,7 @@ export function landingFactsScript(remotePath: string, branch: string): string {
 /** The host's side of a landing, read and merged here; `apply` is the script that lands it there. */
 async function planLanding(host: RemoteHost, localRoot: string, remotePath: string, url: string, branch: string, sent: string): Promise<{ commit: string; apply: string }> {
   const q = shq(remotePath);
-  const facts = parseHostFacts(ssh(host, landingFactsScript(remotePath, branch)), LANDING_FACTS);
+  const facts = parseHostFacts(ssh(host, landingFactsScript(remotePath, branch, moveExcludes(localRoot))), LANDING_FACTS);
   const hostSnap = facts.snap, hostBranch = facts.branch;
   const branchTip = facts.tip || "-", landed = facts.landed || "-";
   if (!hostSnap) throw new Error(`could not snapshot the host checkout ${remotePath}`);
@@ -535,7 +538,7 @@ async function planLanding(host: RemoteHost, localRoot: string, remotePath: stri
 /** The held files (snapshotFiles.ts) of a host checkout, which no snapshot brings home: those that differ here, and those that do not. */
 function heldOnHost(host: RemoteHost, localRoot: string, remotePath: string) {
   const mark = `${HOST_FACT_MARK}held=`;
-  return heldElsewhere(localRoot, ssh(host, `cd ${shq(remotePath)} && ${heldBackShell(mark, CLOUD_SEED_EXCLUDES)}`), mark);
+  return heldElsewhere(localRoot, ssh(host, `cd ${shq(remotePath)} && ${heldBackShell(mark, moveExcludes(localRoot))}`), mark);
 }
 
 /**
@@ -623,7 +626,7 @@ export async function gitPullWorktree(
     skip = ssh(host, `python3 -c ${shq(mirrorUntouchedInCheckoutScript())} ${shq(remotePath)} 2>/dev/null || true`).split("\n").filter(Boolean);
   } catch { /* no stamp read: every change comes home */ }
   try {
-    ssh(host, remoteSnapshotScript({ cwd: remotePath, ref, exclude: CLOUD_SEED_EXCLUDES }));
+    ssh(host, remoteSnapshotScript({ cwd: remotePath, ref, exclude: moveExcludes(localCwd) }));
   } catch (e) {
     const err = e as { stderr?: Buffer; message?: string };
     return { ff: false, reason: `could not snapshot the remote worktree: ${(err.stderr?.toString() || err.message || String(e)).slice(0, 200)}` };
@@ -935,7 +938,7 @@ export function verifyRemoteSync(
     // same recipe as snapshotTree), so uncommitted and untracked work count.
     const lines = ssh(
       host,
-      `cd ${shq(remoteCwd)} && git rev-parse HEAD && t=$(mktemp -d) && (${snapshotTreeShell("$t/index", CLOUD_SEED_EXCLUDES)} && GIT_INDEX_FILE="$t/index" git diff-index --cached --name-only ${shq(tree)} | wc -l); s=$?; rm -rf "$t"; exit $s`,
+      `cd ${shq(remoteCwd)} && git rev-parse HEAD && t=$(mktemp -d) && (${snapshotTreeShell("$t/index", moveExcludes(localCwd))} && GIT_INDEX_FILE="$t/index" git diff-index --cached --name-only ${shq(tree)} | wc -l); s=$?; rm -rf "$t"; exit $s`,
     ).trim().split("\n");
     remoteHead = lines[0]?.trim() || null;
     const dirty = parseInt(lines[2]?.trim() ?? "", 10);
@@ -1128,7 +1131,7 @@ function pushFolder(host: RemoteHost, localDir: string, remoteDir: string, left:
     const remoteTop = remoteRepoPath(host, top);
     ssh(host, `mkdir -p ${shq(remoteTop)} && cd ${shq(remoteTop)} && { git rev-parse --git-dir >/dev/null 2>&1 || git init -q -b ${shq(unborn.out)}; }`);
     copyGitignoredFiles(host, top, remoteTop, { left });
-  }
+  } else if (setupPathsStay(localDir).length) copyGitignoredFiles(host, localDir, remoteDir, { left }); // kept out of the rsync, so they go trimmed
 }
 
 /**
@@ -1328,6 +1331,7 @@ export function copyGitignoredFiles(
   }
 
   const copied: string[] = [];
+  const names = leftOutNames(root);
   for (const rel of withoutLeftBehind(root, files, opts.left)) {
     let destDir: string;
     try {
@@ -1337,12 +1341,11 @@ export function copyGitignoredFiles(
       continue;
     }
     const local = path.join(root, rel);
-    const args = ["-az", "-e", rsyncShell(host), local, `${sshDestination(host)}:${destDir}/`];
     try {
       if (destDir !== remoteCwd) mkdirRemote(destDir);
-      rsync(args);
+      sendTrimmed(local, rel, names, (from) => rsync(["-az", "-e", rsyncShell(host), from, `${sshDestination(host)}:${destDir}/`]));
       copied.push(rel);
-    } catch { /* best-effort */ }
+    } catch (err) { if (err instanceof HeldBack) warn(err.message); /* else best-effort */ }
   }
   return copied;
 }
