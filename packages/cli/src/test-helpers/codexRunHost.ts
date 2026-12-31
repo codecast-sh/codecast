@@ -12,6 +12,8 @@ export interface FakeCodexRunHost {
   events: EventEmitter;
   /** The conversations this daemon holds a live thread for. */
   liveConversations: Set<string>;
+  /** The daemon is shutting down. */
+  shuttingDown: boolean;
   /** What the thread's server says its last turn is (null: it cannot say). */
   last: { status: string; message?: string } | null;
   /** Fails the thread start, or the profile's server. */
@@ -27,7 +29,7 @@ export function fakeCodexRunHost(over: { threadId?: string } = {}): FakeCodexRun
   const events = new EventEmitter();
   const liveConversations = new Set<string>();
   const fail: FakeCodexRunHost["fail"] = {};
-  const state = { last: null as FakeCodexRunHost["last"] };
+  const state = { last: null as FakeCodexRunHost["last"], shuttingDown: false };
   const threadId = over.threadId ?? "thread-run-1";
   const server = {
     threadStart: async (params: unknown) => {
@@ -67,11 +69,14 @@ export function fakeCodexRunHost(over: { threadId?: string } = {}): FakeCodexRun
     serverOf: async () => server as never,
     events: events as never,
     live: (id) => liveConversations.has(id),
+    shuttingDown: () => state.shuttingDown,
     settle: async (id) => { steps.push(`settle ${id}`); },
     lastTurn: async (id) => { steps.push(`lastTurn ${id}`); return state.last; },
   };
   return {
     host, steps, starts, events, liveConversations, fail,
+    get shuttingDown() { return state.shuttingDown; },
+    set shuttingDown(value) { state.shuttingDown = value; },
     get last() { return state.last; },
     set last(value) { state.last = value; },
     turnStarted: (thread, turn) => { events.emit("turnStarted", thread, turn); },

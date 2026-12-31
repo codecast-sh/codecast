@@ -37,6 +37,8 @@ describe("the daemon hosts a trigger's Codex profile run", () => {
     const start = src.indexOf("async function codexThreadLastTurn(");
     const body = src.slice(start, src.indexOf("\n}\n", start));
     expect(body).toContain("selectCodexServerFor(conversationId)");
+    expect(body).toMatch(/if \(appServerConversations\.has\(conversationId\)\) return null;/); // live here: nothing to resume
+    expect(src.slice(src.indexOf("function codexRunHost("), start)).toContain("shuttingDown: () => appServerShuttingDown");
     expect(body).toContain("target.threadResume(codexResumeParams(record,");
   });
 

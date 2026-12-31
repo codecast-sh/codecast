@@ -75,6 +75,7 @@ export class ProfileRuns {
 
   /** The one place a run's record changes: the watch and the scheduler both take the new one. */
   private keep(w: Watch, record: ProfileRunRecord): void {
+    if (this.watches.get(w.taskId) !== w) return; // a run let go is not held again by a late answer
     if (record.prompt === "queued" && w.appServer.prompt !== "queued") w.progress.queued(Date.now());
     w.appServer = record;
     this.d.hold({ taskId: w.taskId, startedAt: w.startedAt, maxRuntimeMs: w.maxRuntimeMs, appServer: record });
@@ -226,5 +227,9 @@ export class ProfileRuns {
   stop(taskId: string): void {
     this.watches.get(taskId)?.stop?.();
     this.watches.delete(taskId);
+  }
+
+  stopAll(): void {
+    for (const taskId of [...this.watches.keys()]) this.stop(taskId);
   }
 }

@@ -20627,7 +20627,7 @@ async function codexRunHost(config: Config | null): Promise<import("./codexTrigg
   if (!codexAppServerInstance) throw new Error("the Codex app-server is not available on this machine");
   return {
     thread: codexThreadStartDeps(config), bind: codexThreadBindDeps(), log, ready: readyCodexAppServer, serverOf: (id) => readyCodexAppServer(id), events: codexAppServerInstance, live: (id) => appServerConversations.has(id),
-    settle: settleCodexRunRecovery, lastTurn: codexThreadLastTurn,
+    settle: settleCodexRunRecovery, lastTurn: codexThreadLastTurn, shuttingDown: () => appServerShuttingDown,
   };
 }
 
@@ -20635,12 +20635,13 @@ async function codexRunHost(config: Config | null): Promise<import("./codexTrigg
 async function settleCodexRunRecovery(conversationId: string): Promise<void> {
   settlePersistedAppServerConversation(conversationId);
   const threadId = appServerConversations.get(conversationId) ?? persistedAppServerThreads.get(conversationId)?.threadId;
-  for (let waited = 0; threadId && appServerRecoveringThreads.has(threadId) && waited < 5_000; waited += 100) await new Promise((resolve) => setTimeout(resolve, 100));
+  for (let waited = 0; threadId && appServerRecoveringThreads.has(threadId) && waited < 30_000; waited += 100) await new Promise((resolve) => setTimeout(resolve, 100));
 }
 
 /** The last turn of a conversation's thread as its server holds it, read the way the recovery reads it (null: it cannot say). */
 async function codexThreadLastTurn(conversationId: string): Promise<{ status: string; message?: string } | null> {
   const record = persistedAppServerThreads.get(conversationId);
+  if (appServerConversations.has(conversationId)) return null; // live here: the events say what is known, and a resume would be needless
   const target = record && await selectCodexServerFor(conversationId);
   if (!record || !target?.running) return null;
   const policy = record.approvalPolicy ?? resolveCodexPermissionDefaults(activeConfig).approvalPolicy;

@@ -22,6 +22,8 @@ export interface CodexRunHost {
   events: Pick<CodexAppServer, "on" | "off">;
   /** The conversation has a live thread in this daemon. */
   live(conversationId: string): boolean;
+  /** The daemon is shutting down: the turns its child reports as interrupted now are for its recovery to continue. */
+  shuttingDown(): boolean;
   /** Ends the daemon's own recovery of the conversation's turn, as a remote Escape does, so a failed run is not continued. */
   settle(conversationId: string): Promise<void>;
   /** The last turn of the thread as its server holds it (null: it cannot say). Status as Codex names it, `inProgress` while it runs. */
@@ -30,6 +32,9 @@ export interface CodexRunHost {
 }
 
 export interface RunEnd { status: string; message?: string; at: number }
+
+/** An end that needs no confirming: it is older than any confirm time. */
+const LONG_AGO = 0;
 
 /** What the scheduler keeps of a run across a restart (trigger-runs.json). */
 export interface ProfileRunRecord {
@@ -132,7 +137,8 @@ export class RunProgress {
   /** `now` is when this watch began: a start, or an adoption after a restart. */
   constructor(private record: ProfileRunRecord, private startedAt: number, now: number, private adopted: boolean) {
     this.turns = record.seen ? 1 : 0;
-    this.ended = record.ended;
+    // A kill can come before the shutdown flag, so an interrupted end found at adoption is for the recovery and the server to settle.
+    this.ended = adopted && record.ended?.status === "interrupted" ? undefined : record.ended;
     if (record.prompt === "queued") this.queuedAt = now;
   }
 
@@ -155,6 +161,9 @@ export class RunProgress {
     this.ended = undefined; // a turn that follows (a person's reply into the run) is part of it
   }
 
+  /** A turn that stopped for the daemon's shutdown: not an end, its recovery continues it. */
+  dropped(turnId: string): void { this.active.delete(turnId); }
+
   completed(turnId: string, status: string, message: string | undefined, now: number): void {
     this.active.delete(turnId);
     if (this.active.size === 0) this.ended = { status, message, at: now };
@@ -163,7 +172,7 @@ export class RunProgress {
   /** The thread's server named its last turn. Completed and failed are certain ends. Any other state is the daemon's own recovery's. */
   learn(last: { status: string; message?: string }, now: number): void {
     this.turns = Math.max(this.turns, 1);
-    if (last.status === "completed" || last.status === "failed") { this.active.clear(); this.ended = { ...last, at: 0 }; }
+    if (last.status === "completed" || last.status === "failed") { this.active.clear(); this.ended = { ...last, at: LONG_AGO }; }
     else this.lostSince = now;
   }
 
@@ -206,7 +215,10 @@ export class RunProgress {
 export function watchRun(host: CodexRunHost, threadId: string, progress: RunProgress, changed: () => void): () => void {
   const onStart = (thread: string, turnId: string) => { if (thread === threadId) { progress.started(turnId); changed(); } };
   const onEnd = (thread: string, turnId: string, _messages: unknown, status: string, error?: { message?: string } | null) => {
-    if (thread === threadId) { progress.completed(turnId, status, error?.message, Date.now()); changed(); }
+    if (thread !== threadId) return;
+    if (status === "interrupted" && host.shuttingDown()) progress.dropped(turnId);
+    else progress.completed(turnId, status, error?.message, Date.now());
+    changed();
   };
   host.events.on("turnStarted", onStart as never);
   host.events.on("turnCompleted", onEnd as never);

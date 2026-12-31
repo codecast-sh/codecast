@@ -478,6 +478,99 @@ describe("a Codex profile run a restarted daemon finds, with what the watch save
   });
 });
 
+describe("a Codex profile run and a daemon that shuts down", () => {
+  const FILE = () => `${dir}/trigger-runs.json`;
+  const restartOn = async (before: ReturnType<typeof setup>, g: FakeCodexRunHost) => {
+    const run = JSON.parse(fs.readFileSync(FILE(), "utf8")).runs[0];
+    before.scheduler.stop();
+    const after = setup(g, []);
+    after.scheduler.adoptRun(run);
+    await pollUntil(async () => { const w = (await after.scheduler.profileRuns()).watches.get(run.taskId); return !!(w?.host || w?.failure); }, "the adoption");
+    return after;
+  };
+
+  it("does not take a turn the shutdown interrupted for the run's end: the recovery's turn after the restart finishes it", async () => {
+    const f = fakeCodexRunHost();
+    const s = setup(f, [profileTask("task-cp-70", { max_runtime_ms: 3_600_000 })]);
+    await s.scheduler.poll();
+    f.turnStarted("thread-run-1", "turn-1");
+    f.shuttingDown = true;
+    f.turnCompleted("thread-run-1", "turn-1", "interrupted");
+    expect(JSON.parse(fs.readFileSync(FILE(), "utf8")).runs[0].appServer).toMatchObject({ seen: true });
+    expect(JSON.parse(fs.readFileSync(FILE(), "utf8")).runs[0].appServer.ended).toBeUndefined();
+    const g = fakeCodexRunHost();
+    const after = await restartOn(s, g);
+    skew += FINISH_CONFIRM_MS + 1;
+    await after.scheduler.checkTaskCompletion("task-cp-70");
+    expect(after.calls.failed).toEqual([]);
+    expect(after.scheduler.running.size).toBe(1);
+    g.liveConversations.add("conv-run-1"); // the daemon's recovery resumes the thread, and continues the turn a little later
+    g.turnStarted("thread-run-1", "turn-2");
+    g.turnCompleted("thread-run-1", "turn-2", "completed");
+    skew += FINISH_CONFIRM_MS + 1;
+    await after.scheduler.checkTaskCompletion("task-cp-70");
+    expect(after.calls.completed).toEqual(["task-cp-70"]);
+    expect(after.calls.failed).toEqual([]);
+  });
+
+  it("still ends the run for a turn a person stopped while the daemon was up", async () => {
+    const f = fakeCodexRunHost();
+    const s = setup(f, [profileTask("task-cp-71")]);
+    await s.scheduler.poll();
+    f.turnStarted("thread-run-1", "turn-1");
+    f.turnCompleted("thread-run-1", "turn-1", "interrupted");
+    await settle(s, "task-cp-71");
+    expect(s.calls.failed).toEqual([{ taskId: "task-cp-71", error: "The run was stopped before it finished" }]);
+  });
+
+  it("leaves an interrupted end it finds at adoption to the recovery and the server: a kill can come before the shutdown flag", async () => {
+    const f = fakeCodexRunHost();
+    const s = setup(f, [profileTask("task-cp-72", { max_runtime_ms: 3_600_000 })]);
+    await s.scheduler.poll();
+    f.turnStarted("thread-run-1", "turn-1");
+    f.turnCompleted("thread-run-1", "turn-1", "interrupted"); // saved as the end: the flag was not set yet
+    expect(JSON.parse(fs.readFileSync(FILE(), "utf8")).runs[0].appServer.ended.status).toBe("interrupted");
+    const g = fakeCodexRunHost();
+    g.liveConversations.add("conv-run-1");
+    const after = await restartOn(s, g);
+    skew += FINISH_CONFIRM_MS + 1;
+    await after.scheduler.checkTaskCompletion("task-cp-72");
+    expect(after.calls.failed).toEqual([]);
+    g.turnStarted("thread-run-1", "turn-2");
+    g.turnCompleted("thread-run-1", "turn-2", "completed");
+    skew += FINISH_CONFIRM_MS + 1;
+    await after.scheduler.checkTaskCompletion("task-cp-72");
+    expect(after.calls.completed).toEqual(["task-cp-72"]);
+  });
+});
+
+describe("a Codex profile run the scheduler let go", () => {
+  it("is not taken up by the scheduler when its hold comes for a task it is neither running nor starting", async () => {
+    const s = setup(fakeCodexRunHost(), []);
+    (await s.scheduler.profileRuns()).d.hold({ taskId: "task-cp-79", startedAt: Date.now(), maxRuntimeMs: 1000, appServer: { conversationId: "c", threadId: "t", profile: "work", prompt: "queued" } });
+    expect(s.scheduler.running.size).toBe(0);
+  });
+
+  it("is not held again by an answer that comes late, and stopping the scheduler stops its watches", async () => {
+    const f = fakeCodexRunHost();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const s = setup(f, [profileTask("task-cp-80"), profileTask("task-cp-81")], { send: () => gate });
+    const polled = s.scheduler.poll();
+    await pollUntil(() => s.scheduler.running.size === 2, "both runs held");
+    s.scheduler.cleanupTask("task-cp-80"); // its lease was lost
+    expect(s.scheduler.running.has("task-cp-80")).toBe(false);
+    release();
+    await polled;
+    await pollUntil(() => s.sends.length === 2, "both sends answered");
+    expect(s.scheduler.running.has("task-cp-80")).toBe(false);
+    expect(s.scheduler.running.has("task-cp-81")).toBe(true);
+    s.scheduler.stop();
+    await pollUntil(() => f.events.listenerCount("turnStarted") === 0, "the watches to stop");
+    expect(f.events.listenerCount("turnCompleted")).toBe(0);
+  });
+});
+
 describe("a Codex profile run whose firing is taken back while it starts", () => {
   it("sends no prompt and lets the run go, without failing the firing that is no longer its own", async () => {
     const f = fakeCodexRunHost();

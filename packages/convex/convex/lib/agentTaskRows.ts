@@ -10,7 +10,7 @@ import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts"
 import { TRIGGER_PROFILE_FIELDS } from "@codecast/shared/contracts/triggerAgent";
 import { isCodexModelId, isCodexProfileId } from "@codecast/shared/contracts/codexProfile";
 import { hostedHomeStamp } from "../assistant/routines";
-import { canAccessConversation } from "./access";
+import { canAccessConversation, heldKeysFor } from "./access";
 import { makePermanent } from "./accessKeys";
 import { inheritNoMemory, noMemoryFor } from "./sessionStarts";
 import { withTriggerWakeBatch } from "./parkedWake";
@@ -295,6 +295,19 @@ export function bornRunProfile(args: { agent_type: string; codex_profile?: strin
   if (args.agent_type !== "codex" || !ofCodexTrigger || !args.codex_profile || !isCodexProfileId(args.codex_profile)) return {};
   const model = args.codex_profile_model && isCodexModelId(args.codex_profile_model) ? args.codex_profile_model : undefined;
   return { codex_profile: args.codex_profile, cc_pin_fixed: false, ...(model ? { codex_profile_model: model, model } : {}) };
+}
+
+/** Whether `taskId` is the user's own trigger and runs Codex (its agent, or its definition's). Its profile now is not asked: its owner may
+ *  have edited it since the claim, which is why the daemon names the profile its thread started under. */
+export async function runsCodexFor(ctx: { db: any }, userId: Id<"users">, taskId: Id<"agent_tasks">): Promise<boolean> {
+  const task = await ctx.db.get(taskId);
+  if (!task || task.user_id !== userId) return false;
+  let agent: string | undefined = task.agent_type ?? undefined;
+  for (const key of !agent && task.agent_definition ? await heldKeysFor(ctx, userId) : []) {
+    agent = (await ctx.db.query("agent_definitions").withIndex("by_workspace_name", (q: any) => q.eq("workspace", key).eq("name", task.agent_definition)).first())?.agent;
+    if (agent) break;
+  }
+  return agent === "codex";
 }
 
 /** What a trigger edit does to a run parked at a limit, and the one rule for it: the owner's change wins. An edit of the
