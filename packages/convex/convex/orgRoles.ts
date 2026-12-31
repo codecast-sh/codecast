@@ -2311,7 +2311,7 @@ export async function applyRoutineTune(
       // the precheck runs on the seat's machine (applyTaskUpdate, assertMayRewrite).
     }, { userId, source: "cli", person: true });
     if (!result.ok) throw new Error("The check cannot be changed right now; try again when this run has ended");
-    await ctx.db.patch(routine._id, { tuned_at: now });
+    await ctx.db.patch(routine._id, { tuned_at: now, touched_at: now });
     const tuned = await ctx.db.get(routine._id);
     const logged = (w: RoleWake, extra: { why?: string } = {}) => ({ agent_task_id: String(routine._id), title: routine.title as string, ...(w.every_ms ? { every: msToEvery(w.every_ms) } : {}), precheck: w.precheck, focus: w.focus, ...extra });
     await noteOrgChange(ctx, userId, whereOfRole(role), {

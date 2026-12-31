@@ -45,7 +45,7 @@ import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRev
 import { firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
 import { assertMayRewrite, claimView, CREATE_PIN_ARGS, dueFor, failureForArmingSession, copiedWithPins, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor } from "./lib/agentTaskPins";
-import { firingRunConversation, lostFiringFields, offCadence } from "./lib/agentTaskRows";
+import { deleteTaskRow, firingRunConversation, lostFiringFields, offCadence } from "./lib/agentTaskRows";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
 export { isUnansweredClaimRetry } from "./lib/roleRouteUp";
 
@@ -656,7 +656,7 @@ export const adminBackfillCreatedBy = internalMutation({
         via: ok ? via : undefined,
       });
       if (ok && !args.dry_run) {
-        await ctx.db.patch(t._id, { created_by_conversation_id: conv._id });
+        await ctx.db.patch(t._id, { created_by_conversation_id: conv._id, touched_at: Date.now() });
       }
     }
     return {
@@ -1623,7 +1623,7 @@ export const runTaskNow = mutation({
 // resolves one trigger whatever its age.
 export const RUN_CONVERSATION_READS = 2000;
 
-async function withResolvedRunConversations(
+export async function withResolvedRunConversations(
   ctx: TaskCtx,
   userId: Id<"users">,
   tasks: Doc<"agent_tasks">[]
@@ -1884,7 +1884,7 @@ export const backfillShortIds = internalMutation({
       .take(limit + 1);
     const batch = missing.slice(0, limit);
     for (const task of batch) {
-      await ctx.db.patch(task._id, { short_id: await nextShortId(ctx.db, "tr") });
+      await ctx.db.patch(task._id, { short_id: await nextShortId(ctx.db, "tr"), touched_at: Date.now() });
     }
     return { filled: batch.length, more: missing.length > limit };
   },
@@ -2112,7 +2112,7 @@ export async function deleteTaskCascade(ctx: TaskCtx, task: Doc<"agent_tasks">):
   // and the skipped firings go with the row rather than orphaning. What one
   // mutation cannot hold follows in batches of its own.
   if (await eraseHistoryPage(ctx, task._id)) await ctx.scheduler!.runAfter(0, internal.agentTasks.eraseHistoryRest, { task_id: task._id });
-  await ctx.db.delete(task._id);
+  await deleteTaskRow(ctx, task);
   if (task.originating_conversation_id) await refreshArmedTriggerKind(ctx, task.originating_conversation_id);
 }
 
@@ -2687,7 +2687,7 @@ export const matchTaskTriggers = internalMutation({
         const event: PendingEvent = { ...ref, event_type: args.event_type, at: now, ...(running ? { after_claim: true } : {}), ...(args.origin_conversation_id ? { origin_conversation_id: args.origin_conversation_id } : {}) };
         patch.pending_events = [...(task.pending_events ?? []), event].slice(-PENDING_EVENTS_CAP);
       }
-      await ctx.db.patch(task._id, patch);
+      await ctx.db.patch(task._id, { ...patch, touched_at: now });
       // A window already past its end means its firing never took the events
       // (it threw and rolled back): this line wakes it again rather than
       // joining a window nothing will close.
@@ -2793,7 +2793,7 @@ export const reclaimStaleTasks = internalMutation({
       if (task.run_at >= cutoff || await roleTriggerHeld(ctx, task, cutoff)) continue;
       const detail = `Watch ${task.short_id ?? "trigger"} is more than three intervals overdue. Check its machine and project directory.`;
       const watch_alert_id = await notifyRunAttention(ctx, task, task.originating_conversation_id ?? task.created_by_conversation_id, "task_failed", detail, now, true);
-      if (watch_alert_id) await ctx.db.patch(task._id, { watch_alert_id });
+      if (watch_alert_id) await ctx.db.patch(task._id, { watch_alert_id, touched_at: now });
     }
 
     return reclaimed;
@@ -2837,7 +2837,7 @@ export const setDisplaySummary = internalMutation({
     await ctx.db.patch(args.task_id, {
       ...(args.display_title ? { display_title: args.display_title } : {}),
       display_summary: args.display_summary,
-      summary_for_person: args.summary_for_person || undefined,
+      summary_for_person: args.summary_for_person || undefined, touched_at: Date.now(),
     });
   },
 });

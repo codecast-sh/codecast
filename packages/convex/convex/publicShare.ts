@@ -136,6 +136,8 @@ export async function writeObjectShareLink(
   // One error for "no row" and "not yours", so a probe learns nothing.
   if (!row || !(await canManage(ctx, userId, row, token))) throw new Error("Not found");
   await claimShareToken(ctx, table, row as any, token, userId);
+  // The trigger feed sends only touched rows, and the row carries its link.
+  if (table === "agent_tasks") await ctx.db.patch(row._id as Id<"agent_tasks">, { touched_at: Date.now() });
 }
 
 async function byShareToken<T extends ShareTable>(ctx: any, table: T, token: string): Promise<Doc<T> | null> {
