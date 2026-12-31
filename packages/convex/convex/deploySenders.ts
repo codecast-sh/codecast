@@ -157,7 +157,7 @@ export async function fallBackToGithub(ctx: any, d: Doc<"deploys">, t: Doc<"depl
  * next automatic send, which goes to the same busy machine: dp-7593, dp-7597 and dp-7600 each stopped so on Dec 20,
  * and the CLI commits behind them waited 74 minutes until a person sent one by hand. Returns whether it went.
  */
-async function stoppedSendToGithub(ctx: any, d: Doc<"deploys">, why: string, now = Date.now()): Promise<boolean> {
+async function stoppedSendToGithub(ctx: any, d: Doc<"deploys">, why: string, now = Date.now(), did = "stopped the send"): Promise<boolean> {
   if (d.sent_at || d.send_phase === "publishing" || (d.action ?? "deploy") !== "deploy" || !d.repository || !d.send_command || sentThroughGithub(d)) return false;
   const t: Doc<"deploy_targets"> | undefined = (await ctx.db
     .query("deploy_targets")
@@ -169,8 +169,19 @@ async function stoppedSendToGithub(ctx: any, d: Doc<"deploys">, why: string, now
   // Back to requested with no run, as a moved send is: GitHub's dispatch sends only a requested deploy.
   const requested = { status: "requested" as const, run_id: undefined, finished_at: undefined, entered: undefined };
   await ctx.db.patch(d._id, requested);
-  await fallBackToGithub(ctx, { ...d, ...requested }, t, command, `${name} stopped the send (${why})`, now);
+  await fallBackToGithub(ctx, { ...d, ...requested }, t, command, `${name} ${did} (${why})`, now);
   return true;
+}
+
+/**
+ * A deploy its own machine reports failed while it is still requested: no step began there, so the failure is the
+ * machine's (each step says running before it does anything), and it is cut on GitHub instead. The Main Mac read as
+ * online on Dec 31 while its calls to the backend timed out: it took and failed dp-10337, dp-10341, dp-10345 and
+ * dp-10351, and no CLI release went out for an hour and a half. Returns whether it went.
+ */
+export async function failedStartToGithub(ctx: any, d: Doc<"deploys">, args: { api_token?: string; device_id?: string; note?: string }, now = Date.now()): Promise<boolean> {
+  if (d.status !== "requested" || d.entered || !d.device_id || reportingDevice(args) !== d.device_id) return false;
+  return await stoppedSendToGithub(ctx, d, (args.note ?? "no cause given").split("\n")[0]!.slice(0, 300), now, "failed before its first step");
 }
 
 // A finalize cannot publish without the inputs returned at preparing. Older

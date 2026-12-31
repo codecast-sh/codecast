@@ -1,0 +1,44 @@
+// A send its machine takes and fails before any step began goes to the target's `fallback_workflow` on GitHub.
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { api } from "./_generated/api";
+import { CLI, MAC, TOKEN, world } from "./deploySendersFallback.testkit";
+
+setDefaultTimeout(120_000);
+
+describe("a machine that takes a send and cannot start it", () => {
+  // dp-10337 to dp-10351, Dec 31: the Main Mac read as online while its calls to the backend timed out.
+  test("a send its machine fails before any step began is cut on GitHub, by its failure report or its runner's exit", async () => {
+    const late = "The codecast backend timed out after 45000ms on /cli/deploys/get";
+    for (const body of [{ status: "failed", note: `Stopped at a step: ${late}\nmore` }, { exited: 1, output: `${late}\n`, note: late }]) {
+      const w = await world();
+      await w.patchCommand({ claimed_at: Date.now(), claimed_by: "boot-1" });
+      const report = (over: Record<string, unknown> = {}) => w.t.mutation(api.deploys.report, { api_token: TOKEN, deploy: "dp-1", device_id: MAC, ...body, ...over } as any);
+      expect(await report()).toEqual({ short_id: "dp-1", status: "requested", moved_to: "GitHub" });
+      const d = await w.dp();
+      expect(d).toMatchObject({ status: "requested", dispatch: { state: "queued", workflow: "cut-cli-release.yml" } });
+      expect(d.note).toStartWith("Mac - main-mac failed before its first step (");
+      expect(d.note).toContain(late);
+      expect(d.note).not.toContain("more");
+      expect(await w.next()).toEqual({ sending: "dp-1" });
+      // The runner's exit after its failure report changes nothing.
+      expect(await report({ status: undefined, exited: 1 })).toMatchObject({ status: "requested" });
+    }
+  });
+
+  test("a failure once a step began, a clean exit, another machine's report, a rollback or no fallback stays as it was", async () => {
+    const { fallback_workflow: _f, ...plain } = CLI;
+    for (const [opts, fields, over, status] of [
+      [{}, { status: "running" }, {}, "failed"],
+      [{}, {}, { status: undefined, exited: 0 }, "requested"],
+      [{}, {}, { device_id: "bbbb2222c0ffee02" }, "failed"],
+      [{}, { action: "rollback" }, {}, "failed"],
+      [{ target: plain }, {}, {}, "failed"],
+    ] as const) {
+      const w = await world(opts);
+      await w.patchDeploy(fields);
+      const r = await w.t.mutation(api.deploys.report, { api_token: TOKEN, deploy: "dp-1", device_id: MAC, status: "failed", note: "Stopped at a step: CI failed", ...over } as any);
+      expect(r).toEqual({ short_id: "dp-1", status });
+      expect((await w.dp()).dispatch).toBeUndefined();
+    }
+  });
+});

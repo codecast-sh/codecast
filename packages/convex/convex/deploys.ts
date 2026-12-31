@@ -28,7 +28,7 @@ import { afterFailedDeploy } from "./deployFailedNext";
 import { deployRunSteps, stopRunOfClosed } from "./deploySendHold";
 import { closeCut, fileCutFailure, sendDeadline, sweepCut } from "./lib/deployFinalize";
 import { watchFromLive } from "./lib/deployWatch";
-import { exitReportArgs, reportExit } from "./lib/deployExitReport";
+import { exitReportArgs, keptTail, reportExit } from "./lib/deployExitReport";
 import { mayReportDeploy } from "./lib/deployReporter";
 import { carriedIds, carriedTasks, holdsCarried, withTaskNames } from "./lib/carriedWork";
 import { normalizeRepository } from "./lib/gitRefs";
@@ -43,7 +43,7 @@ import { afterFor, shapeView } from "./deploysView";
 import { devPushedOver, targetBehind } from "./deployTargetsState";
 import { pauseOfMachineTarget } from "./deployDispatch";
 import { kickAutoDeploy } from "./deployTargetsCi";
-import { reportingDevice, reportSendPhase, moveStoppedSend, staleSender } from "./deploySenders";
+import { failedStartToGithub, reportingDevice, reportSendPhase, moveStoppedSend, staleSender } from "./deploySenders";
 import { DEPLOY_FAILED_EVENT, DEPLOY_LIVE_EVENT } from "@codecast/shared/contracts";
 import {
   carriesForMarker,
@@ -561,6 +561,11 @@ export const report = mutation({
     if (d.finalize_deploy && (args.status === "failed" || args.status === "cancelled" || (!args.status && args.exited))) {
       if (await closeCut(ctx, d, Date.now())) return { short_id: d.short_id, status: d.status, waiting_for: d.finalize_deploy };
       if (!args.status && d.status === "running") args.status = "failed";
+    }
+    const failing = args.status === "failed" || (args.status === undefined && !!args.exited);
+    if (failing && (await failedStartToGithub(ctx, d, args))) {
+      if (args.output) await ctx.db.patch(d._id, { output_tail: keptTail(args.output) });
+      return { short_id: d.short_id, status: "requested" as const, moved_to: "GitHub" };
     }
     if (args.status === undefined) {
       return await reportExit(ctx, d, args, { onStatus: onDeployStatus, stopRun: stopRunOfClosed, noteMax: NOTE_MAX });
