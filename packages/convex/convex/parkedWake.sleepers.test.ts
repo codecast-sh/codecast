@@ -204,3 +204,25 @@ describe("parked_wake_kind backfill: wakes that live on another record", () => {
     expect(await walk(false)).toEqual({ spawn: 0, worker: 0 });
   });
 });
+
+describe("parked_wake_kind: the session's own open card", () => {
+  test("a blocking card it asked parks it, through its readers' check, until it is answered", async () => {
+    const s = await setup();
+    let card: any;
+    const ask = (fields: Record<string, any>) => s.write(async (db) => {
+      card = await db.insert("session_decisions", { conversation_id: s.conv, user_id: s.user, question: "Ship the letter?", options: [], status: "checking", blocking: true, created_at: NOW, ...fields });
+    });
+    await ask({ blocking: false });
+    expect(await s.kind()).toBe("none");
+    await ask({});
+    expect(await s.kind()).toBe("wait");
+    await s.write((db) => db.patch(card, { status: "pending" }));
+    expect(await s.kind()).toBe("wait");
+    const conv = await s.t.run(async (ctx: any) => ctx.db.get(s.conv));
+    const place = (extra: Record<string, any> = {}) => placeProjectableRow({ ...conv, agent_status: "idle", is_idle: true, message_count: 10, thread_state_status: "dormant", thread_state_at: NOW + 1, last_turn_at: NOW, last_turn_origin: "machine", ...extra } as any, false, NOW + 3 * HOUR).bucket;
+    expect(place()).toBe("dormant");
+    expect(place({ parked_wake_kind: "none" })).toBe("needs_input");
+    await s.write((db) => db.patch(card, { status: "answered" }));
+    expect(await s.kind()).toBe("none");
+  });
+});
