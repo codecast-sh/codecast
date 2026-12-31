@@ -25,6 +25,20 @@ describe("a machine that takes a send and cannot start it", () => {
     }
   });
 
+  // dp-10371, Dec 31: its machine's run was never recorded, and neither was its failure.
+  test("a runner that ends before the send with no run on record goes to GitHub; one whose run or send is on record stays", async () => {
+    for (const [fields, moved] of [[{}, true], [{ entered: "send" }, false], [{ sent_at: 1 }, false], [{ run: true }, false]] as const) {
+      const w = await world();
+      const { run, ...rest } = fields as { run?: boolean };
+      const run_id = run ? await w.t.run((ctx) => ctx.db.insert("workflow_runs", { user_id: w.user, status: "running", node_statuses: [], created_at: 1, updated_at: 1 } as any)) : undefined;
+      await w.patchDeploy({ status: "running", ...rest, ...(run_id ? { run_id } : {}) });
+      const r = await w.t.mutation(api.deploys.report, { api_token: TOKEN, deploy: "dp-1", device_id: MAC, exited: 1, note: "timed out" } as any);
+      expect(r).toEqual(moved ? { short_id: "dp-1", status: "requested", moved_to: "GitHub" } : { short_id: "dp-1", status: "running" });
+      expect((await w.dp()).dispatch?.state).toBe(moved ? "queued" : undefined);
+      if (moved) expect((await w.dp()).note).toBe("Mac - main-mac failed before its send (timed out): cutting on GitHub");
+    }
+  });
+
   test("a failure once a step began, a clean exit, another machine's report, a rollback or no fallback stays as it was", async () => {
     const { fallback_workflow: _f, ...plain } = CLI;
     for (const [opts, fields, over, status] of [
