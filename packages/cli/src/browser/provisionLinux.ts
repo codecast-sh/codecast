@@ -38,6 +38,7 @@ import { REMOTE_DEVICE_MARKER_REL } from "../remote/device.js";
 import { REMOTE_BUNDLE_DIR } from "./castBundle.js";
 import { bunWrapperScript } from "../bunIsolation.js";
 import { portBlocksOff } from "../portBlock.js";
+import { KEEP_SESSIONS_CONF, KEEP_SESSIONS_FILE, KEEP_SESSIONS_SETTINGS } from "../systemdDaemonUnit.js";
 import { addUserRootScript, addUserSelfScript, enableUserDaemonScript, isLinuxUserName, sharedHostMarkScript, sharedHostSetupScript, teammateSteps, USER_DAEMON_UNIT, userToolPath } from "./sharedHost.js";
 import { summarizeHostTools } from "../cloud/hostTools.js";
 import { agentCliInstallScript, parseAgentCliReport } from "./provisionAgents.js";
@@ -414,7 +415,7 @@ WorkingDirectory=/home/ubuntu
 ExecStart=${cast} _daemon
 Restart=always
 RestartSec=5
-KillMode=process
+${KEEP_SESSIONS_SETTINGS}
 [Install]
 WantedBy=multi-user.target
 UNIT
@@ -666,12 +667,13 @@ export const DAEMON_CGROUP_TMUX_SCRIPT =
  * control group, and a tmux server the daemon started lives there with every
  * agent session on the box, so no host daemon could be updated without taking
  * its sessions down. KillMode=process stops the daemon alone; the next one
- * re-adopts the panes it finds. The unit carries it from provisioning; this
- * brings an older unit up to it.
+ * re-adopts the panes it finds. The unit carries it from provisioning, and a
+ * daemon brings its own older unit up to it at start (systemdDaemonUnit.ts);
+ * this does so before a restart from another machine.
  */
 export const DAEMON_KEEP_SESSIONS_SCRIPT =
   "sudo install -d /etc/systemd/system/codecast-daemon.service.d && " +
-  "printf '[Service]\\nKillMode=process\\n' | sudo tee /etc/systemd/system/codecast-daemon.service.d/keep-sessions.conf >/dev/null && " +
+  `printf '${KEEP_SESSIONS_CONF.replaceAll("\n", "\\n")}' | sudo tee /etc/systemd/system/codecast-daemon.service.d/${KEEP_SESSIONS_FILE} >/dev/null && ` +
   "sudo systemctl daemon-reload && systemctl show -p KillMode --value codecast-daemon.service";
 
 /**
