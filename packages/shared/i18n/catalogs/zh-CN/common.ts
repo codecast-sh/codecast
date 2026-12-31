@@ -91,6 +91,7 @@ export const commonZhCN: Record<string, string> = {
   "Claude accounts": "Claude 账号",
   "Provider profiles": "提供商配置",
   "OpenCode profiles": "OpenCode 配置",
+  "Codex profiles": "Codex 配置",
   "A machine without it refuses the run": "没有它的机器会拒绝运行",
   "not on {machines}": "不在 {machines} 上",
   "no machine has it now": "目前没有机器有它",

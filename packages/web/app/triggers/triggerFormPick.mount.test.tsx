@@ -155,12 +155,12 @@ test("the confirm sheet names the agent and who pays for a create that carries n
 
 test("the confirm sheet of another agent names it and the machine's login, and sends no pin", async () => {
   const f = await mount({});
-  await f.pickAgent("codex");
+  await f.pickAgent("gemini");
   expect(f.runsOn()).toBeNull();
   const sent = await setTrigger(f);
-  expect(sent.agentRow).toContain("codex");
+  expect(sent.agentRow).toContain("gemini");
   expect(sent.sheet).toContain("The machine's login");
-  expect(sent.args).toMatchObject({ agent_type: "codex" });
+  expect(sent.args).toMatchObject({ agent_type: "gemini" });
   expect(sent.args.cc_account).toBeUndefined();
 });
 
@@ -207,7 +207,7 @@ test("a pinned trigger opened before the viewer is known says it is pinned, neve
 test("a session-bound trigger that still holds a pin says so when the picked agent takes it off", async () => {
   const f = await mount({ editTask: { ...base, cc_account: "work", originating_conversation_id: "c1" } });
   expect(f.host.textContent).toContain("Its session's own account");
-  await f.pickAgent("codex");
+  await f.pickAgent("gemini");
   expect(f.host.textContent).toContain("account work comes off");
 });
 
@@ -253,14 +253,14 @@ test("a copy put back on its original's account keeps it as the original's, so t
 
 test("an edit moved to an agent that takes no account says which pin comes off, and moving back keeps it", async () => {
   const f = await mount({ editTask: { ...base, cc_account: "work" } });
-  await f.pickAgent("codex");
+  await f.pickAgent("gemini");
   expect(f.select("Runs on")).toBeNull();
   expect(f.host.textContent).toContain("account work comes off");
   await f.pickAgent("claude");
   expect(f.runsOn()).toBe("account:work");
-  await f.pickAgent("codex");
+  await f.pickAgent("gemini");
   await f.click(f.button("Save changes"));
-  expect(f.row()).toMatchObject({ agent_type: "codex" });
+  expect(f.row()).toMatchObject({ agent_type: "gemini" });
   expect(f.row().cc_account).toBeUndefined();
 });
 
@@ -316,7 +316,7 @@ test("a profile or account picked for claude does not travel to another agent, a
   const f = await mount({}, { machines: OC_MACHINES });
   await f.pickRunsOn("profile:kimi");
   await f.pickAgent("opencode");
-  await f.pickAgent("codex");
+  await f.pickAgent("gemini");
   expect(f.select("Runs on")).toBeNull();
   const sent = await setTrigger(f);
   for (const key of ["cc_account", "claude_profile", "opencode_profile", "codex_profile"]) expect(sent.args[key]).toBeUndefined();
@@ -427,4 +427,54 @@ test("a copy shows the OpenCode profile its original holds now, though no machin
   expect(f.runsOn()).toBe("opencode:swapped");
   expect(f.optionTexts("Runs on")).toContain("swapped (no machine has it now)");
   useInboxStore.setState({ agentTasks: {} } as any);
+});
+
+// A Codex trigger is picked a profile the same way. A run under one never falls back to the machine's own login.
+const CODEX_MACHINES = [
+  { ...OC_MACHINES[0], codex_profiles: ocReport(["side", "work-codex"]), agent_profile_looks: { codex: { side: { name: "Side job" } } } },
+  { ...OC_MACHINES[1], codex_profiles: ocReport(["work-codex"]) },
+  { ...OC_MACHINES[2], codex_profiles: ocReport(["cannot-start"], false) },
+];
+
+test("a Codex trigger lists the machine's login and the Codex profiles of the viewer's machines only, and a create sends the pick", async () => {
+  const f = await mount({}, { machines: CODEX_MACHINES });
+  await f.pickRunsOn("account:home");
+  await f.pickAgent("codex");
+  expect(f.optionTexts("Runs on")).toEqual(["The machine's login", "Side job (not on Server)", "work-codex"]);
+  expect(f.select("Runs on")!.querySelector("optgroup")!.label).toBe("Codex profiles");
+  expect(f.runsOn()).toBe("");
+  await f.pickRunsOn("codex:side");
+  expect(f.host.textContent).toContain("A machine without it refuses the run");
+  const { args, sheet, agentRow } = await setTrigger(f);
+  expect(args).toMatchObject({ agent_type: "codex", codex_profile: "side" });
+  for (const key of ["cc_account", "claude_profile", "opencode_profile"]) expect(args[key]).toBeUndefined();
+  expect(sheet).toContain("profile side");
+  expect(agentRow).toContain("codex");
+});
+
+test("an edit from an OpenCode profile to a Codex one is one save and one undo, and a Codex profile set from the command line is selected", async () => {
+  const f = await mount({ editTask: { ...base, agent_type: "opencode", opencode_profile: "go" } }, { machines: CODEX_MACHINES });
+  await f.pickAgent("codex");
+  expect(f.host.textContent).toContain("profile go comes off");
+  await f.pickRunsOn("codex:work-codex");
+  await f.click(f.button("Save changes"));
+  expect(f.row()).toMatchObject({ agent_type: "codex", codex_profile: "work-codex" });
+  expect(f.row().opencode_profile).toBeUndefined();
+  expect(undoEntry(getUndoHistory().items[0]!.id)).toBe(true);
+  expect(f.row()).toMatchObject({ agent_type: "opencode", opencode_profile: "go" });
+  expect(f.row().codex_profile).toBeUndefined();
+
+  const held = await mount({ editTask: { ...base, agent_type: "codex", codex_profile: "retired" } }, { machines: CODEX_MACHINES });
+  expect(held.runsOn()).toBe("codex:retired");
+  expect(held.optionTexts("Runs on")).toContain("retired (no machine has it now)");
+  await held.pickRunsOn("");
+  await held.click(held.button("Save changes"));
+  expect(held.row().codex_profile).toBeUndefined();
+});
+
+test("a teammate's Codex trigger shows no picker and no profile name, only that it is pinned", async () => {
+  const f = await mount({ editTask: { ...base, agent_type: "codex", codex_profile: undefined, pinned: true } }, { viewer: "users_mate", machines: CODEX_MACHINES });
+  expect(f.select("Runs on")).toBeNull();
+  expect(f.host.textContent).toContain("Pinned by its owner");
+  expect(f.host.textContent).not.toMatch(/side job|work-codex/i);
 });
