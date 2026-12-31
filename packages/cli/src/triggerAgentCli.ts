@@ -1,6 +1,6 @@
 // `cast trigger add` and `update`: the agent and the account pin a trigger's runs launch on, checked where the
 // person types them. index.ts loads this inside the commands that need it (bench/bootGraph.guard.test.ts). A client that cannot do what was asked says so now, not at 3 am in a run nobody watches.
-import { type TriggerDefinitionLimits, triggerAgentNotes, triggerAgentRefusal, triggerClientNames, triggerClientOf } from "@codecast/shared/contracts/triggerAgent";
+import { type TriggerDefinitionLimits, triggerAgentNotes, triggerAgentRefusal, triggerClientNames, triggerClientOf, triggerProfileFieldOf, triggerProfileKindOf } from "@codecast/shared/contracts/triggerAgent";
 
 /** What a fleet-wide switch or continue says about the trigger runs it left on their pinned account. */
 export const leftPinnedNote = (n?: number): string => (n ? ` (${n} trigger run(s) held to a pinned account stayed where they are. Switch or continue one from its own card)` : "");
@@ -20,8 +20,8 @@ export interface TriggerAgentDeps {
   definition?: (name: string) => Promise<(TriggerDefinitionLimits & { agent?: string }) | undefined>;
   /** Why this machine has no such saved account, or null. */
   accountProblem?: (name: string) => string | null | Promise<string | null>;
-  /** Why this machine has no such Claude provider profile, or null. */
-  profileProblem?: (id: string) => string | null | Promise<string | null>;
+  /** Why this machine has no such profile of this kind (a Claude provider profile or an OpenCode one), or null. */
+  profileProblem?: (id: string, kind: "claude" | "opencode") => string | null | Promise<string | null>;
 }
 
 /** The agent value to send (lowercased, `claude-code` read as claude; undefined when none was typed), or the reason it
@@ -47,7 +47,7 @@ export async function checkTriggerAgent(
     agent_type: effective,
     mode: flags.safe ? "propose" : flags.mode,
     cc_account: flags.account,
-    claude_profile: flags.profile,
+    [triggerProfileFieldOf(effective)]: flags.profile, // `--profile` is the profile of the client the run is
     definition,
   });
   if (refusal) return { error: refusal };
@@ -58,8 +58,9 @@ export async function checkTriggerAgent(
     const problem = await deps.accountProblem(flags.account);
     if (problem) say(`warning: ${problem}. A run fails on a machine that lacks its pin, and never starts on another account`);
   }
-  if (flags.profile && !flags.device && deps.profileProblem) {
-    const problem = await deps.profileProblem(flags.profile);
+  const kind = triggerProfileKindOf(triggerClientOf(effective));
+  if (flags.profile && !flags.device && deps.profileProblem && (kind === "claude" || kind === "opencode")) {
+    const problem = await deps.profileProblem(flags.profile, kind);
     if (problem) say(`warning: ${problem}. A run fails on a machine that lacks its pin, and never starts on the fleet account`);
   }
   return { agent };
@@ -87,7 +88,8 @@ export function liveTriggerAgentDeps(): TriggerAgentDeps {
     },
     // Loaded here: the account store is not on the boot path of a command that pins nothing.
     accountProblem: async (name) => (await import("./ccAccounts.js")).pinnedAccountProblem(name),
-    profileProblem: async (id) => {
+    profileProblem: async (id, kind) => {
+      if (kind === "opencode") return (await import("./triggerPins.js")).opencodeProfileProblem(id);
       try {
         await (await import("./claudeProfileLaunch.js")).claudeProfileLaunch({ id });
         return null;

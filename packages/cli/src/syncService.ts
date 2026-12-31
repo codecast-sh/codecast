@@ -2836,7 +2836,7 @@ export class SyncService {
     if (!this.apiToken) return [];
     const result = await this.client.query(
       "agentTasks:getDueTasks" as any,
-      { api_token: this.apiToken, limit, run_pins: true }
+      { api_token: this.apiToken, limit, run_pins: true, profile_pins: true }
     );
     return (result as any[]) || [];
   }
@@ -2847,8 +2847,9 @@ export class SyncService {
     return await this.mutate(
       "agentTasks:claimTask" as any,
       // run_pins: this daemon launches every client and honors a trigger's account pins; one without it is refused such a trigger.
+      // profile_pins: and the profile pins of OpenCode and Codex runs, which a daemon that only knows run_pins would start on the machine's own login.
       // device_id: a trigger moved to another machine since the poll is left due for that one.
-      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, device_id: deviceId(), run_pins: true, delivery_protocol: "claim-v1", ...(requireWatch ? { require_watch: true } : {}) }
+      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, device_id: deviceId(), run_pins: true, profile_pins: true, delivery_protocol: "claim-v1", ...(requireWatch ? { require_watch: true } : {}) }
     );
   }
 

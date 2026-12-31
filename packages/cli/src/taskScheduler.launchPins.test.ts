@@ -47,6 +47,33 @@ describe("a run that cannot launch as its trigger asks", () => {
     expect(fs.existsSync(promptFile(polled._id))).toBe(false);
   });
 
+  it("fails an OpenCode profile the machine does not have, and starts nothing", async () => {
+    const proc = await import("./proc.js");
+    const which = spyOn(proc, "whichBin").mockReturnValue("/bin/opencode");
+    try {
+      const task = { ...spawnTask("task-oc-gone", dir), agent_type: "opencode", opencode_profile: "pin-test-absent" };
+      const { scheduler, calls } = makeScheduler([task], { claimResult: (t) => t });
+      await scheduler.poll();
+      expect(calls.failed).toHaveLength(1);
+      expect(calls.failed[0].error).toContain('OpenCode profile "pin-test-absent" is not on this machine');
+      expect(calls.failed[0].error).toContain("who pays");
+      expect(scheduler.running.size).toBe(0);
+      expect(fs.existsSync(promptFile(task._id))).toBe(false);
+    } finally {
+      which.mockRestore();
+    }
+  });
+
+  it("fails a codex run pinned to a Codex profile instead of starting codex on the machine's login", async () => {
+    const task = { ...spawnTask("task-codex-profile", dir), agent_type: "codex", codex_profile: "work" };
+    const { scheduler, calls } = makeScheduler([task], { claimResult: (t) => t });
+    await scheduler.poll();
+    expect(calls.failed).toHaveLength(1);
+    expect(calls.failed[0].error).toContain("machine's own login");
+    expect(scheduler.running.size).toBe(0);
+    expect(fs.existsSync(promptFile(task._id))).toBe(false);
+  });
+
   it("fails an account pinned on an agent that cannot take one", async () => {
     const task = { ...spawnTask("task-codex-pin", dir), agent_type: "codex", cc_account: "work" };
     const { scheduler, calls } = makeScheduler([task], { claimResult: (t) => t });

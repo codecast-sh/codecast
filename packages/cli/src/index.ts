@@ -16153,7 +16153,7 @@ withMessageEventOptions(trigger.command("add"))
   .option("--device <name>", "Machine whose daemon runs this trigger (device id prefix, label or hostname, e.g. studio). Default: this machine. Runs wait while it is offline, and happen in that machine's copy of this folder unless --project-path names one")
   .option("--agent <type>", `Agent: ${Object.keys(LOCAL_AGENT_CLIENTS).join(", ")} (default: claude, or the --as definition's)`)
   .option("--account <name>", "Run on this saved Claude account (cast accounts ls), claude only. A machine that no longer has it fails the run on the trigger's log. A run never starts on another account")
-  .option("--profile <id>", "Run under this Claude provider profile, claude only. Same rule as --account: a profile the machine lacks fails the run")
+  .option("--profile <id>", "Run under this profile: a Claude provider profile (cast profiles ls) for a claude run, an OpenCode profile (cast opencode profile list) for an opencode run. Same rule as --account: a profile the machine lacks fails the run. A codex run cannot take one yet")
   .option("--as <definition>", "Spawned runs launch as this agent definition (cast agent ls): model, effort, tools and prompt")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id). Default: the agent's saved default. Ignored by runs that inject into a session.")
   .option("--max-runtime <duration>", "Max runtime (default: 10m)")
@@ -16396,7 +16396,7 @@ Examples:
           project_path: projectPath,
           agent_type: agentType,
           cc_account: options.account || undefined,
-          claude_profile: options.profile || undefined,
+          profile: options.profile || undefined, // which kind it is follows the agent the trigger runs
           model: options.model,
           agent_definition: options.as || undefined,
           // Bind the task to one machine: only that device's scheduler
@@ -16764,7 +16764,7 @@ withMessageEventOptions(trigger.command("update"))
   .option("--device <name>", "Move the trigger to another machine of yours (device id prefix, label or hostname): its daemon runs it from the next firing, in that machine's copy of the folder, with the same id and history")
   .option("--agent <type>", `Agent: ${Object.keys(LOCAL_AGENT_CLIENTS).join(", ")} (default: claude, or the --as definition's)`)
   .option("--account <name>", "Run on this saved Claude account (claude only); \"\" removes the pin. A run already started keeps the pin it began with")
-  .option("--profile <id>", "Run under this Claude provider profile (claude only); \"\" removes the pin. A run already started keeps the pin it began with")
+  .option("--profile <id>", "Run under this profile, of the agent the trigger runs after this edit (claude: a provider profile, opencode: an OpenCode profile); \"\" removes the pin. A run already started keeps the pin it began with")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id); 'default' clears the pin")
   .option("--max-runtime <duration>", "Max runtime (e.g., 10m)")
   .option("--watch", "Keep a recurring precheck running under heavy load and alert the owner when more than three intervals overdue.")
@@ -16848,7 +16848,7 @@ withMessageEventOptions(trigger.command("update"))
     const agentType = await (await import("./triggerAgentCli.js")).triggerAgentOrExit({ ...options, safe: body.mode === "propose" });
     if (options.agent !== undefined) body.agent_type = agentType ?? options.agent;
     if (options.account !== undefined) body.cc_account = options.account;
-    if (options.profile !== undefined) body.claude_profile = options.profile;
+    if (options.profile !== undefined) body.profile = options.profile; // which kind it is follows the agent the trigger runs
     if (options.model !== undefined) body.model = options.model;
     if (options.maxRuntime !== undefined) body.max_runtime_ms = parseDurationFlag("--max-runtime", options.maxRuntime);
     if (options.watch !== undefined) body.watch = options.watch;

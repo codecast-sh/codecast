@@ -23,8 +23,26 @@ describe("cast trigger add: the agent and its pin", () => {
 
   it("refuses an account or a profile on an agent that cannot take one", async () => {
     expect((await run({ agent: "gemini", account: "work" })).error).toContain("gemini runs take no Claude account");
-    expect((await run({ agent: "codex", profile: "claude-go" })).error).toContain("take no Claude provider profile");
+    expect((await run({ agent: "cursor", profile: "claude-go" })).error).toContain("take no Claude provider profile");
     expect((await run({ agent: "claude", account: "work", profile: "claude-go" })).error).toContain("one of --account and --profile");
+  });
+
+  it("reads --profile as the profile of the client the run is: OpenCode's on opencode, and none on codex, which no pane can carry", async () => {
+    expect((await run({ agent: "opencode", profile: "go" })).error).toBeUndefined();
+    expect((await run({ as: "scout", profile: "go" }, { definition: async () => ({ agent: "opencode" }) })).error).toBeUndefined();
+    expect((await run({ agent: "opencode", profile: "Go" })).error).toContain("not a profile id");
+    expect((await run({ agent: "codex", profile: "work" })).error).toContain("cannot run under a Codex profile yet");
+    expect((await run({ agent: "opencode", profile: "go", account: "work" })).error).toContain("one of --account and --profile");
+  });
+
+  it("warns about an OpenCode profile this machine lacks, and not for a Claude one on an opencode run", async () => {
+    const seen: string[] = [];
+    const problem = (id: string, kind: string) => { seen.push(kind); return `${kind} profile "${id}" is not on this machine`; };
+    const out = await run({ agent: "opencode", profile: "go" }, { profileProblem: problem });
+    expect(seen).toEqual(["opencode"]);
+    expect(out.said.join("\n")).toContain("warning: opencode profile");
+    await run({ profile: "claude-go" }, { profileProblem: problem });
+    expect(seen).toEqual(["opencode", "claude"]);
   });
 
   it("refuses --safe where the client has no fence", async () => {
