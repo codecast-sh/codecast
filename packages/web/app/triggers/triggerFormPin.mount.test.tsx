@@ -30,31 +30,36 @@ async function mount(props: Record<string, unknown>) {
   // Radix's focus scope sends its unmount event a tick after the dialog leaves: wait it out before the globals go back.
   return { host, unmount: async () => { await act(async () => root.unmount()); await new Promise((r) => setTimeout(r, 10)); host.remove(); } };
 }
-const pinText = (host: HTMLElement) => [...host.querySelectorAll("span")].find((s) => s.textContent === "account work");
+const runsOn = (host: HTMLElement) => (host.querySelector('select[aria-label="Runs on"]') as HTMLSelectElement | null)?.value;
+const choose = (host: HTMLElement, label: string, value: string) => act(async () => {
+  const el = host.querySelector(`select[aria-label="${label}"]`) as HTMLSelectElement;
+  el.value = value;
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+});
 
 test("a copy shows the pin it carries, and drops it with the agent that cannot take it", async () => {
   const f = await mount({ seedTask: pinned });
-  expect(pinText(f.host)).toBeTruthy();
-  const codex = [...f.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "codex")!;
-  await act(async () => (codex as HTMLButtonElement).click());
-  expect(pinText(f.host)).toBeUndefined();
+  expect(runsOn(f.host)).toBe("account:work");
+  await choose(f.host, "Agent", "codex");
+  expect(runsOn(f.host)).toBeUndefined();
   await f.unmount();
 });
 
 test("a copy of a teammate's pinned trigger says it has no pin, and sends none", async () => {
   const f = await mount({ seedTask: { ...pinned, user_id: "users_other", cc_account: undefined, pinned: true } });
-  expect(pinText(f.host)).toBeUndefined();
+  expect(runsOn(f.host)).toBe("");
   expect([...f.host.querySelectorAll("span")].some((s) => s.textContent === "no pin")).toBe(true);
   await f.unmount();
 });
 
-test("a new trigger shows none, and an edit shows the pin it carries with the control that takes it off", async () => {
+test("a new trigger shows none, and an edit shows the pin it carries in the control that takes it off", async () => {
   const fresh = await mount({});
-  expect(pinText(fresh.host)).toBeUndefined();
+  expect(runsOn(fresh.host)).toBe("");
   await fresh.unmount();
   const edit = await mount({ editTask: pinned });
-  expect(pinText(edit.host)).toBeTruthy();
-  expect([...edit.host.querySelectorAll("button")].some((b) => b.getAttribute("aria-label") === "Remove the pin")).toBe(true);
+  expect(runsOn(edit.host)).toBe("account:work");
+  await choose(edit.host, "Runs on", "");
+  expect(runsOn(edit.host)).toBe("");
   await edit.unmount();
 });
 
@@ -66,8 +71,8 @@ async function submitted(props: Record<string, unknown>, switchToCodex = false, 
   (convex as any).mutation = async (_ref: unknown, args: any) => { sent.push(args); return { task_id: "new", short_id: "tr-9" }; };
   try {
     const f = await mount(props);
-    if (switchToCodex) await act(async () => ([...f.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "codex") as HTMLButtonElement).click());
-    if (removePin) await act(async () => (f.host.querySelector('button[aria-label="Remove the pin"]') as HTMLButtonElement).click());
+    if (switchToCodex) await choose(f.host, "Agent", "codex");
+    if (removePin) await choose(f.host, "Runs on", "");
     await act(async () => ([...f.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Set trigger") as HTMLButtonElement).click());
     review = document.body.querySelector("[data-switch-row]")?.parentElement?.textContent ?? "";
     if (whileReviewing) await act(async () => whileReviewing());
@@ -119,7 +124,7 @@ test("a copy keeps the definition its original runs as, leaves the agent to it, 
   expect(review).toContain("Reports only");
   // Another agent, picked by hand, cannot hold a read-only definition: the form says so and sets nothing.
   const g = await mount({ seedTask });
-  await act(async () => ([...g.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "codex") as HTMLButtonElement).click());
+  await choose(g.host, "Agent", "codex");
   expect(g.host.querySelector('[role="alert"]')?.textContent).toContain('definition "scout" is read-only');
   await g.unmount();
   useInboxStore.setState({ agentDefinitions: {} } as any);

@@ -11,6 +11,15 @@ export function pinOf(t: { cc_account?: string | null; claude_profile?: string |
   return { ...(t?.cc_account ? { cc_account: t.cc_account } : {}), ...(t?.claude_profile ? { claude_profile: t.claude_profile } : {}) };
 }
 
+export const samePin = (a: TriggerPin, b: TriggerPin): boolean => a.cc_account === b.cc_account && a.claude_profile === b.claude_profile;
+
+/** What an edit sends of the pin: each name that changed, "" for one that comes off. */
+export function pinEdit(before: TriggerPin, after: TriggerPin): Partial<Record<keyof TriggerPin, string>> {
+  const out: Partial<Record<keyof TriggerPin, string>> = {};
+  for (const k of ["cc_account", "claude_profile"] as const) if (before[k] !== after[k]) out[k] = after[k] ?? "";
+  return out;
+}
+
 /** Why what the form holds cannot run, in plain words, or null. An edit that touches none of agent, mode or pin is
  *  not judged (the server does the same: a row that was fine stays editable), and an edit that leaves the agent and mode
  *  alone is the existing trigger the shared rule keeps its one old read-only codex for. */
@@ -22,7 +31,7 @@ export function formRefusal(
 ): string | null {
   const agentMoved = now.agent !== init.agent;
   const modeMoved = now.mode !== init.mode;
-  const pinMoved = pin.before.cc_account !== pin.after.cc_account || pin.before.claude_profile !== pin.after.claude_profile;
+  const pinMoved = !samePin(pin.before, pin.after);
   if (opts.isEdit && !agentMoved && !modeMoved && !pinMoved) return null;
   return triggerRefusalOf({ agent_type: now.agent, mode: now.mode, ...pin.after, existing: opts.isEdit && !agentMoved && !modeMoved, storedAgent: opts.storedAgent, definition: opts.isEdit ? undefined : opts.definition })?.plain ?? null;
 }

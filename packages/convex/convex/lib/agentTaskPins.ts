@@ -3,10 +3,10 @@
 // about who pays, so a run never starts on another account because a machine could not read it.
 import { type Infer, v } from "convex/values";
 import { isHostedAgentType } from "@codecast/shared/contracts";
-import { OLD_DAEMON_PIN_ERROR, definitionGoneReason, isPinFailure, type TriggerAgentChoice, type TriggerDefinitionLimits, runSummaryForOthers, triggerAgentRefusal, triggerClientOf, triggerNeedsNewDaemon, triggerRefusalOf } from "@codecast/shared/contracts/triggerAgent";
+import { OLD_DAEMON_PIN_ERROR, definitionGoneReason, isPinFailure, type TriggerAgentChoice, type TriggerDefinitionLimits, runSummaryForOthers, triggerAgentRefusal, triggerClientOf, triggerNeedsNewDaemon, triggerRefusalOf, triggerRunsInSession } from "@codecast/shared/contracts/triggerAgent";
 import type { Doc, Id } from "../_generated/dataModel";
 import { heldKeysFor, workspaceKey } from "./access";
-import { type TaskCtx, parkedRunKept, patchTask, projectRunsInline, rewriterOf } from "./agentTaskRows";
+import { type TaskCtx, parkedRunKept, patchTask, rewriterOf } from "./agentTaskRows";
 
 /** Throws the reason this agent, mode and pin cannot run. A hosted routine's agent is not a local client, and a row
  *  that sets none of them has nothing to check. */
@@ -28,8 +28,7 @@ export function refusePinInSession(t: {
   project_spawn?: boolean | null;
 }): void {
   if (!t.cc_account && !t.claude_profile) return;
-  const inSession = !!t.originating_conversation_id || !!t.role_id || projectRunsInline({ project_id: t.project_id as never, project_spawn: t.project_spawn ?? undefined });
-  if (inSession) {
+  if (triggerRunsInSession(t)) {
     throw new Error("A trigger that runs inside a session keeps the account that session runs on, so it takes no --account or --profile: add --spawn to start a fresh session for each run, or remove the pin");
   }
 }
@@ -126,6 +125,9 @@ export async function refusedForOldDaemon(ctx: TaskCtx, task: Doc<"agent_tasks">
  *  to run unpinned). */
 export const copyOfValidator = v.object({ task_id: v.id("agent_tasks"), cc_account: v.optional(v.string()), claude_profile: v.optional(v.string()) });
 
+/** What the web's create says of the pin: the one the person picked, or for a copy that keeps its original's, `copy_of`. */
+export const CREATE_PIN_ARGS = { cc_account: v.optional(v.string()), claude_profile: v.optional(v.string()), copy_of: v.optional(copyOfValidator) };
+
 /** A copy of a trigger, with the pin the person reviewed. The pin is taken only while the original, their own, still has
  *  exactly that one, read in the transaction that writes the copy: a pin is a choice about who pays, so one that moved or
  *  went is reviewed again. The definition must be the one the original runs as, since it may be what makes it read-only:
@@ -144,6 +146,9 @@ export async function copiedWithPins<T extends { agent_type?: string | null; mod
     const theirs = original?.agent_definition === args.agent_definition && String(original.user_id) !== String(userId) ? await definitionOf(ctx, original.user_id, args.agent_definition) : mine;
     if (!mine || theirs?.id !== mine.id) throw new Error(`The agent definition "${args.agent_definition}" this trigger runs as is not one you have, so a copy would run without its limits. Nothing was set`);
   }
+  // One of them at most: a pin picked for the copy is not the original's, so a request with both says two things about who pays.
+  const picked = pinsOf(args as { cc_account?: string; claude_profile?: string });
+  if (Object.keys(picked).length && Object.keys(reviewed).length) throw new Error("A copy keeps its original's pin or takes another one, not both. Nothing was set");
   const copy = { ...args, ...reviewed };
   await refuseTaskAgentFor(ctx, userId, copy, true);
   return copy;
