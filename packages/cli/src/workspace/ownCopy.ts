@@ -12,8 +12,8 @@
  *     packages later is not. Recordings, results, dumps and whatever kind
  *     of file comes next are not either. The setup log cast wrote there is copied beside the marker first
  *   - git hides nothing there but files its sparse-checkout leaves out one by one, and those are not on disk
- *   - each commit the copy ever stood on is on GitHub, asked now, or its exact change is, under the commit a rebase made
- *     of it; a local branch is not enough. No stash was made there
+ *   - the commit it stands on is on GitHub, asked now; a local branch is not enough. So is each commit it stood on
+ *     before, or the exact change of that one, under the commit a rebase made of it. No stash was made there
  *   - cast has a record of it, and no session worked in it
  *   - no process has anything open in it, and after that look nothing above has changed. A system service whose files
  *     only root may see is passed over by its name and the place it runs in (mayPassOver)
@@ -277,7 +277,7 @@ function changeMissing(repo: string, missing: string[], there: string): string |
   })?.c;
 }
 
-/** Every commit the copy ever stood on is on GitHub, itself or its change under a commit it was rebased to, and no stash was made on one. */
+/** The copy's commit is on GitHub, and each it stood on before is too, itself or as the same change after a rebase. No stash was made on one. */
 function requireCommitsOnGithub(marker: CopyMarker, admin: string, head: string): void {
   const stood = stoodOn(admin, head);
   // A stash's first parent is the commit it was made on.
@@ -292,7 +292,8 @@ function requireCommitsOnGithub(marker: CopyMarker, admin: string, head: string)
   if (!there.length) stays("GitHub has no commit this repository knows");
   const tipsThere = `${there.join("\n")}\n`;
   const missing = lines(run("git", ["-C", marker.repo, "rev-list", "--stdin"], { input: `${[...stood].join("\n")}\n${there.map((t) => `^${t}`).join("\n")}\n` }).stdout);
-  const only = missing.length ? changeMissing(marker.repo, missing, tipsThere) : undefined;
+  // The commit it stands on must be there itself; for one from before a rebase its change is enough.
+  const only = missing.includes(head) ? head : missing.length ? changeMissing(marker.repo, missing, tipsThere) : undefined;
   if (only) stays(`its commit ${only.slice(0, 12)} is not on GitHub`);
 }
 

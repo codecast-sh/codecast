@@ -339,6 +339,12 @@ describe("a run's own copy stays", () => {
       await expectStays(c, `its commit ${own.slice(0, 12)} is not on GitHub`);
     }
   });
+  test("a commit it stands on now, though GitHub has the same change under another one", async () => {
+    const c = setup();
+    const own = rebased(c, "mine\n");
+    git(c.tree, "reset", "-q", "--hard", own);
+    await expectStays(c, `its commit ${own.slice(0, 12)} is not on GitHub`);
+  });
   test("a merge that was rebased away", async () => {
     const c = setup();
     git(c.tree, "checkout", "-q", "-b", "side");
