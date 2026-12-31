@@ -64,6 +64,7 @@ import { closeDeployOfStoppedRun } from "./lib/deployRows";
 import { scheduleFailedTell, tellOwed, tellSpawnerRunStopped } from "./runStopTell";
 import { graphOfVersion, pinnedVersionOf, repinToReported, rowAtVersion, runWorkflowOf, versionToPin } from "./lib/runGraph";
 import { claimPress, scheduleRunApprovalPost } from "./lib/changeApprovalRows";
+import { markKept } from "./lib/changeGate";
 import { headOfRun } from "./lib/shipCover";
 import { goesOnRefusal, liveRunRefusal } from "./lib/changeLock";
 import { runWorkKey, sameRunWork } from "./lib/changeKey";
@@ -1810,7 +1811,7 @@ export async function resumeRunAt(ctx: Ctx, _by: Id<"users">, run: Doc<"workflow
   // longer goes on from never will, so it goes back to pending (ct-97276: Hold read running beside the resumed Guard).
   const node_statuses = (run.node_statuses ?? []).map((n) => (n.status === "running" && (fromStart || n.node_id !== node) ? { ...n, status: "pending" as const, started_at: undefined, activity: undefined } : n));
   const gate = (await gateKeptOn(ctx, run, node)) ?? { gate_node_id: undefined, gate_prompt: undefined, gate_choices: undefined, gate_response: undefined, gate_decision_id: undefined };
-  await ctx.db.patch(run._id, { ...at, node_statuses, fail_reason: undefined, fresh_branch: true, ...gate, resume_queued: undefined, cancel_then: undefined, merge_cleared: undefined, landing_asked_at: undefined, ...(opts.newAttempt || fromStart ? { visits_reset_at: now } : {}), updated_at: now });
+  await ctx.db.patch(run._id, { ...at, node_statuses, fail_reason: undefined, fresh_branch: true, ...gate, resume_queued: undefined, cancel_then: undefined, merge_cleared: undefined, ...markKept(run, now), ...(opts.newAttempt || fromStart ? { visits_reset_at: now } : {}), updated_at: now });
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
   if (task?.execution_status === "blocked") await patchTask(ctx, task, { execution_status: undefined, execution_concerns: undefined });
   // The machine's daemon takes commands for its own account: the run's, whoever asked for the resume.
@@ -1881,7 +1882,7 @@ export async function landAgainCore(ctx: Ctx, userId: Id<"users">, runId: Id<"wo
   const device = await runMachine(ctx, run);
   if (!device) throw new ConvexError("The machine that built the fix is not known");
   const now = Date.now();
-  await ctx.db.patch(run._id, { status: "running", current_node_id: "rebase", fail_reason: undefined, fresh_branch: true, merge_cleared: undefined, landing_asked_at: undefined, resume_requested_at: now, updated_at: now });
+  await ctx.db.patch(run._id, { status: "running", current_node_id: "rebase", fail_reason: undefined, fresh_branch: true, merge_cleared: undefined, ...markKept(run, now), resume_requested_at: now, updated_at: now });
   await queueRunOnDaemon(ctx, run.user_id, run._id, { device, now, existingRun: true });
   return { ok: true };
 }

@@ -42,11 +42,24 @@ export async function shipCovers(ctx: Ctx, run: Run, card: Pick<Doc<"session_dec
   if (own) {
     const review = run.review_verdict;
     if (!landing || !card.shown_head) return { shown: null };
-    // A reviewer that has not spoken has passed nothing.
-    if (!review && !reviewersBefore(await runWorkflowOf(ctx, run), run.current_node_id).length) return { shown: null };
-    const rebases = review?.verdict === "ship" ? rebasePath(run.station_rebases ?? [], review.head_sha, landing) : null;
-    if (review && rebases) return { shown: rebases.length ? { head_sha: review.head_sha, rebases } : null };
+    // A reviewer that has not spoken has passed nothing, wherever the run stands.
+    if (!review && !reviewersBefore(await runWorkflowOf(ctx, run), undefined).length) return { shown: null };
+    const passed = reviewPassed(run, landing);
+    if (passed) return passed;
   }
+  return showed(ctx, run, card, landing);
+}
+
+/** Whether a run's own reviewer said ship on a commit, or on one its recorded rebases made it from. */
+export function reviewPassed(run: Run, landing: string): { shown: Shown | null } | null {
+  const review = run.review_verdict;
+  const rebases = review?.verdict === "ship" ? rebasePath(run.station_rebases ?? [], review.head_sha, landing) : null;
+  if (!review || !rebases) return null;
+  return { shown: rebases.length ? { head_sha: review.head_sha, rebases } : null };
+}
+
+/** Whether a card showed a commit, or one that a rebase recorded by any run of the change made it from. */
+export async function showed(ctx: Ctx, run: Run, card: Pick<Doc<"session_decisions">, "shown_head">, landing: string | undefined): Promise<{ shown: Shown | null } | null> {
   if (!card.shown_head || !landing || !run.change_id) return null;
   if (card.shown_head === landing) return { shown: null };
   const runs: Run[] = await ctx.db.query("workflow_runs").withIndex("by_change", (q: any) => q.eq("change_id", run.change_id)).collect();

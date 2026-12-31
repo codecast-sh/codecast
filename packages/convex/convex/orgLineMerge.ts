@@ -34,8 +34,8 @@ import { leadsTo, REVIEWED, reviewersBefore, reviewsOnce, runWorkflowOf } from "
 import { shippedByOutsider } from "./lib/decisionAccess";
 import { personVerdict, cardRef, cardsOfChange, isShipAnswer, shipCards, verdictLabel } from "./lib/taskVerdicts";
 import { changeEnforced } from "./lib/changeLock";
-import { mayLand } from "./lib/changeGate";
-import { headOfRun, rebasePath, shipCovers, type RebaseLink, type Shown } from "./lib/shipCover";
+import { LANDING_MARK_MS, mayLand } from "./lib/changeGate";
+import { headOfRun, rebasePath, reviewPassed, shipCovers, showed, type RebaseLink, type Shown } from "./lib/shipCover";
 import { pullOfRun } from "./lib/codeChangePull";
 import { mints } from "./lib/codeChangeWrite";
 import { changeRefusal } from "./lib/codeChangeRead";
@@ -172,7 +172,7 @@ async function cardsAbout(ctx: any, run: any, statuses: string[]): Promise<any[]
  * For a change the newest answer decides, whichever run asked. For a run with none, its own card's does, and then the
  * task's newest from a person. A change's card still with its readers waits as one a person can see does (changeGate
  * awaitedAnswer); a run with no change waits only on the latter, as before changes. `covers` is null for a Ship that did
- * not show the commit landing (lib/shipCover). `asked`: the newest answer a person gave, when the run asked one.
+ * not show the commit landing (lib/shipCover). `newest`: the newest answer a person gave; `asked`: that one, when the run asked a person.
  */
 async function answerOn(ctx: any, run: any, { head, merged }: Landing) {
   const asking = run.change_id ? ["pending", "checking"] : ["pending"];
@@ -187,7 +187,8 @@ async function answerOn(ctx: any, run: any, { head, merged }: Landing) {
   // A Ship on the run's own card that does not count: the run did ask a person, whatever other runs' cards say.
   const uncounted = decided.find((d) => isOwn(d) && isShipAnswer(d) && d.answered_by?.kind === "user" && !personVerdict(run, d)) ?? null;
   const asks = !!uncounted || decided.some((d) => isOwn(d) && personVerdict(run, d));
-  return { waiting, card, own, covers, uncounted, asked: asks ? decided.find((d) => personVerdict(run, d)) ?? null : null };
+  const newest = decided.find((d) => personVerdict(run, d)) ?? null;
+  return { waiting, card, own, covers, uncounted, newest, asked: asks ? newest : null };
 }
 
 const uncovered = (card: any, head?: string) => `the Ship on ${cardRef(card)} showed ${card.shown_head?.slice(0, 10) ?? "no commit"}, not ${head ? head.slice(0, 10) : "what this run lands"}`;
@@ -235,15 +236,26 @@ export async function personAuthorized(ctx: any, run: any, landing: Landing = {}
  * Whether what people said lets a run of a change land with no one to authorize it, as a direct landing does: a run that
  * asked a person needs a Ship that covers the commit, and one that asked nobody needs none (rule 12). The person's newest
  * answer decides: a role's Ship on a later card is no person's, and ends neither their Revise nor what their Ship showed.
+ *
+ * A run that asked nobody still does not land the commit a person sent back, reviewed again or not. `pull`: it is a merge
+ * of the pull request, which no station checked, so there the newest answer decides for the change: a new commit needs a
+ * Ship that covers it, or this run's own review.
  */
-export async function shipAsked(ctx: any, run: any, head?: string): Promise<{ refused: string | null; shown: Shown | null }> {
+export async function shipAsked(ctx: any, run: any, head?: string, { pull = false } = {}): Promise<{ refused: string | null; shown: Shown | null }> {
   if (!run.change_id) return { refused: null, shown: null };
-  const { waiting, asked, card, uncounted } = await answerOn(ctx, run, { head });
+  const { waiting, asked, card, uncounted, newest } = await answerOn(ctx, run, { head });
   if (waiting) return { refused: `its card ${cardRef(waiting)} is still waiting on a person`, shown: null };
   if (uncounted && (!asked || card === uncounted)) {
     return { refused: `its card ${cardRef(uncounted)} needs Ship from a person it asked, in person`, shown: null };
   }
-  if (!asked) return { refused: null, shown: null };
+  if (!asked) {
+    const landing = head || headOfRun(run);
+    if (!newest) return { refused: null, shown: null };
+    if (!isShipAnswer(newest) && (await showed(ctx, run, newest, landing))) return { refused: `a person ${verdictWords(newest)}, which showed this commit`, shown: null };
+    if (!pull) return { refused: null, shown: null };
+    const passed = (landing ? reviewPassed(run, landing) : null) ?? (isShipAnswer(newest) ? await shipCovers(ctx, run, newest, false, landing) : null);
+    return passed ? { refused: null, shown: passed.shown } : { refused: isShipAnswer(newest) ? uncovered(newest, landing) : `a person ${verdictWords(newest)}`, shown: null };
+  }
   if (!isShipAnswer(asked)) return { refused: `a person ${verdictWords(asked)}`, shown: null };
   const covers = await shipCovers(ctx, run, asked, isOwnCard(run, asked), head);
   return covers ? { refused: null, shown: covers.shown } : { refused: uncovered(asked, head), shown: null };
@@ -592,8 +604,10 @@ export async function askLandingCore(ctx: any, userId: Id<"users">, args: { run_
   let given: { mark?: number } = {};
   if (args.going && !refused && run.change_id) {
     const at = Math.max(now, (standing ?? 0) + 1);
-    // A run waiting in line is asked for by the landing that carries it, so its own station's end says nothing of that landing.
-    await ctx.db.patch(run._id, { landing_asked_at: at, landing_carried: (await carriesRun(ctx, userId, run, now)) || undefined });
+    // Asked for by someone other than its runner, or by the landing that carries it in line, the yes outlives its own
+    // station's end. So does one that stood when its own station asked again.
+    const carried = String(run.user_id) !== String(userId) || (await carriesRun(ctx, userId, run, now)) || (standing !== undefined && !!run.landing_carried && standing + LANDING_MARK_MS > now);
+    await ctx.db.patch(run._id, { landing_asked_at: at, landing_carried: carried || undefined });
     if (standing === undefined || standing === args.mark) given = { mark: at };
   } else if (!args.going && standing !== undefined && standing === args.mark) await ctx.db.patch(run._id, { landing_asked_at: undefined });
   // Whose change another person's run ships is not the holder's to read.

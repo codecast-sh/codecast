@@ -528,8 +528,8 @@ reask, Rebase and land, clear, merge check, merge proof, direct landing, a role'
 merge, the `approval` status, and every merge codecast makes on GitHub: its app's, a
 person's press on Merge and `cast pr merge`. It is asked again in
 the last step before the push, for every change in a batch. A run with a change
-passes only if it is current, reports the change's own branch and pull request,
-and the change is open. A run with none passes unless rule 5 stops it.
+passes only if it is current, reports the change's own branch and pull request
+(before the change has one, a pull request from its branch), and the change is open. A run with none passes unless rule 5 stops it.
 
 `mayLand` lives in `lib/changeGate.ts` with `holderOf`, `isCurrent` and
 `looseRunRefusal`, the only place these questions are answered. A door never reads
@@ -548,13 +548,13 @@ production ahead of the merge (a backend deploy), and again straight before the 
 dropped by then never runs in production, and a Drop pressed later waits (`landingMarks` in the
 CLI's `workflow/landingAsk.ts`). A caller that names the mark it holds renews it. The mark on a
 run carried in another's batch (`landing_carried`) outlasts the run's own visit to its station,
-and holds for ten minutes after the last time it was asked for. The server answers whoever may merge the
+and holds for ten minutes after the last time it was asked for. So does a mark given to anyone but
+the run's own account, one a merge on GitHub took, and one a stopped run is resumed with. The server answers whoever may merge the
 run with `cast line merge`: its owner, whoever may use the role behind it, and for a run
 with no role whoever reads it. It answers anyone else only while they hold the
 repository's lease and that run waits in its line, and then says no more than yes or no. A run told no stays out, and the batch is made again without it.
-`cast flow merge` and `cast line merge` ask it before they merge, from whoever's account. The mark goes when the
-station that asked ends, when the run is resumed, or when a push or a merge does not go
-through. A caller takes back only the mark its own yes gave it, and a refused ask leaves
+`cast flow merge` and `cast line merge` ask it before they merge, from whoever's account. The run's own mark goes when the
+station that asked ends, and any mark when its push or merge does not go through. A caller takes back only the mark its own yes gave it, and a refused ask leaves
 whatever mark is there. A yes while another landing of the run is marked moves the mark and
 gives none, so neither caller clears it and it stands until the station ends. No answer is a no.
 
@@ -564,10 +564,12 @@ run, and for the run that reported the pull request while a newer one is live. A
 that has ended and reported another pull request, since closed, is not asked. It is also
 refused while that run, when it has a change, waits on a person's answer to a card that
 offers Ship, and when rule 12 would refuse Land the same commit: after a Revise or a Drop
-answer, or for a commit the Ship does not cover. Only a person signed in to the app who presses
+answer, or for a commit the Ship does not cover. No station checked this merge, so it is held to
+the newest answer a person gave on the change also when its run asked nobody: a commit that answer
+does not cover needs that run's own review. Only a person signed in to the app who presses
 Merge passes that last check, since the press is their own and newest word on the head they
 see; a token's merge (`cast pr merge`) is as often an agent's. One with no change merges as before
-(rule 1), and the merge takes its card back. It asks about the head it then merges, and takes back only a mark it set itself.
+(rule 1), and the merge takes its card back. It asks about the head it then merges, and takes back only a mark it set itself; one that stood is moved and stays.
 Turning auto-merge on asks the same question once (`changeMerges.mayMerge`).
 
 The Merge review says so before the press where the page holds that card: it cannot be
@@ -607,7 +609,8 @@ on a Ship that covers what it lands; that includes the card about a CI edit. The
 change's newest answer from a person decides, so a later Revise or Drop ends an
 earlier Ship. A role's Ship on a later card is no person's: it ends no Revise, and what
 lands is still held to the person's own Ship. While the run's own card waits nothing of it lands, and a card still with its
-readers waits the same. A run that asked nobody lands on its own CI and review.
+readers waits the same. A run that asked nobody lands on its own CI and review, but never the
+commit the newest answer sent back, nor a recorded rebase of it, reviewed again or not.
 
 `pauseAtGate` keeps the commit on the card (`shown_head`): what the runner sent, or
 the newest commit the run's stations reported. `lib/shipCover.ts` answers whether a

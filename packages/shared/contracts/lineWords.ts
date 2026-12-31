@@ -95,6 +95,17 @@ export function machineDeathOf(reason: string | null | undefined): MachineDeath 
   return first;
 }
 
+/** The machine's death in codecast's own words alone, without what a hand or an error said around them. */
+export function machineDeathPhrase(reason: string | null | undefined): string | null {
+  if (!machineDeathOf(reason)) return null;
+  const line = reason!.split("\n").map((l) => l.trim()).find(Boolean)!;
+  for (const [, re] of MACHINE_DEATHS) {
+    const m = re.exec(line);
+    if (m) return re.source.startsWith("^") ? line : m[0];
+  }
+  return "spawn failed";
+}
+
 /** What the machine did, for a person: "an auth error (its account was signed out)". */
 export const machineDeathWords: Record<MachineDeathKind, string> = {
   signed_out: "an auth error (its account was signed out)",

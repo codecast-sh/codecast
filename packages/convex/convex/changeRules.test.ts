@@ -613,34 +613,6 @@ describe("a Ship covers what its card showed", () => {
     await expect(ask(true, w.eve)).rejects.toThrow("the landing that carries it");
   });
 
-  test("rule 9: a teammate's own merge of the run takes back no mark but its own, whoever asked first", async () => {
-    const w = await setUp();
-    const { run_id: run, change } = await w.cast();
-    await w.report(run);
-    await asks(w, run, X, 0);
-    // Its reviewer passed that commit and no later one, so the Ship covers no more.
-    await reviewed(w, run, X);
-    const ask = (who: any, head_sha: string, going: boolean, mark?: number) => w.on((ctx) => askLandingCore(ctx, who, { run_id: String(run), head_sha, going, mark }));
-    const marked = async () => (await w.get(run)).landing_asked_at;
-    const landing = "chg-1 is going onto main now; try again in a minute";
-    const station = await ask(w.ann, X, true);
-    // A commit the Ship does not cover, and a take-back that names no mark or another one.
-    const no = await ask(w.bob, Z, true);
-    expect([no.refused === null, no.mark]).toEqual([false, undefined]);
-    await ask(w.bob, Z, false);
-    await ask(w.bob, X, false, station.mark! - 1);
-    expect(await marked()).toBe(station.mark);
-    expect(await refused(w.drop(change.short_id))).toBe(landing);
-    // Two landings at once: neither's end is the other's.
-    const second = await ask(w.bob, X, true);
-    expect([second.refused, second.mark]).toEqual([null, undefined]);
-    await ask(w.bob, X, false, second.mark);
-    await ask(w.ann, X, false, station.mark);
-    expect(await refused(w.drop(change.short_id))).toBe(landing);
-    await w.report(run, { node_status: "completed" });
-    expect(await marked()).toBeUndefined();
-  });
-
   test("rule 8: whoever may merge a run asks for it whole, its owner or not, with a change or without one", async () => {
     const w = await setUp();
     const ask = (run: any, who: any, going = true, mark?: number) => w.on((ctx) => askLandingCore(ctx, who, { run_id: String(run), head_sha: X, going, mark }));

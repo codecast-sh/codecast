@@ -44,6 +44,10 @@ export const landedShas = (change: Pick<CodeChange, "landed_sha" | "landed_shas"
 /** How long a run that was stopped while it was landing may still have a push under way. */
 export const LANDING_MARK_MS = 10 * 60_000;
 
+/** What a run that goes on again keeps of the yes it had: its stopped push may still land, and no station of the new visit answers for it. */
+export const markKept = (run: Pick<Run, "landing_asked_at">, now: number): Pick<Partial<Run>, "landing_asked_at" | "landing_carried"> =>
+  run.landing_asked_at !== undefined && run.landing_asked_at + LANDING_MARK_MS > now ? { landing_carried: true } : { landing_asked_at: undefined, landing_carried: undefined };
+
 /**
  * Why a change can be neither dropped nor started again this moment, or null (rule 9): its run was told it may push, and
  * has not said how that went. One that was stopped says nothing more, so it is waited for a while and then taken to be over.
@@ -52,7 +56,7 @@ export async function goingOntoMain(ctx: Ctx, change: Pick<CodeChange, "short_id
   const run: Run | null = change.current_run ? await ctx.db.get(change.current_run) : null;
   if (!run?.landing_asked_at || run.merge) return null;
   const left = run.landing_asked_at + LANDING_MARK_MS - now;
-  // Another landing that carries the run asks again at each step it takes; one that died asks no more.
+  // A landing that is not the run's own station asks again at each step it takes; one that died asks no more.
   if (runLive(run)) return run.landing_carried && left <= 0 ? null : `${change.short_id} is going onto main now; try again in a minute`;
   return left > 0 ? `${change.short_id} was stopped while it was going onto main, and may still land; try again in ${Math.ceil(left / 60_000)} min` : null;
 }
@@ -88,6 +92,10 @@ export async function mayLand(ctx: Ctx, run: RunPlace & Pick<Run, "_id">, head?:
   const branch = branchOfRun(run);
   if (change.branch && !(branch && onBranch(change.branch, branch))) return `${change.short_id} is on ${change.branch}, and this run is on ${branch ?? "no branch"}`;
   if (run.pr && change.pr_number !== undefined && run.pr.number !== change.pr_number) return `${change.short_id} is pull request #${change.pr_number}, and this run's is #${run.pr.number}`;
+  // A change with no pull request yet takes no other branch's. One codecast has not heard of, or cannot place, says nothing.
+  const pull = run.pr && change.branch && change.pr_number === undefined ? await prByNumber(ctx as any, run.pr.repository, run.pr.number) : null;
+  const from = pull && pullBranch(pull, new Set());
+  if (from && !onBranch(change.branch!, from)) return `${change.short_id} is on ${change.branch}, and pull request #${run.pr!.number} is from ${from}`;
   return null;
 }
 
