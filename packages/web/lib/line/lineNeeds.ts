@@ -111,7 +111,7 @@ export const stoppedNeedingYes = (fail: FailCause | null | undefined): boolean =
 export type StoppedAsk = {
   /** The step that finished, as a person names it: "Prove". */
   step: string;
-  /** Its own words, short: "Showed the call grader still faulting Anna…". */
+  /** Its own words, short: "Showed the call grader still faulting Signe…". */
   said: string | null;
   /** The stage a yes takes the work on to: "Build"; null past the last one. */
   next: string | null;

@@ -4,6 +4,7 @@ import { internalMutation, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { killConversation } from "./conversations";
+import { dropHeldStart } from "./daemonCommandUtils";
 import { priorityOfOwnSession } from "./lib/prioritySessionRow";
 import { cancelNextLooks } from "./prioritySessions";
 import { CONVERSATION_ROW_TABLES, conversationRowEffects } from "./lib/conversationRows";
@@ -12,6 +13,9 @@ import { isRegulatedTeam } from "./lib/accessLog";
 import { mayDeleteRegulated, startDeletion } from "./regulatedDeletion";
 import { DEFAULT_IDLE_MS, MAX_IDLE_MS, MIN_IDLE_MS, PURGE_LEASE_MS, deleteTemporarySessionRows, expireTemporary, idleMsFor, keepTemporary as keepTemporarySession, markTemporary as markTemporarySession } from "./lib/temporarySessions";
 import { temporaryRowOf } from "./lib/accessKeys";
+import { verifyApiToken } from "./apiTokens";
+import { tombstoneOrdinaryDelete } from "./lib/deletedSessions";
+import { LIST_HOLDER_READ_CAP, idMayBeTombstoned, sessionIdsHeldBy } from "./lib/accessKeys";
 
 // Deleting a session removes it for everyone: the agent is torn down like a
 // kill, the conversation row goes at once (the change-tracked db emits the
@@ -54,12 +58,12 @@ export async function deleteSessionAsOwner(ctx: any, userId: Id<"users">, conver
   const regulatedTeam = conv.team_id && (await isRegulatedTeam(ctx, conv.team_id)) ? conv.team_id : null;
   const allowed = regulatedTeam ? await mayDeleteRegulated(ctx, userId, conv.user_id, regulatedTeam) : conv.user_id === userId;
   if (!allowed) throw new Error("Only the session's owner can delete it");
-  // A priority's own session may be deleted: the next note to the priority starts a new one.
+  // A priority's own session may be deleted: its goal line then offers to start another.
   const ownPriority = await priorityOfOwnSession(ctx, conv);
   if (conv.persistent && !ownPriority) throw new Error("A role's standing session cannot be deleted");
   const ownerId: Id<"users"> = conv.user_id;
   // The kill below spares a persistent session's triggers (killConversation); a deleted one's would fire into nothing.
-  // Its priority lets it go: the next note starts a new one (prioritySessions ensurePrioritySession).
+  // Its priority lets it go.
   if (ownPriority) {
     await cancelNextLooks(ctx, ownPriority);
     await ctx.db.patch(ownPriority._id, { session_id: undefined, session_deleted_at: Date.now() });
@@ -81,18 +85,14 @@ export async function deleteSessionAsOwner(ctx: any, userId: Id<"users">, conver
       if (child.user_id === ownerId && (child.is_subagent || child.parent_message_uuid)) queue.push(child);
     }
     if (row.session_id) {
-      await ctx.db.insert("deleted_sessions", {
-        user_id: ownerId,
-        session_id: row.session_id,
-        conversation_id: String(row._id),
-        deleted_at: Date.now(),
-      });
+      await tombstoneOrdinaryDelete(ctx, row);
     }
     await dropPrioritySession(ctx, row);
     // A session kept or made permanent has no temporary delete to remove its state row: it goes at once, and the purge below
     // (lib/conversationRows) takes any other (a commit stamp, an active one the sweep has not reached).
     const state = await temporaryRowOf(ctx, row._id);
     if (state?.phase === "permanent") await ctx.db.delete(state._id);
+    await dropHeldStart(ctx, row);
     await ctx.db.delete(row._id);
     purged.push(String(row._id));
   }
@@ -135,6 +135,8 @@ export const adminDeleteSession = internalMutation({
 
 const SWEEP_PAGE = 50;
 const TOMBSTONE_PAGE = 500;
+/** Deleted rows one call reads: each is checked against the conversations that hold its id, so a page costs more than its rows. */
+const DELETED_PAGE = 100;
 const TEMPORARY_PURGE_BUDGET = 1000;
 
 async function ownTemporaryRow(ctx: any, conversationId: Id<"conversations">) {
@@ -269,19 +271,35 @@ export const listRecentlyExpired = query({
  *  Paged: a call reads one of two sources (expired, then deleted) at most `limit` rows, and `next` is
  *  the cursor of the following call, null once the last source is read. */
 export const temporaryTombstones = query({
-  args: { cursor: v.optional(v.string()), limit: v.optional(v.number()) },
+  args: { cursor: v.optional(v.string()), limit: v.optional(v.number()), api_token: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx);
-    const none = { expired: [] as { session_id: string; delete_at?: number }[], deleted: [] as { session_id: string; deleted_at: number }[], next: null as string | null };
+    // The daemon has no web session: it reads this with its api token, like every other query it makes. A token that was given and
+    // does not verify (revoked, wrong device) is an error and not an empty list: the daemon prunes what a complete list lacks.
+    // A plain call with no token and no session still answers empty, as every web caller expects.
+    let userId: Id<"users"> | null;
+    if (args.api_token) {
+      const auth = await verifyApiToken(ctx, args.api_token);
+      if (!auth) throw new Error("the api token is not valid");
+      userId = auth.userId;
+    } else userId = await getAuthUserId(ctx);
+    const none = { expired: [] as { session_id: string; delete_at?: number }[], deleted: [] as { session_id: string; deleted_at: number; agent_type?: string; expired_at?: number; last_message_at?: number; last_message_uuid?: string }[], next: null as string | null };
     if (!userId) return none;
     const numItems = Math.max(1, Math.min(args.limit ?? TOMBSTONE_PAGE, TOMBSTONE_PAGE));
     const at: { source: "expired" | "deleted"; cursor: string | null } = args.cursor ? JSON.parse(args.cursor) : { source: "expired", cursor: null };
     if (at.source !== "expired") {
-      const page = await ctx.db.query("deleted_sessions").withIndex("by_user_temporary", (q) => q.eq("user_id", userId).eq("temporary", true)).paginate({ cursor: at.cursor, numItems });
-      return { ...none, deleted: page.page.map((r) => ({ session_id: r.session_id, deleted_at: r.deleted_at })), next: page.isDone ? null : JSON.stringify({ source: "deleted", cursor: page.continueCursor }) };
+      const page = await ctx.db.query("deleted_sessions").withIndex("by_user_temporary", (q) => q.eq("user_id", userId).eq("temporary", true)).paginate({ cursor: at.cursor, numItems: Math.min(numItems, DELETED_PAGE) });
+      // The holder check ran at purge, which misses tombstones written before it and ids linked since (updateSessionId): run it again
+      // here, with the same rule. An id another conversation of this person holds or held is not listed, so the daemon neither erases its files nor stops its sync.
+      const deleted: { session_id: string; conversation_id?: string; deleted_at: number; agent_type?: string; expired_at?: number; last_message_at?: number; last_message_uuid?: string }[] = [];
+      for (const r of page.page) {
+        if (!(await idMayBeTombstoned(ctx, userId, r.session_id, r.conversation_id, LIST_HOLDER_READ_CAP))) continue;
+        deleted.push({ session_id: r.session_id, ...(r.conversation_id ? { conversation_id: r.conversation_id } : {}), deleted_at: r.deleted_at, ...(r.agent_type ? { agent_type: r.agent_type } : {}), ...(r.expired_at !== undefined ? { expired_at: r.expired_at } : {}), ...(r.last_message_at !== undefined ? { last_message_at: r.last_message_at } : {}), ...(r.last_message_uuid !== undefined ? { last_message_uuid: r.last_message_uuid } : {}) });
+      }
+      return { ...none, deleted, next: page.isDone ? null : JSON.stringify({ source: "deleted", cursor: page.continueCursor }) };
     }
     const page = await ctx.db.query("temporary_sessions").withIndex("by_user_phase_expired", (q) => q.eq("user_id", userId).eq("phase", "expired")).paginate({ cursor: at.cursor, numItems });
-    const expired = page.page.flatMap((r) => [...new Set([r.session_id, ...(r.earlier_session_ids ?? [])])].map((session_id) => ({ session_id, delete_at: r.delete_at })));
+    const expired: { session_id: string; delete_at?: number }[] = [];
+    for (const r of page.page) for (const session_id of await sessionIdsHeldBy(ctx, { _id: r.conversation_id, session_id: r.session_id }, r.earlier_session_ids ?? [])) expired.push({ session_id, delete_at: r.delete_at });
     return { ...none, expired, next: JSON.stringify(page.isDone ? { source: "deleted", cursor: null } : { source: "expired", cursor: page.continueCursor }) };
   },
 });

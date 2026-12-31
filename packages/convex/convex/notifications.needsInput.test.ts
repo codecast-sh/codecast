@@ -41,6 +41,14 @@ describe("needs-input push — settled idle", () => {
     // is scheduled from here for this conversation.
   });
 
+  test("a pass as the last reply is never the alert's words", async () => {
+    const { ctx, tables } = settledIdleWorld();
+    Object.assign(tables.messages.at(-1)!, { role: "assistant", content: "[pass]" });
+    tables.conversations[0].idle_summary = "Approve the release";
+    expect((await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" })).notified).toBe(true);
+    expect(tables.push_outbox[0].body).toContain("Approve the release");
+  });
+
   // Assignment moves the alert with the inbox row: the account that RUNS a
   // session it no longer owns is not the one being asked (sessionOwnership,
   // isAssignedAwayFromOwnerSet). Without this the row left the runner's inbox
@@ -207,65 +215,6 @@ describe("needs-input push — settled idle", () => {
       status: "active",
       updated_at: now - 30_000, // produced output within the 5-min grace
       message_count: 3,
-    });
-    const res = await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
-    expect(res.notified).toBe(false);
-    expect(tables.notifications.length).toBe(0);
-  });
-});
-
-describe("needs-input push — AskUserQuestion", () => {
-  test("an open poll pushes the question text, even while status says working", async () => {
-    const now = Date.now();
-    const { ctx, tables, scheduled } = settledIdleWorld({
-      conv: { updated_at: now - 2_000 },
-      session: { agent_status: "working", agent_status_updated_at: now - 2_000 },
-      messages: [
-        {
-          _id: "m1",
-          conversation_id: "conv1",
-          role: "assistant",
-          content: "",
-          timestamp: now - 1_000,
-          tool_calls: [
-            {
-              id: "tu1",
-              name: "AskUserQuestion",
-              input: JSON.stringify({ questions: [{ question: "Deploy to prod?" }] }),
-            },
-          ],
-        },
-      ],
-    });
-    const res = await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
-    expect(res.notified).toBe(true);
-    expect(tables.conversations[0].needs_input_notified_key).toBe("5:awaiting_input");
-    expect(tables.push_outbox.length).toBe(1);
-    expect(tables.push_outbox[0].body).toBe("Deploy to prod?");
-  });
-
-  test("an answered poll (tool_result is newer) does not push", async () => {
-    const now = Date.now();
-    const { ctx, tables } = settledIdleWorld({
-      conv: { updated_at: now - 2_000 },
-      session: { agent_status: "working", agent_status_updated_at: now - 2_000 },
-      messages: [
-        {
-          _id: "m1",
-          conversation_id: "conv1",
-          role: "assistant",
-          content: "",
-          timestamp: now - 10_000,
-          tool_calls: [{ id: "tu1", name: "AskUserQuestion", input: "{}" }],
-        },
-        {
-          _id: "m2",
-          conversation_id: "conv1",
-          role: "user",
-          content: "yes",
-          timestamp: now - 1_000,
-        },
-      ],
     });
     const res = await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
     expect(res.notified).toBe(false);

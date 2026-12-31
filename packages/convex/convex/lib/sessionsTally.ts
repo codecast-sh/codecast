@@ -1,14 +1,16 @@
 // The rows `cast sessions` lists (inboxForCLI): the pure tally over enriched
 // inbox rows, and the rail split each dormant row's under-line reads.
+import type { SettleAsk } from "@codecast/shared/contracts/settleAsk";
 import type { stopView } from "./seatKill";
 import type { Doc } from "../_generated/dataModel";
 import { classifyRetirement, type WorkState } from "../inboxFilters";
 import { agentOwnerOfRow, deviceDisplayName, isSessionActivityFresh, personWorkState, queuedWords, trustedStatusAt, underOwnersModel, type InboxBucket, type SessionActivity } from "@codecast/shared/contracts";
 import { childrenRunningOf, sessionActivity as railActivityOf } from "@codecast/shared/contracts/sessionActivity";
-import { canAnswer, LIVE_RUN_STATUSES, runShipsChange, selectSessionRun, shipOfLiveRun, type GateDecision, type ShipRunFacts } from "@codecast/shared/contracts/shipRun";
+import { canAnswer, LIVE_RUN_STATUSES, runShipsChange, selectSessionRun, STOPPED_SHOWN_MS, shipOfLiveRun, shipOfStoppedRun, stoppedShipRun, type GateDecision, type ShipRunFacts } from "@codecast/shared/contracts/shipRun";
 import { sessionActivityWords } from "@codecast/shared/contracts/sessionActivityWords";
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
-import { runWorkflowOf } from "./runGraph";
+import { canReadRun } from "./access";
+import { newGraphMemo, runWorkflowOf } from "./runGraph";
 import { startQueuePlaces } from "./startQueue";
 
 /** What a row is doing, as `cast sessions` shows it under the row: the rail's
@@ -43,6 +45,7 @@ export async function dormantRailActivities(ctx: { db: any }, sessions: any[], n
     const parent = s.parent_conversation_id ?? s.spawned_by_conversation_id;
     if (parent) childrenOf.set(String(parent), [...(childrenOf.get(String(parent)) ?? []), s]);
   }
+  const graphs = newGraphMemo();
   const places = new Map<string, Promise<Map<string, number>>>();
   for (const s of dormant) {
     const id = String(s._id);
@@ -56,13 +59,36 @@ export async function dormantRailActivities(ctx: { db: any }, sessions: any[], n
       ? (await ctx.db.query("agent_tasks").withIndex("by_originating_conversation", (q: any) => q.eq("originating_conversation_id", s._id)).order("desc").take(RAIL_TRIGGER_READ))
         .filter((t: any) => LIVE_TRIGGER_STATUSES.has(t.status)).map((task: any) => ({ task }))
       : [];
-    // Every live run the session started, on any machine: the shared rule picks the one that speaks for it.
-    const raw: Doc<"workflow_runs">[] = (await Promise.all([...LIVE_RUN_STATUSES].map((status) =>
-      ctx.db.query("workflow_runs").withIndex("by_spawner_status", (q: any) => q.eq("spawner_conversation_id", s._id).eq("status", status)).take(RAIL_RUN_READ)))).flat();
+    // Every live run the session started or whose change is its own, on any machine: the shared rule picks the one that speaks for it.
+    const runsOf = async (statuses: Iterable<string>, take: number): Promise<Doc<"workflow_runs">[]> => {
+      const rows: Doc<"workflow_runs">[] = (await Promise.all([...statuses].flatMap((status) => [
+        ctx.db.query("workflow_runs").withIndex("by_spawner_status", (q: any) => q.eq("spawner_conversation_id", s._id).eq("status", status)).order("desc").take(take),
+        ctx.db.query("workflow_runs").withIndex("by_subject_status", (q: any) => q.eq("subject_conversation_id", s._id).eq("status", status)).order("desc").take(take),
+      ]))).flat();
+      return [...new Map(rows.map((r) => [String(r._id), r])).values()];
+    };
+    // A session anyone may read can name a run its reader may not: only the viewer's own runs speak, as in the web's feeds.
+    const readable = async (r: Doc<"workflow_runs">) => !viewer || (await canReadRun(ctx as any, viewer as any, r));
     // Each stamped as the run feeds stamp it (enrichRun): whether its flow takes the session's change.
-    const runs = await Promise.all(raw.map(async (r) => ({ ...r, takes_change: sourceTakesSessionChange((await runWorkflowOf(ctx as any, r))?.source) })));
+    const stamped = async (r: Doc<"workflow_runs">) => ({ ...r, takes_change: sourceTakesSessionChange((await runWorkflowOf(ctx as any, r, undefined, graphs))?.source) });
+    const runs = [];
+    for (const r of await runsOf(LIVE_RUN_STATUSES, RAIL_RUN_READ)) if (await readable(r)) runs.push(await stamped(r));
     const run = selectSessionRun(runs);
     const runShips = !!run && runShipsChange(run);
+    // With none live, a change whose newest run stopped says where. Graphs are read only when a run failed within the day.
+    let stopped: ShipRunFacts | null = null;
+    if (!run) {
+      const ended = (await runsOf(["failed", "completed"], RAIL_RUN_READ)).sort((x, y) => y.created_at - x.created_at);
+      if (ended.some((r) => r.status === "failed" && now - r.updated_at <= STOPPED_SHOWN_MS)) {
+        for (const r of ended) {
+          if (!(await readable(r))) continue;
+          const facts = (await stamped(r)) as ShipRunFacts;
+          if (!runShipsChange(facts)) continue;
+          stopped = stoppedShipRun([facts], now);
+          break;
+        }
+      }
+    }
     const gate = run?.gate_decision_id && viewer ? await ctx.db.get(run.gate_decision_id) : null;
     // The pull requests the split reads the state of: the row's own, its run's, and each trigger's.
     const ownStatus = s.pr_status && s.pr_status.state !== "merged" && s.pr_status.state !== "closed" ? s.pr_status : null;
@@ -90,7 +116,7 @@ export async function dormantRailActivities(ctx: { db: any }, sessions: any[], n
       triggers,
       childrenRunning: running.length,
       childWork: running.map((c) => c.title ?? "").filter(Boolean),
-      ship: runShips && run ? { ...shipOfLiveRun(run as ShipRunFacts, { gateIsViewers: canAnswer(gate as GateDecision | null, viewer) }), ...(pr ? { pr } : {}) } : null,
+      ship: runShips && run ? { ...shipOfLiveRun(run as ShipRunFacts, { gateIsViewers: canAnswer(gate as GateDecision | null, viewer) }), ...(pr ? { pr } : {}) } : stopped ? shipOfStoppedRun(stopped) : null,
       runShips,
       runName: run && !runShips ? run.workflow_name?.trim() || null : null,
       ownPr,
@@ -173,11 +199,15 @@ export function tallyInboxRows(
     // is plumbing, not a question. The workflow runner waits out the kinds
     // that recover on their own instead of reading the park as settled.
     blocked_on: string | null;
+    // When that banner was written (ms), else null.
+    blocked_at: number | null;
     // Why the row's start failed (a machine's refusal, a cloud host's failed
     // preparation), else null: a hand that never started reads idle forever,
     // and the workflow runner fails its station on this instead of a timeout.
     session_error: string | null;
     idle_summary: string | null;
+    // What it needs from the person, in the settle classifier's words.
+    settle_ask: SettleAsk | null;
     thread_state: string | null;
     thread_state_status: string | null;
     waiting_on: { kind: string; ref: string; label?: string; at: number } | null;
@@ -289,8 +319,10 @@ export function tallyInboxRows(
       awaiting_input: !!s.awaiting_input,
       start_queued: s.start_queue_key != null,
       blocked_on: s.pending_api_error ? (s.pending_api_error_kind ?? "error") : null,
+      blocked_at: s.pending_api_error ? (s.pending_api_error_at ?? null) : null,
       session_error: s.session_error || null,
       idle_summary: s.idle_summary || null,
+      settle_ask: s.settle_ask ?? null,
       // The agent's own pinned state beats the generated blurb when both exist:
       // one is what the agent says is true now, the other is a description.
       thread_state: s.thread_state || null,

@@ -7,6 +7,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { startLogOver } from "../workspace/recordHold.js";
 import { execFile, spawn } from "../proc.js";
 import { readOrientation, type SimOrientation } from "./pool.js";
 import { agentTempDir } from "../tempFiles.js";
@@ -38,7 +39,7 @@ export async function startRecording(udid: string, file: string): Promise<{ file
   if (existing && alive(existing.pid)) return { error: `already recording to ${existing.file}; \`cast sim record stop\` finishes it` };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const log = `${statePath(udid)}.log`;
-  const out = fs.openSync(log, "w");
+  const out = startLogOver(log);
   // h264 plays in browsers and the thread's player; simctl's default is hevc.
   const child = spawn("xcrun", ["simctl", "io", udid, "recordVideo", "--codec=h264", "--force", file], {
     detached: true,

@@ -13,6 +13,12 @@
   "homepage": "https://codecast.sh",
   "activationEvents": ["onStartupFinished"],
   "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Codecast runs git and the cast CLI in the open folder."
+    }
+  },
   "contributes": {
     "commands": [
       {
@@ -60,6 +66,7 @@
       "properties": {
         "codecast.cliPath": {
           "type": "string",
+          "scope": "machine",
           "default": "cast",
           "description": "Path to the codecast CLI (`cast`). Use an absolute path if `cast` is not on the editor's PATH."
         },

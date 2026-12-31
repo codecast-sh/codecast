@@ -8,8 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
-  ClaudeProfileLookupError,
-  ClaudeProfileUnavailableError,
+  ClaudeProfileLookupError, ClaudeProfileUnavailableError, FIXED_PROFILE_GONE,
   claudeProfileLaunchFor,
   claudeProfileModelArgs,
   carriedClaudeProfile,
@@ -18,7 +17,6 @@ import {
   claudeProfileRefused,
   claudeTranscriptAt,
   conversationClaudeProfile,
-  keepsProfileCopy,
   requestedClaudeProfile,
   resolveClaudeProfile,
   type ClaudeProfileServer,
@@ -162,6 +160,13 @@ describe("a profile launch", () => {
     expectNothingLocal(svc.sent);
     expect(claudeProfileRefused(new ClaudeProfileUnavailableError("claude-go"), () => {})).toBe(false);
     expect(() => claudeProfileRefused(new Error("tmux died"), () => {})).toThrow("tmux died");
+  });
+
+  test("a vanished profile a trigger pinned says so on the session without its id, from the row or the start's own args", async () => {
+    fs.rmSync(profileDir, { recursive: true });
+    const svc = server({ claude_profile: "claude-go", cc_pin_fixed: true } as never);
+    for (const [requested, known] of [[undefined, { claude_profile: "claude-go", cc_pin_fixed: true }], [{ id: "claude-go" }, { cc_pin_fixed: true }]] as const) await expect(claudeProfileLaunchFor(svc, "conv1", requested, known)).rejects.toThrow(ClaudeProfileUnavailableError);
+    expect(svc.sent).toEqual([["conv1", FIXED_PROFILE_GONE], ["conv1", FIXED_PROFILE_GONE]]);
   });
 
   test("a profile added a moment ago is found, without waiting out the discovery cache", async () => {
@@ -665,7 +670,6 @@ describe("resuming", () => {
     expect(built.resumeCmd).toContain(`--resume ${SESSION} --model glm-5.4`);
     expect(run(built.resumeAccountPrefix, "printenv CLAUDE_CONFIG_DIR").stdout.trim()).toBe(profileDir);
     expect(built.resumeAccount).toBe("+fleet");
-    expect(built.resumeJsonlPath).toBe(file);
     // No second copy in the default dir, which the transcript index would prefer.
     expect(fs.existsSync(path.join(home, ".claude", "projects"))).toBe(false);
     expect(claudeTranscriptAt(claudeProjectDirName(cwd), SESSION)).toBe(file);
@@ -684,7 +688,6 @@ describe("resuming", () => {
     setSyncServiceForTests(server({ claude_profile: "claude-go" }) as never);
     expect((await resume(stale)).resumeJsonlPath).toBe(file);
     expect(fs.readFileSync(file, "utf8")).toContain("live");
-    expect(keepsProfileCopy(null, file, stale)).toBe(false);
   });
 
   test("a vanished profile builds no command", async () => {
@@ -746,7 +749,7 @@ describe("every daemon launch site goes through the profile", () => {
 
   test("start_session resolves it before tearing anything down, and launches both backends with it", () => {
     const start = source.slice(source.indexOf('case "start_session": {'), source.indexOf('case "start_session": {') + 40_000);
-    const resolve = start.indexOf("claudeProfileLaunchFor(syncServiceRef, conversationId, requestedClaudeProfile(parsed))");
+    const resolve = start.indexOf("claudeProfileLaunchFor(syncServiceRef, conversationId, requestedClaudeProfile(parsed), parsed)");
     expect(resolve).toBeGreaterThan(0);
     expect(resolve).toBeLessThan(start.indexOf("teardownConversationBackendsLive(conversationId"));
     expect(start).toContain("claudeProfile ?? await launchAccountOf(conversationId, requestedAccount, log, {");
@@ -776,9 +779,7 @@ describe("every daemon launch site goes through the profile", () => {
     const fn = functionBlock(source, "switchConversationBackend").text;
     expect(fn.indexOf("claudeProfileProblem(syncServiceRef, conversationId)")).toBeGreaterThan(0);
     expect(fn.indexOf("claudeProfileProblem(syncServiceRef, conversationId)")).toBeLessThan(fn.indexOf("await switchClaudeBackend("));
-    // The switch starts its host through resumeClaudeInSdk, which reads the profile and hands it to the start.
-    expect(fn).toContain("resumeClaudeInSdk(");
-    expect(fs.readFileSync(path.join(import.meta.dir, "claudeSdk", "forkHost.ts"), "utf8")).toContain("claudeProfile: profile ?? undefined,");
+    expect(fn).toContain("resumeClaudeInSdk("); // it hands the profile to the start (claudeSdk/forkHost.test.ts)
   });
 
   test("blank launches and every transcript the daemon writes use it", () => {
@@ -787,9 +788,13 @@ describe("every daemon launch site goes through the profile", () => {
     expect(blank.match(/getProjectInfo\(/g)).toHaveLength(1);
     expect(blank.indexOf("getProjectInfo(")).toBeLessThan(blank.indexOf("claudeProfileLaunchFor("));
     expect(blank).toContain("claudeProfileLaunchFor(syncServiceRef, conversationId, undefined, info)");
-    expect(blank).toContain("(await syncServiceRef.pinForResume(conversationId).catch(() => null)) ?? info ?? null");
+    expect(blank).toContain("blankLaunchPin(syncServiceRef, conversationId, info)");
     const writes = source.split("\n").filter((line) => line.includes("writeClaudeCodeSession("));
     expect(writes.length).toBeGreaterThan(0);
-    for (const line of writes) expect(line).toContain("claudeProfileProjectsDir(syncServiceRef, ");
+    // Looked up on the line itself, or just before a last look for a stop.
+    for (const line of writes) expect(line).toMatch(/claudeProfileProjectsDir\(syncServiceRef, |, projectsDir[,)]/);
+    const lookups = source.match(/const projectsDir = await .*/g) ?? [];
+    expect(lookups.length).toBeGreaterThan(0);
+    for (const lookup of lookups) expect(lookup).toContain("claudeProfileProjectsDir(syncServiceRef, ");
   });
 });

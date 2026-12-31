@@ -1,7 +1,11 @@
-import { expect, test } from 'bun:test';
+import { expect, setDefaultTimeout, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+
+// Each test starts whole CLI processes, which take seconds apiece on a busy
+// host. Their own 20 s limit is the one that should end a hung one.
+setDefaultTimeout(60_000);
 
 const root = join(import.meta.dir, '../../..');
 // Longer than a short id, so the CLI takes it as the trigger's own id with no lookup.

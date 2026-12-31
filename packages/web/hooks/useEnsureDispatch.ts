@@ -8,6 +8,8 @@ import { useWatchEffect } from "./useWatchEffect";
 import { installBrowserDispatchSelfHeal } from "./dispatchRecovery";
 import { applyDispatchFailure, newDispatchAckState } from "../lib/dispatchBinding";
 import { makeAppDispatch } from "../lib/hostedKick";
+import { onSignInRenewed } from "../lib/signInRenewal";
+import { useResumeTypedInput } from "./useResumeTypedInput";
 import { useServerAuthenticated } from "./useServerAuthSettled";
 
 // Sync-log ack opt-in latch, shared by every mount for the page session: it
@@ -79,6 +81,10 @@ export function useEnsureDispatch() {
   useWatchEffect(() => {
     if (authenticated) getDispatchRecoveryStore()._drainOutbox?.();
   }, [authenticated]);
+  // A renewed sign-in does not flip that signal, and what was refused before it is parked just the same.
+  useWatchEffect(() => onSignInRenewed(() => getDispatchRecoveryStore()._drainOutbox?.()), []);
+  const hydrated = useInboxStore((s) => s.draftsHydrated);
+  useResumeTypedInput(authenticated && hydrated);
 
   useWatchEffect(() => {
     _setDispatchError(applyDispatchFailure);

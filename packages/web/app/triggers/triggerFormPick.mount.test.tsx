@@ -1,0 +1,282 @@
+// The trigger form picks the agent, and for claude who pays: the machine's login, one of the viewer's own Claude accounts
+// or one of their provider profiles. The names come from the viewer's own machines in the store and from nowhere else.
+import { afterEach, expect, test } from "bun:test";
+import { getUndoHistory, undoEntry, _resetUndoStacks } from "@platform/engine";
+import { AGENT_LAUNCH_OPTIONS } from "@codecast/shared/contracts";
+import { TRIGGER_CLIENT_SUPPORT } from "@codecast/shared/contracts/triggerAgent";
+import { installModernDom } from "../../test-helpers/modernDom";
+
+installModernDom("https://app.test/triggers");
+
+const React = await import("react");
+const { act } = React;
+const { createRoot } = await import("react-dom/client");
+const { MemoryRouter } = await import("react-router");
+const { ConvexProvider } = await import("convex/react");
+const { offlineConvexClient } = await import("../../test-helpers/offlineConvex");
+const { useInboxStore } = await import("../../store/inboxStore");
+const { TriggerForm } = await import("./page");
+
+const convex = offlineConvexClient();
+const realMutation = convex.mutation.bind(convex);
+const OWNER = "users_samvit";
+const base = { _id: "tr1", short_id: "tr-1", user_id: OWNER, title: "Daily sweep", prompt: "Sweep", schedule_type: "recurring", interval_ms: 86_400_000, status: "scheduled", agent_type: "claude", mode: "apply", project_path: "/repo" };
+
+const profileReport = (ids: string[]) => ({ hash: ids.join(","), collected_at: 1, can_launch: true, profiles: ids.map((id) => ({ id, models: [] })) });
+// Two machines of the viewer's: the mac has the accounts work and home and the profiles claude-go and kimi, the server only work and the profile claude-go.
+const MACHINES = [
+  { device_id: "mac", label: "Mac", display_name: "Studio", is_remote: false, online: true, platform: "darwin", last_seen: 1, local_project_roots: [], claude_profiles: profileReport(["claude-go", "kimi"]), claude_profile_looks: { kimi: { name: "Kimi coding" } } },
+  { device_id: "srv", label: "Server", is_remote: true, online: true, platform: "linux", last_seen: 1, local_project_roots: [], claude_profiles: profileReport(["claude-go"]) },
+];
+const ACCOUNTS = { devices: [
+  { device_id: "mac", label: "Studio", profiles: [{ name: "work", email: "w@x.com" }, { name: "home", email: "h@x.com" }, { name: "from-the-team-pool", pool_share_id: "share1" }] },
+  { device_id: "srv", label: "Server", profiles: [{ name: "work", email: "w@x.com" }] },
+] };
+
+const mounted: Array<() => Promise<void>> = [];
+afterEach(async () => { while (mounted.length) await mounted.pop()!(); (convex as any).mutation = realMutation; _resetUndoStacks(); });
+
+async function mount(props: { editTask?: any; seedTask?: any; hosted?: boolean }, opts: { viewer?: string; machines?: unknown[]; accounts?: unknown } = {}) {
+  const viewer = opts.viewer ?? OWNER;
+  await act(async () => useInboxStore.setState({
+    currentUser: { _id: viewer },
+    agentTasks: props.editTask ? { [props.editTask._id]: props.editTask } : {},
+    foreignTriggers: {},
+    machineRoster: opts.machines ?? MACHINES,
+    settingsData: { [`${viewer}:user:accountProfiles`]: { _id: `${viewer}:user:accountProfiles`, value: opts.accounts ?? ACCOUNTS } },
+  } as any));
+  const closed: number[] = [];
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => root.render(
+    <ConvexProvider client={convex}>
+      <MemoryRouter initialEntries={["/triggers"]}><TriggerForm onClose={() => closed.push(1)} {...props} /></MemoryRouter>
+    </ConvexProvider>,
+  ));
+  mounted.push(async () => { await act(async () => root.unmount()); host.remove(); });
+  const select = (label: string) => host.querySelector(`select[aria-label="${label}"]`) as HTMLSelectElement | null;
+  const choose = (label: string, value: string) => act(async () => {
+    const el = select(label)!;
+    el.value = value;
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const button = (name: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === name) as HTMLButtonElement | undefined;
+  const optionTexts = (label: string) => [...select(label)!.querySelectorAll("option")].map((o) => o.textContent ?? "");
+  return {
+    host, closed, select, optionTexts, button,
+    runsOn: () => select("Runs on")?.value ?? null,
+    agent: () => select("Agent")?.value ?? null,
+    pickAgent: (id: string) => choose("Agent", id),
+    pickRunsOn: (value: string) => choose("Runs on", value),
+    click: (el: HTMLElement | undefined) => act(async () => el!.click()),
+    typePrompt: (value: string) => act(async () => {
+      const el = host.querySelector("textarea")!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    }),
+    row: () => (useInboxStore.getState() as any).agentTasks.tr1,
+  };
+}
+
+/** Sets a new trigger and returns what the create was sent with. */
+async function setTrigger(f: Awaited<ReturnType<typeof mount>>) {
+  const sent: any[] = [];
+  (convex as any).mutation = async (_ref: unknown, args: any) => { sent.push(args); return { id: "new", short_id: "tr-9" }; };
+  await f.typePrompt("Check the build");
+  await f.click(f.button("Set trigger"));
+  const confirm = [...document.body.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Set trigger") && !f.host.contains(b));
+  const sheet = document.body.querySelector('[data-switch-row="Runs on"]')?.textContent ?? null;
+  const agentRow = document.body.querySelector('[data-switch-row="Agent"]')?.textContent ?? null;
+  await act(async () => (confirm as HTMLButtonElement).click());
+  return { args: sent[0], sheet, agentRow };
+}
+
+test("the form offers every agent a trigger can run, in the new-session picker's order and names, and only those", async () => {
+  const f = await mount({});
+  const options = [...f.select("Agent")!.querySelectorAll("option")].map((o) => [o.value, o.textContent]);
+  const expected = AGENT_LAUNCH_OPTIONS.filter((o) => o.id in TRIGGER_CLIENT_SUPPORT).map((o) => [o.id, o.label]);
+  expect(options).toEqual(expected);
+  expect(options.length).toBe(Object.keys(TRIGGER_CLIENT_SUPPORT).length);
+  expect(f.agent()).toBe("claude");
+});
+
+test("a trigger moved to another agent can be moved back, the agent it had included", async () => {
+  const f = await mount({ editTask: { ...base, agent_type: "opencode" } });
+  expect(f.agent()).toBe("opencode");
+  await f.pickAgent("claude");
+  await f.click(f.button("Save changes"));
+  expect(f.row().agent_type).toBe("claude");
+  const again = await mount({ editTask: { ...base, agent_type: "claude" } });
+  await again.pickAgent("opencode");
+  expect(again.agent()).toBe("opencode");
+});
+
+test("the picker lists the viewer's own accounts and profiles once, says which machine lacks one, and leaves out a pool copy", async () => {
+  const f = await mount({});
+  expect(f.optionTexts("Runs on")).toEqual([
+    "The machine's login",
+    "home (not on Server)", "work",
+    "claude-go", "Kimi coding (not on Server)",
+  ]);
+  expect(f.host.textContent).not.toContain("from-the-team-pool");
+});
+
+test("no name of anyone else reaches the picker: a pool copy of a teammate's account and a teammate's trigger", async () => {
+  const f = await mount({ seedTask: { ...base, user_id: "users_other", cc_account: undefined, pinned: true } }, {
+    machines: [{ ...MACHINES[0], claude_profiles: profileReport(["claude-go"]) }],
+    accounts: { devices: [{ device_id: "mac", label: "Studio", profiles: [{ name: "work" }, { name: "teammate-copy", pool_share_id: "s" }] }] },
+  });
+  expect(f.optionTexts("Runs on")).toContain("work");
+  expect(f.host.textContent).not.toContain("teammate-copy");
+  expect(f.runsOn()).toBe("");
+});
+
+test("an account, then a profile: one control, so the second pick drops the first, and a create sends only the pick", async () => {
+  const f = await mount({});
+  await f.pickRunsOn("account:home");
+  expect(f.host.textContent).toContain("A machine without it refuses the run");
+  await f.pickRunsOn("profile:kimi");
+  expect(f.runsOn()).toBe("profile:kimi");
+  const { args, sheet, agentRow } = await setTrigger(f);
+  expect(args).toMatchObject({ agent_type: "claude", claude_profile: "kimi" });
+  expect(args.cc_account).toBeUndefined();
+  expect(args.copy_of).toBeUndefined();
+  expect(sheet).toContain("profile kimi");
+  expect(agentRow).toContain("claude");
+});
+
+test("the confirm sheet names the agent and who pays for a create that carries no pin", async () => {
+  const plain = await setTrigger(await mount({}));
+  expect(plain.agentRow).toContain("claude");
+  expect(plain.sheet).toContain("The machine's login");
+  expect(plain.args.cc_account).toBeUndefined();
+});
+
+test("the confirm sheet of another agent names it and the machine's login, and sends no pin", async () => {
+  const f = await mount({});
+  await f.pickAgent("codex");
+  expect(f.runsOn()).toBeNull();
+  const sent = await setTrigger(f);
+  expect(sent.agentRow).toContain("codex");
+  expect(sent.sheet).toContain("The machine's login");
+  expect(sent.args).toMatchObject({ agent_type: "codex" });
+  expect(sent.args.cc_account).toBeUndefined();
+});
+
+test("an edit from an account to a profile is one save and one undo that restores both, and an agent with no pin takes it off", async () => {
+  const f = await mount({ editTask: { ...base, cc_account: "work" } });
+  expect(f.runsOn()).toBe("account:work");
+  await f.pickRunsOn("profile:claude-go");
+  await f.click(f.button("Save changes"));
+  expect(f.closed).toEqual([1]);
+  expect(f.row()).toMatchObject({ claude_profile: "claude-go" });
+  expect(f.row().cc_account).toBeUndefined();
+  expect(undoEntry(getUndoHistory().items[0]!.id)).toBe(true);
+  expect(f.row()).toMatchObject({ cc_account: "work" });
+  expect(f.row().claude_profile).toBeUndefined();
+});
+
+test("a pin no machine reports now stays shown and selected, marked, and an unrelated save leaves it alone", async () => {
+  const f = await mount({ editTask: { ...base, cc_account: "retired" } }, { machines: [], accounts: { devices: [] } });
+  expect(f.runsOn()).toBe("account:retired");
+  expect(f.optionTexts("Runs on")).toContain("retired (no machine has it now)");
+  await f.typePrompt("Sweep again");
+  await f.click(f.button("Save changes"));
+  expect(f.row()).toMatchObject({ prompt: "Sweep again", cc_account: "retired" });
+  const picked = await mount({ editTask: { ...base, cc_account: "retired" } }, { machines: [], accounts: { devices: [] } });
+  await picked.pickRunsOn("");
+  await picked.click(picked.button("Save changes"));
+  expect(picked.row().cc_account).toBeUndefined();
+});
+
+test("a teammate's trigger shows no picker and no name, only that it is pinned", async () => {
+  const f = await mount({ editTask: { ...base, cc_account: undefined, pinned: true } }, { viewer: "users_mate" });
+  expect(f.select("Runs on")).toBeNull();
+  expect(f.host.textContent).toContain("Pinned by its owner");
+  expect(f.host.textContent).not.toMatch(/work|home|claude-go/);
+  expect(f.select("Agent")!.disabled).toBe(true);
+});
+
+test("a pinned trigger opened before the viewer is known says it is pinned, never that it runs on the machine's login", async () => {
+  const f = await mount({ editTask: { ...base, cc_account: undefined, pinned: true } }, { viewer: "" });
+  expect(f.select("Runs on")).toBeNull();
+  expect(f.host.textContent).toContain("Pinned by its owner");
+});
+
+test("a session-bound trigger that still holds a pin says so when the picked agent takes it off", async () => {
+  const f = await mount({ editTask: { ...base, cc_account: "work", originating_conversation_id: "c1" } });
+  expect(f.host.textContent).toContain("Its session's own account");
+  await f.pickAgent("codex");
+  expect(f.host.textContent).toContain("account work comes off");
+});
+
+test("a hosted routine has no agent and no pin to pick", async () => {
+  const f = await mount({ editTask: { ...base, agent_type: "codecast", hosted_home: true } });
+  expect(f.select("Agent")).toBeNull();
+  expect(f.select("Runs on")).toBeNull();
+});
+
+test("a long account name and a long profile name stay inside the row", async () => {
+  const account = "a".repeat(40);
+  const profile = "p".repeat(64);
+  const f = await mount({ editTask: { ...base, cc_account: account } }, {
+    machines: [{ ...MACHINES[0], claude_profiles: profileReport([profile]) }],
+    accounts: { devices: [{ device_id: "mac", label: "Studio", profiles: [{ name: account }] }] },
+  });
+  const el = f.select("Runs on")!;
+  expect(el.title).toBe(account);
+  expect(el.className).toContain("truncate");
+  expect(el.parentElement!.className).toContain("max-w-full");
+  expect(el.parentElement!.className).toContain("min-w-0");
+  expect(f.optionTexts("Runs on")).toContain(profile);
+});
+
+test("a copy that takes another account sends that one and names the original without a pin", async () => {
+  const picked = await mount({ seedTask: { ...base, cc_account: "work" } });
+  expect(picked.runsOn()).toBe("account:work");
+  await picked.pickRunsOn("account:home");
+  const other = await setTrigger(picked);
+  expect(other.sheet).toContain("account home");
+  expect(other.args).toMatchObject({ cc_account: "home", copy_of: { task_id: "tr1" } });
+  expect(other.args.copy_of.cc_account).toBeUndefined();
+});
+
+test("a copy put back on its original's account keeps it as the original's, so the server checks it still has it", async () => {
+  const back = await mount({ seedTask: { ...base, cc_account: "work" } });
+  await back.pickRunsOn("account:home");
+  await back.pickRunsOn("account:work");
+  const same = await setTrigger(back);
+  expect(same.args.copy_of).toEqual({ task_id: "tr1", cc_account: "work" });
+  expect(same.args.cc_account).toBeUndefined();
+});
+
+test("an edit moved to an agent that takes no account says which pin comes off, and moving back keeps it", async () => {
+  const f = await mount({ editTask: { ...base, cc_account: "work" } });
+  await f.pickAgent("codex");
+  expect(f.select("Runs on")).toBeNull();
+  expect(f.host.textContent).toContain("account work comes off");
+  await f.pickAgent("claude");
+  expect(f.runsOn()).toBe("account:work");
+  await f.pickAgent("codex");
+  await f.click(f.button("Save changes"));
+  expect(f.row()).toMatchObject({ agent_type: "codex" });
+  expect(f.row().cc_account).toBeUndefined();
+});
+
+test("a trigger that runs in a session offers no account, since it uses that session's, and a copy of it does", async () => {
+  for (const home of [{ originating_conversation_id: "c1" }, { role_id: "r1" }, { project_id: "p1" }]) {
+    const f = await mount({ editTask: { ...base, ...home } });
+    expect(f.select("Runs on")).toBeNull();
+    expect(f.host.textContent).toContain("Its session's own account");
+  }
+  expect((await mount({ editTask: { ...base, project_id: "p1", project_spawn: true } })).runsOn()).toBe("");
+  expect((await mount({ seedTask: { ...base, originating_conversation_id: "c1" } })).runsOn()).toBe("");
+});
+
+test("the confirm sheet of a hosted routine names no login", async () => {
+  const f = await mount({ seedTask: { ...base, agent_type: "codecast", hosted_home: true } });
+  const { sheet, args } = await setTrigger(f);
+  expect(sheet).toBeNull();
+  expect(args.cc_account).toBeUndefined();
+});

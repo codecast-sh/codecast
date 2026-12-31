@@ -24,6 +24,8 @@ describe("cast vault on the wire", () => {
   let configDir = "";
   beforeEach(() => {
     clearWorkspaceCache();
+    // Where a session's write lands is writeWorkspace.test.ts's; these name the workspace as a person's shell does.
+    h.callingSession = undefined;
     stdout = "";
     process.stdout.write = ((s: string) => ((stdout += s), true)) as typeof process.stdout.write;
     configDir = fs.mkdtempSync(path.join(os.tmpdir(), "vault-cli-"));
@@ -545,6 +547,41 @@ describe("cast vault on the wire", () => {
       stdout = "";
       await h.run("access", "prod-db", "--json");
       expect(JSON.parse(h.out().slice(h.out().indexOf("{")))).toMatchObject({ short_id: "sec-7", restricted: true, locked: true, role: "none", access: PAYMENTS });
+    });
+
+    test("restrict sends the admins and the people named, and without --yes off a terminal sends nothing", async () => {
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/chat/people" ? PEOPLE : p === "/cli/vault/show" ? meta() : { id: "x", short_id: "sec-4", name: "stripe-test", changed: true });
+      await h.run("restrict", "stripe-test", "--manage", "@ana").catch(() => {});
+      expect(h.calls.some((c) => c.path === "/cli/vault/restrict")).toBe(false);
+      await h.run("restrict", "stripe-test", "--manage", "@ana", "--yes");
+      expect(h.calls.find((c) => c.path === "/cli/vault/restrict")?.body).toEqual({
+        ref: "sec-4", access: { team: "none", grants: [{ to: { admins: true }, role: "manage" }, { to: { user: "u2" }, role: "manage" }] },
+      });
+      expect(h.out()).toContain("Ana Diaz (can manage)");
+    });
+
+    test("admins-only shows what it would do, and turns on only with --yes", async () => {
+      const off = { on: false, closing: null, shared: [], open: 3, asked: 0, restricted: 1, everyone: 0, loses: ["Raj"], stored: true };
+      let on = false;
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/admins-only" ? ((on = true), { on: true }) : on ? { ...off, on: true, open: 0, closing: { left: 0, stopped: false } } : off);
+      await h.run("admins-only", "--team", "Acme");
+      expect(on).toBe(false);
+      expect(h.out()).toContain("--yes");
+      await h.run("admins-only", "--team", "Acme", "--yes");
+      expect(h.calls.find((c) => c.path === "/cli/vault/admins-only")?.body).toEqual({ team_id: "t1", on: true });
+      expect(h.out()).toContain("Admins only is on in Acme");
+    });
+
+    test("admins-only turned off while its cleanup stopped reads as off, and --yes turns it on again", async () => {
+      const off = { on: false, closing: { left: 0, stopped: true }, shared: [], open: 3, asked: 0, restricted: 1, everyone: 0, loses: ["Raj"], stored: true };
+      let on = false;
+      h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/admins-only" ? ((on = true), { on: true }) : on ? { ...off, on: true, closing: { left: 3, stopped: false } } : off);
+      await h.run("admins-only", "--team", "Acme");
+      expect(h.out()).toContain("Admins only is off in Acme");
+      expect(h.out()).not.toContain("is on in");
+      await h.run("admins-only", "--team", "Acme", "--yes");
+      expect(h.calls.find((c) => c.path === "/cli/vault/admins-only")?.body).toEqual({ team_id: "t1", on: true });
+      expect(h.out()).toContain("still open to the team     3 secrets");
     });
 
     test("add --only resolves people in the team it lands in and sends the restriction with the value", async () => {

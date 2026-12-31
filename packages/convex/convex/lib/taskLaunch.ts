@@ -61,7 +61,8 @@ export async function resolveTaskGitContext(
   seed?: { project_path?: string; git_root?: string },
 ): Promise<{ project_path?: string; git_root?: string; git_remote_url?: string }> {
   let git_root = seed?.git_root;
-  let git_remote_url: string | undefined;
+  // One a caller names with the folder it found for the task (lib/owedWork placeFor); its own sessions say better.
+  let git_remote_url: string | undefined = normalizeRemoteAddress(task.git_remote_url);
 
   // What the task pins wins: its own path, then its project's. A seed is only
   // trusted past that when it already sits inside the task's team, because the
@@ -121,7 +122,7 @@ export async function resolveTaskGitContext(
   return { project_path, git_root, git_remote_url };
 }
 
-// A task session's first-message brief (withTaskBrief, isBriefOf) lives in lib/taskBrief, a leaf: pendingMessages
+// A task session's first-message brief (withStartBrief, isBriefOf) lives in lib/startBrief, a leaf: pendingMessages
 // imports it, and this file's graph would put pendingMessages' entries over their budget (entryClosure.test.ts).
 
 export function worktreeNameFor(identifier: string): string {

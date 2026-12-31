@@ -86,10 +86,36 @@ async function refreshTab() {
   box.dataset.role = role;
   box.querySelector("[data-badge]").textContent = view.badge;
   box.querySelector("[data-name]").textContent = t.title;
+  renderHandoffSession($("session"), role === "waiting" ? t.handoff.session : null);
   box.querySelector("[data-ask]").textContent = role === "waiting" ? t.handoff.text : "";
   setButton($("primary"), view.primary);
   setButton($("secondary"), view.secondary);
 }
+
+function renderHandoffSession(el, s) {
+  if (!s || typeof s !== "object" || !s.title) return void (el.hidden = true);
+  el.hidden = false;
+  el.disabled = !s.clickable;
+  el.title = s.clickable ? "Open session in Codecast" : "";
+  el.querySelector("[data-session-title]").textContent = s.title;
+  el.querySelector("[data-session-arrow]").hidden = !s.clickable;
+  const roleEl = el.querySelector("[data-session-role]");
+  roleEl.hidden = !s.roleLabel;
+  roleEl.textContent = s.roleLabel || "";
+  const taskEl = el.querySelector("[data-session-task]");
+  taskEl.hidden = !s.task;
+  taskEl.textContent = s.task || "";
+  const idEl = el.querySelector("[data-session-id]");
+  idEl.hidden = !s.shortId;
+  idEl.textContent = s.shortId || "";
+  el.querySelector("[data-session-meta]").hidden = !s.roleLabel && !s.task && !s.shortId;
+}
+
+$("session").addEventListener("click", async () => {
+  if (!viewed || !viewed.handoff || !viewed.handoff.session || !viewed.handoff.session.clickable) return;
+  await askWorker({ op: "tab-open-session", tabId: viewed.tabId });
+  window.close();
+});
 
 function setButton(button, spec) {
   button.hidden = !spec;

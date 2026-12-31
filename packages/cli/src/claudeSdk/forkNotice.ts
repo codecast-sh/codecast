@@ -23,9 +23,6 @@
 // session_error, which marks a healthy session failed ("needs you", out of hibernation) until the
 // next registration. It has a fixed uuid per fork, so a retry or a restart writes it once.
 //
-// A fork whose resume a kill ended is not brought back by the command's own repair step: the
-// resume is told to count as cancelled (resumeOrRepair skips the repair of a cancelled one).
-//
 // Everything is written once the fork's resume has returned. A fork says what it has to once.
 
 import { forkNoticeUuid, switchNoticeUuid } from "@codecast/shared/contracts/sessionNotice";
@@ -45,10 +42,6 @@ const fresh = (c: string, now: number): Pending => {
   return p;
 };
 
-// Conversations a fork command named in this process, with when.
-const forks = new Map<string, number>();
-const FORK_KNOWN_MS = 60 * 60_000;
-
 /** The fork a command asks for, as the batch of commands sees it: what it says of the account. */
 export function noteForkAccount(command: { command?: string; args?: string }, now = Date.now()): void {
   if ((command.command !== "fork_session" && command.command !== "resume_session") || !command.args) return;
@@ -56,8 +49,6 @@ export function noteForkAccount(command: { command?: string; args?: string }, no
   try { args = JSON.parse(command.args); } catch { return; }
   const conversationId = args?.conversation_id;
   if (args?.fork !== true || typeof conversationId !== "string" || !conversationId) return;
-  for (const [c, at] of forks) if (now - at >= FORK_KNOWN_MS) forks.delete(c);
-  forks.set(conversationId, now);
   if (told.has(conversationId)) return;
   if (args.fork_account === "kept" || args.fork_account === "elsewhere") {
     const p = fresh(conversationId, now);
@@ -134,25 +125,8 @@ export async function sayForkNotices(resumed: boolean, conversationId: string | 
   return resumed;
 }
 
-export interface ForkResumeEnd extends ForkNoticeDeps {
-  /** A kill ended this resume: its tracking is gone and no other resume of the session started or ended since it began. A resume a newer one replaced is not killed. */
-  killed: () => boolean;
-  /** Count the resume as cancelled, so the command's repair step does not start it again. */
-  ended: () => void;
-}
-
-/**
- * What a fork's resume leaves behind when it returns: a resume a kill ended is cancelled (the fork
- * stays killed), and what the fork could not keep is said on the session. Returns `resumed`.
- */
-export async function afterForkResume(resumed: boolean, conversationId: string | undefined, d: ForkResumeEnd, now = Date.now()): Promise<boolean> {
-  if (!resumed && conversationId && forks.has(conversationId) && d.killed()) d.ended();
-  return sayForkNotices(resumed, conversationId, d, now);
-}
-
 /** For tests: forget everything. */
 export function resetForkNotices(): void {
   pending.clear();
   told.clear();
-  forks.clear();
 }

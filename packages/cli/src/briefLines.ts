@@ -10,6 +10,7 @@ import { isWholeWorkspaceRole } from "@codecast/shared/contracts/orgLead";
 import { usedOf } from "@codecast/shared/contracts/orgCapacity";
 import { roleIdentity } from "@codecast/shared/contracts/orgIdentity";
 import { autonomyOn, autonomyWords } from "@codecast/shared/contracts/roleAutonomy";
+import { ROLE_STAYS_LABEL, roleFailoverHeldWords, roleFailoverReasonOf, roleFailoverTag, roleHostUpdateWords, roleMoveWhy, type RoleFailover, type RoleMove } from "@codecast/shared/contracts/roleFailover";
 import { formatDateSmart, formatShortDate, relTimeShort } from "@codecast/shared/time";
 import { metricClimbLines } from "@codecast/shared/contracts/rolePlaybook";
 import { WAKE_TUNE_HINT, playbookGuideLines, roleWakeOf, wakeWords, type RoleWake } from "@codecast/shared/contracts/rolePlaybook";
@@ -45,6 +46,17 @@ export function standingSessionLine(role: { standing_short_id?: string | null; r
   const word = (standing?.state_status ?? standing?.state ?? "").replace("_", " ");
   const state = standing ? `${word ? ` · ${word}` : ""}${standing.state_line ? ` · ${standing.state_line}` : ""}` : "";
   return `  ${c.dim}standing session: ${role.standing_short_id ?? "none"}${state}${routineLine(role.routine, now)}${c.reset}`;
+}
+
+/** Where the role runs (roleFailover.ts): whether it stays on its machine, what
+ *  is wrong with that machine now, and its last moves with why and from where. */
+export function roleMachineLines(role: { stays_put?: boolean; failover?: RoleFailover | null; moves?: RoleMove[] }, now: number): string[] {
+  const f = role.failover;
+  return [
+    `  ${c.dim}${ROLE_STAYS_LABEL.toLowerCase()}: ${role.stays_put ? "on" : "off"}${c.reset}`,
+    ...(f && !f.to ? [`  ${c.yellow}${roleFailoverTag(f).toLowerCase()}: ${roleFailoverReasonOf(f.from.label, f.reason)}, and ${roleFailoverHeldWords(f)}${f.reason !== "below_floor" ? "" : f.update_blocked ? `; ${roleHostUpdateWords(f, "blocked", String)}` : `; update it: cast devices update ${f.from.device_id.slice(0, 8)}`}${c.reset}`] : []),
+    ...(role.moves ?? []).map((m) => `  ${c.dim}moved ${m.from.label} → ${m.to.label} ${formatDateSmart(m.at, now)}: ${roleMoveWhy(m, null)}${c.reset}`),
+  ];
 }
 
 /** The initiatives the role serves, as `cast brief` prints them: the ones it
@@ -100,11 +112,11 @@ export type BriefPersonRow = {
   sessions_changed: Array<{ short_id: string; title: string; state: string; state_line: string | null }>;
 };
 
-export function briefPeopleLines(people: BriefPersonRow[], now: number): string[] {
+export function briefPeopleLines(people: BriefPersonRow[], now: number, closed = false): string[] {
   const out: string[] = [];
   for (const p of people) {
     out.push(`    ${c.cyan}${p.name}${c.reset} ${c.dim}· ${p.goals.length} goal${p.goals.length === 1 ? "" : "s"} · ${p.sessions_changed.length} session${p.sessions_changed.length === 1 ? "" : "s"} changed${c.reset}`);
-    if (!p.has_section) out.push(`      ${c.dim}no goals yet: write them under "## Goals: ${p.name}" in the brief${c.reset}`);
+    if (!p.has_section && !closed) out.push(`      ${c.dim}no goals yet: write them under "## Goals: ${p.name}" in the brief${c.reset}`);
     p.goals.forEach((g, i) => {
       const tone = g.stalled ? c.yellow : "";
       out.push(`      ${i + 1}. ${g.text}${g.priority ? ` ${c.dim}(${g.priority})${c.reset}` : ""} ${tone}${c.dim}· ${goalStateLine(g, now)}${c.reset}`);
@@ -209,7 +221,7 @@ export function briefTextLines(brief: any, now: number): string[] {
     `  today: ${usedOf(u.wakes, u.caps.wakes_per_day)} wakes · ${usedOf(u.hands, u.caps.hands_per_day)} sessions started · ${usedOf(u.tokens, u.caps.tokens_per_day)} tokens${u.uncounted_sessions ? ` ${c.dim}(tokens not counted for ${u.uncounted_sessions} session${u.uncounted_sessions === 1 ? "" : "s"})${c.reset}` : ""}`,
     ...(f.hands.length ? [`  sessions under it:`, ...f.hands.map(briefHandLine)] : []),
     ...briefReportLines(f.reports ?? [], now),
-    ...(f.people?.length ? [`  ${f.reports?.length ? "their goals and sessions" : "people who report to it"}:`, ...briefPeopleLines(f.people, now)] : []),
+    ...(f.people?.length ? [`  ${f.reports?.length ? "their goals and sessions" : "people who report to it"}:`, ...briefPeopleLines(f.people, now, !!brief.brief_closed)] : []),
     ...briefCharterLines(String(brief.charter ?? "")),
     // How to move them, only for an area read by a number (contracts/metricClimb).
     ...(briefServesNumbers(f) ? ["", ...metricClimbLines().map((line, i) => (i === 0 ? `  ${c.bold}${line}${c.reset}` : `  ${line}`))] : []),
@@ -217,7 +229,8 @@ export function briefTextLines(brief: any, now: number): string[] {
     `  ${c.bold}## Brief${c.reset}`,
     ...String(brief.narrative || "(no narrative yet: cast brief edit -)").split("\n").map((line) => `  ${line}`),
     // The playbook (S38): how full the brief is, and the shape of what it lacks.
-    ...playbookGuideLines(brief.narrative).map((line, i) => `${i === 0 ? "\n" : ""}  ${c.dim}${line}${c.reset}`),
+    // One this account can't open has nothing to fill in, and must not be written anew.
+    ...(brief.brief_closed ? ["Go on without it, and don't write a new one: a save is refused."] : playbookGuideLines(brief.narrative)).map((line, i) => `${i === 0 ? "\n" : ""}  ${c.dim}${line}${c.reset}`),
   ];
 }
 

@@ -20,6 +20,8 @@
  * Ideas from pandora (MIT): pandora/engine/runner.py, pandora/executor/incus.py.
  */
 
+import { noCleanup, switchOffCleanup } from "../gitNoCleanup.js";
+import { runnerHeld, runnerReserved } from "./runnerHold.js";
 import { runnerSlots, type SlotMeta, type SlotsCtx } from "./runnerSlots.js";
 
 export type RunPhase = "queued" | "preparing" | "running" | "collecting" | "done";
@@ -91,7 +93,7 @@ export interface HostInfoWire {
   slots: number;
 }
 
-export async function hostRunnerMain(args: string[], parts: { slots: typeof runnerSlots }): Promise<number> {
+export async function hostRunnerMain(args: string[], parts: { slots: typeof runnerSlots; held: typeof runnerHeld; reserved: typeof runnerReserved; noCleanup: typeof noCleanup; switchOffCleanup: typeof switchOffCleanup }): Promise<number> {
   const gbm = (process as unknown as { getBuiltinModule(name: string): unknown }).getBuiltinModule;
   const fs = gbm("node:fs") as typeof import("node:fs");
   const path = gbm("node:path") as typeof import("node:path");
@@ -110,6 +112,8 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
   const ID_RE = /^r[a-z0-9]{6,24}$/;
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const now = () => Date.now();
+  /** The one answer to whether nothing may be cleared here: the never-touch list holds, the machine is kept for its records, or its reservation was never read. */
+  const held = () => parts.held({ fs, path, home: os.homedir(), file: path.join(STATE_DIR, "host-trees.json") }, ROOT) || parts.reserved({ fs, path, platform: PLATFORM, dir: STATE_DIR, sh });
 
   const readJson = <T>(file: string): T | undefined => {
     try { return JSON.parse(fs.readFileSync(file, "utf-8")) as T; } catch { return undefined; }
@@ -296,11 +300,12 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
 
   const gc = async (spec: RunSpecWire) => {
     await withLock("gc", () => {
+      const keep = held();
       const ids = listRunIds().map((id) => ({ id, s: readState(id) })).sort((a, b) => (b.s?.createdAt ?? 0) - (a.s?.createdAt ?? 0));
       ids.forEach(({ id, s }, i) => {
         if (!s) {
           const age = now() - (fs.statSync(runDir(id), { throwIfNoEntry: false })?.mtimeMs ?? now());
-          if (age > 24 * 3600_000) fs.rmSync(runDir(id), { recursive: true, force: true });
+          if (!keep && age > 24 * 3600_000) fs.rmSync(runDir(id), { recursive: true, force: true });
           return;
         }
         if (s.phase !== "done") {
@@ -311,8 +316,9 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
           return;
         }
         const age = now() - (s.finishedAt ?? 0);
-        if (age > 24 * 3600_000 || (i >= 500 && age > 3600_000)) fs.rmSync(runDir(id), { recursive: true, force: true });
+        if (!keep && (age > 24 * 3600_000 || (i >= 500 && age > 3600_000))) fs.rmSync(runDir(id), { recursive: true, force: true });
       });
+      if (keep) return;
       // Snapshot refs whose run is over (or never arrived): deleting one only lets git gc reclaim it later.
       const refs = sh("git", ["-C", spec.repo, "for-each-ref", "--format=%(refname)", "refs/codecast/run/"]).out.split("\n").filter(Boolean);
       for (const ref of refs) {
@@ -383,7 +389,7 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
     } finally {
       clearInterval(timer);
       fs.rmSync(leaseFile(id), { force: true });
-      if (spec.ref) sh("git", ["-C", spec.repo, "update-ref", "-d", spec.ref]);
+      if (spec.ref && !held()) sh("git", ["-C", spec.repo, "update-ref", "-d", spec.ref]);
     }
   }
 
@@ -600,14 +606,14 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
     // The repo to push into, and the commits it already has, so the laptop can size what the push will really send.
     const [want, origin, base] = [rest[0]!, rest[1], rest[2]];
     const bin = path.join(ROOT, "bin");
-    for (const f of fs.existsSync(bin) ? fs.readdirSync(bin) : []) {
+    for (const f of !held() && fs.existsSync(bin) ? fs.readdirSync(bin) : []) {
       const full = path.join(bin, f);
       if (full !== process.argv[1] && now() - (fs.statSync(full, { throwIfNoEntry: false })?.mtimeMs ?? now()) > 7 * 24 * 3600_000) fs.rmSync(full, { force: true });
     }
     // A host behind the laptop's base (or a fresh one) fetches it from origin itself, so the push carries only the laptop's own work.
     const catchUp = (repo: string, remote: string) => {
       if (!base || !/^[0-9a-f]{40,64}$/.test(base) || sh("git", ["-C", repo, "cat-file", "-e", `${base}^{commit}`]).ok) return;
-      sh("git", ["-C", repo, "fetch", "-q", remote, "+refs/heads/*:refs/remotes/origin/*"], { timeoutMs: 180_000 });
+      sh("git", ["-C", repo, "fetch", "-q", "--no-prune", remote, "+refs/heads/*:refs/remotes/origin/*"], { timeoutMs: 180_000 });
     };
     const hasBase = (repo: string) => !!base && /^[0-9a-f]{40,64}$/.test(base) && sh("git", ["-C", repo, "cat-file", "-e", `${base}^{commit}`]).ok;
     const tips = (repo: string) => sh("git", ["-C", repo, "for-each-ref", "--count=200", "--sort=-committerdate", "--format=%(objectname)", "refs/heads", "refs/remotes", "refs/tags"]).out.split("\n").filter(Boolean);
@@ -616,31 +622,37 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
     // owns every object it holds: a gc in the checkout can never take one from under a slot.
     const bare = path.join(ROOT, "repos", `${path.basename(want)}-${repoKey(want).slice(0, 8)}.git`);
     const pendingId = rest[3];
-    return await withLock(`prep-${repoKey(want)}`, () => {
+    return await withLock(`prep-${repoKey(want)}`, async () => {
       const checkout = sh("git", ["-C", want, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+      // On a held machine the mirror stays as it is, borrowed objects and all; the laptop's push still lands in it.
+      const keep = held();
       const created = !fs.existsSync(path.join(bare, "HEAD"));
       if (created) {
         fs.mkdirSync(path.dirname(bare), { recursive: true });
-        rmTree(bare);
-        if (!checkout.ok || !sh("git", ["clone", "-q", "--bare", "--local", "--no-tags", checkout.out, bare], { timeoutMs: 600_000 }).ok) {
+        if (keep && fs.existsSync(bare)) fs.renameSync(bare, `${bare}.kept-${now()}`);
+        else rmTree(bare);
+        if (!checkout.ok || !sh("git", ["clone", "-q", ...parts.noCleanup().flatMap((s) => ["-c", s]), "--bare", "--local", "--no-tags", checkout.out, bare], { timeoutMs: 600_000 }).ok) {
           rmTree(bare);
           must("git", ["init", "-q", "--bare", bare], "init repo");
         }
       }
+      // Any fetch or push may start git's own clean-up: switched off before the first one, held or not, here and in every
+      // mirror beside this one. A value set by hand stays.
+      await parts.switchOffCleanup({ fs, path, settings: parts.noCleanup(), git: (argv) => sh("git", argv) }, path.dirname(bare));
       const alternates = path.join(bare, "objects", "info", "alternates");
-      if (fs.existsSync(alternates)) {
-        // A mirror made by an older runner borrowed the checkout's objects: copy what it uses into its own store, once.
-        if (sh("git", ["-C", bare, "repack", "-a", "-d", "-q"], { timeoutMs: 600_000 }).ok) fs.rmSync(alternates, { force: true });
+      if (!keep && fs.existsSync(alternates)) {
+        // A mirror made by an older runner borrowed the checkout's objects: copy what it uses into its own store, once. -k keeps
+        // what nothing refers to any more; a parent of such a commit that was only ever borrowed stays in the checkout.
+        if (sh("git", ["-C", bare, "repack", "-a", "-d", "-k", "-q"], { timeoutMs: 600_000 }).ok) fs.rmSync(alternates, { force: true });
       }
-      sh("git", ["-C", bare, "config", "--unset", "gc.auto"]);
-      if (checkout.ok) {
-        // The checkout's refs, copied in (pruned, so a branch origin deleted goes here too): local, quick, and they tell the
+      if (checkout.ok && !keep) {
+        // The checkout's refs, copied in (nothing is pruned: gitFetch.ts says why): local, quick, and they tell the
         // laptop what the host already has.
-        sh("git", ["-C", bare, "fetch", "-q", "--prune", "--no-tags", checkout.out, "+refs/remotes/origin/*:refs/remotes/origin/*"], { timeoutMs: 120_000 });
+        sh("git", ["-C", bare, "fetch", "-q", "--no-prune", "--no-tags", checkout.out, "+refs/remotes/origin/*:refs/remotes/origin/*"], { timeoutMs: 120_000 });
       }
       const fromLaptop = origin && /^(git@|ssh:\/\/)[^\s]+$|^https:\/\/[^@\s]+$/.test(origin) ? origin : "";
       const remote = fromLaptop || (checkout.ok ? sh("git", ["-C", want, "remote", "get-url", "origin"]).out : "");
-      if (remote) catchUp(bare, remote);
+      if (remote && !keep) catchUp(bare, remote);
       // The run id this prep is for: gc spares its snapshot ref for an hour, between the push and the submit.
       if (pendingId && ID_RE.test(pendingId)) {
         fs.mkdirSync(path.join(ROOT, "pending"), { recursive: true, mode: 0o700 });
@@ -670,7 +682,8 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
       const [pidText, start] = (() => { try { return fs.readFileSync(path.join(dir, "submit.pid"), "utf-8").split(" "); } catch { return ["0", ""]; } })();
       if (alive(Number(pidText), start || undefined)) { print({ accepted: false, retry: true, error: "an earlier submit of this run is still in progress" }); return 0; }
       // An earlier submit of this id died before it wrote any state: nothing started, so this one takes its place.
-      rmTree(dir);
+      if (held()) fs.renameSync(dir, `${dir}.kept-${now()}`);
+      else rmTree(dir);
       fs.mkdirSync(dir, { mode: 0o700 });
       claim();
     }
@@ -780,5 +793,5 @@ export async function hostRunnerMain(args: string[], parts: { slots: typeof runn
 
 /** The program the host runs: the function's own source, called on argv. */
 export function hostRunnerSource(): string {
-  return `if (typeof process.getBuiltinModule !== "function") { process.stderr.write("cast run host: this host's bun (" + (process.versions.bun || "?") + ") is too old for cast run; upgrade it with: bun upgrade\\n"); process.exit(70); }\n(${hostRunnerMain.toString()})(process.argv.slice(2), { slots: (${runnerSlots.toString()}) }).then((c) => process.exit(c), (e) => { process.stderr.write("cast run host: " + (e && e.stack || e) + "\\n"); process.exit(70); });\n`;
+  return `if (typeof process.getBuiltinModule !== "function") { process.stderr.write("cast run host: this host's bun (" + (process.versions.bun || "?") + ") is too old for cast run; upgrade it with: bun upgrade\\n"); process.exit(70); }\n(${hostRunnerMain.toString()})(process.argv.slice(2), { slots: (${runnerSlots.toString()}), held: (${runnerHeld.toString()}), reserved: (${runnerReserved.toString()}), noCleanup: (${noCleanup.toString()}), switchOffCleanup: (${switchOffCleanup.toString()}) }).then((c) => process.exit(c), (e) => { process.stderr.write("cast run host: " + (e && e.stack || e) + "\\n"); process.exit(70); });\n`;
 }

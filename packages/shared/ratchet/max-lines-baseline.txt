@@ -19,10 +19,10 @@ packages/cli/src/capabilities/inventory.ts 1150
 packages/cli/src/capabilities/manifests.ts 1100
 packages/cli/src/capabilities/nativeCatalog.ts 1050
 packages/cli/src/ccAccounts.test.ts 2450
-packages/cli/src/ccAccounts.ts 3300
+packages/cli/src/ccAccounts.ts 3250
 packages/cli/src/check.ts 1100
 packages/cli/src/cloud/hostTools.ts 1200
-packages/cli/src/cloud/mirror/apply.ts 1300
+packages/cli/src/cloud/mirror/apply.ts 1150
 packages/cli/src/cloud/mirror/transform.ts 850
 packages/cli/src/cloud/prepare.ts 1150
 packages/cli/src/cloud/transfer.test.ts 1250
@@ -203,7 +203,6 @@ packages/web/components/TriggerContextPanel.tsx 900
 packages/web/components/calls/CallStage.tsx 1150
 packages/web/components/calls/RoomThread.tsx 1050
 packages/web/components/castCommand.test.ts 1100
-packages/web/components/castCommand.ts 1000
 packages/web/components/chat/ChatMessage.tsx 850
 packages/web/components/conversation/blocks/castBlocks.tsx 1050
 packages/web/components/conversation/blocks/systemBlocks.tsx 1550

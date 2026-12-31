@@ -36,6 +36,8 @@ const analytics = POSTHOG_KEY
       // package consults no environment unless it is handed one.
       env: process.env,
       optOutVars: [TELEMETRY_DISABLED_VAR],
+      // A send that gets no answer ends, so it never keeps its action's slot.
+      fetch: ((url: any, init: any) => fetch(url, { ...init, signal: AbortSignal.timeout(15_000) })) as typeof fetch,
     })
   : null;
 
@@ -67,6 +69,11 @@ export async function captureUnlessOptedOut(
   // to product flows.
   await send(args.event, args.distinctId, args.properties as Record<string, unknown> | undefined);
   return true;
+}
+
+/** An event about the backend itself, tied to no person. Called from the action that measured it, never scheduled. */
+export async function captureServerEvent(event: string, properties: Record<string, unknown>): Promise<void> {
+  await analytics?.capturePersonless(event, properties);
 }
 
 // Fire-and-forget: callers schedule this via ctx.scheduler.runAfter(0, ...) so

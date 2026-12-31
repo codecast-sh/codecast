@@ -42,6 +42,15 @@ describe("data sync index", () => {
     expect(await t.query(api.dataSync.knownContents, { api_token: BEN, shas: [sha("one")] })).toEqual([]);
   });
 
+  test("the head names the newest change and its machine, for its own person only", async () => {
+    const { t, store } = await setup();
+    expect(await t.query(api.dataSync.head, { api_token: ANA })).toBeNull();
+    await t.mutation(api.dataSync.declareFolders, { api_token: ANA, folders: [{ path: FOLDER }] });
+    const { seqs } = await t.mutation(api.dataSync.commit, { api_token: ANA, device_id: "laptop", changes: [live("a", "one", await store("one"))] });
+    expect(await t.query(api.dataSync.head, { api_token: ANA })).toEqual({ seq: seqs[0]!, device_id: "laptop" });
+    expect(await t.query(api.dataSync.head, { api_token: BEN })).toBeNull();
+  });
+
   test("bytes whose size or sha do not match the claim are refused", async () => {
     const { t, store } = await setup();
     await t.mutation(api.dataSync.declareFolders, { api_token: ANA, folders: [{ path: FOLDER }] });

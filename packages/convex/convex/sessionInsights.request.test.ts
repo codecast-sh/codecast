@@ -6,6 +6,7 @@ import {
   insightRequest,
   selectInsightContext,
 } from "./sessionInsights";
+import { slowModel } from "./lib/modelClock.testkit";
 import { makeFakeDb } from "./testDb";
 import { refusalFor } from "./vendorCoverage";
 import { captureFetch, goldenBody, recordGolden, type GoldenCase } from "./__golden__/golden.testkit";
@@ -99,10 +100,10 @@ const FIXTURES: InsightFixture[] = [
   },
 ];
 
-/** Run the query and the action over the fixture; the bodies the action posted. */
-async function runInsight(fixture: InsightFixture, capture: ReturnType<typeof captureFetch>) {
+/** The action's ctx over the fixture's rows. */
+function insightCtx(fixture: InsightFixture) {
   const db = makeFakeDb(structuredClone(fixture.tables));
-  const ctx = {
+  return {
     runQuery: async (ref: any, args: any) => {
       const name = getFunctionName(ref);
       if (name === "sessionInsights:getConversationContextForInsight") {
@@ -116,6 +117,11 @@ async function runInsight(fixture: InsightFixture, capture: ReturnType<typeof ca
     runMutation: async () => "insight1",
     scheduler: { runAfter: async () => {} },
   };
+}
+
+/** Run the query and the action over the fixture; the bodies the action posted. */
+async function runInsight(fixture: InsightFixture, capture: ReturnType<typeof captureFetch>) {
+  const ctx = insightCtx(fixture);
   const before = capture.bodies.length;
   const res = await (generateSessionInsight as any)._handler(ctx, {
     conversation_id: "conv1",
@@ -167,5 +173,51 @@ describe("insight request goldens", () => {
     );
     expect(req.prompt.endsWith("[23:30] User: hi")).toBe(true);
     expect(req.temperature).toBeUndefined();
+  });
+});
+
+describe("a model that does not answer", () => {
+  test("the insight gives up after a minute, as when the call fails", async () => {
+    const model = slowModel(() => null);
+    model.install();
+    try {
+      const started = Date.now();
+      const res = await (generateSessionInsight as any)._handler(insightCtx(FIXTURES[0]!), { conversation_id: "conv1" });
+      expect(res).toEqual({ status: "error", reason: "exception" });
+      expect(Date.now() - started).toBeGreaterThanOrEqual(60_000);
+      expect(Date.now() - started).toBeLessThan(65_000);
+    } finally {
+      model.restore();
+    }
+  });
+
+  test("a real server that starts an answer and never finishes it does not hold the action", async () => {
+    const saved = { key: process.env.ANTHROPIC_API_KEY, base: process.env.ANTHROPIC_BASE_URL };
+    let asked = 0;
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      idleTimeout: 0,
+      fetch: () => {
+        asked++;
+        return new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode('{"content":[')) }), { headers: { "Content-Type": "application/json" } });
+      },
+    });
+    process.env.ANTHROPIC_API_KEY = "test-key";
+    process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${server.port}`;
+    try {
+      const started = Date.now();
+      const res = await (generateSessionInsight as any)._handler(insightCtx(FIXTURES[0]!), { conversation_id: "conv1", job_ends_at: started + 300 });
+      expect(res).toEqual({ status: "error", reason: "exception" });
+      expect(asked).toBe(1);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(250);
+      expect(Date.now() - started).toBeLessThan(2_500);
+    } finally {
+      server.stop(true);
+      for (const [name, value] of [["ANTHROPIC_API_KEY", saved.key], ["ANTHROPIC_BASE_URL", saved.base]] as const) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
   });
 });

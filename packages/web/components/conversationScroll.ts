@@ -94,6 +94,8 @@ export interface LoadOlderInput {
    * tool calls folds to a single row in condensed and compact).
    */
   underfilled: boolean;
+  /** The last ask for older rows failed. */
+  failed?: boolean;
 }
 
 /**
@@ -111,8 +113,9 @@ export interface LoadOlderInput {
 export function shouldLoadOlder(i: LoadOlderInput): boolean {
   if (!i.hasMoreAbove || i.isLoadingOlder || i.isLoadingNewer || i.cooldownActive) return false;
   // Nothing on screen can move while the list cannot scroll, and loading stops
-  // once the content overflows, so filling the viewport needs no intent.
-  if (i.underfilled) return true;
+  // once the content overflows, so filling the viewport needs no intent. A
+  // read that failed would never fill it: that one waits for the reader.
+  if (i.underfilled) return !i.failed || i.userScrolled;
   if (!i.userScrolled) return false;
   return i.nearTop;
 }
@@ -233,6 +236,8 @@ export type JumpReceiptAggregates = {
   // Folded identical nudges ("continue" ×5) keep only the run head in the
   // DOM. Map every id in the run, including the head, to that head.
   nudgeHeadOf?: ReadonlyMap<string, string>;
+  // Turns the agent passed on fold behind one line (lib/passRuns).
+  passRuns?: { headOf: ReadonlyMap<string, string>; replies: ReadonlySet<string> };
 };
 
 // Where a message-jump lands. Height-0 rows are not in the DOM:
@@ -244,6 +249,9 @@ export function jumpRowForMessage(
   density: FeedJumpDensity,
   aggregates: JumpReceiptAggregates,
 ): { scrollToId: string; expandKey: string | null } {
+  // The pass itself draws only as the line; every other row of the run shows once the line is open.
+  const passHead = aggregates.passRuns?.headOf.get(messageId);
+  if (passHead) return { scrollToId: aggregates.passRuns!.replies.has(messageId) ? passHead : messageId, expandKey: passHead };
   const id = aggregates.nudgeHeadOf?.get(messageId) ?? messageId;
   if (density === "full") return { scrollToId: id, expandKey: null };
   if (density === "compact") {

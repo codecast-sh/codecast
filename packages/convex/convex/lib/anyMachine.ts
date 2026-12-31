@@ -1,0 +1,107 @@
+// The machine a change runs on when nobody named one. A session says "ship this"; which machine carries it is codecast's
+// business (Ashot, 2026-12-29). The server chooses here, and a start that fails on one machine moves to the next in the
+// same transaction, so the session hears of a machine's fault only when no machine could start the change. On
+// 2026-12-29 four changes stopped on a full disk, a kept folder and a branch held elsewhere, each on the machine that
+// happened to start them, while others stood free.
+import { flowRepositoryOf, isReservedMachine } from "@codecast/shared/contracts";
+import { CHANGE_MIN_CLI } from "@codecast/shared/contracts/codeChange";
+import { compareVersions } from "@codecast/shared/contracts/orgTemplateManifest";
+import { missingAgentOn, takesNoRounds } from "./linePlacement";
+import { cannotPush } from "./pushAccess";
+import { placeRunOnDevice, type DevicePlace } from "./runDevicePlace";
+
+/** What `place_device` says for "any machine that can". */
+export const ANY_MACHINE = "any";
+/** The first cast that finds out at the start that its machine cannot push the change, rather than at Land. */
+export const ANY_MACHINE_MIN_CLI = "1.1.808";
+/** The machines one start tries. A change's own fault fails on each alike, so a few are enough. */
+export const START_TRIES = 3;
+/** How long a machine that failed a start is taken only after every other. */
+const FAILED_START_MS = 60 * 60_000;
+/** A machine's own load reading says nothing once older than this. */
+const READING_MS = 10 * 60_000;
+
+type Ctx = { db: any };
+/** `change`: the run has a change, which only a machine whose cast knows changes may be handed (changes.md CH7). */
+type Ask = { origin?: string | null; needs: readonly string[]; tried?: readonly string[]; change?: boolean; now: number };
+type Station = { node_id: string; status: string };
+
+/** What a machine hears that still reports on a run which moved off it, so its runner stops: one drives the run. */
+export const movedOff = (run: any, device: string | undefined) =>
+  device && device !== run.runner_device && run.anywhere?.tried.includes(device) ? { ended: { status: "failed", reason: "The run moved to another machine" } } : null;
+
+/** The run's record of being codecast's to place. Only the repository's name is kept: a remote's URL can hold a password, and whoever reads the run reads this. */
+export const anywhereRow = (origin: string, needs: readonly string[]) => ({ origin: flowRepositoryOf(origin)!, needs: [...needs], tried: [] as string[] });
+
+/**
+ * A machine says it took the run and is preparing it, before it reports anything else. Only a runner new enough to say
+ * so also names its machine in every report and stops when one is refused, so only from such a machine can a silent
+ * start be taken away: an older one could come late and drive the run beside its replacement.
+ */
+export async function bindStart(ctx: Ctx, run: any, device: string | undefined, now: number): Promise<{ ok: true }> {
+  if (run.anywhere && run.status === "pending" && device === run.runner_device) await ctx.db.patch(run._id, { anywhere: { ...run.anywhere, bound: device }, updated_at: now });
+  return { ok: true };
+}
+
+/** Whether a run has done nothing yet but start. */
+const onlyStarted = (run: { node_statuses?: ReadonlyArray<Station> | null }) => (run.node_statuses ?? []).every((n) => n.node_id === "start" || n.status === "pending");
+
+/** How little a machine should be chosen: a start it failed lately, then strain, then the runs it already carries. */
+async function reluctance(ctx: Ctx, device: any, now: number): Promise<[number, number, number]> {
+  const runs = (status: string) => ctx.db.query("workflow_runs").withIndex("by_runner_device_status", (q: any) => q.eq("runner_device", device.device_id).eq("status", status));
+  const [running, pending, failed, reading] = await Promise.all([
+    runs("running").take(50), runs("pending").take(50), runs("failed").order("desc").take(5),
+    ctx.db.query("machine_resources").withIndex("by_user_device", (q: any) => q.eq("user_id", device.user_id).eq("device_id", device.device_id)).first(),
+  ]);
+  const failedStart = now - (device.start_failed_at ?? 0) < FAILED_START_MS || failed.some((r: any) => r.placed_change && now - r.updated_at < FAILED_START_MS && onlyStarted(r));
+  const s = reading && now - reading.received_at < READING_MS ? reading.snapshot.sample : null;
+  const strained = !!s && (s.pressure === "critical" || s.load1 >= 2 * Math.max(1, s.logicalCpus));
+  return [failedStart ? 1 : 0, strained ? 1 : 0, running.length + pending.length];
+}
+
+/**
+ * The person's cloud machine best placed to carry a change now, or why there is none. Their own computers are never
+ * chosen, nor a machine set aside for something else: those stay the choice of whoever names them.
+ */
+export async function placeAnywhere(ctx: Ctx, userId: unknown, o: Ask): Promise<DevicePlace> {
+  const none = { refusal: "no machine can take the change right now" };
+  if (!o.origin || !flowRepositoryOf(o.origin)) return none;
+  const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  const fit: Array<{ place: Extract<DevicePlace, { device: string }>; rank: [number, number, number] }> = [];
+  for (const d of devices) {
+    if (!d.is_remote || isReservedMachine(d, devices) || d.line_hold || o.tried?.includes(d.device_id) || missingAgentOn(d, o.needs, o.now) || takesNoRounds(d, o.needs) || cannotPush(d, o.needs, o.origin)) continue;
+    const place = placeRunOnDevice({ devices, target: d.device_id, origin: o.origin, now: o.now });
+    if ("refusal" in place || compareVersions(d.cli_version || d.version, ANY_MACHINE_MIN_CLI) < 0 || (o.change && compareVersions(d.cli_version || "0.0.0", CHANGE_MIN_CLI) < 0)) continue;
+    fit.push({ place, rank: await reluctance(ctx, d, o.now) });
+  }
+  fit.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.rank[2] - b.rank[2]);
+  return fit[0]?.place ?? none;
+}
+
+/**
+ * A run codecast placed itself, whose machine could not start it, goes to the next one: true when it did. The run is
+ * back to pending as if new, and stays the same run to its session. False for a run somebody placed by name, one that
+ * got past its start, or one no other machine can take. `silent`: the machine reported nothing, so the run is taken
+ * from it only when it never took the order, or is bound (bindStart).
+ */
+export async function moveStart(ctx: Ctx, run: any, now: number, o: { queue: (device: string) => Promise<void>; silent?: boolean }): Promise<boolean> {
+  if (!run.anywhere || !run.placed_change || !onlyStarted(run)) return false;
+  const tried = [...new Set([...run.anywhere.tried, ...(run.runner_device ? [run.runner_device] : [])])] as string[];
+  if (tried.length >= START_TRIES) return false;
+  const waiting: any[] = await ctx.db.query("daemon_commands").withIndex("by_user_pending", (q: any) => q.eq("user_id", run.user_id).eq("executed_at", undefined)).take(500);
+  const orders = waiting.filter((c) => c.command === "run_workflow" && c.args?.includes(String(run._id)));
+  const untaken = orders.length > 0 && orders.every((c) => !c.claimed_device && !c.claimed_at);
+  if (o.silent && !untaken && run.anywhere.bound !== run.runner_device) return false;
+  const place = await placeAnywhere(ctx, run.user_id, { origin: run.anywhere.origin, needs: run.anywhere.needs, tried, change: !!run.change_id, now });
+  if ("refusal" in place) return false;
+  const failed = run.runner_device ? await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", run.user_id).eq("device_id", run.runner_device)).first() : null;
+  if (failed) await ctx.db.patch(failed._id, { start_failed_at: now });
+  // The first machine's order, when it never took it: back online later, it would start the run a second time.
+  for (const c of orders) await ctx.db.patch(c._id, { executed_at: now, result: "The run moved to another machine" });
+  await ctx.db.patch(run._id, {
+    status: "pending", current_node_id: undefined, fail_reason: undefined, node_statuses: (run.node_statuses ?? []).filter((n: Station) => n.node_id !== "start"),
+    runner_device: place.device, project_path: place.project_path, anywhere: { ...run.anywhere, tried, bound: undefined }, updated_at: now,
+  });
+  await o.queue(place.device);
+  return true;
+}

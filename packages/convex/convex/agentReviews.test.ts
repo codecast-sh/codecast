@@ -10,6 +10,8 @@ import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { allModules } from "./testModules.testkit";
+import { letGo, textDeletion } from "./lib/momentText";
+import { purgeReplayMoments } from "./lib/optOutMoments";
 import { shareTail } from "./lib/poolLogins";
 import { AGENT_FINDINGS_TURN } from "@codecast/shared/contracts/agentJudges";
 
@@ -44,6 +46,7 @@ function stubs() {
           const key = decodeURIComponent(new URL(u).pathname.split("/").slice(2).join("/"));
           const method = init?.method ?? "GET";
           if (method === "PUT") { objects.set(key, new Uint8Array(init.body)); return new Response(null, { status: 200 }); }
+          if (method === "DELETE") { objects.delete(key); return new Response(null, { status: 204 }); }
           if (method === "HEAD") return new Response(null, { status: objects.has(key) ? 200 : 404 });
           const body = objects.get(key);
           return body ? new Response(body as any, { status: 200 }) : new Response(null, { status: 404 });
@@ -99,6 +102,7 @@ const transcriptGz = (review: string) => btoa(String.fromCharCode(...gzipSync(st
 describe("agent reviews", () => {
   const s = stubs();
   beforeEach(() => s.install());
+  afterEach(() => void (textDeletion.on = false));
   afterEach(() => s.restore());
 
   test("a bulk start queues one review per subject, which a machine leases with both turns, and files what it found", async () => {
@@ -212,6 +216,388 @@ describe("agent reviews", () => {
     await t.run(async (ctx) => { const row = (await ctx.db.query("agent_reviews").collect())[0]!; await ctx.db.patch(row._id, { lease_until: Date.now() - 1 }); });
     expect((await lease()).review).toBe(again.review);
     expect(await t.mutation(api.agentReviews.renewForCli, { api_token: TOKEN, device_id: "host-2", reviews: [again.review] })).toEqual({ lost: [again.review] });
+  }, 120_000);
+
+  test("a refusal as a review starts ends every review of the moment for good, and its text and every transcript go", async () => {
+    textDeletion.on = true;
+    s.objects.clear();
+    const { t, ids, scope, extract } = await setup();
+    // A source that keeps its bodies: nothing but this ever deletes them.
+    await t.run((ctx) => ctx.db.patch(ids.source, { config: { moment_storage: "codecast", moment_retention: "keep" } } as any));
+    await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1"] });
+    await extract();
+    const lease = (slots = 1) => t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id: "host-1", slots });
+    const done = (review: string, o: Record<string, unknown>) => t.action(api.agentReviews.doneForCli, { api_token: TOKEN, device_id: "host-1", review, ok: false, ...o });
+    const rows = () => t.run((ctx) => ctx.db.query("agent_reviews").collect());
+    const gz = (said: string) => btoa(String.fromCharCode(...gzipSync(strToU8(JSON.stringify({ turns: [[{ kind: "text", text: said }]] })))));
+    const mine = () => [...s.objects.keys()].filter((k) => k.includes(String(ids.source)));
+    const [r] = await lease();
+    // Other judges' reviews of the same moment: one waits, one runs, one is over and kept its transcript.
+    await t.run(async (ctx) => {
+      const { _id, _creationTime, ...fields } = (await ctx.db.query("agent_reviews").collect())[0]! as any;
+      const key = `moments/${ids.source}/reviews/rv-93.json.gz`;
+      s.objects.set(key, new Uint8Array([1]));
+      await ctx.db.insert("agent_reviews", { ...fields, short_id: "rv-91", status: "queued", created_at: fields.created_at + 1000 });
+      await ctx.db.insert("agent_reviews", { ...fields, short_id: "rv-92" });
+      await ctx.db.insert("agent_reviews", { ...fields, short_id: "rv-93", status: "done", transcript_key: key });
+    });
+    // Two tries break off, each with a transcript of its own: the later one takes the earlier one's place.
+    expect(await done(r.review, { error: "crash 1", transcript_gz: gz("first") })).toMatchObject({ status: "queued" });
+    const first = (await rows())[0]!.transcript_key!;
+    await lease();
+    expect(await done(r.review, { error: "crash 2", transcript_gz: gz("second") })).toMatchObject({ status: "queued" });
+    await filing(t);
+    expect(s.objects.has(first)).toBe(false);
+    expect(mine()).toHaveLength(3);
+    await lease();
+    expect(await done(r.review, { refused: true, error: "left out" })).toMatchObject({ status: "cancelled" });
+    // The one running meanwhile was cancelled with it: it files nothing and leaves nothing.
+    await expect(done("rv-92", { ok: true, findings_text: FINDINGS, transcript_gz: gz("third") })).rejects.toThrow("not running on this machine");
+    await filing(t);
+    expect(mine()).toEqual([]);
+    expect(await t.run((ctx) => ctx.db.query("signals").collect())).toEqual([]);
+    const after = await rows();
+    expect(after.map((x) => [x.short_id, x.status])).toEqual([[r.review, "cancelled"], ["rv-91", "cancelled"], ["rv-92", "cancelled"], ["rv-93", "done"]]);
+    expect(after.every((x) => x.transcript_key === undefined)).toBe(true);
+    expect((await t.run((ctx) => ctx.db.query("moments").collect()))[0]!.body_key).toBeUndefined();
+    for (const cancelled of [false, true]) expect(await t.mutation(api.agentReviews.retryForCli, { ...scope, source: "app", cancelled })).toMatchObject({ queued: 0 });
+    expect((await rows())[0]!.error).toBe("left out");
+    expect(await lease(5)).toEqual([]);
+  }, 120_000);
+
+  test("a refusal that arrives after the lease lapsed still ends every review of the moment, once or twice sent", async () => {
+    textDeletion.on = true;
+    for (const elsewhere of [false, true]) {
+      s.objects.clear();
+      const { t, scope, extract } = await setup();
+      await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1", "c_2"] });
+      await extract();
+      const claim = (device_id: string, slots: number) => t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id, slots });
+      const [r] = await claim("host-1", 1);
+      // Nobody renewed it: it waits its turn again, or runs on another machine by now.
+      await t.run(async (ctx) => {
+        const row = (await ctx.db.query("agent_reviews").collect()).find((x) => x.short_id === r.review)!;
+        await ctx.db.patch(row._id, elsewhere ? { claim_device: "host-2" } : { status: "queued", claim_device: undefined, lease_until: undefined });
+      });
+      const refuse = (api_token = TOKEN, review = r.review) => t.action(api.agentReviews.doneForCli, { api_token, device_id: "host-1", review, ok: false, refused: true, error: "left out" });
+      await expect(refuse("x".repeat(64))).rejects.toThrow("Unauthorized");
+      for (let i = 0; i < 2; i++) expect(await refuse()).toMatchObject({ status: "cancelled" });
+      expect(await refuse(TOKEN, "rv-none")).toMatchObject({ status: "gone" });
+      if (elsewhere) await expect(t.action(api.agentReviews.doneForCli, { api_token: TOKEN, device_id: "host-2", review: r.review, ok: true, findings_text: FINDINGS })).rejects.toThrow("not running on this machine");
+      await filing(t);
+      const rows = await t.run((ctx) => ctx.db.query("agent_reviews").collect());
+      expect(rows.find((x) => x.short_id === r.review)).toMatchObject({ status: "cancelled", refused: true });
+      expect(await t.run((ctx) => ctx.db.query("signals").collect())).toEqual([]);
+      const moments = await t.run((ctx) => ctx.db.query("moments").collect());
+      expect(moments.find((m) => m.subject === r.subject)!.body_key).toBeUndefined();
+      // The other moment is untouched and is all there is left to claim.
+      expect(moments.find((m) => m.subject !== r.subject)!.body_key).toBeDefined();
+      expect((await claim("host-1", 5)).map((c: any) => c.subject)).toEqual([r.subject === "c_1" ? "c_2" : "c_1"]);
+    }
+  }, 120_000);
+
+  test("a refusal from someone who does not publish the judge changes nothing, also when they name the machine that runs it", async () => {
+    textDeletion.on = true;
+    const { t, scope, extract } = await setup();
+    await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1"] });
+    await extract();
+    const other = "o".repeat(64);
+    await t.run(async (ctx) => {
+      const user = await ctx.db.insert("users", { name: "Bo" } as any);
+      await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(other), name: "cli", created_at: T0, last_used_at: T0 } as any);
+    });
+    const key = "moments/kept.json.gz";
+    s.objects.set(key, new Uint8Array([1]));
+    const rows = () => t.run(async (ctx) => ({ reviews: await ctx.db.query("agent_reviews").collect(), moments: await ctx.db.query("moments").collect() }));
+    for (const running of [false, true]) {
+      if (running) expect(await t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id: "host-1", slots: 1 })).toHaveLength(1);
+      await t.run(async (ctx) => ctx.db.patch((await ctx.db.query("agent_reviews").collect())[0]!._id, { transcript_key: key }));
+      const before = await rows();
+      expect(before.reviews[0]).toMatchObject(running ? { status: "running", claim_device: "host-1" } : { status: "queued" });
+      await expect(t.action(api.agentReviews.doneForCli, { api_token: other, device_id: "host-1", review: before.reviews[0]!.short_id, ok: false, refused: true })).rejects.toThrow("Unauthorized");
+      await filing(t);
+      expect(await rows()).toEqual(before);
+      expect(s.objects.has(before.moments[0]!.body_key!)).toBe(true);
+      expect(s.objects.has(key)).toBe(true);
+    }
+  }, 120_000);
+
+  test("a refusal ends a review another machine runs, though that machine never answers again and the moment is read anew", async () => {
+    const { t, scope, extract } = await setup();
+    await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1"] });
+    await extract();
+    await t.run(async (ctx) => {
+      const { _id, _creationTime, ...fields } = (await ctx.db.query("agent_reviews").collect())[0]! as any;
+      await ctx.db.insert("agent_reviews", { ...fields, short_id: "rv-92", created_at: fields.created_at + 1000 });
+    });
+    const claim = (device_id: string, slots = 1) => t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id, slots });
+    const [mine] = await claim("host-1");
+    const [theirs] = await claim("host-2");
+    expect(theirs.review).toBe("rv-92");
+    await t.action(api.agentReviews.doneForCli, { api_token: TOKEN, device_id: "host-1", review: mine.review, ok: false, refused: true, error: "left out" });
+    const sibling = () => t.run(async (ctx) => (await ctx.db.query("agent_reviews").collect()).find((r) => r.short_id === "rv-92")!);
+    const over = await sibling();
+    expect(over).toMatchObject({ status: "cancelled", refused: true, error: "left out" });
+    expect([over.claim_device, over.lease_until]).toEqual([undefined, undefined]);
+    // Were the other machine still there, its next renewal would tell it to stop.
+    expect(await t.mutation(api.agentReviews.renewForCli, { api_token: TOKEN, device_id: "host-2", reviews: ["rv-92"] })).toEqual({ lost: ["rv-92"] });
+
+    // The moment is read again and has text. No review of it runs, whatever state a refused row was left in before this.
+    const m = (await t.run((ctx) => ctx.db.query("moments").collect()))[0]!;
+    expect(m.body_key).toBeUndefined();
+    await t.run((ctx) => ctx.db.patch(m._id, { status: "extracting" }));
+    s.objects.set("moments-30d/again", new Uint8Array([1]));
+    expect(await t.mutation(internal.moments.markReady, { moment_id: m._id, extractor_version: "b".repeat(40), extracted_at: Date.now(), gap_ms: 0, blocks: 1, body_bytes: 1, body_key: "moments-30d/again" })).toBe(true);
+    for (const left of [{}, { status: "queued" as const }, { status: "running" as const, claim_device: "host-2", lease_until: Date.now() - 1 }]) {
+      await t.run((ctx) => ctx.db.patch(over._id, left));
+      expect((await claim("host-1", 5)).filter((c) => c.review === "rv-92" || c.review === mine.review)).toEqual([]);
+      expect(await sibling()).toMatchObject({ status: "cancelled", refused: true });
+    }
+  }, 120_000);
+
+  test("a review whose judge has a gateway goes only to a machine that asks it, and waits unspent for one", async () => {
+    const { t, scope, extract } = await setup();
+    await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1"] });
+    await extract();
+    await t.run(async (ctx) => {
+      const judge = (await ctx.db.query("judges").collect())[0]!;
+      await ctx.db.patch(judge._id, { agent: { ...judge.agent!, gateway: "gateway.ts" } });
+    });
+    const row = () => t.run(async (ctx) => (await ctx.db.query("agent_reviews").collect())[0]!);
+    // The claim an older cast sends says nothing about gateways.
+    expect(await t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id: "host-1", slots: 5 })).toEqual([]);
+    expect(await row()).toMatchObject({ status: "queued", attempts: 0 });
+    const claimed = await t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id: "host-2", slots: 5, asks_gateway: true });
+    expect(claimed.map((c) => [c.subject, c.judge.agent.gateway])).toEqual([["c_1", "gateway.ts"]]);
+    expect(await row()).toMatchObject({ status: "running", claim_device: "host-2", attempts: 1 });
+  }, 120_000);
+
+  test("a moment read again keeps only its newest body", async () => {
+    textDeletion.on = true;
+    const { t, ids, scope, extract } = await setup();
+    await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1"] });
+    await extract();
+    const m = (await t.run((ctx) => ctx.db.query("moments").collect()))[0]!;
+    await t.run((ctx) => ctx.db.patch(m._id, { status: "extracting" }));
+    s.objects.set("moments-30d/again", new Uint8Array([1]));
+    const again = { moment_id: m._id, extractor_version: "b".repeat(40), extracted_at: T0, gap_ms: 0, blocks: 1, body_bytes: 1, body_key: "moments-30d/again" };
+    expect(await t.mutation(internal.moments.markReady, again)).toBe(true);
+    await filing(t);
+    expect(s.objects.has(m.body_key!)).toBe(false);
+    expect(s.objects.has("moments-30d/again")).toBe(true);
+  }, 120_000);
+
+  test("a claim handed back twice keeps one body, and a refusal leaves none", async () => {
+    textDeletion.on = true;
+    for (const moment_retention of ["review", "keep"]) {
+      s.objects.clear();
+      const { t, ids, scope, extract } = await setup();
+      await t.run((ctx) => ctx.db.patch(ids.source, { config: { moment_storage: "codecast", moment_retention } } as any));
+      await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1"] });
+      await extract();
+      await filing(t);
+      const m = (await t.run((ctx) => ctx.db.query("moments").collect()))[0]!;
+      const back = (body_key: string) => t.mutation(internal.moments.markReady, { moment_id: m._id, extractor_version: "b".repeat(40), extracted_at: T0, gap_ms: 0, blocks: 1, body_bytes: 1, body_key });
+      // The later hand back stored its own copy before it found the claim settled.
+      s.objects.set("late", new Uint8Array([1]));
+      expect(await back("late")).toBe(false);
+      // One that read the same thing at the same moment stored the very object the row names.
+      expect(await back(m.body_key!)).toBe(false);
+      await filing(t);
+      expect([...s.objects.keys()]).toEqual([m.body_key!]);
+      const [r] = await t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id: "host-1", slots: 1 });
+      await t.action(api.agentReviews.doneForCli, { api_token: TOKEN, device_id: "host-1", review: r.review, ok: false, refused: true, error: "left out" });
+      await filing(t);
+      expect([...s.objects.keys()]).toEqual([]);
+    }
+  }, 120_000);
+
+  test("a body whose row the daily prune already unhooked still goes at the end of its keep", async () => {
+    textDeletion.on = true;
+    s.objects.clear();
+    const { t, ids, scope, extract } = await setup();
+    await t.run((ctx) => ctx.db.patch(ids.source, { config: { moment_storage: "codecast", moment_retention: "review" } } as any));
+    await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1"] });
+    await extract();
+    const m = (await t.run((ctx) => ctx.db.query("moments").collect()))[0]!;
+    await t.run((ctx) => ctx.db.patch(m._id, { body_expires_at: Date.now() - 1 }));
+    expect(await t.mutation(internal.moments.prune, {})).toMatchObject({ cleared: 1 });
+    expect(s.objects.has(m.body_key!)).toBe(true);
+    await t.mutation(internal.moments.endKeep, { moment_id: m._id, body_key: m.body_key! });
+    await filing(t);
+    expect(s.objects.has(m.body_key!)).toBe(false);
+  }, 120_000);
+
+  test("a source that keeps text only until its review lets it go once the review has filed, and its transcript never holds it", async () => {
+    textDeletion.on = true;
+    const { t, ids, scope, extract } = await setup();
+    await t.run((ctx) => ctx.db.patch(ids.source, { config: { moment_storage: "codecast", moment_retention: "review" } } as any));
+    await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1"] });
+    await extract();
+    const [r] = await t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id: "host-1", slots: 1 });
+    const bodyKey = (await t.run((ctx) => ctx.db.query("moments").collect()))[0]!.body_key!;
+    expect(s.objects.has(bodyKey)).toBe(true);
+    const transcript = { review: r.review, moment: r.moment, judge: "review", model: "m", turns: [[{ kind: "prompt", text: "PAGE FOR c_1" }, { kind: "tool_use", name: "Bash", text: "./app show" }, { kind: "tool_result", text: "Can we talk Tuesday?" }, { kind: "text", text: "Looked." }]] };
+    const gz = btoa(String.fromCharCode(...gzipSync(strToU8(JSON.stringify(transcript)))));
+    expect(await t.action(api.agentReviews.doneForCli, { api_token: TOKEN, device_id: "host-1", review: r.review, ok: true, findings_text: '{"findings": []}', transcript_gz: gz })).toMatchObject({ status: "done" });
+    await filing(t);
+    await filing(t);
+    expect(s.objects.has(bodyKey)).toBe(false);
+    expect((await t.run((ctx) => ctx.db.query("moments").collect()))[0]!.body_key).toBeUndefined();
+    const review = await t.run(async (ctx) => (await ctx.db.query("agent_reviews").collect())[0]!);
+    const kept = strFromU8(gunzipSync(s.objects.get(review.transcript_key!)!));
+    expect(kept).toContain("Looked.");
+    expect(kept).toContain("./app show");
+    expect(kept).not.toContain("PAGE FOR");
+    expect(kept).not.toContain("Can we talk Tuesday?");
+  }, 120_000);
+
+  test("under review retention the text goes when its review fails for good or is cancelled, and after 24 hours at the latest", async () => {
+    textDeletion.on = true;
+    const { t, ids, scope, extract } = await setup();
+    await t.run((ctx) => ctx.db.patch(ids.source, { config: { moment_storage: "codecast", moment_retention: "review" } } as any));
+    await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1", "c_2", "c_3"] });
+    await extract();
+    const moments = async () => new Map((await t.run((ctx) => ctx.db.query("moments").collect())).map((m) => [m.subject, m]));
+    const at = await moments();
+    const held = (subject: string) => s.objects.has(at.get(subject)!.body_key!);
+    for (const m of at.values()) expect(m.body_expires_at! - m.extracted_at!).toBe(24 * 60 * 60_000);
+    const ends = (await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter((f) => f.name.includes("endKeep"));
+    expect(ends.map((f) => f.scheduledTime).sort()).toEqual([...at.values()].map((m) => m.body_expires_at!).sort());
+
+    // A try that broke off keeps the text for the next one; the last one lets it go.
+    const [first] = await t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id: "host-1", slots: 1 });
+    let claim = first;
+    for (const status of ["queued", "queued", "failed"]) {
+      expect(held(first.subject)).toBe(true);
+      expect(await t.action(api.agentReviews.doneForCli, { api_token: TOKEN, device_id: "host-1", review: claim.review, ok: false, error: "crash" })).toMatchObject({ status });
+      if (status === "queued") claim = (await t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id: "host-1", slots: 1 }))[0];
+      expect(claim.review).toBe(first.review);
+    }
+    await filing(t);
+    expect(held(first.subject)).toBe(false);
+
+    // Its text is gone, so no retry can run it: it is counted, and keeps the reason it failed for.
+    expect(await t.mutation(api.agentReviews.retryForCli, { ...scope, source: "app" })).toMatchObject({ queued: 0, no_text: 1, next: null, left: false });
+    expect((await t.run((ctx) => ctx.db.query("agent_reviews").collect())).find((r) => r.short_id === first.review)).toMatchObject({ status: "failed", error: "crash" });
+
+    // One that never ran is ended by its hour, and no other reading's body is.
+    const [waits, stopped] = [...at.keys()].filter((k) => k !== first.subject);
+    await t.mutation(internal.moments.endKeep, { moment_id: at.get(waits)!._id, body_key: "another reading's" });
+    await filing(t);
+    expect(held(waits)).toBe(true);
+    await t.mutation(internal.moments.endKeep, { moment_id: at.get(waits)!._id, body_key: at.get(waits)!.body_key! });
+    await filing(t);
+    expect(held(waits)).toBe(false);
+    expect(held(stopped)).toBe(true);
+    await t.mutation(api.agentReviews.cancelForCli, { ...scope, source: "app" });
+    await filing(t);
+    expect(held(stopped)).toBe(false);
+    for (const m of (await moments()).values()) expect(m.body_key).toBeUndefined();
+  }, 120_000);
+
+  test("while deletion is off nothing stored goes, and each copy stays named on its row for a later refusal", async () => {
+    // Turning it on needs @infra's word (lib/momentText.ts).
+    expect(textDeletion.on).toBe(false);
+    {
+      const { t, scope } = await setup();
+      const set = (moment_retention: "review" | "keep") => t.mutation(api.ingest.updateSource, { ...scope, source: "app", config: { moment_retention } });
+      await expect(set("review")).rejects.toThrow("deletes no stored text");
+      await set("keep");
+      textDeletion.on = true;
+      await set("review");
+      textDeletion.on = false;
+    }
+    for (const moment_retention of ["30d", "keep", "review"]) {
+      s.objects.clear();
+      const { t, ids, scope, extract } = await setup();
+      await t.run((ctx) => ctx.db.patch(ids.source, { config: { moment_storage: "codecast", moment_retention } } as any));
+      await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1", "c_2"] });
+      await extract();
+      const rowsOf = (table: "moments" | "agent_reviews") => t.run((ctx) => ctx.db.query(table).collect()) as Promise<any[]>;
+      const lease = async () => (await t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id: "host-1", slots: 1 }))[0];
+      const done = (review: string, o: Record<string, unknown>) => t.action(api.agentReviews.doneForCli, { api_token: TOKEN, device_id: "host-1", review, ok: false, ...o });
+      // No time in the header: the same words are the same bytes, also a second later.
+      const gz = (said: string) => btoa(String.fromCharCode(...gzipSync(strToU8(JSON.stringify({ turns: [[{ kind: "text", text: said }]] })), { mtime: 0 })));
+      const r = await lease();
+      const at = async () => ({ review: (await rowsOf("agent_reviews")).find((x) => x.short_id === r.review)!, moment: (await rowsOf("moments")).find((x) => x.subject === r.subject)! });
+      const body: string = (await at()).moment.body_key;
+      const back = async (body_key: string) => {
+        s.objects.set(body_key, s.objects.get(body)!);
+        return await t.mutation(internal.moments.markReady, { moment_id: (await at()).moment._id, extractor_version: "b".repeat(40), extracted_at: T0, gap_ms: 0, blocks: 1, body_bytes: 1, body_key });
+      };
+      // Handed back twice, then read again.
+      expect(await back("late")).toBe(false);
+      const { moment, review } = await at();
+      await t.run((ctx) => ctx.db.patch(moment._id, { status: "extracting" }));
+      expect(await back("again")).toBe(true);
+      expect((await at()).moment).toMatchObject({ body_key: "again", aside_keys: ["late", body] });
+      // Two tries break off with different transcripts; a third stores the first one's text again, which is then in use.
+      const keys: string[] = [];
+      for (const said of ["first", "second", "first"]) {
+        if (keys.length) await lease();
+        if (keys.length === 2) await t.run((ctx) => ctx.db.patch(review._id, { attempts: 1 }));
+        await done(r.review, { error: "crash", transcript_gz: gz(said) });
+        keys.push((await at()).review.transcript_key);
+      }
+      expect(keys[2]).toBe(keys[0]);
+      expect((await at()).review).toMatchObject({ transcript_key: keys[0], aside_keys: [keys[1]] });
+      await lease();
+      await done(r.review, { refused: true, error: "left out" });
+      const refused = await at();
+      expect(refused.review).toMatchObject({ status: "cancelled", refused: true, dropped_key: keys[0], aside_keys: [keys[1]] });
+      expect(refused.review.transcript_key).toBeUndefined();
+      expect(refused.moment.body_key).toBeUndefined();
+      expect(refused.moment).toMatchObject({ dropped_key: "again", aside_keys: ["late", body] });
+      // The other review ends without a refusal; its body goes to the list only where the source keeps text for the review.
+      const other = (await rowsOf("moments")).find((x) => x.subject !== r.subject)!;
+      await t.mutation(api.agentReviews.cancelForCli, { ...scope, source: "app" });
+      expect((await rowsOf("moments")).find((x) => x._id === other._id)!.dropped_key).toBe(moment_retention === "review" ? other.body_key : undefined);
+      // The daily prune leaves a row that names copies.
+      await t.run((ctx) => ctx.db.patch(refused.moment._id, { status: "failed", due_at: 0 }));
+      await t.mutation(internal.moments.prune, {});
+      await filing(t);
+      expect((await at()).moment.aside_keys).toHaveLength(2);
+      expect([...s.objects.keys()].sort()).toEqual([body, "late", "again", keys[0], keys[1], other.body_key].sort());
+
+      // Once deletion is allowed, letting go of the same moment takes what was set aside with it.
+      textDeletion.on = true;
+      await t.mutation(internal.moments.endKeep, { moment_id: refused.moment._id, body_key: "again" });
+      await filing(t);
+      for (const k of [body, "late", "again"]) expect(s.objects.has(k)).toBe(false);
+      expect((await at()).moment.aside_keys).toBeUndefined();
+      expect((await at()).moment.dropped_key).toBeUndefined();
+      textDeletion.on = false;
+    }
+  }, 120_000);
+
+  test("an opt-out after a refusal deletes the text the refusal let go, and replaced copies only where deletion is on", async () => {
+    for (const on of [false, true]) {
+      s.objects.clear();
+      const { t, ids } = await setup();
+      for (const k of ["b1", "b2", "t1", "t2"]) s.objects.set(k, new Uint8Array([1]));
+      const { moment, review } = await t.run(async (ctx) => {
+        const judge = (await ctx.db.query("judges").collect())[0]!;
+        const base = { workspace: ids.workspace, source_id: ids.source, created_at: T0, updated_at: T0, attempts: 1 };
+        const moment = await ctx.db.insert("moments", { ...base, short_id: "mo-9", kind: "replay", subject: "rp-9", status: "ready", events: 1, first_event_at: T0, event_at: T0, due_at: T0, body_key: "b1" } as any);
+        const review = await ctx.db.insert("agent_reviews", { ...base, judge_id: judge._id, judge: "review", judge_version: "v", moment_id: moment, moment_short_id: "mo-9", subject: "rp-9", short_id: "rv-9", status: "running", claim_device: "host-1", transcript_key: "t1" } as any);
+        // Each replaced once by a second copy, which is then current.
+        await ctx.db.patch(moment, { body_key: "b2" });
+        await letGo(ctx, moment, ["b1"]);
+        await ctx.db.patch(review, { transcript_key: "t2" });
+        await letGo(ctx, review, ["t1"]);
+        return { moment, review };
+      });
+      await t.mutation(internal.agentReviews.settle, { review_id: review, device_id: "host-1", status: "cancelled", refused: true, error: "left out" });
+      await filing(t);
+      expect([...s.objects.keys()].sort()).toEqual(["b1", "b2", "t1", "t2"]);
+      expect(await t.run((ctx) => ctx.db.get(moment))).toMatchObject({ dropped_key: "b2", aside_keys: ["b1"] });
+      textDeletion.on = on;
+      expect(await t.run((ctx) => purgeReplayMoments(ctx, ids.source, "rp-9"))).toBe(2);
+      await filing(t);
+      expect([...s.objects.keys()].sort()).toEqual(on ? [] : ["b1", "t1"]);
+      textDeletion.on = false;
+    }
   }, 120_000);
 
   test("a filing cut off before it recorded its run runs again from the review and files nothing twice", async () => {

@@ -61,7 +61,7 @@ describe("i18n translate", () => {
     expect(translate("en", "Language")).toBe("Language");
     expect(translate("zh-CN", "Language")).toBe("语言");
     expect(translate("zh-CN", "Nothing says this {n}", { n: 3 })).toBe("Nothing says this 3");
-    expect(translate("zh-CN", "{count, plural, one {# session} other {# sessions}}", { count: 1 })).toBe("1 session");
+    expect(translate("zh-CN", "{count, plural, one {# untold thing} other {# untold things}}", { count: 1 })).toBe("1 untold thing");
   });
 
   test("a prototype member is not a translation", () => {

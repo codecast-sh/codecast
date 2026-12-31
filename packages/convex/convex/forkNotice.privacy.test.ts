@@ -13,7 +13,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
-import { afterForkResume, noteForkAccount, noteForkFallback, resetForkNotices, sayBackendFallback, sayForkNotices } from "../../cli/src/claudeSdk/forkNotice";
+import { noteForkAccount, noteForkFallback, resetForkNotices, sayBackendFallback, sayForkNotices } from "../../cli/src/claudeSdk/forkNotice";
 
 const PARENT = "11111111-1111-4111-8111-111111111111";
 const MADE_UP = ["mia.cole", "mia.sideclient", "pool-ada.admin", "ada", "example.com", "saved:", "/home/mia"];
@@ -160,7 +160,7 @@ describe("the line a fork says names no account, address or list of saved accoun
     const { forkId, commands, row } = await w.fork("tess");
     expect(row.cc_account).toBeUndefined();
     for (const c of commands) { noteForkAccount(c); expect(c.args).not.toContain("mia.cole"); }
-    await afterForkResume(true, forkId, { server: w.server() as never, problem: () => PROBLEM, log: () => {}, killed: () => false, ended: () => {} });
+    await sayForkNotices(true, forkId, { server: w.server() as never, problem: () => PROBLEM, log: () => {} });
     const { teammate, shareLink } = await w.readers(forkId);
     for (const read of [teammate, shareLink]) expect(says(read)).toEqual([]);
   });

@@ -11,6 +11,8 @@ Every finished run of CI on a push to the default branch, under four gates:
 - **The workflow is CI**: one that also runs on pull requests (`ci_workflows`, marked by a finished pull request run from the repository itself; a fork's pull request can add a trigger to any workflow, so it marks nothing). A push-only workflow (a release, a publish) is never rerun. A run of a deploy target's own workflow is a deploy, and is skipped too.
 - **The workspace is pinned.** A workflow's first judgment pins the workspace of the oldest deploy target declaring the repository on its `ci_workflows` row (access), with that target's team (routing). It stays pinned until that workspace no longer declares a target, whatever team a webhook routes to, so one repository's runs never split between workspaces.
 
+Codecast's own CI pool is judged beside GitHub's workflows, in a listed repository whose deploy targets name the runner (`ci = "runner:<name>"`): each finished main verdict, and each landing verdict main takes, is one run (`mainRedRunner.ts`). It carries its jobs and failures, so only the workflow file is read from GitHub. It is never rerun: a red is placed as it stands, with `reran: false`, because nothing but the fix lands on a red main and no later run would confirm it. The commits before it that may still get a verdict (rule 3) are read from the pool's leases, not GitHub. A judge that dies is run again after 5 and 20 minutes, and after 45 the run is lost. A commit both judge red is one culprit (rule 10).
+
 The workflow_run webhook claims the run (`main_ci_runs`, one row per run). A failure there is caught and the step tried once more 16 minutes later, so it never rolls back the rest of that webhook's processing; a row a failed claim left judging for over 15 minutes is judged on that retry or the next delivery. The server then reads, through the GitHub App, the run's jobs, the workflow file at the run's commit, and the failed jobs' logs. A log over 8MB is named unread. A read that throws (a token or GitHub error) is logged on the row and retried after 1 and 5 minutes; after that the run is lost.
 
 ## Identity: a culprit is the jobs it broke
@@ -24,6 +26,10 @@ A culprit owns its jobs while they stay red. A second break in a job a culprit a
 ## The rules
 
 1. A run red on its first attempt has its failed jobs rerun once. A job cancelled inside a finished run counts as failed: a person can only cancel a whole run, which is no verdict, so a cancelled job is one that hit its `timeout-minutes` (an aggregate like `verify` failing behind it is no failure of its own). If the rerun is green, it was a flake: no event fires, and each failure is recorded as a `ci_flake` row (`cast events ls`) for the quarantine list (`QUARANTINE.md`).
+   - **A job GitHub never gave a runner is not a failure.** The jobs API reports it with `runner_id` 0 or null and no steps (`neverStarted`): it waited out GitHub's queue and ended cancelled, or failed "not acquired by Runner". Codecast's macOS lane did that on both attempts of run 49322561193 on 2026-12-14, when GitHub was short of macOS runners.
+   - **Such a job ran nothing**, so like a skipped job it says nothing about the commit, and neither does an aggregate failing behind it. A run red only for such jobs is green for the jobs that ran, with no rerun.
+   - **A rerun that got no runner for a job the first attempt failed is unproven,** as in rule 2, and the next run of that job decides it.
+   - **A job no runner ever takes** (a `runs-on` label nothing serves) is therefore never judged; GitHub's run page still shows it.
 2. If the installation has not granted `actions: write`, or GitHub refuses the rerun, the red is unproven: it names nobody alone. The next run of the workflow that runs its failed jobs decides it: jobs failed again make it a red, placed in order with `reran: false` and the refusal in the event's summary and the brief; jobs passed mean it recovered: a flake and a fix the next commit made look the same, so it is recorded as unproven and recovered, never as a flake, and never reaches the quarantine list. An unproven run no later run decides within a week is let go.
 3. Reds are placed in the branch's order. A red waits while any commit before it since the last green may still get a verdict: its run here is judging, rerunning or unproven, or it has no run here yet and was pushed under 45 minutes ago. For those, GitHub is asked once whether the commit has a run of the workflow queued or going (`actions/runs?head_sha=`); if GitHub cannot be asked, each such commit counts as still going.
 4. A red waits at most 45 minutes from its own verdict, then is placed with what has settled. A placement made at the deadline is never revised: if the earlier commit's run then lands red failing the same job, it only joins, and the culprit stays the later commit, inexact, with the earlier one among its candidates. The deadline keeps a lost webhook from holding a red forever.
@@ -55,7 +61,7 @@ A run whose verdict never comes is read back from GitHub 45 minutes after it was
 - `red_shas` grows on the culprit's row (`main_reds`) as later reds join it; the event carries it as it stood when it fired.
 - Every sha is the full 40 characters.
 
-The Release Captain acts on these events. Codecast never reverts a commit itself.
+The session that broke main fixes it. When it does not, or none is named, whoever pushed the commit answers for it on codecast with a fix forward or a revert; no role takes it over. On Union, `@ops` answers for it. Codecast never reverts a commit itself.
 
 ## Who is told
 

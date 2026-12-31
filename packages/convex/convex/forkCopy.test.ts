@@ -141,11 +141,22 @@ describe("advanceForkCopy", () => {
     expect((h.conversations.get("fork1") as Record<string, unknown>).fork_daemon_args).toBeUndefined();
   });
 
+  test("the fork points at its own copy of the newest summary written ahead", async () => {
+    const messages = makeMessages(FORK_BATCH_DOCS + 40);
+    messages[10].covers_until = 5;
+    messages[FORK_BATCH_DOCS + 20].covers_until = 6;
+    const h = makeHarness({ _id: "srcSum", messages }, { _id: "forkSum", user_id: "u1", forked_from: "srcSum", fork_cutoff_timestamp: 9_999_999 });
+    await advanceForkCopy(h.ctx, "forkSum");
+    await h.drain();
+    expect(h.conversations.get("forkSum")!.early_summary as unknown).toEqual({ message_id: `msg_${FORK_BATCH_DOCS + 21}`, timestamp: messages[FORK_BATCH_DOCS + 20].timestamp });
+  });
+
   test("per-message sender attribution (from_user_id) survives the copy", async () => {
     const messages = makeMessages(4);
     // A teammate's send into the source session — attribution must follow the
     // message into the fork, and owner-typed rows must stay unattributed.
     messages[2].from_user_id = "teammate_user";
+    messages[1].covers_until = 5;
     const source = { _id: "srcAttr", messages };
     const h = makeHarness(source, {
       _id: "forkAttr",
@@ -159,6 +170,7 @@ describe("advanceForkCopy", () => {
     const copied = h.insertedMessagesByFork.get("forkAttr")!;
     expect(copied[2].from_user_id).toBe("teammate_user");
     expect(copied[0].from_user_id).toBeUndefined();
+    expect(copied[1].covers_until).toBe(5);
   });
 
   test("exactly FORK_BATCH_DOCS messages completes in two rounds (one extra empty batch)", async () => {

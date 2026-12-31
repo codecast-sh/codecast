@@ -211,11 +211,11 @@ describe("off-rail chat notifications (personal or other-team workspace)", () =>
     const held = new Set([msgB]);
     const list = [
       // Fresh DM in another workspace while in Personal/Codecast workspace -> must fetch!
-      { entity_type: "chat_channel", entity_id: "ch-littlebird-dm", chat_message_id: msgA, read: false, created_at: now - 1_000 },
+      { entity_type: "chat_channel", entity_id: "ch-meadowlark-dm", chat_message_id: msgA, read: false, created_at: now - 1_000 },
       // Duplicate notification pointing at same message -> deduped
-      { entity_type: "chat_channel", entity_id: "ch-littlebird-dm", chat_message_id: msgA, read: false, created_at: now - 500 },
+      { entity_type: "chat_channel", entity_id: "ch-meadowlark-dm", chat_message_id: msgA, read: false, created_at: now - 500 },
       // Already in store -> skipped
-      { entity_type: "chat_channel", entity_id: "ch-littlebird-dm", chat_message_id: msgB, read: false, created_at: now - 1_000 },
+      { entity_type: "chat_channel", entity_id: "ch-meadowlark-dm", chat_message_id: msgB, read: false, created_at: now - 1_000 },
       // Channel already on active rail (handled by rail prefetcher) -> skipped
       { entity_type: "chat_channel", entity_id: "ch-active", chat_message_id: "j17sxbc0000000000000000000000004", read: false, created_at: now - 1_000 },
       // Stale historical notification -> skipped so cold boot never fetches old departed rooms

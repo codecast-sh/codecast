@@ -8,6 +8,7 @@ import * as path from "node:path";
 import { ELSEWHERE_NOTICE, FALLBACK_NOTICE, KEPT_NOTICE, sayForkNotices } from "./claudeSdk/forkNotice.js";
 import { executeRemoteCommandForTests as runCommand, hibernationConcurrencyForTests as h, resumeOrRepair, setClaudeSdkBackendForTests, setSyncServiceForTests, trackSessionPaneForTests } from "./daemon.js";
 import type { Config } from "./config/types.js";
+import { dropResumeInFlight } from "./resumeClaim.js";
 import type { SyncService } from "./syncService.js";
 import type { ClaudeSdkBackend } from "./claudeSdk/backend.js";
 import type { SdkLaunchSpec } from "./claudeSdk/options.js";
@@ -551,7 +552,7 @@ describe.skipIf(!hasTmux())("a fork of a Claude session resumes on its parent's 
     const outcome = command(forked, "conv-repair", () => resume(forked, "conv-repair", ""));
     await pollUntil(() => b.calls.start.length > 0, "the host start");
     // The kill: it clears the resume's tracking and stops what runs.
-    h.resumeInFlight.delete(forked);
+    dropResumeInFlight(forked);
     gate.resolve();
     expect(await outcome).toBe("cancelled");
     expect(b.calls.start).toHaveLength(1);
@@ -566,7 +567,7 @@ describe.skipIf(!hasTmux())("a fork of a Claude session resumes on its parent's 
     await forkCommand("conv-repair-tmux", forked);
     const outcome = command(forked, "conv-repair-tmux", () => resume(forked, "conv-repair-tmux", ""));
     // The kill clears the resume's tracking: it ends without a pane.
-    h.resumeInFlight.delete(forked);
+    dropResumeInFlight(forked);
     expect(await outcome).toBe("cancelled");
     expect(b.calls.start).toHaveLength(0);
     expect(launches()).toHaveLength(0);
@@ -579,7 +580,7 @@ describe.skipIf(!hasTmux())("a fork of a Claude session resumes on its parent's 
     const b = backend({ parents: [PARENT] });
     await forkCommand("conv-restart-after-kill", id);
     const killed = command(id, "conv-restart-after-kill", () => resume(id, "conv-restart-after-kill", ""));
-    h.resumeInFlight.delete(id);
+    dropResumeInFlight(id);
     expect(await killed).toBe("cancelled");
     expect(await command(id, "conv-restart-after-kill", () => resume(id, "conv-restart-after-kill", ""))).toBe("resumed");
     expect(b.calls.start).toHaveLength(1);
@@ -601,35 +602,6 @@ describe.skipIf(!hasTmux())("a fork of a Claude session resumes on its parent's 
     expect(await resume(id, "conv-stale-note", "")).toBe(true);
     expect(launches()).toHaveLength(0);
     expect(written).toEqual([]);
-  }, TIMEOUT);
-
-  test("a resume a newer one replaced is not counted as killed, so the repair runs", async () => {
-    const id = crypto.randomUUID();
-    writeTranscript(id);
-    const gate = Promise.withResolvers<void>();
-    const b = backend({ parents: [PARENT], gate: gate.promise });
-    await forkCommand("conv-replaced", id);
-    const outcome = command(id, "conv-replaced", () => resume(id, "conv-replaced", ""));
-    await pollUntil(() => b.calls.start.length > 0, "the host start");
-    // A newer resume took its place and still runs.
-    h.resumeInFlight.set(id, Promise.resolve(true));
-    gate.resolve();
-    expect(await outcome).not.toBe("cancelled");
-  }, TIMEOUT);
-
-  test("a resume a newer one replaced, which has finished, is not counted as killed either", async () => {
-    const id = crypto.randomUUID();
-    writeTranscript(id);
-    const gate = Promise.withResolvers<void>();
-    const b = backend({ parents: [PARENT], gate: gate.promise });
-    await forkCommand("conv-replaced-done", id);
-    const outcome = command(id, "conv-replaced-done", () => resume(id, "conv-replaced-done", ""));
-    await pollUntil(() => b.calls.start.length > 0, "the host start");
-    // The newer resume came and went while this one waited: its end is stamped after this one began.
-    h.resumeInFlight.delete(id);
-    h.lastResumeAt.set(id, Date.now() + 1);
-    gate.resolve();
-    expect(await outcome).not.toBe("cancelled");
   }, TIMEOUT);
 
   /** The kill the server sends, through the daemon's own command: kill_session, with the session id the conversation holds when it is sent. */

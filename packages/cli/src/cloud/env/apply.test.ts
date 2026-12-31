@@ -38,6 +38,27 @@ function plan(ledger: ParityLedger): EnvPlan {
 }
 
 describe("applyEnvironment", () => {
+  test("a machine kept for its records: the config, logins and tools of the plan are reported as not carried, with why", async () => {
+    const ledger = new ParityLedger();
+    const setup: string[] = [];
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "apply-records-"));
+    fs.mkdirSync(path.join(root, ".codecast"));
+    fs.writeFileSync(path.join(root, ".codecast", "workspace.toml"), '[host]\npackages = ["ripgrep"]\n');
+    const p = plan(ledger);
+    p.repos[0]!.root = root;
+    await applyEnvironment(ledger, p, {
+      host, cloudId: "i-test", home: "/Users/me", log: () => {}, exists: () => true,
+      readyHome: async () => ({ mirror: "not mirrored", signInsOnly: "it is kept for its records", logins: { pushed: true, skipped: [], envSkipped: [], kept: [], claude: { pushed: true }, shipped: "gh" } }),
+      carryRepo: async (r) => ({ remote: `/home/ubuntu/${r.name.slice(2)}`, tree: r.snapshot.tree, branchesMissing: [] }),
+      carryFolder: async () => ({ remote: "/home/ubuntu/notes" }), projectContext: async () => {}, pushMirror: async () => {},
+      hostSetup: (r) => { setup.push(r.name); return { ok: true, line: "" }; }, probe: () => ({ missing: new Set(), env: new Set() }),
+    });
+    const planned = ledger.all().filter((i) => ["config", "login", "tool", "mcp"].includes(i.area) && !["present"].includes(i.status));
+    expect(planned.length).toBeGreaterThan(3);
+    expect(planned.filter((i) => i.status !== "skipped" || !i.reason)).toEqual([]);
+    expect(setup).toEqual([]);
+  });
+
   test("each item ends with what the host shows, and anything unreported fails", async () => {
     const ledger = new ParityLedger();
     const p = plan(ledger);

@@ -3,6 +3,7 @@
 // the person's own workspace, and the routine rules of their plan hold. Then
 // toolsFor: only the tools the person's Whisk connection allows, and a note
 // for what is missing.
+import { whiskEnc } from "../../credentials.testkit";
 import { describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { allModules as modules } from "../../testModules.testkit";
@@ -15,7 +16,7 @@ import { codecastTools } from "./codecast";
 import { MEMORY_DOC_TITLE } from "./workspace";
 import { connectionNote, MAIL_COMING_NOTE, toolsFor } from "./index";
 import { SEARCH_MAX_PER_TURN } from "./web";
-import { sealWhiskToken, type WhiskAccess } from "../../whisk";
+import { type WhiskAccess } from "../../whisk";
 import { WHISK_PROVIDER } from "../../lib/whisk";
 import { fakeWhisk } from "@platform/assistant/testkit";
 
@@ -470,7 +471,7 @@ const connected = (can = ALL): WhiskAccess => ({ state: "connected", call: fakeW
 
 /** The person's Whisk connection row, as finishConnect stores it. */
 async function connectWhisk(t: Awaited<ReturnType<typeof setup>>["t"], user: Id<"users">, token: string, scopes = EVERY_SCOPE, secret = SECRET) {
-  const token_enc = await sealWhiskToken(token, secret);
+  const token_enc = await whiskEnc(token, secret);
   await t.run((ctx) => ctx.db.insert("app_installations", {
     provider: WHISK_PROVIDER, scope_user_id: user, connected_by: user, access_token_enc: token_enc, account_label: "me@example.com",
     granted_scopes: scopes, config: { mailboxes: "me@example.com" }, created_at: 1, updated_at: 1,

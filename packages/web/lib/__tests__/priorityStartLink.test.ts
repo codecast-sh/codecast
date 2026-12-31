@@ -37,6 +37,12 @@ test("the toast reads the priority's workspace off its detail when the list does
   expect(said).toEqual(["This session isn't on pri-7"]);
 });
 
+test("an orchestrator start the server refused says it is an ordinary private session, never to share it", () => {
+  const verdict = startLinkVerdict({ priority_id: null, is_private: true }, { ...start, orchestrator: true }, "team:t1")!;
+  expect(verdict).toMatch(/pri-7 already has an orchestrator/);
+  expect(verdict).not.toMatch(/share/);
+});
+
 test("a refused link says why: a private session cannot sit on a team priority; anything else names the priority", () => {
   expect(startLinkVerdict({ priority_id: null, is_private: true }, start, "team:t1")).toMatch(/private.*pri-7/);
   expect(startLinkVerdict({ priority_id: null, is_private: false }, start, "team:t1")).toMatch(/isn't on pri-7/);

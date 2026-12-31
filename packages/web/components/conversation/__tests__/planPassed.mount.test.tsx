@@ -102,6 +102,32 @@ for (const style of ["classic", "modern"] as const) {
     hold([planRow]);
     expect(draw(style, false, false).answers()).toHaveLength(0);
   });
+  test(`${style}: a plan with no text to read offers only Request changes`, () => {
+    for (const input of ["{", JSON.stringify({ plan: " " }), "{}"]) {
+      const blank = { ...planRow, tool_calls: [{ ...plan, input }] };
+      hold([blank]);
+      const host = dom.window.document.createElement("div");
+      dom.window.document.body.appendChild(host);
+      const sent: string[] = [];
+      const noop = () => {};
+      act(() => { root = createRoot(host); root.render(
+        <ConvexProvider client={offlineConvexClient()}>
+          <MemoryRouter>
+            <ThemeContext.Provider value={{ theme: "light", toggleTheme: noop, visualStyle: style, setVisualStyle: noop }}>
+              <LiveTailContext.Provider value><PlanModeBlock tool={{ ...plan, input }} conversationId={CONV} messageId="m1" onSendMessage={(c) => sent.push(c)} /></LiveTailContext.Provider>
+            </ThemeContext.Provider>
+          </MemoryRouter>
+        </ConvexProvider>,
+      ); });
+      const labels = [...host.querySelectorAll("button")].map((b) => b.textContent?.trim().replace(/\s*[·(].*$/, ""));
+      expect(labels).toEqual(["Request changes"]);
+      act(() => (host.querySelector("button") as HTMLButtonElement).click());
+      expect(JSON.parse(sent[0]).keys).toEqual(["4"]);
+      act(() => root!.unmount());
+      root = undefined;
+      host.remove();
+    }
+  });
 }
 
 // The condensed feed folds a turn's tools into the row of its last words. A
@@ -111,7 +137,7 @@ test("condensed: a waiting plan stays out of the fold, with its answers on it", 
   const enter = said("m0b", { id: "toolu_enter", name: "EnterPlanMode", input: "{}" }, 0);
   const rows = [talk, enter, planRow] as any[];
   hold(rows);
-  const turns = buildTurnAggregates({ timeline: rows.map((data) => ({ type: "message", data })) as any, messages: rows, userKindOf: () => undefined, messageAuthors: new Map(), hasMoreBelow: false });
+  const turns = buildTurnAggregates({ timeline: rows.map((data) => ({ type: "message", data })) as any, messages: rows, userKindOf: () => undefined, messageAuthors: new Map(), hasMoreBelow: false, passedHeadOf: new Map() });
   expect([...turns.absorbed]).toEqual(["m0b"]);
   expect(turns.receiptOf.get("m0")!.flatMap((e) => e.tools.map((t) => t.name))).toEqual(["Bash", "EnterPlanMode"]);
 

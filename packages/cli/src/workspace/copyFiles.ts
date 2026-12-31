@@ -21,8 +21,9 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { ManifestError } from "./manifest.js";
-import { resolveManifest } from "./resolver.js";
+import { detectProject } from "./detect.js";
+import { ManifestError, parseManifest, readManifestFile } from "./manifest.js";
+import { MANIFEST_REL_PATH, resolveManifest } from "./resolver.js";
 
 /** A copy entry names a file inside the repository and nothing else. */
 export function validateRelativePath(rel: string): void {
@@ -62,17 +63,52 @@ export class InvalidWorkspaceManifest extends Error {
   }
 }
 
+const INVALID_MANIFEST = "invalid workspace manifest; fix .codecast/workspace.toml before copying setup files";
+
 /** The manifest's declared copy list. Throws InvalidWorkspaceManifest for a
  *  manifest that does not parse, and rethrows anything else, so a caller can
  *  tell the two apart. A manifest that declares nothing returns an empty list
  *  — that is a project with nothing to copy, not a broken one. */
-export function manifestCopyEntries(root: string, failMessage = "invalid workspace manifest; fix .codecast/workspace.toml before copying setup files"): string[] {
+export function manifestCopyEntries(root: string, failMessage = INVALID_MANIFEST): string[] {
   try {
     return resolveManifest(root).setup.copy;
   } catch (err) {
     if (!(err instanceof ManifestError)) throw err;
     throw new InvalidWorkspaceManifest(failMessage);
   }
+}
+
+/** The copy entries the project wrote down itself: `[setup] copy` in its workspace manifest, else its .wt-setup-files. None when both are absent and copyFiles only guessed. */
+export function namedCopyEntries(root: string): string[] {
+  const setup = parseManifest(path.join(root, MANIFEST_REL_PATH))?.setup;
+  // A written list is the whole answer, `copy = []` (copy none) included; only a missing key falls to .wt-setup-files.
+  if (setup?.copyWritten) return setup.copy;
+  const named = setup?.copy ?? [];
+  if (named.length) return named;
+  return fs.existsSync(path.join(root, ".wt-setup-files")) ? detectProject(root).setup.copy : [];
+}
+
+/** What a project that declares nothing to copy most likely needs. */
+export const SETUP_COPY_FALLBACK: readonly string[] = [".env", ".env.local", ".env.development", ".env.production"];
+
+/**
+ * The copy list for a route that guesses when a project says nothing. A list the project wrote is never guessed
+ * around, `copy = []` (copy none) included, also when the resolver could not run. Only a missing file or copy key
+ * with nothing resolved gets the usual .env names. A manifest that is there but cannot be read throws
+ * InvalidWorkspaceManifest.
+ */
+export function copyEntriesOrUsual(root: string): string[] {
+  const file = readManifestFile(path.join(root, MANIFEST_REL_PATH));
+  if (file.kind === "unreadable") throw new InvalidWorkspaceManifest(INVALID_MANIFEST);
+  const written = file.kind === "read" && file.manifest.setup.copyWritten ? file.manifest.setup.copy : undefined;
+  let entries: string[];
+  try {
+    entries = manifestCopyEntries(root);
+  } catch (err) {
+    if (err instanceof InvalidWorkspaceManifest) throw err;
+    entries = written ?? [];
+  }
+  return entries.length || written ? entries : [...SETUP_COPY_FALLBACK];
 }
 
 export interface CollectCopyOptions {

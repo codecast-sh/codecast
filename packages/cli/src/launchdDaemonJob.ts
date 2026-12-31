@@ -1,6 +1,7 @@
 // The daemon's launchd job on macOS: whether it is loaded, the pid launchd runs it as, and whether that
 // instance is this process.
 import { execFileAsync, spawnSync } from "./proc.js";
+import { shellEscapeForSh } from "./supervision.js";
 
 export const DAEMON_LAUNCHD_LABEL = "sh.codecast.daemon";
 
@@ -53,4 +54,19 @@ export function isManagedByLaunchd(): boolean {
 }
 export async function isManagedByLaunchdAsync(): Promise<boolean> {
   return (await readLaunchdDaemonJobAsync()).pid === process.pid;
+}
+
+// The detached bootout+bootstrap pair that makes an edited plist take effect:
+// launchd caches the job definition at bootstrap time, so kickstart alone would
+// keep running the old one. bootout kills us (we are the job instance); the same
+// detached shell then bootstraps the rewritten plist. Pure so the wiring is
+// testable without killing a live daemon.
+export function buildLaunchdPlistReloadCommand(uid: number, plistPath: string): string {
+  return `sleep 1; launchctl bootout gui/${uid}/${DAEMON_LAUNCHD_LABEL}; sleep 1; launchctl bootstrap gui/${uid} ${shellEscapeForSh(plistPath)}`;
+}
+
+// A delayed kick must leave a successor started by KeepAlive alone. Only
+// timer self-heal needs an external kill because our own timers have died.
+export function buildLaunchdKickstartCommand(uid: number, force = false): string {
+  return `sleep 1; launchctl kickstart ${force ? "-k " : ""}gui/${uid}/${DAEMON_LAUNCHD_LABEL}`;
 }

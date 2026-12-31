@@ -18,9 +18,11 @@
 // The move itself is read from the one ownership rule (contracts/orgLead
 // ownerOf): a snapshot of who owns each area before the write, and who after.
 
+import { NOBODY, openRoleDoc, readRoleDoc, roleDocToWrite } from "./lib/roleDocs";
 import { internalMutation, mutation } from "./functions";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
+import { internal } from "./_generated/api";
 import { ownerOf, type OwnedWork } from "@codecast/shared/contracts/orgLead";
 import { parseStandingSection, standingLineFor, standingLineFrom, withStandingLines, type StandingLine } from "@codecast/shared/contracts/briefStanding";
 import { applyRunNow } from "./agentTasks";
@@ -28,6 +30,7 @@ import { insertTask } from "./lib/triggerInsert";
 import { ROLE_HANDOFF_TITLE_PREFIX, roleHandoffPrompt, roleHandoffTitle, type HandoffReceiverSpec } from "./lib/orgRoutine";
 import { liveRoleByHandle, rolesInBoundary, requireRole, userCanAdminRole } from "./lib/orgAccess";
 import { mirrorBriefState, performRetireRole, roleForSession } from "./orgRoles";
+import { RELEASE_STALLED_MS, resumeStalledUndos } from "./orgRelease";
 import { writeDocBody } from "./lib/docBody";
 import { getAuthenticatedUserId, reachableRole, tellRole } from "./pendingMessages";
 
@@ -93,15 +96,12 @@ async function areaTitle(ctx: Ctx, a: AreaRef): Promise<{ title: string; short_i
   return { title: row?.title ?? (a.project_id ? "a project" : "a plan"), short_id: row?.short_id ?? null };
 }
 
-async function briefOf(ctx: Ctx, role: any): Promise<{ doc: any | null; content: string }> {
-  const doc = role.brief_doc_id ? await ctx.db.get(role.brief_doc_id) : null;
-  return { doc, content: doc?.content ?? "" };
-}
-
-/** Write a brief's content through the one mirror every brief write uses,
- *  creating the doc when the role has none yet. */
-export async function writeBrief(ctx: Ctx, role: any, content: string, now: number): Promise<void> {
-  const doc = role.brief_doc_id ? await ctx.db.get(role.brief_doc_id) : null;
+/** Rewrite a role's brief for `userId` through the one mirror every brief
+ *  write uses, creating the doc when the role has none yet. Refused, with
+ *  nothing written, for a brief they can't open (lib/roleDocs). */
+export async function writeBrief(ctx: Ctx, userId: Id<"users">, role: any, next: (current: string) => string, now: number): Promise<void> {
+  const doc = await roleDocToWrite(ctx, role, "brief", userId);
+  const content = next(doc?.content ?? "");
   if (doc) {
     // Computed in this transaction from the brief as stored, so no base. A
     // handoff must not fail because someone has the brief open mid-edit:
@@ -142,7 +142,8 @@ export async function beginAreaHandoff(
   if (!mine.length) return null;
   const now = opts.now ?? Date.now();
   const deadline = now + (opts.deadline_ms ?? HANDOFF_DEADLINE_MS);
-  const lines = parseStandingSection((await briefOf(ctx, from)).content);
+  // The lines go into another role's brief, which others read: a brief limited to its owner gives none.
+  const lines = parseStandingSection((await openRoleDoc(ctx, from, "brief", NOBODY))?.content ?? "");
   const byReceiver = new Map<string, { role: any; moves: AreaMove[] }>();
   for (const m of mine) {
     const slot = byReceiver.get(String(m.to._id)) ?? { role: m.to, moves: [] };
@@ -173,9 +174,13 @@ export async function beginAreaHandoff(
       succeeded.push({ ...(m.project_id ? { project_id: m.project_id } : {}), ...(m.plan_id ? { plan_id: m.plan_id } : {}), from_role_id: from._id, from_handle: from.handle, from_name: from.name, at: now, lines: line ? 1 : 0 });
     }
     if (!anyNamed) continue;
-    if (copied.length) await writeBrief(ctx, receiver, withStandingLines((await briefOf(ctx, receiver)).content, copied), now);
+    // The area moves even when the receiver's brief is one this person can't
+    // open; then nothing is copied, and the outgoing role hands over in words.
+    const writable = copied.length > 0 && (await readRoleDoc(ctx, receiver, "brief", userId)).state !== "closed";
+    if (writable) await writeBrief(ctx, userId, receiver, (current) => withStandingLines(current, copied), now);
+    else for (const s of succeeded) if (s.at === now && String(s.from_role_id) === String(from._id)) s.lines = 0;
     await ctx.db.patch(receiver._id, { succeeded, updated_at: now });
-    receivers.push({ role_id: String(receiver._id), handle: receiver.handle, areas: titles, lines: copied.length });
+    receivers.push({ role_id: String(receiver._id), handle: receiver.handle, areas: titles, lines: writable ? copied.length : 0 });
     specs.push({ handle: receiver.handle, areas: titles });
     stored.push({ role_id: receiver._id, handle: receiver.handle, project_ids: mv.flatMap((m) => (m.project_id ? [m.project_id] : [])), plan_ids: mv.flatMap((m) => (m.plan_id ? [m.plan_id] : [])) });
   }
@@ -250,8 +255,10 @@ export async function performHandoffWrite(ctx: Ctx, userId: Id<"users">, args: {
   for (const id of slot?.plan_ids ?? []) areas.push((await ctx.db.get(id))?.title ?? "a plan");
   const day = new Date(now).toISOString().slice(0, 10);
   const heading = `## Handed over from @${from.handle} (${day})${areas.length ? `: ${areas.join(", ")}` : ""}`;
-  const current = (await briefOf(ctx, receiver)).content.replace(/\s+$/, "");
-  await writeBrief(ctx, receiver, `${current}${current ? "\n\n" : ""}${heading}\n${body}`, now);
+  await writeBrief(ctx, userId, receiver, (stored) => {
+    const current = stored.replace(/\s+$/, "");
+    return `${current}${current ? "\n\n" : ""}${heading}\n${body}`;
+  }, now);
   // The receiver's succession rows for these areas now carry when the words came.
   const succeeded = (receiver.succeeded ?? []).map((s: any) => String(s.from_role_id) === String(from._id) && !s.handed_at ? { ...s, handed_at: now } : s);
   await ctx.db.patch(receiver._id, { succeeded, updated_at: now });
@@ -285,19 +292,41 @@ export async function closeHandoff(ctx: Ctx, from: any, how: "done" | "deadline"
   return { how, retired: true };
 }
 
-/** Every handoff past its deadline closes with what was written. */
-export async function sweepCore(ctx: Ctx, now = Date.now()): Promise<{ closed: string[] }> {
-  const closed: string[] = [];
+/** Every handoff past its deadline closes with what was written. Each closes in
+ *  its own transaction, so one role that cannot close never holds back the
+ *  others; it is tried again on the next sweep. A retired role whose release
+ *  stopped part way (orgRelease.ts) goes on from where it was, and so does the
+ *  undo of one. */
+export async function sweepCore(ctx: Ctx, now = Date.now()): Promise<{ due: string[]; resumed: string[] }> {
+  const due: string[] = [];
+  const resumed: string[] = [];
   const roles: any[] = await ctx.db.query("org_roles").collect();
   for (const role of roles) {
+    if (role.releasing && role.releasing.at < now - RELEASE_STALLED_MS) {
+      await ctx.scheduler?.runAfter(0, internal.orgRelease.next, { role_id: role._id });
+      resumed.push(role.short_id);
+    }
     if (!role.handing_over || role.handing_over.deadline > now) continue;
-    await closeHandoff(ctx, role, "deadline", now);
-    closed.push(role.short_id);
+    await ctx.scheduler?.runAfter(0, internal.orgHandoff.closeOverdue, { role_id: role._id });
+    due.push(role.short_id);
   }
-  return { closed };
+  resumed.push(...await resumeStalledUndos(ctx, now));
+  return { due, resumed };
 }
 
-export const sweep = internalMutation({ args: {}, handler: async (ctx) => sweepCore(ctx) });
+export const sweep = internalMutation({ args: {}, handler: async (ctx): Promise<{ due: string[]; resumed: string[] }> => sweepCore(ctx) });
+
+/** Close one handoff the sweep found overdue, unless it closed or moved since. */
+export async function closeOverdueCore(ctx: Ctx, roleId: Id<"org_roles">, now = Date.now()): Promise<{ how: string; retired: boolean } | null> {
+  const role = await ctx.db.get(roleId);
+  if (!role?.handing_over || role.handing_over.deadline > now) return null;
+  return closeHandoff(ctx, role, "deadline", now);
+}
+
+export const closeOverdue = internalMutation({
+  args: { role_id: v.id("org_roles") },
+  handler: async (ctx, { role_id }): Promise<{ how: string; retired: boolean } | null> => closeOverdueCore(ctx, role_id),
+});
 
 export const write = mutation({
   args: { api_token: v.optional(v.string()), from_session: v.optional(v.string()), from_role: v.optional(v.string()), receiver: v.string(), body: v.string() },

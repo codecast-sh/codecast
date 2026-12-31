@@ -32,6 +32,7 @@ import {
   type ArtifactOp,
   type ElementState,
 } from "@codecast/shared/artifacts";
+import { ownFileBlob } from "./lib/storageUrl";
 
 const { vLayer, vPosition } = liveArtifactValidators;
 
@@ -477,7 +478,7 @@ async function stateAtRev(ctx: any, docId: Id<"docs">, rev: number): Promise<Map
   const state = new Map<string, ElementState>();
   let after = 0;
   if (base) {
-    const blob = await ctx.storage.get(base.snapshot);
+    const blob = await ownFileBlob(ctx, base.snapshot);
     if (blob) {
       for (const [k, s] of JSON.parse(await blob.text()) as SnapshotEntry[]) state.set(k, s);
       after = base.rev;

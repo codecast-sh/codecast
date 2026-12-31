@@ -6,8 +6,8 @@
 // Settings (Convex env): CI_POOL_IDLE_MINUTES, the idle window (default 5: a stopped host is ready again ~21s after
 // a start, and on main's push pattern each idle minute costs about $5 a month per host, while only 18% of pushes
 // come within 5 minutes of the last); CI_POOL_ON_DEMAND_HOURS, the on-demand hours a calendar month may use (default
-// 40, $142 at $3.55/h). Every tick adds the on-demand hosts' awake time to ci_pool_usage; once the month's hours
-// are spent no on-demand host starts and an idle one stops at once, so CI waits for spot instead. An on-demand host
+// 40, $142 at $3.55/h; a month in MONTH_ON_DEMAND_HOURS has its own). Every tick adds the on-demand hosts' awake
+// time to ci_pool_usage; once the month's hours are spent no on-demand host starts and an idle one stops at once, so CI waits for spot instead. An on-demand host
 // stops after ON_DEMAND_IDLE_MS whatever the window: at $3.55/h an idle minute costs more than a cold start.
 //
 // Demand: the queue is ci_leases (ciLeases.demand: rows queued by GitHub's push and pull_request webhooks, or held
@@ -19,10 +19,20 @@
 //
 // It acts only when CI_POOL_ENABLED is set, and touches only instances carrying the pool's tag: the backend's AWS
 // user (CAST_MACHINES_AWS_*) may start and stop nothing else (IAM policy cast-machines, StartStopTaggedOnly).
+//
+// Each tick first looks at main itself (watchMain): a push whose webhook was lost or mishandled is queued here within
+// a minute, asleep hosts or not. How each look went is kept on the pool (recordLook); none working for a while alerts
+// (ciUnclaimed.ts checkLooks).
 import { v } from "convex/values";
+import { pushQueue } from "@codecast/shared/contracts/ciQueue";
 import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
+import type { ActionCtx } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
+import { installationRoutingRepoTo } from "./githubApp";
 import { ec2, Ec2Error } from "./lib/castMachineAws";
+import { getInstallationToken } from "./lib/githubAppToken";
+import { GITHUB } from "./lib/githubRest";
 
 export const CI_POOL_TAG = { Key: "codecast-role", Value: "ci-pool" } as const;
 export const CI_POOL_REPOSITORY = "codecast-sh/codecast";
@@ -32,6 +42,10 @@ export const IDLE_MS = 5 * 60_000;
 export const ON_DEMAND_IDLE_MS = 60_000;
 /** On-demand hours a calendar month may use, unless CI_POOL_ON_DEMAND_HOURS says otherwise. */
 export const ON_DEMAND_HOURS = 40;
+/** Months with an allowance of their own. December 2026: spot capacity was short for weeks and the 40 hours were gone
+ *  by the 18th, so 15 more, and 40 more for the last two days, about $195 in all (Ashot, 2026-12-29: "do what you need
+ *  to do" so the release pipeline is never blocked). */
+const MONTH_ON_DEMAND_HOURS: Record<string, number> = { "2026-12": 95 };
 /** A tick counts at most this much awake time (a missed tick is not billed as the whole gap). */
 const MAX_TICK_MS = 2 * 60_000;
 /** An in-progress runner row untouched this long no longer keeps its host busy (a run that died with its host). */
@@ -43,8 +57,13 @@ export const QUEUE_WINDOW_MS = 60 * 60_000;
  * ct-112575), woken before any other type of the same market.
  */
 export const FAST_TYPES = ["c8id.16xlarge"];
-/** Hosts awake at once, whatever the queue: the budget's ceiling (sd-5197: 2 to 4 hosts). */
-export const MAX_AWAKE = 4;
+/**
+ * Hosts awake at once, whatever the queue: every host the pool has, with room for one more. It was 4 (sd-5197) until
+ * six commits waited up to 12 minutes with stopped hosts to spare (2026-12-30; Ashot: "just autoscale up as needed").
+ * A run costs the same on any host and an idle one stops, so more at once buys time, not hours; what bounds the bill
+ * is the month's on-demand hours.
+ */
+export const MAX_AWAKE = 8;
 
 export type PoolHost = {
   id: string;
@@ -62,6 +81,8 @@ export type PoolDemand = {
   queued: number;
   /** Host names with a run in progress. */
   busy: string[];
+  /** Host names that get no job now (ciLeases.benchedHosts). */
+  benched?: string[];
   /** Each host's last runner activity (ms). */
   lastActivity: Record<string, number>;
 };
@@ -72,10 +93,10 @@ export type PoolSettings = {
   onDemand: boolean;
 };
 
-/** The pool's settings out of the deployment's environment. Pure, for tests. */
-export function poolSettings(env: Record<string, string | undefined>, onDemandSecondsThisMonth: number): PoolSettings & { onDemandHours: number } {
+/** The pool's settings for `month` (usageMonth) out of the deployment's environment. Pure, for tests. */
+export function poolSettings(env: Record<string, string | undefined>, onDemandSecondsThisMonth: number, month: string): PoolSettings & { onDemandHours: number } {
   const num = (v: string | undefined, d: number) => (v !== undefined && v.trim() !== "" && Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : d);
-  const onDemandHours = num(env.CI_POOL_ON_DEMAND_HOURS, ON_DEMAND_HOURS);
+  const onDemandHours = num(env.CI_POOL_ON_DEMAND_HOURS, MONTH_ON_DEMAND_HOURS[month] ?? ON_DEMAND_HOURS);
   return { idleMs: num(env.CI_POOL_IDLE_MINUTES, IDLE_MS / 60_000) * 60_000, onDemand: onDemandSecondsThisMonth < onDemandHours * 3600, onDemandHours };
 }
 
@@ -103,8 +124,11 @@ export function planCiPool(hosts: PoolHost[], demand: PoolDemand, now: number, s
   // An on-demand host over the month's hours stops as soon as it is free, whatever is queued: CI waits for spot.
   const spent = free.filter((h) => h.market === "on-demand" && !settings.onDemand && h.state === "running");
   const window = (h: PoolHost) => (h.market === "on-demand" ? Math.min(ON_DEMAND_IDLE_MS, settings.idleMs) : settings.idleMs);
-  const usable = free.filter((h) => !spent.includes(h));
-  const stop = [...spent.map((h) => h.id), ...(demand.queued > usable.length ? [] : usable
+  // A benched host takes no job, so it never stands for a free one: it stops, and a restart is its next chance.
+  const benched = (h: PoolHost) => !!demand.benched?.includes(h.name);
+  const stuck = free.filter((h) => benched(h) && !spent.includes(h) && h.state === "running");
+  const usable = free.filter((h) => !spent.includes(h) && !benched(h));
+  const stop = [...[...spent, ...stuck].map((h) => h.id), ...(demand.queued > usable.length ? [] : usable
     // Keep as many free hosts as there is queued work; stop on-demand first, then the longest idle.
     .filter((h) => h.state === "running" && now - idleSince(h) >= window(h))
     .sort((a, b) => (a.market === "on-demand" ? 0 : 1) - (b.market === "on-demand" ? 0 : 1) || idleSince(a) - idleSince(b))
@@ -115,7 +139,7 @@ export function planCiPool(hosts: PoolHost[], demand: PoolDemand, now: number, s
   const rank = (h: PoolHost) => (h.market === "spot" ? 0 : 1);
   const speed = (h: PoolHost) => (h.type && FAST_TYPES.includes(h.type) ? 0 : 1);
   const candidates = want === 0 ? [] : hosts
-    .filter((h) => h.state === "stopped" && (h.market === "spot" || settings.onDemand))
+    .filter((h) => h.state === "stopped" && !benched(h) && (h.market === "spot" || settings.onDemand))
     .sort((a, b) => rank(a) - rank(b) || speed(a) - speed(b) || a.name.localeCompare(b.name))
     .map((h) => h.id);
   const onDemand = candidates.filter((id) => hosts.find((h) => h.id === id)?.market === "on-demand");
@@ -207,6 +231,19 @@ export const recordPass = internalMutation({
   },
 });
 
+/** Keeps how a look at main went (watchMain), for the alert when none works for a while (ciUnclaimed.ts checkLooks). */
+export const recordLook = internalMutation({
+  args: { error: v.optional(v.string()) },
+  handler: async (ctx, { error }) => {
+    const now = Date.now();
+    const pools = await ctx.db.query("ci_pools").withIndex("by_repository", (q) => q.eq("repository", CI_POOL_REPOSITORY)).take(10);
+    for (const p of pools) {
+      const { error: _was, ...look } = p.look ?? { from: now };
+      await ctx.db.patch(p._id, { look: { ...look, ...(error === undefined ? { ok_at: now } : { error: { text: error.replace(/\s+/g, " ").slice(0, 300), at: now } }) } });
+    }
+  },
+});
+
 /** A pass in words: what it did, then each host as the pass found it, by name. Pure, for tests. */
 export function passText(lines: string[], hosts: PoolHost[], busy: string[]): string {
   const did = hosts.reduce((s, h) => s.replaceAll(h.id, h.name), lines.join("; "));
@@ -215,13 +252,13 @@ export function passText(lines: string[], hosts: PoolHost[], busy: string[]): st
 }
 
 /** One pool lane's queue, as ciLeases.demand returns it. */
-export type LeaseDemand = { repository: string; lane: string; waiting: number; running: number; busy_hosts: string[] };
+export type LeaseDemand = { repository: string; lane: string; waiting: number; running: number; busy_hosts: string[]; benched_hosts?: string[] };
 
 /** The lease queue replaces commit_ci's stand-in for the pool's linux lane; busy hosts from both count. Pure, for tests. */
 export function withLeaseDemand(base: PoolDemand, lanes: LeaseDemand[] | null): PoolDemand {
   const lane = lanes?.find((l) => l.repository === CI_POOL_REPOSITORY && l.lane === "linux");
   if (!lane) return base;
-  return { ...base, queued: lane.waiting, busy: [...new Set([...base.busy, ...lane.busy_hosts])] };
+  return { ...base, queued: lane.waiting, busy: [...new Set([...base.busy, ...lane.busy_hosts])], ...(lane.benched_hosts?.length ? { benched: lane.benched_hosts } : {}) };
 }
 
 /**
@@ -272,12 +309,73 @@ async function missingOk<T>(fn: () => Promise<T>): Promise<T | null> {
   }
 }
 
+/** The pool whose branch the tick watches: the head the last look left it at, and the App installation to look with. */
+export const watched = internalQuery({
+  args: {},
+  handler: async (ctx): Promise<{ team_id: Id<"teams">; branch: string; head: string | null; installation_id: number } | null> => {
+    const pools = await ctx.db.query("ci_pools").withIndex("by_repository", (q) => q.eq("repository", CI_POOL_REPOSITORY)).take(10);
+    for (const p of pools) {
+      const installation = p.team_id ? await installationRoutingRepoTo(ctx, CI_POOL_REPOSITORY, p.team_id) : null;
+      if (installation) return { team_id: p.team_id!, branch: p.branch, head: p.seen_head ?? null, installation_id: installation.installation_id };
+    }
+    return null;
+  },
+});
+
+/** Commits read back from main's tip: as many as a push queues at most (shared QUEUE_CAP). */
+export const WATCH_COMMITS = 50;
+
+/**
+ * Queue what main moved to since the last look, for a push whose webhook never came or queued nothing. The rules are
+ * the webhook's (shared pushQueue), and a commit it queued is left as it stands. A look may span several pushes, so a
+ * tip that takes its landing run's pass leaves the commits below it queued (enqueueCommits `look`). A quiet minute costs one query and one
+ * conditional request, which GitHub answers 304 and does not count against the rate limit; it writes only that the look worked (recordLook).
+ */
+export async function watchMain(ctx: Pick<ActionCtx, "runQuery" | "runMutation">): Promise<{ queued: number }> {
+  const at: { team_id: Id<"teams">; branch: string; head: string | null; installation_id: number } | null = await ctx.runQuery(internal.ciPool.watched, {});
+  if (!at) throw new Error(`${CI_POOL_REPOSITORY} has no registered pool the GitHub App covers`);
+  const { token } = await getInstallationToken(ctx, { installation_id: at.installation_id });
+  const get = async (path: string, accept: string, etag?: string): Promise<Response | null> => {
+    const r = await fetch(`${GITHUB}/repos/${CI_POOL_REPOSITORY}/commits${path}`, { headers: { Authorization: `Bearer ${token}`, Accept: accept, "X-GitHub-Api-Version": "2022-11-28", ...(etag ? { "If-None-Match": `"${etag}"` } : {}) } });
+    if (r.status === 304) return null;
+    if (!r.ok) throw new Error(`GitHub answered ${r.status}: ${(await r.text()).slice(0, 200)}`);
+    return r;
+  };
+  const tip = await get(`/${encodeURIComponent(at.branch)}`, "application/vnd.github.sha", at.head ?? undefined);
+  const head = tip ? (await tip.text()).trim() : at.head;
+  if (!head || head === at.head) return { queued: 0 };
+  const listed = (await (await get(`?sha=${head}&per_page=${WATCH_COMMITS}`, "application/vnd.github+json"))!.json()) as Array<{ sha: string; parents: Array<{ sha: string }> }>;
+  const parents = new Map(listed.map((c) => [c.sha, c.parents[0]?.sha ?? null]));
+  // First parents from the tip down to the last head seen. Not meeting it means main was rewritten, or moved further
+  // than a push queues: then the tip runs alone, with no base, as a forced push's does.
+  const chain: string[] = [];
+  let sha: string | null = head;
+  while (sha && sha !== at.head && parents.has(sha)) {
+    chain.unshift(sha);
+    sha = parents.get(sha)!;
+  }
+  const commits = pushQueue({ before: at.head, after: head, chain, forced: sha !== at.head, parentOf: (s) => parents.get(s) ?? null });
+  const { queued }: { queued: number } = await ctx.runMutation(internal.ciLeases.queueWatched, { team_id: at.team_id, repository: CI_POOL_REPOSITORY, commits });
+  if (queued) console.log(`ci pool: queued ${queued} commit(s) of ${at.branch} at ${head.slice(0, 10)} that no push webhook had queued yet`);
+  return { queued };
+}
+
+/** The longest a tick waits on GitHub before it goes on to wake and stop hosts. */
+const WATCH_MS = 10_000;
+
 export type TickResult = { skipped?: string; hosts?: number; queued?: number; busy?: string[]; started?: string[]; stopped?: string[]; on_demand_hours?: number };
 
 export const tick = internalAction({
   args: {},
   handler: async (ctx): Promise<TickResult> => {
     if (!process.env.CI_POOL_ENABLED) return { skipped: "CI_POOL_ENABLED is not set" };
+    // First, so what it queues wakes a host in this same pass. GitHub failing or hanging never keeps hosts from waking.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer in ${WATCH_MS / 1000}s`)), WATCH_MS); });
+    const error = await Promise.race([watchMain(ctx), late]).then(() => undefined, (e) => (e instanceof Error ? e.message : String(e))).finally(() => clearTimeout(timer));
+    if (error !== undefined) console.warn(`ci pool: looking at main failed: ${error}`);
+    // Nor does failing to record the look.
+    await ctx.runMutation(internal.ciPool.recordLook, { error }).catch((e) => console.warn(`ci pool: recording the look at main failed: ${String(e)}`));
     // An AWS error ends the pass; what it had done and the error are kept before it goes on up.
     const failed = (saw: (error: string) => string) => async (e: unknown): Promise<never> => {
       await ctx.runMutation(internal.ciPool.recordPass, { saw: saw(`the pass failed: ${e instanceof Ec2Error ? e.code : String(e)}`) });
@@ -313,7 +411,7 @@ export const tick = internalAction({
     const onDemandAwake = hosts.filter((h) => h.market === "on-demand" && awake(h)).length;
     if (onDemandAwake) await ctx.runMutation(internal.ciPool.recordOnDemand, { month, awake: onDemandAwake });
     const used = await ctx.runQuery(internal.ciPool.onDemandUsage, { month });
-    const settings = poolSettings(process.env, used);
+    const settings = poolSettings(process.env, used, month);
     const plan = planCiPool(hosts, want, Date.now(), settings);
     const on_demand_hours = Math.round(used / 36) / 100;
     const lines: string[] = [];

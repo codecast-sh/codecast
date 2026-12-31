@@ -4,6 +4,7 @@ import { useStorageImageUrls } from "../hooks/useStorageImageUrl";
 import { messagePreview, type PromptImage } from "../lib/messagePreview";
 import { isRemoteImageSrc } from "../lib/trustedImageOrigins";
 import { ImageLightbox, useImageGallery } from "./ImageGallery";
+import { PictureImg } from "./ClosedPicture";
 import { QuotedText } from "./ReplyQuote";
 
 export function MessagePromptPreview({
@@ -60,7 +61,8 @@ export function MessagePromptPreview({
                 }}
               >
                 {src && !unavailable ? (
-                  <img
+                  <PictureImg
+                    small
                     src={src}
                     alt={`Image ${index + 1}`}
                     loading="lazy"

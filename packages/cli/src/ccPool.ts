@@ -15,6 +15,7 @@
 // fleet moves off it if it was on it.
 
 import * as fs from "fs";
+import { canCarrySessions } from "@codecast/shared/contracts";
 import {
   accountTokenFilePath,
   accountTokenInfo,
@@ -28,15 +29,18 @@ import {
   fleetStatePath,
   fleetStoreDir,
   moveFleetToFallback,
+  putFleetOn,
+  type FleetState,
   profileStoreKeychainService,
   readFleetState,
   readLaunchRecord,
   removeAccountToken,
   storeCredentialFile,
-  useFileStore,
   writeAccountToken,
   writeProfileIndex,
 } from "./ccAccounts.js";
+import { reservationFor } from "./ccProfileFlags.js";
+import { useFileStore } from "./ccKeychain.js";
 import { decryptProviderKeyPayload, encryptProviderKey } from "./providerKeyCrypto.js";
 import { execFileAsync } from "./proc.js";
 import { isRemoteDevice } from "./remote/device.js";
@@ -55,6 +59,8 @@ export interface PoolState {
     email: string;
     name: string;
     contributor_name: string;
+    /** The machine's owner put this account in the pool. */
+    own?: boolean;
     /** Whether this person may not read the sharer's login, and the label that stands for the copy then. */
     hidden?: boolean;
     label?: string;
@@ -109,17 +115,17 @@ function freeName(base: string, shareId: string): string {
   throw new Error(`no free profile name for ${base}`);
 }
 
-/** What the index keeps of how a copy is shown: whether its sharer's login is theirs to hide, and the label then. */
-const poolDisplayMeta = (copy: PoolState["copies"][number]) => ({ ...(copy.hidden !== undefined ? { pool_hidden: copy.hidden } : {}), ...(copy.hidden && copy.label ? { pool_label: copy.label } : {}) });
+/** What the index keeps of whose account a copy is and how it is shown: whether its sharer's login is theirs to hide, and the label then. */
+const poolDisplayMeta = (copy: PoolState["copies"][number]) => ({ ...(copy.own !== undefined ? { pool_own: copy.own } : {}), ...(copy.hidden !== undefined ? { pool_hidden: copy.hidden } : {}), ...(copy.hidden && copy.label ? { pool_label: copy.label } : {}) });
 
 /** A copy already installed takes the server's word on whether its sharer hides the login, so a sharer who turns the
  *  setting on or off reaches the profile without a new token. */
 function refreshPoolDisplay(name: string, copy: PoolState["copies"][number]): void {
   const index = readProfileIndex();
   const meta = index.profiles[name];
-  if (!meta || copy.hidden === undefined) return;
-  const next = { ...meta, pool_contributor: copy.contributor_name, pool_hidden: copy.hidden, ...(copy.hidden && copy.label ? { pool_label: copy.label } : {}) };
-  if (!copy.hidden || !copy.label) delete next.pool_label;
+  if (!meta || (copy.hidden === undefined && copy.own === undefined)) return;
+  const next = { ...meta, pool_contributor: copy.contributor_name, ...poolDisplayMeta(copy) };
+  if (copy.hidden !== undefined && (!copy.hidden || !copy.label)) delete next.pool_label;
   if (JSON.stringify(next) === JSON.stringify(meta)) return;
   index.profiles[name] = next;
   writeProfileIndex(index);
@@ -127,9 +133,13 @@ function refreshPoolDisplay(name: string, copy: PoolState["copies"][number]): vo
 }
 
 /** Keep a pool copy as a token-only profile. The token file's mtime is set to
- *  the holder's store time, so the copy's one-year lifetime is the token's. */
+ *  the holder's store time, so the copy's one-year lifetime is the token's.
+ *  A renewed copy keeps this machine's reservation of it, or its lack of one;
+ *  a new one takes the reservation the machine was set up with. */
 export function installPoolCopy(copy: PoolState["copies"][number], token: string, now = Date.now()): string {
   const name = freeName(installedPoolProfiles().get(copy.share_id) ?? copy.name, copy.share_id);
+  const held = readProfileIndex().profiles[name];
+  const reserved_for = held ? held.reserved_for : reservationFor(copy.email);
   // The token first: an index entry with no token behind it is a profile the
   // fleet could pick and fail to carry.
   writeAccountToken(name, token);
@@ -143,6 +153,7 @@ export function installPoolCopy(copy: PoolState["copies"][number], token: string
     saved_at: now,
     pool_share_id: copy.share_id,
     pool_contributor: copy.contributor_name,
+    ...(reserved_for ? { reserved_for } : {}),
     ...poolDisplayMeta(copy),
   };
   writeProfileIndex(index);
@@ -150,18 +161,29 @@ export function installPoolCopy(copy: PoolState["copies"][number], token: string
   return name;
 }
 
+/** The fleet onto this machine's own profile of the account a leaving copy
+ *  holds, so its sessions stay on that account; null when no own token carries
+ *  it, or that profile is kept for one job. A host's fleet carries only pool copies. */
+async function fleetOntoOwnProfile(leaving: string, now: number): Promise<FleetState | null> {
+  const email = readProfileIndex().profiles[leaving]?.email;
+  const own = email && !isRemoteDevice() ? ownProfileFor(email.trim().toLowerCase()) : undefined;
+  if (!own || !readAccountTokenValue(own) || !canCarrySessions({ ...readProfileIndex().profiles[own], setup_token: accountTokenInfo(own) }, now)) return null;
+  return putFleetOn(own, now).catch(() => null);
+}
+
 /**
  * Move the fleet off a profile that is going away (a pool copy taken back),
- * before its credential is deleted: onto the best other account, else one at
+ * before its credential is deleted: onto this machine's own profile of the
+ * same account, else the best other account, else one at
  * its limit that can still sign in (its sessions park on the limit, which names
- * a reset, not on a sign-in error), else empty the store, so no session keeps
+ * a reset, not on a sign-in error; fleetCandidates says when that is skipped), else empty the store, so no session keeps
  * running on an account this machine may no longer use. Sessions on an emptied
  * store park on auth, which the server's recovery sees. Returns what it did, or
  * null when the fleet was elsewhere.
  */
 export async function vacateFleetStore(name: string, now = Date.now()): Promise<string | null> {
   if (readFleetState()?.profile !== name) return null;
-  const state = await moveFleetToFallback(name, now, { orSpent: true });
+  const state = (await fleetOntoOwnProfile(name, now)) ?? await moveFleetToFallback(name, now, { orSpent: true });
   if (state) return `moved the ${describeFleetWrite(state)}`;
   const dir = fleetStoreDir();
   if (useFileStore()) {

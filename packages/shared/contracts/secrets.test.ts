@@ -218,6 +218,31 @@ describe("env and redaction", () => {
     expect(got).toContain(value.slice(-64));
   });
 
+  test("long values are cut between whole characters, and the pieces cover the text end to end", () => {
+    for (let lead = 0; lead < 4; lead++) {
+      for (let tail = 0; tail < 4; tail++) {
+        const value = "x".repeat(lead) + "🔑a🗝".repeat(2_000) + "y".repeat(tail);
+        const got = redactionValuesOf("key", { value });
+        expect(got.filter((c) => /[\uD800-\uDFFF]/u.test(c))).toEqual([]);
+        let rest = value;
+        while (rest.length > 64) {
+          const piece = got.find((c) => c.length >= 63 && rest.startsWith(c));
+          expect(piece).toBeDefined();
+          rest = rest.slice(piece!.length);
+        }
+        expect(got.some((c) => c.endsWith(rest) && value.endsWith(c))).toBe(true);
+      }
+    }
+  });
+
+  test("a file's JSON string with a cut emoji escape is redacted in the parts around it", () => {
+    const [a, b] = [b64(30, 8), b64(30, 9)];
+    const got = redactionValuesOf("file", { content: `{"k": "${a}\\ud83d${b}"}` });
+    expect(got).toContain(a);
+    expect(got).toContain(b);
+    expect(got.filter((c) => /[\uD800-\uDFFF]/u.test(c))).toEqual([]);
+  });
+
   test("a multi-line key is redacted line by line too, the way a file is", () => {
     const line1 = b64(40, 2);
     const line2 = b64(40, 3);

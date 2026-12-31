@@ -56,12 +56,11 @@ const files = sources(dir).map((abs) => ({ rel: abs.slice(dir.length + 1), src: 
 const count = (rows: string[]) => rows.reduce<Record<string, number>>((o, r) => ({ ...o, [r]: (o[r] ?? 0) + 1 }), {});
 
 describe("every writer of a person's name keeps it from spelling their address while they hide it", () => {
-  test("an insert into users is a bot or a new person who has not hidden anything", () => {
+  test("an insert into users is a bot", () => {
     const found = files.flatMap((f) => [...f.src.matchAll(/\.insert\(\s*["'`]users["'`]/g)].map(() => f.rel));
     expect(count(found)).toEqual({
       "anchors.ts": 1, // a bot (is_bot): no address, never hides one
       "slackSync.ts": 2, // the Slack bridge and a Slack person's shadow user (is_bot): no address
-      "teams.ts": 1, // a new person made by the GitHub org sync: the setting is absent at creation, its name is the GitHub login
     });
   });
 

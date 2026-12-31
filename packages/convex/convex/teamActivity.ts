@@ -1,7 +1,8 @@
 import { internalMutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { canTeamMemberReadSummary, isTeamMember } from "./privacy";
+import { isTeamMember } from "./privacy";
+import { activityEventReader } from "./lib/activityAccess";
 import { personNamer } from "./lib/personNaming";
 
 export const recordTeamActivity = internalMutation({
@@ -85,7 +86,7 @@ export const getTeamActivityFeed = query({
 
     const events: Array<any> = [];
     // One read and one check per session, however many events it has.
-    const readableByConversation = new Map<string, boolean>();
+    const reader = activityEventReader(ctx, authUserId);
     let outOfBudget = false;
     let scanCursor = args.cursor;
     let exhausted = false;
@@ -112,19 +113,10 @@ export const getTeamActivityFeed = query({
         // An event about a session carries its title, which the team may read
         // only while the session is shared with it. Recorded for every session
         // routed to the team, private ones included, so the read decides.
-        if (event.related_conversation_id && event.actor_user_id.toString() !== authUserId.toString()) {
-          const key = String(event.related_conversation_id);
-          let readable = readableByConversation.get(key);
-          if (readable === undefined) {
-            // A read budget: past it the page ends here and the cursor resumes,
-            // so many distinct private sessions cannot pass Convex's read limit.
-            if (readableByConversation.size >= SESSION_CHECKS_PER_CALL) { outOfBudget = true; break; }
-            const conv = await ctx.db.get(event.related_conversation_id);
-            readable = !!conv && (await canTeamMemberReadSummary(ctx, authUserId, conv));
-            readableByConversation.set(key, readable);
-          }
-          if (!readable) continue;
-        }
+        // A read budget: past it the page ends here and the cursor resumes,
+        // so many distinct private sessions cannot pass Convex's read limit.
+        if (reader.needsLookup(event) && reader.sessionsChecked() >= SESSION_CHECKS_PER_CALL) { outOfBudget = true; break; }
+        if (!(await reader.mayRead(event))) continue;
         events.push(event);
         if (events.length >= targetSize) break;
       }

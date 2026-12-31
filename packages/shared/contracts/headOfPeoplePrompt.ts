@@ -83,6 +83,8 @@ export type HeadOfPeoplePromptFacts = {
   team?: string;
   /** The Head of People's proposals still open, oldest first, as facts the reference states. */
   open?: ReadonlyArray<{ short_id: string; title: string; decided: number; total: number; created_at?: number }>;
+  /** What this run's inputs could not give, one line each (contracts/orgInputGaps). */
+  gaps?: readonly string[];
 };
 
 export function headOfPeoplePrompt(facts: HeadOfPeoplePromptFacts): string {
@@ -109,7 +111,7 @@ function headOfPeopleReference(facts: HeadOfPeoplePromptFacts): string {
     `## Reference`,
     ``,
     `Commands:`,
-    `- \`cast org inputs${team} --json\`, \`cast org health${team} --json\`: the company as its records and its activity show it.`,
+    `- \`cast org inputs${team} --json\`, \`cast org health${team} --json\`: the company as its records and its activity show it. The inputs' \`unread\` and \`cut\` name what they do not hold: an empty list there means unknown, never none.`,
     `- \`cast project show <ref>\`: a project and every task in it, which is what the project holds.`,
     `- \`cast plan show pl-N\`, \`cast task show ct-N\`, \`cast read <session>\`: one record or session in full.`,
     `- \`git -C <root> log origin/main --since=90.days --oneline --grep=<its id, or two or three distinctive words of its title>\`: whether a record's work reached main; the inputs' \`git_roots\` name each root.`,
@@ -117,6 +119,7 @@ function headOfPeopleReference(facts: HeadOfPeoplePromptFacts): string {
     `- \`cast org proposals${team}\`: the proposals still open; \`cast org proposal op-N\` shows one with its changes and their numbers. \`cast org revise op-N\` changes one of yours: it amends or removes a change that still waits and adds a new one, which is how a rejected change is replaced; \`--supersedes op-N\` on propose replaces one of yours.`,
     `- \`cast link <id>\`: the link to a session, task, plan or project, for a change's evidence.`,
     ...(facts.open?.length ? [``, `Still open:`, ...facts.open.map((o) => `- ${o.short_id} "${o.title}", ${o.decided} of ${o.total} changes decided${o.created_at ? `, posted ${postedAgo(o.created_at, facts.now ?? Date.now())}` : ""}.`)] : []),
+    ...(facts.gaps?.length ? [``, `Missing from the inputs when this was written:`, ...facts.gaps.map((g) => `- ${g}`)] : []),
     ``,
     `A small proposal:`,
     ``,

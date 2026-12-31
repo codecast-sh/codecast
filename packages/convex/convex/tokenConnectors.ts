@@ -19,6 +19,7 @@
 
 import { v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery } from "./functions";
+import type { ActionCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { internal } from "./_generated/api";
@@ -29,6 +30,9 @@ import {
   type AppId,
 } from "@codecast/shared/contracts";
 import { encryptRefreshToken, decryptRefreshToken } from "./googleOAuth";
+import { connectionPlace } from "./lib/sealedPlaces";
+import { keySource, openOr, sealOr, type KeyCtx, type Place } from "./lib/sealed";
+import { KeyServiceError, orKeyServiceError } from "./lib/keyService";
 import { connectionForWork, connectionRowFor, stillAuthorized } from "./oauthConnectors";
 import { parseWorkspaceKey, workspaceKey } from "./lib/accessKeys";
 import { resumeSourcesOnConnect } from "./lib/sourceHealth";
@@ -77,19 +81,24 @@ export function previousConnectionKey(key: string): string | null {
 }
 
 /** Decrypt what was stored under the deployment's connection key: under `key`, else under the previous one. Every read of such a ciphertext goes through here. */
-export async function decryptUnderConnectionKeys(enc: string, key: string, info: string): Promise<string | null> {
+export async function decryptUnderConnectionKeys(enc: string, info: string): Promise<string | null> {
+  const key = connectionSecretsKey();
+  if (!key) return null;
   const plain = await decryptRefreshToken(enc, key, info);
   if (plain !== null) return plain;
   const previous = previousConnectionKey(key);
   return previous ? await decryptRefreshToken(enc, previous, info) : null;
 }
 
-export function encryptConnectionSecret(plaintext: string, key: string): Promise<string> {
-  return encryptRefreshToken(plaintext, key, TOKEN_CONNECTION_HKDF_INFO);
+/** Whether this deployment can store a credential: with the key service, or with a key of its own. */
+export const canStoreCredentials = (): boolean => keySource() === "kms" || !!connectionSecretsKey();
+
+export async function encryptConnectionSecret(ctx: KeyCtx, plaintext: string, place: Place): Promise<string> {
+  return sealOr(ctx, plaintext, place, () => encryptRefreshToken(plaintext, connectionKey("Token connections"), TOKEN_CONNECTION_HKDF_INFO));
 }
 
-export function decryptConnectionSecret(enc: string, key: string): Promise<string | null> {
-  return decryptUnderConnectionKeys(enc, key, TOKEN_CONNECTION_HKDF_INFO);
+export async function decryptConnectionSecret(enc: string, place: Place): Promise<string | null> {
+  return openOr(enc, place, () => decryptUnderConnectionKeys(enc, TOKEN_CONNECTION_HKDF_INFO));
 }
 
 /**
@@ -280,7 +289,7 @@ export function endpointSupported(provider: string): boolean {
  */
 export async function prepareEndpoint(
   input: EndpointInput | undefined,
-  key: string,
+  encrypt: (plaintext: string) => Promise<string>,
   guard: OutboundGuardOptions = {},
 ): Promise<{ ok: true; enc?: string; endpoint?: ConnectionEndpoint; has?: { base_url: boolean; headers: boolean } } | { ok: false; error: string }> {
   const parsed = parseEndpointInput(input ?? {});
@@ -292,7 +301,7 @@ export async function prepareEndpoint(
   }
   return {
     ok: true,
-    enc: await encryptConnectionSecret(serializeEndpoint(parsed.endpoint), key),
+    enc: await encrypt(serializeEndpoint(parsed.endpoint)),
     endpoint: parsed.endpoint,
     // Which parts are set, kept in the clear so a card can say "set" without decrypting: two booleans, nothing of either.
     has: { base_url: !!parsed.endpoint.base_url, headers: Object.keys(parsed.endpoint.headers ?? {}).length > 0 },
@@ -364,6 +373,14 @@ export const connectWithToken = action({
     })),
   },
   handler: async (ctx, args): Promise<{ ok: boolean; id?: string; label?: string; error?: string }> => {
+    const done = await orKeyServiceError(() => connect(ctx, args));
+    return "ok" in done ? done : { ok: false, error: done.error };
+  },
+});
+
+type ConnectArgs = { provider: string; token: string; config?: Record<string, string>; scope?: string; team?: string; api_token?: string; endpoint?: EndpointInput };
+
+async function connect(ctx: ActionCtx, args: ConnectArgs): Promise<{ ok: boolean; id?: string; label?: string; error?: string }> {
     if (!isTokenConnectorId(args.provider)) return { ok: false, error: "unknown provider" };
     const descriptor = APP_DESCRIPTORS[args.provider as AppId];
     if ((args.endpoint?.base_url?.trim() || Object.keys(args.endpoint?.headers ?? {}).length > 0) && !endpointSupported(args.provider)) {
@@ -398,8 +415,9 @@ export const connectWithToken = action({
       });
       return stored.ok ? { ok: true, id: stored.id, label: account.label } : stored;
     }
-    const key = connectionSecretsKey();
-    if (!key) return { ok: false, error: TOKEN_CONNECTIONS_NOT_CONFIGURED };
+    if (!canStoreCredentials()) return { ok: false, error: TOKEN_CONNECTIONS_NOT_CONFIGURED };
+    const holder = scope === "team" ? { team_id: me.team_id } : { scope_user_id: me.user_id };
+    const provider = args.provider;
 
     const token = parseToken(args.token);
     if (!token.ok) return token;
@@ -409,7 +427,7 @@ export const connectWithToken = action({
     if (descriptor.endpoint?.required && !args.endpoint?.base_url?.trim()) {
       return { ok: false, error: `${descriptor.name} needs the address it is opened at (${descriptor.endpoint.placeholder})` };
     }
-    const endpoint = await prepareEndpoint(args.endpoint, key);
+    const endpoint = await prepareEndpoint(args.endpoint, (plain) => encryptConnectionSecret(ctx, plain, connectionPlace(provider, holder, "endpoint_enc")));
     if (!endpoint.ok) return endpoint;
     const account = args.provider === "kaneo"
       ? await validateKaneoKey({ token: token.token, endpoint: endpoint.endpoint })
@@ -420,7 +438,7 @@ export const connectWithToken = action({
       provider: args.provider,
       user_id: String(me.user_id),
       team_id: scope === "team" ? String(me.team_id) : undefined,
-      access_token_enc: await encryptConnectionSecret(token.token, key),
+      access_token_enc: await encryptConnectionSecret(ctx, token.token, connectionPlace(provider, holder, "access_token_enc")),
       endpoint_enc: endpoint.enc,
       endpoint_has: endpoint.has,
       config: parsed.config,
@@ -428,8 +446,7 @@ export const connectWithToken = action({
       account_id: account.account_id,
     });
     return stored.ok ? { ok: true, id: stored.id, label: account.label } : stored;
-  },
-});
+}
 
 export type ConnectTarget = { user_id: Id<"users">; team_id?: Id<"teams">; error?: string };
 
@@ -596,6 +613,8 @@ export const tokenConnectionRow = internalQuery({
     if (!row) return null;
     return {
       provider: row.provider,
+      team_id: row.team_id,
+      scope_user_id: row.scope_user_id,
       access_token_enc: row.access_token_enc,
       endpoint_enc: row.endpoint_enc,
       config: (row.config ?? {}) as TokenConfig,
@@ -626,15 +645,24 @@ export async function readTokenCredential(ctx: { runQuery: (...a: any[]) => Prom
   if (row.access_token_enc === SIGNED_CONNECTION && APP_DESCRIPTORS[row.provider as AppId].tokenOptional) {
     return { ok: true, provider: row.provider, token: "", config: row.config };
   }
-  const key = connectionSecretsKey();
-  if (!key) return { ok: false, error: TOKEN_CONNECTIONS_NOT_CONFIGURED };
-  const token = await decryptConnectionSecret(row.access_token_enc, key);
-  const name = APP_DESCRIPTORS[row.provider as AppId].name;
+  if (!canStoreCredentials()) return { ok: false, error: TOKEN_CONNECTIONS_NOT_CONFIGURED };
+  try {
+    return await openCredential(row, row.provider);
+  } catch (error) {
+    // No answer from the key service says nothing about the token: a retry later, never "reconnect".
+    if (error instanceof KeyServiceError) return { ok: false, error: error.message };
+    throw error;
+  }
+}
+
+async function openCredential(row: any, provider: TokenConnectorId): Promise<TokenCredential> {
+  const token = await decryptConnectionSecret(row.access_token_enc, connectionPlace(provider, row, "access_token_enc"));
+  const name = APP_DESCRIPTORS[provider as AppId].name;
   if (!token) {
     return { ok: false, error: `${name} token undecryptable (${CONNECTION_SECRETS_KEY_ENV} rotated?): reconnect ${name}` };
   }
-  if (!row.endpoint_enc) return { ok: true, provider: row.provider, token, config: row.config };
-  const plain = await decryptConnectionSecret(row.endpoint_enc, key);
+  if (!row.endpoint_enc) return { ok: true, provider, token, config: row.config };
+  const plain = await decryptConnectionSecret(row.endpoint_enc, connectionPlace(provider, row, "endpoint_enc"));
   // An endpoint that cannot be read is never dropped: the token would then be
   // sent to the provider's default host, which is not where the person pointed it.
   if (!plain) {
@@ -642,7 +670,7 @@ export async function readTokenCredential(ctx: { runQuery: (...a: any[]) => Prom
   }
   const endpoint = parseStoredEndpoint(plain);
   if (!endpoint) return { ok: false, error: `${name} stored endpoint is invalid: reconnect ${name}` };
-  return { ok: true, provider: row.provider, token, config: row.config, endpoint };
+  return { ok: true, provider, token, config: row.config, endpoint };
 }
 
 /**

@@ -3,6 +3,7 @@
 // internal calls run the real handlers over one fake db.
 import { afterEach, beforeEach } from "bun:test";
 import { getFunctionName } from "convex/server";
+import { makeFakeDb } from "./testDb";
 
 export const REPO = "union-ai/union-mobile";
 export const HEAD = "a".repeat(40);
@@ -12,6 +13,8 @@ type Route = { method: string; match: RegExp; reply: (url: string, body: any) =>
 /** The mocked GitHub's state: its routes, the requests it saw, the statuses it shows on the head (newest first), and the head's diff. */
 export const gh = {
   routes: [] as Route[],
+  /** How GitHub says the pull request stands on merging. */
+  mergeState: "CLEAN",
   calls: [] as Array<{ method: string; url: string; body: any; auth?: string }>,
   shown: [] as Array<{ context: string; state: string; description: string }>,
   diff: "",
@@ -22,6 +25,7 @@ export function useMockedGitHub() {
   const realFetch = globalThis.fetch;
   beforeEach(() => {
     gh.routes = [];
+    gh.mergeState = "CLEAN";
     gh.calls = [];
     globalThis.fetch = (async (input: any, init: any = {}) => {
       const url = String(input);
@@ -64,6 +68,7 @@ export function github(opts: { judges?: string } = {}) {
     { method: "GET", match: /\/contents\/outreach\/line\/change\/mechanism\.md/, reply: () => ({ text: MECHANISM_TEXT }) },
     { method: "GET", match: /\/pulls\/7\/commits/, reply: () => ({ json: [{ commit: { message: "Edit land\n\nRequested-by: Samvit" } }] }) },
     { method: "POST", match: /\/graphql$/, reply: (_u, body) => {
+      if (String(body.query).includes("mergeStateStatus")) return { json: { data: { repository: { pullRequest: { id: "PR_7", mergeStateStatus: gh.mergeState, viewerCanMergeAsAdmin: true, headRefOid: HEAD } } } } };
       const data: any = {};
       for (const [k, e] of Object.entries(body.variables)) {
         if (!k.startsWith("e")) continue;
@@ -81,6 +86,11 @@ export function github(opts: { judges?: string } = {}) {
 }
 
 export const installation = { _id: "inst1", installation_id: 42, account_login: "union-ai", repository_selection: "all", team_id: "team1", approval_gate: [{ repository: REPO, judges_path: "outreach/line/change/judges.txt", mode: "shadow" }] };
+
+/** The accounts the suites' runs are on ("agent", "host"), members of the installation's team as a run's account is. */
+export const runAccounts = ["agent", "host"].map((id) => ({ _id: `m_${id}`, team_id: "team1", user_id: id, role: "member", joined_at: 1 }));
+/** A fake db whose runs' accounts work on the repository. */
+export const approvalDb = (tables: Record<string, any[]>) => makeFakeDb({ ...tables, team_memberships: [...(tables.team_memberships ?? []), ...runAccounts] });
 
 /** An action ctx whose internal calls run the real handlers over one fake db. */
 export function actionCtx(db: any, permissions: Record<string, string> = { statuses: "write", contents: "write" }) {
@@ -101,6 +111,7 @@ export function actionCtx(db: any, permissions: Record<string, string> = { statu
       const name = getFunctionName(ref);
       const mod: any = await import("./changeApprovals");
       if (name === "changeApprovals:settle") return mod.settle._handler(mutCtx, args);
+      if (name.startsWith("changeMerges:")) return (await import("./changeMerges") as any)[name.slice("changeMerges:".length)]._handler(mutCtx, args);
       if (name === "changeApprovals:noteUnposted") return mod.noteUnposted._handler(mutCtx, args);
       if (name === "changeApprovals:claimAutomaticReview") return mod.claimAutomaticReview._handler(mutCtx, args);
       if (name.startsWith("modelCalls:")) return (await import("./modelCalls") as any)[name.slice("modelCalls:".length)]._handler(mutCtx, args);
@@ -108,6 +119,7 @@ export function actionCtx(db: any, permissions: Record<string, string> = { statu
     },
     runAction: async (ref: any, args: any) => {
       const name = getFunctionName(ref);
+      if (name === "githubApi:pullRequestMergeability") return ((await import("./githubApi")).pullRequestMergeability as any)._handler({} as any, args);
       if (name === "githubApi:mergePullRequest") return ((await import("./githubApi")).mergePullRequest as any)._handler({} as any, args);
       throw new Error(`unexpected action ${name}`);
     },

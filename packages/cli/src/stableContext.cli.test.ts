@@ -43,6 +43,7 @@ function runCli(
         ...env,
         HOME: home,
         CODECAST_DIR: path.join(home, ".codecast"),
+        CODECAST_NO_AUTOSTART: "1",
         NO_COLOR: "1",
         ...extraEnv,
       },

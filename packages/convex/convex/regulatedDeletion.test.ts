@@ -172,6 +172,19 @@ describe("coverage map", () => {
     expect(callPlan().children!.some((n) => n.table === "priority_pass_runs" && n.field === "transcript_id")).toBe(true);
   });
 
+  test("the texts of a plan (plan_versions) go with the session, the doc and the plan, and with a whole team", () => {
+    // A session's own versions (lib/conversationRows, so the ordinary session delete reaches them too).
+    expect(CONVERSATION_ROW_TABLES.some(([t, index]) => t === "plan_versions" && index === "by_conversation_called")).toBe(true);
+    // The rows of a team's docs and plans, whichever of the two the delete reaches first.
+    const steps = teamDeletionSteps();
+    for (const [table, field] of [["docs", "doc_id"], ["plans", "plan_id"]] as const) {
+      for (const by of ["by_team_id", "by_workspace"]) {
+        const step = steps.find((n) => n.table === table && n.index === by)!;
+        expect({ table, by, reached: step.children!.some((c) => c.table === "plan_versions" && c.field === field) }).toEqual({ table, by, reached: true });
+      }
+    }
+  });
+
   test("a retired table whose rows were never purged stays defined and deleted with its workspace", () => {
     // priority_rechecks (pl-1199): milestones went, its rows did not.
     expect(tables.priority_rechecks).toBeDefined();
@@ -292,6 +305,17 @@ describe("whole-team destroy", () => {
       });
       seeded.push({ table: "conversations", id: String(conv) });
     }
+    // A token can connect before the person takes a seat. Only the destroyed team's grant should be revoked.
+    const room_key = "channel:prewarm";
+    const otherGrant = await t.run(async (ctx: any) => {
+      await ctx.db.insert("call_media_grants", { team_id: teamA, user_id: member, room_key });
+      return ctx.db.insert("call_media_grants", { team_id: teamB, user_id: admin, room_key: "channel:other" });
+    });
+    // A synced task's tracker fields go with the task, by an explicit row so a plan that forgets the table fails here.
+    await t.run(async (ctx: any) => {
+      const task = await row(ctx, "tasks", { team_id: teamA }, new Map());
+      seeded.push({ table: "tasks", id: String(task) }, { table: "task_tracker_fields", id: String(await row(ctx, "task_tracker_fields", { task_id: task }, new Map())) });
+    });
     // Another regulated team's session, which must survive.
     const other = await conversation(t, admin, teamB);
 
@@ -309,6 +333,10 @@ describe("whole-team destroy", () => {
     expect(await left(t, seeded)).toEqual([]);
     expect(await t.run((ctx: any) => ctx.db.get(teamA))).toBeNull();
     expect(d.counts.messages).toBeGreaterThanOrEqual(bulk * perConv);
+    expect(await t.run((ctx: any) => ctx.db.query("call_media_grants").collect())).toMatchObject([{ _id: otherGrant }]);
+    const jobs = await t.run((ctx: any) => ctx.db.system.query("_scheduled_functions").collect());
+    expect(jobs.filter((j: any) => j.name.endsWith("putOutMember")).map((j: any) => j.args[0]))
+      .toContainEqual({ user_id: member, room_key, tail: 0 });
     expect(await t.run((ctx: any) => ctx.db.get(other))).not.toBeNull();
     // The request was logged while the team was still live.
     const log = await t.run((ctx: any) => ctx.db.query("access_log").withIndex("by_team_at", (q: any) => q.eq("team_id", teamA)).collect());

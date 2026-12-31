@@ -1,0 +1,26 @@
+{
+  "name": "priority-pass run-by-their-sessions-any-status",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:run-by-their-sessions-any-status"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "priority-pass:run-by-their-sessions-any-status",
+    "title": "priority-pass run-by-their-sessions-any-status"
+  },
+  "asOf": "2026-11-24T15:00:00.000Z",
+  "trigger": {
+    "type": "priority-pass"
+  },
+  "meta": {
+    "surface": "priority-pass",
+    "visibility": "public",
+    "snapshot": "fixtures/priority-pass/run-by-their-sessions-any-status.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "fb332789-6e82-44cc-9e0b-5f75c49bdbaf",
+  "createdAt": "2026-12-29T21:39:10.184Z"
+}

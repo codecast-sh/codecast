@@ -9,7 +9,7 @@ import type { QueueCommit } from "@codecast/shared/contracts/deployTargets";
 import type { DeployReach } from "@codecast/shared/contracts/deployReach";
 import { assemble, findChange, withReach, type AssembledChange, type ChangePullRequest, type ChangeTarget } from "../assemble";
 import { changeLifecycle } from "../lifecycle";
-import { changeAction, isParked } from "../rows";
+import { attentionTone, changeAction, groupChanges, isParked } from "../rows";
 import type { RepoChange } from "../../../hooks/useRepoChanges";
 
 const now = 1_790_000_000_000;
@@ -105,7 +105,8 @@ describe("assemble", () => {
       "branch:remote-only": "check: not checked (muted)",
       "commit:d15ec7d15ec7": "check: red on main (red)",
       "pass:mac-1:/Users/ashot/code/app": "work: between turns (muted)",
-      "pr:90": "land: landed (green)",
+      // Merged, and its reach not laid on yet: on main, never landed for good.
+      "pr:90": "deploy: on main (muted)",
       "pr:91": "check: closed (dim)",
     });
   });
@@ -196,6 +197,17 @@ describe("assemble, a branch after its pull request merged", () => {
     const word = (n: number) => changeLifecycle(got.find((c) => c.refs.pr === n)!.facts).now.word;
     expect([word(81), word(82), word(83)]).toEqual(["draft", "landing", "needs review"]);
   });
+});
+
+test("a change someone reverted is over: it asks for nobody and is on its way nowhere", () => {
+  const landed = { vehicle: { kind: "commit", sha: "f00dfeed" }, land: { state: "landed", sha: "f00dfeed", at: now }, reverted: { at: now, sha: "abcdef1234" }, reach_read: "read" } as const;
+  const target = { target: "web", state: "live", deploy: null, now: null };
+  for (const reach of [null, { state: "live", sha: "f00dfeed", targets: [target] }]) {
+    const row = { key: "x", lifecycle: changeLifecycle({ ...landed, reach } as any), updated_at: now, reach_ref: "acme/app@f00dfeed" };
+    expect(row.lifecycle.now.word).toBe("reverted");
+    expect(groupChanges([row], now).map((g) => g.id)).toEqual(["closed"]);
+    expect(attentionTone(row)).toBeUndefined();
+  }
 });
 
 describe("the grid's Parked group, for what nothing is moving", () => {

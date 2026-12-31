@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type CSSProperties } from "react";
+import { useDocumentVisible } from "@/hooks/useDocumentVisible";
 import { useWatchEffect } from "@/hooks/useWatchEffect";
 import { Section } from "./kit";
 import { BAD, DIM, GOOD, LINE, MUTED, PERSON, TEXT, at, tint, usePlayOnView, useStepClock, useStill } from "./base";
@@ -130,12 +131,13 @@ function OneDoor() {
   const still = useStill();
   const [door, setDoor] = useState<Door>(() => initialDoor());
   const [touched, setTouched] = useState(false);
+  const visible = useDocumentVisible();
 
   useWatchEffect(() => {
-    if (still || !playing) return;
+    if (still || !playing || !visible) return;
     const t = setTimeout(() => setDoor(stepDoor), durationOf(door));
     return () => clearTimeout(t);
-  }, [door, still, playing]);
+  }, [door, still, playing, visible]);
 
   const view = still && !touched ? FINAL : door;
   const sig = SIGS[view.sig];

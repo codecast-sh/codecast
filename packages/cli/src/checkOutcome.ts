@@ -26,7 +26,7 @@ export type FailureKind = "no-room" | "heap" | "no-tsc" | "no-node" | "no-bun" |
 /** The pass an ask stopped waiting on, as the watcher's state read then: what a later stop must find unchanged. */
 export type GivenUp = { pid: number; startedAt: number; passStartedAt?: number; askedAt?: number; at: number };
 export type ShortHere = { needBytes: number; roomBytes: number; wholeBytes: number };
-export type FailureDetail = { /** no-room: what the program needs, what this machine could give it now with every watcher stopped, and the most it ever could (shortHere). */ short?: ShortHere; /** wait-elapsed on a tsc watcher. */ gaveUp?: GivenUp; /** wait-elapsed before it was asked: the ask's time here ran out on others. */ unasked?: true; log?: string; command?: string; pid?: number; pgid?: number; lock?: string; /** busy: who held the watchers its queue waited on (liveWords). */ live?: string; /** no-room: the program is bigger than this whole machine. */ never?: boolean; /** no-base. */ noBase?: MissingBase };
+export type FailureDetail = { /** no-room: what the program needs, what this machine could give it now with every watcher stopped, and the most it ever could (shortHere). */ short?: ShortHere; /** wait-elapsed on a tsc watcher. */ gaveUp?: GivenUp; /** wait-elapsed before it was asked: the ask's time here ran out on others. */ unasked?: true; log?: string; command?: string; pid?: number; pgid?: number; lock?: string; /** busy: who held the watchers its queue waited on (liveWords). */ live?: string; /** no-room: the program is bigger than this whole machine. */ never?: boolean; /** no-base. */ noBase?: MissingBase; /** no-bun: the bun the tree pins, not one the machine should have. */ pinned?: true };
 
 export class CheckFailure extends Error {
   constructor(message: string, readonly kind: FailureKind, readonly detail: FailureDetail = {}) {
@@ -167,6 +167,7 @@ function hintFor(kind: HintKind, projects: string[], details: FailureDetail[], e
     case "no-node":
       return `${installNodeWords()}, or put the folder holding node on the PATH codecast's daemon runs with, then run \`cast check ${names}\`: tsc runs on node, and this machine has none where a watcher looks`;
     case "no-bun":
+      if (detail.pinned) return `check that this machine reaches registry.npmjs.org and that .codecast/check.toml's [bun] table is right, then run \`cast check ${names}\` again: cast fetches the bun this tree pins, whatever bun the machine has`;
       return `install bun 1.4.4 or newer (\`bun upgrade\`), or point CAST_CHECK_BUN at one, then run \`cast check ${names}\`: this tree sets checker = "bun" in .codecast/check.toml`;
     case "died":
       return `run \`cast check ${names}\` again to start a new watcher${one && detail.log ? `; if it dies again, read ${detail.log}` : ""}`;

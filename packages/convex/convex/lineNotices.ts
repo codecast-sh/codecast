@@ -8,10 +8,12 @@
 // the notices name the line as the sender, and the owner hears about their own
 // line like anyone else.
 
+import { userMayRead } from "./lib/decisionAccess";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { resolveAssigneeToUserId, roleAssigneeOf } from "./tasks";
 import { roleRunner } from "./lib/seatPlace";
+import { changeEntity, changeOfRun, changeWords, readersOf } from "./lib/changeNotice";
 
 const LINE_SENDER = "The flow";
 
@@ -39,7 +41,7 @@ export async function causePeople(ctx: any, task: any): Promise<Id<"users">[]> {
 
 const label = (task: any) => `${task.short_id}: ${task.title ?? ""}`.trim();
 
-async function emit(ctx: any, type: "card_waiting" | "change_shipped" | "cause_reopened", task: any, recipients: Id<"users">[], message: string, link?: string) {
+async function emit(ctx: any, type: "card_waiting" | "change_shipped" | "cause_reopened", task: any, recipients: Id<"users">[], message: string, opens: { link?: string; entity_type?: "change"; entity_id?: string } = {}) {
   if (recipients.length === 0) return;
   await ctx.runMutation(internal.notificationRouter.emit, {
     event_type: type,
@@ -47,20 +49,24 @@ async function emit(ctx: any, type: "card_waiting" | "change_shipped" | "cause_r
     entity_type: "task",
     entity_id: String(task._id),
     message,
-    ...(link ? { link } : {}),
+    ...opens,
     recipient_ids: recipients,
   });
 }
 
 /**
  * A card's decision waits on a person (LE11): the person holding it. The
- * notice leads with the card's headline, which says what the change does; a
- * cause's own title can be a long statement of what was observed.
+ * notice names the change the run is an attempt at. With no record of one it
+ * leads with the card's headline, which says what the change does; a cause's
+ * own title can be a long statement of what was observed. It opens the card
+ * either way: that is what waits, and settleCardWaiting finds it by it.
  */
-export async function noticeCardWaiting(ctx: any, task: any, holderUserId: Id<"users">, decisionShortId?: string, headline?: string) {
-  const what = headline?.trim() ? `${headline.trim()} (${task.short_id})` : label(task);
+export async function noticeCardWaiting(ctx: any, task: any, holderUserId: Id<"users">, decisionShortId?: string, headline?: string, run?: { change_id?: Id<"code_changes"> }) {
+  const change = await changeOfRun(ctx, run);
+  const named = change && (await readersOf(ctx, change, [holderUserId])).readers.length > 0;
+  const what = named ? changeWords(change) : headline?.trim() ? `${headline.trim()} (${task.short_id})` : label(task);
   await emit(ctx, "card_waiting", task, [holderUserId], `has a change card waiting on your answer: ${what}`,
-    decisionShortId ? cardLink(decisionShortId) : undefined);
+    decisionShortId ? { link: cardLink(decisionShortId) } : {});
 }
 
 const cardLink = (decisionShortId: string) => `/decisions/${decisionShortId}`;
@@ -89,17 +95,27 @@ export async function settleCardWaiting(ctx: any, decision: { short_id?: string;
 }
 
 /**
- * The line landed the change for a cause (LE12). Like a waiting card, the
- * notice names the change by its card's headline and opens that card, which
- * shows what shipped; a run with no card opens its own report.
+ * The line landed the change for a cause (LE12): the notice names the change
+ * and opens it. With no record of one, or for someone who may not read it, it
+ * names the change by its card's headline and opens that card. Whoever may not read
+ * the card either hears that the change for the task shipped, and a run with no
+ * card opens its own report.
  */
-export async function noticeChangeShipped(ctx: any, task: any, run: { _id: unknown; gate_decision_id?: Id<"session_decisions"> }, watchUntil?: number) {
+export async function noticeChangeShipped(ctx: any, task: any, run: { _id: unknown; change_id?: Id<"code_changes">; gate_decision_id?: Id<"session_decisions"> }, watchUntil?: number) {
+  const people = await causePeople(ctx, task);
+  const change = await changeOfRun(ctx, run);
+  const { readers, others } = change ? await readersOf(ctx, change, people) : { readers: [], others: people };
   const card = run.gate_decision_id ? await ctx.db.get(run.gate_decision_id) : null;
   const headline = typeof card?.card?.headline === "string" ? card.card.headline.trim() : "";
-  const what = headline ? `${headline} (${task.short_id})` : `the change for ${label(task)}`;
+  const reads = new Set<string>();
+  for (const person of card ? others : []) if (await userMayRead(ctx, person, card)) reads.add(String(person));
   const watch = watchUntil ? `, watching until ${new Date(watchUntil).toISOString().slice(0, 10)}` : "";
-  await emit(ctx, "change_shipped", task, await causePeople(ctx, task), `shipped ${what}${watch}`,
-    card?.short_id ? cardLink(card.short_id) : `/workflows/runs/${run._id}`);
+  if (change) await emit(ctx, "change_shipped", task, readers, `shipped ${changeWords(change)}${watch}`, changeEntity(change));
+  const report = { link: `/workflows/runs/${run._id}` };
+  const plain = `shipped the change for ${label(task)}${watch}`;
+  const mine = others.filter((p) => reads.has(String(p)));
+  await emit(ctx, "change_shipped", task, mine, headline ? `shipped ${headline} (${task.short_id})${watch}` : plain, card?.short_id ? { link: cardLink(card.short_id) } : report);
+  await emit(ctx, "change_shipped", task, others.filter((p) => !reads.has(String(p))), plain, report);
 }
 
 /** A signal came back while the cause was in watch (LE12). */

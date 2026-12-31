@@ -191,11 +191,11 @@ describe("incident replays: the shipped change flow on real git and the real sta
     expect(s.briefs()).toEqual([]);
     expect(w.calls()).toEqual(["flow pr", "flow ci", "flow verdicts", "flow merge", "flow await-deploy"]);
 
-    // Merge: the step ran once, in the station's scratch tree, never in the checkout; that tree is the change on
+    // Merge: the step ran once, in the station's land place, never in the checkout; that tree is the change on
     // origin's main, holding someone else's landed change and none of the checkout's uncommitted work.
     const ran = fs.readFileSync(step("step-cwd"), "utf-8").trim();
     expect(ran).not.toBe(fs.realpathSync(w.work));
-    expect(ran.startsWith(path.join(fs.realpathSync(w.work), ".codecast", "worktrees", "merge-scratch-"))).toBe(true);
+    expect(ran.startsWith(path.join(fs.realpathSync(w.work), ".codecast", "worktrees", "land-place-"))).toBe(true);
     const deployedAt = fs.readFileSync(step("step-head"), "utf-8").trim();
     expect(git(w.work, "merge-base", "--is-ancestor", theirs, deployedAt)).toBe("");
     expect(git(w.work, "show", `${deployedAt}:api/route.ts`)).toBe("export const route = 2;");

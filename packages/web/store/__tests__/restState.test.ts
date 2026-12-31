@@ -327,3 +327,14 @@ describe("orderSections with rest sections", () => {
       .toEqual(["n"]);
   });
 });
+
+it("keeps the classifier, pin and question in order through the web adapter", () => {
+  const watcher = mk("watcher", {
+    agent_status: "waiting", thread_state_status: "blocked", thread_state: "Waiting for memory",
+    thread_state_at: BASE + 5, settle_verdict_at: BASE + 10, settle_verdict: "machine_wait", armed_trigger_kind: "once",
+  });
+  expect(sessionRestState(watcher)).toBe("dormant");
+  expect(sessionRestState({ ...watcher, thread_state_at: BASE + 20 })).toBe("needs_input");
+  expect(sessionRestState({ ...watcher, thread_state_status: "dormant", settle_verdict: "needs_input",
+    settle_ask: { need: "decision", text: "Which date should I book?" } })).toBe("needs_input");
+});

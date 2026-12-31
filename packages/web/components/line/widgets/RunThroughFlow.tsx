@@ -7,7 +7,6 @@
 // to it. While a run is in flight, or once one has ended, the chip says where
 // the change is and the panel shows that run, with the person's part in it.
 import { createContext, useContext, useMemo, useState } from "react";
-import Link from "next/link";
 import { Rocket, X } from "lucide-react";
 import { useWorkspaceFeature } from "../../../lib/teamFeatures";
 import { useInboxStore } from "../../../store/inboxStore";
@@ -28,12 +27,12 @@ import { approvalOf, approvalWords, shipConfirms } from "../../../lib/ship/appro
 import { landedSha, reachShip, reachTargets } from "../../../lib/ship/sessionShip";
 import { useDeployReachRead, type DeployReachRow } from "../../../hooks/useDeployReach";
 import { shipLedgerFor } from "../../consequential/shipLedger";
-import { runThroughMessage, type Press } from "../../../lib/line/flowMessages";
+import type { Press } from "../../../lib/line/flowMessages";
 import { formatElapsed } from "../../../lib/taskLine";
 import { editedSince, fixRounds } from "../../../lib/ship/newEdits";
 import { SwitchReview } from "../../consequential/ConsequentialSwitch";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { Popover, PopoverContent, PopoverTrigger } from "../../ui/popover";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "../../ui/sheet";
 import { BELOW_SM } from "../../../hooks/useIsPhone";
@@ -42,10 +41,19 @@ import { JourneyView } from "../../ship/Journey";
 import { HEADER_CHIP } from "../../../lib/headerChip";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { useJourneyViewer } from "../../../hooks/useJourneyViewer";
-import { usePressApproval } from "../../../hooks/usePressApproval";
+import { useShipChoice } from "../../../hooks/useShipChoice";
+import { useShipPress } from "../../../hooks/useShipPress";
 import { usePress, useSettled, useShipAgain } from "../../../hooks/useShipAgain";
 import { judgedFileWords } from "../../../lib/ship/judgedEdits";
+import { ChangeReads } from "../../changes/ChangeReads";
+import { SessionChanges } from "../../ship/SessionChanges";
+import { ShipPanelSubject } from "../../ship/RunSubject";
+import { useSessionChangeChip } from "../../../hooks/useSessionChangeChip";
+import { ShipChangePick, ShipRefused } from "./ShipChange";
 import "../../ship/ship.css";
+
+/** A change as a press names it. */
+type ShipsChange = { short_id: string; title?: string };
 
 /** Shown only where the workspace has Flows on: off, the button is gone with the rest of the feature. */
 export function RunThroughFlow(props: { conversationId: string; sessionTitle: string }) {
@@ -65,8 +73,8 @@ const openMessage = (conversationId: string, messageId: string) => useInboxStore
 function ShipButton({ conversationId, sessionTitle }: { conversationId: string; sessionTitle: string }) {
   const [open, setOpen] = useState(false);
   const phone = useMediaQuery(BELOW_SM);
-  // The flow under review: held here, so the review outlives the popover that picked it.
-  const [reviewing, setReviewing] = useState<AppFlow | null>(null);
+  // The flow and the change under review: held here, so the review outlives the popover that picked them.
+  const [reviewing, setReviewing] = useState<{ flow: AppFlow; change: ShipsChange | null } | null>(null);
   // Picking a new flow after a run ended: the panel shows the picker instead of the last run.
   const [again, setAgain] = useState(false);
   const runs = useSessionFlowRuns(conversationId);
@@ -91,19 +99,21 @@ function ShipButton({ conversationId, sessionTitle }: { conversationId: string; 
   // A press the session answered and then settled without starting a run: it will not start one.
   const declined = !!press?.reply && settled && !live;
   const starting = !!press && !declined && !live;
-  const chip = starting ? { words: "Starting", tone: "working" } : declined && !run ? { words: "Not run", tone: "idle" } : chipOf(journey, reach, !!landed);
-  const approval = usePressApproval(conversationId, !!reviewing);
-  const send = (flow: AppFlow) => {
+  // The change's own word: this session's run's, or that of a change another session is shipping with its edits in it.
+  const { chip: named, elsewhere } = useSessionChangeChip(conversationId, runs === undefined ? undefined : run, open);
+  const chip = starting ? { words: "Starting", tone: "working" } : declined && !run ? { words: "Not run", tone: "idle" } : named ?? chipOf(journey, reach, !!landed);
+  const { files, refusal, forget, press: ask } = useShipPress(conversationId, !!reviewing);
+  const send = async (flow: AppFlow, change: ShipsChange | null) => {
     setReviewing(null);
     setAgain(false);
-    void approval.record();
-    useInboxStore.getState().sendMessage(conversationId, runThroughMessage(flow));
+    // Refused, the panel comes back with the reason over the flows.
+    if (!(await ask(flow, change?.short_id))) { setAgain(true); setOpen(true); }
   };
   // One click starts the run (pl-1075, shipConfirms): a card a run may ask later arrives as its own card.
-  const ship = (flow: AppFlow) => (shipConfirms(approvalOf(flow)) ? setReviewing(flow) : send(flow));
-  const showRun = !!run && !!runFlow && !again && !starting;
+  const ship = (flow: AppFlow, change: ShipsChange | null) => (shipConfirms(approvalOf(flow)) ? setReviewing({ flow, change }) : void send(flow, change));
+  const showRun = !!run && !!runFlow && !again && !starting && !elsewhere;
   const notice = declined && press ? <PressNotice press={press} onRead={() => { setOpen(false); openMessage(conversationId, press.reply!.id); }} /> : null;
-  const onOpenChange = (o: boolean) => { setOpen(o); if (!o) setAgain(false); };
+  const onOpenChange = (o: boolean) => { setOpen(o); if (!o) { setAgain(false); forget(); } };
   // The chip stays in the header at every width, with its words: a squeezed header first sheds the targets after "·",
   // then caps the rest, and only the narrowest header leaves the dot alone (ship.css). Ship is one press away.
   const [head, ...tail] = chip.words.split(" · ");
@@ -119,7 +129,7 @@ function ShipButton({ conversationId, sessionTitle }: { conversationId: string; 
     <Starting press={press!} onOpen={() => { setOpen(false); openMessage(conversationId, press!.id); }} />
   ) : (
     // Mounted only while open: the pool's feed is read when someone looks, never by every header.
-    <>{again ? null : notice}<PoolPicker conversationId={conversationId} session={sessionTitle} onRun={(flow) => { setOpen(false); ship(flow); }} /></>
+    <>{again ? null : notice}<ShipRefused refusal={refusal} className="shp-declined" /><PoolPicker conversationId={conversationId} session={sessionTitle} onRun={(flow, change) => { setOpen(false); ship(flow, change); }} lead={elsewhere ? <SessionChanges conversationId={conversationId} /> : null} others={!again && !elsewhere} /></>
   );
   return (
     <>
@@ -142,7 +152,7 @@ function ShipButton({ conversationId, sessionTitle }: { conversationId: string; 
           </PopoverContent>
         </Popover>
       )}
-      {reviewing ? <SwitchReview ledger={shipLedgerFor(reviewing, sessionTitle, 1, { approves: approval.files?.map(judgedFileWords) })} onClose={() => setReviewing(null)} onConfirm={() => send(reviewing)} /> : null}
+      {reviewing ? <SwitchReview ledger={shipLedgerFor(reviewing.flow, sessionTitle, 1, { approves: files?.map(judgedFileWords), change: reviewing.change })} onClose={() => setReviewing(null)} onConfirm={() => void send(reviewing.flow, reviewing.change)} /> : null}
     </>
   );
 }
@@ -204,10 +214,9 @@ function RunPanel({ conversationId, run, flow, journey, targets, notice, onAgain
   return (
     <div className="shp" data-ship-run={run._id}>
       <header className="shp-head">
-        <b>{flow.label}</b>
-        {run.task_short_id ? <Link className="shp-task" href={`/tasks/${run.task_short_id}`}>{run.task_short_id}</Link> : null}
-        <span className="shp-sub">{run.task_title ?? ""}</span>
-        <Link className="shp-link" href={`/workflows/runs/${run._id}`}>Open run</Link>
+        {run.change_short_id ? null : <b>{flow.label}</b>}
+        <ShipPanelSubject run={run} />
+        {run.change_short_id ? <span className="shp-flow-label">{flow.label}</span> : null}
         <SheetCloser />
       </header>
       {notice}
@@ -219,20 +228,29 @@ function RunPanel({ conversationId, run, flow, journey, targets, notice, onAgain
           // has taken the step the stop names, it is offered plainly.
           : (stop && (stop.fix !== "run" || stop.landed || stop.mayHaveLanded)) || spent ? null : <button type="button" className="sj-btn" onClick={onAgain} data-ship-again>Ship again</button>}
         again={(primary) => <button type="button" className="sj-btn" data-primary={primary ? "" : undefined} data-quiet={primary ? undefined : ""} onClick={onAgain} data-ship-again>Ship again</button>} />
+      <SessionChanges conversationId={conversationId} except={run.change_short_id ? [run.change_short_id] : undefined} />
     </div>
   );
 }
 
-/** Ship again from a run's card in the thread: the same flow, one click as a first Ship is. */
-export function ShipAgainButton({ flow, conversationId, sessionTitle, primary }: { flow: AppFlow; conversationId: string; sessionTitle: string; primary: boolean }) {
+/** Ship again from a run's card in the thread: the same flow, one click as a first Ship is. `change`: the one it is for, by `chg-N`; without it the session's own, picked where there are several. */
+export function ShipAgainButton({ flow, conversationId, sessionTitle, primary, change = null, className = "sj-btn" }: { flow: AppFlow; conversationId: string; sessionTitle: string; primary: boolean; change?: string | null; /** The host's own button face, in place of the card's. */ className?: string }) {
   const [reviewing, setReviewing] = useState(false);
   // One press in flight at a time; the confirm's judged files are what the press approves (hooks/useShipAgain).
-  const { sent, send, files } = useShipAgain(flow, conversationId, reviewing);
+  const choice = useShipChoice(conversationId, !change);
+  const ships: ShipsChange | null = change ? { short_id: change } : choice.change;
+  const { sent, send, files, refusal } = useShipAgain(flow, conversationId, reviewing, ships?.short_id ?? null);
   return (
     <>
-      <button type="button" className="sj-btn" data-primary={primary ? "" : undefined} data-quiet={primary ? undefined : ""} data-ship-again disabled={sent} aria-busy={sent || undefined}
-        onClick={() => { if (sent) return; if (shipConfirms(approvalOf(flow))) setReviewing(true); else send(); }}>{sent ? "Starting…" : "Ship again"}</button>
-      {reviewing ? <SwitchReview ledger={shipLedgerFor(flow, sessionTitle, 1, { approves: files?.map(judgedFileWords) })} onClose={() => setReviewing(false)} onConfirm={() => { setReviewing(false); send(); }} /> : null}
+      <button type="button" className={className} data-primary={primary ? "" : undefined} data-quiet={primary ? undefined : ""} data-ship-again disabled={sent} aria-busy={sent || undefined}
+        onClick={() => { if (sent) return; if (shipConfirms(approvalOf(flow)) || choice.waits) setReviewing(true); else send(); }}>{sent ? "Starting…" : "Ship again"}</button>
+      <ChangeReads ids={choice.reads} />
+      <ShipRefused refusal={refusal} />
+      {reviewing ? (
+        <SwitchReview ledger={shipLedgerFor(flow, sessionTitle, 1, { approves: files?.map(judgedFileWords), change: ships, waits: choice.waits })} onClose={() => setReviewing(false)} onConfirm={() => { setReviewing(false); send(); }}>
+          <ShipChangePick choice={choice} />
+        </SwitchReview>
+      ) : null}
     </>
   );
 }
@@ -243,30 +261,40 @@ function Asks({ flow }: { flow: AppFlow }) {
   return <span className="shp-asks" data-asks={approval.kind === "never" ? undefined : approval.kind}>{approvalWords(approval)}</span>;
 }
 
-function PoolPicker({ conversationId, session, onRun }: { conversationId: string; session: string; onRun: (flow: AppFlow) => void }) {
+/** `lead`: what goes before the flows, a change already on its way. `others`: the session's changes go under them. */
+function PoolPicker({ conversationId, session, onRun, lead = null, others }: { conversationId: string; session: string; onRun: (flow: AppFlow, change: ShipsChange | null) => void; lead?: React.ReactNode; others: boolean }) {
+  const choice = useShipChoice(conversationId, true);
+  const run = (f: AppFlow) => { if (!choice.waits) onRun(f, choice.change); };
+  const named = useMemo(() => (choice.options.length > 1 ? choice.options.map((c) => c.short_id) : undefined), [choice.options]);
+  const under = others ? <SessionChanges conversationId={conversationId} except={named} /> : null;
   // The pool `cast flow run` reads where the session runs: its checkout's own flows first, in the session's workspace.
   const { pool: checkoutPool, workspace, repository } = useSessionCheckoutPool(conversationId);
   const teamSlug = useTeamDefaultFlowSlug(workspace ? (workspace.startsWith("team:") ? workspace.slice(5) : null) : undefined);
   // A session no team shares ships through the personal Ship, as `cast flow run change` does in its directory.
   // Whether a team of the person's knows the repository: then `cast flow run change` runs the team's flow, and so does
   // the preview, also while the answer loads or if it fails.
-  const known = useQueryNoThrow(api.workflows.repositoryKnownToTeams, repository && workspace?.startsWith("user:") ? { repository } : "skip").data;
+  const known = useStoredQuery(api.workflows.repositoryKnownToTeams, repository && workspace?.startsWith("user:") ? { repository } : "skip").data;
   const personal = previewsPersonal(workspace, repository, known);
   const { pool, fallback } = useMemo(() => shipPicks(checkoutPool, repository, teamSlug, personal), [checkoutPool, repository, teamSlug, personal]);
   const [picked, setPicked] = useState<string | null>(null);
   const flow = pool.find((f) => f.slug === picked) ?? fallback ?? pool[0];
   const journey = useMemo(() => (flow ? journeyOf(flow, null) : null), [flow]);
-  if (!flow || !journey) return null;
+  if (!flow || !journey) return <>{lead}{under}</>;
+  const subject = choice.change ? `${choice.change.short_id} ${choice.change.title}` : session;
   return (
-    <div className="shp" data-ship-picker>
-      <header className="shp-head"><b>Ship</b><span className="shp-session" title={session}>{session}</span><SheetCloser /></header>
+    <>
+    <div className="shp" data-ship-picker={choice.change?.short_id ?? ""}>
+      <ChangeReads ids={choice.reads} />
+      <header className="shp-head"><b>Ship</b><span className="shp-session" title={subject}>{subject}</span><SheetCloser /></header>
+      {lead}
+      <ShipChangePick choice={choice} />
       {pool.length > 1 ? (
         // A native radio group: one tab stop, arrow keys move the pick, Enter ships the picked flow.
         <div className="shp-flows" role="radiogroup" aria-label="Flows">
           {pool.map((f) => (
-            <label key={f.slug} className="shp-flow" onDoubleClick={() => onRun(f)} data-run-through-flow={f.slug}>
+            <label key={f.slug} className="shp-flow" onDoubleClick={() => run(f)} data-run-through-flow={f.slug}>
               <input type="radio" className="shp-radio" name={`ship-flow-${conversationId}`} value={f.slug} checked={f.slug === flow.slug}
-                onChange={() => setPicked(f.slug)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); onRun(f); } }} />
+                onChange={() => setPicked(f.slug)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); run(f); } }} />
               <b>{f.label}{f === fallback ? <span className="shp-default" data-run-through-default=""><span className="sr-only"> </span>Default</span> : f.base ? <span className="shp-base">on {flowBaseName(f)}</span> : null}</b>
               <span className="shp-path">{stagePathWords(f, { personal: roundsOnOwnResults(f) })}</span>
               <Asks flow={f} />
@@ -280,8 +308,10 @@ function PoolPicker({ conversationId, session, onRun }: { conversationId: string
       <footer className="shp-foot">
         {/* A lone flow has no list row, so its name and whether it asks the person sit here. */}
         <span className="shp-flowname">{pool.length > 1 ? null : <>{flow.label}{flow === fallback ? <span className="shp-default">Default</span> : null}<Asks flow={flow} /></>}</span>
-        <button type="button" className="sj-btn" data-primary onClick={() => onRun(flow)} aria-label={pool.length > 1 ? (flow.label === "Ship" ? "Ship this change" : `Ship through ${flow.label}`) : undefined} data-run-through-go={flow.slug}>Ship</button>
+        <button type="button" className="sj-btn" data-primary disabled={!!choice.waits} aria-busy={choice.waits === "reading" || undefined} title={choice.waits === "pick" ? "Pick a change" : undefined} onClick={() => run(flow)} aria-label={pool.length > 1 ? (flow.label === "Ship" ? "Ship this change" : `Ship through ${flow.label}`) : undefined} data-run-through-go={flow.slug}>Ship</button>
       </footer>
     </div>
+    {under}
+    </>
   );
 }

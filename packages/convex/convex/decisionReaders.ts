@@ -9,10 +9,14 @@ import { formatSessionMessage } from "@codecast/shared/contracts";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { conversationOfSessionRef } from "./conversationSessionLookup";
 import { findDecision, ownedDecision, resolvedSummary } from "./lib/decisionAccess";
+import { stopReplacedReaders } from "./lib/closeAside";
+import { runOfStation } from "./lib/trialDecision";
 import { syncDecisionInbox } from "./lib/decisionInbox";
 import { noticeAreaOwner } from "./decisionRouting";
 import { escalateIfWaitedOn } from "./lib/cardWaiters";
 import { askerCanAct, READER_ANGLES, READER_VERDICTS, type HeldDelivery } from "./lib/cardReaders";
+import { untoldClosedPages } from "./lib/cardPageClose";
+import { readersDone } from "./lib/cardPages";
 import { refreshHolder, tellHearingRole } from "./sessionDecisions";
 
 type DecisionRow = Doc<"session_decisions">;
@@ -69,8 +73,21 @@ export async function registerReadersCore(
   const found = await ownedDecision(ctx, auth, args.decision_id, args.session_id);
   if ("error" in found) return found;
   const { row } = found;
-  if (row.status !== "checking") return { error: `${row.short_id} is ${row.status}, not waiting on its readers`, ...resolvedSummary(row) };
-  if (args.version !== row.check_version) return { error: `${row.short_id} is at version ${row.check_version}; start readers for that version` };
+  const ofStation = !!(await runOfStation(ctx, await ctx.db.get(row.conversation_id)));
+  // Readers started for a card that has moved on since get no seat, so nothing later would know them for readers.
+  const stopRefused = async () => {
+    if (!ofStation) return;
+    const named = await Promise.all(args.readers.map(async (r) => ({ angle: r.angle, conv: await conversationOfSessionRef(ctx, r.session, auth.userId) })));
+    await stopReplacedReaders(ctx, { _id: row._id, readers: named.flatMap(({ angle, conv }) => (conv && String(conv.parent_conversation_id ?? "") === String(row.conversation_id) ? [{ angle, conversation_id: conv._id }] : [])) });
+  };
+  if (row.status !== "checking") {
+    await stopRefused();
+    return { error: `${row.short_id} is ${row.status}, not waiting on its readers`, ...resolvedSummary(row) };
+  }
+  if (args.version !== row.check_version) {
+    await stopRefused();
+    return { error: `${row.short_id} is at version ${row.check_version}; start readers for that version` };
+  }
   const angles = args.readers.map((r) => r.angle).sort();
   if (JSON.stringify(angles) !== JSON.stringify([...READER_ANGLES].sort())) return { error: `Name one reader for each of: ${READER_ANGLES.join(", ")}` };
   const readers: Array<{ angle: string; conversation_id: Id<"conversations"> }> = [];
@@ -81,7 +98,8 @@ export async function registerReadersCore(
     if (String((conv as any).parent_conversation_id ?? "") !== String(row.conversation_id)) return { error: `${r.session} is not a reader this session started (cast spawn --subagent)` };
     readers.push({ angle: r.angle, conversation_id: conv._id });
   }
-  await ctx.db.patch(row._id, { readers, checks: [], read_rescue: undefined, updated_at: Date.now() });
+  await ctx.db.patch(row._id, { readers, checks: [], ...(readersDone(row) ? { check_round: (row.check_round ?? 0) + 1 } : {}), read_rescue: undefined, updated_at: Date.now() });
+  if (ofStation) await stopReplacedReaders(ctx, row);
   return { id: row._id, short_id: row.short_id, check_version: row.check_version, readers: readers.length };
 }
 
@@ -112,7 +130,7 @@ export async function tellAskerRefused(ctx: Ctx, cardId: Id<"session_decisions">
   const last = checks[checks.length - 1].conversation_id;
   await ctx.db.patch(row._id, { read_rescue: { ...(row.read_rescue ?? { starts: 0 }), told: { to: "asker", id: String(asker._id), at: now } } });
   await enqueuePendingMessage(ctx, asker, row.user_id, {
-    content: formatSessionMessage((await ctx.db.get(last))?.short_id ?? String(last), notPassedText(row, checks)),
+    content: formatSessionMessage((await ctx.db.get(last))?.short_id ?? String(last), notPassedText(row, checks) + (await untoldClosedPages(ctx, row._id))),
     client_id: `decision-read:${row._id}:${row.check_version}`,
     human: false,
   });
@@ -150,7 +168,7 @@ export async function readVerdictCore(
     // Nothing to do but wait, so a session that has ended is not brought back for it.
     if (asker && !asker.inbox_killed_at && !asker.ended_at) {
       await enqueuePendingMessage(ctx, asker, row.user_id, {
-        content: formatSessionMessage(reader.short_id ?? args.session_id, `${handle} ("${row.question}") passed both readers on version ${row.check_version} and is now with the people it asks. Wait for the answer.`, { intent: "inform" }),
+        content: formatSessionMessage(reader.short_id ?? args.session_id, `${handle} ("${row.question}") passed both readers on version ${row.check_version} and is now with the people it asks. Wait for the answer.${await untoldClosedPages(ctx, row._id)}`, { intent: "inform" }),
         client_id: `decision-read:${row._id}:${row.check_version}`,
         human: false,
       });

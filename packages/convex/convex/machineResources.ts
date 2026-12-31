@@ -3,7 +3,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { mutation, query } from "./functions";
 import { verifyApiToken } from "./apiTokens";
 import { resourceSnapshot } from "./machineResourcesSchema";
-import { RESOURCE_HISTORY_LIMIT, RESOURCE_PROCESS_LIMIT, WAITING_JOBS_LIMIT, deviceDisplayName, fmtBytes, fmtCpu, isUnattendedConversation, sustainedResourcePressure, type MachineResourceSnapshot, type ResourceIncident, type ResourcePoint } from "@codecast/shared/contracts";
+import { RESOURCE_HISTORY_LIMIT, RESOURCE_PROCESS_LIMIT, WAITING_JOBS_LIMIT, deviceDisplayName, fmtBytes, fmtCpu, isRecordsReservation, isUnattendedConversation, sustainedResourcePressure, type MachineResourceSnapshot, type ResourceIncident, type ResourcePoint } from "@codecast/shared/contracts";
 import { emitNotification } from "./notificationRouter";
 import { drainStartQueue } from "./lib/startQueue";
 import { priorityRank, rankPriorityId } from "./lib/startQueueRank";
@@ -96,7 +96,10 @@ export async function storeResourceSnapshot(ctx: MutationCtx, userId: Id<"users"
   const background_sessions = existing?.background_sessions ?? [];
   // A request to park rides every answer, refused reports included, so a
   // machine reporting faster than the floor still hears it on its next one.
-  const parkRequest = existing?.idle_park_requested_at !== undefined ? { idle_park_requested_at: existing.idle_park_requested_at } : {};
+  const parkRequest = {
+    ...(existing?.idle_park_requested_at !== undefined ? { idle_park_requested_at: existing.idle_park_requested_at } : {}),
+    ...(isRecordsReservation(device) ? {} : { push_checks: true }),
+  };
   if (existing && (snapshot.sample.at <= existing.snapshot.sample.at || now - existing.received_at < RESOURCE_REPORT_MIN_MS)) return { accepted: false, background_sessions, ...parkRequest };
   const history = [...(existing?.history ?? []).filter(p => now - p.at <= 2 * 3600_000), snapshot.sample].slice(-RESOURCE_HISTORY_LIMIT);
   const data = { user_id: userId, device_id: snapshot.deviceId, received_at: now, snapshot: withCarriedProcesses(snapshot, existing?.snapshot), history };

@@ -2,13 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { originGap, originSteps, type DecisionOrigin } from "./decisionOrigin";
 
 const session = (id: string, title: string, extra = {}) => ({ kind: "session" as const, conversation_id: id, title, readable: true, ...extra });
-const brief = (text: string) => ({ launched: true, brief: { text, at: 2, message_id: `m-${text}` } });
+const brief = (text: string, by_title?: string) => ({ launched: true, brief: { text, at: 2, message_id: `m-${text}`, ...(by_title ? { by_title } : {}) } });
 const said = (id: string) => ({ kind: "message" as const, text: "Do it.", by_name: "Ana", at: 1, conversation_id: id, message_id: "m1" });
 const read = (o: DecisionOrigin) => originSteps(o).map((s) => `${s.lead ? "*" : ""}${s.kind}:${s.by ?? ""}>${s.title ?? s.ref ?? ""}`);
 
 describe("originSteps", () => {
   test("a person's words lead, then each brief names the session that gave it, then the task", () => {
-    expect(read({ raw: said("a"), hops: [session("a", "Lead"), session("b", "Worker", brief("Go")), { kind: "task", short_id: "ct-1", title: "T" }] }))
+    expect(read({ raw: said("a"), hops: [session("a", "Lead"), session("b", "Worker", brief("Go", "Lead")), { kind: "task", short_id: "ct-1", title: "T" }] }))
       .toEqual(["*message:Ana>", "brief:Lead>Worker", "task:>T"]);
   });
   test("a task that stood before the session that picked it up keeps its place above the words", () => {
@@ -16,8 +16,12 @@ describe("originSteps", () => {
   });
   test("with no person's words the first brief leads, over a task body an agent wrote", () => {
     const task = { kind: "task" as const, short_id: "ct-1", title: "T" };
-    const o: DecisionOrigin = { raw: { kind: "task", text: "body", at: 3, task_short_id: "ct-1" }, hops: [session("a", "Lead"), session("b", "Worker", brief("Go")), { ...task, by_agent: true }] };
+    const o: DecisionOrigin = { raw: { kind: "task", text: "body", at: 3, task_short_id: "ct-1" }, hops: [session("a", "Lead"), session("b", "Worker", brief("Go", "Lead")), { ...task, by_agent: true }] };
     expect(read(o)).toEqual(["session:>Lead", "*brief:Lead>Worker", "task:>T"]);
+  });
+  test("a brief whose writer is not known is never credited to the session listed before it", () => {
+    const hops = [session("a", "Nightly sweep"), { kind: "task" as const, short_id: "ct-1", title: "T", by_agent: true as const }, session("b", "Worker", brief("Go"))];
+    expect(read({ raw: null, hops })).toEqual(["session:>Nightly sweep", "task:>T", "*brief:>Worker"]);
   });
   test("a person's own task leads over a brief", () => {
     const o: DecisionOrigin = { raw: { kind: "task", text: "body", at: 1, task_short_id: "ct-1" }, hops: [{ kind: "task", short_id: "ct-1", title: "T", by_person: true, by_name: "Ana" }, session("b", "Worker", brief("Go"))] };

@@ -7,6 +7,7 @@
 // rows here, and the output is the same either way.
 
 import { apiPost, isOlderBackendRefusal, type PublishDeps } from "../castApi.js";
+import { changeRefOf } from "@codecast/shared/contracts/codeChange";
 import { c, fmt } from "../colors.js";
 import { formatAge } from "../decideCommand.js";
 import { ownRestartOf } from "@codecast/shared/contracts/runRestart";
@@ -41,6 +42,9 @@ export interface RunListRow {
   current_node_id?: string;
   current_node_label?: string;
   task_short_id?: string;
+  /** The change the run carries, by its short id. */
+  change_short_id?: string;
+  change_title?: string;
   plan_short_id?: string;
   workflow_name?: string;
   workflow_slug?: string;
@@ -48,6 +52,8 @@ export interface RunListRow {
   gate_decision_short_id?: string;
   gate_decision_status?: string;
   gate_answer?: string;
+  /** The session whose change the run carries. */
+  subject_conversation_id?: string;
   node_statuses?: RunNode[];
   created_at: number;
   updated_at: number;
@@ -80,9 +86,15 @@ export async function fetchRuns(deps: PublishDeps, filter: Record<string, unknow
   return opts.sessions ? runs : runs.map(slimRun);
 }
 
-/** The newest run a ref names: a task (ct-N), a plan (pl-N), or a run id. */
+/** The list filter a ref names: a change (chg-N), a task (ct-N), a plan (pl-N), or a run id. */
+export function runFilter(ref: string): { change_id: string } | { task_id: string } | { plan_id: string } | { run_id: string } {
+  const change = changeRefOf(ref);
+  return change ? { change_id: change } : /^ct-\d+$/i.test(ref) ? { task_id: ref } : /^pl-\d+$/i.test(ref) ? { plan_id: ref } : { run_id: ref };
+}
+
+/** The newest run a ref names (runFilter). */
 export async function runByRef(deps: PublishDeps, ref: string, opts: { sessions?: boolean } = {}): Promise<RunListRow | null> {
-  const filter = /^ct-\d+$/i.test(ref) ? { task_id: ref } : /^pl-\d+$/i.test(ref) ? { plan_id: ref } : { run_id: ref };
+  const filter = runFilter(ref);
   try {
     const [row] = await fetchRuns(deps, { ...filter, limit: 1 }, opts);
     return row ?? null;
@@ -123,7 +135,7 @@ export function gateAnswers(edges: ReadonlyArray<{ from: string; label?: string 
  *  is the run's place in its repository's lease line, shown on the station running now. */
 export function formatRunDetail(run: RunListRow, labels: Map<string, string> = new Map(), now: number = Date.now(), answers: Map<string, Map<string, string>> = new Map(), place: LeasePlace | null = null): string {
   const flow = runFlow(run);
-  const bound = run.task_short_id ?? run.plan_short_id;
+  const bound = [run.change_short_id, run.task_short_id].filter(Boolean).join(" for ") || run.plan_short_id;
   const lines = [`${c.bold}${flow}${c.reset}${bound ? ` ${bound}` : ""}  ${run.status}  ${fmt.muted(run._id)}`];
   const facts = [
     `started ${formatAge(now - run.created_at)}`,
@@ -193,20 +205,20 @@ function fail(message: string): never {
  * (`stop`, read before any $var was filled in, so a reviewer's finding or a merge's output quoted into the reason names
  * none), else the restart the runner's own words for the stop name (a worktree something reset or rebased:
  * shared/contracts/runRestart.ts), else for a run that ships a change a fresh run once the change is fixed (Ship
- * again), else a resume at the station it stopped at. A run bound to no task cannot be resumed.
+ * again), else a resume at the station it stopped at. A run bound to no change and no task cannot be resumed.
  */
-export function restartHint(run: { task_short_id?: string | null; workflow_slug?: string | null; takes_change?: boolean | null; current_node_id?: string | null; fail_reason?: string | null; merge?: { sha?: string | null; outside?: boolean | null; by?: string | null } | null }, stop?: string | null): string {
+export function restartHint(run: { task_short_id?: string | null; change_short_id?: string | null; workflow_slug?: string | null; takes_change?: boolean | null; current_node_id?: string | null; fail_reason?: string | null; merge?: { sha?: string | null; outside?: boolean | null; by?: string | null } | null }, stop?: string | null): string {
   const landed = landedHint(run);
   if (landed) return landed;
-  const task = run.task_short_id;
-  if (!task) return "it is bound to no task, so it cannot be resumed: start it again";
+  const ref = run.change_short_id ?? run.task_short_id;
+  if (!ref) return "it is bound to no change or task, so it cannot be resumed: start it again";
   const at = /`cast workflow resume \S*\s*--at ([\w-]+)`/.exec(stop ?? "")?.[1];
-  if (at) return `resume it: cast workflow resume ${task} --at ${at}`;
+  if (at) return `resume it: cast workflow resume ${ref} --at ${at}`;
   const own = ownRestartOf(run.fail_reason);
   if (own) return `to ship the run's worktree as it stands now, run it again: ${own}`;
-  if (run.takes_change && run.workflow_slug) return `once the change is fixed, run it again: cast flow run ${run.workflow_slug} --task ${task}`;
-  if (run.current_node_id) return `try it again from where it stopped: cast workflow resume ${task} --at ${run.current_node_id}`;
-  return `try it again from its start: cast workflow resume ${task} --at start`;
+  if (run.takes_change && run.workflow_slug) return `once the change is fixed, run it again: cast flow run ${run.workflow_slug} --${run.change_short_id ? "change" : "task"} ${ref}`;
+  if (run.current_node_id) return `try it again from where it stopped: cast workflow resume ${ref} --at ${run.current_node_id}`;
+  return `try it again from its start: cast workflow resume ${ref} --at start`;
 }
 
 /**
@@ -268,15 +280,31 @@ export async function showRun(deps: PublishDeps, ref: string, options: { session
   else if (run.status === "running" || run.status === "paused" || run.status === "pending") console.log(fmt.muted(`\n  stop it: cast workflow cancel ${ref} --reason "<why>"`));
 }
 
+/** Why session `me` (its short id) may not cancel a change's run, or null: only the session whose change it carries may,
+ *  and a person. On 2026-12-29 one session keeping a queue of its own had cancelled 22 runs of other sessions' changes,
+ *  each of which began again from nothing. */
+export function cancelRefusal(run: Pick<RunListRow, "workflow_slug" | "workflow_name" | "subject_conversation_id">, me: string | null): string | null {
+  const owner = run.subject_conversation_id;
+  if (!me || !owner || (run.workflow_slug ?? run.workflow_name) !== "change" || owner.startsWith(me)) return null;
+  return `this run carries session ${owner.slice(0, 7)}'s change, so only that session or a person may cancel it (a person: from the run's page). Changes go out on their own; there is no queue to keep.`;
+}
+
 /** `cast workflow cancel <run>`. */
-export async function cancelRun(deps: PublishDeps, ref: string, options: { json?: boolean; reason?: string }): Promise<void> {
+export async function cancelRun(deps: PublishDeps, ref: string, options: { json?: boolean; reason?: string; then?: string }): Promise<void> {
+  if (options.then && options.then !== "requeue" && options.then !== "replaced") fail(`--then takes requeue or replaced, not "${options.then}"`);
+  if (options.then === "replaced" && !options.reason?.trim()) fail("--then replaced needs --reason naming the change that carries it");
   const run = await runByRef(deps, ref).catch((e: Error) => fail(e.message));
   if (!run) fail(`${ref} has no run`);
   if (run.status === "completed" || run.status === "failed") fail(`${ref}'s run already ended (${run.status}); nothing to cancel`);
   // The run's stop names this session and the reason, so who cancelled what and why reads from the run (ct-114124).
   // A backend from before that refuses the two fields: the stop is asked again without them.
   const from = deps.detectCurrentSessionId() ?? undefined;
-  const body = { run_id: run._id, ...(from ? { from_session: from } : {}), ...(options.reason?.trim() ? { reason: options.reason.trim() } : {}) };
+  const me = from && run.subject_conversation_id
+    ? await apiPost(deps, "/cli/sessions/state/get", { session: from, if_exists: true }, { read: true, exitOnError: false }).then((r) => r?.short_id ?? null, () => null)
+    : null;
+  const refused = cancelRefusal(run, me);
+  if (refused) fail(refused);
+  const body = { run_id: run._id, ...(from ? { from_session: from } : {}), ...(options.reason?.trim() ? { reason: options.reason.trim() } : {}), ...(options.then ? { then: options.then } : {}) };
   const cancel = (b: Record<string, unknown>) => apiPost(deps, "/cli/workflow-runs/cancel", b, { exitOnError: false });
   const result = await cancel(body)
     .catch((e: unknown) => (isOlderBackendRefusal(e) ? cancel({ run_id: run._id }) : Promise.reject(e))).catch((e: Error) =>

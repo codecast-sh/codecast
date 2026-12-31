@@ -1,6 +1,6 @@
-// `cast release sweep`: what the workspace's Release Captain must act on now
-// (convex releaseSweep.ts), one line per exception with the id to act on and
-// the command that acts. Precheck semantics, so it gates the captain's hourly
+// `cast release sweep`: what needs action on the workspace's deploys and releases
+// now (convex releaseSweep.ts), one line per exception with the id to act on and
+// the command that acts. Precheck semantics, so it can gate a scheduled
 // check: exit 0 when anything needs action, 1 when the hour is quiet, 2 when
 // the sweep itself failed (never read as quiet). `--new` is the gate for a
 // `state` precheck: it wakes the check on an exception not seen in a week,
@@ -16,15 +16,15 @@ export const SWEEP_FOUND_EXIT = 0;
 export const SWEEP_QUIET_EXIT = 1;
 export const SWEEP_ERROR_EXIT = 2;
 
-// Everything printed here reaches @release as its input (a `--new` firing's message), so it holds only ids, counts,
+// Everything printed here can reach an agent as its input (a `--new` firing's message), so it holds only ids, counts,
 // shas, versions, times, states and the commands that act, as the server sends them (convex releaseSweep.ts). Free
 // text other people write (titles, stop reasons, device labels, names) never does: `project` keeps only these fields,
 // whatever a server answers, and each line points at the command that shows the rest.
-type Run = { task_short_id: string | null; station: string | null };
+type Run = { task_short_id: string | null; change_short_id?: string | null; station: string | null };
 export type Sweep = {
   incidents: Array<{ short_id: string; status: string; runs: Run[] }>;
   late_targets: Array<{ target: string; repository: string; commits: number; oldest_sha: string; waiting_since: number; deadline_ms: number; open: { short_id: string; status: string } | null }>;
-  failed_runs: Array<{ task_short_id: string; flow: string; station: string | null; failed_at: number }>;
+  failed_runs: Array<{ task_short_id: string | null; change_short_id?: string; flow: string; station: string | null; failed_at: number }>;
   laggards: Array<{ device: string; device_id: string | null; own: boolean; owner_id: string; cli_version: string | null; floor: string; floor_set_at: number | null }>;
   unretired: Array<{ short_id: string }>;
   /** The live CLI release, once it has soaked 8h above the workspace's floor (`floor` null when none is set). */
@@ -44,9 +44,9 @@ type SweepKind = (typeof SWEEP_KINDS)[number];
 /** The sweep's own fields and nothing else a server sent. */
 export function project(s: Sweep): Sweep {
   return {
-    incidents: s.incidents.map((i) => ({ short_id: i.short_id, status: i.status, runs: (i.runs ?? []).map((r) => ({ task_short_id: r.task_short_id, station: r.station })) })),
+    incidents: s.incidents.map((i) => ({ short_id: i.short_id, status: i.status, runs: (i.runs ?? []).map((r) => ({ task_short_id: r.task_short_id, ...(r.change_short_id ? { change_short_id: r.change_short_id } : {}), station: r.station })) })),
     late_targets: s.late_targets.map((t) => ({ target: t.target, repository: t.repository, commits: t.commits, oldest_sha: t.oldest_sha, waiting_since: t.waiting_since, deadline_ms: t.deadline_ms, open: t.open ? { short_id: t.open.short_id, status: t.open.status } : null })),
-    failed_runs: s.failed_runs.map((r) => ({ task_short_id: r.task_short_id, flow: r.flow, station: r.station, failed_at: r.failed_at })),
+    failed_runs: s.failed_runs.map((r) => ({ task_short_id: r.task_short_id, ...(r.change_short_id ? { change_short_id: r.change_short_id } : {}), flow: r.flow, station: r.station, failed_at: r.failed_at })),
     laggards: s.laggards.map((l) => ({ device: l.device, device_id: l.device_id, own: l.own, owner_id: l.owner_id, cli_version: l.cli_version, floor: l.floor, floor_set_at: l.floor_set_at })),
     unretired: s.unretired.map((u) => ({ short_id: u.short_id })),
     soaked: s.soaked.map((r) => ({ short_id: r.short_id, version: r.version, live_at: r.live_at, floor: r.floor })),
@@ -70,11 +70,14 @@ export const sweepCount = (s: Sweep) => s.incidents.length + s.late_targets.leng
 const isSweep = (s: unknown): s is Sweep =>
   !!s && typeof s === "object" && SWEEP_KINDS.every((k) => Array.isArray((s as any)[k]));
 
+/** What names a run: its task, else its change (docs/architecture/changes.md CH11). */
+const refOf = (r: { task_short_id: string | null; change_short_id?: string | null }) => r.task_short_id ?? r.change_short_id ?? null;
+
 /** One line per exception: what it is, then the command that acts on it. */
 export function formatSweep(s: Sweep, now: number): string[] {
   const lines: string[] = [];
   for (const i of s.incidents) {
-    const runs = i.runs.map((r) => `${r.task_short_id ?? "a run"}${r.station ? ` at ${r.station}` : ""}`).join(", ");
+    const runs = i.runs.map((r) => `${refOf(r) ?? "a run"}${r.station ? ` at ${r.station}` : ""}`).join(", ");
     lines.push(`${i.short_id}  incident holding ${i.runs.length} run${i.runs.length === 1 ? "" : "s"} (${runs})  what broke: cast task show ${i.short_id}; fix the cause, then: cast task done ${i.short_id} (its runs resume)`);
   }
   for (const t of s.late_targets) {
@@ -82,8 +85,9 @@ export function formatSweep(s: Sweep, now: number): string[] {
     lines.push(`${t.target}  ${t.commits} commit${t.commits === 1 ? "" : "s"} not live ${span(now - t.waiting_since)} after merging (deadline ${span(t.deadline_ms)}), oldest ${t.oldest_sha.slice(0, 10)}  ${act}`);
   }
   for (const r of s.failed_runs) {
-    const resume = r.station ? `resume once fixed: cast workflow resume ${r.task_short_id} --at ${r.station}` : `resume once fixed: cast workflow resume ${r.task_short_id}`;
-    lines.push(`${r.task_short_id}  ${r.flow} run failed${r.station ? ` at ${r.station}` : ""} ${span(now - r.failed_at)} ago  why: cast task show ${r.task_short_id}; ${resume}`);
+    const ref = refOf(r);
+    const resume = `resume once fixed: cast workflow resume ${ref}${r.station ? ` --at ${r.station}` : ""}`;
+    lines.push(`${ref}  ${r.flow} run failed${r.station ? ` at ${r.station}` : ""} ${span(now - r.failed_at)} ago  why: cast ${r.task_short_id ? "task" : "change"} show ${ref}; ${resume}`);
   }
   for (const l of s.laggards) {
     const since = l.floor_set_at ? ` for ${span(now - l.floor_set_at)}` : "";
@@ -112,7 +116,7 @@ export function sweepKeys(s: Sweep): string[] {
   return [
     ...s.incidents.map((i) => `incident ${i.short_id}`),
     ...s.late_targets.map((t) => `late ${t.target} ${t.oldest_sha.slice(0, 10)}`),
-    ...s.failed_runs.map((r) => `failed ${r.task_short_id} ${r.station} ${r.failed_at}`),
+    ...s.failed_runs.map((r) => `failed ${refOf(r)} ${r.station} ${r.failed_at}`),
     ...s.laggards.map((l) => `lagging ${l.device} below ${l.floor}`),
     ...s.unretired.map((u) => `unretired ${u.short_id}`),
     ...s.soaked.map((r) => `soaked ${r.short_id}`),
@@ -147,7 +151,7 @@ export function sweepVerdict(s: Sweep, previous: unknown, now: number): { wake: 
   const keys = sweepKeys(s);
   const fresh = keys.filter((k) => !(k in seen));
   for (const k of keys) seen[k] = [seen[k]?.[0] ?? now, now];
-  const full = fresh.length ? [`New: ${fresh.join("; ")}`, ...formatSweep(s, now)].join("\n") : keys.length ? `no new exception; ${keys.length} standing` : "nothing needs the Release Captain";
+  const full = fresh.length ? [`New: ${fresh.join("; ")}`, ...formatSweep(s, now)].join("\n") : keys.length ? `no new exception; ${keys.length} standing` : "nothing needs action";
   const message = full.length > TRIGGER_PRECHECK_MESSAGE_CHARS ? `${full.slice(0, TRIGGER_PRECHECK_MESSAGE_CHARS - 1)}…` : full;
   const verdict = { wake: fresh.length > 0, state: { seen }, message };
   // Its whole stdout must fit what a state precheck reads, or the verdict is refused and no firing ever wakes: drop
@@ -195,13 +199,13 @@ export async function runSweep(o: { read: () => Promise<Sweep>; json?: boolean; 
   const code = sweepCount(s) ? SWEEP_FOUND_EXIT : SWEEP_QUIET_EXIT;
   if (o.quiet) return code;
   if (o.json) o.log(JSON.stringify(s, null, 2));
-  else if (code === SWEEP_QUIET_EXIT) o.log("Nothing needs the Release Captain: no open incident, late target, failed run, lagging machine, unretired session or soaked release.");
+  else if (code === SWEEP_QUIET_EXIT) o.log("Nothing needs action: no open incident, late target, failed run, lagging machine, unretired session or soaked release.");
   else for (const line of formatSweep(s, (o.now ?? Date.now)())) o.log(line);
   return code;
 }
 
-/** The sweep's request: the workspace, and the calling session when there is one, so the Release Captain's standing
- *  session reads the team's laggards (anyone else needs to be a team admin). */
+/** The sweep's request: the workspace, and the calling session when there is one. The session grants nothing: a team's
+ *  laggards are read by its admins. */
 export function sweepRequest(scope: Record<string, unknown>, session: string | undefined): Record<string, unknown> {
   return { ...scope, ...(session ? { from_session: session } : {}) };
 }
@@ -209,18 +213,17 @@ export function sweepRequest(scope: Record<string, unknown>, session: string | u
 export function registerReleaseCommand(program: Command, deps: GroupDeps): void {
   const release = program.command("release").description(commandGroup("release").description);
   release.command("sweep")
-    .description("What the Release Captain must act on now: open incidents, targets past their deadline, failed runs outside an incident, machines below the floor, live sessions not retired, a CLI release soaked above the floor. Exits 0 when something needs action, 1 when quiet, 2 on error (a precheck)")
+    .description("What needs action on deploys and releases now: open incidents, targets past their deadline, failed runs outside an incident, machines below the floor, live sessions not retired, a CLI release soaked above the floor. Exits 0 when something needs action, 1 when quiet, 2 on error (a precheck)")
     .option("--team <name|id>", "The workspace (default: your active team)")
     .option("--json", "Machine-readable output")
     .option("--new", `The gate for a state precheck: reads the keys it saw from $${TRIGGER_PRECHECK_STATE_ENV}, prints {"wake", "state", "message"}, and wakes only on an exception not seen in 7 days`)
     .option("--quiet", "Print nothing; the exit code alone answers")
     .addHelpText("after", `
-Gate the Release Captain's hourly check on new exceptions, not on standing ones
+Gate a scheduled check on new exceptions, not on standing ones
 (a teammate's machine below the floor, an incident whose fix is in flight) nor on
 ones that only went away or came back (a failed run aging out of the sweep, a
-laggard laptop asleep for a night): give its check this precheck, read in state mode.
-  cast role tune @release --team <id> --precheck "cast release sweep --new --team <id>" --why "Wake on new exceptions only"
-  cast trigger update <the check's tr-N> --precheck-mode state
+laggard laptop asleep for a night): give its trigger this precheck, read in state mode.
+  cast trigger update <tr-N> --precheck "cast release sweep --new --team <id>" --precheck-mode state
 Each firing it keeps one key per exception (kind and id, sorted, no times) with
 when it was first and last listed, and drops a key 7 days after it was last
 listed. It wakes only when the sweep lists a key not kept, and hands the run the
@@ -232,7 +235,6 @@ what stands then. An error (exit 2) skips and keeps the state. cast trigger log
         const { loadWorkspaceRoster, resolveWorkspaceForRead, workspaceScope } = await import("./resolveWorkspace.js");
         // Every failure throws, so it reads as an error (2), never as a quiet hour (1).
         const roster = await loadWorkspaceRoster(async () => await apiPost(deps, "/cli/teams", {}, { read: true, exitOnError: false }));
-        // The Release Captain's own session reads the team's laggards; anyone else needs to be a team admin.
         return await apiPost(deps, "/cli/release/sweep", sweepRequest(workspaceScope(resolveWorkspaceForRead(roster, opts.team)), deps.flow.callingSession()), { read: true, exitOnError: false }) as Sweep;
       };
       // A state precheck always sets the variable ("null" on its first firing); unset, this is no state precheck.

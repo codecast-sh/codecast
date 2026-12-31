@@ -1,6 +1,7 @@
 // Helpers the dispatch rail's side effects share: id checks for local stub ids,
 // wire shapes, refusal handling and linking a conversation to a work item.
 
+import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { codeThreadRootKey, parseCodeThreadRootKey } from "@codecast/shared/comments";
 import type { ThreadKind } from "./threadReads";
@@ -191,3 +192,26 @@ export async function liveSecretWrite(ctx: HandlerCtx, id: string, write: () => 
   if (!rowId || !(await ctx.db.get(rowId))) return;
   return refuseOnError(await write());
 }
+
+/** One chat thread, for the caller alone (dispatch.ts spreads these). */
+export const CHAT_THREAD_SIDE_EFFECTS: Record<string, (ctx: HandlerCtx, userId: Id<"users">, args: any) => Promise<any>> = {
+  setChatThreadMuted: async (
+    ctx,
+    _userId,
+    [, rootId, muted]: [string, string, boolean],
+  ) => {
+    if (!isServerId(rootId)) return;
+    return await ctx.runMutation!(api.chat.setThreadMuted, {
+      root_id: rootId as Id<"chat_messages">,
+      muted: !!muted,
+    });
+  },
+  // The open thread's newest reply was on screen.
+  markChatThreadViewed: async (ctx, _userId, [rootId, messageId]: [string, string]) => {
+    if (!isServerId(rootId) || !isServerId(messageId)) return;
+    return await ctx.runMutation!(api.chat.markThreadViewed, {
+      root_id: rootId as Id<"chat_messages">,
+      last_read_message_id: messageId as Id<"chat_messages">,
+    });
+  },
+};

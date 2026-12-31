@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { Switch } from "../ui/switch";
 import { Button } from "../ui/button";
 import { SettingsRow, SettingsSection } from "./ui";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { AvatarImg } from "../../lib/avatarCache";
 import { coworkersLine, useDiscoveryNudge } from "../team/TeamFindableNudge";
 import { useInboxStore } from "../../store/inboxStore";
@@ -18,8 +18,8 @@ import { useInboxStore } from "../../store/inboxStore";
  * Off until an admin turns it on; the domain is the admin's own.
  */
 export function TeamDomainAccess({ teamId }: { teamId: Id<"teams"> }) {
-  const settings = useQueryNoThrow(api.teamDiscovery.discoverySettings, { team_id: teamId }).data;
-  const requests = useQueryNoThrow(api.teamDiscovery.pendingRequests, { team_id: teamId }).data ?? [];
+  const settings = useStoredQuery(api.teamDiscovery.discoverySettings, { team_id: teamId }).data;
+  const requests = useStoredQuery(api.teamDiscovery.pendingRequests, { team_id: teamId }).data ?? [];
   const setDiscoverable = useMutation(api.teamDiscovery.setDiscoverable);
   const decide = useMutation(api.teamDiscovery.decideRequest);
   const [busy, setBusy] = useState<string | null>(null);

@@ -177,7 +177,7 @@ function TaskLinks({ refs, isClosed, onRemove, removeLabel }: { refs: string[]; 
 /** The quiet add control closing a row, with its palette key (if it has one) on hover. */
 function AddButton({ label, hotkey, plus, onClick }: { label: string; hotkey?: ShortcutAction; plus: boolean; onClick: () => void }) {
   return (
-    <button onClick={onClick} className="group/add h-5 flex items-center gap-1.5 text-xs text-sol-text-dim hover:text-sol-text text-left transition-colors w-fit">
+    <button onClick={onClick} className="group/add h-5 flex items-center gap-1.5 whitespace-nowrap text-xs text-sol-text-dim hover:text-sol-text text-left transition-colors w-fit">
       {plus && <Plus className="w-3 h-3" />}
       {label}
       {hotkey && <span className="opacity-0 group-hover/add:opacity-100 group-focus-visible/add:opacity-100 transition-opacity"><MenuKeyCaps action={hotkey} className="contents" /></span>}
@@ -258,7 +258,7 @@ export function TaskRelations({ task, tasks, onAdd }: { task: TaskItem; tasks: R
       )}
       {(!task.related?.length || !parent) && (
         <RelationRow label="">
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             {!task.related?.length && <AddButton label="Link related…" hotkey="task.related" plus={false} onClick={() => onAdd("related")} />}
             {!parent && <AddButton label="Set parent…" hotkey="task.parent" plus={false} onClick={() => onAdd("parent")} />}
           </div>

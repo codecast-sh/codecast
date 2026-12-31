@@ -4,8 +4,8 @@
 import { c } from "./colors.js";
 
 const STATUS_WORDS: Record<string, string> = {
-  pending: "queued",
-  held: "queued",
+  pending: "waiting",
+  held: "held",
   unconfirmed: "unconfirmed",
   delivered: "delivered",
   failed: "failed",
@@ -50,7 +50,7 @@ export function printSendStatus(result: any, print: (text: string) => void, now:
 
 export function printSendCancel(result: any, print: (text: string) => void): void {
   const sends: any[] = result.sends ?? [];
-  if (sends.length === 0) print(`No queued sends from this session to ${c.cyan}${result.to_short_id}${c.reset}.`);
+  if (sends.length === 0) print(`No undelivered sends from this session to ${c.cyan}${result.to_short_id}${c.reset}.`);
   for (const send of sends) {
     const color = send.outcome === "cancelled" ? c.green : c.yellow;
     print(`  ${color}${String(send.outcome).replace("_", " ").padEnd(16)}${c.reset}${send.ref}  ${c.dim}${send.preview}${c.reset}`);

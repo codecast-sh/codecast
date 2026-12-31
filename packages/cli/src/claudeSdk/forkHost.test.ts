@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { ClaudeSdkBackend, type ClaudeSdkBackendDeps } from "./backend.js";
 import { claudeProjectDirName } from "../projectPathResolver.js";
-import { forkBackend, forkIntentOf, forkResumeOption, noteForkCommand, resumeClaudeInSdk, sendToSdkHost, startForkInSdk, type ForkStartInput, type SdkForkDeps, type SdkStartArgs } from "./forkHost.js";
+import { forkBackend, forkGuard, forkIntentOf, forkResumeOption, noteForkCommand, resumeClaudeInSdk, sendToSdkHost, startForkInSdk, type ForkStartInput, type SdkForkDeps, type SdkStartArgs } from "./forkHost.js";
 import { fakeWorld, until, type FakeWorld } from "./testing/harness.js";
 
 const PARENT = "11111111-1111-4111-8111-111111111111";
@@ -40,7 +40,7 @@ function stub(over: Over = {}) {
     config: {},
     profile: async () => null,
     profileModel: () => [],
-    pin: async () => ({ cc_account: "work", cc_account_auto: true }),
+    account: async () => ({ account: "work", accountPinBy: "machine" as const }),
     sanitize: (a) => a,
     start: async (o) => { started.push(o); owned.add(o.conversationId); },
     backend: {
@@ -66,7 +66,7 @@ let forks = 0;
 const fork = (s: { dir: string }, over: Partial<ForkStartInput> = {}, parent: string | null = PARENT): ForkStartInput => {
   const conversationId = over.conversationId ?? `forkConv-${++forks}`;
   noteForkCommand({ command: "fork_session", args: JSON.stringify({ conversation_id: conversationId, fork: true, ...(parent ? { parent_session_id: parent } : {}) }) });
-  return { conversationId, sessionId: FORK, cwd: s.dir, transcriptPath: transcript(s.dir, "plan"), content: "", ...over };
+  return { conversationId, sessionId: FORK, cwd: s.dir, transcriptPath: transcript(s.dir, "plan"), content: "", permissionMode: "plan", ...over };
 };
 
 describe("forkBackend", () => {
@@ -157,6 +157,19 @@ describe("startForkInSdk", () => {
     expect(o.binaryArgs.join(" ")).toContain(`--session-id ${FORK}`);
     expect(o).toMatchObject({ account: "work", accountPinBy: "machine", claudeProfile: profile });
     s.cleanup();
+  });
+
+  test("a pin a trigger holds stays the trigger's on the fork's host, and no account names no one", async () => {
+    for (const account of [{ account: "work", accountPinBy: "task" as const }, { account: undefined }]) {
+      const s = stub({ sdkParents: [PARENT], account: async () => account });
+      try {
+        await startForkInSdk(s.deps, fork(s));
+        expect(s.started[0]!.account).toBe(account.account);
+        expect(s.started[0]!.accountPinBy).toBe("accountPinBy" in account ? "task" : undefined);
+      } finally {
+        s.cleanup();
+      }
+    }
   });
 
   test("a fork that no command asked for stays in tmux, as does one of a tmux parent or one whose host would be refused", async () => {
@@ -364,6 +377,7 @@ describe("a fork against real SDK hosts", () => {
       resumeModelEffort: () => ({ model: [], effort: [] }),
       resumeCwd: async (_c, _s, cwd) => ({ cwd }),
       transcriptExists: () => true,
+      placeTranscript: async () => {},
     };
     const backend = new ClaudeSdkBackend(deps, world.hostDir, { noLaunchd: true });
     backends.push(backend);
@@ -395,4 +409,34 @@ describe("a fork against real SDK hosts", () => {
     expect(log.filter((l) => l.startsWith("user "))).toHaveLength(1);
     expect(log.find((l) => l.startsWith("spawn 1"))).toContain(`--resume=${forkSession}`);
   }, T);
+});
+
+describe("forkGuard", () => {
+  const claim = (stopped: boolean) => { const c = { held: 0, stopped: () => stopped, hold: () => { c.held++; } }; return c; };
+  const passes = async <T>(run: () => Promise<T>) => run();
+
+  test("a stop counted on the resume's claim ends the start, though the lifecycle check lets it go on", async () => {
+    const c = claim(true);
+    expect(await forkGuard({ duringTransfer: passes, claim: c })!(async () => "up")).toBe("closed");
+    expect(c.held).toBe(0);
+    const s = stub({ sdkParents: [PARENT] });
+    try {
+      expect(await startForkInSdk({ ...s.deps, duringTransfer: forkGuard({ duringTransfer: passes, claim: c }) }, fork(s))).toBe("stopped");
+      expect(s.started).toHaveLength(0);
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  test("a resume that goes on holds its session again, and keeps what the wrapper answered", async () => {
+    const c = claim(false);
+    expect(await forkGuard({ duringTransfer: passes, claim: c })!(async () => "up")).toBe("up");
+    expect(c.held).toBe(1);
+    expect(await forkGuard({ duringTransfer: async () => "superseded" as const, claim: c })!(async () => "up")).toBe("superseded");
+  });
+
+  test("outside a resume there is nothing to guard with", () => {
+    expect(forkGuard(undefined)).toBeUndefined();
+    expect(forkGuard({ claim: claim(true) })).toBeUndefined();
+  });
 });

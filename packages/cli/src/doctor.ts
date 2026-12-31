@@ -46,6 +46,7 @@ import { deviceId } from "./remote/device.js";
 import { probeAllClients, hasBin } from "./doctorClients.js";
 import { STUB_SOURCE, resolveStubRuntime } from "./doctorStub.js";
 import { defaultCursorPath } from "./cursorWatcher.js";
+import { onDefaultTmuxSocket } from "./processEnv.js";
 import { staleTmuxServerKillPlan, killProcessTree, liveTmuxServerPid, snapshotProcessTable } from "./processTable.js";
 import { describeHangMarker, latestHang, noRestartReason, type HangMarker } from "./daemonMarkers.js";
 import { defaultConfigDir } from "./config/configDir.js";
@@ -176,13 +177,13 @@ export function exportHasToken(
 export async function checkDoctorTmuxServers(
   opts: { reapTmux?: boolean },
   cleanup: string[],
-  io = { snapshotProcessTable, liveTmuxServerPid, killProcessTree, uid: () => process.getuid?.(), selfPid: process.pid },
+  io = { snapshotProcessTable, liveTmuxServerPid, killProcessTree, onDefaultTmuxSocket, uid: () => process.getuid?.(), selfPid: process.pid },
 ) {
   const procs = io.snapshotProcessTable();
   // This check kills process trees under --reap-tmux, so it looks at the
   // servers this user owns and nothing else — the same list the daemon's
   // hourly sweep acts on.
-  const plan = staleTmuxServerKillPlan(procs, await io.liveTmuxServerPid(), io.uid(), io.selfPid);
+  const plan = staleTmuxServerKillPlan(procs, await io.liveTmuxServerPid(), io.uid(), io.onDefaultTmuxSocket, io.selfPid);
   if (plan.refused) return { ok: false, warn: true, skip: true, detail: `tmux reap skipped: ${plan.refused}` };
   const stale = plan.kill;
   if (plan.restore.length) {
@@ -480,7 +481,8 @@ export async function runDoctor(deps: DoctorDeps, opts: DoctorOptions): Promise<
       const slugsOf = (subset: typeof rows) => [...new Set(subset.map((r) => r.slug))].join(", ");
       const stale = rows.filter((r) => r.state === "stale");
       const missing = rows.filter((r) => r.state === "missing");
-      if (stale.length === 0 && missing.length === 0) {
+      const unkeyed = rows.filter((r) => r.state === "unkeyed");
+      if (stale.length === 0 && missing.length === 0 && unkeyed.length === 0) {
         return {
           ok: true,
           detail: `${rows.length} section(s) in ${files.length} file(s) match cast v${deps.version} (${guidanceMode()})`,
@@ -493,7 +495,12 @@ export async function runDoctor(deps: DoctorDeps, opts: DoctorOptions): Promise<
         stale.length ? `${slugsOf(stale)} written by ${stamps}, not v${deps.version}` : "",
         missing.length ? `${slugsOf(missing)} enabled but absent` : "",
       ].filter(Boolean);
-      return { ok: false, warn: true, detail: `${parts.join("; ")} — run \`cast install --all\`` };
+      const details = [
+        parts.length ? `${parts.join("; ")} — run \`cast install --all\`` : "",
+        // Not --all: that would also turn on what the person turned off.
+        unkeyed.length ? `${slugsOf(unkeyed)} installed with no on/off key in config.json — run \`cast install <name>\` for each to keep it, with --disable to remove it` : "",
+      ].filter(Boolean);
+      return { ok: false, warn: true, detail: details.join("; ") };
     },
   });
 

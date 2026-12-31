@@ -47,6 +47,15 @@ export function chipProjectFilters(state: Pick<ChipFilterFields, "activeProjectF
   ];
 }
 
+/** The one project (or folder) the filter is down to, or null: with none
+ *  included there is nothing to go by, and with several, picking one would be a
+ *  guess. Excluded terms and the axis's other kinds (machine, workspace, Top N)
+ *  name no project, so they neither count nor get in the way. */
+export function includedProjectTerm(state: Parameters<typeof chipProjectFilters>[0]): ProjectFilterTerm | null {
+  const included = chipProjectFilters(state).filter((t) => !t.exclude && ["project", "folder"].includes(projectAxisNoun(t.id)));
+  return included.length === 1 ? included[0]! : null;
+}
+
 /** Write a whole label list into the stored fields (an empty list clears the axis). */
 export function writeBucketTerms(draft: ChipFilterFields, terms: readonly BucketFilterTerm[]): void {
   const [head, ...rest] = terms;

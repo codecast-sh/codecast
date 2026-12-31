@@ -20,7 +20,7 @@ export type ConversationDoc = Doc<"conversations">;
 // server scan and every replica's working-set selection (sync-convergence C4).
 // Re-exported so existing `from "./inboxFilters"` importers keep working.
 export { NOISE_TITLE_PREFIXES, isNoiseTitle, isOrphanOrSubagent, isAdoptedChild, isRunLog, shouldShowInInbox } from "@codecast/shared/contracts";
-import { shouldShowInInbox, isCompactionSummaryMessage, isNestedIdentity, isRunLog } from "@codecast/shared/contracts";
+import { shouldShowInInbox, isCompactionSummaryMessage, isTaskNotificationMessage, isNestedIdentity, isRunLog } from "@codecast/shared/contracts";
 
 // The three DISTINCT ways a session leaves the active inbox. They were reported
 // as a single "dismissed" figure back when kill was an event rather than a
@@ -249,8 +249,14 @@ export function newestSignificantMessage<T extends TurnShape & { timestamp?: num
 // full as before. Only the agent answering or a compaction that worked (its
 // summary row) proves it lifted. Counting queued messages as lifting deleted
 // the banner and cleared the park, so nothing recovered the session.
+//
+// No park is lifted by the harness's notice that a background command ended:
+// it arrives by itself, also in a session whose process has stopped. Counting
+// it as a turn hid that a reviewer had stopped on its usage limit (jx7bmej3).
+// When the notice does start a turn that works, the agent's answer lifts it.
 export function liftsPark(m: TurnShape, parkedKind: string | null | undefined): boolean {
   if (!isRealTurn(m)) return false;
+  if (m.role === "user" && !m.tool_results?.length && isTaskNotificationMessage(m.content)) return false;
   if (parkedKind !== "context" || m.role === "assistant") return true;
   return isCompactionSummaryMessage(m.content);
 }
@@ -315,6 +321,8 @@ export interface SessionActivityInput {
   activity?: { at: number } | null;
   /** conv.agent_type: a hosted conversation is never unresponsive for want of a daemon. */
   agentType?: string;
+  /** runsInParentProcess(conv): a subagent inside its parent's process has no daemon of its own. */
+  runsInParent: boolean;
   now: number;
 }
 
@@ -348,6 +356,7 @@ export function deriveSessionActivity(input: SessionActivityInput): SessionActiv
   const isUnresponsive = isUnservedSession({
     status: input.status,
     agentType: input.agentType,
+    runsInParent: input.runsInParent,
     daemonAlive: input.daemonAlive,
     lastRoleIsUser,
     hasPending: input.hasPending,

@@ -10,6 +10,7 @@
 // with it instead of waiting for myPhone to recompute.
 import type { MyPhone } from "../store/phoneSettingsSlice";
 import { formatHandle } from "@codecast/convex/convex/lib/phoneHandle";
+import { sessionWorkspaceOf } from "./sessionWorkspace";
 
 export { formatHandle };
 
@@ -81,6 +82,15 @@ export function makeAgentPrivate(store: FixStore, conversationId: string, block:
   if (shared) store.setShareLink(conversationId, null);
 }
 
+/**
+ * Whether making the agent private takes its conversation away from a team: then the changes it made with the team
+ * stay there, and are listed before the press (HideFromTeamReview, the phone's HideSession).
+ */
+export function agentLeavesTeam(store: Pick<FixStore, "conversations" | "sessions">, conversationId: string, block: AgentBlock | null): boolean {
+  const row = store.conversations[conversationId] ?? store.sessions[conversationId];
+  return block === "team_visible" || (!!row && sessionWorkspaceOf(row) !== null);
+}
+
 /** The six digits as they are easiest to read off a screen and type: 123 456. */
 export function spacedCode(code: string): string {
   return code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code;
@@ -88,3 +98,26 @@ export function spacedCode(code: string): string {
 
 /** A pairing number as typed is acceptable when it normalizes to E.164. */
 export { normalizeHandle } from "@codecast/convex/convex/lib/phoneHandle";
+
+export function pairingText(token: string): string {
+  return `Pair my phone with codecast: ${token}`;
+}
+
+/** iOS looks for &body, Android reads a query parameter. A QR can be
+ * scanned by either, so include both delimiters with an empty first field. */
+export function smsLink(line: string, body: string, platform: "ios" | "android" | "qr"): string {
+  const separator = platform === "ios" ? "&" : platform === "android" ? "?" : "?&";
+  return `sms:${line}${separator}body=${encodeURIComponent(body)}`;
+}
+
+export function phoneDeliveryLabel(phone: MyPhone | null | undefined): string {
+  if (!phone) return "…";
+  if (!phone.line) return "Unavailable";
+  if (!phone.verified) return "Not paired";
+  return phone.opted_out ? "Texts off" : "Paired";
+}
+
+/** Said on the pairing screen, because a phone that texted STOP gets no reply. */
+export function stoppedPairingText(line: string): string {
+  return `That phone texted STOP before. Text START to ${formatHandle(line)}, then send the pairing text again.`;
+}

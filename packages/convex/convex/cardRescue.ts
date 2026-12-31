@@ -17,8 +17,11 @@ import { formatSessionMessage, isClosedSession, normalizeSubagentCaps } from "@c
 import { READER_ANGLES, readerBrief, type ReaderAngle } from "@codecast/shared/contracts/cardReaderBrief";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { artifactUrl } from "./lib/artifactRules";
+import { untoldClosedPages } from "./lib/cardPageClose";
+import { cardRecipients } from "./lib/cardRecipients";
+import { readerPages } from "./lib/cardPages";
 import { askerCanAct, openDecisions } from "./lib/cardReaders";
-import { liveRoleByHandle } from "./lib/orgAccess";
+import { liveRoleByHandle, machineryRole } from "./lib/orgAccess";
 import { ownDevice } from "./lib/ownDevice";
 import { boundSessionsOf } from "./lib/taskOwner";
 import { runWorkflowOf } from "./lib/runGraph";
@@ -80,13 +83,13 @@ async function readerState(ctx: any, c: Conv | null, now: number): Promise<"read
   return now - since <= READER_ASK_MS ? "asking" : "unanswered";
 }
 
-/** The role that answers for the machinery of the flow the card came from: its `machine_owner`, else @release. */
+/** The role that answers for the machinery of the flow the card came from: its `machine_owner`, else machineryRole's. */
 async function machineOwner(ctx: any, card: Card): Promise<Doc<"org_roles"> | null> {
   const run = card.workflow_run_id ? await ctx.db.get(card.workflow_run_id) : null;
   const flow = run ? await runWorkflowOf(ctx, run) : null;
   const named = (flow as { source?: string } | null)?.source?.match(/\bmachine_owner\s*=\s*"@([\w-]+)"/)?.[1];
   const boundary = card.team_id ? { team_id: card.team_id } : { scope_user_id: card.user_id };
-  return (named ? await liveRoleByHandle(ctx, boundary, named) : null) ?? (await liveRoleByHandle(ctx, boundary, "release"));
+  return (named ? await liveRoleByHandle(ctx, boundary, named) : null) ?? (await machineryRole(ctx, boundary));
 }
 
 async function ownerOf(ctx: any, card: Card, to: Owner["to"]): Promise<Owner | null> {
@@ -154,6 +157,7 @@ export async function nextStep(ctx: any, card: Card, now: number): Promise<Step>
 /** The same brief `cast decide` hands a reader. The checkout's addendum is not on the server, so the reader opens it. */
 async function briefFor(ctx: any, card: Card, asker: Conv, angle: ReaderAngle): Promise<string> {
   const task = card.task_id ? await ctx.db.get(card.task_id) : null;
+  const pages = await readerPages(ctx, card);
   return readerBrief(angle, {
     handle: card.short_id ?? String(card._id),
     version: card.check_version ?? 1,
@@ -161,8 +165,10 @@ async function briefFor(ctx: any, card: Card, asker: Conv, angle: ReaderAngle): 
     kind: card.kind,
     form: card.form,
     report_url: card.report_slug ? artifactUrl(card.report_slug) : undefined,
+    pages,
     task: task?.short_id,
     asked_in: asker.short_id,
+    recipients: angle === "record" ? await cardRecipients(ctx, card) : undefined,
     prior_checks: card.prior_checks,
     check_reply: card.check_reply,
   }, "Read it before you start, whatever your brief says about the repository: `git show origin/HEAD:.codecast/presenter.md` in this checkout. When that prints nothing, the team has none.");
@@ -177,11 +183,13 @@ async function startReaders(ctx: any, card: Card, angles: ReaderAngle[], now: nu
   const home = rescue.starts === 0 && asker.owner_device_id ? await ownDevice(ctx, asker.user_id, asker.owner_device_id) : null;
   const seats = [...(card.readers ?? [])];
   for (const angle of angles) {
-    const started = await spawnSessionCore(ctx, card.user_id, {
+    const started = await spawnSessionCore(ctx, card.user_id, { refusalAsSessionError: true,
       projectPath: asker.project_path,
       gitRoot: asker.git_root,
       homeOk: true,
       targetDeviceId: home && now - home.last_seen < DEVICE_ONLINE_MS ? home.device_id : null,
+      // The asker's machine is only the first place to try: a full one may hand the reader to another.
+      targetUnnamed: true,
       prompt: await briefFor(ctx, card, asker, angle),
       subagentFields: { parent_conversation_id: asker._id, is_subagent: true },
       spawnerConversationId: asker._id,
@@ -197,8 +205,9 @@ async function startReaders(ctx: any, card: Card, angles: ReaderAngle[], now: nu
     const seat = { angle, conversation_id: started.conversationId };
     if (at >= 0) seats[at] = seat;
     else seats.push(seat);
+    // Seated as it starts: when the next start is refused, this one is still known for a reader.
+    await ctx.db.patch(card._id, { readers: [...seats] });
   }
-  await ctx.db.patch(card._id, { readers: seats });
 }
 
 async function stopReading(ctx: any, reader: Conv): Promise<void> {
@@ -206,10 +215,13 @@ async function stopReading(ctx: any, reader: Conv): Promise<void> {
   await killConversation(ctx, reader.user_id, { conversation_id: reader._id, mark_completed: true }, { cause: "reader_done", keepWorkspace: true });
 }
 
-/** Stops a reader that gave its verdict on a card whose asker is gone (readVerdictCore). */
+/** Stops a reader with nothing left to read: it gave its verdict and its asker is gone (readVerdictCore), or its card
+ *  was resolved or became a new version (lib/closeAside). `unless_seated_on`: it goes on while it reads that card. */
 export const stopReader = internalMutation({
-  args: { conversation_id: v.id("conversations") },
+  args: { conversation_id: v.id("conversations"), unless_seated_on: v.optional(v.id("session_decisions")) },
   handler: async (ctx, args): Promise<void> => {
+    const card = args.unless_seated_on ? await ctx.db.get(args.unless_seated_on) : null;
+    if (card?.readers?.some((r) => r.conversation_id === args.conversation_id)) return;
     const reader = await ctx.db.get(args.conversation_id);
     if (reader) await stopReading(ctx, reader);
   },
@@ -234,7 +246,7 @@ async function tellOwner(ctx: any, card: Card, owner: Owner, now: number): Promi
   if (owner.to === "role") {
     const from = asker?.short_id ?? String(card.conversation_id);
     const made = await createTaskAs(ctx, card.user_id, {
-      title: `Card ${card.short_id} did not pass its readers and has no session to fix it`,
+      title: `Fix a decision card its readers refused: ${card.question.replace(/\s+/g, " ").trim().slice(0, 120)}`,
       description: `${ownerText(card, asker, task)}\n\nFrom another account, wake the session that asked it: \`cast send ${from} "<what to change>"\`. A day after this task was filed, or when it closes with the card unchanged, the card is shown to its person marked as not passed.`,
       task_type: "bug",
       assignee: `@${owner.role.handle}`,
@@ -246,8 +258,9 @@ async function tellOwner(ctx: any, card: Card, owner: Owner, now: number): Promi
   }
   await told(String(owner.session._id));
   const body = owner.to === "asker" && card.checks?.length ? notPassedText(card, card.checks) : ownerText(card, asker, task);
+  const closed = owner.to === "asker" ? await untoldClosedPages(ctx, card._id) : "";
   await enqueuePendingMessage(ctx, owner.session, card.user_id, {
-    content: formatSessionMessage("unknown", body, { name: "codecast" }),
+    content: formatSessionMessage("unknown", body + closed, { name: "codecast" }),
     client_id: `stuck-card:${card._id}:${card.check_version}:${owner.to}`,
     human: false,
   });

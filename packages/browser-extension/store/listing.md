@@ -76,7 +76,9 @@ step with `manifest.json`.
   `sessionStorage` key (`codecast-agent-tab`) and fires one DOM event
   (`cast:driven`) so codecast's own pages know an agent holds the tab.
 - `tabs`: Create the tabs a session works in, group, move, activate and close
-  them, and close agent tabs nobody drove for 30 minutes. The extension
+  them, close agent tabs nobody drove for 30 minutes, and open or focus the
+  user's own codecast tab when the user clicks the asking session on a handoff
+  card or in the toolbar popup. The extension
   reports the URL and title of every open tab in this profile, and each
   change to them, to the local bridge host, which uses the list to tell agent
   tabs from the user's and shows a session only its own. It closes a tab
@@ -91,7 +93,8 @@ step with `manifest.json`.
   open, the last 24 connection log lines, and the ids and URLs of tabs the
   extension created for agents, so a reload can tell them from the user's.
   In session storage, cleared when Chrome quits: which tabs and groups are
-  the agents', which the user lent or took back, the text of a pending
+  the agents', which the user lent or took back, the text and asking session
+  metadata (title, role, task, short id and codecast URL) of a pending
   handoff, when each agent tab was last driven, and the id of the agents'
   own window when the user chose one.
 - `offscreen`: One hidden page that messages the service worker every 20
@@ -107,8 +110,9 @@ step with `manifest.json`.
   tab. While an agent drives the tab the script removes elements other
   extensions injected into that page (password manager overlays, extension
   frames), because they make Chrome refuse debugger commands. While an agent
-  waits on the user it removes nothing and draws the handoff card, whose
-  Continue button accepts only a real click.
+  waits on the user it removes nothing and draws the handoff card showing the
+  asking session and instructions, whose session link and Continue button
+  accept only real clicks.
 - `webNavigation`: Learn which tab opened a new tab, so a popup an agent's
   page opened joins the agent's tabs and the user gets their own tab back in
   front; and learn when an agent tab's top frame navigated, so `page.js` is

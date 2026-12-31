@@ -1,4 +1,4 @@
-CI and an independent reviewer read this session's change ($task_id) in its pull request, $pr.json.url, and it cannot merge yet: $verdicts.json.why. $human_message
+CI and an independent reviewer read this session's change ($run_ref) in its pull request, $pr.json.url, and it cannot merge yet: $verdicts.json.why. $human_message
 
 What CI found, as JSON. Each entry under `failing` is a failure on this change, with its job, test, assertion, file, line and excerpt; `failing_count` says how many there are, and only the first ones are shown here, each excerpt cut short. Every failure, in full, is in `$run_dir/ci.json`: read it before you start. Each entry under `preexisting` also fails on the default branch at `tested_main_sha`.
 

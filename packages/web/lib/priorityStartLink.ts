@@ -7,6 +7,7 @@
 import { useInboxStore } from "../store/inboxStore";
 import type { SessionStart } from "../store/composeSlice";
 import { priorityWorkspaceIn } from "./priorityStartFolder";
+import { paintedRow } from "./priorities";
 
 /** How long after the create a refusal is still told: the server's row lands well within it. */
 const WATCH_MS = 60_000;
@@ -16,22 +17,35 @@ const WATCH_MS = 60_000;
  * stub is known (its `priority_id` is unset; the server always sends one,
  * null when unlinked), "linked", or the sentence telling the person why not.
  * A folder the person mapped to a team keeps its sessions there, and a Start
- * never shares a private one, so those are the usual reasons.
+ * never shares a private one, so those are the usual reasons. `runsIt`: for an
+ * orchestrator's start, whether the priority names this session (orchestratorIs).
  */
 export function startLinkVerdict(
   row: { priority_id?: string | null; is_private?: boolean; team_id?: string | null } | undefined,
   start: SessionStart,
   priorityWorkspace: string | undefined,
   teamName: (teamId: string) => string | undefined = () => undefined,
+  runsIt?: boolean,
 ): null | "linked" | string {
   if (!row || row.priority_id === undefined) return null;
-  if (row.priority_id) return "linked";
   const what = start.priority ?? "the priority";
+  // An ordinary session can sit on the priority too, so an orchestrator's start asks which session the priority names.
+  if (start.orchestrator && row.priority_id && runsIt === undefined) return null;
+  if (row.priority_id && (!start.orchestrator || runsIt)) return "linked";
+  // Refused only when it has one already, or is no longer open.
+  if (start.orchestrator) return `${what} already has an orchestrator or is closed, so this is an ordinary private session`;
   // A priority the store holds no row of: why is unknown here, so say only what happened.
   if (!priorityWorkspace) return `This session isn't on ${what}`;
   if (row.team_id && priorityWorkspace !== `team:${row.team_id}`) return `This folder belongs to ${teamName(String(row.team_id)) ?? "another team"}, so the session isn't on ${what}`;
   if (row.is_private && priorityWorkspace?.startsWith("team:")) return `This session is private, so it isn't on ${what}: share it with the team to link it`;
   return `This session isn't on ${what}`;
+}
+
+/** Whether the priority's orchestrator is session `id`, by the server's word: undefined while the store holds no row of it, or only the start's own paint. */
+export function orchestratorIs(s: any, shortId: string, id: string): boolean | undefined {
+  const row = paintedRow(s, shortId);
+  if (!row || s.pending?.[`priorities:${row._id}:session_id`]) return undefined;
+  return row.session_id === id;
 }
 
 /** Passes `created` through; once it resolves, says (`say`) if the server's row came back without the Start's link. */
@@ -43,7 +57,7 @@ export function sayIfStartUnlinked<T>(created: Promise<T>, start: SessionStart |
       const row = (s.sessions as Record<string, any>)[id];
       const workspace = priorityWorkspaceIn(s as any, start.priority!);
       const teamName = (teamId: string) => (s.teams ?? []).find((t: any) => String(t._id) === teamId)?.name as string | undefined;
-      const verdict = startLinkVerdict(row, start, workspace, teamName);
+      const verdict = startLinkVerdict(row, start, workspace, teamName, start.orchestrator ? orchestratorIs(s, start.priority!, id) : undefined);
       if (verdict && verdict !== "linked") say(verdict);
       return verdict != null;
     };

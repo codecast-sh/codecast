@@ -31,9 +31,17 @@ export function snippetEnabledOn(
   settings: DeviceSnippetSettings | undefined,
   s: SnippetDescriptor,
 ): boolean {
+  return snippetAnswer(settings, s) === true;
+}
+
+/** Turned off on purpose on this device; one never offered has no answer. */
+export function snippetDeclinedOn(settings: DeviceSnippetSettings | undefined, s: SnippetDescriptor): boolean {
+  return snippetAnswer(settings, s) === false;
+}
+
+function snippetAnswer(settings: DeviceSnippetSettings | undefined, s: SnippetDescriptor): boolean | undefined {
   const bag = settings?.snippets;
-  if (!bag) return false;
-  return (bag[s.slug] ?? (s.wireSlug ? bag[s.wireSlug] : undefined)) === true;
+  return bag?.[s.slug] ?? (s.wireSlug ? bag?.[s.wireSlug] : undefined);
 }
 
 /** "New" pill on the settings page: recently shipped, regardless of state. */

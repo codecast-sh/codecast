@@ -26,6 +26,20 @@ export function flowCommandTarget(subcommand: string, args: string, output: stri
   return { flow, runId, dryRun };
 }
 
+/**
+ * A dry run in one line: what it would have run on, where, and that nothing started ("branch fix-sum · Worker 2 ·
+ * nothing started"). Read from the first dry run in the output (cli's flowDryRun.ts), since one shell command can hold
+ * several and the card draws the first. Null when the output says none of it.
+ */
+export function dryRunLine(output: string): string | null {
+  const text = stripAnsi(output);
+  const end = text.match(/^Nothing started \(--dry-run\)\.?$/m);
+  const first = end ? text.slice(0, end.index) : text;
+  const on = first.match(/^on (.+), bound to /m)?.[1];
+  const where = first.match(/^runs on (?:(this machine)$|(.+) \([^()]*\), in its checkout)/m);
+  return [on, where?.[1] ?? where?.[2], end ? "nothing started" : null].filter(Boolean).join(" · ") || null;
+}
+
 /** The repository a `cast flow pipeline` printed: `"repository": "owner/repo"` with --json, else its first line, "Pipeline of owner/repo". */
 export function pipelineCommandRepo(output: string, isError: boolean): string | null {
   if (isError) return null;

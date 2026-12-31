@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useActiveTeamFeature } from '@/lib/teamFeatures';
-import { StyleSheet, FlatList, TouchableOpacity, View as RNView, KeyboardAvoidingView, Platform, AppState } from 'react-native';
+import { StyleSheet, FlatList, TouchableOpacity, View as RNView, Platform, AppState } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { Text as RNText } from '@/components/Themed';
 import * as Haptics from 'expo-haptics';
 import { copyToClipboard } from '@/lib/clipboard';
 import { setChatFocus, clearChatFocus } from '@/lib/chatFocus';
+import { createThreadReader, threadLinkStep } from '@/lib/threadReading';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter, Stack, useFocusEffect } from 'expo-router';
 import { useMutation } from 'convex/react';
@@ -14,7 +16,7 @@ import { useThreadMessages, useThreadSync } from '@codecast/web/hooks/useChatSyn
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { lineGroupKey, buildChatTimeline, memberHandle, dmOtherIds } from '@codecast/shared/chat';
-import { channelDisplayName } from '@codecast/web/lib/chatViews';
+import { channelDisplayName, threadViewMarker } from '@codecast/web/lib/chatViews';
 import { MessageRow, fromChatView, type MobileChatMessage } from '@/components/chat/MessageRow';
 import { type MentionCandidate } from '@/components/chat/MentionStrip';
 import { useSessionIdentityLookup } from '@/components/identity';
@@ -193,22 +195,52 @@ export default function ChatThreadScreen() {
   // A push about a thread reply lands here; the reply flashes so the eye finds
   // it. The thread page is the whole thread, so no paging hunt is needed.
   const listRef = useRef<FlatList>(null);
-  const doneTargetRef = useRef<string | null>(null);
+  const target = typeof targetParam === 'string' ? targetParam : undefined;
+  const targetRowIndex = target ? inverted.findIndex((it: any) => it.kind === 'message' && it.message?.id === target) : -1;
+  const [placedTarget, setPlacedTarget] = useState<string | undefined>(undefined);
+  const jumpedToRef = useRef<{ target: string; index: number } | null>(null);
+  const linkDone = !!target && placedTarget === target;
   useEffect(() => {
-    const target = typeof targetParam === 'string' ? targetParam : undefined;
-    if (!target || doneTargetRef.current === target || !root) return;
-    const index = inverted.findIndex((it: any) => it.kind === 'message' && it.message?.id === target);
-    // A cached thread may not hold the reply yet: wait for the page.
-    if (index < 0 && thread.loading) return;
-    doneTargetRef.current = target;
-    if (index >= 0) {
-      setHighlightId(target);
-      if (index > 2) {
-        setTimeout(() => listRef.current?.scrollToIndex({ index, viewPosition: 0.5, animated: true }), 250);
+    if (!target || linkDone || !root) return;
+    const jumpedTo = jumpedToRef.current?.target === target ? jumpedToRef.current.index : undefined;
+    const step = threadLinkStep(targetRowIndex, thread.loading, jumpedTo);
+    if (targetRowIndex >= 0) {
+      jumpedToRef.current = { target, index: targetRowIndex };
+      if (jumpedTo === undefined) {
+        setHighlightId(target);
+        setTimeout(() => setHighlightId(null), 3200);
       }
-      setTimeout(() => setHighlightId(null), 3200);
     }
-  }, [targetParam, root, inverted, thread.loading]);
+    if (step.jump) {
+      setTimeout(() => listRef.current?.scrollToIndex({ index: targetRowIndex, viewPosition: 0.5, animated: true }), 250);
+    }
+    if (!step.done) return;
+    // Once the jump has had its time, where the list sits decides what was read.
+    const settle = setTimeout(() => setPlacedTarget(target), 1200);
+    return () => clearTimeout(settle);
+  }, [target, linkDone, root?.id, targetRowIndex, thread.loading]);
+
+  // How far this person read the THREAD (lib/threadReading).
+  const readerRef = useRef<ReturnType<typeof createThreadReader> | null>(null);
+  const rootIdRef = useRef(rootId);
+  rootIdRef.current = rootId;
+  readerRef.current ??= createThreadReader((messageId) => useInboxStore.getState().markChatThreadViewed(rootIdRef.current, messageId));
+  const updateReader = readerRef.current;
+  const viewMarker = root && viewerId ? threadViewMarker(rootId, replies) : undefined;
+  const placed = !target || linkDone;
+  useEffect(() => { updateReader({ placed, marker: viewMarker }); }, [updateReader, placed, viewMarker]);
+  useFocusEffect(useCallback(() => {
+    updateReader({ focused: true });
+    return () => updateReader({ focused: false });
+  }, [updateReader]));
+  useEffect(() => {
+    updateReader({ active: AppState.currentState === 'active' });
+    const sub = AppState.addEventListener('change', (s) => updateReader({ active: s === 'active' }));
+    return () => sub.remove();
+  }, [updateReader]);
+  const onListScroll = useCallback((e: { nativeEvent: { contentOffset: { y: number } } }) => {
+    updateReader({ offset: e.nativeEvent.contentOffset.y });
+  }, [updateReader]);
 
   // ── Long-press sheet ──────────────────────────────────────────────────────
   const onLongPress = useCallback((message: MobileChatMessage) => {
@@ -304,7 +336,13 @@ export default function ChatThreadScreen() {
           inverted
           data={inverted}
           keyExtractor={(item) => item.key}
-          onScrollToIndexFailed={() => {}}
+          // A row not drawn yet has no offset: go near it, then to it.
+          onScrollToIndexFailed={({ index, averageItemLength }) => {
+            listRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
+            setTimeout(() => listRef.current?.scrollToIndex({ index, viewPosition: 0.5, animated: false }), 100);
+          }}
+          onScroll={onListScroll}
+          scrollEventThrottle={100}
           // As the channel: a tap on the transcript puts the keyboard away, a
           // tap on a link, reaction or image acts first time.
           keyboardShouldPersistTaps="handled"

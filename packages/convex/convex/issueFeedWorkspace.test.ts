@@ -56,8 +56,8 @@ async function inbound(
 ) {
   const w = await world();
   const { task, source } = shape(w.ids);
-  await w.task({ ...task, external: externalOf(provider) });
   const source_id = await w.source(provider, source);
+  await w.task({ ...task, external: { ...externalOf(provider), source_id } });
   await w.t.mutation(internal.issueSync.applyRemote, { source_id, issue: issueOf(provider), event_kind: "issue_edited" } as any);
   await new Promise((r) => setTimeout(r, 0));
   await w.t.finishInProgressScheduledFunctions();

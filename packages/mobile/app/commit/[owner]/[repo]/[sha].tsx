@@ -11,17 +11,19 @@ import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { api as _api } from '@codecast/convex/convex/_generated/api';
 import { parsePatch } from '@codecast/convex/convex/fileChanges/patchParser';
 import { repoObjectGitHubUrl, repoObjectId } from '@codecast/shared/entities';
+import { useCommitChange } from '@codecast/web/hooks/useChangeOfCode';
 import { useRepoObject } from '@codecast/web/hooks/useRepoObject';
 import { useSyncPullRequest, usePullRequest } from '@codecast/web/hooks/useSyncTimeline';
 import { useSessionTrailer } from '@codecast/web/hooks/useSessionTrailer';
 import { useEnsureCommitFiles } from '@codecast/web/hooks/useEnsureCommitFiles';
-import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { commitCarriesDiffs } from '@codecast/shared/contracts/commitDiffs';
 import { PR_STATE_META, prStateKey } from '@codecast/web/lib/prView';
 import { accentVar } from '@codecast/web/lib/externalEvents';
 import { splitCommitMessage, unwrapCommitBody } from '@codecast/web/lib/repoView';
 import { useInboxStore, useTrackedStore } from '@codecast/web/store/inboxStore';
 import { Text as RNText } from '@/components/Themed';
+import { LinkedChanges } from '@/components/changes/ChangeObjectRow';
 import { Spacing, themedStyles, useTheme, type Palette } from '@/constants/Theme';
 import { codeFont } from '@/constants/fonts';
 import { copyToClipboard } from '@/lib/clipboard';
@@ -73,7 +75,7 @@ export default function CommitScreen() {
     (st) => taskIds.map((id) => `${st.tasks[id]?.short_id ?? ''}|${st.tasks[id]?.title ?? ''}|${st.tasks[id]?.status ?? ''}`).join('\n'),
   ]);
   const storedTitle = sessionId ? (s.sessions[sessionId]?.title ?? (s as any).conversations?.[sessionId]?.title) : undefined;
-  const served = useQueryNoThrow(api.conversations.webGet, sessionId && !storedTitle ? { id: sessionId } : 'skip');
+  const served = useStoredQuery(api.conversations.webGet, sessionId && !storedTitle ? { id: sessionId } : 'skip');
   const servedSession = served.data as any;
   // The id stands in for a title only once the server has answered without one, never while it is on its way.
   const titleSettled = servedSession !== undefined || !!served.error;
@@ -87,6 +89,7 @@ export default function CommitScreen() {
     [files],
   );
   const [allFiles, setAllFiles] = useState(false);
+  const change = useCommitChange(c?.repository ?? repository, c?.sha, c?.pr_number);
 
   if (!c) {
     const github = repoObjectGitHubUrl({ type: 'commit', repository, sha });
@@ -157,6 +160,8 @@ export default function CommitScreen() {
           ) : null}
           <RNText style={styles.meta}>{fileCount} {fileCount === 1 ? 'file' : 'files'}</RNText>
         </RNView>
+
+        {change ? <LinkedChanges changes={[{ short_id: change }]} /> : null}
 
         {(sessionId || c.pr_number || tasks.length > 0) && (
           <RNView style={objectStyles.section}>

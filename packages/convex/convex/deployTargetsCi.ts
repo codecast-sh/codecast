@@ -5,6 +5,7 @@
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { normalizeRepository } from "./lib/gitRefs";
+import { deployNews, noteNews } from "./lib/githubNews";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { awaitsPlace, commitBySha, liveDeploysSince, mainCommitsAfter, targetDeploys } from "./deployTargetsState";
 import { onDeployStatus, recordDeployMarker } from "./deploys";
@@ -31,6 +32,7 @@ export type CommitCiInput = {
   /** A landing run's: whether it ran under its sha's own runner config. */
   same_config?: boolean;
   jobs?: NonNullable<Doc<"commit_ci">["jobs"]>;
+  recorded_by?: Doc<"commit_ci">["recorded_by"];
   /** A workflow run's file (`.github/workflows/ci.yml`). */
   path?: string;
   status: string;
@@ -66,6 +68,7 @@ export async function recordCommitCi(ctx: any, row: CommitCiInput, teamId?: Id<"
     ...(row.run_kind ? { run_kind: row.run_kind } : {}),
     ...(row.same_config !== undefined ? { same_config: row.same_config } : {}),
     ...(row.jobs ? { jobs: row.jobs } : {}),
+    ...(row.recorded_by ? { recorded_by: row.recorded_by } : {}),
     started_at: row.started_at,
     updated_at: now,
   };
@@ -262,11 +265,14 @@ const SKIPPED_DEPLOY = /no deployment needed|watched paths not modified/i;
 /**
  * A commit status (`status` webhook) or a deployment status on a repository's
  * default branch, as a deploy of every target whose reader names its context
- * or environment: pending is running, success is live, failure is failed.
+ * or environment: pending is running, success is live, failure is failed. One
+ * older than the last recorded changes nothing; one that records nothing (an
+ * `inactive`, no target yet) does not count as the last. `arrived`: when it came.
  */
 export async function recordGithubDeployStatus(
   ctx: any,
   e: { repository: string; sha: string; context: string; state: string; url?: string; at: number; on_default_branch: boolean; actor?: string; description?: string },
+  arrived = Date.now(),
 ): Promise<string[]> {
   // Railway reports a deploy it skipped (no watched path changed) as a success: nothing went out, so it is cancelled.
   const skipped = e.state === "success" && SKIPPED_DEPLOY.test(e.description ?? "");
@@ -275,6 +281,7 @@ export async function recordGithubDeployStatus(
   const repository = normalizeRepository(e.repository);
   const rows: Doc<"deploy_targets">[] = (await ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", repository)).take(50))
     .filter((r: Doc<"deploy_targets">) => !r.retired_at && r.live.kind === "github-status" && r.live.context === e.context);
+  if (!rows.length || (await noteNews(ctx, { about: deployNews(repository, e.sha, e.context), said_at: e.at }, arrived)).old) return [];
   const out: string[] = [];
   for (const t of rows) {
     const deploy = await recordDeployMarker(ctx, {

@@ -1,6 +1,6 @@
 "use client";
 
-import { gateDoc } from "@codecast/shared/contracts/changeCard";
+import { decisionWords, gateDoc } from "@codecast/shared/contracts/changeCard";
 import { useTaskHref } from "../../lib/taskHrefContext";
 import type { ReactNode } from "react";
 import Link from "next/link";
@@ -9,13 +9,11 @@ import { Layers, ShieldCheck, User } from "lucide-react";
 import type { SessionDecisionItem, DecisionDetailItem } from "../../store/inboxStore";
 import { formatTimeAgo } from "../../lib/messageNavigator";
 import { MarkdownRenderer } from "../tools/MarkdownRenderer";
-import { PublishedPageEmbed } from "../PublishedPageEmbed";
+import { DecisionHtml } from "./DecisionHtml";
 import { AskingSession, CategoryNote, HolderLine } from "./DecisionParties";
 import { DecisionProposalOrigin } from "../org/ProposalAuthorPill";
 import { proposalRefInContext } from "../org/staffingModel";
 import { modernPill } from "../ui/modernLook";
-import { DecisionReexplain } from "./DecisionReexplain";
-import { useViewerReexplain } from "../../lib/decisionReexplain";
 
 // A decision reads the same wherever it is answered: the queue's sheet
 // (SessionDecisionCard) and the decision page (DecisionDocument) both draw
@@ -88,35 +86,32 @@ export function hasDecisionBody(decision: SessionDecisionItem, detail: DecisionD
   return !!(gateDoc(detail.doc?.content ?? "") || decision.context_md || (decision.report_slug && !decision.card));
 }
 
-/** The short context, then the attached document, then the report: the
- *  reader meets the short version first and reads on for the rest.
- *  `report={false}` leaves the report to the caller, for a page that draws
- *  the team's comments between the words and the report. */
+/** What the decision says for itself. A report is the whole of it, with the
+ *  written context and document behind one press beside it (DecisionReport);
+ *  without one, the context reads first, then the document. `report={false}`
+ *  leaves the report to a caller that places it itself. */
 export function DecisionBody({ decision, detail, report = true }: { decision: SessionDecisionItem; detail: DecisionDetailItem; report?: boolean }) {
   const doc = gateDoc(detail.doc?.content ?? "") || undefined;
-  // Re-explain (ct-112021): on an open card the viewer's own rewrite reads in place of the asker's words, the buttons under it.
-  const reexplains = decision.status === "pending" && !decision.card && !decision.priority_card;
-  const rewrite = useViewerReexplain(decision).text;
   if (!hasDecisionBody(decision, detail)) return null;
-  const context = (reexplains && rewrite) || decision.context_md;
+  const context = decision.context_md;
+  if (decision.report_slug && !decision.card) return report ? <DecisionReport decision={decision} detail={detail} /> : null;
   return (
     <>
       {context && (
         <div className="decision-body text-sol-text" data-decision-context><MarkdownRenderer content={context} /></div>
       )}
-      {reexplains && (decision.context_md || doc) && <DecisionReexplain decision={decision} />}
       {doc && (
         <div className={`decision-body text-sol-text ${context ? "mt-4 border-t border-sol-border/70 pt-4" : ""}`} data-decision-doc><MarkdownRenderer content={doc} /></div>
       )}
-      {report && <DecisionReport decision={decision} className="mt-4" />}
     </>
   );
 }
 
 /** The report a plain decision attached (a change card draws its own proof). */
-export function DecisionReport({ decision, className }: { decision: SessionDecisionItem; className?: string }) {
+export function DecisionReport({ decision, detail, className }: { decision: SessionDecisionItem; detail: DecisionDetailItem; className?: string }) {
   if (!decision.report_slug || decision.card) return null;
-  return <div className={className}><PublishedPageEmbed slug={decision.report_slug} decision={decision._id} /></div>;
+  const words = decisionWords(decision.context_md, detail.doc?.content);
+  return <div className={className}><DecisionHtml slug={decision.report_slug} decision={decision._id} words={words ? <div className="decision-body text-sol-text"><MarkdownRenderer content={words} /></div> : null} /></div>;
 }
 
 /** The last lead's recommendation and its reasoning, read before the body: the ladder behind Details keeps the full climb. */

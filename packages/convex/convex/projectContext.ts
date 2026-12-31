@@ -7,7 +7,7 @@ import { v } from "convex/values";
 import { query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
-import { canAccessDoc, canAccessProject } from "./lib/access";
+import { canAccessConversation, canAccessDoc, canAccessProject } from "./lib/access";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { effectiveSessionProjectId, projectDefaultSessionId } from "./sessionProjects";
 import { memoryGist, PROJECT_MEMORY_SHOWN, type ProjectContext } from "@codecast/shared/contracts/projectContext";
@@ -32,6 +32,7 @@ export async function computeProjectContext(ctx: Ctx, userId: Id<"users">, proje
   }
   const mainId = await projectDefaultSessionId(ctx as any, project);
   const main: any = mainId ? await ctx.db.get(mainId) : null;
+  const mainReads = !!main && (await canAccessConversation(ctx as any, userId, main));
   return {
     id: String(project._id),
     short_id: project.short_id ?? null,
@@ -41,7 +42,7 @@ export async function computeProjectContext(ctx: Ctx, userId: Id<"users">, proje
     instructions: project.instructions?.trim() || null,
     memory,
     memory_more: more,
-    main_session: main ? { short_id: main.short_id ?? null, title: main.title ?? null } : null,
+    main_session: main ? { short_id: main.short_id ?? null, title: mainReads ? main.title ?? null : null } : null,
     is_main: !!(main && conv && String(main._id) === String(conv._id)),
   };
 }

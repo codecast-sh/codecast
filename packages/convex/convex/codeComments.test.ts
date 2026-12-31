@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "./testDb";
+import { goesOutAsPageComment } from "./lib/prPageComments";
 import { create, handedOffAndResolved, listForFile, mirrorToGitHub, remove, resolve, unresolve, update } from "./codeComments";
 
 const USER = "user_1" as any;
@@ -334,6 +335,18 @@ describe("mirrorToGitHub", () => {
 
     expect(sent[0].url).toContain("/issues/12/comments");
     expect(sent[0].body).toEqual({ body: "look at this block" });
+  });
+
+  test("the mirror posts a row on the page exactly when the echo search takes it for a page comment", async () => {
+    for (const row of [{ file_path: "a.ts", line_number: undefined }, { file_path: undefined, line_number: undefined }, { file_path: "a.ts", line_number: 4 }]) {
+      const { ctx, sent } = mirrorContext(row);
+      await withStubbedFetch(sent, () => (mirrorToGitHub as any)._handler(ctx, { comment_id: "rc_1", pr_id: PR }));
+      expect(sent[0].url.includes("/issues/12/comments")).toBe(goesOutAsPageComment(row as any, HEAD, null));
+    }
+    // A file without a line really does go out on the page.
+    const { ctx, sent } = mirrorContext({ file_path: "a.ts", line_number: undefined });
+    await withStubbedFetch(sent, () => (mirrorToGitHub as any)._handler(ctx, { comment_id: "rc_1", pr_id: PR }));
+    expect(sent[0].url).toContain("/issues/12/comments");
   });
 
   test("the side the author chose is used for both ends", async () => {

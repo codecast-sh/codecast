@@ -1,12 +1,17 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { QUEUE_START_SPACING_MS, RESUME_BURST_SPACING_MS, type QueueSample } from "@codecast/shared/contracts";
 import { AccountLifecycleGate } from "./accountLifecycleGate.js";
-import { SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
+import { HELD_RECHECK_MS, SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
 import { claudeProfileRefused } from "./claudeProfileLaunch.js";
+import { noteResumeCancelled, resumeClaim } from "./resumeClaim.js";
+import { transcriptRebuild } from "./transcriptRebuild.js";
 import { codexProfileRefused } from "./codexProfileLaunch.js";
 import { FLEET_GATE_ACCOUNT, trackSwitchQueue, untrackSwitchQueue, waitingForRestart, type FleetState } from "./ccFleetState.js";
 import { paneOnCurrentFleet, type LiveClaudeSession } from "./ccLiveGate.js";
+import { createAccountSwitchRestart } from "./accountSwitchRestart.js";
 import { blockAt, functionBlock } from "./test-helpers/sourceRegion.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
 
@@ -25,7 +30,7 @@ function deferred() {
 
 const GB = 1024 ** 3;
 
-function harness() {
+function harness(refresh?: Promise<void>, drainFails = false) {
   const gate = new AccountLifecycleGate();
   const events: string[] = [];
   const now = 1_800_000_000_000;
@@ -34,6 +39,8 @@ function harness() {
     now,
     // A session's transcript: parked on a limit (owed) unless the test says it finished.
     parks: new Map<string, SwitchPark>(),
+    // What a session's process still holds, which a restart would cut.
+    held: new Map<string, string>(),
     sample: { at: now, memoryTotal: 64 * GB, memoryAvailable: 40 * GB, memoryAvailableIsEstimate: false, pressure: "normal" } as QueueSample,
     // How a profile switch lands ("fleet": the store moved), and the fleet store's view of live panes.
     switchMode: "keychain" as "keychain" | "fleet",
@@ -73,6 +80,11 @@ function harness() {
     deviceId: () => "local",
     sample: async () => ({ ...state.sample, at: state.now }),
     parkOf: (conversation) => state.parks.get(conversation) ?? { owed: true, mark: `limit:${conversation}` },
+    restart: async (conversation) => {
+      const held = state.held.get(conversation);
+      if (!held) events.push(`kill:${conversation}`);
+      return held ?? null;
+    },
     enqueue: async (conversation, clientId) => { await sync.enqueueUserMessage(conversation, "continue", clientId); return true; },
     log: () => {},
   });
@@ -81,6 +93,8 @@ function harness() {
     accountLifecycleGate: gate, resumeInFlight, resumeInFlightStarted, resumeSessionCache,
     hibernationInFlight, expectedHibernationExits, lastResumeAt: new Map<string, number>(),
     RESUME_IN_FLIGHT_TIMEOUT_MS: 60_000,
+    resumeClaim, transcriptRebuild, runningIdOf: (id: string) => id, noteResumeCancelled,
+    forgetResumeInFlight: (id: string) => { resumeInFlight.delete(id); resumeInFlightStarted.delete(id); },
     swapHeld: (id: string) => state.swapping.has(id),
     backendSwitchHeld: () => false,
     claudeSdkBackend: null, resumedAs: (id: string) => id,
@@ -114,11 +128,12 @@ function harness() {
     liveClaudePaneOf: (conv: string) => state.panes.get(conv),
     paneOnCurrentFleet,
     shortId: (id: string) => id.slice(0, 8),
-    killConversationBackends: async (conv: string, fate: string, session?: string) => {
-      expect(fate).toBe("continues"); // the same session resumes on the new account
+    restartForAccountSwitch: async (conv: string, session?: string) => {
+      const held = state.held.get(conv);
+      if (held) return { stopped: false, held };
       events.push(`kill:${conv}`);
       await hooks.kill(conv, session);
-      return { result: "killed_tmux" };
+      return { stopped: true };
     },
     readActiveCredentialAsync: async () => "active-login",
     snapshotActiveCredential: async (name: string, credential: string) => {
@@ -129,7 +144,14 @@ function harness() {
     sendHeartbeat: async () => {},
     trackSwitchQueue, untrackSwitchQueue,
     pushCredentialToRemoteHosts: async () => {}, maintainCcUsageSnapshots: async () => {},
-    maintainCodexUsageSnapshot: async () => {},
+    codexUsageRefreshInFlight: refresh,
+    switchCodexAccount: (name: string, request: { from: string }) => {
+      if (request.from !== "current@example.org") throw new Error("stale request");
+      events.push("codex:" + name);
+    },
+    settleCodexMain: async () => { events.push("settled"); if (drainFails) throw Error("busy"); },
+    pushAgentAuthToRemoteHosts: async () => { events.push("push"); },
+    maintainCodexUsageSnapshot: async () => { events.push("meters"); },
   };
   const code = new Bun.Transpiler({ loader: "ts" }).transformSync(`
     ${ownedSource}
@@ -148,6 +170,32 @@ function harness() {
   };
   return { ...runtime, switchContinues, gate, state, hooks, events, resumeInFlight, resumeInFlightStarted, resumeSessionCache, hibernationInFlight, expectedHibernationExits };
 }
+
+test("a switch waits for a running probe and still propagates after a drain timeout", async () => {
+  const probe = deferred();
+  const h = harness(probe.promise, true);
+  const change = h.switchAccount({ codex_switch: { from: "current@example.org", profile: "next" } });
+  await Promise.resolve();
+  expect(h.events).toEqual([]);
+  probe.resolve();
+  const out = await change;
+  expect(out.error).toBeUndefined();
+  expect(JSON.parse(out.result!)).toEqual({ switched: "next", restart_pending: true });
+  expect(h.events).toEqual(["codex:next", "settled", "push", "meters"]);
+});
+
+test("Codex switch settles the server, pushes the new login and leaves continuation to the next check", async () => {
+  const h = harness();
+  const request = { profile: "next", from: "current@example.org", to: "next@example.org" };
+  const stale = await h.switchAccount({ codex_switch: { ...request, from: "old@example.org" } });
+  expect(stale.error).toBe("stale request");
+  expect(h.events).toEqual([]);
+  const out = await h.switchAccount({ codex_switch: request, continue_blocked: false });
+  expect(out.error).toBeUndefined();
+  expect(JSON.parse(out.result!)).toEqual({ switched: "next" });
+  expect(h.events).toEqual(["codex:next", "settled", "push", "meters"]);
+  expect(h.state.account).toBe("old");
+});
 
 test("account switch proceeds once Claude has spawned, without waiting for the prompt", async () => {
   const h = harness(), ready = deferred();
@@ -366,6 +414,20 @@ for (const refusal of ["lifecycle", "owner", "reservation"] as const) {
   });
 }
 
+test("a resume that waited on another asks again whether the session still belongs here", async () => {
+  const h = harness();
+  const answers: boolean[] = [];
+  h.hooks.launch = async (...args) => {
+    const claim = (args[6] as { claim: { mayStart(): Promise<boolean> } }).claim;
+    answers.push(await claim.mayStart());
+    h.state.owner = "other-live-device";
+    answers.push(await claim.mayStart());
+    return false;
+  };
+  await h.resume("moved", "", {}, undefined, "conv", "claude", { userInitiated: true });
+  expect(answers).toEqual([true, false]);
+});
+
 test("an initial refusal does not wait for credentials, while explicit user resume retains its bypass", async () => {
   const h = harness(), release = await h.gate.acquireSwitch();
   h.state.forbidden = true;
@@ -510,4 +572,79 @@ test("overlapping switches continue each parked session once, none that finished
   // (a) every parked session was continued, exactly once.
   expect([...enqueued()].sort()).toEqual(parked);
   expect(h.switchContinues.waiting).toEqual([]);
+});
+
+test("a switch leaves a session with a live timer running, then restarts and continues it once the timer ends", async () => {
+  const h = harness();
+  h.state.held.set("timer", "local-timer");
+  const out = await h.switchAccount({ profile: "new", conversation_ids: ["timer", "safe"] });
+  // The queue owns the held one too, which is what admission "room" tells the server's backup.
+  expect(JSON.parse(out.result!)).toMatchObject({ held: 1, killed: 1, continued: 1, queued: 2, admission: "room" });
+  expect(h.events).toContain("enqueue:safe");
+  expect(h.switchContinues.waiting).toEqual(["timer"]);
+  h.state.now += HELD_RECHECK_MS;
+  await h.switchContinues.drain();
+  expect(h.events).not.toContain("kill:timer");
+  h.state.held.delete("timer");
+  h.state.now += HELD_RECHECK_MS;
+  await h.switchContinues.drain();
+  expect(h.events.slice(-2)).toEqual(["kill:timer", "enqueue:timer"]);
+  expect(h.switchContinues.waiting).toEqual([]);
+});
+
+const LIMIT_DIALOG_PANE = [
+  "  ⎿  You've hit your weekly limit · resets Oct 5 at 3pm (America/New_York)",
+  "✻ Cooked for 8m 31s · done 8:00 AM · 1 shell still running",
+  "▔".repeat(120),
+  "   What do you want to do?",
+  "   ❯ 1. Stop and wait for limit to reset",
+  "     2. Wait here, then continue automatically at Oct 5 at 3pm",
+  "     3. Switch to usage credits",
+  "   Enter to confirm · Esc to cancel",
+].join("\n");
+
+// accountSwitchRestart.ts on a session in a terminal, with no SDK host.
+test("a claude in a terminal restarts on a switch unless its process holds work or its turn still runs", async () => {
+  const killed: string[] = [];
+  const dir = mkdtempSync(join(tmpdir(), "switch-restart-"));
+  const transcript = join(dir, "t.jsonl");
+  const row = (type: string, message: object, extra = {}) => JSON.stringify({ type, message: { role: type, ...message }, ...extra }) + "\n";
+  const limit = row("assistant", { content: [{ type: "text", text: "You've hit your limit" }] }, { isApiErrorMessage: true });
+  const command = row("assistant", { stop_reason: "tool_use", content: [{ type: "tool_use", id: "b", name: "Bash", input: { command: "sleep 600" } }] });
+  let work: string | null = null, running = true, tail = limit, pane: string | null = null, screen = "", onScan = () => {};
+  writeFileSync(transcript, limit);
+  const restart = createAccountSwitchRestart({
+    backend: () => null, io: { deliveryActive: () => false } as never, sessionIdOf: () => undefined,
+    processOf: async () => (running ? { pid: process.pid, tty: "ttys1" } : null), transcriptOf: () => transcript,
+    readTail: () => tail, tailApiError: (text) => text.includes("isApiErrorMessage") ? "limit" : null, knownStatus: () => "idle",
+    paneOfTty: async () => pane, validTarget: () => true, screenOf: async () => screen,
+    // Work is counted from this process's own start.
+    workRefusal: async (_id, _file, since) => { expect(since).toBeGreaterThan(0); onScan(); return work; },
+    parkStoppedSdkHost: async () => { throw new Error("no SDK host here"); },
+    stop: async (conv, session, ready) => {
+      if (!ready!()) return { result: "not_ready" };
+      killed.push(`${conv}:${session}`);
+      return { result: running ? "killed_sigkill" : "no_process" };
+    },
+  });
+  expect(await restart("c", "s")).toEqual({ stopped: true });
+  work = "open-background-work";
+  expect(await restart("c", "s")).toEqual({ stopped: false, held: "open-background-work" });
+  work = null;
+  // A command in the foreground: kept, in a pane or not.
+  tail = command;
+  expect(await restart("c", "s")).toEqual({ stopped: false, held: "mid-turn" });
+  pane = "work:0.0"; screen = "⏺ Bash(sleep 600)\n  ⎿  Running…\n";
+  expect(await restart("c", "s")).toEqual({ stopped: false, held: "mid-turn" });
+  // The same transcript under a limit dialog is a stopped turn.
+  screen = LIMIT_DIALOG_PANE;
+  expect(await restart("c", "s")).toEqual({ stopped: true });
+  // Someone continued it while its transcript was being read.
+  onScan = () => appendFileSync(transcript, "\n");
+  expect(await restart("c", "s")).toEqual({ stopped: false, held: "evidence-changed" });
+  onScan = () => {};
+  running = false;
+  expect(await restart("c", "s")).toEqual({ stopped: false });
+  expect(killed).toEqual(["c:s", "c:s", "c:s"]);
+  rmSync(dir, { recursive: true });
 });

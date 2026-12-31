@@ -1,7 +1,7 @@
 /**
  * A change run takes its branch only when no other run is on it (ct-98893).
- * `cast flow run` names a change's branch and worktree after the task
- * (runner.ts runSlug), and a branch can be checked out by another run's
+ * `cast flow run` names a change's branch and worktree after the change or its
+ * task (runNames.ts), and a branch can be checked out by another run's
  * worktree: one started with `--branch` on it. On Nov 21 a session bound to
  * ct-98846 froze other edits onto codecast/change-ct-98846 while the live run
  * of ct-98880 had that branch checked out, replacing the commit it was
@@ -35,6 +35,7 @@ import { spawnSync } from "../proc.js";
 import { isPidAlive } from "../pidAlive.js";
 import { readFrozenChange, readPlacedChange, writeFrozenChange, type FrozenChange } from "./flowChangeFile.js";
 import { readRebaseChain } from "./rebaseRecord.js";
+import { startsOf } from "./runNames.js";
 import { lineRunsRoot, runTreeNames, runTreesOf, runsWorkingIn } from "./runDirs.js";
 import { liveRunIdsOf, localRunnerIds, type LiveRunsOnDevice } from "./liveRuns.js";
 import type { RunHands } from "../lineTrialBranch.js";
@@ -71,8 +72,8 @@ export function liveTreeStates(repo: string, data: LiveRunsOnDevice | null | und
   return states;
 }
 
-/** `runsOwn`: the run's worktree where an earlier run made it, when that is not under `repo`; it holds the branch for this run. */
-type ClaimOpts = { runsOwn?: string; task?: string; rewrites: boolean; live: RunLiveness; hands?: RunHands; now?: number; cwd?: string; processes?: Reader };
+/** `task`: refuse while a run of it is live. `ref`: what the messages call the change (else the task). `runsOwn`: the run's worktree where an earlier run made it, when that is not under `repo`; it holds the branch for this run. */
+type ClaimOpts = { runsOwn?: string; task?: string; ref?: string; rewrites: boolean; live: RunLiveness; hands?: RunHands; now?: number; cwd?: string; processes?: Reader };
 
 /** The worktree that holds the run's branch and what claimRunBranch does with it: an ended run's released, or the caller's own detached. */
 export type BranchHolder = { tree: string; release: string } | { tree: string; detach: true };
@@ -99,14 +100,17 @@ export async function checkRunBranch(repo: string, slug: string | null, branch: 
     const state = await opts.live.taskRun(opts.task).catch((err: Error) => {
       throw new Error(`Whether a run of ${opts.task} is still live cannot be told (${err.message.split("\n")[0]}): run this again once the server answers`);
     });
-    // A tree made moments ago that no run has started from yet is a run on its way to the server.
-    const starting = !state && ownTree && young(ownTree, now) && !ranSince(path.join(lineRunsRoot(repo), slug!), madeAt(ownTree));
     if (state) throw new Error(`A run of ${opts.task} is live (${state}); it reads the branch again when you end your turn — don't start it again`);
+  }
+  const ref = opts.ref ?? opts.task;
+  if (ref) {
+    // A tree made moments ago that no run has started from yet is a run on its way to the server.
+    const starting = ownTree && young(ownTree, now) && !ranSince(path.join(lineRunsRoot(repo), slug!), madeAt(ownTree));
     // No run of the task exists yet, only a worktree a `cast flow run` made: it may be on its way to the server, or the
     // command that made it was stopped (a killed hang, jx79aq0:973), so say which tells them apart and when this passes.
     if (starting) {
       const { age, wait } = youngTreeTimes(ownTree!, now);
-      throw new Error(`A run of ${opts.task} may be starting: its worktree ${slug} was made ${age}s ago and no run of it exists yet. ${startingAdvice(`for ${opts.task}`, wait)}`);
+      throw new Error(`A run of ${ref} may be starting: its worktree ${slug} was made ${age}s ago and no run of it exists yet. ${startingAdvice(`for ${ref}`, wait)}`);
     }
   }
   if (git(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]) === null) return null;
@@ -132,13 +136,18 @@ export async function checkRunBranch(repo: string, slug: string | null, branch: 
       if (shown) {
         throw new Error(`${branch} is checked out by worktree ${name}, which an ended run left with uncommitted files (${shown}): commit what belongs on ${branch} there and remove the rest, or release it with cast ws destroy ${name}, then run this again`);
       }
+      const { releaseKeepReason } = await import("../worktreeGc.js");
+      const kept = await releaseKeepReason(repo, holder);
+      if (kept) throw new Error((await import("./freezeChecks.js")).keptWords(holder, branch, kept));
       found = { tree: holder, release: name };
     }
   }
   if (opts.rewrites) {
     const tip = git(repo, ["rev-parse", `refs/heads/${branch}`])!;
-    if (!(slug && frozenTips(repo, slug).has(tip)) && !inCheckout(repo, tip)) {
-      throw new Error(`${branch} holds commits no run of ${opts.task ?? "this change"} froze (its tip ${tip.slice(0, 10)}), and freezing this change onto it would replace them: run that branch itself (cast flow run --branch ${branch}), or move it aside (git branch -m ${branch} <new name>) and run this again`);
+    // An earlier run of the same change may have worked under another name: its task's on a machine that knows no changes.
+    const names = new Set([...(slug ? [slug] : []), ...(ref ? startsOf(repo, ref).map((c) => c.worktree) : [])]);
+    if (![...names].some((n) => frozenTips(repo, n).has(tip)) && !inCheckout(repo, tip)) {
+      throw new Error(`${branch} holds commits no run of ${ref ?? "this change"} froze (its tip ${tip.slice(0, 10)}), and freezing this change onto it would replace them: run that branch itself (cast flow run --branch ${branch}), or move it aside (git branch -m ${branch} <new name>) and run this again`);
     }
   }
   return found;
@@ -237,8 +246,8 @@ function refuseUnlessCallersOwn(repo: string, holder: string, branch: string, cw
 
 type Post = (route: string, body: Record<string, any>, opts?: { throwOnError?: boolean }) => Promise<any>;
 
-/** What the server says of live runs, read through `post`. */
-function livenessVia(repo: string, post: Post): RunLiveness {
+/** What the server says of live runs, read through `post`. `byChange`: a task's run that carries a change is not its task's to answer for. */
+function livenessVia(repo: string, post: Post, byChange = false): RunLiveness {
   return {
     trees: async () => {
       const { deviceId } = await import("../remote/device.js");
@@ -248,6 +257,8 @@ function livenessVia(repo: string, post: Post): RunLiveness {
       const read = await post("/cli/workflow-runs/list", { task_id: task, limit: 1, slim: true });
       if (!Array.isArray(read?.runs)) throw new Error(read?.error ?? "no answer");
       const status = String(read.runs[0]?.status ?? "");
+      // A task can have several changes: a run that carries one is that change's to hold, which the start asks next.
+      if (byChange && (read.runs[0]?.change_short_id || read.runs[0]?.change_id)) return null;
       return ["pending", "running", "paused"].includes(status) ? status : null;
     },
   };
@@ -272,14 +283,14 @@ async function liveRunsIn(repo: string, name: string, post: Post): Promise<Map<s
 }
 
 /** checkRunBranch as `cast flow run` asks it, its liveness read from the server through `post`, by queries alone. */
-export async function checkRunBranchVia(repo: string, slug: string | null, branch: string, opts: { task?: string; rewrites: boolean; cwd?: string; runsOwn?: string }, post: Post): Promise<BranchHolder | null> {
-  return checkRunBranch(repo, slug, branch, { ...opts, live: { ...livenessVia(repo, post), trees: (name) => liveRunsIn(repo, name, post) } });
+export async function checkRunBranchVia(repo: string, slug: string | null, branch: string, opts: { task?: string; ref?: string; byChange?: boolean; rewrites: boolean; cwd?: string; runsOwn?: string }, post: Post): Promise<BranchHolder | null> {
+  return checkRunBranch(repo, slug, branch, { ...opts, live: { ...livenessVia(repo, post, opts.byChange), trees: (name) => liveRunsIn(repo, name, post) } });
 }
 
 /** claimRunBranch as `cast flow run` asks it (and a placed run's machine, placedChange.ts), its liveness and hands read from the server through `post`. */
-export async function claimRunBranchVia(repo: string, slug: string | null, branch: string, opts: { task?: string; rewrites: boolean; cwd?: string }, post: Post): Promise<string | null> {
+export async function claimRunBranchVia(repo: string, slug: string | null, branch: string, opts: { task?: string; ref?: string; byChange?: boolean; rewrites: boolean; cwd?: string }, post: Post): Promise<string | null> {
   const { runHandsVia } = await import("../lineTrialBranch.js");
-  return claimRunBranch(repo, slug, branch, { ...opts, live: livenessVia(repo, post), hands: runHandsVia((route, body) => post(route, body)) });
+  return claimRunBranch(repo, slug, branch, { ...opts, live: livenessVia(repo, post, opts.byChange), hands: runHandsVia((route, body) => post(route, body)) });
 }
 
 /**
@@ -309,11 +320,15 @@ export async function makeChangeWorktree(repo: string, runDir: string, slug: str
   await putChangeInWorktree(repo, slug, earlier, change, task, acquire, hands);
 }
 
-/** The files `tree` holds uncommitted, the first five named, or null when it holds none. */
+/** The files `tree` holds uncommitted, staged or not, ignored ones left out; a renamed file by both its names. */
+export function uncommittedPaths(tree: string): string[] {
+  const r = spawnSync("git", ["-C", tree, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], env: readOnly(), maxBuffer: 256 * 1024 * 1024 });
+  return r.status === 0 ? (r.stdout ?? "").split("\0").filter(Boolean).map((l) => l.slice(3)) : ["(its status cannot be read)"];
+}
+
+/** uncommittedPaths in words, the first five named, or null when `tree` holds none. */
 export function uncommitted(tree: string): string | null {
-  // Untrimmed: a porcelain line starts with a space when only the worktree side changed (" M a.txt").
-  const r = spawnSync("git", ["-C", tree, "status", "--porcelain", "--untracked-files=all"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], env: readOnly() });
-  const dirty = r.status === 0 ? (r.stdout ?? "").split("\n").filter(Boolean).map((l) => l.slice(3)) : ["(its status cannot be read)"];
+  const dirty = uncommittedPaths(tree);
   return dirty.length ? dirty.slice(0, 5).join(", ") + (dirty.length > 5 ? `, and ${dirty.length - 5} more` : "") : null;
 }
 

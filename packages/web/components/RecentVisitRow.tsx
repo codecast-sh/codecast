@@ -1,6 +1,6 @@
 import { docTypeIcon, docTypeStyle } from "../lib/docTypeStyle";
 import { useMemo, type ReactNode } from "react";
-import { MessageSquare, Tag, Folder, FileText, ListTodo, Map as MapIcon, Search, Inbox, LayoutGrid, Hash, Lock, Rss, Globe, Workflow, Zap, FolderKanban, Flag, Newspaper, Radar, KeyRound } from "lucide-react";
+import { MessageSquare, Tag, Folder, FileText, ListTodo, Map as MapIcon, Search, Inbox, LayoutGrid, Hash, Lock, Rss, Globe, Workflow, Zap, FolderKanban, Flag, Newspaper, Diff, Radar, KeyRound } from "lucide-react";
 import { isOpsPath } from "./ops/opsPaths";
 import { useInboxStore } from "../store/inboxStore";
 import { visitTimeAgo, type ResolvedVisit } from "../lib/recentVisits";
@@ -15,6 +15,7 @@ import { isBrowserRoutePath } from "../lib/browserPane";
 import { isFilesPath } from "../lib/vault/vaultHref";
 import { visitDetailParts } from "../lib/recentVisitDetails";
 import { orgPageKind } from "./org/company/sheetStack";
+import { ACCENT, TYPE_ICON } from "../lib/entityCardAccent";
 
 // One surface → icon map for every place that shows a page reference (the
 // recents rows, the tab bar). Route prefix decides; LayoutGrid is the generic.
@@ -27,7 +28,8 @@ export function PageIcon({ path, className }: { path: string; className: string 
   if (path.startsWith("/chat/")) return <Hash className={className} />;
   if (path.startsWith("/chat")) return <MessageSquare className={className} />;
   if (path.startsWith("/feed")) return <Rss className={className} />;
-  if (path.startsWith("/changes")) return <Newspaper className={className} />;
+  if (path.startsWith("/changes")) return <Diff className={className} />;
+  if (path.startsWith("/edition")) return <Newspaper className={className} />;
   if (isFilesPath(path)) return <Folder className={className} />;
   if (path.startsWith("/vault")) return <KeyRound className={className} />;
   if (path.startsWith("/pages") || path.startsWith("/artifacts")) return <Globe className={className} />;
@@ -40,6 +42,8 @@ export function PageIcon({ path, className }: { path: string; className: string 
   if (isOpsPath(path)) return <Radar className={className} />;
   return <LayoutGrid className={className} />;
 }
+
+const ChangeIcon = TYPE_ICON.change;
 
 const LIVENESS_WORD: Record<LivenessState, string> = {
   active: "working",
@@ -95,6 +99,8 @@ export function RecentVisitGlyph({ item, className }: { item: ResolvedVisit; cla
       const Icon = kind === "dm" ? MessageSquare : kind === "private" ? Lock : Hash;
       return <Icon className={dim} />;
     }
+    case "change":
+      return <ChangeIcon className={`${className} ${ACCENT.change.text}`} />;
     case "label":
       return <Tag className={`${className} ${getLabelColor(item.title).text}`} />;
     case "project":

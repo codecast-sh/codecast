@@ -2,8 +2,7 @@
 
 import { beforeEach, describe, expect, test } from "bun:test";
 import { forkNoticeUuid } from "@codecast/shared/contracts/sessionNotice";
-import { ELSEWHERE_NOTICE, FALLBACK_NOTICE, KEPT_NOTICE, afterForkResume, noteForkAccount, noteForkFallback, resetForkNotices, sayBackendFallback, sayForkNotices } from "./forkNotice.js";
-import { pinOrRow } from "./forkHost.js";
+import { ELSEWHERE_NOTICE, FALLBACK_NOTICE, KEPT_NOTICE, noteForkAccount, noteForkFallback, resetForkNotices, sayBackendFallback, sayForkNotices } from "./forkNotice.js";
 
 const command = (conversation: string, over: Record<string, unknown> = {}) => ({
   command: "fork_session",
@@ -130,42 +129,5 @@ describe("a manual switch that fell back to the terminal says so as a line, once
     const lines: string[] = [];
     await sayBackendFallback({ addMessages: async () => { throw new Error("offline"); } } as never, "c12", "x", (l) => lines.push(l));
     expect(lines.at(-1)).toBe("[fork-notice] could not write the notice: offline");
-  });
-});
-
-describe("a resume a kill ended is not repaired", () => {
-  const end = (conversation: string, killed: boolean) => {
-    let ended = 0;
-    return afterForkResume(false, conversation, { ...deps(null).d, killed: () => killed, ended: () => { ended++; } }).then(() => ended);
-  };
-
-  test("a fork's resume a kill ended counts as cancelled", async () => {
-    noteForkAccount(command("k1"));
-    expect(await end("k1", true)).toBe(1);
-    expect(await end("k1", false)).toBe(0);
-  });
-
-  test("a resume of a conversation that is no fork is left as it was", async () => {
-    expect(await end("never-forked", true)).toBe(0);
-  });
-});
-
-describe("the pin a host start runs on", () => {
-  const server = (pin: { cc_account: string | null; cc_account_auto?: boolean } | null, row: { cc_account: string | null; cc_account_auto?: boolean } | null | "throws") => ({
-    pinForResume: async () => pin,
-    getProjectInfo: async () => { if (row === "throws") throw new Error("offline"); return row; },
-  });
-
-  test("the server's answer wins", async () => {
-    expect(await pinOrRow(server({ cc_account: "work" }, { cc_account: "home" }), "c")).toEqual({ cc_account: "work" });
-  });
-
-  test("without an answer the conversation's row, as the tmux resume reads it", async () => {
-    expect(await pinOrRow(server(null, { cc_account: "home", cc_account_auto: true }), "c")).toEqual({ cc_account: "home", cc_account_auto: true });
-  });
-
-  test("with neither, no pin", async () => {
-    expect(await pinOrRow(server(null, "throws"), "c")).toBeNull();
-    expect(await pinOrRow(undefined, "c")).toBeNull();
   });
 });

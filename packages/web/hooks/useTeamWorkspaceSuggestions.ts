@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useStoredQuery } from "./useStoredQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import type { TeamVisibility } from "../lib/team/visibilityLevels";
@@ -84,12 +84,12 @@ export function isScratchWorkspace(path: string): boolean {
  * the loading state.
  */
 export function useTeamWorkspaceSuggestions(teamId: Id<"teams"> | null) {
-  const suggestions = useQueryNoThrow(
+  const suggestions = useStoredQuery(
     api.users.getSuggestedTeamProjects,
     teamId ? { team_id: teamId } : "skip",
   ).data as TeamSuggestionsResult | null | undefined;
 
-  const allProjects = useQueryNoThrow(
+  const allProjects = useStoredQuery(
     api.users.getRecentProjectsWithGitInfo,
     teamId ? { limit: 100 } : "skip",
   ).data as UserWorkspace[] | undefined;

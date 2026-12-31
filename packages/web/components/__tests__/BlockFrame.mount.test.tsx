@@ -31,6 +31,20 @@ afterAll(() => {
   restoreGlobals();
 });
 
+test("a bare block is never capped, however tall, and keeps its controls", async () => {
+  const host = dom.window.document.createElement("div");
+  dom.window.document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => { root.render(<BlockFrame bare title="Canvas" source="src" copyText="src"><div data-body>page</div></BlockFrame>); });
+  const body = host.querySelector("[data-body]") as HTMLElement;
+  Object.defineProperty(body, "offsetHeight", { configurable: true, value: 2500 });
+  await act(async () => { report?.(); });
+  expect((body.parentElement as HTMLElement).style.maxHeight).toBe("");
+  expect(host.textContent).not.toContain("Show all");
+  expect([...host.querySelectorAll("button")].map((b) => b.title)).toEqual(["Show source", "Copy", "Fullscreen"]);
+  await act(async () => { root.unmount(); });
+});
+
 test("a block is capped before its height is known, and Show all lifts the cap", async () => {
   const host = dom.window.document.createElement("div");
   dom.window.document.body.appendChild(host);

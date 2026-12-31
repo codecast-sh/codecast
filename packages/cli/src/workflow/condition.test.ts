@@ -182,11 +182,11 @@ describe("evalCondition: every condition the shipped workflows use", () => {
     ["outcome = failure and ship.exit_code = 7 and ship.json.ci_red_rounds <= 3 and category = line", { outcome: "failure", "ship.exit_code": "7", "ship.json": '{"ci_red_rounds":1}', category: "code" }, false],
     ["outcome = failure and ship.exit_code = 7 and ship.json.ci_red_rounds > 3", { outcome: "failure", "ship.exit_code": "7", "ship.json": '{"ci_red_rounds":4}' }, true],
     ["outcome = failure and ship.exit_code = 7 and ship.json.ci_red_rounds > 3", { outcome: "failure", "ship.exit_code": "7", "ship.json": '{"ci_red_rounds":3}' }, false],
-    // line.cast and prototype.cast: still in line asks again three times; an open pull request is no fault; any other refusal is Not merged.
-    ["outcome = failure and ship.exit_code = 4 and ship.free.visits < 3", { outcome: "failure", "ship.exit_code": "4" }, true],
-    ["outcome = failure and ship.exit_code = 4 and ship.free.visits < 3", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "3" }, false],
-    ["outcome = failure and ship.exit_code = 4 and ship.free.visits >= 3", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "3" }, true],
-    ["outcome = failure and ship.exit_code = 4 and ship.free.visits >= 3", { outcome: "failure", "ship.exit_code": "4" }, false],
+    // line.cast and prototype.cast: still in line asks again for a day; an open pull request is no fault; any other refusal is Not merged.
+    ["outcome = failure and ship.exit_code = 4 and ship.free.visits < 36", { outcome: "failure", "ship.exit_code": "4" }, true],
+    ["outcome = failure and ship.exit_code = 4 and ship.free.visits < 36", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "36" }, false],
+    ["outcome = failure and ship.exit_code = 4 and ship.free.visits >= 36", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "36" }, true],
+    ["outcome = failure and ship.exit_code = 4 and ship.free.visits >= 36", { outcome: "failure", "ship.exit_code": "4" }, false],
     ["outcome = failure and ship.exit_code = 5", { outcome: "failure", "ship.exit_code": "5" }, true],
     ["outcome = failure and ship.exit_code = 5", { outcome: "failure", "ship.exit_code": "1" }, false],
     ["outcome = failure and ship.exit_code != 3 and ship.exit_code != 4 and ship.exit_code != 5 and ship.exit_code != 7", { outcome: "failure", "ship.exit_code": "1" }, true],
@@ -311,13 +311,13 @@ describe("evalCondition: every condition the shipped workflows use", () => {
     ["outcome = failure and merge.exit_code = 3 and retest.visits < 3", { outcome: "failure", "merge.exit_code": "3", "retest.visits": "3" }, false],
     ["outcome = failure and merge.exit_code = 3", { outcome: "failure", "merge.exit_code": "3" }, true],
     ["outcome = failure and merge.exit_code = 3", { outcome: "failure", "merge.exit_code": "2" }, false],
-    // Merge still in line for the lease after its wait (exit 4) runs again, three times at most.
-    ["outcome = failure and merge.exit_code = 4 and merge.free.visits < 3", { outcome: "failure", "merge.exit_code": "4" }, true],
-    ["outcome = failure and merge.exit_code = 4 and merge.free.visits < 3", { outcome: "failure", "merge.exit_code": "4", "merge.free.visits": "2" }, true],
-    ["outcome = failure and merge.exit_code = 4 and merge.free.visits < 3", { outcome: "failure", "merge.exit_code": "4", "merge.free.visits": "3" }, false],
-    ["outcome = failure and merge.exit_code = 4 and merge.free.visits < 3", { outcome: "failure", "merge.exit_code": "2" }, false],
+    // Merge still in line for the lease after its wait (exit 4) runs again, for a day at most.
+    ["outcome = failure and merge.exit_code = 4 and merge.free.visits < 36", { outcome: "failure", "merge.exit_code": "4" }, true],
+    ["outcome = failure and merge.exit_code = 4 and merge.free.visits < 36", { outcome: "failure", "merge.exit_code": "4", "merge.free.visits": "35" }, true],
+    ["outcome = failure and merge.exit_code = 4 and merge.free.visits < 36", { outcome: "failure", "merge.exit_code": "4", "merge.free.visits": "36" }, false],
+    ["outcome = failure and merge.exit_code = 4 and merge.free.visits < 36", { outcome: "failure", "merge.exit_code": "2" }, false],
     // After those visits it stops as still in line, resumable at PR, never "not merged".
-    ["outcome = failure and merge.exit_code = 4", { outcome: "failure", "merge.exit_code": "4", "merge.free.visits": "3" }, true],
+    ["outcome = failure and merge.exit_code = 4", { outcome: "failure", "merge.exit_code": "4", "merge.free.visits": "36" }, true],
     ["outcome = failure and merge.exit_code = 4", { outcome: "failure", "merge.exit_code": "2" }, false],
     // A role's merge off hands the change to the role (exit 5); any other refusal (exit 2) is Not merged.
     ["outcome = failure and merge.exit_code = 5", { outcome: "failure", "merge.exit_code": "5" }, true],
@@ -476,14 +476,25 @@ describe("evalCondition: every condition the shipped workflows use", () => {
     ["outcome = failure and land__in_line.json.exit = conflict and change_conversation", { outcome: "failure", "land__in_line.json": '{"exit":"conflict"}', change_conversation: "conv_1" }, true],
     ["outcome = failure and land__in_line.json.exit = unshipped and land__ship.exit_code = 7 and change_conversation", { outcome: "failure", "land__in_line.json": '{"exit":"in_line"}', "land__ship.exit_code": "4", change_conversation: "conv_1" }, false],
     ["outcome = failure and land__in_line.json.exit = unshipped and land__ship.exit_code = 7 and change_conversation", { outcome: "failure", "land__in_line.json": '{"exit":"unshipped"}', "land__ship.exit_code": "7", change_conversation: "conv_1" }, true],
-    // A Land still in line asks again at once, three times free, then stops in line.
-    ["outcome = failure and ship.exit_code = 4 and ship.free.visits < 3", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "2" }, true],
-    ["outcome = failure and ship.exit_code = 4 and ship.free.visits < 3", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "3" }, false],
-    ["outcome = failure and ship.exit_code = 4 and ship.free.visits < 3", { outcome: "failure", "ship.exit_code": "3" }, false],
+    // Land finds the head unreviewed (exit 8 of the ship): the change goes back to its review, whichever exit the segment left by.
+    ["outcome = failure and ship.exit_code = 8", { outcome: "failure", "ship.exit_code": "8" }, true],
+    ["outcome = failure and ship.exit_code = 8", { outcome: "failure", "ship.exit_code": "7" }, false],
+    ["outcome = failure and land__ship.exit_code = 8", { outcome: "failure", "land__ship.exit_code": "8" }, true],
+    ["outcome = failure and land__ship.exit_code = 8", { outcome: "success", "land__ship.exit_code": "8" }, false],
+    ...["conflict", "unshipped", "unreviewed", "in_line"].flatMap((left): [string, Record<string, string>, boolean][] => [
+      [`outcome = failure and land__${left}.json.exit = unreviewed`, { outcome: "failure", [`land__${left}.json`]: '{"exit":"unreviewed"}' }, true],
+      [`outcome = failure and land__${left}.json.exit = unreviewed`, { outcome: "failure", [`land__${left}.json`]: '{"exit":"conflict"}' }, false],
+    ]),
+    ["outcome = failure and land__unreviewed.json.exit = conflict and change_conversation", { outcome: "failure", "land__unreviewed.json": '{"exit":"unreviewed"}', change_conversation: "conv_1" }, false],
+    ["outcome = failure and land__unreviewed.json.exit = unshipped and land__ship.exit_code = 7 and change_conversation", { outcome: "failure", "land__unreviewed.json": '{"exit":"unreviewed"}', "land__ship.exit_code": "8", change_conversation: "conv_1" }, false],
+    // A Land still in line asks again at once, for a day, then stops in line.
+    ["outcome = failure and ship.exit_code = 4 and ship.free.visits < 36", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "35" }, true],
+    ["outcome = failure and ship.exit_code = 4 and ship.free.visits < 36", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "36" }, false],
+    ["outcome = failure and ship.exit_code = 4 and ship.free.visits < 36", { outcome: "failure", "ship.exit_code": "3" }, false],
     ["outcome = failure and ship.exit_code = 4", { outcome: "failure", "ship.exit_code": "4" }, true],
     ["outcome = failure and ship.exit_code = 4", { outcome: "failure", "ship.exit_code": "1" }, false],
-    ["outcome = failure and land__ship.exit_code = 4 and land__ship.free.visits < 3", { outcome: "failure", "land__ship.exit_code": "4" }, true],
-    ["outcome = failure and land__ship.exit_code = 4 and land__ship.free.visits < 3", { outcome: "failure", "land__ship.exit_code": "4", "land__ship.free.visits": "3" }, false],
+    ["outcome = failure and land__ship.exit_code = 4 and land__ship.free.visits < 36", { outcome: "failure", "land__ship.exit_code": "4" }, true],
+    ["outcome = failure and land__ship.exit_code = 4 and land__ship.free.visits < 36", { outcome: "failure", "land__ship.exit_code": "4", "land__ship.free.visits": "36" }, false],
     ["outcome = failure and land__ship.exit_code = 4", { outcome: "failure", "land__ship.exit_code": "4" }, true],
     ["outcome = failure and land__ship.exit_code = 4", { outcome: "success", "land__ship.exit_code": "4" }, false],
     ["outcome = success and land__rebase.json.landed != true", { outcome: "success", "land__rebase.json": '{"landed":false}' }, true],

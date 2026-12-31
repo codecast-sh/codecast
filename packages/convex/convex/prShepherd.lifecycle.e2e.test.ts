@@ -2,13 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { withPrParts } from "./lib/prParts";
 import { getFunctionName } from "convex/server";
 import { hashToken } from "./apiTokens";
-import { cancelTask, cancelTasksBoundToConversation, completeTaskRun, matchTaskTriggers, reactivateTasksCanceledOnKill, renewLease } from "./agentTasks";
+import { cancelTask, cancelTasksBoundToConversation, claimTask, completeTaskRun, failTaskRun, matchTaskTriggers, reactivateTasksCanceledOnKill, reclaimStaleTasks, renewLease } from "./agentTasks";
 import { insertTask } from "./lib/triggerInsert";
 import { matchPRToConversation, processCheckRunEvent, processPRClosedEvent, processReviewEvent, processReviewCommentEvent } from "./githubWebhooks";
 import { shepherd, watchPRs } from "./prCli";
 import { applyMergeState, bindPRToConversation, retire, wakeShepherd } from "./prShepherd";
 import { syncPRFromGitHub, updatePRState, linkPRToSession, updatePRFiles } from "./pull_requests";
 import { makeFakeDb } from "./testDb";
+import { sendMessageToSession } from "./pendingMessages";
 
 const USER = "user_1";
 const TEAM = "team_1";
@@ -33,7 +34,7 @@ async function fixture() {
     github_webhook_events: [{ _id: "event_open", processed: false }],
     pull_requests: [], agent_tasks: [], reviews: [], review_comments: [], tasks: [],
   });
-  const ctx = { db, scheduler: { runAfter: async (_delay: number, fn: any, args: any) => {
+  const ctx = { db, auth: { getUserIdentity: async () => null }, scheduler: { runAfter: async (_delay: number, fn: any, args: any) => {
     scheduled.push({ name: getFunctionName(fn), args });
   } } } as any;
   const result = await call(matchPRToConversation, ctx, discovery);
@@ -69,6 +70,18 @@ async function fixture() {
   return { ctx, db, pr, toggle, deliver, check, close, drainWatches, watch };
 }
 
+// An inline completion follows the scheduler's accepted send, not just a claim.
+async function sendClaimed(f: Awaited<ReturnType<typeof fixture>>, taskId: string, daemonId: string) {
+  const task = await f.db.get(taskId);
+  const receipt = await call(sendMessageToSession, f.ctx, {
+    api_token: TOKEN, conversation_id: CONV, origin: "scheduler",
+    content: `<scheduled-task task-id="${taskId}">${task.prompt}</scheduled-task>`,
+    trigger_claim: { task_id: taskId, generation: task.firing_generation, daemon_id: daemonId },
+  });
+  expect(receipt).not.toBeNull();
+  expect((await f.db.get(taskId)).firing_message_id).toBe(receipt);
+}
+
 describe("passive discovery and explicit shepherd lifecycle", () => {
   test("discovery links the session and records failing GitHub checks without a wake", async () => {
     const f = await fixture();
@@ -88,6 +101,8 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
     const f = await fixture();
     await f.toggle("on");
     const task = async () => f.db.get(f.pr().shepherd_task_id);
+    // Named by the change: a number says nothing in a trigger list.
+    expect((await task()).title).toBe(`Shepherd ${f.pr().title}`);
     expect((await task()).run_at).toBeUndefined();
     await f.check("failure");
     expect((await task()).run_at).toBeGreaterThan(0);
@@ -173,11 +188,13 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
     await f.db.patch(task._id, { status: "running" });
     await f.check("failure");
     expect(f.pr().shepherd_pending_reasons).toEqual(["check_failed"]);
+    expect(f.pr().shepherd_wake_chain_until).toBeGreaterThan(Date.now());
     await f.check("success");
     await f.db.patch(task._id, { status: "scheduled" });
-    expect(await wakeShepherd(f.ctx, f.pr()._id, "check_failed", undefined, 1)).toMatchObject({ woken: false });
+    expect(await wakeShepherd(f.ctx, f.pr()._id, "check_failed", undefined, 1, f.pr().shepherd_wake_chain_until)).toMatchObject({ woken: false });
     expect(task.run_at).toBeUndefined();
     expect(f.pr().shepherd_pending_reasons).toEqual([]);
+    expect(f.pr().shepherd_wake_chain_until).toBeUndefined();
     expect(f.pr().shepherd_wake_count).toBe(0);
   });
 
@@ -255,7 +272,8 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
       event_filter: schedule_type === "event" ? { event_type: "pr_merged", repository: REPO } : undefined,
       originating_conversation_id: CONV,
     });
-    await f.db.patch(id, { status: "running", lease_holder: "daemon-test", lease_expires_at: Date.now() + 60_000 });
+    expect(await call(claimTask, f.ctx, { api_token: TOKEN, task_id: id, daemon_id: "daemon-test" })).toMatchObject({ status: "running" });
+    await sendClaimed(f, id, "daemon-test");
     expect(await call(completeTaskRun, f.ctx, { api_token: TOKEN, task_id: id, daemon_id: "daemon-test", conversation_id: CONV })).toBe(true);
     expect(await call(completeTaskRun, f.ctx, { api_token: TOKEN, task_id: id, summary: "Terminal condition verified: receipt saved" })).toBe(true);
     expect(await call(cancelTask, f.ctx, { api_token: TOKEN, task_id: id })).toBe(true);
@@ -298,7 +316,7 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
     const payload = {
       repository: { full_name: REPO }, pull_request: { id: 555, number: 12 },
       review: { id: 77, state, body: "Please add a regression test for the null response before landing.",
-        user: { login: "samvit", type: "User" } },
+        user: { login: "samvit", type: "User" }, author_association: "COLLABORATOR" },
     };
     await f.deliver(processReviewEvent, "pull_request_review", "submitted", payload);
     await f.drainWatches();
@@ -321,10 +339,82 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
     await f.deliver(processReviewCommentEvent, "pull_request_review_comment", "created", {
       repository: { full_name: REPO }, pull_request: { id: 555, number: 12 },
       comment: { id: 88, body: "Please handle this case", path: "src/app.ts", line: 4,
-        created_at: "2026-09-14T10:00:00Z", updated_at: "2026-09-14T10:00:00Z", user: { login } },
+        created_at: "2026-09-14T10:00:00Z", updated_at: "2026-09-14T10:00:00Z", user: { login }, author_association: "COLLABORATOR" },
     });
     expect(f.db._tables.review_comments).toHaveLength(1);
     expect(f.pr().shepherd_wake_count).toBe(login === "samvit" ? 1 : 0);
+  });
+
+  test("a comment from a person with no role is kept and wakes nobody", async () => {
+    const f = await fixture();
+    await f.toggle("on");
+    await f.deliver(processReviewCommentEvent, "pull_request_review_comment", "created", {
+      repository: { full_name: REPO }, pull_request: { id: 555, number: 12 },
+      comment: { id: 89, body: "Please handle this case", path: "src/app.ts", line: 4,
+        created_at: "2026-09-14T10:00:00Z", updated_at: "2026-09-14T10:00:00Z", user: { login: "samvit" }, author_association: "NONE" },
+    });
+    expect(f.db._tables.review_comments).toHaveLength(1);
+    expect(f.pr().shepherd_wake_count).toBe(0);
+  });
+});
+
+describe("a comment stays listed until the message that holds it was sent", () => {
+  // Comment C wakes the session. Then its message is claimed or not, sent or not, the author answers, and D wakes it again.
+  const DAEMON = "daemon_1";
+  const started = async () => {
+    const f = await fixture();
+    await f.toggle("on");
+    let n = 0;
+    const say = (login: string, body: string) => f.db.insert("review_comments", {
+      pull_request_id: f.pr()._id, github_comment_id: ++n, content: body, created_at: Date.now() + n, resolved: false,
+      codecast_origin: false, author_association: "MEMBER", author_github_username: login,
+    });
+    const wakeWith = async (body: string) => {
+      await new Promise((done) => setTimeout(done, 3));
+      await say("samvit", body);
+      await wakeShepherd(f.ctx, f.pr()._id, "issue_comment_created");
+      return (await f.db.get(f.pr().shepherd_task_id)).prompt as string;
+    };
+    const run = { api_token: TOKEN, daemon_id: DAEMON };
+    const claim = async () => expect(await call(claimTask, f.ctx, { ...run, task_id: f.pr().shepherd_task_id })).toMatchObject({ status: "running" });
+    expect(await wakeWith("ask C")).toContain("ask C");
+    const next = async () => { await say("ashot", "thanks, will look"); return wakeWith("ask D"); };
+    return { ...f, run, claim, next };
+  };
+
+  test("claimed, and the send failed", async () => {
+    const f = await started();
+    await f.claim();
+    expect(await call(failTaskRun, f.ctx, { ...f.run, task_id: f.pr().shepherd_task_id, error: "no such pane" })).toBe(true);
+    const prompt = await f.next();
+    expect(prompt).toContain("ask C");
+    expect(prompt).toContain("ask D");
+  });
+
+  test("claimed by a machine that went offline before it sent", async () => {
+    const f = await started();
+    await f.claim();
+    await f.db.patch(f.pr().shepherd_task_id, { lease_expires_at: 1 });
+    await call(reclaimStaleTasks, f.ctx, {});
+    expect((await f.db.get(f.pr().shepherd_task_id)).status).toBe("scheduled");
+    expect(await f.next()).toContain("ask C");
+  });
+
+  test("never claimed, and the shepherd turned off and on", async () => {
+    const f = await started();
+    await f.toggle("off");
+    await f.toggle("on");
+    expect(await f.next()).toContain("ask C");
+  });
+
+  test("sent: the author's answer takes it off the list", async () => {
+    const f = await started();
+    await f.claim();
+    await sendClaimed(f, f.pr().shepherd_task_id, DAEMON);
+    expect(await call(completeTaskRun, f.ctx, { ...f.run, task_id: f.pr().shepherd_task_id, summary: "sent" })).toBe(true);
+    const prompt = await f.next();
+    expect(prompt).not.toContain("ask C");
+    expect(prompt).toContain("ask D");
   });
 });
 

@@ -10,10 +10,13 @@ import { pollUntil } from "../test-helpers/pollUntil.js";
 import { tryFileLockSync } from "../lockFile.js";
 import { releaseEndedRunTree, restoreRunWorktree } from "../workflow/runWorktree.js";
 import { reapDestroyed } from "./destroyGuard.js";
-import { heldRecordFile, noteHeldTrees } from "./heldRecord.js";
+import { birthMoves, heldRecordFile, noteHeldTrees } from "./heldRecord.js";
 import { heldTrashTick, startHeldTrashRestorer } from "./heldTrash.js";
 import { acquireWorkspace, destroyWorkspace } from "./lifecycle.js";
 import { CHECKING_PREFIX, KEPT_PREFIX, letGo, SWEEPING_PREFIX, sweepLockPath, sweepTrashAtLowPriority, sweepTrashDetached, TRASH_GRACE_MS } from "./trash.js";
+
+/** The pass reads this machine's reservation from the server; never in a test. */
+const NO_SERVER = { refreshReservation: async () => {} };
 
 setDefaultTimeout(60_000);
 
@@ -31,7 +34,7 @@ const hold = (...paths: string[]) => fs.writeFileSync(path.join(process.env.CODE
 /** One tick of a fresh daemon clock; the listed trees that came back in it. */
 const restore = async () => {
   const from = said.length;
-  await heldTrashTick((l) => said.push(l))();
+  await heldTrashTick((l) => said.push(l), NO_SERVER)();
   return said.slice(from).flatMap((l) => / put (\S+) back from the trash/.exec(l)?.[1] ?? []);
 };
 const full = () => { throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" }); };
@@ -95,6 +98,7 @@ beforeEach(() => {
   git(repo, "commit", "-qm", "init");
 });
 afterEach(() => {
+  birthMoves.back = process.platform === "darwin";
   KEYS.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
   fs.rmSync(base, { recursive: true, force: true });
 });
@@ -136,6 +140,22 @@ test("a held tree a run trashed goes back whole, and git lists it on its branch"
   expect(git(repo, "worktree", "list")).toContain(tree());
   expect(said).toEqual([expect.stringMatching(/put .*change-ct-1 back from the trash/), expect.stringMatching(/change-ct-1 git lists it again on codecast\/change-ct-1$/)]);
   expect(await restore()).toEqual([]);
+});
+
+test("a server question that hangs holds up neither the note nor a put-back, and the pass waits for it", async () => {
+  await endedRun();
+  hold(tree());
+  let release = () => {};
+  const asked = new Promise<void>((r) => { release = r; });
+  let done = false;
+  const pass = heldTrashTick((l) => said.push(l), { refreshReservation: () => asked })().then(() => { done = true; });
+  await pollUntil(() => said.some((l) => / put \S+ back from the trash/.test(l)), "the put-back", { ms: 30_000 });
+  expect(fs.existsSync(path.join(tree(), "notes.local"))).toBe(true);
+  await pollUntil(() => { try { return fs.readFileSync(heldRecordFile(), "utf8").includes(NAME); } catch { return false; } }, "the note of the tree", { ms: 30_000 });
+  expect(done).toBe(false);
+  release();
+  await pass;
+  expect(done).toBe(true);
 });
 
 test("a path held inside the tree brings the tree back, under a held folder too", async () => {
@@ -211,7 +231,7 @@ test("the daemon starts the clock, and its timer puts a held tree back", async (
   expect(fs.readFileSync(path.join(import.meta.dir, "..", "daemon.ts"), "utf8")).toMatch(/^ {2}startHeldTrashRestorer\(log\);$/m);
   await endedRun();
   hold(tree());
-  const timer = startHeldTrashRestorer((l) => said.push(l), 20);
+  const timer = startHeldTrashRestorer((l) => said.push(l), 20, NO_SERVER);
   try {
     await pollUntil(() => said.some((l) => l.includes("git lists it again")), "the tree back", { ms: 20_000 });
   } finally {
@@ -223,7 +243,7 @@ test("the daemon starts the clock, and its timer puts a held tree back", async (
 test("a move that fails is said once, tried at every tick, and works once it can", async () => {
   await endedRun();
   hold(tree());
-  const tick = heldTrashTick((l) => said.push(l));
+  const tick = heldTrashTick((l) => said.push(l), NO_SERVER);
   const rename = fs.renameSync;
   // The path is taken between the look and the move, then the disk is full.
   let why = () => { throw Object.assign(new Error("ENOTEMPTY: directory not empty"), { code: "ENOTEMPTY" }); };
@@ -253,7 +273,7 @@ test("a move that fails is said once, tried at every tick, and works once it can
 test("on a full disk the files go back at once, and git lists the tree at a later tick", async () => {
   await endedRun();
   hold(tree());
-  const tick = heldTrashTick((l) => said.push(l));
+  const tick = heldTrashTick((l) => said.push(l), NO_SERVER);
   // Only the writes of the new git directory fail: the move and the operation lock need next to no room.
   const write = fs.writeFileSync;
   const some = spyOn(fs, "writeFileSync").mockImplementation(((file: string, ...rest: [string]) => (String(file).includes("/held-") ? full() : write(file, ...rest))) as typeof fs.writeFileSync);
@@ -278,7 +298,10 @@ test("a tree git gave another name is known by its folder: no sweep deletes it, 
   git(tree(), "checkout", "-qb", "a-branch-of-its-own");
   fs.writeFileSync(path.join(tree(), "notes.local"), "mine\n");
   noteWhileItStands();
-  git(repo, "update-ref", "refs/remotes/origin/main", "HEAD"); // a run's end keeps a branch not its own unless origin has it
+  // A run's end keeps a branch not its own unless origin has it.
+  const origin = `${repo}-origin.git`;
+  git(repo, "clone", "-q", "--bare", repo, origin);
+  git(repo, "remote", "add", "origin", origin);
   await endRun();
   const [t] = trash();
   hold(tree());
@@ -291,6 +314,50 @@ test("a tree git gave another name is known by its folder: no sweep deletes it, 
   expect(git(other, "status", "--porcelain")).toBe("");
 });
 
+/** Note the tree, which git gave another name, with a birth `ms` after its own for each of `offsets`, then end its run. */
+async function endedRunNotedBorn(...offsets: number[]): Promise<string> {
+  namesake();
+  await make();
+  noteWhileItStands();
+  const [[key, noted]] = Object.entries(JSON.parse(fs.readFileSync(heldRecordFile(), "utf8")).trees);
+  const cut = key.lastIndexOf(":");
+  const trees = Object.fromEntries(offsets.map((ms) => [`${key.slice(0, cut)}:${BigInt(key.slice(cut + 1)) + BigInt(ms) * 1_000_000n}`, noted]));
+  fs.writeFileSync(heldRecordFile(), JSON.stringify({ trees }));
+  await endRun();
+  return trash()[0];
+}
+
+test("where a birth moves back, a folder born before its note is the noted tree and goes back", async () => {
+  birthMoves.back = true;
+  await endedRunNotedBorn(60_000);
+  hold(tree());
+  expect(await restore()).toEqual([tree()]);
+});
+
+test.each([
+  ["born after its note, which took over the folder's number", true, [-60_000]],
+  ["that two notes with its number could be", true, [60_000, 120_000]],
+  ["born before its note where births never move", false, [60_000]],
+])("a folder %s does not go back, and is kept", async (_what, moves, offsets) => {
+  birthMoves.back = moves;
+  const t = await endedRunNotedBorn(...offsets); // left young: on a Mac, making it due would move its birth
+  hold(tree());
+  expect(await restore()).toEqual([]);
+  expect((await sweepTrashAtLowPriority(root())).held.map((h) => h.path)).toEqual([t]);
+});
+
+test("a folder born before the note of a tree no longer listed is any trash: kept while it may be a listed tree", async () => {
+  birthMoves.back = true;
+  const t = await endedRunNotedBorn(60_000);
+  const stands = path.join(root(), "stands");
+  fs.mkdirSync(stands);
+  hold(stands);
+  makeDue(t);
+  const { swept, held } = await sweepTrashAtLowPriority(root());
+  expect(swept).toEqual([]);
+  expect(held).toHaveLength(1);
+});
+
 /** Two sweeps, then a daemon that starts afresh, then two more: the marked piece is still there with the file only it holds. */
 async function staysKept(): Promise<string> {
   for (let n = 0; n < 2; n++) {
@@ -298,7 +365,7 @@ async function staysKept(): Promise<string> {
       expect((await sweepTrashAtLowPriority(root())).swept).toEqual([]);
       expect(sweepTrashDetached(root(), () => {})).toEqual([]);
     }
-    await heldTrashTick((l) => said.push(l))();
+    await heldTrashTick((l) => said.push(l), NO_SERVER)();
   }
   const [kept, ...more] = trash();
   expect(more).toEqual([]);
@@ -414,7 +481,7 @@ test("trash a recheck or a sweep claimed goes back once no delete runs on the di
     fs.renameSync(trash()[0], path.join(root(), `${prefix}x`));
     hold(tree());
     const from = said.length;
-    const tick = heldTrashTick((l) => said.push(l));
+    const tick = heldTrashTick((l) => said.push(l), NO_SERVER);
     const lock = tryFileLockSync(sweepLockPath(root())!, { staleMs: 60_000 });
     await tick();
     expect(fs.existsSync(tree())).toBe(false);
@@ -504,7 +571,7 @@ test("a daemon that starts afresh lists a tree put back without its git director
   hold(tree());
   fs.renameSync(t, tree()); // the last daemon stopped, or met a full disk, right after the move
   expect(() => git(tree(), "status")).toThrow();
-  const tick = heldTrashTick((l) => said.push(l));
+  const tick = heldTrashTick((l) => said.push(l), NO_SERVER);
   for (let n = 0; n < 3; n++) await tick();
   expect(said).toEqual([expect.stringContaining("git lists it again")]);
   expect(git(tree(), "symbolic-ref", "HEAD")).toBe(`refs/heads/codecast/${NAME}`);

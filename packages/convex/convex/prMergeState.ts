@@ -1,6 +1,7 @@
 // Reading one pull request's merge state from GitHub (mergeability, head and
 // base, how far behind its base it is) and writing it through
 // prShepherd.applyMergeState. The refresh actions in prShepherd.ts drive it.
+import { openToken } from "./lib/sealed";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 
@@ -25,11 +26,12 @@ export async function fetchMergeState(
 
   const [owner, repo] = pr.repository.split("/");
   const headers = {
-    Authorization: `Bearer ${token}`,
+    Authorization: `Bearer ${await openToken(token, "github")}`,
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
   };
 
+  const read_at = Date.now();
   const response = await fetch(`${GITHUB_API_BASE}/repos/${owner}/${repo}/pulls/${pr.number}`, { headers });
   if (!response.ok) {
     return { ok: false, reason: `github ${response.status}` };
@@ -59,6 +61,8 @@ export async function fetchMergeState(
     draft: !!data.draft,
     requested_reviewers: (data.requested_reviewers ?? []).map((r: any) => r.login),
     behind_by: behindBy,
+    said_at: Date.parse(data.updated_at) || undefined,
+    read_at,
   });
   return { ok: true, retry: result.retry };
 }

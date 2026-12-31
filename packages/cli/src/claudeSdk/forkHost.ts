@@ -24,7 +24,7 @@ import { fromConvexAgentType } from "@codecast/shared/contracts";
 import type { Config } from "../config/types.js";
 import type { ClaudeProfileChoice } from "../claudeProfileLaunch.js";
 import { buildLaunchArgs, claudePermissionFlagsFor, getConfiguredAgentArgs, getDefaultParamFlags } from "../launchCommand.js";
-import { latestJsonlPermissionModeFromFile } from "../resumeCommand.js";
+import type { ResumeClaim } from "../resumeClaim.js";
 import type { ClaudeSdkBackend } from "./backend.js";
 import { noteForkAccount, noteForkFallback } from "./forkNotice.js";
 import { chooseClaudeBackend, type ClaudeBackend } from "./select.js";
@@ -36,7 +36,7 @@ export interface SdkStartArgs {
   binary: string;
   binaryArgs: string[];
   account?: string;
-  accountPinBy?: "machine";
+  accountPinBy?: "machine" | "task";
   claudeProfile?: ClaudeProfileChoice;
   transcriptPath?: string;
 }
@@ -47,24 +47,10 @@ export interface SdkResumeDeps {
   profile: (conversationId: string) => Promise<ClaudeProfileChoice | null>;
   /** `["--model", x]` as the tmux resume of a profile session would carry it. */
   profileModel: (transcriptPath: string | undefined, model: string | undefined) => string[];
-  pin: (conversationId: string) => Promise<{ cc_account: string | null; cc_account_auto?: boolean } | null | undefined>;
+  /** The account the conversation runs on and who chose it (sdkStartAccount): a trigger's pin is never replaced. */
+  account: (conversationId: string) => Promise<{ account?: string; accountPinBy?: "machine" | "task" }>;
   sanitize: (args: string[]) => string[];
   start: (o: SdkStartArgs) => Promise<void>;
-}
-
-/**
- * The pin a launch of a conversation runs on: the server's answer (accountSwitch.pinForResume), and
- * when that cannot be had, the one on the conversation's row, as the tmux resume falls back. Never
- * the default account while the row names another.
- */
-export async function pinOrRow(
-  server: { pinForResume(c: string): Promise<{ cc_account: string | null; cc_account_auto?: boolean } | null>; getProjectInfo(c: string, o?: { strict?: boolean }): Promise<{ cc_account: string | null; cc_account_auto?: boolean } | null> } | null | undefined,
-  conversationId: string,
-): Promise<{ cc_account: string | null; cc_account_auto?: boolean } | null> {
-  const pin = await server?.pinForResume(conversationId).catch(() => null);
-  if (pin) return pin;
-  const row = await server?.getProjectInfo(conversationId, { strict: true }).catch(() => null);
-  return row ? { cc_account: row.cc_account ?? null, ...(row.cc_account_auto ? { cc_account_auto: true } : {}) } : null;
 }
 
 /**
@@ -89,16 +75,15 @@ export async function resumeClaudeInSdk(
     assignedClaudeSessionId: o.sessionId,
     hasCodexPermissionMode: false,
   });
-  const pin = await d.pin(o.conversationId);
+  const account = await d.account(o.conversationId);
   await d.start({
     conversationId: o.conversationId,
     sessionId: o.sessionId,
     cwd: o.cwd,
     binary: o.binary,
     binaryArgs: d.sanitize(binaryArgs),
-    account: pin?.cc_account ?? undefined,
+    ...account,
     claudeProfile: profile ?? undefined,
-    ...(pin?.cc_account_auto ? { accountPinBy: "machine" as const } : {}),
     transcriptPath: o.transcriptPath,
   });
 }
@@ -179,6 +164,22 @@ export interface SdkForkDeps extends SdkResumeDeps {
   log: (line: string) => void;
 }
 
+/**
+ * The resume's transfer wrapper for a fork's start. A stop counted on the resume's claim ends the start too (the
+ * lifecycle check lets a resume a person started past a kill), and a resume that goes on holds its session again: the
+ * wrapper let go of it, and a terminal may still be opened.
+ */
+export function forkGuard(o: { duringTransfer?: SdkForkDeps["duringTransfer"]; claim?: Pick<ResumeClaim, "stopped" | "hold"> } | undefined): SdkForkDeps["duringTransfer"] {
+  const wrap = o?.duringTransfer;
+  if (!wrap) return undefined;
+  return async (run) => {
+    const out = await wrap(run);
+    if (o.claim?.stopped()) return "closed";
+    o.claim?.hold();
+    return out;
+  };
+}
+
 /** Content a resume carries, sent to the conversation's SDK host. Without a message id the content names the send, so a repeated resume does not send it twice. */
 export async function sendToSdkHost(backend: Pick<ClaudeSdkBackend, "sessionFor" | "deliver">, conversationId: string, sessionId: string, content: string, messageId?: string): Promise<void> {
   const session = backend.sessionFor(conversationId) ?? sessionId;
@@ -198,12 +199,12 @@ export interface ForkStartInput {
   /** The session the resume runs now: after a rebuild or a UUID copy, the new id. */
   sessionId: string;
   cwd: string;
-  /** The transcript the resume settled on, after the copy and the relocation (its permission mode is the session's). */
+  /** The transcript the resume settled on, after the copy and the relocation. */
   transcriptPath: string;
   /** What the resume was asked to say to the session, and the id it goes under; sent to the host once it runs. */
   content: string;
   messageId?: string;
-  /** The mode a backend switch carries; else the one the transcript last ran in. */
+  /** The mode the resume settled on, the one its terminal would open in (buildClaudeResumeCommand). */
   permissionMode?: string;
 }
 
@@ -271,7 +272,7 @@ async function runFork(d: SdkForkDeps, o: ForkStartInput, parentSessionId: strin
     const effort = await d.effort(o.conversationId);
     // Another resume may have launched a pane meanwhile: look once more, right before the start.
     const start = async (a: SdkStartArgs) => { pane = await d.livePane(o.conversationId, o.sessionId); if (!pane) await d.start(a); };
-    const started = await guard(() => resumeClaudeInSdk({ ...d, start }, { conversationId: o.conversationId, sessionId: o.sessionId, cwd: o.cwd, binary, permissionMode: o.permissionMode ?? latestJsonlPermissionModeFromFile(o.transcriptPath), effort, transcriptPath: o.transcriptPath }));
+    const started = await guard(() => resumeClaudeInSdk({ ...d, start }, { conversationId: o.conversationId, sessionId: o.sessionId, cwd: o.cwd, binary, permissionMode: o.permissionMode, effort, transcriptPath: o.transcriptPath }));
     if (started === "closed" || started === "superseded") {
       // The resume ended while the host came up: nothing is left running.
       await d.backend.stop(o.conversationId, { forget: true }).catch(() => {});

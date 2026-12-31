@@ -120,7 +120,7 @@ describe("copyFiles", () => {
 
   test("empty copy list yields empty result", () => {
     const r = copyFiles(manifest([]), mainDir, wtDir, { log: silent });
-    expect(r).toEqual({ copied: [], skippedMissing: [], skippedExisting: [] });
+    expect(r).toEqual({ copied: [], skippedMissing: [], skippedExisting: [], held: [] });
   });
 
   test("idempotent: running twice doesn't error or duplicate", () => {

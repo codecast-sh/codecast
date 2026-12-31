@@ -26,6 +26,8 @@ import type { FlowEdit } from '@codecast/shared/contracts/flowEdit';
 import { asGitDiff, editDrawing, editLines, editRun, liveDeploy, type EditMark } from '@codecast/web/lib/line/flowEditCard';
 import { CastDiff } from '@/components/CastDiff';
 import { DecisionCard } from '@/components/decisions/DecisionCard';
+import { ChangeLine } from '@/components/changes/ChangeLine';
+import { entityRoute } from '@codecast/shared/entities';
 import { mobileRouteForUrl } from '@/lib/linkRoutes';
 import { openAppRoute } from '@/lib/links';
 import { flowContext } from '@codecast/web/lib/flowContext';
@@ -42,7 +44,7 @@ import { ageShort } from '@codecast/web/lib/lineFlow';
 import { ResumeAtAction } from './ResumeAtAction';
 
 type FeatherName = React.ComponentProps<typeof Feather>['name'];
-type RunRow = Parameters<typeof stepStates>[1] & { _id: string; status: string; task_short_id?: string | null; fail_reason?: string | null; workflow_slug?: string; workflow_name?: string };
+type RunRow = Parameters<typeof stepStates>[1] & { _id: string; status: string; task_short_id?: string | null; fail_reason?: string | null; workflow_slug?: string; workflow_name?: string; change_short_id?: string | null; change_title?: string | null };
 
 export const WHO: Record<DiagramStep['kind'], { icon: FeatherName; word: string }> = {
   agent: { icon: 'cpu', word: 'agent' },
@@ -139,8 +141,10 @@ function ShipBody({ flow, run, links }: { flow: AppFlow; run: RunRow; links: Run
     <RNView style={[styles.card, { borderColor: Theme.border, backgroundColor: Theme.bgAlt }]}>
       <RNView style={styles.head}>
         <CardName label={flow.label} links={links} />
-        {run.task_short_id ? <RNText style={[styles.task, codeFont, { color: Theme.textMuted }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{run.task_short_id}</RNText> : null}
+        {run.task_short_id && !run.change_short_id ? <RNText style={[styles.task, codeFont, { color: Theme.textMuted }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{run.task_short_id}</RNText> : null}
       </RNView>
+      {/* What this run ships: the change has its task, its code and every other attempt. */}
+      {run.change_short_id ? <ChangeLine id={run.change_short_id} title={run.change_title ?? null} onPress={() => links.open(entityRoute('change', run.change_short_id!)!)} testID="flow-card-change" /> : null}
       <RNView style={styles.steps}>
         {journey.stages.map((s) => (
           <RNView key={s.id} style={{ opacity: s.state === 'idle' || s.state === 'skipped' ? 0.55 : 1 }}>
@@ -221,7 +225,7 @@ function NowLine({ now, run, whole }: { now: JourneyNow; run: RunRow; whole: boo
       {/* A stop's reason is whole: its last words are what the person does next. */}
       {body ? <RNText style={[styles.why, { color: Theme.text, paddingHorizontal: 0, paddingBottom: 0 }]} numberOfLines={whole ? undefined : 4} maxFontSizeMultiplier={CHROME_FONT_CAP} testID="flow-now-why"><CodeRuns text={body} /></RNText> : null}
       {/* A stop that says to resume the run leads with that press, natively; opening the run follows it. */}
-      {(now.kind === 'stopped' || now.kind === 'failed') && now.resume ? <ResumeAtAction runId={run._id} resume={now.resume} /> : null}
+      {(now.kind === 'stopped' || now.kind === 'failed') && now.resume ? <ResumeAtAction runId={run._id} resume={now.resume} below /> : null}
       {action ? (
         <Pressable onPress={() => router.push(action.href as never)} hitSlop={8} style={[styles.save, styles.act, { borderColor: Theme.blue }]}>
           <RNText style={[styles.saveText, { color: Theme.blue }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{action.label}</RNText>

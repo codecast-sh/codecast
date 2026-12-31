@@ -5,7 +5,7 @@
 // its click leaves. A card is one row of the list: a session card, a shared
 // blocker card, a decision group. Rows a card nests stay part of it; the
 // hidden buckets (Stashed, Closed) are not the list. No React here.
-import { groupSharedBlockers, isClosedSession } from "@codecast/shared/contracts";
+import { isClosedSession } from "@codecast/shared/contracts";
 import { chipFilterSection, chipFilterSections, chipMatchesSession, useInboxStore, type ChipFilterOpts, type InboxSession, type PlacedInbox } from "../store/inboxStore";
 import type { ProjectFilterTerm } from "../store/filterTerms";
 import type { NestedRows } from "../store/filterPreview";
@@ -81,13 +81,3 @@ export type FilteredRail = ReturnType<typeof filterRail>;
 export const lensSettledOf = (f: FilteredRail) => [...f.questions, ...f.needsInput, ...f.stopped, ...f.done, ...f.dormant];
 /** The active set every lens (and the trigger view) groups, pinned rows included. */
 export const lensRowsOf = (f: FilteredRail) => [...f.pinned, ...f.newSessions, ...lensSettledOf(f), ...f.working];
-
-/** The Status view's cards below Decisions: Needs You draws each shared blocker once, in place of its sessions. */
-export function statusCardCount(f: FilteredRail): number {
-  const { groups, rest } = groupSharedBlockers(f.needsInput);
-  return f.pinned.length + f.newSessions.length + groups.length + rest.length + f.stopped.length + f.done.length + f.dormant.length + f.snoozed.length + f.working.length;
-}
-
-/** The cards a set of groups draws. */
-export const groupedCardCount = (...lists: ReadonlyArray<readonly { items: readonly unknown[] }[] | null | undefined>) =>
-  lists.reduce((n, groups) => n + (groups ?? []).reduce((m, g) => m + g.items.length, 0), 0);

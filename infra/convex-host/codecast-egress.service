@@ -1,0 +1,15 @@
+# Applies egress-firewall.sh after docker starts, so the rules survive a reboot (README.md).
+[Unit]
+Description=Codecast container egress rules
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/bash /srv/convex/egress-firewall.sh apply
+ExecStop=/usr/bin/bash /srv/convex/egress-firewall.sh remove
+
+[Install]
+WantedBy=docker.service

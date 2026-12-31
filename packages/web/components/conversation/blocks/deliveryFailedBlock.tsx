@@ -25,7 +25,7 @@ export function DeliveryFailedBlock({ notice, conversationId, timestamp }: { not
   // A trigger runs again from its own row (its prompt is rebuilt for the new
   // run); any other message needs all of its text to be sent again.
   const action = frame?.task_id
-    ? { label: "Run again", doneLabel: "Run queued", run: () => useInboxStore.getState().triggerAction(frame.task_id!, "runNow") }
+    ? { label: "Run again", doneLabel: "Runs within a minute", run: () => useInboxStore.getState().triggerAction(frame.task_id!, "runNow") }
     : notice.complete && conversationId
       ? {
           label: "Send again",

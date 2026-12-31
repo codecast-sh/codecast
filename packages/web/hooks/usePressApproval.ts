@@ -12,8 +12,16 @@ import { judgedList, type JudgedFile } from "../lib/ship/judgedEdits";
 type TitleRow = { title?: string | null };
 const SEP = "\u0000";
 
+/** What became of a press: written down as an approval, or refused in the server's words. Neither where nothing is judged, or the line is down. */
+export type PressRecord = { recorded: boolean; refused: string | null };
+
+const refusalOf = (err: unknown): string | null => {
+  const said = (err as { data?: { message?: unknown } } | null)?.data?.message;
+  return typeof said === "string" && said ? said : null;
+};
+
 /** Null files: the repository is not opted in, nothing is listed. Reads nothing while `active` is false. */
-export function usePressApproval(conversationId: string, active: boolean): { files: JudgedFile[] | null; record: () => Promise<boolean> } {
+export function usePressApproval(conversationId: string, active: boolean): { files: JudgedFile[] | null; record: (change?: string) => Promise<PressRecord> } {
   // Read only while shown: the header holds this hook and must cost nothing the rest of the time.
   const root = useInboxStore((s) => (active ? sessionRootOf(s as any, conversationId) : null));
   // What codecast knows the change touches: its pull request's judged diff and its checkout's uncommitted judged files.
@@ -30,14 +38,15 @@ export function usePressApproval(conversationId: string, active: boolean): { fil
     return listed.map((f) => ({ ...f, writers: f.writers.map((id) => titleOf.get(id)!) }));
   }, [listed, ids, titles]);
   const recordPress = useMutation(api.changeApprovals.recordPress);
-  const record = async () => {
-    if (!files) return false;
+  // `change`: the one pressed for, by `chg-N`. Without it the server names the only one the session could mean.
+  const record = async (change?: string): Promise<PressRecord> => {
+    if (!files) return { recorded: false, refused: null };
     try {
-      await recordPress({ conversation_id: conversationId as any, files: files.map((f) => f.path) });
-      return true;
+      await recordPress({ conversation_id: conversationId as any, files: files.map((f) => f.path), ...(change ? { change } : {}) });
+      return { recorded: true, refused: null };
     } catch (err) {
       console.warn("[ship] the click was not recorded as an approval:", err);
-      return false;
+      return { recorded: false, refused: refusalOf(err) };
     }
   };
   return { files, record };

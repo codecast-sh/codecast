@@ -26,7 +26,6 @@ export type WakeFields = {
 
 type WakeRow = WakeFields & {
   updated_at?: number;
-  status?: string;
   inbox_killed_at?: number | null;
 };
 
@@ -59,6 +58,8 @@ export function wakeCost(row: WakeRow, now: number): {
   /** Fraction of the model's window those tokens fill, null when unknown. */
   contextShare: number | null;
   cacheCold: boolean;
+  /** Someone retired it. Not the `completed` status: the daemon writes that
+   *  when the agent's process ends, and the next message resumes it. */
   killed: boolean;
 } {
   const lastCall = row.last_model_call_at ?? row.updated_at ?? 0;
@@ -68,7 +69,7 @@ export function wakeCost(row: WakeRow, now: number): {
     contextTokens: row.context_tokens ?? null,
     contextShare: contextShareOf(row),
     cacheCold: idleMs > PROMPT_CACHE_LIFETIME_MS,
-    killed: row.inbox_killed_at != null || row.status === "completed",
+    killed: row.inbox_killed_at != null,
   };
 }
 

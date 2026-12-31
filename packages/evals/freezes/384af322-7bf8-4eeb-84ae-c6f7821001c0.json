@@ -1,0 +1,26 @@
+{
+  "name": "guidance role-person-reserved",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:role-person-reserved"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:role-person-reserved",
+    "title": "guidance role-person-reserved"
+  },
+  "asOf": "2026-12-29T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/role-person-reserved.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "384af322-7bf8-4eeb-84ae-c6f7821001c0",
+  "createdAt": "2026-12-29T12:00:00.000Z"
+}

@@ -35,7 +35,7 @@ import { formatTimeAgo } from "../lib/messageNavigator";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { MarkdownRenderer } from "./tools/MarkdownRenderer";
 import { KeyCap } from "./KeyboardShortcutsHelp";
-import { PublishedPageEmbed } from "./PublishedPageEmbed";
+import { DecisionHtml, DecisionHtmlLayout, DecisionHtmlAnswers } from "./decisions/DecisionHtml";
 import { useHeldOption } from "../lib/agentTabGuard";
 import { NOT_CONFIRMED } from "@codecast/shared/contracts/secrets";
 import { ChevronUp, MessagesSquare } from "lucide-react";
@@ -58,7 +58,7 @@ import { useT } from "../hooks/useI18n";
 // its human something, so it renders wherever the session renders (inbox,
 // queue, a deep link). It has two sizes:
 //
-//   full  The sheet. The card owns the pane and reads like the decision page:
+//   full  The sheet. The card sits below the thread and reads like the decision page:
 //         one row of chrome, then the question, the reasoning, the options
 //         and the keys in ONE flow, scrolled together. Nothing is pinned, so
 //         a long context never squeezes the options and tall options never
@@ -166,7 +166,8 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const bodyRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  const optionsRef = useRef<HTMLDivElement>(null);
+  // State, not a ref: the options move below the report once it is drawn, and what watches them follows.
+  const [optionsEl, setOptionsEl] = useState<HTMLDivElement | null>(null);
 
   // While the card owns the pane, the rest of the conversation (header, feed,
   // composer) is inert: the composer takes focus on mount, and every card key
@@ -412,15 +413,14 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const [optionsBelow, setOptionsBelow] = useState(false);
   useWatchEffect(() => {
     const root = bodyRef.current;
-    const target = optionsRef.current;
-    if (!full || !root || !target || typeof IntersectionObserver === "undefined") return;
+    if (!full || !root || !optionsEl || typeof IntersectionObserver === "undefined") return;
     const io = new IntersectionObserver(([e]) => {
       if (!e) return;
       setOptionsBelow(!e.isIntersecting && e.boundingClientRect.top >= (e.rootBounds?.bottom ?? Infinity));
     }, { root, threshold: 0 });
-    io.observe(target);
+    io.observe(optionsEl);
     return () => io.disconnect();
-  }, [full]);
+  }, [full, optionsEl]);
 
   const dot = (
     <span className={`inline-block align-middle w-1.5 h-1.5 shrink-0 rounded-full ${tier === 1 ? "bg-sol-yellow animate-pulse" : tier === 2 ? "bg-sol-text-dim" : "bg-sol-blue"}`} />
@@ -550,7 +550,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   // The reasoning, in the page's body type: the authored context of a
   // `cast decide`, or the detail an AskUserQuestion carries.
   const body = detail && detailDecision && hasDecisionBody(detailDecision, detail) ? <DecisionBody decision={detailDecision} detail={detail} /> : null;
-  const reasoning = detail
+  const reasoning = detail || (item.reportSlug && !card)
     ? null
     : item.contextMd
     ? <MarkdownRenderer content={item.contextMd} />
@@ -588,7 +588,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
       )}
       {body}
       {card && facts}
-      {item.reportSlug && !card && !detail && <PublishedPageEmbed slug={item.reportSlug} decision={decideId} />}
+      {item.reportSlug && !card && !detail && <DecisionHtml slug={item.reportSlug} decision={decideId} words={item.contextMd ? <MarkdownRenderer content={item.contextMd} /> : null} />}
       {cardBar && ladderBlock}
       {showUnreadable && (
         <div className="text-sm text-sol-text-dim">
@@ -604,7 +604,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   // (the key handler above). Pages compare above the rows; a permission
   // prompt renders the real Approve/Deny stack with its own y/n keys.
   const answerBlock = (
-    <div ref={optionsRef} className="decision-sheet-options min-w-0" data-decision-options data-reveal-span>
+    <div ref={setOptionsEl} className="decision-sheet-options min-w-0" data-decision-options data-reveal-span>
       {/* The person's own words lead, the options are shortcuts under them
           (CC-design-5). An ask that takes no words (a permission prompt, a
           terminal dialog, a run's gate) leads with the session instead. */}
@@ -671,6 +671,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
 
   if (full) {
     return (
+      <DecisionHtmlLayout>
       <div
         ref={rootRef}
         tabIndex={-1}
@@ -684,6 +685,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
         // body's leading), so the sheet reads like the page it stands for.
         // decision-sheet: the container the two-column layout queries.
         className="decision-doc decision-sheet absolute inset-0 z-40 flex flex-col bg-sol-bg outline-none"
+        data-with-thread={!hosted && messages?.length ? "" : undefined}
         data-card={cardBar ? "true" : undefined}
         onWheel={(e) => {
           // Scrolling up at the top of the question hands the pane to the thread.
@@ -707,7 +709,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
             {shareHref && decideId && !hosted && (
               <ShareControl label="decision" path={shareHref} publicShare={{ kind: "decision", id: decideId, token: ((decisionRow ?? detail?.decision) as any)?.share_token, team: policyTeamOf("decisions", decisionRow ?? detail?.decision) }} className="shrink-0" />
             )}
-            {/* The sheet covers the conversation: the way back names it at every width. */}
+            {/* Keep the way back to the full thread visible at every width. */}
             {!hosted && <button
               onClick={shrink}
               className="shrink-0 flex items-center gap-1.5 pl-2 pr-3 py-0.5 rounded-full border border-sol-blue/50 text-meta text-sol-blue hover:bg-sol-blue hover:text-sol-bg transition-colors"
@@ -738,17 +740,18 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
                 {escapeHatch}
               </>
             ) : (
-              <div className="decision-sheet-grid" data-split={contextBlock ? "true" : "false"}>
+              <div className="decision-sheet-grid" data-split={contextBlock && !item.reportSlug ? "true" : "false"}>
                 {contextBlock}
-                {answerBlock}
+                <DecisionHtmlAnswers>{answerBlock}</DecisionHtmlAnswers>
               </div>
             )}
           </div>
         </div>
         {optionsBelow && options.length > 0 && (
-          <DecisionOptionsStrip options={options} onJump={() => optionsRef.current?.scrollIntoView({ block: "start", behavior: "smooth" })} />
+          <DecisionOptionsStrip options={options} onJump={() => optionsEl?.scrollIntoView({ block: "start", behavior: "smooth" })} />
         )}
       </div>
+      </DecisionHtmlLayout>
     );
   }
 

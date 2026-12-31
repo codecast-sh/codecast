@@ -41,7 +41,9 @@ export * from "./workQueue";
 export * from "./apiErrorBanner";
 // Cloud placement: the one predicate the web composer and the Convex start
 // chokepoint share for "does this launch need a laptop to prepare the host".
+export * from "./routingPool";
 export * from "./cloudPlacement";
+export * from "./machineCopies";
 export * from "./newSessionDefaults";
 export * from "./cloudPlacementProgress";
 // Cloud workspace mode (isolated worktree vs the host's shared checkout) and
@@ -123,6 +125,8 @@ export * from "./slashCommand";
 export * from "./decisionAnswers";
 export * from "./mcpRegistry";
 export * from "./usageLimits";
+export * from "./accountRank";
+export * from "./recoveryProposal";
 // The connectable-apps catalog (the /capabilities Apps tab): Convex answers
 // connection state in this vocabulary and the web renders it, so both need the
 // one definition. Deep paths do not resolve past the exports map — barrel only.
@@ -167,3 +171,5 @@ export * from "./resourceOffloadPolicy";
 export * from "./testArtifacts";
 // Codecast for outside agents (MCP): the address, the read tools, what a connection can do.
 export * from "./speakerTurns";
+// What a held message says to a person, and the press that clears it.
+export * from "./deliveryHoldWords";

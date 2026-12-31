@@ -2,7 +2,7 @@ import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
-import { readRunnerExit, runnerLaunchLog, startRunPane } from "./runResume.js";
+import { findRunWindow, paneReplaceable, readRunnerExit, runnerLaunchLog, runPaneName, shortRunPaneName, startRunPane } from "./runResume.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
 
 describe("workflow/runResume startRunPane", () => {
@@ -76,5 +76,36 @@ describe("workflow/runResume startRunPane", () => {
     const ended = readRunnerExit("th_nope");
     expect(ended?.code).toBe(127);
     expect(ended?.stderr.join("\n")).toContain("no such cast");
+  }, 30_000);
+
+  // Two runs made 41s apart shared the last six characters of their ids. The second one's start took the first
+  // one's window for its own and reported success, and its run stayed pending.
+  test("two runs whose ids end alike each get a window of their own", async () => {
+    const [first, second] = ["th75ndg14w9ay45yz31rrg8x718mts61", "th720ktxvnafcxpr0646k8j9gs8mts61"];
+    expect(shortRunPaneName(first)).toBe(shortRunPaneName(second));
+    const cast = path.join(home, "cast");
+    fs.writeFileSync(cast, "#!/bin/sh\nsleep 60\n", { mode: 0o755 });
+    await withServer("/bin/bash", async (tmux) => {
+      const find = (runId: string) => findRunWindow(runId, (args) => tmux(...args));
+      const start = (runId: string, session: string) => startRunPane(async (args) => tmux(...args), { session, cwd: home, cast: [cast], runId, path: process.env.PATH ?? "" });
+      expect(find(first)).toBeNull();
+
+      // A run an older daemon started stands under the short name: its own run finds it, the other one does not.
+      await start(first, shortRunPaneName(first));
+      expect(find(first)).toMatchObject({ session: shortRunPaneName(first), own: true, pane: { runner: true } });
+      expect(paneReplaceable(find(first)!.pane, Date.now() / 1000 + 3_600)).toBe(false);
+      expect(find(second)).toBeNull();
+
+      await start(second, runPaneName(second));
+      expect(find(second)).toMatchObject({ session: runPaneName(second), own: true });
+      expect(tmux("list-sessions", "-F", "#{session_name}").trim().split("\n").sort()).toEqual([runPaneName(second), shortRunPaneName(first)].sort());
+    });
+  }, 30_000);
+
+  test("a window that holds the run's name for something else is a stranger's", async () => {
+    await withServer("/bin/bash", async (tmux) => {
+      tmux("new-session", "-d", "-s", runPaneName("th_mine"), "sleep 60");
+      expect(findRunWindow("th_mine", (args) => tmux(...args))).toMatchObject({ session: "wf-th_mine", own: false });
+    });
   }, 30_000);
 });

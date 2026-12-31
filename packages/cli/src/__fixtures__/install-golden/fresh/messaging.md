@@ -5,7 +5,7 @@
 
 Every message costs the recipient a turn over its whole context. Read before you write: `cast read <id>` and `cast diff <id>` cost it nothing. Sessions found by search or the feed are history to read, not colleagues to ask; message an old session only when it still owns work that must change.
 
-After accepting work from another session, send one result (commit or artifact, verification, caveats, required action), with `--done` if nothing is asked back; report earlier only for blockers or material changes. An inbound `<session-message from="…">` needs a reply only when it asks something, never when marked `intent="inform"` or `"done"`, and never just to acknowledge. A `<user-message from="…">` is a human: answer in this thread.
+After accepting work from another session, send one result (commit or artifact, verification, caveats, required action), with `--done` if nothing is asked back; report earlier only for blockers or material changes. An inbound `<session-message from="…">` needs a reply only when it asks something, never when marked `intent="inform"` or `"done"`, and never just to acknowledge. When a wake (message, trigger, worker report) leaves nothing the person needs to hear, a check that found all well included, your whole reply is `[pass]`, with no words around it: the turn folds to one gray line and your pin stands. Never pass on a person's message. A `<user-message from="…">` is a human: answer in this thread.
 
 Check a session's diff before attributing changes to it, and its machine and checkout before assuming it explains your local tree. Multi-line bodies go through `cast send <id> - <<'EOF'`, never `"$(cat file)"`.
 

@@ -9,7 +9,7 @@ import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { findingLabeled, markFindingWrong, sweepJudgeReviews } from "./judgeReview";
 import { JUDGE_REVIEW_ATTEMPTS, JUDGE_REVIEW_GRAPH } from "@codecast/shared/contracts/judgeReview";
-import { LINE_RUNS_PER_RUNNER, type LineLoads } from "./orgLine";
+import { LINE_RUNS_PER_RUNNER, type LineLoads } from "./lib/lineLoad";
 import { roleHandsToday } from "./lib/orgCaps";
 
 const TOKEN = "cast_judge_review_token";
@@ -82,6 +82,20 @@ describe("marking a finding wrong", () => {
     expect(commands.map((c: any) => JSON.parse(c.args))).toEqual([{ workflow_run_id: run._id, workflow_slug: JUDGE_REVIEW_GRAPH }]);
     // The diagnosis is a hand of the role.
     expect(await s.t.run(async (ctx) => await roleHandsToday(ctx, (await ctx.db.get(s.role))!, Date.now()))).toBe(1);
+  });
+
+  test("waits for a machine that can start the diagnosis flow's own agents, in that flow's repository", async () => {
+    const s = await setup({ lineOn: true });
+    const box = await s.t.run(async (ctx) => {
+      await ctx.db.insert("workflows", { user_id: s.user, workspace: `user:${s.user}`, slug: JUDGE_REVIEW_GRAPH, name: JUDGE_REVIEW_GRAPH, source: "", nodes: [{ id: "diagnose", type: "agent", agent: "claude" }], edges: [], runs_from: "library", repository: "github.com/acme/product", created_at: T0, updated_at: T0 } as any);
+      return await ctx.db.insert("devices", { user_id: s.user, device_id: "box", label: "Box", platform: "linux", last_seen: Date.now(), cc_accounts: { profiles: [] }, line_slots: [{ root: "/code/product", origin: "github.com/acme/product", runs: 2 }] } as any);
+    });
+    const review = await s.mark(s.f1);
+    expect(review).toMatchObject({ state: "waiting", waiting_on: expect.stringContaining("Box has no Claude sign-in") });
+    await s.t.run(async (ctx) => { await ctx.db.patch(box, { cc_accounts: undefined } as any); });
+    expect(await s.t.run(async (ctx) => await sweepJudgeReviews(ctx, Date.now()))).toMatchObject({ started: 1 });
+    const run = await s.get((await s.get(s.f1)).judge_review.diagnosis_run_id);
+    expect(run).toMatchObject({ runner_device: "box", project_path: "/code/product", flow_repository: "github.com/acme/product" });
   });
 
   test("in a trial project the line never starts a diagnosis, and the run that ruled it records one from waiting", async () => {
@@ -380,7 +394,7 @@ describe("a ruling binds its message", () => {
         user_id: s.user, workspace: ws, short_id: short, source: "judge:comms", kind: "prompt_miss", fingerprint, title: "Apologizes", detail_md: detail,
         subject: "ex-3", observed_at: T0, created_at: T0, project_id: s.project, attach: "new", judge: "comms", judge_version: "9", ...extra,
       } as any);
-      await row("sg-300", KEY, "Apologizes.\n\n> Sefi, the slot passed without a booking. Sorry about that.", { judge_review: { trigger: "dissolve", at: T0, state: "waiting", attempts: 0 }, retired: { at: T0, reason: "found wrong by a line run's proof" } });
+      await row("sg-300", KEY, "Apologizes.\n\n> Runa, the slot passed without a booking. Sorry about that.", { judge_review: { trigger: "dissolve", at: T0, state: "waiting", attempts: 0 }, retired: { at: T0, reason: "found wrong by a line run's proof" } });
       // The same email, filed again after the extractor re-rendered it: a new key.
       const refile = await row("sg-301", "evidence:contacts/c-1:ex-3:bbbbbbbb", "Apologizes.\n\n> Sorry about that.", { task_id: problem, judge: "match" });
       // An upheld ruling on another message binds nothing.
@@ -388,7 +402,7 @@ describe("a ruling binds its message", () => {
       return { problem, refile };
     });
     const ruled = await s.t.query((internal as any).judgeRetire.rulings, { workspace: `user:${s.user}`, scopes: ["evidence:contacts/c-1:ex-3:"] });
-    expect(ruled).toEqual([{ key: KEY, short_id: "sg-300", expectation: "ex-3", quote: "Sefi, the slot passed without a booking. Sorry about that.", ruling: "" }]);
+    expect(ruled).toEqual([{ key: KEY, short_id: "sg-300", expectation: "ex-3", quote: "Runa, the slot passed without a booking. Sorry about that.", ruling: "" }]);
     // The person's whole scope reads the ruling under any line, so a judge reading that email against another line is shown it (momentJudging.rulingsOn).
     const anyLine = await s.t.query((internal as any).judgeRetire.rulings, { workspace: `user:${s.user}`, scopes: ["evidence:contacts/c-1:"] });
     expect(anyLine.map((r: any) => r.short_id)).toEqual(["sg-300"]);

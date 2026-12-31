@@ -1,9 +1,10 @@
 import React, { useState } from "react";
 import { KEEP_DRAG_OFF_CARD } from "../../lib/keepOffCard";
 import { useLabelColor } from "../../lib/labelColors";
-import { Tag, UserCheck, CheckSquare, Square } from "lucide-react";
+import { Tag, UserCheck, CheckSquare, Square, X } from "lucide-react";
 import { formatRelative, formatDateFull } from "../../lib/utils";
 import { sessionCardTitle } from "../../lib/sessionCard";
+import { rowUnresponsive } from "../../lib/liveness";
 import { sessionStartupState } from "../../lib/sessionLifecycle";
 import { isClosedSession, isHostedAgentType } from "@codecast/shared/contracts";
 import { cleanTitle } from "../../lib/conversationProcessor";
@@ -13,7 +14,7 @@ import { capSubagentRows, subagentStateGroups } from "../../lib/subagentRows";
 import { SessionStatusMark } from "./SessionStatusMark";
 import { AuthErrorBadge } from "../AuthErrorBadge";
 import { ShortcutTooltip } from "../KeyboardShortcutsHelp";
-import { SessionCloseTip } from "./SessionCloseTip";
+import { SessionActions } from "./SessionActions";
 
 // The pieces of the full inbox card (SessionCardView) that stand on their own:
 // each draws from the row and the few facts handed to it, and every gesture
@@ -163,7 +164,7 @@ export function CardStatusSignals({
   dismissed,
   isPendingWorking,
   isRowRestarting,
-  unresponsive = !!session.is_unresponsive,
+  unresponsive = rowUnresponsive(session),
 }: {
   session: InboxSession;
   /** False for a row whose pin stands while its machine is away (keepsPinAt). */
@@ -195,7 +196,7 @@ export function CardStatusSignals({
             {/* Settled with content gets the gray idle dot. Keyed on !isLive (now
                 staleness-aware) rather than the raw is_idle flag, so a frozen
                 is_idle:false row that's really finished shows idle, not nothing. */}
-            {!isWorking && !isLive && !dismissed && !showBlockedBadge && !session.session_error && !session.is_unresponsive && !session.has_pending && !isPendingWorking && !isRowRestarting && session.message_count > 0 && (
+            {!isWorking && !isLive && !dismissed && !showBlockedBadge && !session.session_error && !rowUnresponsive(session) && !session.has_pending && !isPendingWorking && !isRowRestarting && session.message_count > 0 && (
               <span data-sv-idle-dot className="flex-shrink-0 w-1.5 h-1.5 rounded-full bg-sol-text-dim/40 ring-1 ring-sol-text-dim/20" title="Idle" />
             )}
             {/* A kill+restart owns the row's signal while it runs: the re-pended
@@ -214,7 +215,7 @@ export function CardStatusSignals({
                 pending
               </span>
             )}
-            {(hosted ? isWorking || isPendingWorking : (isWorking || (isLive && !session.is_unresponsive)) && !isPendingWorking) && !isRowRestarting && !showBlockedBadge && (
+            {(hosted ? isWorking || isPendingWorking : (isWorking || (isLive && !rowUnresponsive(session))) && !isPendingWorking) && !isRowRestarting && !showBlockedBadge && (
               // A solid dot, no ping halo: a card is one of many, and one running
               // halo per working agent makes the browser re-layer the page on
               // every frame, keystrokes included.
@@ -306,7 +307,6 @@ function ActionGlyph({ d }: { d: string }) {
   );
 }
 
-const CLOSE_PATH = "M6 18L18 6M6 6l12 12";
 const RESTORE_PATH = "M17 17L7 7M7 7h6M7 7v6";
 
 /** A pinned session's pin, beside its time on the meta row: it says the row
@@ -375,17 +375,8 @@ export function CardHoverToolbar({
               </button>
             </ShortcutTooltip>
           )}
-          {/* Close last: done looking at it. Its tooltip says what it does to this session. */}
           {onClose && (
-            <ShortcutTooltip label={<SessionCloseTip session={session} />} action="session.close" side="left">
-              <button
-                aria-label="Close"
-                onClick={(e) => { e.stopPropagation(); onClose(session._id); }}
-                className="p-1 rounded text-sol-text-dim hover:text-sol-text hover:bg-sol-bg-highlight transition-colors pointer-events-auto"
-              >
-                <ActionGlyph d={CLOSE_PATH} />
-              </button>
-            </ShortcutTooltip>
+            <SessionActions id={session._id} onDone={() => onClose(session._id)} />
           )}
         </div>
   );
@@ -408,13 +399,13 @@ export function CardRestoreCluster({
   return (
         <div className="absolute top-1.5 right-1.5 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity z-[4]">
           {onKill && (
-            <ShortcutTooltip label={isStashed || isClosedSession(session) ? "Kill" : "Remove from list"} side="left">
+            <ShortcutTooltip label={isStashed || isClosedSession(session) ? "Done" : "Remove from list"} side="left">
               <button
-                aria-label={isStashed || isClosedSession(session) ? "Kill" : "Remove from list"}
+                aria-label={isStashed || isClosedSession(session) ? "Done" : "Remove from list"}
                 onClick={(e) => { e.stopPropagation(); onKill(session._id); }}
                 className="p-1 rounded-md text-sol-text-dim hover:text-sol-red bg-sol-bg/95 shadow-sm border border-sol-border/30"
               >
-                {isStashed || isClosedSession(session) ? <Square aria-hidden data-kill-glyph className="w-3.5 h-3.5" /> : <ActionGlyph d={CLOSE_PATH} />}
+                <X aria-hidden className="w-3.5 h-3.5" />
               </button>
             </ShortcutTooltip>
           )}

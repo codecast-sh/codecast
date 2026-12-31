@@ -209,7 +209,7 @@ export const PR_EVENTS = (now: number) => [
   event(now, PR_RETRY, "r1", "pr_opened", 3 * HOUR, "Retry failed webhooks with backoff", ALEX, { conversation_id: SESSIONS.lead._id }),
   event(now, PR_RETRY, "r2", "pr_synchronize", 2 * HOUR, "Dead-letter after the fifth failed attempt", ALEX, { sha: "7d2e5f1a3b", branch: "feat/webhook-retry", conversation_id: SESSIONS.lead._id }),
   event(now, PR_RETRY, "r3", "pr_synchronize", 40 * MIN, "Route POST /v2/hooks/retry through idempotent()", ALEX, { sha: "9f3c2a1e7b", branch: "feat/webhook-retry", conversation_id: SESSIONS.lead._id }),
-  event(now, PR_RETRY, "r4", "pr_check", 20 * MIN, "All 10 checks passed", { login: "github-actions", image: "" }, { sha: "9f3c2a1e7b" }),
+  event(now, PR_RETRY, "r4", "pr_check", 20 * MIN, "All 10 checks passed", { login: "github-actions", image: "" }, { sha: "9f3c2a1e7b", meta: { status: "completed", conclusion: "success" } }),
   event(now, PR_HMAC, "h1", "pr_opened", 5 * HOUR, "Sign webhook payloads with HMAC", ALEX, { conversation_id: SESSIONS.api._id }),
   event(now, PR_HMAC, "h2", "pr_check_failed", 8 * MIN, "integration failed", { login: "github-actions", image: "" }, { sha: "c81f04b6aa" }),
 ];

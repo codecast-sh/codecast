@@ -7,6 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api } from "./_generated/api";
+import { pinKeptFrom } from "./lib/startQueue";
 import { claudeAccountFork } from "./sessionLaunch";
 import { allModules } from "./testModules.testkit";
 
@@ -72,6 +73,16 @@ describe("a fork keeps the pinned Claude account of the session it came from", (
     const { row, commands } = await (await setup({ cc_account_auto: true })).fork();
     expect(row).toMatchObject({ cc_account: "work", cc_account_auto: true });
     for (const c of commands) expect(c.fork_account).toBeUndefined();
+  });
+
+  test("a trigger's run: the fork is the person's and not held to the pin, and the account it names stays its owner's", async () => {
+    for (const cc_pin_fixed of [true, false]) {
+      const { row } = await (await setup({ cc_pin_fixed })).fork();
+      expect(row).toMatchObject({ cc_account: "work", cc_pin_fixed: false });
+      expect(pinKeptFrom(row, "someone-else" as any)).toBe(true);
+      expect(pinKeptFrom(row, row.user_id)).toBe(false);
+    }
+    expect((await (await setup()).fork()).row.cc_pin_fixed).toBeUndefined();
   });
 
   test("another machine runs the fork: no pin, and the command says it could not be carried", async () => {

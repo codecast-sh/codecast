@@ -1,32 +1,21 @@
 "use client";
-// /changes: a daily edition of what the team shipped and why
-// (docs/proposals/changes-page.md). The route holds the page's two gates, so
-// they survive whatever ChangesPage becomes: Changes is written for a team,
-// and only for a team that turned the feature on. Every entry point is
-// hidden when the flag is off, so the gates only meet a direct URL or a
-// stale tab.
-import type { ReactNode } from "react";
+// /changes: every code change of the workspace (docs/architecture/changes.md CH13), open to whoever may read the
+// workspace, with no feature flag. The daily edition lived at this address: a link that names a view of it goes there.
+import { useRouter, useSearchParams } from "next/navigation";
 import { AuthGuard } from "../../components/AuthGuard";
+import { ChangeListPage } from "../../components/changes/ChangeListPage";
 import { DashboardLayout } from "../../components/DashboardLayout";
 import { ErrorBoundary } from "../../components/ErrorBoundary";
-import { TeamFeatureOff } from "../../components/TeamFeatureOff";
-import { ChangesPage } from "../../components/changes/ChangesPage";
-import { useTeamFeature } from "../../lib/teamFeatures";
-import { useInboxStore } from "../../store/inboxStore";
+import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { editionHref } from "../../lib/changesEdition";
 
-export function ChangesGate({ children }: { children: ReactNode }) {
-  const hasTeam = useInboxStore((s) => !!s.clientState.ui?.active_team_id);
-  const on = useTeamFeature("changes");
-  if (!hasTeam) {
-    return (
-      <div className="flex h-full min-h-0 items-center justify-center p-8">
-        <p className="max-w-sm text-center text-sm text-sol-text">
-          Changes is written for a team. Join or create one to see it.
-        </p>
-      </div>
-    );
-  }
-  return on ? <>{children}</> : <TeamFeatureOff feature="changes" />;
+/** The list, or nothing while an old edition link is on its way to the edition. */
+export function ChangesEntry() {
+  const router = useRouter();
+  const query = useSearchParams()?.toString() ?? "";
+  const edition = editionHref(`/changes${query ? `?${query}` : ""}`);
+  useWatchEffect(() => { if (edition) router.replace(edition); }, [edition, router]);
+  return edition ? null : <ChangeListPage />;
 }
 
 export default function ChangesRoute() {
@@ -34,9 +23,7 @@ export default function ChangesRoute() {
     <AuthGuard>
       <DashboardLayout>
         <ErrorBoundary name="Changes">
-          <ChangesGate>
-            <ChangesPage />
-          </ChangesGate>
+          <ChangesEntry />
         </ErrorBoundary>
       </DashboardLayout>
     </AuthGuard>

@@ -32,8 +32,9 @@ beforeAll(async () => {
 });
 
 test.each([
-  ['a picture', { selectedImages: [{}], files: [] }, HOSTED_IMAGE_REFUSAL],
-  ['a file', { selectedImages: [], files: [{}] }, HOSTED_FILE_REFUSAL],
+  ['a picture', { selectedImages: [{}], files: [], preparing: [] }, HOSTED_IMAGE_REFUSAL],
+  ['a file', { selectedImages: [], files: [{}], preparing: [] }, HOSTED_FILE_REFUSAL],
+  ['a pick still loading', { selectedImages: [], files: [], preparing: [0] }, HOSTED_FILE_REFUSAL],
 ])('%s holds the send, words kept, until it is taken off', (_name, attached, words) => {
   const sent: string[] = [];
   const sheet = (held: typeof attached) => {
@@ -50,7 +51,7 @@ test.each([
   expect(tree.root.findAllByType('Strip' as any)).toHaveLength(1);
   expect(tree.root.findByProps({ accessibilityRole: 'alert' }).props.children).toBe(words);
 
-  TestRenderer.act(() => tree.update(sheet({ selectedImages: [], files: [] })));
+  TestRenderer.act(() => tree.update(sheet({ selectedImages: [], files: [], preparing: [] })));
   expect(tree.root.findByType('TextInput' as any).props.value).toBe('What is this?');
   press();
   expect(sent).toEqual(['What is this?']);

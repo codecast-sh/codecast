@@ -311,21 +311,23 @@ lock_held=0
 while [ "$lock_held" = 0 ]; do
   if ( set -C; printf '{"pid":%s,"token":"%s","at":"%s"}' "$$" "$lock_token" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$LOCK" ) 2>/dev/null; then lock_held=1; break; fi
   # An unreadable lock (a directory, no permission) is judged by its mtime
-  #  like an unparseable one; only a lock that vanished is retried at once.
-  seen=$(cat "$LOCK" 2>/dev/null) || { [ -e "$LOCK" ] || continue; seen=""; }
-  stale=0
-  holder=\${seen#*'"pid":'}
-  holder=\${holder#"\${holder%%[! ]*}"}
-  holder=\${holder%%[!0-9]*}
-  if [ -n "$holder" ]; then
-    kill -0 "$holder" 2>/dev/null || stale=1
-  else
-    lock_mtime=$(stat -c %Y "$LOCK" 2>/dev/null || stat -f %m "$LOCK" 2>/dev/null || echo 0)
-    [ $(( $(date +%s) - lock_mtime )) -gt 5 ] && stale=1
-  fi
-  if [ "$stale" = 1 ]; then
-    [ "$(cat "$LOCK" 2>/dev/null)" = "$seen" ] && rm -f "$LOCK" 2>/dev/null
-    [ -e "$LOCK" ] || continue
+  #  like an unparseable one. With no lock there it was just released, or it
+  #  cannot be made at all (its folder is gone): both wait for the next try, so
+  #  the deadline holds.
+  if seen=$(cat "$LOCK" 2>/dev/null) || [ -e "$LOCK" ]; then
+    stale=0
+    holder=\${seen#*'"pid":'}
+    holder=\${holder#"\${holder%%[! ]*}"}
+    holder=\${holder%%[!0-9]*}
+    if [ -n "$holder" ]; then
+      kill -0 "$holder" 2>/dev/null || stale=1
+    else
+      lock_mtime=$(stat -c %Y "$LOCK" 2>/dev/null || stat -f %m "$LOCK" 2>/dev/null || date +%s)
+      [ $(( $(date +%s) - lock_mtime )) -gt 5 ] && stale=1
+    fi
+    if [ "$stale" = 1 ] && [ "$(cat "$LOCK" 2>/dev/null)" = "$seen" ]; then
+      rm -f "$LOCK" 2>/dev/null && continue
+    fi
   fi
   [ "$(date +%s)" -ge "$lock_deadline" ] && break
   sleep 0.25

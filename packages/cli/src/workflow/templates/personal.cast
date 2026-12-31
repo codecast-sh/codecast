@@ -25,7 +25,7 @@
 // runs the documented deploy from the landed commit and confirms that commit
 // is running; a step only a person can do is done with computer use when its
 // grants are in place, else left as one step for them, on the node and the
-// task. A documented deploy that fails goes back to the session, which fixes
+// change. A documented deploy that fails goes back to the session, which fixes
 // it where it lives: a fix in the repository comes round again, and one that
 // leaves the change as this run landed it (the fix lived outside the
 // repository) sends the run straight back to Deploy. Deploy runs in the run's
@@ -45,7 +45,7 @@
 //   cast flow run change            # in a personal workspace, this flow
 //   cast flow run personal --task ct-N
 digraph personal {
-  graph [kind="line", label="Ship", description="Check as the docs say beside an independent review, land on main, deploy as the docs say; the session fixes what they find, and nobody is asked", takes="task,branch", goal="$task_title", on_failure=stop, fix="brief", own_results=true]
+  graph [kind="line", label="Ship", description="Check as the docs say beside an independent review, land on main, deploy as the docs say; the session fixes what they find, and nobody is asked", takes="change,branch", goal="$task_title", on_failure=stop, fix="brief", own_results=true]
   rankdir=LR
   start [shape=Mdiamond]
   // Prints round.json alone: exit 1 is a conflict with main, 2 a machine fault.
@@ -69,7 +69,7 @@ digraph personal {
   deploy [label="Deploy", backend=session, agent=claude, output="json", prompt="@personal/deploy.md"]
   // keep_subject: the session the change came from stays for what is left to a person (runner.ts subjectKept).
   left [label="Left for you", shape=parallelogram, timeout=120, fold=true, keep_subject=true,
-    script="cast task comment \"$task_id\" \"One step left for you: $deploy.json.left_for_you\" -t review >/dev/null 2>&1; echo \"One step left for you: $deploy.json.left_for_you\""]
+    script="cast flow note \"One step left for you: $deploy.json.left_for_you\" -t review >/dev/null 2>&1; echo \"One step left for you: $deploy.json.left_for_you\""]
   // Live only on what Deploy saw: the landed commit running. Keep the subject so it wakes to validate in production.
   exit [shape=Msquare, label="Live", keep_subject=true]
   unverified [shape=Msquare, label="Deployed, unverified", keep_subject=true]
@@ -93,13 +93,13 @@ digraph personal {
   // Land that left no note of its own (it crashed, or was cut off): its output is all there is to say.
   unlanded_raw [shape=Msquare, label="Not landed", stop="$land.output"]
   // Land could not tell whether its push reached origin (exit 6): the run says so, and never "not landed".
-  unknown   [shape=Msquare, label="Landing unknown", whole_stop=true, stop="It is not known whether this run landed: $land.json.note. Check origin's $default_branch (`git ls-remote origin $default_branch`) once origin can be reached, then resume this run (`cast workflow resume $task_id --at land`): it records the landing and carries on if $land.json.sha landed, and pushes it again if not. Don't start a new Ship."]
+  unknown   [shape=Msquare, label="Landing unknown", whole_stop=true, stop="It is not known whether this run landed: $land.json.note. Check origin's $default_branch (`git ls-remote origin $default_branch`) once origin can be reached, then resume this run (`cast workflow resume $run_ref --at land`): it records the landing and carries on if $land.json.sha landed, and pushes it again if not. Don't start a new Ship."]
   // Land cut off by its station's timeout, with no word of its own: whether it landed is read from its markers, pushed
   // (the push answered) before pushing (it set out to).
   landcut [label="Land cut off", shape=parallelogram, timeout=60, fold=true,
     script="head=\"$round.json.head_sha\"; if [ \"$(cat \"$run_dir/land-pushed-$run_id\" 2>/dev/null)\" = \"$head\" ]; then printf '{\"outcome\": \"landed\", \"sha\": \"%s\", \"note\": \"Land was cut off after it pushed %s to origin/%s, so the change landed\"}\\n' \"$head\" \"$head\" \"$default_branch\"; elif [ \"$(cat \"$run_dir/land-pushing-$run_id\" 2>/dev/null)\" = \"$head\" ]; then printf '{\"outcome\": \"unknown\", \"sha\": \"%s\", \"note\": \"Land was cut off after it set out to push %s to origin/%s, so the push may have landed\"}\\n' \"$head\" \"$head\" \"$default_branch\"; else echo \"$land.output\"; exit 1; fi"]
-  cutlanded [shape=Msquare, label="Land cut off", whole_stop=true, stop="$landcut.json.note, but it did not finish recording the landing and catching up your checkout. Resume this run (`cast workflow resume $task_id --at land`) to finish both and go on to Deploy. Don't start a new Ship."]
-  unknown_cut [shape=Msquare, label="Landing unknown", whole_stop=true, stop="It is not known whether this run landed: $landcut.json.note. Check origin's $default_branch (`git ls-remote origin $default_branch`) once origin can be reached, then resume this run (`cast workflow resume $task_id --at land`): it records the landing and carries on if $landcut.json.sha landed, and pushes it again if not. Don't start a new Ship."]
+  cutlanded [shape=Msquare, label="Land cut off", whole_stop=true, stop="$landcut.json.note, but it did not finish recording the landing and catching up your checkout. Resume this run (`cast workflow resume $run_ref --at land`) to finish both and go on to Deploy. Don't start a new Ship."]
+  unknown_cut [shape=Msquare, label="Landing unknown", whole_stop=true, stop="It is not known whether this run landed: $landcut.json.note. Check origin's $default_branch (`git ls-remote origin $default_branch`) once origin can be reached, then resume this run (`cast workflow resume $run_ref --at land`): it records the landing and carries on if $landcut.json.sha landed, and pushes it again if not. Don't start a new Ship."]
   unrecorded [shape=Msquare, label="Landing not recorded", machine=true, stop="$land.json.note"]
   // Nothing of the change above origin any more: what this run did is read from its own markers (land.sh). A pushing
   // marker with no pushed one is a push whose answer never came, which may have landed late and put the change there.

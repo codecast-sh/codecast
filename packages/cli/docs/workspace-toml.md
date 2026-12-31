@@ -31,6 +31,23 @@ Paths relative to the main checkout. Use it for the files a worktree must own:
 `.env`, credentials, local certificates. A missing source is skipped, and a file
 already present in the worktree is never overwritten.
 
+A written list is the whole list: `copy = []` copies none of the files
+detection would pick. Leave the key out to keep detection's list (the `.env`
+family, or `.wt-setup-files`). The other `[setup]` lists still read an empty
+array as missing. Agent context files (`CLAUDE.local.md`, `.mcp.json`, an
+untracked skill) are added to any list, an empty one included. The daemon's
+older fallback route (a plain `git worktree add`) follows a written list too,
+whatever its length, and copies nothing when this file is there but cannot be
+read; only with no file, or no `copy` key, does it take `.wt-setup-files` or
+the `.env` family.
+
+`cast ws heal` copies by the list the project names at the time of the repair,
+read from this file (or, for a worktree a cloud start made, the input the start
+sent), not by the list saved when the worktree was made, so a file the project
+stopped naming does not come back. Its setup commands, ports and env stay as
+saved. When the file cannot be read, the repair copies nothing, says which file,
+and goes on. A repair never removes a file already in the worktree.
+
 The repo-root `.wt-setup-files` convention is still the include list: when that
 file exists, detection reads its lines (one path per line, `#` comments allowed)
 into `copy`. Write the manifest's `copy` only to override it.
@@ -268,7 +285,7 @@ A failed step is reported with its output and retried on the next wake; it never
 
 ## `[sync]`
 
-What travels between the laptop and a cloud host when a session starts there and while its folder is kept in step (`cloud/syncSide.ts`). By default the whole working folder travels, gitignored files like `.env` included, since both machines are the person's own. A short list of credential files never does (below). What stays on its own machine, each for a reason `cast sync status` names: dependency and build folders the host rebuilds (`node_modules`, `.venv`, `target`, `dist`, `dist-*`, `.next`, …), untracked audio and video (renders, recordings), untracked compiled programs (they run only where they were built), an untracked file over 100 MB, the largest untracked files while the lot is over 1 GB, files a running process owns (sockets, database journals), nested repositories, and per-machine folders (codecast's worktrees and logs, other agent tools' worktrees, a local Convex backend). A tracked file always travels. This table adjusts that for the repo:
+What travels between the laptop and a cloud host when a session starts there and while its folder is kept in step (`cloud/syncSide.ts`). By default the whole working folder travels, gitignored files included, since both machines are the person's own. A cloud start leaves untracked files named like a credential (`.env*`, keys, `credentials*.json`) unless `[setup] copy` or an `always` pattern names the file; without a copy list `.env` and `.env.local` still go, except when the start moved to another machine than the one asked for. Keeping a folder in step leaves every file with such a name on its own machine, tracked ones too, unless an `always` pattern names it: each side keeps its copy, a commit that changes one reaches a copy nobody edited, and a new laptop copy gets the files `[setup] copy` lists (with no list, the usual `.env` files) from the checkout beside it. The daemon's log names each file left out. A short list of credential files never travels (below). What stays on its own machine, each for a reason `cast sync status` names: dependency and build folders the host rebuilds (`node_modules`, `.venv`, `target`, `dist`, `dist-*`, `.next`, …), untracked audio and video (renders, recordings), untracked compiled programs (they run only where they were built), an untracked file over 100 MB, the largest untracked files while the lot is over 1 GB, files a running process owns (sockets, database journals), nested repositories, and per-machine folders (codecast's worktrees and logs, other agent tools' worktrees, a local Convex backend). Any other tracked file always travels. This table adjusts that for the repo:
 
 ```toml
 [sync]

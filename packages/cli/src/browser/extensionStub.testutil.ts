@@ -77,6 +77,7 @@ function defaults(): ChromeStub {
       sendMessage: async () => undefined,
       reload: () => {},
     },
+    management: { getSelf: async () => ({ installType: "normal" }) },
     alarms: { create: async () => {}, clear: async () => true, onAlarm: chromeEvent() },
     tabs: {
       get: async (id: number) => ({ id, windowId: 1, groupId: -1, url: "about:blank", active: false }),

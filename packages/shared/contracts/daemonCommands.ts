@@ -188,6 +188,10 @@ export const DAEMON_COMMANDS = [
   // session_id, root, since, commits: [{ sha, main_at }] newest first }.
   // Old daemons: "Unknown command" (the session stays).
   "retire_on_live",
+  // A refused start this machine saved has run elsewhere, or been replaced by one that did (daemonCommandUtils.ts):
+  // forget the named saved copies and touch nothing else. args: { conversation_id, ids }. Old daemons:
+  // "Unknown command" (the copy stays, and no session is touched).
+  "drop_start",
   // Bulk local<->cloud migration (sessionMigrations.ts). Targeted at the
   // batch's EXECUTOR daemon — an online local machine: the source for a move
   // to the cloud, the destination for a move back. The daemon starts a
@@ -330,6 +334,14 @@ export const DAEMON_COMMANDS = [
   // { requester_device_id, argv, conversation_id?, session_key? }.
   // Old daemons: "Unknown command".
   "peer_browser_exec",
+  // The new-session picker listing the folders of THIS machine from another of
+  // the person's machines (contracts/browseFolders.ts). Read-only: directory
+  // names under a path, or folders whose name holds a text. args: { op:
+  // "dirs", folder, hidden? } | { op: "find", q }. Result JSON: what the
+  // loopback /fs/dirs and /fs/find answer. The row's args, result and error
+  // are blanked a minute after it was asked. Old daemons: "Unknown command"
+  // (the picker says it cannot list folders there).
+  "browse_folders",
 ] as const;
 
 /** Commands that start or continue agent work. Sent with no target, they are

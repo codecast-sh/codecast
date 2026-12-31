@@ -57,6 +57,15 @@ describe("a notice in a running conversation", () => {
     expect(row).toMatchObject({ role: "system", subtype: "informational", content: TEXT });
   });
 
+  test("ends no wait: a question up with the person and a dialog open in the terminal both stay", async () => {
+    const { t, conv, write, snapshot } = await running();
+    const open = { wait_up_at: 5, wait_up_count: 2, dialog_count: 2, dialog_key: "d1", dialog_at: 5 };
+    await t.run(async (ctx) => { await ctx.db.patch(conv, open as any); });
+    await write(forkNoticeUuid("c1"));
+    // The counts follow the row, so "no message since" still holds.
+    expect((await snapshot()).conv).toMatchObject({ ...open, wait_up_count: 3, dialog_count: 3, message_count: 3 });
+  });
+
   test("written twice under its fixed uuid is one row", async () => {
     const { write, snapshot } = await running();
     await write(forkNoticeUuid("c1"));

@@ -34,14 +34,14 @@ const single = (Object.keys(FULL) as (keyof ChangesUrl)[]).map((k) => [k, { ...E
 describe("the Changes URL round trip", () => {
   test("the default view is the bare path", () => {
     expect(serializeChangesUrl(EMPTY_URL)).toBe("");
-    expect(changesHref(EMPTY_URL)).toBe("/changes");
+    expect(changesHref(EMPTY_URL)).toBe("/edition");
     expect(read("")).toEqual(EMPTY_URL);
   });
 
   test("a view with every field set reads back whole", () => {
     expect(Object.keys(FULL).sort()).toEqual(Object.keys(read("")).sort());
     expect(roundTrip(FULL)).toEqual(FULL);
-    expect(changesHref(FULL)).toBe(`/changes${serializeChangesUrl(FULL)}`);
+    expect(changesHref(FULL)).toBe(`/edition${serializeChangesUrl(FULL)}`);
   });
 
   test.each(single)("%s alone reaches the URL and reads back", (_key, view) => {
@@ -82,7 +82,7 @@ describe("the Changes URL round trip", () => {
 // focused story, the open drawer, filters) replaces, so Back never walks
 // through a reader's clicks.
 
-/** The hook mounted in a pane on `/changes?<qs>`, with the pane's navigations recorded. */
+/** The hook mounted in a pane on `/edition?<qs>`, with the pane's navigations recorded. */
 function mountUrlState(qs: string) {
   const calls: [string, "push" | "replace"][] = [];
   let hook!: ReturnType<typeof useChangesUrlState>;
@@ -90,7 +90,7 @@ function mountUrlState(qs: string) {
     hook = useChangesUrlState();
     return null;
   };
-  const pane = { tabId: "t1", pathname: "/changes", params: {}, searchParams: new URLSearchParams(qs), isActive: true, navigate: (path: string, mode: "push" | "replace") => void calls.push([path, mode]) };
+  const pane = { tabId: "t1", pathname: "/edition", params: {}, searchParams: new URLSearchParams(qs), isActive: true, navigate: (path: string, mode: "push" | "replace") => void calls.push([path, mode]) };
   renderToStaticMarkup(createElement(MemoryRouter, null, createElement(TabParamsCtx.Provider, { value: pane }, createElement(Probe))));
   return { ...hook, calls };
 }
@@ -122,10 +122,10 @@ describe("the Changes URL in history", () => {
     h.setUrl({ repo: "c/d", story: undefined }, "push");
     // Each write builds on the one before it, though the router has not committed any of them yet.
     expect(h.calls).toEqual([
-      ["/changes?repo=a/b&area=web&risk=1", "replace"],
-      ["/changes?repo=a/b&area=web&risk=1&story=s_1", "replace"],
-      ["/changes?repo=a/b&area=cli,web&risk=1&story=s_1", "replace"],
-      ["/changes?repo=c/d&area=cli,web&risk=1", "push"],
+      ["/edition?repo=a/b&area=web&risk=1", "replace"],
+      ["/edition?repo=a/b&area=web&risk=1&story=s_1", "replace"],
+      ["/edition?repo=a/b&area=cli,web&risk=1&story=s_1", "replace"],
+      ["/edition?repo=c/d&area=cli,web&risk=1", "push"],
     ]);
   });
 
@@ -133,13 +133,13 @@ describe("the Changes URL in history", () => {
     const h = mountUrlState("repo=a/b");
     h.setUrl((s) => ({ ...s, risk: !s.risk }));
     h.setUrl((s) => ({ ...s, branches: s.branches === "all" ? "main" : "all" }));
-    expect(h.calls.at(-1)).toEqual(["/changes?repo=a/b&branches=all&risk=1", "replace"]);
+    expect(h.calls.at(-1)).toEqual(["/edition?repo=a/b&branches=all&risk=1", "replace"]);
     h.setUrl((s) => ({ ...s, risk: !s.risk }));
-    expect(h.calls.at(-1)).toEqual(["/changes?repo=a/b&branches=all", "replace"]);
+    expect(h.calls.at(-1)).toEqual(["/edition?repo=a/b&branches=all", "replace"]);
     // Clearing filters keeps the repository and returns to main.
     h.setUrl((s) => ({ ...s, q: "sync" }));
     h.setUrl(clearFilters);
-    expect(h.calls.at(-1)).toEqual(["/changes?repo=a/b", "replace"]);
+    expect(h.calls.at(-1)).toEqual(["/edition?repo=a/b", "replace"]);
   });
 
   test("a write that changes nothing makes no history entry", () => {

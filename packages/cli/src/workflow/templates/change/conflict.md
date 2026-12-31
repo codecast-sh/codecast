@@ -1,4 +1,4 @@
-Merge could not put this session's change ($task_id), pull request $pr.json.url, on the default branch: it conflicts with what landed there since CI tested it.
+Merge could not put this session's change ($run_ref), pull request $pr.json.url, on the default branch: it conflicts with what landed there since CI tested it.
 
 $merge.output
 

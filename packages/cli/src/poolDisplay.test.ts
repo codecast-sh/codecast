@@ -67,7 +67,7 @@ function castWith({ profiles, tokens }: { profiles: Record<string, object>; toke
   fs.mkdirSync(path.join(home, "bin"));
   fs.writeFileSync(path.join(home, "bin", "claude"), '#!/bin/sh\necho "claude $@"\nexit 1\n', { mode: 0o755 });
   fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: Object.fromEntries(Object.entries(profiles).map(([k, v]: any) => [k, (({ name: _n, ...rest }) => rest)(v)])) }));
-  const env = { PATH: `${path.join(home, "bin")}:${process.env.PATH}`, HOME: home, CODECAST_DIR: path.join(home, ".codecast") };
+  const env = { PATH: `${path.join(home, "bin")}:${process.env.PATH}`, HOME: home, CODECAST_DIR: path.join(home, ".codecast"), CODECAST_NO_AUTOSTART: "1" };
   for (const name of tokens) {
     const w = spawnSync(process.execPath, ["-e", `import { writeAccountToken } from ${JSON.stringify(path.join(import.meta.dir, "ccAccounts.ts"))}; writeAccountToken(${JSON.stringify(name)}, ${JSON.stringify(TOKEN)});`], { env, encoding: "utf8", timeout: 25_000 });
     expect(w.status).toBe(0);
@@ -123,7 +123,7 @@ describe("cast accounts", () => {
       fs.mkdirSync(path.join(home, ".codecast"));
       fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: Object.fromEntries(Object.entries(store).map(([k, v]: any) => [k, (({ name: _n, ...rest }) => rest)(v)])) }));
       fs.writeFileSync(path.join(home, ".codecast", "config.json"), JSON.stringify({ auth_token: "t", convex_url: `http://127.0.0.1:${server.port}` }));
-      const run = Bun.spawn([process.execPath, path.join(import.meta.dir, "index.ts"), "accounts", "use", "pool-mia-xyz123", "--continue"], { env: { PATH: process.env.PATH ?? "", HOME: home, CODECAST_DIR: path.join(home, ".codecast") }, stdout: "pipe", stderr: "pipe" });
+      const run = Bun.spawn([process.execPath, path.join(import.meta.dir, "index.ts"), "accounts", "use", "pool-mia-xyz123", "--continue"], { env: { PATH: process.env.PATH ?? "", HOME: home, CODECAST_DIR: path.join(home, ".codecast"), CODECAST_NO_AUTOSTART: "1" }, stdout: "pipe", stderr: "pipe" });
       const out = `${await new Response(run.stdout).text()}${await new Response(run.stderr).text()}`;
       await run.exited;
       expect(out).toContain("Not switched: pool-mia-xyz123 (pool-mia-xyz123) is spent");

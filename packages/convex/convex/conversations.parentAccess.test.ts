@@ -51,6 +51,7 @@ const ctx = (db: any, user: string | null = ME) => ({
   db,
   auth: { getUserIdentity: async () => (user ? { subject: `${user}|session` } : null) },
   scheduler: { runAfter: async () => null },
+  runQuery: async () => false,
 });
 const run = (fn: any, c: any, args: any) => fn._handler(c, args);
 const flat = (node: any): string[] => [node.title, ...node.children.flatMap(flat)];

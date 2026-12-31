@@ -130,7 +130,7 @@ function groupOf(s: MapSession, group: Exclude<GroupBy, "org" | "repo">, now: nu
     case "state": return { key: s.state, title: STATE_TITLE[s.state], rank: rank.get(s.state)! };
     case "agent": return { key: s.agent_type, title: s.agent_type, rank: 0 };
     case "model": return s.model ? { key: s.model, title: s.model, rank: 0 } : { key: "", title: "No model", rank: 1 };
-    case "task": return s.task ? { key: s.task.shortId, title: `${s.task.shortId} ${s.task.title}`, rank: 0 } : { key: "", title: "No task", rank: 1 };
+    case "task": return s.task ? { key: s.task.shortId, title: s.task.title || s.task.shortId, rank: 0 } : { key: "", title: "No task", rank: 1 };
     case "branch": return s.branch ? { key: s.branch, title: s.branch, rank: 0 } : { key: "", title: "No branch", rank: 1 };
     case "day": {
       const i = DAY_BUCKETS.findIndex((b) => now - s.updated_at < b.ms);

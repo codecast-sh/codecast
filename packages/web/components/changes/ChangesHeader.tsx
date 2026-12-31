@@ -213,7 +213,7 @@ export function TimelineHeader(props: {
       legacy={
         <header className="pt-6" data-changes-header>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <h1 className="chg-ui text-[20px] font-semibold text-sol-text">Changes</h1>
+            <h1 className="chg-ui text-[20px] font-semibold text-sol-text">Daily edition</h1>
             {repoPicker}
             <div className="ml-auto flex items-center gap-2">
               {controls}
@@ -228,7 +228,7 @@ export function TimelineHeader(props: {
       // chg-root gives its picker and controls their tokens and focus ring, so it keeps its row in a split pane.
       ownRow
       data-changes-header
-      title="Changes"
+      title="Daily edition"
       tabs={repoPicker}
       actions={controls}
     >

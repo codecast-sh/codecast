@@ -7,7 +7,7 @@ import * as linearApi from "../linearApi";
 import { repositoryOwner } from "./gitRefs";
 import { installationCoversRepo, installationForRepo, installationOwner, installationRoutingRepoTo, routingTeamForInstallation } from "../githubApp";
 import { connectionForWork } from "../oauthConnectors";
-import { parseWorkspaceKey, workspaceKey } from "./accessKeys";
+import { parseWorkspaceKey, workspaceGrantsAccess, workspaceKey } from "./accessKeys";
 
 /** The fields of a source row these checks read. */
 type SourceKeys = { user_id: Id<"users">; team_id?: Id<"teams">; workspace: string };
@@ -18,7 +18,8 @@ type SourceKeys = { user_id: Id<"users">; team_id?: Id<"teams">; workspace: stri
  * that registered the name would receive the repository's issues. The
  * delivery must come from an installation whose team is the source's
  * workspace, or from the personal installation of the person who added the
- * source (their grant follows them into every workspace they work in).
+ * source (their grant follows them into every workspace they work in, and out
+ * of one they leave).
  */
 export async function githubDeliveryServesSource(ctx: any, source: SourceKeys, payload: any, repo: string): Promise<boolean> {
   const installationId = payload?.installation?.id;
@@ -29,7 +30,7 @@ export async function githubDeliveryServesSource(ctx: any, source: SourceKeys, p
     .first();
   if (!installation) return false;
   const owner = installationOwner(installation);
-  if (owner && String(owner) === String(source.user_id)) return true;
+  if (owner && String(owner) === String(source.user_id)) return await workspaceGrantsAccess(ctx, source.user_id, source.workspace);
   let team: Id<"teams"> | undefined;
   try {
     team = await routingTeamForInstallation(ctx, installation, repo);

@@ -11,7 +11,8 @@ export const APP_SHELL_GLOB_IGNORES = ["docs/**", "blog/**", "brand/**", "hero/*
 
 // Real server endpoints (server/index.ts) that must never get the SPA shell.
 // /a/ is the server-rendered artifact page, /share/ is server-rendered too
-// (server/share.ts), /i/ is an install script.
+// (server/share.ts), /i/ is an install script or a closed picture's page, which
+// needs the network either way (server/installScripts.ts).
 export const SHELL_DENYLIST = /^\/(?:api\/|download\/|install|a\/|share\/|i\/)/;
 
 // Navigations go to the network first; the precached shell is only the offline

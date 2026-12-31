@@ -196,6 +196,9 @@ test("source, built and compiled invocations run with the repaired launchd PATH,
     const invocation = mirrorProcessInvocation(process.execPath, path.join(root, `daemon.${extension}`));
     const prior = process.env.PATH;
     process.env.PATH = "/bin";
+    // Local CI sets it for every step; without it here, only the mirror's own launch can have set what the child sees.
+    const noUpdate = process.env.CODECAST_NO_AUTO_UPDATE;
+    delete process.env.CODECAST_NO_AUTO_UPDATE;
     const { controller } = start(f, main, { invocation });
     try {
       await waitFor(() => fs.existsSync(marker));
@@ -208,7 +211,10 @@ test("source, built and compiled invocations run with the repaired launchd PATH,
       if (process.platform === "darwin") expect(seen.pri).toBeLessThanOrEqual(20);
       await capture(f);
       await controller.stop();
-    } finally { process.env.PATH = prior; }
+    } finally {
+      process.env.PATH = prior;
+      if (noUpdate !== undefined) process.env.CODECAST_NO_AUTO_UPDATE = noUpdate;
+    }
   }
   const marker = path.join(f.root, "compiled.json");
   const main = path.join(f.root, "main.ts");
