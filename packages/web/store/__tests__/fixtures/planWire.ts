@@ -21,6 +21,18 @@ export type Person = "ada" | "bea" | "cy";
 export type Verdict = "approve" | "changes";
 
 export const owner = {};
+
+// The engine retries a send that did not reach the server after 1 s, 2 s and 4 s (platform engine RETRY_DELAYS) before it hands the
+// press to the outbox, and a press made offline waits for that: 7 s of real clock in each of 14 tests. Those three waits run
+// at a hundredth of their length: the same three tries, in the same order, with the same outcome. Any other timer is untouched.
+const RETRY_WAITS = new Set([1000, 2000, 4000]);
+const realSetTimeout = globalThis.setTimeout;
+export function shortenRetryWaits(): void {
+  globalThis.setTimeout = ((fn: any, ms?: number, ...rest: any[]) => realSetTimeout(fn, RETRY_WAITS.has(ms as number) ? (ms as number) / 100 : ms, ...rest)) as typeof setTimeout;
+}
+export function restoreRetryWaits(): void {
+  globalThis.setTimeout = realSetTimeout;
+}
 export const st = () => useInboxStore.getState() as any;
 export const tick = () => new Promise((r) => setTimeout(r, 0));
 // The sends in flight: settled once none is and a few turns of the loop have passed with none.
@@ -53,6 +65,7 @@ const toWindow = (v: any) => mapIds(v, (s) => s.replace(TEST_ID, (m) => alias(m)
 const toServer = (v: any) => mapIds(v, (s) => s.replace(ALIAS, (m) => realOf.get(m) ?? m));
 
 export async function planWire() {
+  shortenRetryWaits();
   const w: World = await world();
   const asked = await w.ask(text("one"));
   const planRow = (await w.rows("plans"))[0];

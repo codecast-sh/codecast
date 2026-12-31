@@ -3,7 +3,7 @@
 // moment it was made, not of the moment it is sent.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { AGENT_TAB_KEY } from "../../lib/desktopHandoff";
-import { owner, planWire, st } from "./fixtures/planWire";
+import { owner, planWire, restoreRetryWaits, st } from "./fixtures/planWire";
 
 setDefaultTimeout(60_000);
 let driven = false;
@@ -11,7 +11,7 @@ const before = (globalThis as any).sessionStorage;
 beforeAll(() => { (globalThis as any).sessionStorage = { getItem: (k: string) => (k === AGENT_TAB_KEY && driven ? "1" : null), setItem() {}, removeItem() {} }; });
 afterAll(() => { (globalThis as any).sessionStorage = before; });
 beforeEach(() => { driven = false; });
-afterEach(() => st()._clearDispatch(owner));
+afterEach(() => { st()._clearDispatch(owner); restoreRetryWaits(); });
 const answerCalls = (p: Awaited<ReturnType<typeof planWire>>) => p.calls.filter((c) => c.action === "answerPlanReview");
 
 describe("a press from an agent's tab", () => {
