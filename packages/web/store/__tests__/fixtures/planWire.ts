@@ -118,6 +118,13 @@ export async function planWire() {
     await settle();
   }
 
+  /** The viewer's queue feed (sessionDecisions.listForUser), which marks a card whose session a person closed `asker_ended`. */
+  async function pullQueue(): Promise<void> {
+    const rows = await who[me].query(api.sessionDecisions.listForUser, {});
+    st().syncTable("sessionDecisions", toWindow(rows.filter((r: any) => r.plan_review)), { isDelta: true });
+    await settle();
+  }
+
   const card = () => (Object.values(st().sessionDecisions) as any[]).filter((d) => d.plan_review?.plan_id === planId).sort((a, b) => b.plan_review.round - a.plan_review.round)[0];
   const serverCard = async () => { const rows = (await w.rows("session_decisions")).filter((d) => d.plan_review); return rows.sort((a, b) => b.plan_review.round - a.plan_review.round)[0]; };
 
@@ -146,7 +153,7 @@ export async function planWire() {
   });
 
   return {
-    w, planId, docId, key, asked, open, pull, card, serverCard, write, batch, press, server, calls,
+    w, planId, docId, key, asked, open, pull, pullQueue, card, serverCard, write, batch, press, server, calls,
     refused: () => calls.filter((c) => c.outcome === "refused"),
     offline: () => { offline = true; },
     /** The server throws at a press from now on, for good, with these words. */

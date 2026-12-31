@@ -117,6 +117,8 @@ export type PlanReviewRow = {
   plan_review?: { plan_id: string; round: number; hash: string } | null;
   /** The asking session ended or was killed (convex planReviewFor): nobody waits for an answer. */
   asker_ended?: boolean;
+  /** The session this card asks in can no longer take the answer: ended, killed or gone (shared planSessionGone, stamped by the server on every feed's row). Not the same as `asker_ended`, which also counts a session a person only closed. */
+  asker_gone?: boolean;
   /** Who answered it, and the route (convex lib/answerRoute.ts): `agent_tab` for an answer pressed in a tab an agent drives. */
   answered_by?: { kind: string; id: string; via?: string; agent_tab?: boolean } | null;
   /** The agent's own words when it took the card back (cast decide cancel --reason). */
@@ -143,7 +145,8 @@ export function planReviewOf(rows: Iterable<PlanReviewRow | undefined>, planId: 
   }
   if (!best) return null;
   const { round, hash } = best.plan_review!;
-  return { row: best, round, hash, standing: planLookOf(best) };
+  // The server's own rule for a session that cannot take the answer (asker_gone); a row from before it was stamped falls back to the queue's word.
+  return { row: best, round, hash, standing: planLookOf({ ...best, asker_ended: best.asker_gone ?? best.asker_ended }) };
 }
 
 /** What the plan's page reads of its cards, as one string: this plan's own rows by the fields the bar and the page draw from. A change to any other decision leaves it as it was, so it wakes nothing. */
@@ -151,7 +154,7 @@ export function planReviewSig(rows: Record<string, PlanReviewRow | undefined>, p
   let sig = "";
   for (const id in rows) {
     const r = rows[id];
-    if (r?.plan_review && String(r.plan_review.plan_id) === planId) sig += `${r._id}|${r.plan_review.round}|${r.plan_review.hash}|${r.status}|${r.answer_index ?? ""}|${r.asker_ended ? 1 : 0}|${r.answered_by?.agent_tab ? 1 : 0}|${r.conversation_id ?? ""}|${r.withdrawn_reason ?? ""}|${r.user_id ?? ""}|${r.asked_user_ids?.join(",") ?? ""};`;
+    if (r?.plan_review && String(r.plan_review.plan_id) === planId) sig += `${r._id}|${r.plan_review.round}|${r.plan_review.hash}|${r.status}|${r.answer_index ?? ""}|${r.asker_ended ? 1 : 0}${r.asker_gone === undefined ? "" : r.asker_gone ? "g" : "a"}|${r.answered_by?.agent_tab ? 1 : 0}|${r.conversation_id ?? ""}|${r.withdrawn_reason ?? ""}|${r.user_id ?? ""}|${r.asked_user_ids?.join(",") ?? ""};`;
   }
   return sig;
 }

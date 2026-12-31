@@ -13,7 +13,7 @@ import { writingSessionOfRef } from "../conversationSessionLookup";
 import { enqueuePendingMessage } from "../pendingMessages";
 import { decisionAnswerClientId, formatDecisionAnswer } from "@codecast/shared/contracts";
 import { sha256Hex } from "./hash";
-import { PLAN_OVERVIEW_BLOCK, PLAN_UNSENT_NOTES_MAX, planNoteTaken, planNotesFullWords, planNotesTooLongWords, planFolders, planPathRefusal, planRootRefusal } from "@codecast/shared/contracts/planReview";
+import { PLAN_OVERVIEW_BLOCK, PLAN_UNSENT_NOTES_MAX, planNoteTaken, planSessionGone, planNotesFullWords, planNotesTooLongWords, planFolders, planPathRefusal, planRootRefusal } from "@codecast/shared/contracts/planReview";
 import { notesForViewer, parsePlanNotes, sentAmong, unsentNotesOf, writeNotes } from "./planNotes";
 import {
   APPROVE, CHANGES, PLAN_FILE_MAX_BYTES, PLAN_OPTIONS,
@@ -178,7 +178,7 @@ export async function answerPlanReview(ctx: Ctx, userId: Id<"users">, a: { decis
   if (!row || !review) return { error: "Plan review not found" };
   if (!(await userMayRead(ctx, userId, row)) || !personMayResolve(row, userId)) return { error: "Unauthorized: not your decision" };
   const conversation = await ctx.db.get(row.conversation_id);
-  if (!conversation || conversation.ended_at || conversation.inbox_killed_at) return { refused: "gone", error: "The session is gone, so nobody is waiting for this answer" };
+  if (planSessionGone(conversation)) return { refused: "gone", error: "The session is gone, so nobody is waiting for this answer" };
   if (!(await canAccessConversation(ctx as any, userId, conversation))) return { error: "Unauthorized: not your decision" };
   const latest = await latestRound(ctx, review.plan_id);
   // A card a newer round took over (withdrawn) or still waiting on an old round: Approve is refused, and the new card is named.
@@ -256,7 +256,7 @@ export async function planReviewFor(ctx: Ctx, userId: Id<"users">, planId: Id<"p
   const rows = await decisionRowsForViewer(ctx, userId, await withLiveSession(ctx, visible), (r) => inViewerQueue(ctx, r, userId));
   // A card says its session has ended before anyone presses on it, whether or not the viewer's queue holds it.
   const ended = new Map<string, boolean>();
-  for (const r of rows) if (!ended.has(String(r.conversation_id))) { const c = await ctx.db.get(r.conversation_id); ended.set(String(r.conversation_id), !c || !!c.ended_at || !!c.inbox_killed_at); }
+  for (const r of rows) if (!ended.has(String(r.conversation_id))) { const c = await ctx.db.get(r.conversation_id); ended.set(String(r.conversation_id), planSessionGone(c)); }
   return { decisions: rows.map((r) => (ended.get(String(r.conversation_id)) ? { ...r, asker_ended: true } : r)), notes };
 }
 

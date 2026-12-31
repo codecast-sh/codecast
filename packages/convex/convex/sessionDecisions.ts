@@ -85,7 +85,7 @@ import { currentDecisions, decisionSuperseded, newLineMemo, type LineMemo } from
 import { endRunFields } from "./lib/runEnd";
 import { escalateIfWaitedOn } from "./lib/cardWaiters";
 import { personMayResolve, takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
-import { PLAN_CARD_NOT_EDITED } from "@codecast/shared/contracts/planReview";
+import { PLAN_CARD_NOT_EDITED, planSessionGone } from "@codecast/shared/contracts/planReview";
 import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit } from "./lib/cardReaders";
 import { stopReplacedReaders, stopSparedReaders } from "./lib/closeAside";
 import { deliverCard } from "./decisionReaders";
@@ -2691,6 +2691,8 @@ export async function decisionRowsForViewer(ctx: Ctx, viewerId: Id<"users">, giv
   const rows = await withDecisionFacts(ctx, given.filter((r) => priorityCardVisibleTo(r, viewerId)));
   const severity = new Map<string, number | null>();
   const ended = new Map<string, Promise<boolean>>();
+  const sessions = new Map<string, Promise<Doc<"conversations"> | null>>();
+  const sessionOf = (id: Id<"conversations">) => { const k = String(id); if (!sessions.has(k)) sessions.set(k, ctx.db.get(id)); return sessions.get(k)!; };
   const now = Date.now();
   const out = [];
   for (const r of rows) {
@@ -2711,9 +2713,12 @@ export async function decisionRowsForViewer(ctx: Ctx, viewerId: Id<"users">, giv
     const park = r.status === "pending" ? await viewerPark(ctx, r._id, viewerId, now) : { snoozed_until: null, parked_on: null, park_note: null };
     const queued = park.snoozed_until === null && park.parked_on === null && (await inQueue(r));
     const askerGone = queued && (await askerEnded(ctx, viewerId, r, ended));
+    // A plan's open card says whether its session can still take the answer (planSessionGone), whichever feed sends it: the
+    // plan's bar reads that, not `asker_ended`, which is the queue's word and counts a session a person only closed.
+    const planGone = r.plan_review && (r.status === "pending" || r.status === "checking") ? planSessionGone(await sessionOf(r.conversation_id)) : undefined;
     // Re-explain (decisionReexplain.ts): the viewer's own rewrite, never another reader's.
     const reexplain = r.status === "pending" ? await viewerReexplain(ctx, r, viewerId) : null;
-    out.push({ ...r, ...extra, reexplain, passed_to: r.passed_to ? { by: r.passed_to.by, id: r.passed_to.id, kind: r.passed_to.kind, ...(r.passed_to.note ? { note: r.passed_to.note } : {}) } : null, in_queue: queued && !askerGone, ...(askerGone ? { asker_ended: true } : {}), ...park, problem_severity: worst });
+    out.push({ ...r, ...extra, reexplain, passed_to: r.passed_to ? { by: r.passed_to.by, id: r.passed_to.id, kind: r.passed_to.kind, ...(r.passed_to.note ? { note: r.passed_to.note } : {}) } : null, in_queue: queued && !askerGone, ...(askerGone ? { asker_ended: true } : {}), ...(planGone === undefined ? {} : { asker_gone: planGone }), ...park, problem_severity: worst });
   }
   return out;
 }

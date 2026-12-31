@@ -22,6 +22,14 @@ describe("planReviewOf", () => {
     expect(planReviewOf([{ ...row("a", 1, "answered", 0), asker_ended: true }], "p1")?.standing).toBe("approved");
   });
 
+  it("reads the server's own rule for a session that cannot take the answer, not the queue's word for a closed one", () => {
+    // A session a person closed is out of the queue (asker_ended) but alive: the buttons stay. One that ended or was killed says so.
+    expect(planReviewOf([{ ...row("a", 1, "pending"), asker_ended: true, asker_gone: false }], "p1")?.standing).toBe("waiting");
+    expect(planReviewOf([{ ...row("a", 1, "pending"), asker_ended: true, asker_gone: true }], "p1")?.standing).toBe("ended");
+    expect(planReviewOf([{ ...row("a", 1, "pending"), asker_gone: true }], "p1")?.standing).toBe("ended");
+    expect(planReviewOf([{ ...row("a", 1, "pending"), asker_gone: false }], "p1")?.standing).toBe("waiting");
+  });
+
   it("keeps the agent's own words for a card it took back", () => {
     expect(planReviewOf([{ ...row("a", 1, "withdrawn"), withdrawn_reason: "the plan moved to the new spec" }], "p1")?.row.withdrawn_reason).toBe("the plan moved to the new spec");
   });

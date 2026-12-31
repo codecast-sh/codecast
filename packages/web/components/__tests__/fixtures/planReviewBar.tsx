@@ -162,7 +162,13 @@ test("a card that is not waiting says what happened, in the agent's words when i
   const plain = await mount({ status: "withdrawn" });
   expect(plain.textContent).toContain("The agent took this review back");
   document.body.innerHTML = "";
-  const ended = await mount({ asker_ended: true });
+  // A session a person only closed is alive (the queue says asker_ended, the server's own rule says asker_gone: false): the buttons stay.
+  const closed = await mount({ asker_ended: true, asker_gone: false }, "h2");
+  expect(bar(closed).dataset.planReview).toBe("waiting");
+  expect(closed.textContent).not.toContain("Session ended");
+  expect(button(closed, "[data-option='0']").disabled).toBe(false);
+  document.body.innerHTML = "";
+  const ended = await mount({ asker_ended: true, asker_gone: true });
   expect(bar(ended).dataset.planReview).toBe("gone");
   expect(ended.textContent).toContain("Session ended");
   // Every one lets the person go to the session.
