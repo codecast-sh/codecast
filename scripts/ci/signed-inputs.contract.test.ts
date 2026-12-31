@@ -53,4 +53,16 @@ describe("ci-pool-hosts.sh", () => {
     expect(bad.stdout.toString()).not.toContain("installed");
     expect(existsSync(join(dir, "got"))).toBe(false);
   });
+
+  test("a registered host is named for its pool, on a number no other machine has, and keeps a name it has", () => {
+    const fn = script.match(/^shown_name\(\) \{\n[\s\S]*?^\}$/m)![0];
+    const machines = [{ device_id: "a", display_name: "Codecast CI 1" }, { device_id: "b", display_name: "Codecast CI 2" }, { device_id: "new" }];
+    const name = (dev: string, host: string) =>
+      Bun.spawnSync(["bash", "-c", `set -euo pipefail\n${fn}\nshown_name "$1" "$2"`, "_", dev, host], { stdin: Buffer.from(JSON.stringify(machines)) }).stdout.toString().trim();
+    expect(name("new", "codecast-ci-4")).toBe("Codecast CI 4");
+    expect(name("new", "codecast-ci-2")).toBe("Codecast CI 3");
+    expect(name("new", "codecast-ci-od-2")).toBe("Codecast CI 3");
+    expect(name("a", "codecast-ci-4")).toBe("");
+    expect(script.indexOf('cast devices rename "$dev" "$shown"')).toBeLessThan(script.indexOf('cast hosts rm "$id" --force'));
+  });
 });

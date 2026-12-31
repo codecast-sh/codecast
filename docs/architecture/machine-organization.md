@@ -6,7 +6,7 @@ A machine keeps its device ID and connection address when its display name chang
 
 A person's computer carries their name and its role: "Ashot Main Mac". Every other machine is `<Team> <Pool> <number>`: "Codecast Worker 5", "Codecast Mac 1", "Union Line 4", "Codecast CI 2". One Mac with several logins adds the login: "Union Mac 1 Intern". A machine keeps its number when its size or current assignment changes; the assignment belongs in its reservation. Avoid task and plan IDs, IP addresses and the name of the laptop that created it.
 
-New machines name themselves. `cast hosts create --like`, the clone button and autoscale all take the next number in the pool of the machine they copy, or of Codecast Worker when that machine has no number, (`nextHostName` in `packages/cli/src/hosts/create.ts`) as the instance's AWS name, `codecast-worker-9`, and every screen shows that as "Codecast Worker 9" (`deviceDisplayName`). A machine a person renamed still answers to its AWS name in `--device`.
+New machines name themselves. `cast hosts create --like`, the clone button and autoscale all take the next number in the pool of the machine they copy, or of Codecast Worker when that machine has no number, (`nextHostName` in `packages/cli/src/hosts/create.ts`) as the instance's AWS name, `codecast-worker-9`, and every screen shows that as "Codecast Worker 9" (`deviceDisplayName`). A machine a person renamed still answers to its AWS name in `--device`. A CI pool host leaves the host registry once it is set up, so nothing reports its AWS name; `ci-pool-hosts.sh register` names it "Codecast CI 4" with `cast devices rename`, which names any machine of yours.
 
 ## Where machines show
 
