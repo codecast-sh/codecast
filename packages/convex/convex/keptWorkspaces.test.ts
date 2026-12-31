@@ -167,12 +167,14 @@ test("the request counts too when the session had expired by itself, or its dele
   }
 });
 
-test("a press made long ago, or one a newer press has passed, is no request on a session that expired by itself", async () => {
+test("a missing press, one made long ago, or one a newer press has passed, is no request on a session that expired by itself", async () => {
   const w = await sessions();
   await keep(w.t, `team:${w.team}`);
   await sweep(w.t);
   const send = (press: any) => w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: w.conv.team, press });
   expect(await send(await pressNow(w, w.conv.team, { at: Date.now() - 24 * 3_600_000 }))).toMatchObject({ status: "expired" });
+  // An older client names no press, and a malformed one is dropped on the way.
+  expect(await send(undefined)).toMatchObject({ status: "expired" });
   const late = await pressNow(w, w.conv.team);
   const row = (await rowOf(w.t, w.conv.team))._id;
   await w.t.run((ctx: any) => ctx.db.patch(row, { seqs: [{ w: late.window, s: late.seq + 1 }] }));
@@ -215,6 +217,30 @@ test("with a setting that cannot be read, a requested delete still goes and no o
   await deleteNow(w, w.conv.team);
   await sweep(w.t);
   expect(await w.there()).toEqual({ team: false, own: true });
+});
+
+test("a delete under way stops where it is once its team is listed, although its conversation has gone already", async () => {
+  for (const recorded of [true, false]) {
+    const w = await sessions();
+    const conv = w.conv.team;
+    await w.t.run(async (ctx: any) => { for (let i = 0; i < 1_200; i++) await ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: `line ${i}`, timestamp: 1 + i }); });
+    const id = (await rowOf(w.t, conv))._id;
+    const pass = () => w.t.mutation(internal.sessionDelete.purgeTemporary, { row_id: id });
+    const left = () => w.t.run(async (ctx: any) => (await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv)).collect()).length);
+    for (let i = 0; i < 40 && (await convOf(w.t, conv)); i++) await pass();
+    expect(await convOf(w.t, conv)).toBeNull();
+    expect((await rowOf(w.t, conv)).ran_in).toBe(`team:${w.team}`);
+    // A delete that passed this point before the workspace was written down.
+    if (!recorded) await w.t.run((ctx: any) => ctx.db.patch(id, { ran_in: undefined }));
+    const before = await left();
+    expect(before).toBeGreaterThan(0);
+    await keep(w.t, recorded ? `team:${w.team}` : `user:${w.me}`);
+    expect(await pass()).toEqual({ status: "kept" });
+    expect(await left()).toBe(before);
+    await keep(w.t);
+    for (let i = 0; i < 40 && (await rowOf(w.t, conv)); i++) await pass();
+    expect([await left(), await rowOf(w.t, conv)]).toEqual([0, null]);
+  }
 });
 
 test("a delete stopped half way leaves no request behind", async () => {

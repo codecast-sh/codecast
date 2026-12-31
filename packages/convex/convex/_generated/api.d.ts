@@ -923,6 +923,7 @@ import type * as lib_secretFields from "../lib/secretFields.js";
 import type * as lib_secretReadGate from "../lib/secretReadGate.js";
 import type * as lib_secretRenewal from "../lib/secretRenewal.js";
 import type * as lib_secretUses from "../lib/secretUses.js";
+import type * as lib_secretVersionPurge from "../lib/secretVersionPurge.js";
 import type * as lib_sendOutcome from "../lib/sendOutcome.js";
 import type * as lib_sendRows from "../lib/sendRows.js";
 import type * as lib_sentryHttp from "../lib/sentryHttp.js";
@@ -2449,6 +2450,7 @@ declare const fullApi: ApiFromModules<{
   "lib/secretReadGate": typeof lib_secretReadGate;
   "lib/secretRenewal": typeof lib_secretRenewal;
   "lib/secretUses": typeof lib_secretUses;
+  "lib/secretVersionPurge": typeof lib_secretVersionPurge;
   "lib/sendOutcome": typeof lib_sendOutcome;
   "lib/sendRows": typeof lib_sendRows;
   "lib/sentryHttp": typeof lib_sentryHttp;
