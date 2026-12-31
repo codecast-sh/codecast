@@ -5,6 +5,8 @@ import { api } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { deviceSettingsValidator } from "./deviceSettingsShared";
+import { noMemoryRefusal } from "./sessionLaunch";
+import { isNoMemoryRefusal } from "@codecast/shared/contracts/noMemoryLaunch";
 
 setDefaultTimeout(120_000);
 
@@ -114,5 +116,24 @@ describe("moving or relaunching a session that is without memory", () => {
 describe("what a daemon reports", () => {
   test("no_memory_launch is a setting the heartbeat accepts", () => {
     expect(Object.keys((deviceSettingsValidator as any).fields)).toContain("no_memory_launch");
+  });
+});
+
+// A machine the server holds no row for is "That machine" in the refusal, never its raw device id, and the phone's one test for the
+// refusal (isNoMemoryRefusal, offering "Start with memory") recognises what the server writes.
+describe("the refusal's own words", () => {
+  test("a machine with no row, or a row with no name, is \"That machine\", never the raw id", () => {
+    for (const device of [null, undefined, { device_id: "dev-9f3a-raw", settings: {} }]) {
+      const text = noMemoryRefusal(device, true, "dev-9f3a-raw")!;
+      expect(text).toStartWith("That machine cannot start a session without memory yet.");
+      expect(text).not.toContain("dev-9f3a-raw");
+    }
+  });
+  test("a named machine is named, and the phone's test recognises the sentence", () => {
+    const text = noMemoryRefusal({ display_name: "Studio", settings: {} }, true, "d1")!;
+    expect(text).toStartWith("Studio cannot start");
+    expect(isNoMemoryRefusal(text)).toBe(true);
+    expect(noMemoryRefusal({ display_name: "Studio", settings: { no_memory_launch: true } }, true, "d1")).toBeNull();
+    expect(noMemoryRefusal(null, false, "d1")).toBeNull();
   });
 });
