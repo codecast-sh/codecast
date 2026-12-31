@@ -28,7 +28,7 @@ import { definitionGoneReason } from "@codecast/shared/contracts/triggerAgent";
 import type { PreparedRunLaunch } from "./triggerRunLaunch.js";
 import { precheckFingerprint, runTriggerPrecheck } from "./precheckRunner.js";
 import { buildTriggerFrame } from "./triggerFrame.js";
-import { formatScheduledTask, watchPrecheckDue, describeTriggerPrecheckFailure, judgeTriggerPrecheck, precheckMessageBlock, triggerFiringContinues, triggerFiringSource, triggerPrecheckApplies, triggerPrecheckMode, triggerLifecycleInstructions, STASHED_RUN_NOTE, TRIGGER_PRECHECK_STATE_ENV, type TriggerFiringSource, type TriggerPrecheckMode, type TriggerPrecheckResult } from "@codecast/shared/contracts";
+import { formatScheduledTask, watchPrecheckDue, describeTriggerPrecheckFailure, judgeTriggerPrecheck, precheckMessageBlock, triggerFiringContinues, triggerFiringSource, triggerPrecheckApplies, triggerPrecheckMode, triggerLifecycleInstructions, STASHED_RUN_NOTE, TRIGGER_ENV, TRIGGER_PRECHECK_STATE_ENV, type TriggerFiringSource, type TriggerPrecheckMode, type TriggerPrecheckResult } from "@codecast/shared/contracts";
 
 const ENRICHED_PATH = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].filter(Boolean).join(":");
 const _execAsync = promisify(exec);
@@ -596,7 +596,7 @@ export class TaskScheduler {
     const result = await runTriggerPrecheck({
       command: gate.precheck,
       cwd,
-      ...(mode === "state" ? { env: { [TRIGGER_PRECHECK_STATE_ENV]: previous ?? "null" } } : {}),
+      env: { ...(gate.short_id ? { [TRIGGER_ENV]: gate.short_id } : {}), ...(mode === "state" ? { [TRIGGER_PRECHECK_STATE_ENV]: previous ?? "null" } : {}) },
     });
     const verdict = judgeTriggerPrecheck(mode, result, previous, precheckFingerprint);
     // Nothing of a waking verdict is kept: the firing goes back, and its next precheck must see the change again.

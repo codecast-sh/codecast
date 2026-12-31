@@ -127,3 +127,7 @@ export function parseDotenv(text: string): Array<[string, string]> {
     return pair ? [pair] : [];
   });
 }
+
+/** Where a Vault read came from, for its trail: the machine and, for a scheduled job, its trigger. Headers, so a server that does not know them ignores them. */
+export const VAULT_DEVICE_HEADER = "x-codecast-device";
+export const VAULT_TRIGGER_HEADER = "x-codecast-trigger";

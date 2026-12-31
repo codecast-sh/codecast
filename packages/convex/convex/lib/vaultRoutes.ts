@@ -1,6 +1,7 @@
 // Vault (docs/architecture/vault.md, convex/secrets.ts): `cast vault`. Only
 // read answers with values, and redaction-values for a daemon from before
 // redaction-digests; the rest with metadata.
+import { VAULT_DEVICE_HEADER, VAULT_TRIGGER_HEADER } from "@codecast/shared/contracts/secretRules";
 import type { HttpRouter } from "convex/server";
 import { api } from "../_generated/api";
 import { registerCliRoute } from "./cliRoute";
@@ -15,7 +16,10 @@ export function registerVaultRoutes(http: HttpRouter): void {
   cliRoute("/cli/vault/rotate", async (ctx, body) => ctx.runAction((api as any).secrets.rotate, body));
   cliRoute("/cli/vault/refresh", async (ctx, body) => ctx.runAction((api as any).secrets.refresh, body));
   cliRoute("/cli/vault/update", async (ctx, body) => ctx.runMutation((api as any).secrets.updateMeta, body));
-  cliRoute("/cli/vault/read", async (ctx, body) => ctx.runAction((api as any).secrets.cliRead, body));
+  cliRoute("/cli/vault/read", async (ctx, body, request) => {
+    const from = { device_id: request.headers.get(VAULT_DEVICE_HEADER) ?? undefined, trigger: request.headers.get(VAULT_TRIGGER_HEADER) ?? undefined };
+    return ctx.runAction((api as any).secrets.cliRead, { ...body, ...from });
+  });
   cliRoute("/cli/vault/request", async (ctx, body) => ctx.runMutation((api as any).secrets.request, body));
   cliRoute("/cli/vault/fulfill", async (ctx, body) => ctx.runAction((api as any).secrets.fulfill, body));
   cliRoute("/cli/vault/rm", async (ctx, body) => ctx.runMutation((api as any).secrets.remove, body));

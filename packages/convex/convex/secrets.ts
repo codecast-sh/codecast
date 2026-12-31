@@ -24,7 +24,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { enqueuePendingMessage, getAuthenticatedUserId } from "./pendingMessages";
-import { canAccessConversation, heldKeysFor, requireTeamMembership, workspaceKey } from "./lib/access";
+import { heldKeysFor, requireTeamMembership, workspaceKey } from "./lib/access";
 import { nextShortId } from "./counters";
 import { withdrawCore } from "./sessionDecisions";
 import { approvalHolds } from "./lib/secretAskFirst";
@@ -45,6 +45,9 @@ import { ambiguousCallerRef, findConversationByAnyRefWhere } from "./conversatio
 import { isConversationOwner } from "./privacy";
 import { pickOnlineLocalDevice } from "./cloud";
 import { isConvexId } from "@codecast/shared/entities";
+import { isValidDeviceId, splitPresentedToken } from "@platform/auth/tokenFormat";
+import { callersTrigger, trailRows } from "./lib/vaultTrail";
+import { refusesUnknownSession } from "./lib/systemConfigRead";
 import {
   bareSite,
   chromeSigninRunSite,
@@ -453,31 +456,7 @@ export const events = query({
       // A secret deleted while restricted leaves its trail to its team's admins.
       if (evs.some((e) => e.kind === "deleted" && e.restricted) && !judge.isAdminOf(evs[0])) return row;
     }
-    const names = await namesOf(ctx, userId, evs.map((e) => e.actor_user_id));
-    const decisions = new Map<string, string | undefined>();
-    for (const id of new Set(evs.map((e) => e.decision_id).filter(Boolean).map(String))) {
-      decisions.set(id, ((await ctx.db.get(id as Id<"session_decisions">)) as any)?.short_id);
-    }
-    const convs = new Map<string, any>();
-    const leftOut = sessionLeftOut(args);
-    for (const id of new Set(evs.map((e) => e.conversation_id).filter(Boolean).map(String))) {
-      const c: any = await ctx.db.get(id as Id<"conversations">);
-      // A session the viewer cannot open is named as a session, never by its title.
-      // Nor by the title of one an agent is not told of (hiddenSessions).
-      if (c) convs.set(id, (await canAccessConversation(ctx, userId, c)) ? { short_id: c.short_id, title: wordOf(c, "title", leftOut) } : { short_id: c.short_id });
-    }
-    return evs.map((e) => ({
-      _id: String(e._id),
-      kind: e.kind,
-      at: e.at,
-      purpose: e.purpose,
-      detail: e.detail,
-      actor_name: e.actor_user_id ? names.get(String(e.actor_user_id)) : undefined,
-      conversation_id: e.conversation_id ? String(e.conversation_id) : undefined,
-      session_short_id: e.conversation_id ? convs.get(String(e.conversation_id))?.short_id : undefined,
-      session_title: e.conversation_id ? convs.get(String(e.conversation_id))?.title : undefined,
-      decision_short_id: e.decision_id ? decisions.get(String(e.decision_id)) : undefined,
-    }));
+    return trailRows(ctx, userId, evs, await namesOf(ctx, userId, evs.map((e) => e.actor_user_id)), sessionLeftOut(args));
   },
 });
 
@@ -1269,7 +1248,7 @@ export const readTargets = internalQuery({
     const asking = await resolveConversation(ctx, args.user_id, args.conversation);
     if ("error" in asking) return { error: asking.error };
     const { conversation } = asking;
-    return { rows, conversation_id: conversation?._id };
+    return { rows, conversation_id: conversation?._id, unknown_session: !!args.conversation && !conversation };
   },
 });
 
@@ -1280,6 +1259,9 @@ export const recordReads = internalMutation({
     kind: v.union(v.literal("read"), v.literal("revealed")),
     conversation_id: v.optional(v.id("conversations")),
     purpose: v.optional(purposeValidator),
+    device_id: v.optional(v.string()),
+    trigger: v.optional(v.string()),
+    unknown_session: v.optional(v.boolean()),
     why: v.optional(v.string()),
     // revealed: the passkey grant string a passkey secret's reveal spends.
     grant: v.optional(v.string()),
@@ -1298,6 +1280,10 @@ export const recordReads = internalMutation({
       }
     }
     const now = Date.now();
+    const trigger = await callersTrigger(ctx, args.user_id, args.trigger);
+    if (args.unknown_session && (await refusesUnknownSession(ctx, { trigger, device_id: args.device_id }))) {
+      return { error: "This read names a session codecast does not know, so nothing was read: run it from a session codecast knows, or with no session id set" };
+    }
     for (const id of args.ids) {
       const row = await ctx.db.get(id);
       if (!row) continue;
@@ -1305,7 +1291,7 @@ export const recordReads = internalMutation({
       const kind = args.kind === "read" && args.purpose === "signin" ? "signed_in" : args.kind;
       // An Ask first value reaching this user's agents the first time joins their daemon's feed (redactionRows); a reveal reached only their screen.
       if (kind !== "revealed" && row.ask_first && !(await reachedUser(ctx, row, args.user_id))) await bumpRedaction(ctx, row.workspace);
-      await recordSecretEvent(ctx, row, kind, { actor: args.user_id, conversation_id: args.conversation_id, purpose: args.purpose });
+      await recordSecretEvent(ctx, row, kind, { actor: args.user_id, conversation_id: args.conversation_id, purpose: args.purpose, device_id: args.device_id, trigger, unknown_session: args.unknown_session });
       if (args.kind === "read") await ctx.scheduler.runAfter(USE_TALLY_DELAY_MS, internal.secrets.tallyUse, { id: row._id, through: now });
     }
     return null;
@@ -1383,10 +1369,15 @@ export const cliRead = action({
     purpose: purposeValidator,
     why: v.optional(v.string()),
     prefer: v.optional(v.string()),
+    /** Where the read came from, as the CLI says it. A token bound to a machine says so itself. */
+    device_id: v.optional(v.string()),
+    trigger: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<any> => {
     const userId = await ctx.runQuery(internal.secrets.callerOf, { api_token: args.api_token });
     if (!userId) return { error: "Unauthorized: run `cast auth` on this machine" };
+    const said = splitPresentedToken(args.api_token).deviceId ?? args.device_id;
+    const device_id = said && isValidDeviceId(said) ? said : undefined;
     const refs = [...new Set(args.refs.map((r) => r.trim()).filter(Boolean))];
     if (!refs.length) return { error: "Name the secrets to read: cast vault lists them" };
     if (refs.length > MAX_LIST) return { error: `Read at most ${MAX_LIST} secrets at once` };
@@ -1404,6 +1395,9 @@ export const cliRead = action({
       kind: "read",
       conversation_id: got.conversation_id,
       purpose: args.purpose,
+      device_id,
+      trigger: args.trigger,
+      unknown_session: got.unknown_session,
       why: args.why,
     });
     if (held) return held;
