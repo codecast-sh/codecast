@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
+import { TRIGGER_DAEMON_ABILITIES } from "@codecast/shared/contracts/triggerAgent";
 
 // A trigger's run under a Codex profile starts in the profile's own app-server through the daemon's thread start. A
 // scheduler built without that host fails every such run (and the server hands such runs only to daemons that say they
@@ -43,6 +44,7 @@ describe("the daemon hosts a trigger's Codex profile run", () => {
   });
 
   test("the poll and the claim say this daemon starts it", () => {
-    expect(sync.match(/codex_profile_runs: true/g)).toHaveLength(2);
+    expect(TRIGGER_DAEMON_ABILITIES.codex_profile_runs).toBe(true);
+    expect(sync.match(/\.\.\.TRIGGER_DAEMON_ABILITIES/g)).toHaveLength(2);
   });
 });
