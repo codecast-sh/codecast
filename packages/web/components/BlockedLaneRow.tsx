@@ -66,11 +66,12 @@ export function BlockedLaneRow({
   ].filter(({ reading }) => reading && !isWindowRolled(reading, now));
   // What a waiting lane says is too long to share a line with its machine.
   const oneLine = lane.state !== "wait";
+  // The machine's shrink is huge so the account gives up nothing: a sub-pixel loss already draws its ellipsis.
   return (
     <div className="[container-type:inline-size] px-2.5 py-1.5" data-blocked-lane={lane.state}>
       {/* The account and its usage sit under the machine, or beside it where the rail has room; the count stays at the top right. */}
       <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-meta ${oneLine ? "[@container_(min-width:560px)]:flex-nowrap" : ""}`}>
-        <div className={`flex min-w-28 flex-1 items-center gap-1.5 ${oneLine ? "[@container_(min-width:560px)]:[flex:0_999_auto]" : ""}`} title={lane.devices.map((d) => d.label).join(", ")}>
+        <div className={`flex min-w-28 flex-1 items-center gap-1.5 ${oneLine ? "[@container_(min-width:560px)]:[flex:0_99999_auto]" : ""}`} title={lane.devices.map((d) => d.label).join(", ")}>
           {rosterDevice ? (
             <DeviceIcon d={rosterDevice} className="h-3.5 w-3.5 shrink-0 text-sol-text-muted" />
           ) : (
