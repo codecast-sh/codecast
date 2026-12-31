@@ -3,7 +3,7 @@
 // sessionGoals, orgRoles) do not load conversations.ts.
 import type { MutationCtx } from "../functions";
 import type { Doc, Id } from "../_generated/dataModel";
-import { type ThreadStateStatus, closeReturnsOnDone, pinHideFields } from "@codecast/shared/contracts";
+import { type ThreadStateStatus, closeReturnsOnDone, pinHideFields, threadStateAskRow, threadStateCardLine, threadStateRows } from "@codecast/shared/contracts";
 import { type WaitingOnTarget, writeWaitingOn } from "./waitingOn";
 import { askClassifier } from "./priorityClassifierHook";
 import { resurfaceViewerTriageOnPin } from "./viewerTriage";
@@ -92,8 +92,8 @@ export async function performSetThreadState(
     await ctx.scheduler?.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id });
   }
   // A person's own session newly declaring blocked texts them, if they paired
-  // a phone with blocked sessions on (lib/textRail). The flush writes the words
-  // and drops an ask already texted (channels/textRail). A role's sessions
+  // a phone with blocked sessions on (lib/textRail). It carries the ask, not
+  // the note, and the flush drops an ask already texted (channels/textRail). A role's sessions
   // reach the role first, as above, and a worker reaches its parent, so
   // neither texts anybody from here.
   else if (status === "blocked" && changed && !conv.inbox_killed_at && !conv.parent_conversation_id) {
@@ -103,7 +103,8 @@ export async function performSetThreadState(
     if (person && !(await focusHolds(ctx, person, conv))) {
       await stageTextAlert(ctx, personId, {
         kind: "blocked",
-        body: text,
+        // The ask whole: a card gives a command that ends it a line of its own, a text has none.
+        body: threadStateAskRow(threadStateRows(text))?.text.replace(/`/g, "") ?? threadStateCardLine(text),
         conversation_id: conv._id,
       });
     }
