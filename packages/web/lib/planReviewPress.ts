@@ -54,7 +54,7 @@ export function settlePlanPress(args: unknown, result: unknown, landed = true): 
   if (awaited.has(decisionId)) return;
   // The answer on record is the one that was pressed (its reply was lost): the press stands, and there is nothing to tell.
   if (same && !back) return;
-  const why = said.error ?? (closed ? (said.status === "withdrawn" ? "the agent took this review back" : "you dismissed this review") : "it was answered on another device first");
+  const why = said.error ?? (closed ? (said.status === "withdrawn" ? "the agent took this review back" : "this review was dismissed") : "it was answered on another device first");
   useInboxStore.setState({ lastDispatchFailure: { action: "answerPlanReview", args, message: back ? `${why}. Your notes are back on the plan` : why, at: Date.now() } });
 }
 

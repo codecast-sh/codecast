@@ -56,7 +56,7 @@ describe("a press on a card that is settled otherwise", () => {
 
   test("dismissed by the person: it says so, and the notes are back", async () => {
     const p = await late("changes", settle("dismissed"));
-    expect(said()).toContain("you dismissed this review. Your notes are back on the plan");
+    expect(said()).toContain("this review was dismissed. Your notes are back on the plan");
     expect(p.card().status).toBe("dismissed");
     expect(p.batch().map((c) => c.id)).toEqual(["n1"]);
   });
