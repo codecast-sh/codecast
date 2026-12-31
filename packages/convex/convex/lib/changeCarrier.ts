@@ -1,6 +1,6 @@
 // A carrier: the task a run of a change rides on when its flow needs a task and it has none (docs/architecture/changes.md
 // CH8). It is never its change's task; `carrier_of` on it names the change, and it ends with it. It is bookkeeping
-// (`ephemeral`, task-graph.md TG9), which is what keeps it out of lists, counts and notifications.
+// (`ephemeral`, task-graph.md TG9), which is what keeps it out of lists and counts, and quiet but for a card that waits on a person.
 import type { Doc } from "../_generated/dataModel";
 import { nextShortId } from "../counters";
 import { parseWorkspaceKey } from "./accessKeys";

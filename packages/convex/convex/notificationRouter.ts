@@ -315,8 +315,10 @@ async function watcherReads(ctx: MutationCtx, userId: Id<"users">, type: string,
 // runMutation.
 export async function emitNotification(ctx: MutationCtx, args: ObjectType<typeof EMIT_ARGS>) {
   // Ephemeral bookkeeping rings nobody (task-graph.md TG9). A comment on it
-  // arrives already narrowed to the people it calls on (commentReaches).
-  if (args.event_type !== "task_commented" && (await isEphemeralTask(ctx, args.entity_type, args.entity_id))) return { notified: 0 };
+  // arrives already narrowed to the people it calls on (commentReaches), and a
+  // run's card waits on the one person it names, whose only notice this is
+  // (lib/decisionRing.ts lineNoticesCard): the task may just carry the run.
+  if (args.event_type !== "task_commented" && args.event_type !== "card_waiting" && (await isEphemeralTask(ctx, args.entity_type, args.entity_id))) return { notified: 0 };
   const now = Date.now();
   const actor = args.actor_user_id ? await ctx.db.get(args.actor_user_id) : null;
   // A snapshot wins: Slack inbound names the person who posted, not the

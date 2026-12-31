@@ -390,8 +390,8 @@ whichever command filed it.
 the server with the run (`carrierFor`), in the change's workspace, titled `Run of
 chg-N`, linked to no session. `carrier_of` on the task names the change, and
 `task_id` on the change stays empty. It ends with its change. It is `ephemeral`
-(task-graph.md TG9), so lists, counts and notifications leave it out, and it is
-ready for nobody.
+(task-graph.md TG9), so lists and counts leave it out, it is ready for nobody, and it
+is quiet but for a card that waits on a person.
 
 **Rule 19. A task that has changes closes by one function, `settleTask`.** Nothing
 may hold it: no started change that is neither landed nor dropped (one whose pull

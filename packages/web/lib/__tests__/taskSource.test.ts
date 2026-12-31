@@ -39,6 +39,11 @@ describe("one rule for a project's work", () => {
     expect(tasksForSource(rows, "")).toEqual([]);
     expect(tasksForSource(rows, "agent").map((r) => r._id)).toEqual(["20", "21"]);
   });
+
+  it("a task that only carries a change's run is under no source", () => {
+    const rows = [t("22", "in_progress", { source: "agent", ephemeral: true, carrier_of: "change1" })];
+    for (const source of ["", "agent", "all"]) expect(tasksForSource(rows, source)).toEqual([]);
+  });
 });
 
 describe("the From calls source", () => {
