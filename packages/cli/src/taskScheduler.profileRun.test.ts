@@ -252,7 +252,7 @@ describe("a Codex profile run while it starts and as an older daemon would read 
     const renewed: string[] = [];
     try {
       const s = setup(f, [profileTask("task-cp-30")], { register: async () => { for (const beat of intervals) beat(); return "conv-run-1"; } });
-      s.syncService.renewTaskLease = async (id: string) => { renewed.push(id); return true; };
+      (s.syncService as any).renewTaskLease = async (id: string) => { renewed.push(id); return true; };
       await s.scheduler.poll();
       expect(renewed).toEqual(["task-cp-30"]);
       expect(s.calls.failed).toEqual([]);
