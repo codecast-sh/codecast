@@ -327,6 +327,27 @@ test("a profile or account picked for claude does not travel to another agent, a
   expect(g.runsOn()).toBe("profile:kimi");
 });
 
+test("a pick made for one agent never lands on another: back on claude the trigger has its own pin, and a create sends no OpenCode profile", async () => {
+  const f = await mount({ editTask: { ...base, claude_profile: "kimi" } }, { machines: OC_MACHINES });
+  await f.pickAgent("opencode");
+  await f.pickRunsOn("opencode:zen");
+  await f.pickAgent("claude");
+  expect(f.runsOn()).toBe("profile:kimi");
+  expect(f.host.textContent).not.toContain("comes off");
+  await f.pickAgent("opencode");
+  expect(f.runsOn()).toBe("opencode:zen");
+  await f.pickRunsOn("");
+  await f.pickAgent("claude");
+  expect(f.runsOn()).toBe("profile:kimi");
+  const g = await mount({}, { machines: OC_MACHINES });
+  await g.pickAgent("opencode");
+  await g.pickRunsOn("opencode:zen");
+  await g.pickAgent("claude");
+  expect(g.runsOn()).toBe("");
+  const { args } = await setTrigger(g);
+  for (const key of ["cc_account", "claude_profile", "opencode_profile", "codex_profile"]) expect(args[key]).toBeUndefined();
+});
+
 test("an edit from a claude profile to an OpenCode one is one save that takes the old off and sets the new, and one undo that restores both", async () => {
   const f = await mount({ editTask: { ...base, claude_profile: "kimi" } }, { machines: OC_MACHINES });
   await f.pickAgent("opencode");

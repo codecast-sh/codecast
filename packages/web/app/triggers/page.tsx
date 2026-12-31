@@ -147,8 +147,10 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const agent = pickedAgent ?? init.agent;
   const [project, setProject] = useState(init.project);
   const [submitting, setSubmitting] = useState(false);
-  // The pin the person picked, or undefined while the trigger's own stands. The server's refusal (a limit only it holds) stays in the form.
-  const [pickedPin, setPickedPin] = useState<TriggerPin>();
+  // The pin the person picked and the agent it was picked for: it counts for that agent alone, and the trigger's own stands
+  // everywhere else. The server's refusal (a limit only it holds) stays in the form.
+  const [pick, setPick] = useState<{ agent: string; pin: TriggerPin }>();
+  const pickedPin = pick?.agent === agent ? pick.pin : undefined;
   const [refusedBy, setRefusedBy] = useState<{ reason: string; choice: string } | null>(null);
   // A new trigger spends agent runs: Set trigger opens the shared review and
   // only its confirm creates. Saving an edit stays one press.
@@ -168,7 +170,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const agentMoved = agent !== init.agent;
   const heldPin = agentMoved ? pinForAgent(agent, pinBefore) : pinBefore;
   const takesPin = !hostedRoutine && (agentTakesPin(agent) || !!triggerPinLabel(heldPin));
-  const pin = takesPin ? (agentMoved ? pinForAgent(agent, pickedPin ?? pinBefore) : pickedPin ?? pinBefore) : {};
+  const pin = takesPin ? pickedPin ?? heldPin : {};
   const droppedPin = agentMoved ? pinOf(Object.fromEntries(Object.entries(pinBefore).filter(([k, v]) => pin[k as keyof TriggerPin] !== v))) : {}; // what the change of agent takes off
   const pinLost = !isEdit && takesPin && !triggerPinLabel(pin) && seedTask?.pinned === true; // a teammate's trigger arrives with no names
   const refusal = hostedRoutine ? null : formRefusal(init, { agent, mode }, { before: pinBefore, after: pin }, { isEdit, storedAgent: editTask?.agent_type, definition });
@@ -371,7 +373,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
           none={pinLost}
           dropped={triggerPinLabel(droppedPin) && t("{pin} comes off", { pin: triggerPinLabel(droppedPin)! })}
           locked={runLocked}
-          onPick={(next) => setPickedPin(samePin(next, pinBefore) ? undefined : next)}
+          onPick={(next) => setPick(samePin(next, heldPin) ? undefined : { agent, pin: next })}
         />
       )}
       {(refusal || serverReason) && <p role="alert" className="py-2 pl-[5.75rem] text-meta text-sol-red">{refusal ?? serverReason}</p>}
