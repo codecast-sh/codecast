@@ -1,5 +1,6 @@
 // Whether this machine may push to a repository, asked of the remote without pushing: `cast flow run --device auto` uses
-// only a machine that says it can (convex lib/runChoice.ts). Asked at start and then about once a day for each
+// only a machine that says it can, and no run that lands a branch starts on one that says it cannot (convex
+// lib/pushAccess.ts). Asked at start and then about once a day, or twice an hour after a no, for each
 // repository this machine has a main checkout of, one at a time, and only once the server said it may: a machine kept
 // for its records is never told so, and asks nobody.
 import { gitRaw } from "./gitPlane.js";
@@ -9,6 +10,8 @@ import { gitEnvFor, isGitAuthError } from "./gitIdentity.js";
 export const PUSH_CHECK_EVERY_MS = 24 * 3600_000;
 /** The wait after a question nothing answered (offline, a timeout). */
 export const PUSH_CHECK_RETRY_MS = 60 * 60_000;
+/** The wait after a no, which refuses runs: a key given access is seen well before the refusal is an hour old. */
+export const PUSH_CHECK_NO_MS = 30 * 60_000;
 /** A ref no repository has: the question names it, and nothing ever makes it. */
 const NO_REF = "refs/heads/codecast-push-check";
 
@@ -51,7 +54,7 @@ export class PushChecks {
       if (!m.origin || !m.url || (this.known.get(m.origin)?.nextAt ?? 0) > now) continue;
       const ok = await this.ask(m.root, m.url).catch(() => undefined);
       // No answer keeps the last one: a network that is down says nothing about access.
-      this.known.set(m.origin, { ok: ok ?? this.known.get(m.origin)?.ok, nextAt: now + (ok === undefined ? PUSH_CHECK_RETRY_MS : PUSH_CHECK_EVERY_MS) });
+      this.known.set(m.origin, { ok: ok ?? this.known.get(m.origin)?.ok, nextAt: now + (ok === undefined ? PUSH_CHECK_RETRY_MS : ok ? PUSH_CHECK_EVERY_MS : PUSH_CHECK_NO_MS) });
     }
   }
 }

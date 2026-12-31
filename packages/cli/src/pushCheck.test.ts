@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { askPush, PUSH_CHECK_EVERY_MS, PUSH_CHECK_RETRY_MS, PushChecks } from "./pushCheck";
+import { askPush, PUSH_CHECK_EVERY_MS, PUSH_CHECK_NO_MS, PUSH_CHECK_RETRY_MS, PushChecks } from "./pushCheck";
 import { GitPlaneReporter } from "./gitPlaneReport";
 
 let sandbox = "";
@@ -36,7 +36,7 @@ describe("askPush", () => {
 
 describe("PushChecks", () => {
   const app = { root: "/src/app", origin: "github.com/a/app", url: "git@github.com:a/app.git" };
-  test("asks once a day, sooner after no answer, and keeps the last answer through one", async () => {
+  test("asks once a day, sooner after a no or no answer, and keeps the last answer through one", async () => {
     let answer: boolean | undefined = true;
     let asked = 0;
     const checks = new PushChecks(async () => { asked++; return answer; }, () => true);
@@ -47,6 +47,12 @@ describe("PushChecks", () => {
     expect(await at(1 + PUSH_CHECK_EVERY_MS)).toEqual({ asked: 2, ok: true });
     answer = false;
     expect(await at(1 + PUSH_CHECK_EVERY_MS + PUSH_CHECK_RETRY_MS)).toEqual({ asked: 3, ok: false });
+    // Given access: seen within the hour the refusal may stand.
+    answer = true;
+    const no = 1 + PUSH_CHECK_EVERY_MS + PUSH_CHECK_RETRY_MS;
+    expect(await at(no + PUSH_CHECK_NO_MS - 1)).toEqual({ asked: 3, ok: false });
+    expect(await at(no + PUSH_CHECK_NO_MS)).toEqual({ asked: 4, ok: true });
+    expect(PUSH_CHECK_NO_MS).toBeLessThan(3600_000);
   });
 
   test("asks nothing until the server allows it, and stops when it no longer does", async () => {

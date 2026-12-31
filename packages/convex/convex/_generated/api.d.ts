@@ -697,6 +697,7 @@ import type * as lib_proseAnchorValidator from "../lib/proseAnchorValidator.js";
 import type * as lib_provisionalTitle from "../lib/provisionalTitle.js";
 import type * as lib_publicFetch from "../lib/publicFetch.js";
 import type * as lib_purgeTree from "../lib/purgeTree.js";
+import type * as lib_pushAccess from "../lib/pushAccess.js";
 import type * as lib_pushLease from "../lib/pushLease.js";
 import type * as lib_pushPrivacy from "../lib/pushPrivacy.js";
 import type * as lib_pushRelay from "../lib/pushRelay.js";
@@ -2025,6 +2026,7 @@ declare const fullApi: ApiFromModules<{
   "lib/provisionalTitle": typeof lib_provisionalTitle;
   "lib/publicFetch": typeof lib_publicFetch;
   "lib/purgeTree": typeof lib_purgeTree;
+  "lib/pushAccess": typeof lib_pushAccess;
   "lib/pushLease": typeof lib_pushLease;
   "lib/pushPrivacy": typeof lib_pushPrivacy;
   "lib/pushRelay": typeof lib_pushRelay;
