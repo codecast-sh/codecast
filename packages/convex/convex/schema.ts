@@ -1979,6 +1979,12 @@ export default defineSchema({
     // same index — a parked parent's children carry its stamp (the hide
     // cascade) and every caller discards them.
     .index("by_user_plain_updated", ["user_id", "is_subagent", "inbox_pinned_at", "inbox_dismissed_at", "inbox_stashed_at", "inbox_snoozed_until", "updated_at"])
+    // The same plain rows with no agent owner: no role and no parent, both keys
+    // set at creation or by an owners change, never by a heartbeat. A busy
+    // account's role runs and workers outnumber the person's own sessions many
+    // times over and fill the recent window, so the scan reads the person's own
+    // through this one (scanInboxConversations ownConversationsQ).
+    .index("by_user_own_plain_updated", ["user_id", "is_subagent", "org_role_id", "parent_conversation_id", "inbox_pinned_at", "inbox_dismissed_at", "inbox_stashed_at", "inbox_snoozed_until", "updated_at"])
     // The owners model's nested window (scanInboxConversations): the subagents
     // a person released from their parent, newest release first. Only the
     // releaseParent write sets parent_released_at, so the range holds nothing

@@ -9392,20 +9392,48 @@ export async function scanInboxConversations(
     .eq("inbox_stashed_at", undefined)
     .eq("inbox_snoozed_until", undefined)
     .gte("updated_at", sessionWindowCutoff);
+  const recentEligible = (q: any) => q.and(
+    q.or(
+      q.eq(q.field("status"), "active"),
+      q.eq(q.field("status"), "completed")
+    ),
+    // isStaleHistoryImport, as the replica's inWorkingSet reads it.
+    q.or(
+      q.neq(q.field("history_import"), true),
+      q.gte(q.field("updated_at"), now - HISTORY_IMPORT_INBOX_MS)
+    )
+  );
   const recentConversationsQ = topLevelWindow((isSubagent) => ctx.db
     .query("conversations")
     .withIndex("by_user_plain_updated", (q: any) => plainRange(q, isSubagent))
     .order("desc")
+    .filter(recentEligible)
+    .take(INBOX_WINDOW_CAP + 1), "updated_at", "recent");
+  // Under the owners model most of what runs on a busy account is an agent's
+  // (a role's runs, a lead's workers), and those rows leave below only after
+  // the window above has given them its seats: with 200 of them fresher, a
+  // session waiting on the person was in no list at all. The person's own rows
+  // are read here on their own, so no agent's row can take their seat. A row
+  // another person owns is excluded for the same reason; one the viewer owns
+  // by an owner row has the owned window. Rows off the model are all the
+  // runner's, whatever their role or parent, so the window above serves those.
+  const ownConversationsQ = topLevelWindow((isSubagent) => ctx.db
+    .query("conversations")
+    .withIndex("by_user_own_plain_updated", (q: any) => q
+      .eq("user_id", userId)
+      .eq("is_subagent", isSubagent)
+      .eq("org_role_id", undefined)
+      .eq("parent_conversation_id", undefined)
+      .eq("inbox_pinned_at", undefined)
+      .eq("inbox_dismissed_at", undefined)
+      .eq("inbox_stashed_at", undefined)
+      .eq("inbox_snoozed_until", undefined)
+      .gte("updated_at", sessionWindowCutoff))
+    .order("desc")
     .filter((q: any) => q.and(
-      q.or(
-        q.eq(q.field("status"), "active"),
-        q.eq(q.field("status"), "completed")
-      ),
-      // isStaleHistoryImport, as the replica's inWorkingSet reads it.
-      q.or(
-        q.neq(q.field("history_import"), true),
-        q.gte(q.field("updated_at"), now - HISTORY_IMPORT_INBOX_MS)
-      )
+      recentEligible(q),
+      q.eq(q.field("owner_user_id"), undefined),
+      q.neq(q.field("role_started"), true),
     ))
     .take(INBOX_WINDOW_CAP + 1), "updated_at", "recent");
 
@@ -9594,8 +9622,8 @@ export async function scanInboxConversations(
       if (escalated.length > INBOX_WINDOW_CAPS.escalated) truncated.add("escalated");
       return { nested: nested.slice(0, INBOX_WINDOW_CAPS.nested), escalated: noted(escalated).slice(0, INBOX_WINDOW_CAPS.escalated) };
     });
-  const [recentConversations, pinnedConversations, dismissedConversations, stashedConversations, snoozedConversations, ownerRows, recentSubagents, adoptedConversations, modelWindows] =
-    await Promise.all([recentConversationsQ, pinnedConversationsQ, dismissedConversationsQ, stashedConversationsQ, snoozedConversationsQ, ownerRowsQ, recentSubagentsQ, adoptedConversationsQ, modelWindowsQ]);
+  const [recentConversations, ownConversations, pinnedConversations, dismissedConversations, stashedConversations, snoozedConversations, ownerRows, recentSubagents, adoptedConversations, modelWindows] =
+    await Promise.all([recentConversationsQ, ownConversationsQ, pinnedConversationsQ, dismissedConversationsQ, stashedConversationsQ, snoozedConversationsQ, ownerRowsQ, recentSubagentsQ, adoptedConversationsQ, modelWindowsQ]);
   const ownedByMeIds = new Set<string>(
     ownerRows.map((r: any) => r.conversation_id.toString())
   );
@@ -9647,6 +9675,7 @@ export async function scanInboxConversations(
 
   const byId = new Map<string, any>();
   for (const c of recentConversations) byId.set(c._id.toString(), c);
+  for (const c of ownConversations) byId.set(c._id.toString(), c);
   for (const c of pinnedConversations) byId.set(c._id.toString(), c);
   const pinnedOverflowIds = new Set<string>(
     pinnedConversations.slice(INBOX_PINNED_CHILDREN_SCAN).map((c: any) => c._id.toString()),
@@ -9838,6 +9867,14 @@ export async function scanInboxConversations(
       byId.delete(idStr);
     }
   }
+
+  // The two recent reads together can hold more than the window: keep its
+  // newest members, as the shared selection does, and name what was cut.
+  const recentOnly = [...new Set([...recentConversations, ...ownConversations].map((c) => c._id.toString()))]
+    .filter((id) => byId.has(id) && shouldShowInInbox(byId.get(id)) && !extraIds.has(id) && !ownedByMeIds.has(id) && !escalatedIds.has(id))
+    .sort((a, b) => byId.get(b).updated_at - byId.get(a).updated_at);
+  if (recentOnly.length > INBOX_WINDOW_CAP) truncated.add("recent");
+  for (const id of recentOnly.slice(INBOX_WINDOW_CAP)) byId.delete(id);
 
   const conversations = Array.from(byId.values());
 

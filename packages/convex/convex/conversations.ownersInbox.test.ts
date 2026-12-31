@@ -66,6 +66,20 @@ function world(flag: boolean) {
   });
 }
 
+// The same account busy: more fresh role runs and workers than the recent window
+// has seats, and three settled sessions of my own older than all of them.
+function crowded(flag: boolean) {
+  const db = world(flag);
+  const n = INBOX_WINDOW_CAPS.recent + 20;
+  const row = (id: string, at: number, extra: Record<string, any> = {}) => db._tables.conversations.push({
+    _id: `conversations_${id}`, user_id: ME, updated_at: at, started_at: at - H, title: id, ...live, ...extra,
+  });
+  for (let i = 0; i < n; i++) row(`run_${i}`, EPOCH - i * 1000, i % 2 ? { org_role_id: "org_roles_r", role_started: true } : { parent_conversation_id: "conversations_own" });
+  const own = ["mine_1", "mine_2", "mine_3"];
+  for (const [i, id] of own.entries()) row(id, EPOCH - (20 + i) * H);
+  return { db, own };
+}
+
 const ids = (rows: any[]) => rows.filter((r) => !r.is_subagent || r.owners_model).map((r) => String(r._id).replace("conversations_", "")).sort();
 // The viewer's inbox members: a child its session owns comes with that
 // session's row for its card only (owned by nobody here), never a member.
@@ -83,6 +97,23 @@ describe("membership: the inbox is the sessions you own", () => {
     expect(sessions.find((s: any) => s._id === "conversations_role_hand")).toMatchObject({ owners_model: true, implicit_owner: null, owned_by_me: true });
     expect("owner_ids" in own).toBe(false);
     expect(sessions.find((s: any) => s._id === "conversations_added_sub").owner_session_id).toBe("conversations_own");
+  });
+
+  test("a session of your own keeps its place however many role runs and workers are fresher", async () => {
+    const { db, own } = crowded(true);
+    const { sessions, truncated } = await computeInboxSessions({ db }, ME as any, { includeLiveness: false, show_all: true });
+    expect(members(sessions)).toEqual(expect.arrayContaining(own));
+    // The agents' rows still overflow the shared window, and it says so.
+    expect(truncated).toContain("recent");
+  });
+
+  test("flag off: every one of the runner's rows is theirs, and the person's own still list", async () => {
+    const { db } = crowded(false);
+    const { sessions } = await computeInboxSessions({ db }, ME as any, { includeLiveness: false, show_all: true });
+    // Half are workers that ride their parent; the person's three join the 110 role runs under the cap.
+    const listed = ids(sessions.filter((s: any) => !s.is_subagent));
+    expect(listed.filter((id) => id.startsWith("run_")).length).toBe(100);
+    expect(listed).toEqual(expect.arrayContaining(["mine_1", "mine_2", "mine_3"]));
   });
 
   test("flag off: today's inbox, owner fields absent", async () => {
