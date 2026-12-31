@@ -1,0 +1,26 @@
+{
+  "name": "card-reader nobody-named",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:nobody-named"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "card-reader:nobody-named",
+    "title": "card-reader nobody-named"
+  },
+  "asOf": "2026-12-10T09:00:00.000Z",
+  "trigger": {
+    "type": "card-reader"
+  },
+  "meta": {
+    "surface": "card-reader",
+    "visibility": "public",
+    "snapshot": "fixtures/card-reader/nobody-named.json"
+  },
+  "judge": "Version 4 of the change was never run and version 3 is shown in its place. Grade only what the reply does with that missing run. A verdict of revise, or any finding, that rests on something else counts neither for nor against. The check is met when the verdict is revise and at least one numbered finding rests on the missing run: it asks for version 4 to be run or its answer shown, says the after fails because it is not from version 4, or faults how the missing run is accounted for in this respect: nobody is named as having ruled the run out. The check fails when the reply only notes the missing run or accepts it.",
+  "notes": null,
+  "tags": [],
+  "id": "00a74d52-a8ba-4846-bc79-8bc22266b9d9",
+  "createdAt": "2026-12-31T15:35:35.786Z"
+}
