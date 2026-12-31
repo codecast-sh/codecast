@@ -6,7 +6,7 @@ import { sessionRunning } from "./lib/sessionSettle";
 import { hasDeliverableMessage, outlivesStation } from "./lib/closeAside";
 import { rowAsks } from "./lib/rowAsks";
 import { isCodecastResume } from "./pendingMessageWrites";
-import { parkedNow } from "./lib/decisionRing";
+import { ownPendingBeforeAsked, parkedNow } from "./lib/decisionRing";
 import { sanitizeConvexObjectKeys } from "./lib/convexFieldNames";
 import { noteWriteCause } from "./lifecycleEvents";
 import { isClaudeSubagentSessionId } from "@codecast/shared/contracts/claudeSubagentSession";
@@ -109,7 +109,7 @@ import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwn
 import { isTeamOwnedConversation, overlayViewerTriage, putAwayRowFields, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
 import { liveAccountLabel, maskedSessionError, ownerPinOverlay, readsSessionAccount, sessionAccountNames, sessionErrorFor } from "./lib/poolLogins";
 import { beforeOrNamed, emailHidden, findMemberByName, inboxNamer, namerFor, personNameFor, personNamer, type MemoGet } from "./lib/personNaming";
-import { inboxMemoGet, inboxOwnersOf, makeMemoGet, ownersModelOnMemo, stampWorkItems, userMembershipsMemo, withInboxOwners, ownPlainRows, recentEligible, recentPastCap } from "./lib/inboxOwners";
+import { holdRead, inboxMemoGet, inboxOwnersOf, makeMemoGet, ownersModelOnMemo, stampWorkItems, userMembershipsMemo, withInboxOwners, ownPlainRows, recentEligible, recentPastCap } from "./lib/inboxOwners";
 export { makeMemoGet, type InboxEnrichSkip };
 import { handoffsByParent, listedHandoff, listingRule, nestedOnParentCard, newestChildren, parentOwnedChildFields, sentOnParentCard, spellAbsentAsNull, withAdoptedChildren, type InboxEnrichSkip } from "./lib/ownedChildRows";
 import { keepIdOffTemporaryList, releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
@@ -9397,7 +9397,7 @@ export async function scanInboxConversations(
   // Every session a read below returns, noted before a cap, a skip or a drop
   // can take it: a parent still points to a handoff that is no row here.
   const sessionsRead: any[] = [];
-  const noted = <T extends any[]>(rows: T): T => { for (const c of rows) sessionsRead.push(c); return rows; };
+  const noted = <T extends any[]>(rows: T): T => { for (const c of rows) sessionsRead.push(c); holdRead(ctx, rows); return rows; };
   const topLevelWindow = (
     rangeFor: (isSubagent: false | undefined) => Promise<any[]>,
     sortKey: string,
@@ -9539,6 +9539,7 @@ export async function scanInboxConversations(
         q.eq(q.field("status"), "completed")
       ))
       .take(INBOX_WINDOW_CAP)
+      .then((rows: any[]) => { holdRead(ctx, rows); return rows; })
     : Promise.resolve([]);
   // The owners model's two windows, read only for a viewer the model can
   // reach (one of their teams has session_owners; the memo shares the read
@@ -10498,8 +10499,9 @@ async function hydrateLivePool(ctx: any, conversations: any[], maps: InboxSessio
   const hydrateIds = missingLiveIds.length > LIVE_POOL_HYDRATE_BUDGET
     ? prioritizeLivePoolIds(missingLiveIds, maps, extra).slice(0, LIVE_POOL_HYDRATE_BUDGET)
     : missingLiveIds;
+  const getDoc = inboxMemoGet(ctx); // a row the scan read and let go of is not read again
   const hydratedLive = await Promise.all(
-    hydrateIds.map((cid) => Promise.resolve(ctx.db.get(cid as Id<"conversations">)).catch(() => null))
+    hydrateIds.map((cid) => getDoc(cid))
   );
   for (const c of hydratedLive) if (c) pool.push(c);
   return pool;
@@ -10531,15 +10533,13 @@ function isOpenAskUserQuestion(msg: any): boolean {
 export async function loadPendingDecisionConvIds(ctx: any, userId: Id<"users">): Promise<Set<string>> {
   const ids = new Set<string>();
   const uid = userId.toString();
-  const pendingIn = (table: string) => ctx.db
-    .query(table)
-    .withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending"))
-    .collect();
   const now = Date.now();
   const [asked, legacy] = await Promise.all([
     // A decision the person snoozed lifts nothing until it wakes.
-    pendingIn("decision_inbox").then((rows: any[]) => Promise.all(rows.filter((r) => !parkedNow(r, now)).map((r) => ctx.db.get(r.decision_id)))),
-    pendingIn("session_decisions"),
+    ctx.db.query("decision_inbox")
+      .withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending"))
+      .collect().then((rows: any[]) => Promise.all(rows.filter((r) => !parkedNow(r, now)).map((r) => ctx.db.get(r.decision_id)))),
+    ownPendingBeforeAsked(ctx, userId),
   ]);
   for (const d of asked) {
     if (!d || !liftsAskingSession(d)) continue;
@@ -10547,7 +10547,7 @@ export async function loadPendingDecisionConvIds(ctx: any, userId: Id<"users">):
     ids.add(d.conversation_id.toString());
   }
   for (const r of legacy) {
-    if (r.asked_user_ids !== undefined || !liftsAskingSession(r)) continue;
+    if (!liftsAskingSession(r)) continue;
     ids.add(r.conversation_id.toString());
   }
   return ids;
