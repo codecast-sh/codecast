@@ -206,6 +206,26 @@ test("a machine with the same repository under another home takes them, after on
   expect(await unnamed.step()).toBe("wait");
 });
 
+test("on a managed cloud host they start with its own path, though no laptop is there to prepare it", async () => {
+  const [mac, host] = ["/Users/ana/src/app", "/home/ana/src/app"];
+  const cloud = { device_id: "host", platform: "linux", is_remote: true, cloud_host: { provider: "aws", state: "running", updated_at: Date.now() }, cc_accounts: claude(5), local_project_roots: [host] };
+  // The laptop is away, or there with its account spent.
+  for (const laptop of [{ last_seen: 1 }, { cc_accounts: claude(100) }]) {
+    for (const rest of ["", "/.codecast/worktrees/x"]) {
+      const w = await fleet({ ...laptop, platform: "darwin", local_project_roots: [mac] }, [cloud], { project_path: mac + rest, git_root: mac + rest, git_remote_url: "git@example.test:acme/app.git" });
+      expect(await w.step()).toBe("start");
+      expect(await w.machines()).toEqual(["host"]);
+      for (const r of await seats(w)) {
+        const c = await w.get(r.conversation_id);
+        expect([c.project_path, c.git_root, c.cloud_placement]).toEqual([host + rest, host + rest, undefined]);
+      }
+      const sent = (await w.all("daemon_commands")).map((c) => [c.command, c.target_device_id]);
+      expect(sent.filter(([c]) => c === "start_session")).toEqual([["start_session", "host"], ["start_session", "host"]]);
+      expect(sent.some(([c]) => c === "cloud_spawn")).toBe(false);
+    }
+  }
+});
+
 test("a card that finds no room for a day goes on without new readers", async () => {
   for (const [checks, next] of [[undefined, "show"], [[["cold", "revise"]], "tell"]] as const) {
     const w = await fleet({ cc_accounts: claude(99) }, [], {}, checks as any);
@@ -226,6 +246,7 @@ test("a card that finds no room for a day goes on without new readers", async ()
 test("room that comes back within the day starts them and ends the wait", async () => {
   const w = await fleet({ cc_accounts: claude(99) });
   await w.sweep();
+  expect((await w.get(w.card)).read_rescue.no_room_since).toBeGreaterThan(0);
   await w.t.run(async (ctx: any) => ctx.db.patch((await ctx.db.query("devices").first())._id, { cc_accounts: claude(3) }));
   expect(await w.step()).toBe("start");
   expect((await w.get(w.card)).read_rescue.no_room_since).toBeUndefined();

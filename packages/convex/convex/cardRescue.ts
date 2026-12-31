@@ -30,7 +30,7 @@ import { askerCanAct, limitWaitOver, openDecisions } from "./lib/cardReaders";
 import { everyMemberMayRead, teamMayRead } from "./lib/decisionAccess";
 import { liveRoleByHandle, machineryRole } from "./lib/orgAccess";
 import { utcDay } from "./lib/orgCaps";
-import { pickReaderMachine, type ReaderMachine, readerMachines } from "./lib/readerMachine";
+import { pickReaderMachine, type ReaderMachine, readerMachines, type ReaderPlace } from "./lib/readerMachine";
 import { boundSessionsOf } from "./lib/taskOwner";
 import { runWorkflowOf } from "./lib/runGraph";
 import { killConversation } from "./conversations";
@@ -177,7 +177,7 @@ async function staleStep(ctx: any, card: Card, now: number): Promise<Step | null
 }
 
 /** Where this card's readers start, or null when no machine has room. */
-async function machineFor(ctx: any, asker: Conv, now: number, pass?: Pass): Promise<Doc<"devices"> | null> {
+async function machineFor(ctx: any, asker: Conv, now: number, pass?: Pass): Promise<ReaderPlace | null> {
   const key = String(asker.user_id);
   const machines = pass?.machines.get(key) ?? readerMachines(ctx, asker.user_id, now);
   pass?.machines.set(key, machines);
@@ -264,16 +264,16 @@ async function startReaders(ctx: any, card: Card, angles: ReaderAngle[], now: nu
   await ctx.db.patch(card._id, { read_rescue: { ...rescue, starts: rescue.starts + 1, started_at: now, no_room_since: undefined }, ...limitWaitOver(card) });
   const asker: Conv = await ctx.db.get(card.conversation_id);
   const start = await gateStart(ctx, asker, angles.length);
-  const machine = await machineFor(ctx, asker, now);
-  if (!machine) throw new Error(NO_ROOM);
+  const place = await machineFor(ctx, asker, now);
+  if (!place) throw new Error(NO_ROOM);
   const seats = [...(card.readers ?? [])];
   for (const angle of angles) {
     const started = await spawnSessionCore(ctx, card.user_id, { refusalAsSessionError: true,
-      projectPath: asker.project_path,
-      gitRoot: asker.git_root,
+      projectPath: place.projectPath,
+      gitRoot: place.gitRoot,
       homeOk: true,
       // Binding: a machine that is busy keeps the reader waiting, since another's account may have no room.
-      targetDeviceId: machine.device_id,
+      targetDeviceId: place.device.device_id,
       prompt: await briefFor(ctx, card, asker, angle),
       subagentFields: { parent_conversation_id: asker._id, is_subagent: true },
       spawnerConversationId: asker._id,
@@ -505,7 +505,7 @@ export const sweep = internalMutation({
         // Kept from the first pass that found no room until a machine has some again.
         const rescue = card.read_rescue ?? { starts: 0 };
         const noRoom = step.kind === "wait" && !!step.noRoom;
-        if (noRoom ? !rescue.no_room_since : step.kind === "limit" && rescue.no_room_since) await ctx.db.patch(card._id, { read_rescue: { ...rescue, no_room_since: noRoom ? now : undefined } });
+        if (noRoom ? !rescue.no_room_since : (step.kind === "start" || step.kind === "limit") && rescue.no_room_since) await ctx.db.patch(card._id, { read_rescue: { ...rescue, no_room_since: noRoom ? now : undefined } });
         if (picked) await ctx.scheduler.runAfter(0, internal.cardRescue.move, { decision_id: card._id, picked: step.kind });
       }
     }
