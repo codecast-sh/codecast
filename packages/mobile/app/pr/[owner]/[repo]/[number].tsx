@@ -6,12 +6,12 @@
 // in production, target by target (web's components/pr/PRDeploy).
 import { useMemo, useState } from 'react';
 import { useAction } from 'convex/react';
-import { ActivityIndicator, ScrollView, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
+import { ActivityIndicator, Platform, ScrollView, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { repoObjectGitHubUrl } from '@codecast/shared/entities';
-import { checkLabel } from '@codecast/shared/contracts';
+import { GITHUB_INSTALL_APP_RETURN, checkLabel } from '@codecast/shared/contracts';
 import { useSyncPullRequest, usePullRequest } from '@codecast/web/hooks/useSyncTimeline';
 import { usePRDetails } from '@codecast/web/hooks/usePRDetails';
 import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
@@ -40,9 +40,8 @@ import { REACH_LOOK, deployAgo } from '@codecast/web/lib/deploys/deployPill';
 import { prDeployRows, prReachHeadline, prRowLine, prRowParts } from '@codecast/web/lib/deploys/prDeploy';
 import { toneColor } from '@/components/EntityPill';
 import { WebIcon } from '@/components/marks';
-import { openInBrowser } from '@/lib/links';
 import { appAlert } from '@/lib/popups';
-import { INSTALL_FAILED_TITLE, installOutcome } from '@/lib/appInstallMint';
+import { INSTALL_FAILED_TITLE, installOutcome, installReturnRoute } from '@/lib/appInstallMint';
 import { REACH_ICON } from '@codecast/web/lib/deploys/deployLook';
 
 const color = (accent: ExternalEventAccent | undefined, Theme: Palette) => solColor(accentVar(accent), Theme);
@@ -230,13 +229,17 @@ export default function PullRequestScreen() {
  */
 function AppAccessChip({ label, color, teamId }: { label: string; color: string; teamId: string | undefined }) {
   const getInstallUrl = useAction(api.githubApp.getInstallUrl);
+  const router = useRouter();
   const [busy, setBusy] = useState(false);
   const press = async () => {
     setBusy(true);
-    const out = await installOutcome(() => getInstallUrl({ scope: 'team', ...(teamId ? { team_id: teamId as never } : {}) }));
+    const out = await installOutcome(() => getInstallUrl({ scope: 'team', return_to: 'app', ...(teamId ? { team_id: teamId as never } : {}) }));
     setBusy(false);
-    if (out.kind === 'open') await openInBrowser(out.url);
-    else appAlert(INSTALL_FAILED_TITLE, out.message);
+    if (out.kind !== 'open') return appAlert(INSTALL_FAILED_TITLE, out.message);
+    const back = await WebBrowser.openAuthSessionAsync(out.url, GITHUB_INSTALL_APP_RETURN);
+    // Android delivers the return to the router as a link too; iOS hands it only to this call.
+    const route = Platform.OS === 'ios' && back.type === 'success' ? installReturnRoute(back.url) : null;
+    if (route) router.push(route as never);
   };
   return (
     <TouchableOpacity disabled={busy} onPress={() => void press()} accessibilityRole="button" accessibilityLabel={label}>

@@ -16,6 +16,17 @@
 /** How long an install intent stays usable after the button is clicked. */
 export const GITHUB_INSTALL_INTENT_TTL_MS = 15 * 60 * 1000;
 
+/** The phone app's screen that finishes an install the app started. */
+export const GITHUB_INSTALL_APP_RETURN = "codecast://github-app";
+
+// An install ticket travels as a connector's installation id, marked so
+// `oauthConnectors.confirmConnection` can tell it from a connector's own row.
+const TICKET_PREFIX = "github-app:";
+export const githubInstallTicketId = (intentId: string): string => `${TICKET_PREFIX}${intentId}`;
+/** The intent an install ticket names, or null for a connector's id. */
+export const githubInstallTicketIntent = (id: string): string | null =>
+  id.startsWith(TICKET_PREFIX) ? id.slice(TICKET_PREFIX.length) : null;
+
 /** A fresh install nonce: 48 hex characters of CSPRNG output. */
 export function newGithubAppInstallNonce(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(24));

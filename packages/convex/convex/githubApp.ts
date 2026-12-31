@@ -18,7 +18,11 @@ import {
 } from "@codecast/shared/contracts";
 import { sha256Hex } from "./lib/hash";
 import { generateAppJWT, getInstallationToken } from "./lib/githubAppToken";
-import { GITHUB_API_BASE, installationScopeKey } from "./lib/githubInstallCallback";
+import {
+  checkInstallIntent, finishInstall, githubAppClient, installationScopeKey, installStarter,
+  readInstallTicket, reserveInstall, spendInstallIntent, type InstallStarter, type InstallTicket,
+} from "./lib/githubInstallCallback";
+import { GITHUB } from "./lib/githubRest";
 import { requireTeamAdmin, requireTeamMembership } from "./lib/access";
 
 /**
@@ -98,7 +102,7 @@ export const cacheToken = internalMutation({
  *  CLI reaches this flow, and a second URL builder is the drift that would let
  *  the two disagree about what a callback carries. */
 export const getInstallUrl = action({
-  args: { scope: v.optional(v.string()), api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")) },
+  args: { scope: v.optional(v.string()), api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), return_to: v.optional(v.literal("app")) },
   handler: async (ctx, args): Promise<{ ok: boolean; url?: string; error?: string }> => {
     const scope: AppConnectionScope = isAppConnectionScope(args.scope) ? args.scope : "team";
     const me: any = await ctx.runQuery(internal.oauthConnectors.resolveTeam, { api_token: args.api_token });
@@ -113,6 +117,7 @@ export const getInstallUrl = action({
       user_id: me.user_id,
       scope,
       team_id: scope === "team" ? teamId : undefined,
+      ...(args.return_to ? { return_to: args.return_to } : {}),
     });
     if (!intent.ok) return { ok: false, error: intent.error };
     return { ok: true, url: githubAppInstallUrlFor(process.env.GITHUB_APP_SLUG || "codecast-sh", nonce) };
@@ -125,6 +130,7 @@ export const createInstallIntent = internalMutation({
     user_id: v.id("users"),
     scope: v.union(v.literal("team"), v.literal("personal")),
     team_id: v.optional(v.id("teams")),
+    return_to: v.optional(v.literal("app")),
   },
   handler: async (ctx, args): Promise<{ ok: boolean; error?: string }> => {
     if ((args.scope === "team") !== !!args.team_id) {
@@ -135,12 +141,15 @@ export const createInstallIntent = internalMutation({
     if (args.team_id && !(await isTeamMember(ctx, args.user_id, args.team_id))) {
       return { ok: false, error: "Join or create a team first, or install the GitHub App for yourself" };
     }
+    // With the client pair set, the install is finished by the GitHub account linked to this person (readInstallIntent).
+    if (githubAppClient() && !(await ctx.db.get(args.user_id))?.github_id) return { ok: false, error: "not_linked" };
     const now = Date.now();
     await ctx.db.insert("github_app_install_intents", {
       nonce_hash: args.nonce_hash,
       user_id: args.user_id,
       scope: args.scope,
       team_id: args.team_id,
+      ...(args.return_to ? { return_to: args.return_to } : {}),
       created_at: now,
       expires_at: now + GITHUB_INSTALL_INTENT_TTL_MS,
     });
@@ -148,49 +157,32 @@ export const createInstallIntent = internalMutation({
   },
 });
 
-/** Spend an intent: single use, unexpired, and its authority still current.
- *  Consuming and checking happen in one mutation, so two callbacks racing the
- *  same nonce cannot both bind. */
-export const consumeInstallIntent = internalMutation({
-  args: { nonce_hash: v.string() },
-  handler: async (
-    ctx,
-    args,
-  ): Promise<
-    | { ok: true; user_id: Id<"users">; scope: AppConnectionScope; team_id?: Id<"teams">; created_at: number }
-    | { ok: false; error: string }
-  > => {
-    const intent = await ctx.db
-      .query("github_app_install_intents")
-      .withIndex("by_nonce_hash", (q) => q.eq("nonce_hash", args.nonce_hash))
-      .first();
-    if (!intent) return { ok: false, error: "unknown_intent" };
-    if (intent.consumed_at) return { ok: false, error: "intent_already_used" };
-    const now = Date.now();
-    if (now > intent.expires_at) {
-      await ctx.db.delete(intent._id);
-      return { ok: false, error: "intent_expired" };
-    }
-    await ctx.db.patch(intent._id, { consumed_at: now });
-    if (intent.scope === "team") {
-      if (!intent.team_id || !(await isTeamMember(ctx, intent.user_id, intent.team_id))) {
-        return { ok: false, error: "not_a_team_member" };
-      }
-    }
-    return { ok: true, user_id: intent.user_id, scope: intent.scope, team_id: intent.team_id, created_at: intent.created_at };
-  },
+export const readInstallIntent = internalMutation({
+  args: { nonce_hash: v.string(), installation_id: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<InstallStarter> => await installStarter(ctx, args),
 });
 
-/** The workspace an installation is already linked to, or null. */
-export const linkedInstallationScope = internalQuery({
-  args: { installation_id: v.number() },
-  handler: async (ctx, args): Promise<string | null> => {
-    const row = await ctx.db
-      .query("github_app_installations")
-      .withIndex("by_installation_id", (q) => q.eq("installation_id", args.installation_id))
-      .first();
-    return row ? installationScopeKey(row) : null;
-  },
+export const consumeInstallIntent = internalMutation({
+  args: { nonce_hash: v.string() },
+  handler: async (ctx, args) => await spendInstallIntent(ctx, args),
+});
+
+/** The steps of an install with no client pair (lib/githubInstallCallback.ts). */
+export const readTicketIntent = internalMutation({
+  args: { nonce_hash: v.string() },
+  handler: async (ctx, args) => await checkInstallIntent(ctx, args),
+});
+export const reserveInstallation = internalMutation({
+  args: { installation_id: v.number(), created_at: v.optional(v.number()), nonce_hash: v.optional(v.string()), ticket_hash: v.optional(v.string()) },
+  handler: async (ctx, args) => await reserveInstall(ctx, args),
+});
+export const installTicket = internalQuery({
+  args: { user_id: v.string(), intent_id: v.string(), ticket_hash: v.string() },
+  handler: async (ctx, args): Promise<InstallTicket> => await readInstallTicket(ctx, args),
+});
+export const finishTicketInstall = internalAction({
+  args: { user_id: v.string(), intent_id: v.string(), ticket_hash: v.string() },
+  handler: async (ctx, args): Promise<{ ok: boolean; error?: string }> => await finishInstall(ctx, args),
 });
 
 export const storeInstallation = internalMutation({
@@ -211,6 +203,8 @@ export const storeInstallation = internalMutation({
       full_name: v.string(),
     }))),
     installed_by_user_id: v.optional(v.id("users")),
+    /** The intent whose ticket finished this install, spent as the row is written. */
+    ticket_intent_id: v.optional(v.id("github_app_install_intents")),
   },
   handler: async (ctx, args) => {
     // The callback resolves the installer from a consumed install intent, so
@@ -239,6 +233,8 @@ export const storeInstallation = internalMutation({
     if (existing && installationScopeKey(existing) !== installationScopeKey(scope)) {
       throw new Error("Installation is already linked to another workspace");
     }
+
+    if (args.ticket_intent_id) await ctx.db.patch(args.ticket_intent_id, { ticket_hash: undefined });
 
     // `by_account_login` is the index every repository lookup splits its owner
     // into, so the login is stored in the canonical spelling.
@@ -665,7 +661,7 @@ async function fetchInstallationRepositories(token: string, findRepository?: str
   const repositories: InstallationRepository[] = [];
   for (let page = 1; findRepository || repositories.length < INSTALLATION_REPOS_CAP; page++) {
     const response = await fetch(
-      `${GITHUB_API_BASE}/installation/repositories?per_page=100&page=${page}`,
+      `${GITHUB}/installation/repositories?per_page=100&page=${page}`,
       {
         headers: {
           Authorization: `Bearer ${token}`,
@@ -697,7 +693,7 @@ export const fetchInstallationDetails = internalAction({
   handler: async (ctx, args): Promise<InstallationDetails> => {
     const jwt: string = await generateAppJWT();
     const response: Response = await fetch(
-      `${GITHUB_API_BASE}/app/installations/${args.installation_id}`,
+      `${GITHUB}/app/installations/${args.installation_id}`,
       {
         headers: {
           Authorization: `Bearer ${jwt}`,
