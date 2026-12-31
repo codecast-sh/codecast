@@ -13,6 +13,8 @@ import { DEPLOY_OUTPUT_TAIL_MAX } from "@codecast/shared/contracts/deploys";
 /** deploys.report's arguments for the exit form: the exit code and the tail of stdout and stderr. */
 export const exitReportArgs = { exited: v.optional(v.number()), output: v.optional(v.string()) };
 
+export const keptTail = (output: string): string => output.slice(-DEPLOY_OUTPUT_TAIL_MAX);
+
 /**
  * A non-zero exit fails a deploy still at requested, since no step ever started and nothing else will report it, in a
  * note naming the machine and the cause line the runner sent. A deploy a step already moved keeps its status and note
@@ -27,7 +29,7 @@ export async function reportExit(
   if (args.exited === undefined) throw new Error("A deploy report names a status, or the runner's exit");
   const now = Date.now();
   const patch: Partial<Doc<"deploys">> = { updated_at: now };
-  if (args.output !== undefined) patch.output_tail = args.output.slice(-DEPLOY_OUTPUT_TAIL_MAX);
+  if (args.output !== undefined) patch.output_tail = keptTail(args.output);
   if (args.exited !== 0 && d.status === "requested") {
     patch.status = "failed";
     patch.finished_at = now;
