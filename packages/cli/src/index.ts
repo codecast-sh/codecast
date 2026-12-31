@@ -22531,7 +22531,7 @@ workflow
     // A run placed here from another machine (cast flow run --device, workflow/placedChange.ts): its change comes by
     // origin, and its worktree and change.json are made in this machine's checkout before the runner reads them.
     if (!resume && run.placed_change) {
-      const { preparePlacedChange } = await import("./workflow/placedChange.js");
+      const { preparePlacedChange, runNameHere } = await import("./workflow/placedChange.js");
       const { lineRunDir } = await import("./workflow/runNames.js");
       // Bounded like `cast flow run`'s: a worktree acquire that never returns stops with what it was doing (ct-112040).
       const { acquireWithin } = await import("./flowAcquire.js");
@@ -22544,6 +22544,7 @@ workflow
         const hands = runHandsVia((route, body) => cliPost(route, body, { throwOnError: true }));
         // No task: this run is the task's live one. The checkout is the caller, so only run trees are ever released here.
         const { claimRunBranchVia } = await import("./workflow/runBranch.js");
+        run.placed_change.worktree = await runNameHere(projectPath, run.placed_change.worktree, run.placed_change.branch, castRun);
         const claim = (branch: string) => claimRunBranchVia(projectPath, run.placed_change.worktree, branch, { rewrites: false, cwd: projectPath }, (route, body) => cliPost(route, body));
         const change = await preparePlacedChange(projectPath, lineRunDir(projectPath, run.placed_change.worktree), run.placed_change, castRun, runId, { ref: run.change_short_id ?? run.task_short_id ?? undefined, hands, claim });
         console.log(`On ${change.branch} at ${change.tip.slice(0, 10)}, fetched from origin into worktree ${change.worktree}`);

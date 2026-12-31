@@ -58,6 +58,18 @@ export function frozenRuns(cwd: string): Array<{ name: string; change: FrozenCha
   }).sort((a, b) => (b.change.frozen_at ?? 0) - (a.change.frozen_at ?? 0));
 }
 
+/** `name`, then the names a run takes when an earlier one's worktree of that name must stay (placedChange.ts runNameHere). */
+export const nthRunName = (name: string, n: number): string => (n < 2 ? name : `${name}-${n}`);
+
+/** The numbered name (nthRunName) run `runId` took here in place of `name`: the directory that holds its checkpoint or its change. */
+function numberedRun(cwd: string, name: string, runId: string): string | undefined {
+  let dirs: string[] = [];
+  try { dirs = fs.readdirSync(lineRunsRoot(cwd)); } catch { return undefined; }
+  return dirs.filter((d) => d.startsWith(`${name}-`) && /^\d+$/.test(d.slice(name.length + 1)))
+    .find((d) => fs.existsSync(path.join(lineRunDir(cwd, d), checkpointOf(runId))) || readFrozenChange(lineRunDir(cwd, d))?.run === runId);
+}
+const checkpointOf = (runId: string) => path.join("runs", `${runId.replace(/[^\w-]/g, "")}.json`);
+
 export type NamedRun = { runId?: string; changeId?: string; taskId?: string; branch?: string; worktree?: string };
 
 /**
@@ -72,7 +84,7 @@ export function runDirName(cwd: string, graph: Pick<WorkflowGraph, "name">, run:
     : run.branch ? frozenRuns(cwd).filter((r) => r.change.branch === run.branch && (r.name === byTask || !!r.change.change)).map((r) => r.name) : [])];
   const names = [...frozen, ...(run.changeId ? [runNameOfBranch(run.branch), runSlug(graph, { change_id: run.changeId }, "run")] : []), byTask].filter((n): n is string => !!n);
   const has = (file: string) => names.find((n) => fs.existsSync(path.join(lineRunDir(cwd, n), file)));
-  const held = run.runId ? has(path.join("runs", `${run.runId.replace(/[^\w-]/g, "")}.json`)) : undefined;
+  const held = run.runId ? has(checkpointOf(run.runId)) ?? (run.worktree ? numberedRun(cwd, run.worktree, run.runId) : undefined) : undefined;
   return held ?? frozen[0] ?? names[0] ?? null;
 }
 

@@ -64,6 +64,16 @@ describe("runDirName", () => {
     // The branch a run made names it where nothing is frozen yet.
     expect(runDirName(checkout(), graph, { changeId: "chg-7", branch: "codecast/change-ct-9" })).toBe("change-ct-9");
   });
+
+  test("a run that took a numbered folder resumes there, by its checkpoint or the change it was given; another run does not", () => {
+    const cwd = checkout();
+    checkpoint(cwd, "change-ct-9", "run_1");
+    checkpoint(cwd, "change-ct-9-2", "run_2");
+    frozen(cwd, "change-ct-9-3", { run: "run_3" });
+    checkpoint(cwd, "change-ct-9-x", "run_4");
+    const at = (runId: string) => runDirName(cwd, graph, { runId, taskId: "ct-9", worktree: "change-ct-9" });
+    expect(["run_1", "run_2", "run_3", "run_4"].map(at)).toEqual(["change-ct-9", "change-ct-9-2", "change-ct-9-3", "change-ct-9"]);
+  });
 });
 
 test("the runs that froze a change, newest first, and the name an earlier run left a branch or the checkout", () => {
