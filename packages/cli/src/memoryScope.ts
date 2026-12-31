@@ -93,7 +93,7 @@ function settings(refuse: (message: string) => void = () => {}): Settings {
 export function configuredLimits(kind: Kind): Limits | undefined {
   if (process.platform !== "linux") return;
   // A shared process only leaves its caller's scope. It has no limit of its own.
-  if (kind === "shared") return /\/cast-(agent|ci)-[a-f0-9-]+\.scope$/.test(readKernelFile("/proc/self/cgroup")) ? { slice, total: 0, limit: 0 } : undefined;
+  if (kind === "shared") return /\/cast-(agent|ci|ship)-[a-f0-9-]+\.scope$/.test(readKernelFile("/proc/self/cgroup")) ? { slice, total: 0, limit: 0 } : undefined;
   let refused = "";
   const refuse = (message: string) => { refused ||= message; };
   const config = settings(refuse);
@@ -308,14 +308,21 @@ export const shipsAmongSessions = (cgroup: string, limitsOn: boolean) => !limits
  */
 export async function takeShipShare(pid = process.pid): Promise<boolean> {
   if (process.platform !== "linux" || !shipsAmongSessions(readKernelFile("/proc/" + pid + "/cgroup"), settings().enabled === true) || managerProblem()) return false;
+  return enterShipShare(pid);
+}
+
+export async function enterShipShare(pid: number): Promise<boolean> {
   const unit = "cast-ship-" + randomUUID() + ".scope";
   const attached = () => readKernelFile("/proc/" + pid + "/cgroup").endsWith("/" + unit);
   try {
     if (!fs.existsSync(base + shipSlice)) await transient(shipSlice, [["CPUWeight", "t", "1000"]]).catch((e) => { if (!fs.existsSync(base + shipSlice)) throw e; });
-    await transient(unit, [["PIDs", "au", "1", String(pid)], ["Slice", "s", shipSlice]]);
-    return await waitForScope(attached);
+    // As in the daemon's group: a child killed for memory fails its step, and the deploy or the landing lives to say so.
+    await transient(unit, [["PIDs", "au", "1", String(pid)], ["Slice", "s", shipSlice], ["OOMPolicy", "s", "continue"]])
+      // A timed-out bus client can leave a job running in the manager.
+      .catch((error) => { if (!error.killed) throw error; });
+    if (!await waitForScope(attached)) throw new Error("scope did not attach");
+    return true;
   } catch (error) {
-    if (attached()) return true;
     warn("Shipping with the sessions' share of the CPU. " + String(error).trim().split("\n").at(-1));
     return false;
   }
