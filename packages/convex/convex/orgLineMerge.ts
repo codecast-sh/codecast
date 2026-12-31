@@ -37,7 +37,7 @@ import { changeEnforced } from "./lib/changeLock";
 import { mayLand } from "./lib/changeGate";
 import { headOfRun, rebasePath, shipCovers, type RebaseLink, type Shown } from "./lib/shipCover";
 import { pullOfRun } from "./lib/codeChangePull";
-import { isOn } from "./lib/codeChangeWrite";
+import { mints } from "./lib/codeChangeWrite";
 import { changeRefusal } from "./lib/codeChangeRead";
 import { reportRefusal } from "./lib/runChange";
 import { taskStillOf } from "./lib/changeTasks";
@@ -446,7 +446,7 @@ async function requireWorksOn(ctx: any, userId: Id<"users">, repository: string)
 /** A run whose reports never said its repository is in the one it landed or opened its pull request in. Its branch means something only now, so it is asked about as if first said (changes.md CH7). */
 async function sayRepository(ctx: any, run: any, repository: string, now: number): Promise<void> {
   // While nothing is recorded a run is left as it was before changes (rule 1).
-  if (run.repository || !(run.change_id || (await isOn(ctx, "change_minting")))) return;
+  if (run.repository || !(run.change_id || (await mints(ctx, repository)))) return;
   const placed = { ...run, repository: normalizeRepository(repository) };
   const refused = run.branch ? await reportRefusal(ctx, { ...placed, branch: undefined }, run.branch, now) : null;
   if (refused) throw changeRefusal("CONFLICT", refused);

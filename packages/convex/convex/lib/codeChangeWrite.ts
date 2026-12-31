@@ -34,7 +34,11 @@ const WRITER_PATHS = 200;
 const WRITERS_MAX = 100;
 /** How many of a session's or a checkout's newest changes are read to find the open one. */
 const LOOK_BACK = 50;
-export const isOn = async (ctx: Ctx, key: string) => (await getSystemConfig(ctx, key)) === "on";
+/** Whether a new change of this repository gets a record: `change_minting` is "on" for every one, or names the ones it is on for (changes.md CH15). */
+export const mints = async (ctx: Ctx, repository: string | null | undefined): Promise<boolean> => {
+  const value = await getSystemConfig(ctx, "change_minting");
+  return value === "on" || (!!value && !!repository && value.split(",").includes(normalizeRepository(repository)));
+};
 const same = (a: unknown, b: unknown) => String(a ?? "") === String(b ?? "");
 
 /** Have a task look again at whether its changes finished it (lib/taskChanges). Its own transaction: the task's writers load modules that every list of changes would then load too. */
@@ -305,7 +309,7 @@ function wordsFor(args: ResolveChangeArgs, who: Caller, pull: Pull | null): Para
 
 /** Make the change of a start that found none. Refused in the words a start goes on without one for: while changes are not being recorded, and for a person outside the team that follows the repository (rule 3). */
 export async function makeChange(ctx: Ctx, userId: Id<"users">, args: ResolveChangeArgs, who: Caller & { workspace: string }, pull: Pull | null, now: number): Promise<CodeChange> {
-  if (!(await isOn(ctx, "change_minting"))) throw changeRefusal("CONFLICT", NOT_RECORDED);
+  if (!(await mints(ctx, who.repository))) throw changeRefusal("CONFLICT", NOT_RECORDED);
   const team = who.repository ? await resolveTeamForRepository(ctx, who.repository) : null;
   if (team && !(await isTeamMember(ctx, userId, team))) throw changeRefusal("CONFLICT", `${NOT_RECORDED} for people outside the team that follows ${who.repository}`);
   if (who.crosses) throw changeRefusal("CONFLICT", who.crosses);
@@ -349,7 +353,7 @@ export async function resolveChange(ctx: Ctx, userId: Id<"users">, args: Resolve
   } catch (error) {
     // While nothing is recorded, only a change that is there can refuse a start that names none (rule 1).
     const code = (error as any)?.data?.code;
-    if (args.change || !code || code === "CONFLICT" || (await isOn(ctx, "change_minting"))) throw error;
+    if (args.change || !code || code === "CONFLICT" || (await mints(ctx, args.repository))) throw error;
     throw changeRefusal("CONFLICT", NOT_RECORDED);
   }
 }

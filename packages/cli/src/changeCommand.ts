@@ -194,9 +194,10 @@ export function registerChangeCommand(program: Command, group: GroupDeps): void 
   // Platform staff's, for every team at once, so help does not list it (CH15).
   change.command("switch <which> <state>", { hidden: true })
     .description("Platform staff: record changes (minting), or have Land refuse a head no review covers (enforce), on or off")
-    .action(verb(async (which: string, state: string) => {
+    .option("--repo <owner/name>", "Record changes in this repository alone (repeat it for more)", (r: string, all: string[] = []) => [...all, r])
+    .action(verb(async (which: string, state: string, o: { repo?: string[] }) => {
       if (!["minting", "enforce"].includes(which) || !["on", "off"].includes(state)) throw new Error("Say which and how: cast change switch minting|enforce on|off");
-      const r = await post("switch", { which, on: state === "on" });
-      ok(`${r.which} is ${r.on ? "on" : "off"}`);
+      const r = await post("switch", { which, on: state === "on", ...(o.repo ? { repositories: o.repo } : {}) });
+      ok(`${r.which} is ${r.on ? "on" : "off"}${r.repositories ? ` for ${r.repositories.join(", ")}` : ""}`);
     }));
 }
