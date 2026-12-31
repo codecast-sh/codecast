@@ -44,6 +44,7 @@ const { createRoot } = await import("react-dom/client");
 const { PublishedPageEmbed } = await import("../PublishedPageEmbed");
 const { FrameBackend } = await import("../browser/backends/FrameBackend");
 const { useInboxStore } = await import("../../store/inboxStore");
+const { confirmPages } = await import("../../lib/pageConfirmed");
 const { canvasPageUrl } = await import("../../lib/publishedPageUrls");
 
 afterAll(async () => {
@@ -56,7 +57,10 @@ afterAll(async () => {
 const seed = (slug: string, more = {}) => useInboxStore.setState({
   pageEmbeds: { ...(useInboxStore.getState() as any).pageEmbeds, [slug]: { _id: slug, slug, gated: false, title: "A page", version: 2, ...more } },
 } as any);
-const keep = (slug: string) => kept.set(canvasPageUrl(slug, 2), `<html><head>${PAGE_KEEPS_META}</head><body>local</body></html>`);
+const keep = (slug: string, confirmed = true) => {
+  if (confirmed) confirmPages([{ slug, gated: false, version: 2 }]);
+  kept.set(canvasPageUrl(slug, 2), `<html><head>${PAGE_KEEPS_META}</head><body>local</body></html>`);
+};
 
 async function mount(node: React.ReactNode) {
   const container = document.createElement("div");
@@ -83,6 +87,7 @@ test("an embed draws the kept body at its address, sandboxed", async () => {
 
 test("a page not kept is framed where it is served", async () => {
   seed("Miss12345678");
+  confirmPages([{ slug: "Miss12345678", gated: false, version: 2 }]);
   const m = await mount(<PublishedPageEmbed slug="Miss12345678" />);
   expect(m.frame()!.hasAttribute("srcdoc")).toBe(false);
   expect(m.frame()!.getAttribute("src")).toContain("Miss12345678");
@@ -106,4 +111,33 @@ test("a page that closed is never drawn from what was kept", async () => {
   const m = await mount(<>{pane("Shut12345678")}<PublishedPageEmbed slug="Shut12345678" /></>);
   expect(m.frame()!.hasAttribute("srcdoc")).toBe(false);
   await m.unmount();
+});
+
+test("a row left on disk is not the server's word: unconfirmed, the page is framed where it is served", async () => {
+  seed("Disk12345678");
+  keep("Disk12345678", false);
+  const m = await mount(<PublishedPageEmbed slug="Disk12345678" />);
+  expect(m.frame()).toBeNull();
+  await act(() => Bun.sleep(900));
+  expect(m.frame()!.hasAttribute("srcdoc")).toBe(false);
+  await m.unmount();
+});
+
+test("a kept embed shows neither the codecast bar nor its button", async () => {
+  const { brandArtifactHtml } = await import("@codecast/convex/convex/artifactPages");
+  const html = brandArtifactHtml("<html><head></head><body>x</body></html>", {
+    title: "T", updatedAt: 1, shareUrl: "https://codecast.sh/a/Embd12345678", version: 1, currentVersion: 1, slug: "Embd12345678",
+  } as any);
+  const run = (head: string) => {
+    const host = new JSDOM("<iframe></iframe>", { runScripts: "dangerously", pretendToBeVisual: true });
+    const doc = host.window.document.querySelector("iframe")!.contentDocument!;
+    doc.open();
+    doc.write(html.replace("<head>", `<head>${head}`));
+    doc.close();
+    const shown = !doc.documentElement.classList.contains("__cc_embed");
+    host.window.close();
+    return shown;
+  };
+  expect(run('<base data-codecast-kept href="https://a.codecast.sh/cli/a/Embd12345678?theme=dark&embed=1&r=v1">')).toBe(false);
+  expect(run('<base data-codecast-kept href="https://a.codecast.sh/cli/a/Embd12345678?r=v1">')).toBe(true);
 });

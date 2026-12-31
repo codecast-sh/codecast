@@ -9,6 +9,7 @@ import { applyCollectionFeed } from "./useSyncCollection";
 import { usePageEmbedFeed, type PageInfo } from "./usePageInfo";
 import { makeCollectionSig } from "../store/wakeSig";
 import { whenInputQuiet } from "../lib/inputQuiet";
+import { shareConfirmed } from "../lib/pageConfirmed";
 import { pageKeeper } from "../lib/pageBodies";
 import { pageSessions, warmGalleries } from "../lib/pageWarm";
 
@@ -32,6 +33,10 @@ function WarmPages({ viewer }: { viewer: string }) {
       row => applyCollectionFeed("conversationPages", [row]),
     );
     const documents = pageKeeper();
+    let open: string[] = [];
+    // Only while connected: offline, what this window holds as open is no longer the server's word.
+    const share = () => { if (convex.connectionState().isWebSocketConnected) shareConfirmed(open); };
+    const sharing = setInterval(share, 60_000);
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let cancel: (() => void) | undefined;
     function refresh() {
@@ -52,6 +57,8 @@ function WarmPages({ viewer }: { viewer: string }) {
       for (let i = 0; i < all.length; i += 50) next.push(all.slice(i, i + 50).join(","));
       setGroups(old => old.length === next.length && old.every((g, i) => g === next[i]) ? old : next);
       const pages = all.map(slug => (st as any).pageEmbeds?.[slug] as PageInfo | undefined).filter((p): p is PageInfo => !!p);
+      open = all;
+      share();
       void documents.update(pages);
     }
     function schedule() {
@@ -68,6 +75,7 @@ function WarmPages({ viewer }: { viewer: string }) {
     schedule();
     return () => {
       clearInterval(renew);
+      clearInterval(sharing);
       documents.stop();
       queue.stop();
       unsubscribe();

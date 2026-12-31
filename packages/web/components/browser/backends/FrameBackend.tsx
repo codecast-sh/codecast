@@ -52,13 +52,11 @@ import { openIn } from "../../../lib/openIntent";
 import { useInboxStore } from "../../../store/inboxStore";
 import { usePageBody } from "../../../hooks/usePageBody";
 import { usePageEmbedFeed, type PageInfo } from "../../../hooks/usePageInfo";
-import { keepableVersion, keptDocument } from "../../../lib/pageBodies";
+import { KEPT_PAGE_SANDBOX, keptDocument } from "../../../lib/pageBodies";
+import { keepableVersion } from "../../../lib/pageConfirmed";
 import { canvasPageAt } from "../../../lib/publishedPageUrls";
 import type { BackendProps } from "./types";
 
-// The page's own sandbox, as its response declares it. Never allow-same-origin: a kept page is drawn as srcdoc, whose
-// origin would then be codecast itself.
-const KEPT_PAGE_SANDBOX = "allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads allow-pointer-lock";
 
 /** How often a pane with nothing behind it asks again. A dev server that is
  *  down is usually a dev server about to come up, and the pane should flip to
@@ -80,7 +78,7 @@ function PageRowFeed({ slug }: { slug: string }) {
 
 export function FrameBackend({ source, reloadToken, onTitle, onUrl, onState }: BackendProps) {
   const url = source.kind === "url" ? source.url : "";
-  // A published page kept on this machine draws from its body while its live row says it is open.
+  // A published page kept on this machine draws from its body while the server says it is open.
   const page = useMemo(() => canvasPageAt(url), [url]);
   const open = useInboxStore((s) => !!page && keepableVersion((s as any).pageEmbeds?.[page.slug] as PageInfo | undefined) === page.version);
   const kept = usePageBody(page?.slug ?? "", open ? page!.version : undefined);

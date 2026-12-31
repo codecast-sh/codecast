@@ -2,6 +2,7 @@ import { useInboxStore } from "../store/inboxStore";
 import { useCallback } from "react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { applyCollectionFeed, useFeederError } from "./useSyncCollection";
+import { confirmPages } from "../lib/pageConfirmed";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useConvexSync } from "./useConvexSync";
 
@@ -45,6 +46,7 @@ const selectRows = (rows: any) => (Array.isArray(rows) ? rows.map((r) => ({ ...r
 // still drop out of the warm set, and a deletion applies in either context.
 export function applyPageInfo(rows: Omit<PageInfo, "_id">[], scope?: "publicOnly") {
   if (!Array.isArray(rows)) return;
+  confirmPages(rows);
   const stored = (useInboxStore.getState() as any).pageEmbeds;
   const selected = scope === "publicOnly" ? rows.flatMap(row => {
     if (!row.gated) return [row];
