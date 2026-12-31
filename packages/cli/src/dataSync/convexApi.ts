@@ -15,11 +15,14 @@ export function convexDataSyncApi(o: { convexUrl: string; apiToken: string; devi
   const mutate = (name: string, args: Record<string, unknown>) => (client as any).mutation(name, { ...auth, ...args }, { skipQueue: true });
   const query = (name: string, args: Record<string, unknown>) => (client as any).query(name, { ...auth, ...args });
   return {
+    device: o.deviceId,
     async declareFolders(folders) { await mutate("dataSync:declareFolders", { folders }); },
     folders: () => query("dataSync:folders", {}),
-    changes: (since) => query("dataSync:changes", { since }),
+    // level and the fields beside it go only to a server that named the switch, so an older one never sees them.
+    changes: (since, level) => query("dataSync:changes", { since, ...(level === undefined ? {} : { level }) }),
+    catchUp: (cursor) => query("dataSync:catchUp", { device_id: o.deviceId, cursor }),
     knownContents: (shas) => (shas.length ? query("dataSync:knownContents", { shas }) : Promise.resolve([])),
-    commit: (changes) => mutate("dataSync:commit", { device_id: o.deviceId, changes }),
+    commit: (changes, at) => mutate("dataSync:commit", { device_id: o.deviceId, changes, ...at }),
     holdState: () => query("dataSync:holdState", {}),
     heldTotals: () => query("dataSync:heldTotals", {}),
     heldPage: (cursor) => query("dataSync:heldChanges", { cursor }),
