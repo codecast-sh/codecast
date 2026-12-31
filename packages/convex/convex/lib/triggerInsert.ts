@@ -17,7 +17,7 @@ import { type RoleEventSpec, findRoleEventTrigger } from "./orgRoutine";
 import { createDataContext } from "../data";
 import { triggerSourceName } from "./ingestScope";
 import { canAccessChannel } from "../chatAccess";
-import { pinsOf, refusePinInSession, refuseTaskAgentFor } from "./agentTaskPins";
+import { type PinArgs, pinsOf, refusePinInSession, refuseTaskAgentFor, withProfileField } from "./agentTaskPins";
 
 export const DEFAULT_MAX_RETRIES = 3;
 
@@ -50,7 +50,7 @@ export async function hostedThreadRefusal(ctx: TaskCtx, routine: HostedThreads &
   return hostedOwnerRefusal(ctx, routine.user_id, [routine.created_by_conversation_id]);
 }
 
-export interface NewTaskArgs {
+export interface NewTaskArgs extends PinArgs {
   title: string;
   prompt: string;
   context_summary?: string;
@@ -62,9 +62,7 @@ export interface NewTaskArgs {
   agent_type?: string;
   model?: string;
   agent_definition?: string;
-  /** The saved Claude account or provider profile a spawned run launches on (agentTaskPins). */
-  cc_account?: string;
-  claude_profile?: string;
+  /** The saved Claude account or the profile (of the client the run is) a spawned run launches on (agentTaskPins). */
   created_device_id?: string;
   schedule_type: "once" | "recurring" | "event";
   run_at?: number;
@@ -102,7 +100,8 @@ export function assertWatchFits(task: Pick<NewTaskArgs, "watch" | "schedule_type
   if (task.project_id && !task.project_spawn) throw new Error("A project watch needs --spawn to run its precheck.");
 }
 
-export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTaskArgs, opts: { plain?: boolean } = {}) {
+export async function insertTask(ctx: TaskCtx, userId: Id<"users">, given: NewTaskArgs, opts: { plain?: boolean } = {}) {
+  const args: NewTaskArgs = await withProfileField(ctx, userId, given); // `--profile`: the profile of the client the run is
   // Every row any writer inserts passes the one check a client's limits are held to: the one stored Codex run that keeps
   // going unfenced (agent_type exactly "codex", mode propose) is never one made from here on.
   await refuseTaskAgentFor(ctx, userId, args, opts.plain);

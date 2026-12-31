@@ -1,4 +1,5 @@
 import { createContext, useMemo } from "react";
+import { untilSig } from "@codecast/shared/contracts/decisionUntil";
 import { useTrackedStore, sessionsWakeSig, filterInboxScope, resolveInboxArrange, pendingSendIdsOf, type SessionDecisionItem } from "../store/inboxStore";
 import { arrangeRows, type InboxArrange } from "../store/inboxArrange";
 import { priorityOrderSig, priorityPlaceReader, sortQueueByPriority } from "../store/priorityOrder";
@@ -20,7 +21,7 @@ import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 // branches on, nothing that churns. Rows only change on ask/answer, so this
 // is cheap, but it keeps the queue from re-rendering on unrelated store work.
 const decisionsWakeSig = makeCollectionSig<any>(
-  (d) => `${d._id}:${d.status}:${d.blocking}:${d.stack_id ?? ""}:${d.created_at}:${d.updated_at ?? 0}:${d.options?.length ?? 0}`
+  (d) => `${d._id}:${d.status}:${d.blocking}:${d.stack_id ?? ""}:${d.created_at}:${d.updated_at ?? 0}:${d.options?.length ?? 0}:${untilSig(d.until)}`
 );
 
 // listMessages pages newest-first; every other caller works oldest-first.
@@ -265,7 +266,7 @@ export function usePendingDecisionItems(conversationId: string | null | undefine
       if (!conversationId) return "";
       let sig = "";
       for (const d of sessionAskRows(st.sessionDecisions, conversationId)) {
-        if (d.status === "pending") sig += `${d._id}:${d.created_at}:${d.updated_at ?? 0}|`;
+        if (d.status === "pending") sig += `${d._id}:${d.created_at}:${d.updated_at ?? 0}:${untilSig(d.until)}|`;
       }
       return sig;
     },

@@ -8,6 +8,7 @@
 // queue, inbox, ladder or notification sees it, and a gate that adopted it
 // stays paused. A content edit is a new version that is read again. The
 // readers' mutations and the delivery a pass releases are decisionReaders.ts.
+import { nextUntil, untilReworded, type UntilInput } from "@codecast/shared/contracts/decisionUntil";
 import { v } from "convex/values";
 import { READER_ANGLES } from "@codecast/shared/contracts/cardReaderBrief";
 import { cardNeedsReaders } from "@codecast/shared/contracts/decisionChecking";
@@ -26,7 +27,10 @@ export type ReaderVerdict = (typeof READER_VERDICTS)[number];
  *  it passes, computed when it was asked. read_rescue is what the sweep did about a read of this version that stalled
  *  (cardRescue.ts): the times it started readers, and the owner it last told. unpassed marks a card shown to its people
  *  without its readers' pass. closed_pages are the open pages this card closed when it took them up, and whether its
- *  session was told (lib/cardPageClose.ts). */
+ *  session was told (lib/cardPageClose.ts). read_limit_day is the UTC day its asker and lead were last told that a daily
+ *  limit holds its readers back; an edit keeps it, so they hear it once a day. read_waits_until is when that limit resets,
+ *  while the card really waits for it, and 0 once it no longer does: a value, since a client's merge keeps a key that
+ *  went away. */
 export const cardReadFields = {
   check_version: v.optional(v.number()),
   check_round: v.optional(v.number()),
@@ -40,9 +44,14 @@ export const cardReadFields = {
     started_at: v.optional(v.number()),
     told: v.optional(v.object({ to: v.union(v.literal("asker"), v.literal("holder"), v.literal("role")), id: v.string(), at: v.number() })),
   })),
+  read_limit_day: v.optional(v.string()),
+  read_waits_until: v.optional(v.number()),
   unpassed: v.optional(v.object({ why: v.union(v.literal("unread"), v.literal("refused")), at: v.number() })),
   closed_pages: v.optional(v.array(v.object({ slug: v.string(), told: v.boolean() }))),
 };
+
+/** The patch that takes "waiting for the daily limit" off a card, empty when it is not on it. */
+export const limitWaitOver = (row: Pick<DecisionRow, "read_waits_until">) => (row.read_waits_until ? { read_waits_until: 0 } : {});
 
 export type HeldDelivery = NonNullable<DecisionRow["held_delivery"]>;
 
@@ -128,6 +137,7 @@ export function nextReadFields(row: DecisionRow, reply: string | undefined) {
     prior_checks: (row.checks ?? []).map((c) => ({ angle: c.angle, verdict: c.verdict, findings: c.findings, version: row.check_version ?? 0 })),
     check_reply: reply?.trim() || undefined,
     read_rescue: undefined,
+    ...limitWaitOver(row),
     unpassed: undefined,
   };
 }
@@ -138,11 +148,12 @@ export function nextReadFields(row: DecisionRow, reply: string | undefined) {
  *  the editing cast starts readers (`check`). */
 export function rereadOnEdit(
   row: DecisionRow,
-  args: { question?: string; options?: unknown; context_md?: string; report_slug?: string; card?: unknown; kind?: string; form?: unknown; doc_md?: string; check_reply?: string; check?: boolean },
+  args: { question?: string; options?: unknown; context_md?: string; report_slug?: string; card?: unknown; kind?: string; form?: unknown; doc_md?: string; until?: UntilInput | null; check_reply?: string; check?: boolean },
 ) {
   const same = (a: unknown, b: unknown) => a === undefined || JSON.stringify(a) === JSON.stringify(b);
   const reworded = !same(args.question, row.question) || !same(args.options, row.options) || !same(args.context_md, row.context_md)
-    || !same(args.report_slug, row.report_slug) || !same(args.card, row.card) || !same(args.kind, row.kind ?? "single") || !same(args.form, row.form) || args.doc_md !== undefined;
+    || !same(args.report_slug, row.report_slug) || !same(args.card, row.card) || !same(args.kind, row.kind ?? "single") || !same(args.form, row.form) || args.doc_md !== undefined
+    || untilReworded(row.until, nextUntil(row.until, args.until)); // moving the time alone keeps the card where it is
   const read = row.check_version !== undefined || readCheckApplies({ check: args.check, report_slug: args.report_slug ?? row.report_slug, run: !!row.run, trial: row.trial });
   const reread = read && (reworded || args.check_reply !== undefined);
   const fields = reread

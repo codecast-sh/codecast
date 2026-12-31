@@ -20,9 +20,9 @@ import { v } from "convex/values";
 import { QUEUE_RESOLVED_WINDOW_MS } from "@codecast/shared/contracts/answeredWindow";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
-import { canAccessConversation, canAccessTask, computeWorkspaceKey, makePermanent } from "./lib/access";
+import { canAccessConversation, canAccessTask, makePermanent } from "./lib/access";
 import { decisionOrigin, newOriginMemo, type OriginMemo } from "./lib/decisionOrigin";
-import { isTeamMember, teamVisibleConvTeam } from "./privacy";
+import { isTeamMember } from "./privacy";
 import { withDecisionFacts } from "./lib/decisionRowFacts";
 import { decisionTeamOf } from "./lib/decisionTeam";
 import { formatSessionMessage, pickAnsweredDecision, formatDecisionAnswer, decisionAnswerClientId, answerOpenToChange, isHostedAgentType, isClosedSession } from "@codecast/shared/contracts";
@@ -45,7 +45,7 @@ import { ciEditStamp } from "./lib/ciApproval";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
 import { pendingQueueDecisions, syncDecisionInbox, viewerPark } from "./lib/decisionInbox";
 import { clearReexplains, viewerReexplain } from "./decisionReexplain";
-import { readDecisionDoc, shownDecisionDoc } from "./lib/limitedDoc";
+import { shownDecisionDoc } from "./lib/limitedDoc";
 import { withParks } from "./lib/decisionParkView";
 import { cliRowShape } from "./lib/decisionCliRow";
 import { answerBubbleShape } from "./lib/decisionAnswerBubble";
@@ -78,6 +78,10 @@ import { RUN_OPTION, RUN_OPTIONS, parseRunCommand } from "@codecast/shared/contr
 import { proposalAnswersError } from "@codecast/shared/contracts/expectations";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
 import { invalidImpact } from "@codecast/shared/contracts/decisionImpact";
+import { invalidUntil, nextUntil, reaskedUntil, type UntilInput } from "@codecast/shared/contracts/decisionUntil";
+import { tellSooner, untilInput } from "./lib/cardUntil";
+import { retireUntilWake } from "./lib/cardUntilDelivery";
+import { upsertDecisionDoc } from "./lib/decisionDoc";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { reopenTaskWaits, scheduleDecisionSettle } from "./taskWaits";
 import { settlePersonWaitCard } from "./lib/personWait";
@@ -908,6 +912,7 @@ async function settleGateRun(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: A
 // web's generic dispatch patch (settleClientResolution), so the two paths
 // cannot drift. Returns whether a run consumed the answer as its open gate.
 async function settleResolution(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: AnsweredBy, now: number): Promise<boolean> {
+  await retireUntilWake(ctx, row);
   await setInboxStatus(ctx, row._id, "done");
   await stopSparedReaders(ctx, row);
   await scoreOverride(ctx, row, verdict, by, now);
@@ -1148,6 +1153,7 @@ export type AskArgs = {
   /** How much getting it answered matters, 1-5, and the one-line why (shared/contracts/decisionImpact.ts). */
   impact?: number;
   impact_reason?: string;
+  until?: UntilInput;
   kind?: DecisionKind;
   category?: string;
   doc_md?: string;
@@ -1177,45 +1183,13 @@ export type AskArgs = {
 };
 
 // The ask, as a plain function so tests drive it against the fake db.
-// The decision's long body as a docs row. A re-ask of an open question
-// updates the row it already has instead of orphaning a new one, unless that
-// one is limited and not open to whoever writes: they get one of their own.
-async function upsertDecisionDoc(
-  ctx: Ctx,
-  writer: Id<"users">,
-  conversation: any,
-  question: string,
-  doc_md: string,
-  now: number,
-  existingDocId?: Id<"docs">,
-): Promise<Id<"docs">> {
-  const existing = await readDecisionDoc(ctx, { doc_id: existingDocId }, writer);
-  if (existing.state === "open") {
-    await ctx.db.patch(existing.doc._id, { title: question, content: doc_md, updated_at: now });
-    return existing.doc._id;
-  }
-  return ctx.db.insert("docs", {
-    user_id: conversation.user_id,
-    team_id: teamVisibleConvTeam(conversation),
-    workspace: computeWorkspaceKey({ user_id: conversation.user_id } as any, conversation as any),
-    title: question,
-    content: doc_md,
-    doc_type: "decision",
-    source: "agent",
-    conversation_id: conversation._id,
-    project_path: conversation.project_path,
-    created_at: now,
-    updated_at: now,
-  });
-}
-
 export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: AskArgs): Promise<any> {
   // A run request is always the same card: the command, Run or Don't run.
   const parsedRun = args.run !== undefined ? parseRunCommand(args.run) : null;
   if (parsedRun && "error" in parsedRun) return { error: parsedRun.error };
   if (parsedRun) args = { ...args, options: RUN_OPTIONS.map((o) => ({ ...o })), kind: "single", form: undefined, default_option: undefined, blocking: true };
   const kind: DecisionKind = args.kind ?? "single";
-  const shapeError = validateShape(kind, args) ?? invalidImpact(args.impact) ?? (await missingOptionPage(ctx, args.options));
+  const shapeError = validateShape(kind, args) ?? invalidImpact(args.impact) ?? invalidUntil(args.until, Date.now()) ?? (await missingOptionPage(ctx, args.options));
   if (shapeError) return { error: shapeError };
 
   const asking = await writingSessionOfRef(ctx, args.session_id, auth.userId);
@@ -1312,6 +1286,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   // Held for its readers: a card asked with them, or a re-ask of a card already in their hands or read before.
   const checked = readCheckApplies({ check: args.check || existing?.check_version !== undefined, report_slug: args.report_slug, run: !!parsedRun, trial: !!trialProject }) || existing?.status === "checking";
   if (existing) {
+    await retireUntilWake(ctx, existing);
     // A question a person gave to a teammate or escalated (decisionHandoff.ts) stays theirs when it is asked again.
     const given = existing.passed_to?.kind === "user" ? existing.asked_user_ids ?? [existing.passed_to.id as Id<"users">] : null;
     // The re-ask lands on the open row: text, category and task move with it,
@@ -1337,6 +1312,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       default_option: args.default_option,
       impact: args.impact ?? existing.impact,
       impact_reason: args.impact !== undefined ? args.impact_reason : existing.impact_reason,
+      until: reaskedUntil(existing.until, args.until, now),
       kind,
       category,
       category_proposed: args.category,
@@ -1361,6 +1337,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     if (!checked && queue && area.newOwner && updated) await noticeAreaOwner(ctx, area.newOwner, updated, conversation.user_id);
     if (updated) await refreshHolder(ctx, updated, now);
     if (!checked) await escalateIfWaitedOn(ctx, existing._id, now);
+    await tellSooner(ctx, existing, now);
     return {
       id: existing._id,
       short_id: existing.short_id,
@@ -1407,7 +1384,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     silent: args.silent || undefined,
     ...(trialProject ? { trial: true } : {}),
     default_option: args.default_option,
-    ...(args.impact !== undefined ? { impact: args.impact, impact_reason: args.impact_reason } : {}),
+    ...(args.impact !== undefined ? { impact: args.impact, impact_reason: args.impact_reason } : {}), until: nextUntil(undefined, args.until),
     status: checked ? "checking" : "pending",
     ...(checked ? { check_version: 1, readers: [], checks: [] } : {}),
     task_id: task?._id,
@@ -1477,6 +1454,7 @@ export const ask = mutation({
     default_option: v.optional(v.number()),
     impact: v.optional(v.number()),
     impact_reason: v.optional(v.string()),
+    until: v.optional(untilInput),
     kind: v.optional(kindValidator),
     category: v.optional(v.string()),
     doc_md: v.optional(v.string()),
@@ -1546,6 +1524,7 @@ export const edit = mutation({
     category: v.optional(v.string()),
     impact: v.optional(v.number()),
     impact_reason: v.optional(v.string()),
+    until: v.optional(v.union(v.null(), untilInput)), // null takes it off
     // `cast decide edit --reply -`: the presenter's answer to the last readers' findings, handed to the next ones.
     check_reply: v.optional(v.string()),
     // The editor starts the card's readers when the edit needs them, as for `ask`.
@@ -1576,7 +1555,7 @@ export const edit = mutation({
     const kind = (args.kind ?? row.kind ?? "single") as DecisionKind;
     const form = args.form ?? row.form;
     let defaultOption = args.clear_default ? undefined : args.default_option ?? row.default_option;
-    const shapeError = validateShape(kind, { question, options, default_option: defaultOption, form, card: args.card }) ?? invalidImpact(args.impact) ?? (await missingOptionPage(ctx, options));
+    const shapeError = validateShape(kind, { question, options, default_option: defaultOption, form, card: args.card }) ?? invalidImpact(args.impact) ?? invalidUntil(args.until, now) ?? (await missingOptionPage(ctx, options));
     if (shapeError) return { error: shapeError };
     // A proposal's decision keeps answers that can settle it (expectationsApply.proposalToAsk).
     if (args.options && (await ctx.db.query("expectation_proposals").withIndex("by_decision", (q: any) => q.eq("decision_id", row._id)).first())) {
@@ -1603,7 +1582,8 @@ export const edit = mutation({
     if (trialProject) await gateTrialPages(ctx, trialProject, [args.report_slug ?? row.report_slug, ...options.map((o) => o.page_slug)], now);
     const followed = await followOptions(ctx, row, options, now);
     // A read card whose words change, or whose presenter answers its readers, is a new version read again (rereadOnEdit).
-    const { reread, fields: readFields } = rereadOnEdit(row, args);
+    const { reread, fields: readFields } = rereadOnEdit(row, args), until = nextUntil(row.until, args.until);
+    if (row.until?.sent && until?.at !== row.until.at) await retireUntilWake(ctx, row);
     // Readers' rewrites (decisionReexplain.ts) were of the old question, options or words.
     if (args.context_md !== undefined || args.question !== undefined || args.options !== undefined) await clearReexplains(ctx, row._id);
     await ctx.db.patch(row._id, {
@@ -1622,6 +1602,7 @@ export const edit = mutation({
       category_proposed: proposed,
       // A new score replaces the old one and its why; a why alone rewrites only the why.
       ...(args.impact !== undefined ? { impact: args.impact, impact_reason: args.impact_reason } : args.impact_reason !== undefined ? { impact_reason: args.impact_reason } : {}),
+      until,
       ...(docId ? { doc_id: docId } : {}),
       ...(task ? { task_id: task._id, station: args.station ?? task.status_id ?? task.status } : args.station ? { station: args.station } : {}),
       ...joined,
@@ -1634,6 +1615,7 @@ export const edit = mutation({
       const updated = await ctx.db.get(row._id);
       if (updated) await refreshHolder(ctx, updated, now);
     }
+    await tellSooner(ctx, row, now);
     return {
       id: row._id,
       short_id: row.short_id,
@@ -2490,7 +2472,7 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
 // what replaced it. Unfiltered: a superseded decision's own page opens and says what replaced it (line-versions.md LV3).
 async function decisionDetail(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, memo?: LineMemo, agreementMemo?: Map<string, Promise<AgreementMap>>, originMemo?: OriginMemo) {
   const [live] = await withLiveSession(ctx, [row]);
-  return { decision: { ...live, reexplain: row.status === "pending" ? await viewerReexplain(ctx, row, viewerId) : null }, ...(await decisionContext(ctx, row, viewerId, agreementMemo)), superseded: await decisionSuperseded(ctx, row, memo), origin: await decisionOrigin(ctx, row as any, viewerId, originMemo) };
+  return { decision: { ...live, until: row.until ?? null, reexplain: row.status === "pending" ? await viewerReexplain(ctx, row, viewerId) : null }, ...(await decisionContext(ctx, row, viewerId, agreementMemo)), superseded: await decisionSuperseded(ctx, row, memo), origin: await decisionOrigin(ctx, row as any, viewerId, originMemo) };
 }
 
 // The document page (D4): the decision, its doc body, task title, stack,
@@ -2718,7 +2700,7 @@ export async function decisionRowsForViewer(ctx: Ctx, viewerId: Id<"users">, giv
     const planGone = r.plan_review && (r.status === "pending" || r.status === "checking") ? planSessionGone(await sessionOf(r.conversation_id)) : undefined;
     // Re-explain (decisionReexplain.ts): the viewer's own rewrite, never another reader's.
     const reexplain = r.status === "pending" ? await viewerReexplain(ctx, r, viewerId) : null;
-    out.push({ ...r, ...extra, reexplain, passed_to: r.passed_to ? { by: r.passed_to.by, id: r.passed_to.id, kind: r.passed_to.kind, ...(r.passed_to.note ? { note: r.passed_to.note } : {}) } : null, in_queue: queued && !askerGone, ...(askerGone ? { asker_ended: true } : {}), ...(planGone === undefined ? {} : { asker_gone: planGone }), ...park, problem_severity: worst });
+    out.push({ ...r, ...extra, reexplain, passed_to: r.passed_to ? { by: r.passed_to.by, id: r.passed_to.id, kind: r.passed_to.kind, ...(r.passed_to.note ? { note: r.passed_to.note } : {}) } : null, in_queue: queued && !askerGone, ...(askerGone ? { asker_ended: true } : {}), ...(planGone === undefined ? {} : { asker_gone: planGone }), ...park, until: r.until ?? null, problem_severity: worst });
   }
   return out;
 }

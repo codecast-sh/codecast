@@ -1831,7 +1831,7 @@ export default defineSchema({
     // `migrations:releaseFolderHeldSessions` sorts them by the org log.
     org_role_hold: v.optional(v.union(v.literal("bound"), v.literal("filed"))),
     // Under the session_owners team feature (shared contracts/sessionOwners):
-    // a role started it on its own (spawn.recordHandStart: a hand, a line
+    // a role started it on its own (lib/roleStart.recordHandStart: a hand, a line
     // run), so it has no implicit starter owner. Stamped on every team; read
     // only where the feature is on. `ownerMigrations:backfillRoleStarted`
     // stamps sessions from before the field.
@@ -1979,11 +1979,14 @@ export default defineSchema({
     // same index — a parked parent's children carry its stamp (the hide
     // cascade) and every caller discards them.
     .index("by_user_plain_updated", ["user_id", "is_subagent", "inbox_pinned_at", "inbox_dismissed_at", "inbox_stashed_at", "inbox_snoozed_until", "updated_at"])
-    // The same plain rows with no agent owner: no role and no parent, both keys
-    // set at creation or by an owners change, never by a heartbeat. A busy
-    // account's role runs and workers outnumber the person's own sessions many
-    // times over and fill the recent window, so the scan reads the person's own
-    // through this one (lib/inboxOwners ownPlainRows).
+    // The same plain rows with no agent owner, not killed and not a workflow
+    // run's own log: no role, no parent, no log flag, none of them ever set by a
+    // heartbeat. A busy account's role runs, workers and run logs outnumber the
+    // person's own sessions many times over and fill the recent window, so the
+    // scan reads the person's own through this one (lib/inboxOwners ownPlainRows).
+    .index("by_user_own_unlogged_updated", ["user_id", "is_subagent", "org_role_id", "parent_conversation_id", "is_workflow_primary", "inbox_killed_at", "inbox_pinned_at", "inbox_dismissed_at", "inbox_stashed_at", "inbox_snoozed_until", "updated_at"])
+    // Superseded by the index above, and read by nothing in this tree. It stays
+    // until the backend that reads it is replaced; a later change drops it.
     .index("by_user_own_plain_updated", ["user_id", "is_subagent", "org_role_id", "parent_conversation_id", "inbox_pinned_at", "inbox_dismissed_at", "inbox_stashed_at", "inbox_snoozed_until", "updated_at"])
     // The owners model's nested window (scanInboxConversations): the subagents
     // a person released from their parent, newest release first. Only the
@@ -5196,6 +5199,7 @@ export default defineSchema({
       v.literal("decision_waiting"),
       // A comment in the thread of a decision the recipient owns or takes part in (decisionThread.ts).
       v.literal("decision_comment"),
+      v.literal("decision_time_moved"),
       // Finding a team by work email (teamDiscovery.ts): someone asked to
       // join (to its admins), and an admin let them in (to them).
       v.literal("team_join_request"),
@@ -5655,6 +5659,14 @@ export default defineSchema({
     // inside the blocking tiers; unset counts as the middle.
     impact: v.optional(v.number()),
     impact_reason: v.optional(v.string()),
+    // The time it is good until and what happens without an answer (shared/contracts/decisionUntil.ts).
+    until: v.optional(v.object({
+      at: v.number(),
+      then: v.optional(v.string()),
+      moved_from: v.optional(v.number()),
+      sent: v.optional(v.object({ to: v.union(v.literal("asker"), v.literal("holder")), id: v.string(), at: v.number() })),
+      told: v.optional(v.object({ to: v.union(v.literal("asker"), v.literal("holder"), v.literal("role")), at: v.number() })),
+    })),
     // answered / dismissed are the human's verdicts; withdrawn is the agent taking its own question back
     // (`cast decide cancel`): the facts changed and there is nothing left to decide. checking: written by a session
     // and not yet read by its independent readers (lib/cardReaders.ts); nobody is asked until both pass the current

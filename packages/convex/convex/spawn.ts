@@ -23,8 +23,7 @@ import { roleOfConversation } from "./lib/actor";
 import { actingPersonOf } from "./lib/userSend";
 import { canAccessTask } from "./lib/access";
 import { withStartBrief } from "./lib/startBrief";
-import { addRoleHand, capsFor, roleHandsToday, roleStartsOnItsOwn, roleTokensToday } from "./lib/orgCaps";
-import { atCap } from "@codecast/shared/contracts/orgCapacity";
+import { countHand, gateRoleCaps, gateStart, recordStart } from "./lib/roleStart";
 import { applyHandoffLink, findHandoffSource, handoffChildFields, liveSeatRole } from "./handoff";
 import { defaultDeviceFor } from "./newSessionDefaults";
 import { applyFireAndForget } from "@codecast/shared/contracts/fireAndForget";
@@ -511,13 +510,12 @@ export const createSessionFromCli = mutation({
     // owners starts a plain worker. A hand whose spawner acts for the role is
     // the role's start (role_started), stamped on every team.
     // The gate reads the flag on the spawner, the role acting; who owns the
-    // new session reads it on the new row (below).
-    const ownersModel = !!spawner && await ownersModelOn(ctx, spawner);
-    const spawnerActs = !!spawner && actsForRole(spawner);
+    // new session reads it on the new row (below). The card sweep's starts for
+    // a session go through the same gate (gateStart).
     // A seat handing off starts the role's next seat, not a hand: the role
     // moves to it (handoff.applyHandoffLink), so it is neither gated nor filed under the role.
-    const roleGate = (ownersModel && !spawnerActs) || (handoffFrom && await liveSeatRole(ctx, handoffFrom)) ? null : await gateHandStart(ctx, spawner);
-    const roleStarted = !!roleGate && spawnerActs;
+    const roleGate = handoffFrom && await liveSeatRole(ctx, handoffFrom) ? null : await gateStart(ctx, spawner);
+    const roleStarted = !!roleGate?.roleStarted;
     // A hand is a worker of the session that started it: nested under it, so
     // its settle wakes that session (workerSettle.tellParent) and the session
     // reads and steers it like any worker. Its prompt is the spawner's brief,
@@ -596,8 +594,8 @@ export const createSessionFromCli = mutation({
     }
     // A role's own hand takes no person owner from its run under the feature: it is the role's.
     if (subagentFields && !(roleStarted && await ownersModelOn(ctx, await ctx.db.get(conversationId)))) await inheritRunOwners(ctx, subagentFields.parent_conversation_id, conversationId);
-    if (roleGate) await recordHandStart(ctx, roleGate, conversationId, roleStarted);
-    if (roleGate || args.unattended) await ctx.db.patch(conversationId, { unattended: true });
+    if (roleGate) await recordStart(ctx, roleGate, conversationId);
+    if (args.unattended) await ctx.db.patch(conversationId, { unattended: true });
     if (args.one_brief) await ctx.db.patch(conversationId, { one_brief: true });
     if (args.fire_and_forget) await markFireAndForget(ctx, userId, conversationId);
     // A team-owned session keeps each person's stash on their own triage row, as `cast stash` writes it.
@@ -697,20 +695,6 @@ export async function createFireAndForget(
   return conversationId;
 }
 
-// ── Hands under a role (org-roles-standing.md T4) ────────────────────────────
-//
-// The spawner's row says who is starting the session. A standing session or a
-// hand acts for its role: the role must be active, starting work on its own
-// (org-staffing.md S23.1), and under its daily hand limit. The new session is filed under the role (it
-// reports to it and shows under it on the org page) and the cap counter
-// advances. A person spawning from a plain terminal is unaffected.
-export async function gateHandStart(ctx: { db: any }, spawner: any | null): Promise<any | null> {
-  const role = spawner ? await roleOfConversation(ctx, spawner) : null;
-  if (!role) return null;
-  await gateRoleCaps(ctx, role);
-  return role;
-}
-
 // The task a review hand judges and the role doing its work: the role of the
 // task's owning session, else of the latest linked session that carries one.
 // A hand that handed this task off and started its next task has moved its
@@ -750,40 +734,6 @@ async function resolveReviewTarget(ctx: { db: any }, userId: Id<"users">, shortI
     if (role) return { task, role };
   }
   return { task, role: null };
-}
-
-export async function gateRoleCaps(ctx: { db: any }, role: any, opts: { review?: boolean } = {}): Promise<void> {
-  if (role.status === "paused") throw new Error(`${role.name} (@${role.handle}) is paused: no new hands until a person resumes it`);
-  if (role.status === "retired") throw new Error(`${role.name} (@${role.handle}) is retired`);
-  // Off, the role recommends and a person starts the work; it never asks a
-  // person to change its own settings (S23.1), so the message names no verb.
-  // A review hand is not the role's start, so the switch does not gate it.
-  if (!opts.review && !roleStartsOnItsOwn(role)) {
-    throw new Error(`${role.name} (@${role.handle}) does not start work on its own; say in one line that this needs starting and recommend it`);
-  }
-  const now = Date.now();
-  const caps = capsFor(role);
-  if (caps.hands_per_day != null && atCap(await roleHandsToday(ctx, role, now), caps.hands_per_day)) {
-    throw new Error(`${role.name} (@${role.handle}) reached today's limit of ${caps.hands_per_day} hands; write one line in the brief, pin that you are waiting for tomorrow, and wait`);
-  }
-  // Tokens are read only for a role with a token limit: their rows change with
-  // every transcript sync, and a spawn that reads them races every station.
-  if (caps.tokens_per_day != null && atCap(await roleTokensToday(ctx, role._id, now), caps.tokens_per_day)) {
-    throw new Error(`${role.name} (@${role.handle}) reached today's limit; write one line in the brief, pin that you are waiting for tomorrow, and wait`);
-  }
-}
-
-// One row per hand, never a write to the role: concurrent spawns under one
-// role all read the role row (lib/orgCaps addRoleHand).
-async function countHand(ctx: { db: any }, role: any, conversationId: Id<"conversations">): Promise<void> {
-  await addRoleHand(ctx, role._id, conversationId, Date.now());
-}
-
-// `roleStarted`: the role itself started it (a hand whose spawner acts for
-// the role, or a line run), not a person's session filed under it.
-export async function recordHandStart(ctx: { db: any }, role: any, conversationId: Id<"conversations">, roleStarted: boolean): Promise<void> {
-  await countHand(ctx, role, conversationId);
-  await ctx.db.patch(conversationId, { org_role_id: role._id, org_role_hold: "filed", ...(roleStarted ? { role_started: true } : {}) });
 }
 
 /** The first line of the briefing hands were started with until 2026-11-19;

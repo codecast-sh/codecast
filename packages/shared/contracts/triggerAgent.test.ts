@@ -11,6 +11,8 @@ import {
   triggerRefusalOf,
   triggerClientOf,
   triggerNeedsNewDaemon,
+  triggerProfileFieldOf,
+  triggerProfilesOf,
 } from "./triggerAgent";
 
 describe("trigger client support", () => {
@@ -43,6 +45,8 @@ describe("a run's summary as others read it", () => {
     expect(runSummaryForOthers("Checked usage of Work, work. (work)", run("work"))).toBe("Checked usage of [hidden], [hidden]. ([hidden])");
     expect(runSummaryForOthers("Failed: j.doe-1 ran out of room", run("j.doe-1", true))).toBe("Failed: [hidden] ran out of room");
     expect(runSummaryForOthers("Ran on claude-go", { claude_profile: "claude-go" })).toBe("Ran on [hidden]");
+    expect(runSummaryForOthers("Ran on go", { opencode_profile: "go" })).toBe("Ran on [hidden]");
+    expect(runSummaryForOthers("Ran on work", { codex_profile: "work" })).toBe("Ran on [hidden]");
   });
 
   it("words a failure of the pin itself without the name or the accounts saved beside it", () => {
@@ -69,6 +73,40 @@ describe("triggerAgentRefusal", () => {
     expect(triggerAgentRefusal({ agent_type: "opencode", claude_profile: "claude-go" })).toContain("take no Claude provider profile");
     expect(triggerAgentRefusal({ agent_type: "claude", cc_account: "work" })).toBeNull();
     expect(triggerAgentRefusal({ agent_type: "claude", claude_profile: "claude-go" })).toBeNull();
+  });
+
+  it("takes an OpenCode profile on an opencode run and a Claude profile on a claude run, and a profile of the other client on neither", () => {
+    expect(triggerAgentRefusal({ agent_type: "opencode", opencode_profile: "go" })).toBeNull();
+    const wrong = triggerAgentRefusal({ agent_type: "claude", opencode_profile: "go" })!;
+    expect(wrong).toContain("claude runs take no OpenCode profile");
+    expect(wrong).toContain("or run it as opencode");
+    expect(triggerAgentRefusal({ agent_type: "cursor", opencode_profile: "go" })).toContain("cursor runs take no OpenCode profile");
+    expect(triggerRefusalOf({ agent_type: "opencode", claude_profile: "claude-go" })!.kind).toBe("profile_client");
+    // A name that cannot be an OpenCode profile id (lowercase only) is not stored.
+    expect(triggerRefusalOf({ agent_type: "opencode", opencode_profile: "Go" })!.kind).toBe("profile_name");
+    expect(triggerAgentRefusal({ agent_type: "opencode", opencode_profile: "go", cc_account: "work" })).toContain("one of --account and --profile");
+    expect(triggerRefusalOf({ agent_type: "opencode", opencode_profile: "go", claude_profile: "claude-go" })!.kind).toBe("two_pins");
+  });
+
+  it("refuses a Codex profile on every client, because a trigger's run is a pane and the profile lives in the app-server", () => {
+    const refusal = triggerRefusalOf({ agent_type: "codex", codex_profile: "work" })!;
+    expect(refusal.kind).toBe("profile_pane");
+    expect(refusal.cli).toContain("machine's own login");
+    expect(refusal.plain).not.toMatch(/--|cast /);
+    // On another client it is the wrong kind, and nothing says to run it as codex.
+    const other = triggerRefusalOf({ agent_type: "opencode", codex_profile: "work" })!;
+    expect(other.kind).toBe("profile_client");
+    expect(other.cli).not.toContain("run it as codex");
+  });
+
+  it("reads --profile as the profile of the client the trigger runs", () => {
+    expect(triggerProfileFieldOf(undefined)).toBe("claude_profile");
+    expect(triggerProfileFieldOf("Claude-Code")).toBe("claude_profile");
+    expect(triggerProfileFieldOf("opencode")).toBe("opencode_profile");
+    expect(triggerProfileFieldOf("codex")).toBe("codex_profile");
+    // A client with no profiles gets claude's, so the refusal says what a profile is for.
+    expect(triggerProfileFieldOf("cursor")).toBe("claude_profile");
+    expect(triggerProfilesOf({ opencode_profile: "go", cc_account: "work" })).toEqual([{ kind: "opencode", field: "opencode_profile", id: "go" }]);
   });
 
   it("refuses an account and a profile together, and a name that is neither", () => {
@@ -136,6 +174,8 @@ describe("triggerAgentLabel", () => {
     expect(triggerAgentLabel({ agent_definition: "scout" })).toBe("as scout/default");
     expect(triggerAgentLabel({ agent_type: "codecast" })).toBe("codecast");
     expect(triggerPinLabel({})).toBeUndefined();
+    expect(triggerAgentLabel({ agent_type: "opencode", opencode_profile: "go" })).toBe("opencode/default (profile go)");
+    expect(triggerPinLabel({ codex_profile: "work" })).toBe("profile work");
   });
 });
 
@@ -147,6 +187,8 @@ describe("triggerNeedsNewDaemon", () => {
     expect(triggerNeedsNewDaemon({ agent_type: "opencode" })).toBe(true);
     expect(triggerNeedsNewDaemon({ cc_account: "work" })).toBe(true);
     expect(triggerNeedsNewDaemon({ claude_profile: "claude-go" })).toBe(true);
+    expect(triggerNeedsNewDaemon({ agent_type: "opencode", opencode_profile: "go" })).toBe(true);
+    expect(triggerNeedsNewDaemon({ agent_type: "codex", codex_profile: "work" })).toBe(true);
   });
 });
 

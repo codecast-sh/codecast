@@ -384,8 +384,8 @@ export const CLIENT_SYNC_REGISTRY = {
     feeds: ["sessionDecisions.listForUser", "sessionDecisions.listOpenForLines", "decisionTeamList.listForTeam", "decisionTeamList.listAnsweredPage", "decisionTeamList.searchAnswered", "reviewNotes.planReviewState"],
     // The Team feed's stamp survives the queue feed's push of the same row, so the row stays in the Team view.
     // `reask_at` is this window's mark that it asked the decision's run again (store reaskDecision): the server never
-    // sends it, so a push keeps it and it holds no lock waiting for an echo; a refused re-ask clears it.
-    sync: { preserveFields: ["team_workspace", "reask_at"] },
+    // sends it, so a push keeps it and it holds no lock; a refused re-ask clears it. `until` is compared by content.
+    sync: { preserveFields: ["team_workspace", "reask_at"], deepFields: ["until"] },
     persistence: { kind: "collection", key: "sessionDecisions" },
     hydration: { phase: "deferred" },
     localFirst: true,
