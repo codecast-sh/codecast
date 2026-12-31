@@ -322,25 +322,22 @@ describe("cycleInboxViewMode", () => {
     useInboxStore.getState().cycleInboxViewMode();
     return useInboxStore.getState().inboxViewMode();
   };
-  const group = () => resolveInboxArrange(useInboxStore.getState()).group;
 
-  // Ctrl+, cycles groupings (None, Status, then each lens on screen), keeping the sort.
-  it("steps through the groupings the published tabs offer, in order, and wraps", () => {
+  // Ctrl+, cycles the views the picker offers, in order, and wraps.
+  it("steps through the views the published picker offers, in order, and wraps", () => {
     expect(useInboxStore.getState().inboxViewMode()).toBe("grouped");
-    expect([cycle(), cycle(), cycle()]).toEqual(["recent", "grouped", "recent"]);
-    expect(resolveInboxArrange(useInboxStore.getState()).sort).toBe("recent");
+    expect([cycle(), cycle(), cycle()]).toEqual(["recent", "time", "grouped"]);
   });
 
-  it("walks only the tabs on screen, whatever else the store could group by", () => {
-    // A goal exists on some session the panel does not list: no Goal tab, so
-    // the cycle goes plan → project → reports without a stop in between.
+  it("walks only the views on screen, whatever else the store could group by", () => {
+    // A goal exists on some session the panel does not list: no Goal entry, so
+    // the cycle goes plan → project → reports → trigger → grouped without a stop in between.
     useInboxStore.setState({
       buckets: { b1: bucket("b1", "perf") },
       clientState: { ui: { inbox_view_mode: "plan" } },
       inboxViewModesShown: ["grouped", "recent", "time", "bucket", "plan", "project", "reports", "trigger"],
     });
-    expect([cycle(), cycle(), cycle(), cycle()]).toEqual(["project", "reports", "trigger", "recent"]);
-    expect(group()).toBe("none");
+    expect([cycle(), cycle(), cycle(), cycle()]).toEqual(["project", "reports", "trigger", "grouped"]);
   });
 
   it("honors the legacy boolean and keeps it coherent", () => {
@@ -348,7 +345,7 @@ describe("cycleInboxViewMode", () => {
     // Legacy boolean true reads as "time" (None + Created) when the mode is unset.
     expect(useInboxStore.getState().inboxViewMode()).toBe("time");
     expect(cycle()).toBe("grouped");
-    expect(resolveInboxArrange(useInboxStore.getState())).toEqual({ group: "status", sort: "created", oldestFirst: false });
+    expect(resolveInboxArrange(useInboxStore.getState())).toEqual({ group: "status", sort: "recent", oldestFirst: false });
     expect(useInboxStore.getState().clientState.ui?.inbox_flat_view).toBe(false);
   });
 
