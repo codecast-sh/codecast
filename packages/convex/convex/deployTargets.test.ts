@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { publish, recordLiveRead, recordShipPass, reportMainCommits, request, view } from "./deployTargets";
 import { checkSuiteCi, recordCommitCi, recordGithubDeployStatus, recordWorkflowRunDeploy, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
@@ -9,12 +9,12 @@ import { endingOf, liftEndedPauses, remindCore, rollback } from "./deployRollbac
 import { grant as grantPause, lift as liftPause, pause as pausePause, status as pauseStatus } from "./deployPause";
 import { dispatch } from "./dispatch";
 
-// A repository's deploy targets (docs/architecture/deploys.md DP10 to DP14):
-// published from the checkout, live from whichever path recorded it, the
-// commits on main after the live sha waiting by session with CI, and a deploy
-// of any target asked for from codecast. Synthetic data only.
+// A repository's deploy targets (docs/architecture/deploys.md DP10 to DP14): published from the checkout, live from
+// whichever path recorded it, the commits on main after the live sha waiting by session with CI, and a deploy of any
+// target asked for from codecast. Synthetic data only.
+import { BO, BO_TOKEN, ME, NOW, REPO, TARGETS, TEAM, TOKEN, WS, ctxFor, productionOf, published, pushMain, seed, sha, viewOf, takeNow } from "./deployTargets.testkit";
 
-import { BO, BO_TOKEN, ME, NOW, REPO, TARGETS, TEAM, TOKEN, WS, ctxFor, productionOf, published, pushMain, seed, sha, viewOf } from "./deployTargets.testkit";
+beforeEach(takeNow);
 
 describe("publishing targets (DP10)", () => {
   test("a checkout's targets are stored per repository, and one it stops declaring is retired", async () => {

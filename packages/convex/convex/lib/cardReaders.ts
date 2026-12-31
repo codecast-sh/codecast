@@ -44,6 +44,7 @@ export const cardReadFields = {
     started_at: v.optional(v.number()),
     told: v.optional(v.object({ to: v.union(v.literal("asker"), v.literal("holder"), v.literal("role")), id: v.string(), at: v.number() })),
     stale: v.optional(v.object({ to: v.union(v.literal("asker"), v.literal("role"), v.literal("task")), id: v.string(), at: v.number() })),
+    no_room_since: v.optional(v.number()),
   })),
   read_limit_day: v.optional(v.string()),
   read_waits_until: v.optional(v.number()),

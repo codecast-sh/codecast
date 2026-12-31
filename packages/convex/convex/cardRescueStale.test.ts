@@ -1,7 +1,7 @@
 // Two rules of the stuck card sweep (cardRescue.ts): a card nobody touched for days is checked by its asker first, and a
 // reader the server starts goes to a machine whose Claude account has room (lib/readerMachine.ts).
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { STALE_ASKER_MS, STALE_LAST_MS, STALE_MS } from "./cardRescue";
+import { NO_ROOM_MS, STALE_ASKER_MS, STALE_LAST_MS, STALE_MS } from "./cardRescue";
 import { api, claude, DEAD, endWorlds, HOUR, type Opts, TOKEN, world } from "./cardRescue.testkit";
 import { PRIVATE_LOCK } from "./privacy";
 
@@ -141,8 +141,8 @@ test("a reader still at work on an old card is left alone", async () => {
 
 const ROOT = "/repo";
 /** Machines beside the test kit's laptop, which `laptop` changes. */
-async function fleet(laptop: Record<string, unknown>, others: Array<Record<string, unknown>> = []) {
-  const w = await world({ reader: DEAD, asker: { project_path: ROOT, owner_device_id: "laptop" } });
+async function fleet(laptop: Record<string, unknown>, others: Array<Record<string, unknown>> = [], asker: Record<string, unknown> = {}, checks?: Array<[string, string]>) {
+  const w = await world({ reader: DEAD, checks, asker: { project_path: ROOT, owner_device_id: "laptop", ...asker } });
   await w.t.run(async (ctx: any) => {
     const own = await ctx.db.query("devices").first();
     await ctx.db.patch(own._id, laptop);
@@ -187,4 +187,67 @@ test("with no room anywhere the card waits, uses no try, and starts once an acco
   expect(await w.get(w.card)).toEqual(before);
   await w.t.run(async (ctx: any) => ctx.db.patch((await ctx.db.query("devices").first())._id, { cc_accounts: claude(3) }));
   expect(await w.step()).toBe("start");
+});
+
+test("a machine with the same repository under another home takes them, after one with the folder itself", async () => {
+  const [mac, host] = ["/Users/ana/src/app", "/home/ana/src/app"];
+  const asker = { project_path: `${mac}/.codecast/worktrees/x`, git_remote_url: "git@example.test:acme/app.git" };
+  const off = { last_seen: 1 };
+  const other = { device_id: "other", cc_accounts: claude(0), local_project_roots: ["/home/ana/src/apple", "/home/ana"] };
+  const moved = { device_id: "host", cc_accounts: claude(5), local_project_roots: [host] };
+  const w = await fleet(off, [other, moved], asker);
+  expect(await w.step()).toBe("start");
+  expect(await w.machines()).toEqual(["host"]);
+  const same = await fleet(off, [moved, { device_id: "mac2", cc_accounts: claude(70), local_project_roots: [mac] }], asker);
+  expect(await same.step()).toBe("start");
+  expect(await same.machines()).toEqual(["mac2"]);
+  // With no repository recorded its daemon could not find the checkout.
+  const unnamed = await fleet(off, [moved], { ...asker, git_remote_url: undefined });
+  expect(await unnamed.step()).toBe("wait");
+});
+
+test("on a managed cloud host they start with its own path, though no laptop is there to prepare it", async () => {
+  const [mac, host] = ["/Users/ana/src/app", "/home/ana/src/app"];
+  const cloud = { device_id: "host", platform: "linux", is_remote: true, cloud_host: { provider: "aws", state: "running", updated_at: Date.now() }, cc_accounts: claude(5), local_project_roots: [host] };
+  // The laptop is away, or there with its account spent.
+  for (const laptop of [{ last_seen: 1 }, { cc_accounts: claude(100) }]) {
+    for (const rest of ["", "/.codecast/worktrees/x"]) {
+      const w = await fleet({ ...laptop, platform: "darwin", local_project_roots: [mac] }, [cloud], { project_path: mac + rest, git_root: mac + rest, git_remote_url: "git@example.test:acme/app.git" });
+      expect(await w.step()).toBe("start");
+      expect(await w.machines()).toEqual(["host"]);
+      for (const r of await seats(w)) {
+        const c = await w.get(r.conversation_id);
+        expect([c.project_path, c.git_root, c.cloud_placement]).toEqual([host + rest, host + rest, undefined]);
+      }
+      const sent = (await w.all("daemon_commands")).map((c) => [c.command, c.target_device_id]);
+      expect(sent.filter(([c]) => c === "start_session")).toEqual([["start_session", "host"], ["start_session", "host"]]);
+      expect(sent.some(([c]) => c === "cloud_spawn")).toBe(false);
+    }
+  }
+});
+
+test("a card that finds no room for a day goes on without new readers", async () => {
+  for (const [checks, next] of [[undefined, "show"], [[["cold", "revise"]], "tell"]] as const) {
+    const w = await fleet({ cc_accounts: claude(99) }, [], {}, checks as any);
+    const before = await seats(w);
+    await w.sweep();
+    const since = (await w.get(w.card)).read_rescue.no_room_since;
+    expect(since).toBeGreaterThan(0);
+    await w.sweep();
+    expect((await w.get(w.card)).read_rescue.no_room_since).toBe(since);
+    expect(await w.step()).toBe("wait");
+    await w.patch(w.card, { read_rescue: { starts: 0, no_room_since: since - NO_ROOM_MS } });
+    expect(await w.step()).toBe(next);
+    expect(await seats(w)).toEqual(before);
+    if (next === "show") expect((await w.get(w.card)).unpassed.why).toBe("unread");
+  }
+});
+
+test("room that comes back within the day starts them and ends the wait", async () => {
+  const w = await fleet({ cc_accounts: claude(99) });
+  await w.sweep();
+  expect((await w.get(w.card)).read_rescue.no_room_since).toBeGreaterThan(0);
+  await w.t.run(async (ctx: any) => ctx.db.patch((await ctx.db.query("devices").first())._id, { cc_accounts: claude(3) }));
+  expect(await w.step()).toBe("start");
+  expect((await w.get(w.card)).read_rescue.no_room_since).toBeUndefined();
 });

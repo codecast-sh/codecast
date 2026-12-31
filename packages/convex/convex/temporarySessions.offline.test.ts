@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { agentIsRunning, deleteTemporarySessionRows } from "./lib/temporarySessions";
-import { HOUR, convOf, live, phase, row, rowOf, setup, sweep, temporary, due } from "./temporarySessions.testkit";
+import { HOUR, convOf, live, phase, row, rowOf, setup, sweep, temporary, due, deleteNow } from "./temporarySessions.testkit";
 
 const kills = (w: any) => w.t.run(async (ctx: any) => (await ctx.db.query("daemon_commands").collect()).filter((c: any) => c.command === "kill_session"));
 
@@ -17,7 +17,7 @@ describe("item 2: a stale heartbeat in a working status", () => {
       expect(await phase(w.t, conv)).toBe("active");
       expect((await convOf(w.t, conv)).temporary_expired_at).toBeUndefined();
       expect(await kills(w)).toHaveLength(0);
-      const r = await w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: conv });
+      const r = await deleteNow(w, conv);
       expect(r.status).toBe("busy");
       expect(await kills(w)).toHaveLength(0);
     });

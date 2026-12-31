@@ -8,6 +8,7 @@ import { settingsZhCN } from "./zh-CN/settings";
 import { navigationZhCN } from "./zh-CN/navigation";
 import { conversationZhCN } from "./zh-CN/conversation";
 import { inboxAndPaletteZhCN } from "./zh-CN/inboxAndPalette";
+import { temporaryZhCN } from "./zh-CN/temporary";
 import { changesZhCN } from "./zh-CN/changes";
 
 export const ZH_CN_DOMAINS = {
@@ -16,6 +17,7 @@ export const ZH_CN_DOMAINS = {
   navigation: navigationZhCN,
   conversation: conversationZhCN,
   inboxAndPalette: inboxAndPaletteZhCN,
+  temporary: temporaryZhCN,
   changes: changesZhCN,
 } as const satisfies Record<string, Readonly<Record<string, string>>>;
 

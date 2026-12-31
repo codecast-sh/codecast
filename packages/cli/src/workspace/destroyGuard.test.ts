@@ -8,7 +8,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { acquireWorkspace, destroyWorkspace } from "./lifecycle.js";
 import { procReading } from "../processCwds.js";
-import { DestroyRefused, readDestroyMark, readTreeProcesses, reapDestroyed, reapPatiently, takeKeptNotices, type DestroyMark } from "./destroyGuard.js";
+import { DestroyRefused, keptNotices, readDestroyMark, readTreeProcesses, reapDestroyed, reapPatiently, type DestroyMark } from "./destroyGuard.js";
+import { ownReservationFile } from "./ownReservation.js";
+import { deviceId } from "../remote/device.js";
 import { sweepLockPath, sweepTrashDetached } from "./trash.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
 
@@ -532,8 +534,9 @@ describe("the check again just before the delayed delete", () => {
     const file = path.join(t, ".git", "codecast-destroy.json");
     fs.writeFileSync(file, JSON.stringify({ ...mark, asker: { session: null, user: "t" } }));
     expect((await reapDestroyed(t)).deleted).toBe(false);
-    expect(takeKeptNotices(repoRoot)).toContain("cast ws destroy noted: the tree was kept, not deleted.");
-    expect(takeKeptNotices(repoRoot)).toBeNull();
+    fs.writeFileSync(ownReservationFile(), JSON.stringify({ device_id: deviceId(), reserved_for: null, read_at: 1 }));
+    expect(keptNotices(repoRoot, true)).toContain("cast ws destroy noted: the tree was kept, not deleted.");
+    expect(keptNotices(repoRoot, true)).toBeNull();
   }, 60_000);
 
   test("a destroyed tree waits while another delete holds the sweep lock, and goes once that ends", async () => {

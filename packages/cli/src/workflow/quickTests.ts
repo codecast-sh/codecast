@@ -23,6 +23,7 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hooklessAdd } from "../workspace/starter.js";
 import type { ChildProcess } from "../proc.js";
 import { parseFailures, type CiFailure } from "@codecast/shared/contracts/ciFailures";
 import type { Exec } from "../lineMerge.js";
@@ -107,7 +108,7 @@ export function quickJudge(o: { exec: Exec; at: string; onto: string; tip: strin
   if (!read.tests.length) return null;
   let tests = read.tests;
   const onMain = new Map<QuickTest, Result>();
-  const checkout = (sha: string) => o.exec("git", ["checkout", "-q", "--force", "--detach", sha], o.at);
+  const checkout = (sha: string) => o.exec("git", [...hooklessAdd(o.at, sha), "checkout", "-q", "--force", "--detach", sha], o.at);
   /** `run` on one checkout of `sha`, side by side: they only read it. One after another they took a busy machine about
    *  five minutes for a single change (ct-122033, 2026-12-30). */
   const runOn = async (run: QuickTest[], sha: string): Promise<Result[]> => {
@@ -163,7 +164,7 @@ export async function quickCheck(o: { exec: Exec; at: string; onto: string; sha:
   const scratch = mkdtempSync(join(tmpdir(), "quick-tests-"));
   const tree = join(scratch, "tree");
   try {
-    const made = o.exec("git", ["worktree", "add", "--quiet", "--detach", tree, o.sha], o.at);
+    const made = o.exec("git", [...hooklessAdd(o.at, o.sha), "worktree", "add", "--quiet", "--detach", tree, o.sha], o.at);
     if (made.status !== 0) { o.log(`no quick test ran: ${lastLine(made.stderr)}`); return null; }
     const step: QuickStep = async (_name, run) => {
       const r = o.exec("bash", ["-c", run], tree);

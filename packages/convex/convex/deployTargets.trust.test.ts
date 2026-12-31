@@ -1,9 +1,11 @@
 // What a publish of deploy targets may say for itself (lib/targetPublish.ts): its own machine, no commit time past what
 // the server knows, and what the targets declare only from an admin. Synthetic data only.
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { publish } from "./deployTargets";
 import { changedKey, publishedCommitAt } from "./lib/targetPublish";
-import { BO, BO_TOKEN, ME, NOW, REPO, TARGETS, TEAM, TOKEN, ctxFor, pushMain, seed, sha } from "./deployTargets.testkit";
+import { BO, BO_TOKEN, ME, NOW, REPO, TARGETS, TEAM, TOKEN, ctxFor, pushMain, seed, sha, takeNow } from "./deployTargets.testkit";
+
+beforeEach(takeNow);
 
 const CLI = { name: "cli", command: "./cut.sh $sha", runs: "here", live: { kind: "marker" }, policy: "auto", paths: ["cli/**"], ci_workflow: "runner:acme-ci", machine: "ana-mac", standby: ["box-0001"], fallback_workflow: "cut.yml", deadline: 60_000 };
 const WEB = TARGETS[1];

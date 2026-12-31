@@ -39,6 +39,7 @@ import { CLAUDE_PROJECTS, resolveLocalSession } from "./localSession.js";
 import { applySnapshotFastForward, buildSnapshotMessage, CLOUD_SEED_EXCLUDES, createWipSnapshot, isWipSnapshotMessage, remoteSnapshotScript, SNAPSHOT_IDENTITY, snapshotTreeShell } from "../wipSnapshot.js";
 import { addHeld, blobHere, heldBackShell, heldElsewhere, heldOnTheWay, retreeShell, treeWithHeldOf, type HeldFile } from "../snapshotFiles.js";
 import { defaultConfigDir } from "../config/configDir.js";
+import { hostStarters } from "./hostStarters.js";
 import { HeldBack, leftOutNames, sendTrimmed, setupExcludes, setupPathsStay } from "../workspace/leftOut.js";
 import { sshSocketOption, sshSocketPath } from "./sshSocket.js";
 import { readLocalCredential, readLocalCredentialAsync } from "../ccKeychain.js";
@@ -263,11 +264,11 @@ function remoteRepoExists(host: RemoteHost, remotePath: string): boolean {
  * receive.denyCurrentBranch=updateInstead so subsequent branch pushes update
  * its working tree in place.
  */
-export function ensureRemoteRepo(host: RemoteHost, localCwd: string, remotePath: string, seedFrom?: string): void {
+export function ensureRemoteRepo(host: RemoteHost, localCwd: string, remotePath: string, seedFrom?: string): boolean {
   if (remoteRepoExists(host, remotePath)) {
     ssh(host, `cd ${shq(remotePath)} && git config receive.denyCurrentBranch updateInstead`);
     repairRemoteOrigin(host, localCwd, remotePath);
-    return;
+    return false;
   }
   // A linked worktree of a repository the host already has a checkout of: a
   // local clone shares its objects, so only the session's snapshot crosses
@@ -275,7 +276,7 @@ export function ensureRemoteRepo(host: RemoteHost, localCwd: string, remotePath:
   if (seedFrom && remoteRepoExists(host, seedFrom)) {
     ssh(host, `${cloneInto(seedFrom, remotePath)} && cd ${shq(remotePath)} && git config receive.denyCurrentBranch updateInstead`);
     repairRemoteOrigin(host, localCwd, remotePath);
-    return;
+    return true;
   }
   // Bundle every branch and tag; scp; clone on the remote. Both ends keep it in a folder only their own user can enter.
   const localDir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-bundle-"));
@@ -293,6 +294,7 @@ export function ensureRemoteRepo(host: RemoteHost, localCwd: string, remotePath:
   );
   fs.rmSync(localDir, { recursive: true, force: true });
   repairRemoteOrigin(host, localCwd, remotePath);
+  return true;
 }
 
 /**
@@ -385,11 +387,11 @@ export async function gitPushWorktree(
   localRoot: string,
   remotePath: string,
   seedFrom?: string,
-): Promise<{ branch: string; head: string }> {
+): Promise<{ branch: string; head: string; cloned: boolean }> {
   const branch = currentBranch(localRoot);
   const snap = await createWipSnapshot(localRoot, { exclude: moveExcludes(localRoot) });
   if (!snap) throw new Error(`${localRoot} has no commit to move`);
-  ensureRemoteRepo(host, localRoot, remotePath, seedFrom);
+  const cloned = ensureRemoteRepo(host, localRoot, remotePath, seedFrom);
   // The repo's own ignore list (.git/info/exclude) is not something a push
   // carries; without it the host snapshots files this folder never would, and
   // bringing the session home then trips over them. The host's own rules for
@@ -409,7 +411,7 @@ export async function gitPushWorktree(
     try {
       ssh(host, landing.apply, undefined, { long: true });
       markSynced(localRoot, host, remotePath, landing.commit);
-      return { branch, head: landing.commit };
+      return { branch, head: landing.commit, cloned };
     } catch (e) {
       if (attempt >= 3) throw new Error(`the host checkout ${remotePath} kept changing under the move: ${((e as { stderr?: string }).stderr ?? String(e)).trim().slice(0, 300)}`);
     }
@@ -1065,10 +1067,11 @@ export async function pushSession(sessionId: string, host: RemoteHost, opts: { s
     // sibling pushed (its snapshot, never this folder's plain HEAD).
     if (repo) verification = verifyRemoteSync(host, root, remoteRoot, opts.pushedHead);
   } else if (repo) {
-    const { head } = await gitPushWorktree(host, root, remoteRoot, seedFor(host, root));
+    const { head, cloned } = await gitPushWorktree(host, root, remoteRoot, seedFor(host, root));
     pushedHead = head;
     const copied = copyGitignoredFiles(host, root, remoteRoot, { left }); // .env etc, not carried by git
     await addHeld(root, CLOUD_SEED_EXCLUDES, copied, left);
+    await hostStarters((cmd) => ssh(host, cmd), root, remoteRoot, cloned);
     // Verify against what landed (the merged commit), not local HEAD.
     verification = verifyRemoteSync(host, root, remoteRoot, head);
   } else {
@@ -1146,8 +1149,9 @@ export async function pushPath(host: RemoteHost, localPath: string): Promise<Bro
   try {
     const left = leftInPath(localPath);
     if (repo) {
-      const { head } = await gitPushWorktree(host, localPath, remote, seedFor(host, localPath));
+      const { head, cloned } = await gitPushWorktree(host, localPath, remote, seedFor(host, localPath));
       await addHeld(localPath, CLOUD_SEED_EXCLUDES, copyGitignoredFiles(host, localPath, remote, { left }), left);
+      await hostStarters((cmd) => ssh(host, cmd), localPath, remote, cloned);
       reportLeft(left);
       return { local: localPath, remote, kind: "repo", head, ...(left.length ? { left } : {}) };
     }

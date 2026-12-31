@@ -24,6 +24,7 @@ import * as path from "node:path";
 import { detectProject } from "./detect.js";
 import { ManifestError, parseManifest, readManifestFile } from "./manifest.js";
 import { MANIFEST_REL_PATH, resolveManifest } from "./resolver.js";
+import { isStarterPath, startersAtHand, withoutStarters, type StarterMap } from "./starter.js";
 
 /** A copy entry names a file inside the repository and nothing else. */
 export function validateRelativePath(rel: string): void {
@@ -82,10 +83,9 @@ export function manifestCopyEntries(root: string, failMessage = INVALID_MANIFEST
 export function namedCopyEntries(root: string): string[] {
   const setup = parseManifest(path.join(root, MANIFEST_REL_PATH))?.setup;
   // A written list is the whole answer, `copy = []` (copy none) included; only a missing key falls to .wt-setup-files.
-  if (setup?.copyWritten) return setup.copy;
-  const named = setup?.copy ?? [];
-  if (named.length) return named;
-  return fs.existsSync(path.join(root, ".wt-setup-files")) ? detectProject(root).setup.copy : [];
+  const named = setup?.copyWritten || setup?.copy.length ? setup.copy
+    : fs.existsSync(path.join(root, ".wt-setup-files")) ? detectProject(root).setup.copy : [];
+  return withoutStarters(named, startersAtHand([root]));
 }
 
 /** What a project that declares nothing to copy most likely needs. */
@@ -115,6 +115,8 @@ export interface CollectCopyOptions {
   /** Paths already known to be inside the project; they skip the stat walk.
    *  The cloud path passes its project context here. */
   known?: ReadonlySet<string>;
+  /** Starter paths to leave out; by default every one a manifest at `root` or its main checkout names. */
+  starters?: StarterMap;
 }
 
 /**
@@ -125,8 +127,11 @@ export interface CollectCopyOptions {
  */
 export function collectCopyFiles(root: string, entries: readonly string[], opts: CollectCopyOptions = {}): string[] {
   const files = new Set<string>();
+  const starters = opts.starters ?? startersAtHand([root]);
   const visit = (rel: string): void => {
     validateRelativePath(rel);
+    // A starter path stays where it is, named directly or met inside a copied folder ([setup.starter]).
+    if (isStarterPath(rel, starters)) return;
     if (opts.known?.has(rel)) {
       files.add(rel);
       return;

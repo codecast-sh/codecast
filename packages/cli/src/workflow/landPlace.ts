@@ -18,7 +18,8 @@ import { defaultExec } from "../lineMerge.js";
 import type { WorkspaceManifest } from "../workspace/types.js";
 import { LOCKFILES } from "../workspace/installStamp.js";
 import { readGenerators, writtenBy } from "./generatedFiles.js";
-import { landingManifest, syncCopies, whyCopiesBlocked, whyCopiesChanged } from "./landCopies.js";
+import { hooklessAdd } from "../workspace/starter.js";
+import { firstStarters, landingManifest, syncCopies, whyCopiesBlocked, whyCopiesChanged } from "./landCopies.js";
 import { holderGone, releaseOnSignal, startedAt, type ScratchTree } from "./mergeScratch.js";
 
 export const LAND_PLACE_PREFIX = "land-place-";
@@ -187,7 +188,7 @@ async function openPlace(repo: string, name: string, at: string, records: string
     if (state.purpose?.kind !== "land-place") return { why: "the tool did not make it" };
     const why = (await whyLeft(state.path, readText(headFile), worksIn)) ?? whyCopiesChanged(state.path, copied);
     if (why) return { why };
-    const moved = git(state.path, "checkout", "-q", "--detach", at);
+    const moved = git(state.path, ...hooklessAdd(repo, at), "checkout", "-q", "--detach", at);
     if (moved.status !== 0) return { why: `git could not move it to ${short(at)}: ${tail(moved.stderr)}` };
     writeRecord(headFile, git(state.path, "rev-parse", "HEAD").stdout.trim());
     const blocked = whyCopiesBlocked(repo, state.path, copied);
@@ -213,9 +214,9 @@ async function openPlace(repo: string, name: string, at: string, records: string
   const { workspace, created } = await makingFirst(() => acquireWorkspace(repo, name, { branch, purpose, skipPool: true, noPorts: true, skipHooks: true, skipSetup: true, skipCopy: true, despiteDiskHold: true }))
     .catch((err) => { giveBack(); throw err; });
   if (!created) return { why: "somebody else made it meanwhile" };
-  writeRecord(copied, "{}");
+  firstStarters(repo, workspace.path, copied);
   // Off its branch, so a rebase in it never moves one.
-  git(workspace.path, "checkout", "-q", "--detach");
+  git(workspace.path, ...hooklessAdd(repo, at), "checkout", "-q", "--detach");
   writeRecord(headFile, git(workspace.path, "rev-parse", "HEAD").stdout.trim());
   return { tree: workspace.path };
 }
@@ -320,7 +321,7 @@ async function leave(tree: string, name: string, headFile: string, installed: bo
       .map((r) => git(tree, "rev-parse", "--verify", "-q", `${r}^{commit}`).stdout.trim())
       .find(Boolean);
     if (!to) return kept(`${off}, and no commit of origin's was found to leave it at`);
-    const moved = git(tree, "checkout", "-q", "--detach", to);
+    const moved = git(tree, ...hooklessAdd(tree, to), "checkout", "-q", "--detach", to);
     if (moved.status !== 0) return kept(`git could not move it to ${short(to)}: ${tail(moved.stderr)}`);
   }
   writeRecord(headFile, git(tree, "rev-parse", "HEAD").stdout.trim());

@@ -1,7 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { lift as liftPause, pause as pausePause, status as pauseStatus } from "./deployPause";
 import { remindCore, rollback } from "./deployRollback";
-import { BO, BO_TOKEN, ME, REPO, TEAM, TOKEN, WS, published } from "./deployTargets.testkit";
+import { BO, BO_TOKEN, ME, REPO, TEAM, TOKEN, WS, published, takeNow } from "./deployTargets.testkit";
+
+beforeEach(takeNow);
 
 // Production's pause belongs to people (DP17): a role's old grant gives its session nothing, and a pause a role
 // recorded before is its person's. Synthetic data only.

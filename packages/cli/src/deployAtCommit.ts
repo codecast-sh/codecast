@@ -168,6 +168,8 @@ async function notLeftByUs(repo: string, at: KeptName, setup: WorkspaceManifest[
   if (JSON.stringify(state.manifest.setup.share) !== JSON.stringify(setup.share)) return "it was made with another list of shared folders";
   // The step writes what the list names over what is there, and git shows no ignored file: a name new on the list may be somebody's file here.
   if (JSON.stringify(state.manifest.setup.copy) !== JSON.stringify(setup.copy)) return "it was made with another list of files to copy";
+  // A path that starts from a tracked file now may still hold the main checkout's own here.
+  if (JSON.stringify(state.manifest.setup.starter) !== JSON.stringify(setup.starter)) return "it was made with another list of starter files";
   const left = fs.existsSync(at.headFile) ? fs.readFileSync(at.headFile, "utf8").trim() : "";
   if (!left) return "the deploy step has no record of it";
   if ((await gitClear(tree, ["status", "--porcelain", "--untracked-files=all"])) === null) return "git gives no clear answer about it";
@@ -246,6 +248,7 @@ async function takeKeptTree(repo: string, at: string, name: string, strict: bool
   try {
     const { resolveManifest } = await import("./workspace/resolver.js");
     const { copyFiles } = await import("./workspace/copy.js");
+    const { keptTreeStarters } = await import("./workspace/keptStarters.js");
     const manifest = resolveManifest(repo);
     const state = readState(repo, name);
     const sameSetup = !!state && JSON.stringify(state.manifest.setup) === JSON.stringify(manifest.setup);
@@ -282,6 +285,9 @@ async function takeKeptTree(repo: string, at: string, name: string, strict: bool
     }
     fs.writeFileSync(headFile, `${at}\n`);
     for (const file of copyFiles(manifest, repo, treePath, { log: () => {}, overwrite: true }).held) console.error(file.message);
+    // A kept tree was ready: a link a hook left at a starter path refuses the deploy (cast ws starter replaces it).
+    // One the step wrote itself is written again from this commit.
+    keptTreeStarters(manifest, repo, treePath, name, { moved, record: path.join(dir, `${name}.starters`) });
     const setUpAt = fs.existsSync(setupMark) ? fs.readFileSync(setupMark, "utf8").trim() : "";
     const changed = setUpAt ? await gitTry(repo, ["diff", "--name-only", setUpAt, at]) : null;
     let needsSetup = changed === null || changed.split("\n").some((f) => SETUP_INPUT.test(f.trim()));

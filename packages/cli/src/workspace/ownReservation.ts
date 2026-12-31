@@ -39,6 +39,11 @@ export function readOwnReservation(id: string = deviceId()): OwnReservation {
   }
 }
 
+/** Whether this machine is known not to be kept for its records. One whose reservation was never read counts as kept. */
+export function knownNotForRecords(own: OwnReservation = readOwnReservation()): boolean {
+  return own.known && !isRecordsReservation({ reserved_for: own.reservedFor });
+}
+
 async function serverRows(): Promise<ReservationRow[]> {
   const { convexClient } = await import("../remote/convexClient.js");
   const cc = await convexClient({ timeoutMs: RESERVATION_READ_LIMIT_MS });
