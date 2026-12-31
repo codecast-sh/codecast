@@ -214,6 +214,10 @@ export const markOutbound = internalMutation({
       ...(args.linq_chat_id ? { linq_chat_id: args.linq_chat_id } : {}),
       ...(args.error ? { error: args.error } : {}),
     });
+    // A blocked ask that never reached the person is not a texted one (textRail.performTextFlush).
+    if (row.kind === "blocked" && row.conversation_id && (args.status === "failed" || args.status === "skipped")) {
+      await ctx.db.patch(row.conversation_id, { texted_ask: undefined });
+    }
     if (args.status === "sent" && args.line_id) {
       const line = await ctx.db.get(args.line_id);
       if (line) {

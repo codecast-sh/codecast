@@ -12,7 +12,7 @@ import { queueRowWaits, ringsPhone, sessionLabel } from "../lib/decisionRing";
 import { agentTextBody, decisionText } from "../lib/linqProtocol";
 import { matchHandle, teamRoster } from "../lib/mentionResolve";
 import { memberHandle } from "@codecast/shared/chat";
-import { threadStateCardLine } from "@codecast/shared/contracts";
+import { threadStateAskRow, threadStateCardLine, threadStateRows } from "@codecast/shared/contracts";
 import { sendTextNow, textablePhoneLink } from "../lib/textRail";
 import { verifyApiToken } from "../apiTokens";
 import { bumpWindow } from "../ipRateLimit";
@@ -53,7 +53,9 @@ export async function performTextFlush(ctx: any, messageId: Id<"channel_messages
   if (row.kind === "blocked" && row.conversation_id) {
     const conv = await ctx.db.get(row.conversation_id);
     if (!conv || conv.thread_state_status !== "blocked") return skip("session no longer blocked");
-    ask = threadStateCardLine(conv.thread_state ?? "");
+    // The ask whole: a card gives a command that ends it a line of its own, a text has none.
+    const pin = conv.thread_state ?? "";
+    ask = threadStateAskRow(threadStateRows(pin))?.text.replace(/`/g, "") ?? threadStateCardLine(pin);
     if (conv.texted_ask === ask) return skip("already texted this ask");
     body = `${sessionLabel(conv)} needs you: ${ask}`;
   }
