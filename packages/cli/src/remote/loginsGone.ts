@@ -1,7 +1,8 @@
 /**
  * When a login that is gone on this laptop is removed from the machines it was sent to. Not at once: a file is also
  * missing for a moment while a tool replaces it, or between signing out and in again. It goes once the person confirmed
- * the sign-out (`cast hosts sign-out`), or once it was missing for GONE_FOR_GOOD_MS without a break.
+ * the sign-out (`cast hosts sign-out`), or once it was missing for GONE_FOR_GOOD_MS without a break and the server, asked
+ * after that, had no Keep from the person (`Heard`).
  *
  * Two files in the codecast directory, one writer each. The daemon keeps logins-gone.json: every login it has seen here,
  * and since when one is missing. A person's answers are in logins-gone-answers.json, each tied to the time the login went,
@@ -14,10 +15,15 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { writeFileAtomic } from "../fsAtomic.js";
 import { providerKeyStorePath } from "../providerKeyStore.js";
-import { AGENT_AUTH_SOURCES, ENV_NAME, isMissing, readClaudeSettingsEnvForMirror, TOOL_AUTH_SOURCES } from "./agentAuth.js";
+import { AGENT_AUTH_SOURCES, ENV_NAME, isMissing, readClaudeSettingsEnvForMirror, TOOL_AUTH_SOURCES, type AgentAuthBundle } from "./agentAuth.js";
 
 export const GONE_FOR_GOOD_MS = 24 * 60 * 60_000;
 export const KEY_STORE = "provider-keys";
+/** How long the server's word on the person's answers counts: two beats, and less than it takes a laptop to show as offline (DEVICE_ONLINE_MS), so a press on one shown offline is always heard first. */
+export const HEARD_MS = 60_000;
+
+/** When the last beat was sent whose answers are on disk now. The beat writes it, the watch reads it. None since a start: a login whose wait is over stays until the first. */
+export interface Heard { at?: number }
 
 export interface SeenLogin {
   /** It was here once since this file exists. */
@@ -56,22 +62,27 @@ export function lookAtLogins(home: string, env: NodeJS.ProcessEnv, dir: string, 
   return here;
 }
 
-/** The names that go on the hosts now. A key or a key store only when this laptop had one: the hosts do not say whose theirs is. */
-function goneForGood(seen: SeenLogins, dir: string, now: number): Set<string> {
+/** The names that go on the hosts now. One this laptop never had shows no notice, so nobody is asked about it. A key or a key store only when this laptop had one: the hosts do not say whose theirs is. */
+function goneForGood(seen: SeenLogins, dir: string, now: number, heard: Heard = {}): Set<string> {
   const out = new Set<string>();
   const missing = Object.entries(seen).filter(([, s]) => s.gone !== undefined);
   if (!missing.length) return out;
-  const answers = readAnswers(dir);
+  const answers = readAnswers(dir), asked = heard.at !== undefined && now >= heard.at && now - heard.at <= HEARD_MS ? heard.at : -Infinity;
   for (const [name, { had, gone }] of missing) {
     if (!had && !name.startsWith("~/")) continue;
     const says = answers[name]?.of === gone ? answers[name]!.says : undefined;
-    if (says ? says === "remove" : now - gone! >= GONE_FOR_GOOD_MS) out.add(name);
+    if (says ? says === "remove" : (had ? asked : now) - gone! >= GONE_FOR_GOOD_MS) out.add(name);
   }
   return out;
 }
 
-/** The same from what the daemon wrote down, for a process beside it. */
-export const loginsGoneForGood = (dir: string, now = Date.now()): Set<string> => goneForGood(readSeenLogins(dir), dir, now);
+/** The same from what the daemon wrote down. A process beside it has heard nothing, so of the logins that were here it gets only those a person confirmed. */
+export const loginsGoneForGood = (dir: string, now = Date.now(), heard?: Heard): Set<string> => goneForGood(readSeenLogins(dir), dir, now, heard);
+
+/** `bundle` without the removals that are not in `gone` any more: a Keep or the login itself can arrive while a round goes from machine to machine. */
+export function stillGoing(bundle: AgentAuthBundle, gone: ReadonlySet<string>): AgentAuthBundle {
+  return { ...bundle, absent: bundle.absent.filter((p) => gone.has(p)), ...(bundle.envGone ? { envGone: bundle.envGone.filter((k) => gone.has(ENV_NAME + k)) } : {}) };
+}
 
 /** The names a person said stay on the hosts, for as long as they are gone. */
 export function keptOnHosts(dir: string): Set<string> {
@@ -94,7 +105,7 @@ export class LoginWatch {
   private seen: SeenLogins | null = null;
   private unwritten = false;
 
-  constructor(private readonly at: { dir: string; home: () => string; env?: NodeJS.ProcessEnv }) {}
+  constructor(private readonly at: { dir: string; home: () => string; env?: NodeJS.ProcessEnv; heard?: Heard }) {}
 
   look(now = Date.now()): Set<string> {
     const { dir, home, env = process.env } = this.at;
@@ -108,6 +119,6 @@ export class LoginWatch {
     }
     // Not written (a full disk): held in memory and tried again at the next look; a restart before that waits anew.
     if (this.unwritten) try { writeFileAtomic(seenFile(dir), JSON.stringify(seen, null, 2) + "\n"); this.unwritten = false; } catch { /* next look */ }
-    return goneForGood(seen, dir, now);
+    return goneForGood(seen, dir, now, this.at.heard);
   }
 }
