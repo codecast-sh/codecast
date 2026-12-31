@@ -42,6 +42,9 @@ export interface CatchUpRow extends RemoteRow {
   open_here: "deleted" | "changed" | null;
 }
 
+/** What the comparison after a hold replaced and removed here, each set aside first, and how many of this machine's own entries are still open. */
+export interface CaughtUp { replaced: number; removed: number; held: number }
+
 /** How a level machine reads and commits: the switch it compared its files for, and the last seq it has read. */
 export interface Level { level: number; seen: number }
 
@@ -65,6 +68,8 @@ export interface DataSyncApi {
   folders(): Promise<Array<{ path: string; declared_by: string | null; bytes: number; files: number; level_at?: number }>>;
   /** Every row, page by page; null when there is nothing to compare for. */
   catchUp?(cursor: string | null): Promise<{ level_at: number; head: number; cursor: string | null; rows: CatchUpRow[] } | null>;
+  /** Says that this machine has compared its files, and what that changed, for the person to hear. */
+  caughtUp?(news: CaughtUp): Promise<unknown>;
   changes(since: number, level?: number): Promise<{ rows: RemoteRow[]; more: boolean }>;
   knownContents(shas: string[]): Promise<string[]>;
   upload(bytes: Buffer): Promise<string>;
@@ -84,6 +89,8 @@ interface SyncState {
   folders: Record<string, { files: Record<string, BaseEntry> }>;
   /** The switch of a hold this machine has compared its files for. The cursor is there twice: a cast that does not know the comparison moves only the other one. */
   level?: { at: number; device: string | null; cursor: number };
+  /** What a comparison that is not through yet has replaced and removed, so one that breaks off is still told whole. */
+  comparing?: { at: number; replaced: number; removed: number };
 }
 
 /** An index version this machine has read and decided against: no file has these stats, so the local one is read and sent as a change of it. */
@@ -356,11 +363,14 @@ export async function syncOnce(o: SyncOptions): Promise<SyncReport> {
   // 3. After a hold was switched off: once, every file against the index. What differs here is on the held list by now.
   if (levelAt !== undefined && level === undefined && o.api.catchUp) {
     let head: number | undefined;
+    let held = 0;
+    const comparing = (state.comparing = state.comparing?.at === levelAt ? state.comparing : { at: levelAt, replaced: 0, removed: 0 });
     for (let cursor: string | null = null; ;) {
       const page = await o.api.catchUp(cursor);
       if (!page || page.level_at !== levelAt) return report;
       head ??= page.head;
       await pool(mine(page.rows), PARALLEL, async (row) => {
+        if (row.open_here) held++;
         const files = filesOf(row.folder);
         const base = files[row.rel];
         const local = localFile(abs(row.folder, row.rel), base);
@@ -373,12 +383,15 @@ export async function syncOnce(o: SyncOptions): Promise<SyncReport> {
           if (local) keepOwn(row);
           if (step === "take") await take(row);
           else removeHere(row);
+          if (local) comparing[step === "take" ? "replaced" : "removed"]++;
         }
       });
       writeState(stateFile, state);
       cursor = page.cursor;
       if (!cursor) break;
     }
+    await o.api.caughtUp?.({ replaced: comparing.replaced, removed: comparing.removed, held });
+    delete state.comparing;
     state.cursor = Math.max(state.cursor, head!);
     state.level = { at: levelAt, device, cursor: state.cursor };
     writeState(stateFile, state);

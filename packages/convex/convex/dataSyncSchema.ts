@@ -32,6 +32,8 @@ export const dataSyncTables = {
     // This folder's rows in data_sync_held and the bytes they name, lapsed and replaced ones included.
     held_entries: v.optional(v.number()),
     held_bytes: v.optional(v.number()),
+    // When the person was last told that a machine replaced versions from before the hold ended (lib/dataSyncNotice.ts). On one of their rows.
+    replaced_told_at: v.optional(v.number()),
   }).index("by_user_path", ["user_id", "path"]),
 
   // One file of a synced folder, at its newest version. A deletion stays as a
@@ -63,7 +65,7 @@ export const dataSyncTables = {
 
   // What a hold kept back: each deletion and changed version a machine
   // committed while it was on, and each server version a commit replaced after
-  // it was switched off. Nothing carries these out.
+  // it was switched off. Only a pick carries one out (dataSyncPicks.ts).
   // The list has no upper limit and does not count toward the 2 GiB a person
   // may sync. Its growth is bounded per file by the hourly cap (holdVersion)
   // and visible through heldTotals. A limit that made commit throw would stop
@@ -84,8 +86,13 @@ export const dataSyncTables = {
     at: v.number(),
     // When the entry was made. Never moves, so a version that takes an entry's place does not extend its hour.
     window_at: v.number(),
-    // A deletion whose file came back on the machine that deleted it: shown, no longer open.
+    // No longer open, but still shown: a deletion whose file came back on the machine that deleted it, or an entry somebody decided.
     lapsed_at: v.optional(v.number()),
+    // A pick: the entry's version was applied, or the shared one kept. When, from which machine and why.
+    decided_as: v.optional(v.union(v.literal("held"), v.literal("shared"))),
+    decided_at: v.optional(v.number()),
+    decided_from: v.optional(v.string()),
+    decided_reason: v.optional(v.string()),
   })
     .index("by_user_path_device", ["user_id", "folder", "rel", "device_id", "kind"])
     .index("by_user_path_open", ["user_id", "folder", "rel", "kind", "lapsed_at", "device_id"])

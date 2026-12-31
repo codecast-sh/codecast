@@ -43,6 +43,7 @@ export const PUSH_TYPE_LABELS: Record<string, [string, string]> = {
   daemon_overloaded: ["overloaded daemon", "overloaded daemons"],
   machine_overloaded: ["overloaded machine", "overloaded machines"],
   daemon_down: ["daemon down", "daemons down"],
+  shared_folders: ["shared folder change", "shared folder changes"],
   goal_stall: ["stalled focus item", "stalled focus items"],
   device_shared: ["shared machine", "shared machines"],
   card_waiting: ["change card waiting", "change cards waiting"],

@@ -5162,6 +5162,8 @@ export default defineSchema({
       // A team machine's admin daemon, which runs joins and removals, has not
       // beaten for an hour (teamHosts.noticeDownAdminDaemons). To the admin.
       v.literal("daemon_down"),
+      // Something happened to the person's shared data folders without them (lib/dataSyncNotice.ts).
+      v.literal("shared_folders"),
       // A role telling a person who reports to it that a high priority goal
       // has stalled (org-roles-run-work.md R6); one a day at most.
       v.literal("goal_stall"),
