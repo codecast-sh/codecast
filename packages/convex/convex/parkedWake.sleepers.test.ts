@@ -214,6 +214,8 @@ describe("parked_wake_kind: the session's own open card", () => {
     });
     await ask({ blocking: false });
     expect(await s.kind()).toBe("none");
+    await ask({ silent: true });
+    expect(await s.kind()).toBe("none");
     await ask({});
     expect(await s.kind()).toBe("wait");
     await s.write((db) => db.patch(card, { status: "pending" }));
@@ -223,6 +225,10 @@ describe("parked_wake_kind: the session's own open card", () => {
     expect(place()).toBe("dormant");
     expect(place({ parked_wake_kind: "none" })).toBe("needs_input");
     await s.write((db) => db.patch(card, { status: "answered" }));
+    expect(await s.kind()).toBe("none");
+    await ask({});
+    expect(await s.kind()).toBe("wait");
+    await s.write((db) => db.delete(card));
     expect(await s.kind()).toBe("none");
   });
 });
