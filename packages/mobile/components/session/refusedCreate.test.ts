@@ -13,6 +13,7 @@ const { BURST_MS, callerTells, watchDispatchFailures } = await import('@/lib/dis
 const { watchSessionCreate } = await import('./watchSessionCreate');
 
 const store = () => useInboxStore.getState();
+const press = (dialog: number, text: string) => buttons[dialog].find((b) => b.text === text)!.onPress!();
 const shown: string[] = [];
 const reported: string[] = [];
 const sent: string[] = [];
@@ -153,13 +154,13 @@ test('Start with memory re-sends the create without the flag, drops the mark and
   await lineOver();
   expect(creates).toHaveLength(1);
   expect(creates[0].no_memory).toBe(true);
-  expect(buttons[0].map((b) => b.text)).toEqual(['Not now', 'Retry', 'Start with memory']);
+  expect(buttons[0].map((b) => b.text)).toEqual(['Not now', 'Start with memory', 'Retry']);
   // Nothing re-sends on its own.
   expect(creates).toHaveLength(1);
   expect((store().sessions[stubId] as any).no_memory).toBe(true);
   expect(typed()).toHaveLength(1);
 
-  buttons[0][2].onPress!();
+  press(0, 'Start with memory');
   await lineOver();
   expect(creates).toHaveLength(2);
   expect(creates[1].session_id).toBe(stubId);
@@ -184,18 +185,18 @@ test('a Retry still asks for no memory with the stub row gone, and after Start w
   await lineOver();
   // The stub's rows are gone (a rekey, a cleanup) when the person presses Retry.
   useInboxStore.setState({ sessions: {}, conversations: {} } as any);
-  buttons[0][1].onPress!();
+  press(0, 'Retry');
   await lineOver();
   expect(creates.map((c) => c.no_memory)).toEqual([true, true]);
-  expect(buttons[1].map((b) => b.text)).toEqual(['Not now', 'Retry', 'Start with memory']);
+  expect(buttons[1].map((b) => b.text)).toEqual(['Not now', 'Start with memory', 'Retry']);
 
-  buttons[1][2].onPress!();
+  press(1, 'Start with memory');
   await lineOver();
   expect(creates).toHaveLength(3);
   expect('no_memory' in creates[2]).toBe(false);
   // That re-send is refused for another reason: its dialog has no third button, and its Retry stays with memory.
   expect(buttons[2].map((b) => b.text)).toEqual(['Not now', 'Retry']);
-  buttons[2][1].onPress!();
+  press(2, 'Retry');
   await lineOver();
   expect(creates).toHaveLength(4);
   expect('no_memory' in creates[3]).toBe(false);
@@ -210,7 +211,7 @@ test('Retry re-sends the same create with the flag, and other refusals offer no 
   store().setStubNoMemory(started.stubId, true);
   watchSessionCreate(started.stubId, started.materialize(), create);
   await lineOver();
-  buttons[0][1].onPress!();
+  press(0, 'Retry');
   await lineOver();
   expect(creates.map((c) => c.no_memory)).toEqual([true, true]);
 
@@ -221,4 +222,53 @@ test('Retry re-sends the same create with the flag, and other refusals offer no 
   watchSessionCreate(second.stubId, second.materialize(), other);
   await lineOver();
   expect(buttons[0].map((b) => b.text)).toEqual(['Not now', 'Retry']);
+});
+
+// After "Not now" the way on is the failed bubble's Try again, which makes the create from the stub: the same refusal opens the same choice.
+test('Try again on the failed bubble offers Start with memory for that refusal, and only for it', async () => {
+  const { retryFailedBubble } = await import('./watchSessionCreate');
+  const reason = await noMemoryReason();
+  const creates: Record<string, unknown>[] = [];
+  let refusal: Error | null = refusedWith(reason);
+  store()._setDispatch((async (action: string, args: Record<string, unknown>[]) => {
+    if (action !== 'createSession') return undefined;
+    creates.push(args[0]);
+    if (refusal) throw refusal;
+    return args[0].session_id;
+  }) as never);
+  const started = store().beginOptimisticSession({ agentType: 'claude_code', projectPath: '/repo', deferCreate: true, create: async (id: string) => id });
+  const stubId = started.stubId;
+  store().setStubNoMemory(stubId, true);
+  const clientId = store().addOptimisticMessage(stubId, 'typed words');
+  store().markOptimisticAsFailed(stubId, clientId);
+  const answers: string[] = [];
+  const again = () => { void retryFailedBubble(stubId, clientId, 'typed words', again).then((a) => answers.push(String(a))); };
+  again();
+  await lineOver();
+  expect(creates.map((c) => c.no_memory)).toEqual([true]);
+  expect(answers).toEqual(['told']); // the screen says nothing of its own
+  expect(shown).toEqual([]);
+  expect(bodies).toEqual([reason]);
+  expect(buttons[0].map((b) => b.text)).toEqual(['Not now', 'Start with memory', 'Retry']);
+
+  press(0, 'Retry');
+  await lineOver();
+  expect(creates.map((c) => c.no_memory)).toEqual([true, true]);
+
+  // Another refusal keeps what Try again did before: no dialog, and the screen's own line.
+  refusal = refusedWith('Pick a folder first');
+  press(1, 'Retry');
+  await lineOver();
+  expect(alerts).toHaveLength(2);
+  expect(answers).toEqual(['told', 'told', 'unavailable']);
+
+  refusal = refusedWith(reason);
+  again();
+  await lineOver();
+  refusal = null;
+  press(2, 'Start with memory');
+  await lineOver();
+  expect(creates).toHaveLength(5);
+  expect('no_memory' in creates[4]).toBe(false);
+  expect(alerts).toHaveLength(3);
 });

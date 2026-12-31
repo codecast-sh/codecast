@@ -1,6 +1,6 @@
 // The new-session sheet's create, watched after the sheet has closed
 // (components/session/NewSessionSheet).
-import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { retryPendingSend, useInboxStore } from '@codecast/web/store/inboxStore';
 import { callerTells } from '@/lib/dispatchFailureNotice';
 import { appAlert } from '@/lib/popups';
 import { mobileCreateFailureDisposition } from '@/lib/durableCreatePolicy';
@@ -51,12 +51,35 @@ export function watchSessionCreate(stubId: string, ready: Promise<string>, creat
     };
     // A start refused only because the machine cannot start a session without memory is not a dead end: the person may start it
     // with memory instead, by their own press and never on their behalf. The stub drops its mark and the re-send goes out without
-    // the flag (and so does every later Retry of it); the typed message is still on the stub.
+    // the flag (and so does every later Retry of it); the typed message is still on the stub. Retry stands last, which makes it the
+    // dialog's main button: the easy press keeps what the person asked for.
     const refusedForMemory = !withMemory && isNoMemoryRefusal(String((error as { message?: unknown })?.message ?? error ?? ''));
     appAlert("Session didn't start", refusedCreateBody(error), [
       { text: "Not now", style: "cancel" },
-      { text: "Retry", onPress: () => sendAgain(withMemory) },
       ...(refusedForMemory ? [{ text: "Start with memory", onPress: () => { store.setStubNoMemory(stubId, false); sendAgain(true); } }] : []),
+      { text: "Retry", onPress: () => sendAgain(withMemory) },
     ]);
   });
+}
+
+/** "Try again" on a failed bubble (retryPendingSend). In a session that never started it makes the create again from the stub, so the
+ *  same machine refuses it the same way after a "Not now". That refusal opens the dialog with the way on here too, and answers `told`:
+ *  the screen adds no line of its own. `again` is the screen's own Try again. Start with memory takes the stub's mark off first, and the
+ *  create is made from the stub, so it goes out without the flag. */
+export async function retryFailedBubble(id: string, clientId: string, text: string, again: () => void): Promise<Awaited<ReturnType<typeof retryPendingSend>> | "told"> {
+  const retried = retryPendingSend(id, clientId, text);
+  let told = false;
+  // The create the retry just made, if it made one: read before anything is awaited.
+  useInboxStore.getState().pendingSessionCreates[id]?.catch((error: unknown) => {
+    if (!isNoMemoryRefusal(String((error as { message?: unknown })?.message ?? error ?? ''))) return;
+    told = true;
+    callerTells(error);
+    appAlert("Session didn't start", refusedCreateBody(error), [
+      { text: "Not now", style: "cancel" },
+      { text: "Start with memory", onPress: () => { useInboxStore.getState().setStubNoMemory(id, false); again(); } },
+      { text: "Retry", onPress: again },
+    ]);
+  });
+  const status = await retried;
+  return told ? "told" : status;
 }

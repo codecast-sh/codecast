@@ -35,9 +35,9 @@ export function NewSessionNoMemoryRow({ value, onValueChange, agentType, deviceI
 
 const styles = themedStyles((Theme) => StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, minHeight: 48, paddingHorizontal: Spacing.md },
-  label: { fontSize: 14, color: Theme.textMuted, fontWeight: '500' },
-  slot: { height: 48, justifyContent: 'center' },
+  label: { fontSize: 14, color: Theme.textMuted, fontWeight: '500', flexShrink: 1 },
+  slot: { height: 48, justifyContent: 'center', flexShrink: 0 },
   lineWrap: { paddingHorizontal: Spacing.md, paddingBottom: 10, marginTop: -4 },
-  line: { fontSize: 12, color: Theme.textMuted0, textDecorationLine: 'underline', textDecorationStyle: 'dotted' },
+  line: { fontSize: 12, color: Theme.textMuted, textDecorationLine: 'underline', textDecorationStyle: 'dotted' },
   note: { paddingHorizontal: Spacing.md, paddingBottom: 10, textDecorationLine: 'none' },
 }));

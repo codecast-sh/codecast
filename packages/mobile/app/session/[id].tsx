@@ -38,7 +38,7 @@ import { ConversationSkeleton } from '@/components/SkeletonLoader';
 import { MobileAgentSpeaker, MobileIdentityFace, MobileSessionIdentityLine, useSessionIdentityRow } from '@/components/identity';
 import { RoleFace } from '@/components/org/RoleFace';
 import { SessionFlowContext } from '@/components/flow/FlowContext';
-import { useInboxStore, isConvexId, retryPendingSend } from '@codecast/web/store/inboxStore';
+import { useInboxStore, isConvexId } from '@codecast/web/store/inboxStore';
 import { CODECAST_BASE_URL, sharePath, splitAtEntityRefs } from '@codecast/shared/entities';
 import { sessionIdentity } from '@codecast/web/lib/sessionIdentity';
 import { teamShareState } from '@codecast/web/lib/teamFeedRows';
@@ -100,6 +100,7 @@ import { AssignmentChip, AssignedToYouBanner } from '@/components/AssignmentChip
 import { SessionPagesChip } from '@/components/session/SessionPagesChip';
 import { TemporaryChip } from '@/components/session/TemporaryChip';
 import { NoMemoryChip } from '@/components/session/NoMemoryChip';
+import { retryFailedBubble } from '@/components/session/watchSessionCreate';
 import { SessionUnavailable } from '@/components/session/SessionUnavailable';
 import { TemporaryNoticeBar } from '@/components/session/TemporaryNoticeBar';
 import { useTemporaryComposerWords, useTemporaryRows } from '@/components/session/temporaryControls';
@@ -2972,7 +2973,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // covers a conversation whose create never landed). This screen only
   // reports how it came out.
   const retryFailedSend = useCallback((clientId: string, text: string) => {
-    void retryPendingSend(id, clientId, text).then(
+    void retryFailedBubble(id, clientId, text, () => retryFailedSend(clientId, text)).then(
       (status) => {
         if (status === 'uploading') showToast('Your attachment is still uploading');
         else if (status === 'unavailable') showToast("Couldn't send. Check your connection and try again.");
