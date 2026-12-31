@@ -5,18 +5,27 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { spawnSync } from "./proc.js";
+import { osUserName } from "./agentEnv.js";
+import { execFileAsync, lastErrorLine, spawnSync } from "./proc.js";
 import { ownDaemonPids, snapshotProcessTable } from "./processTable.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
 import { ownsDaemonService } from "./daemonService.js";
-import { findSystemDaemonUnit, readUnitFile } from "./systemdUnits.js";
+import { SHARED_HOST_MARKER } from "./remote/sharedHostGuard.js";
+import { findSystemDaemonUnit, isTemplateInstance, readUnitFile } from "./systemdUnits.js";
 
 /**
- * The user-level codecast.service that `cast setup` and autostart write.
- * KillMode=process: the tmux server the daemon starts lives in the unit's
- * cgroup, and systemd's default would kill it, with every session in it,
- * whenever the daemon stops.
+ * What every daemon unit codecast writes says about the processes beside the daemon, and what the keep-sessions.conf
+ * drop-in brings an older unit up to. The tmux server the daemon starts lives in the unit's cgroup with every session in it.
+ * KillMode=process: systemd's default would kill them all whenever the daemon stops.
+ * OOMPolicy=continue: systemd's default stops the whole service when the kernel ends any one process in it for lack of
+ * memory. The daemon itself ended that way still comes back through Restart=always.
  */
+const KEEP_SESSIONS = { KillMode: "process", OOMPolicy: "continue" };
+export const KEEP_SESSIONS_SETTINGS = Object.entries(KEEP_SESSIONS).map(([key, value]) => `${key}=${value}`).join("\n");
+export const KEEP_SESSIONS_CONF = `[Service]\n${KEEP_SESSIONS_SETTINGS}\n`;
+export const KEEP_SESSIONS_FILE = "keep-sessions.conf";
+
+/** The user-level codecast.service that `cast setup` and autostart write. */
 export function userDaemonUnit(execStart: string, home: string): string {
   return `[Unit]
 Description=Codecast Sync Daemon
@@ -28,7 +37,7 @@ Type=simple
 ExecStart=${execStart}
 Restart=always
 RestartSec=10
-KillMode=process
+${KEEP_SESSIONS_SETTINGS}
 Environment=HOME=${home}
 
 [Install]
@@ -56,30 +65,109 @@ type UserSystemctl = (args: string[]) => { status: number | null; stdout?: { toS
 /** The account's own service manager, whatever $HOME says, so only a command on that account's state asks it anything. */
 const userSystemctl: UserSystemctl = (args) => !ownsDaemonService() ? { status: 1 } : spawnSync("systemctl", ["--user", ...args], { encoding: "utf-8", timeout: 60_000 });
 
-/** Give older installs the same stop behavior without replacing their service file. */
+const readText = (file: string): string => {
+  try { return fs.readFileSync(file, "utf8"); } catch { return ""; }
+};
+
+/** Do the unit file and our drop-in, read in systemd's order, leave a setting out? Other people's drop-ins do not count: they may go. */
+function lacksKeepSessions(unitText: string, dropIn: string): boolean {
+  const set: Record<string, string> = {};
+  let inService = false;
+  for (const raw of `${unitText}\n${readText(dropIn)}`.split("\n")) {
+    const line = raw.trim();
+    if (line.startsWith("[")) inService = line === "[Service]";
+    const setting = inService && /^(\w+)\s*=\s*(.*)$/.exec(line);
+    if (setting) set[setting[1]!] = setting[2]!;
+  }
+  return Object.entries(KEEP_SESSIONS).some(([key, value]) => set[key] !== value);
+}
+
+const SHOWN = ["Id", "MainPID", "NeedDaemonReload", ...Object.keys(KEEP_SESSIONS)].flatMap((key) => ["-p", key]);
+
+/** `systemctl show`: one block of Key=value lines per unit. */
+const shownUnits = (out: string): Record<string, string>[] => out.trim().split(/\n\s*\n/).map((block) =>
+  Object.fromEntries(block.split("\n").map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1).trim()])));
+
+/**
+ * Would a daemon-reload put a setting in force? Only while systemd has not read the files as they are: a drop-in of
+ * somebody's that overrides ours, or a systemd before 243, which shows no OOMPolicy, would otherwise cost one at every start.
+ */
+const reloadHelps = (unit: Record<string, string>): boolean =>
+  unit.NeedDaemonReload === "yes" && Object.entries(KEEP_SESSIONS).some(([key, value]) => unit[key] !== undefined && unit[key] !== value);
+
+/** Bring an older user unit up to KEEP_SESSIONS without replacing its file. */
 export function ensureKeepSessionsDropIn(home = process.env.HOME, run: UserSystemctl = userSystemctl): void {
-  if (process.platform !== "linux" || !home) return;
+  if (process.platform !== "linux" || !home || (run === userSystemctl && !ownsDaemonService())) return;
   try {
     const unit = path.join(home, ".config", "systemd", "user", "codecast.service");
-    const content = fs.readFileSync(unit, "utf8");
-    if (run(["show", "codecast.service", "-p", "KillMode", "--value"]).stdout?.toString().trim() === "process") return;
-    let inService = false;
-    let killMode: string | undefined;
-    for (const raw of content.split("\n")) {
-      const line = raw.trim();
-      if (line.startsWith("[")) inService = line === "[Service]";
-      const setting = inService && /^KillMode\s*=\s*(.*)$/.exec(line);
-      if (setting) killMode = setting[1];
+    const dropIn = path.join(`${unit}.d`, KEEP_SESSIONS_FILE);
+    const write = lacksKeepSessions(fs.readFileSync(unit, "utf8"), dropIn);
+    if (write) {
+      fs.mkdirSync(path.dirname(dropIn), { recursive: true });
+      fs.writeFileSync(dropIn, KEEP_SESSIONS_CONF);
     }
-    const dir = `${unit}.d`;
-    const dropIn = path.join(dir, "keep-sessions.conf");
-    const desired = "[Service]\nKillMode=process\n";
-    if (killMode !== "process" && !(fs.existsSync(dropIn) && fs.readFileSync(dropIn, "utf8") === desired)) {
-      fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(dropIn, desired);
-    }
-    run(["daemon-reload"]);
+    if (write || shownUnits(run(["show", "codecast.service", ...SHOWN]).stdout?.toString() ?? "").some(reloadHelps)) run(["daemon-reload"]);
   } catch {} // Best effort, including when there is no user unit.
+}
+
+/** Root's half: each drop-in replaced whole, then one reload. Never a restart. */
+const WRITE_DROP_INS = `set -e; umask 022; conf=$1; shift
+for f; do mkdir -p "\${f%/*}"; printf %s "$conf" > "$f.new"; mv -f "$f.new" "$f"; done
+exec systemctl daemon-reload`;
+const SYSTEMCTL_SECONDS = "60";
+
+type SystemKeepSessionsDeps = {
+  dir?: string;
+  unit?: string | null;
+  user?: string;
+  marker?: string;
+  pid?: number;
+  owns?: () => boolean;
+  run?: (file: string, args: string[]) => Promise<string>;
+};
+
+/**
+ * The same for the system unit that runs this very daemon, through sudo. The daemon calls it at start and never waits for it.
+ * On a shared box only the admin the marker names has sudo, so the admin's daemon also keeps the drop-in of the template
+ * that runs everyone else's, and theirs only say that it is missing. `timeout` bounds systemctl from inside sudo, where
+ * this user could not signal it.
+ */
+export async function ensureSystemKeepSessions(log: (line: string) => void, deps: SystemKeepSessionsDeps = {}): Promise<void> {
+  const {
+    dir = "/etc/systemd/system", user = osUserName(), unit = findSystemDaemonUnit(user, dir), marker = SHARED_HOST_MARKER,
+    pid = process.pid, owns = ownsDaemonService,
+    run = async (file, args) => (await execFileAsync(file, args, { encoding: "utf-8" })).stdout,
+  } = deps;
+  try {
+    if (!unit || !owns()) return;
+    const templates = fs.readdirSync(dir).filter((name) => name.endsWith("@.service") && unitUsesWantedFlag(name, dir));
+    const template = templates.find((name) => isTemplateInstance(unit) && unit.startsWith(name.slice(0, -".service".length)));
+    const admin = readText(marker).split("\n").includes(`admin=${user}`);
+    const dropIn = (name: string) => path.join(dir, `${name}.d`, KEEP_SESSIONS_FILE);
+    const missing = [...new Set([template ?? unit, ...(admin ? templates : [])])]
+      .filter((name) => lacksKeepSessions(readUnitFile(name, dir) ?? "", dropIn(name))).map(dropIn);
+    if (template && !admin) {
+      if (missing.length) log(`[SYSTEMD] ${missing[0]} is not up to date; the daemon of this machine's admin writes it`);
+      return;
+    }
+    const instances = admin ? templates.map((name) => name.replace("@.", "@*.")) : [];
+    const shown = shownUnits(await run("timeout", [SYSTEMCTL_SECONDS, "systemctl", "show", unit, ...instances, ...SHOWN]));
+    if (!shown.some((s) => s.Id === unit && Number(s.MainPID) === pid)) return;
+    if (!missing.length && !shown.some(reloadHelps)) return;
+    await run("sudo", ["-n", "timeout", SYSTEMCTL_SECONDS, "sh", "-c", WRITE_DROP_INS, "sh", KEEP_SESSIONS_CONF, ...missing]);
+    log(`[SYSTEMD] ${missing.length ? `wrote ${missing.join(", ")} and reloaded systemd` : `reloaded systemd, which had old settings for ${unit}`}`);
+  } catch (err) {
+    const { code, stderr, message } = err as { code?: unknown; stderr?: string; message?: string };
+    const why = code === 124 ? `systemctl took over ${SYSTEMCTL_SECONDS} seconds` : lastErrorLine(stderr) || lastErrorLine(message);
+    log(`[SYSTEMD] could not bring ${unit} up to ${KEEP_SESSIONS_FILE}: ${why}`);
+  }
+}
+
+/** At daemon start: whichever unit runs it, the system one first. */
+export function keepSessionsAtDaemonStart(log: (line: string) => void): void {
+  if (process.platform !== "linux") return;
+  if (findSystemDaemonUnit()) void ensureSystemKeepSessions(log);
+  else ensureKeepSessionsDropIn();
 }
 
 /** This user's codecast.service supervises the daemon: installed under this

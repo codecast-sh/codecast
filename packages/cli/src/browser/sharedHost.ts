@@ -16,7 +16,7 @@ import { REMOTE_BUNDLE_DIR } from "./castBundle.js";
 import { bunWrapperScript } from "../bunIsolation.js";
 import { agentCliInstallScript } from "./provisionAgents.js";
 import { SHARED_HOST_MARKER } from "../remote/sharedHostGuard.js";
-import { DAEMON_WANTED_FILE } from "../systemdDaemonUnit.js";
+import { DAEMON_WANTED_FILE, KEEP_SESSIONS_SETTINGS } from "../systemdDaemonUnit.js";
 import { isLinuxUserName } from "@codecast/shared/contracts/teamHosts";
 import { hostGitScript, knownHostLinesFor } from "../cloud/hostGit.js";
 import { deviceKeyComment } from "../gitIdentity.js";
@@ -120,7 +120,7 @@ WorkingDirectory=/home/%i
 ExecStart=/home/%i/.local/bin/cast _daemon
 Restart=always
 RestartSec=5
-KillMode=process
+${KEEP_SESSIONS_SETTINGS}
 [Install]
 WantedBy=multi-user.target
 `,

@@ -543,8 +543,7 @@ import { classifyTranscriptTail, classifyTranscriptTailFor, isInterruptControlMe
 import { buildLaunchdKickstartCommand, buildLaunchdPlistReloadCommand, DAEMON_LAUNCHD_LABEL, isManagedByLaunchd, isManagedByLaunchdAsync, readLaunchdDaemonJob, readLaunchdDaemonJobAsync } from "./launchdDaemonJob.js";
 export { buildLaunchdKickstartCommand, buildLaunchdPlistReloadCommand, watchdogSupervisionAction };
 export { parseLaunchdPrintPid } from "./launchdDaemonJob.js";
-import { ensureKeepSessionsDropIn, supervisedBySystemdUnit } from "./systemdDaemonUnit.js";
-import { findSystemDaemonUnit } from "./systemdUnits.js";
+import { keepSessionsAtDaemonStart, supervisedBySystemdUnit } from "./systemdDaemonUnit.js";
 import { readTeamHostMarker, teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { ensureMemberGit } from "./hosts/memberGit.js";
 import { type Config, getAgentArgs, isCloudMirrorEnabled, isOpencodeServerEnabled, opencodeServerPort } from "./config/types.js";
@@ -31430,7 +31429,7 @@ async function main(): Promise<void> {
     process.exit(0);
   }
 
-  if (process.platform === "linux" && !findSystemDaemonUnit()) ensureKeepSessionsDropIn();
+  keepSessionsAtDaemonStart(log);
 
   // Publish the version before any slow boot work. The watchdog and CLI
   // can see our pid as soon as we acquire the lock.
