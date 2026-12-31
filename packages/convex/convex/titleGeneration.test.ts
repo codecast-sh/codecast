@@ -620,7 +620,7 @@ describe("work a session's prompts mention only by id", () => {
       await ctx.db.patch(plan, patch.plan as any);
     });
     const input = await t.query(internal.titleGeneration.getConversationForTitle, { conversation_id });
-    return { named: input!.named, prompt: titleRequest(input!).prompt };
+    return { t, conversation_id, named: input!.named, prompt: titleRequest(input!).prompt };
   };
 
   test("reaches the model with its title", async () => {
@@ -645,5 +645,41 @@ describe("work a session's prompts mention only by id", () => {
     }));
     expect(named!.map((w) => w.id)).toEqual(["pl-1"]);
     expect(prompt).not.toContain("Replace chokidar with fs.watch");
+  });
+
+  // A regulated team's content may reach no vendor without a BAA, and the
+  // call's gate asks only about the conversation.
+  describe("of a team with regulated data", () => {
+    const fetchStub = captureFetch();
+    beforeEach(() => fetchStub.install());
+    afterEach(() => fetchStub.restore());
+    const regulated = async (setup: Parameters<typeof shown>[0]) => {
+      const s = await shown(setup);
+      await s.t.run(async (ctx) => {
+        for (const team of await ctx.db.query("teams").collect()) await ctx.db.patch(team._id, { policy: { regulated_data: true } } as any);
+      });
+      const input = await s.t.query(internal.titleGeneration.getConversationForTitle, { conversation_id: s.conversation_id });
+      fetchStub.bodies.length = 0;
+      await s.t.action(internal.titleGeneration.generateTitle, { conversation_id: s.conversation_id });
+      return { before: s.named, named: input!.named, bodies: [...fetchStub.bodies] };
+    };
+
+    test("never leaves in the title request of a private session filed under no team", async () => {
+      const { before, named, bodies } = await regulated(({ user, team }) => ({ conversation: {}, task: { workspace: `team:${team}` }, plan: { workspace: `user:${user}` } }));
+      expect(before!.map((w) => w.id)).toEqual(["ct-1", "pl-1"]);
+      expect(named!.map((w) => w.id)).toEqual(["pl-1"]);
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).not.toContain("Replace chokidar with fs.watch");
+    });
+
+    test("stays out when the row is its owner's alone but filed under that team", async () => {
+      const { named } = await regulated(({ user, team }) => ({ conversation: {}, task: { workspace: `user:${user}`, team_id: team }, plan: { workspace: `user:${user}` } }));
+      expect(named!.map((w) => w.id)).toEqual(["pl-1"]);
+    });
+
+    test("a session filed under that team sends no request at all", async () => {
+      const { bodies } = await regulated(({ team }) => ({ conversation: { team_id: team }, task: { workspace: `team:${team}` }, plan: { workspace: `team:${team}` } }));
+      expect(bodies).toHaveLength(0);
+    });
   });
 });
