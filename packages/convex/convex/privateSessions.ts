@@ -1,9 +1,10 @@
 // `cast private --list`, page by page, and `cast private --check`: who can open one session.
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
-import { findConversationByAnyRef } from "./conversationSessionLookup";
+import { ambiguousCallerRef, distinctShortRef, findConversationByAnyRef } from "./conversationSessionLookup";
 import { query, type QueryCtx } from "./functions";
 import { privateSessionRows, privateSessionsOf } from "./lib/conversationBasics";
+import { openLinks } from "./messageLinks";
 import { getAuthenticatedUserId } from "./permissions";
 import { isTeamMember, teamReadLevel } from "./privacy";
 import { listSessionOwnerIds, listSessionTeamOwnerIds } from "./sessionOwners";
@@ -41,18 +42,20 @@ async function peopleLetIn(ctx: QueryCtx, conv: { _id: Id<"conversations">; team
   return people.size;
 }
 
-/** Who can open one of the caller's sessions, read from the session itself; null when `session` names none of theirs. */
+/** Who can open one of the caller's sessions, read from the session itself: null when `session` names none of theirs, `ambiguous` why it could be several. */
 export const check = query({
   args: { api_token: v.string(), session: v.string() },
   handler: async (ctx, args) => {
     const userId = await caller(ctx, args.api_token);
+    const ambiguous = await ambiguousCallerRef(ctx, args.session, (c) => String(c.user_id) === String(userId));
+    if (ambiguous) return { ambiguous };
     const conv = await findConversationByAnyRef(ctx, args.session, userId);
     if (!conv) return null;
     const [row] = await privateSessionRows(ctx.db, [conv]);
     const teamOwned = (await listSessionTeamOwnerIds(ctx, conv._id)).length > 0;
     const team = teamOwned ? "content" as const : await teamReadLevel(ctx, conv);
     return {
-      conversation_id: row.conversation_id,
+      ref: await distinctShortRef(ctx, conv),
       session_id: row.session_id,
       title: row.title,
       /** Marked private: what the list holds. */
@@ -61,6 +64,8 @@ export const check = query({
       team,
       /** Anyone holding its share link can open it. */
       link: !!conv.share_token,
+      /** Links to some of its messages that still open, for anyone holding one. */
+      message_links: (await openLinks(ctx, conv)).length,
       people: await peopleLetIn(ctx, conv, userId),
     };
   },

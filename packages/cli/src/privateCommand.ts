@@ -8,7 +8,7 @@ import { serverErrorLine } from "./serverError.js";
 
 type Row = { conversation_id: string; session_id: string; title: string; updated_at: number; message_count: number; project_path?: string };
 type Page = { sessions: Row[]; cursor: string; done: boolean };
-export type PrivateCheck = { conversation_id: string; session_id: string; title: string; marked: boolean; team: "none" | "summary" | "content"; link: boolean; people: number };
+export type PrivateCheck = { ref: string; session_id: string; title: string; marked: boolean; team: "none" | "summary" | "content"; link: boolean; message_links: number; people: number };
 type Client = { query: (name: any, args: any) => Promise<any>; mutation: (name: any, args: any) => Promise<any> };
 
 /** Every private session, latest activity first. A page that fails fails the whole list: a part of it must not pass for all. */
@@ -24,25 +24,26 @@ export async function readPrivateSessions(client: Pick<Client, "query">, api_tok
   }
 }
 
-/** Private: marked so, nothing of it shows to the team, and no share link opens it. */
-export const isPrivate = (c: PrivateCheck): boolean => c.marked && c.team === "none" && !c.link;
+/** Private: marked so, nothing of it shows to the team, and no link opens it or any of its messages. */
+export const isPrivate = (c: PrivateCheck): boolean => c.marked && c.team === "none" && !c.link && c.message_links === 0;
 
 export function formatPrivateCheck(c: PrivateCheck): string[] {
   const why = [
     c.team === "content" && "your team can read it",
     c.team === "summary" && "your team sees its title and summary",
     c.link && "anyone with its share link can open it",
+    c.message_links > 0 && `anyone with one of its ${c.message_links === 1 ? "message link" : `${c.message_links} message links`} can read those messages`,
     !c.marked && c.team === "none" && "it is not marked private, though no team sees it now",
   ].filter((line): line is string => !!line);
   return [
-    `${isPrivate(c) ? "Private" : "Not private"}: ${c.conversation_id.slice(0, 7)}  ${c.title}`,
+    `${isPrivate(c) ? "Private" : "Not private"}: ${c.ref}  ${c.title}`,
     ...why.map((line) => `  ${line}`),
     ...(c.people ? [`  ${c.people} other ${c.people === 1 ? "person was" : "people were"} let in by name`] : []),
   ];
 }
 
 /** The one session a check names: `--check <id>`, the argument, else the session this cast runs in. */
-export const checkedRef = (check: string | true, sessionId: string | undefined, current: () => string | null): string | null =>
+export const checkedRef = (check: string | true, sessionId: string | undefined, current: () => string | undefined): string | undefined =>
   (typeof check === "string" ? check : sessionId) ?? current();
 
 function printList(sessions: Row[]): void {
@@ -89,15 +90,16 @@ export function registerPrivateCommand(program: Command, deps: GroupDeps): void 
       const client = new ConvexHttpClient(config.convex_url || DEFAULT_CONVEX_URL) as Client;
 
       if (options.check) {
-        const session = checkedRef(options.check, sessionId, deps.detectCurrentSessionId);
+        const session = checkedRef(options.check, sessionId, deps.flow.callingSession);
         if (!session) stop("Could not tell which session this is. Name one: cast private --check <session-id>", 2);
-        let found: PrivateCheck | null;
+        let found: PrivateCheck | { ambiguous: string } | null;
         try {
           found = await client.query("privateSessions:check", { api_token, session });
         } catch (err) {
           stop(`Could not check the session: ${said(err)}`, 2);
         }
         if (!found) stop(`None of your sessions is ${session}.`, 2);
+        if ("ambiguous" in found) stop(`Could not tell: ${found.ambiguous}`, 2);
         for (const line of formatPrivateCheck(found)) console.log(line);
         process.exitCode = isPrivate(found) ? 0 : 1;
         return;

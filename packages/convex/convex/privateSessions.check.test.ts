@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
+import { turnOffMessageLinksFor } from "./messageLinks";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 
@@ -29,7 +30,7 @@ async function setup(extra: Record<string, unknown> = {}) {
 test("a private session reads as open to nobody, by its short id, session uuid or full id", async () => {
   const w = await setup();
   for (const ref of ["jx7mine", "uuid-mine", String(w.mine)]) {
-    expect(await w.check(ref)).toMatchObject({ session_id: "uuid-mine", title: "The mine work", marked: true, team: "none", link: false, people: 0 });
+    expect(await w.check(ref)).toMatchObject({ session_id: "uuid-mine", title: "The mine work", marked: true, team: "none", link: false, message_links: 0, people: 0 });
   }
 });
 
@@ -50,6 +51,29 @@ test("a share link, an owning team and people let in by name all show", async ()
   expect(await w.check("jx7mine")).toMatchObject({ team: "none", people: 1 });
   await w.t.run((ctx: any) => ctx.db.insert("session_team_owners", { conversation_id: w.mine, team_id: w.team, added_by: w.me, added_at: 1 }));
   expect(await w.check("jx7mine")).toMatchObject({ team: "content" });
+});
+
+test("a link to a message of a private session shows until it is turned off", async () => {
+  const w = await setup();
+  const as = w.t.withIdentity({ subject: `${w.me}|s` });
+  const message = await w.t.run((ctx: any) => ctx.db.insert("messages", { conversation_id: w.mine, role: "user", content: "the plan", timestamp: 1 }));
+  const token: any = await as.mutation(api.messages.generateMessageShareLink, { message_id: message });
+  expect(JSON.stringify(await w.t.query(api.messages.getSharedMessage, { share_token: token }))).toContain("the plan");
+  expect(await w.check("jx7mine")).toMatchObject({ marked: true, team: "none", link: false, message_links: 1 });
+  await w.t.run((ctx: any) => turnOffMessageLinksFor(ctx, w.me, String(w.mine)));
+  expect(await w.check("jx7mine")).toMatchObject({ message_links: 0 });
+});
+
+test("a session id or short id on several of the caller's sessions is refused, and a full id is not", async () => {
+  const w = await setup({ is_private: false, team_visibility: undefined });
+  const copy = (more: any) => w.t.run((ctx: any) => ctx.db.insert("conversations", {
+    user_id: w.me, session_id: "uuid-other", short_id: "jx7else", title: "Leftover", agent_type: "claude_code", status: "active", is_private: true, started_at: 2, updated_at: 2, message_count: 1, ...more,
+  }));
+  await copy({ session_id: "uuid-mine" });
+  expect((await w.check("uuid-mine")).ambiguous).toContain("2 of your conversations");
+  await copy({ short_id: "jx7mine" });
+  expect((await w.check("jx7mine")).ambiguous).toContain("jx7mine names 2 of your sessions");
+  expect(await w.check(String(w.mine))).toMatchObject({ title: "The mine work", team: "content" });
 });
 
 test("another person's session, or none at all, answers nothing", async () => {
