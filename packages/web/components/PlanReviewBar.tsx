@@ -58,6 +58,9 @@ export function PlanReviewBar({ review, reviewKey, shownHash }: { review: PlanRe
     }
   };
 
+  // Where an answer on record was pressed, as the decision's page says it (DecisionAnswering): in a tab an agent drives.
+  const viaAgentTab = review.row.answered_by?.agent_tab ? <span className="text-meta text-sol-text-dim whitespace-nowrap" data-plan-agent-tab>{t("in an agent's tab")}</span> : null;
+
   const session = conversationId ? (
     <button type="button" onClick={() => open({ _id: conversationId })} className={`${BTN} border-sol-border text-sol-text-muted hover:text-sol-text`}>{t("Open session")}</button>
   ) : null;
@@ -76,6 +79,7 @@ export function PlanReviewBar({ review, reviewKey, shownHash }: { review: PlanRe
       <Bar tone="green" state="approved">
         <Check className="w-3.5 h-3.5 text-sol-green" />
         <span className="text-meta font-semibold text-sol-green whitespace-nowrap">{t("Round {round} approved", { round: review.round })}</span>
+        {viaAgentTab}
         <span className="flex-1" />
         {session}
       </Bar>
@@ -86,6 +90,7 @@ export function PlanReviewBar({ review, reviewKey, shownHash }: { review: PlanRe
       <Bar tone="yellow" state="changes">
         <MessageSquareQuote className="w-3.5 h-3.5 text-sol-yellow" />
         <span className="text-meta font-semibold text-sol-yellow whitespace-nowrap">{t("Round {round}: changes sent", { round: review.round })}</span>
+        {viaAgentTab}
         <span className="flex-1" />
         {session}
       </Bar>

@@ -31,13 +31,18 @@ const awaited = new Set<string>();
  * The server's word on a press, wherever the send came from: the press itself, or the outbox a while later, when no bar
  * waits for it (lib/dispatchBinding calls this for every send). Anything but a settled answer takes the paint off and puts
  * the notes the press carried back in the rail, from its own arguments. A press nobody waits for is told to the person by
- * the one line for a refused write. `landed` is false for a call that threw. Safe to run twice: a note the rail holds is not added again.
+ * the one line for a refused write, worded by what the card is now (the server's status): the answer on record is the one pressed
+ * (its reply was lost) says nothing, a review taken back or dismissed says so, and any other answer was given on another device first. `landed` is false for a call that threw. Safe to run twice: a note the rail holds is not added again.
  */
 export function settlePlanPress(args: unknown, result: unknown, landed = true): void {
   if (!Array.isArray(args) || typeof args[0] !== "string") return;
-  const [decisionId, , , notes, key] = args as [string, unknown, unknown, PlanNoteWire[] | undefined, unknown];
-  const said = (result ?? {}) as { ok?: boolean; error?: string; refused?: string; already_resolved?: boolean; sent?: string[] };
+  const [decisionId, verdict, , notes, key] = args as [string, unknown, unknown, PlanNoteWire[] | undefined, unknown];
+  const said = (result ?? {}) as { ok?: boolean; error?: string; refused?: string; already_resolved?: boolean; status?: string; answer_index?: number; sent?: string[] };
   if (said.ok) return;
+  // The card was settled before this press arrived: what to say follows what it was settled as (the server's status).
+  const same = said.already_resolved && said.status === "answered" && said.answer_index === (verdict === "approve" ? 0 : 1);
+  // The agent took the review back, or the person dismissed the card: nothing was answered.
+  const closed = said.already_resolved && (said.status === "withdrawn" || said.status === "dismissed");
   // Another device's press won (already_resolved): its answer stands, and the notes it did not send are still this person's.
   if (said.refused || said.error) useInboxStore.getState().unpaintPlanAnswer(decisionId, landed);
   let back = 0;
@@ -47,7 +52,9 @@ export function settlePlanPress(args: unknown, result: unknown, landed = true): 
     back++;
   }
   if (awaited.has(decisionId)) return;
-  const why = said.error ?? "it was answered on another device first";
+  // The answer on record is the one that was pressed (its reply was lost): the press stands, and there is nothing to tell.
+  if (same && !back) return;
+  const why = said.error ?? (closed ? (said.status === "withdrawn" ? "the agent took this review back" : "this review was dismissed") : "it was answered on another device first");
   useInboxStore.setState({ lastDispatchFailure: { action: "answerPlanReview", args, message: back ? `${why}. Your notes are back on the plan` : why, at: Date.now() } });
 }
 

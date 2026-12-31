@@ -9,12 +9,12 @@ import { personMayResolve } from "@codecast/shared/contracts/decisionChecking";
 import { PLAN_UNSENT_NOTES_MAX } from "@codecast/shared/contracts/planReview";
 import { describeDispatchFailure } from "../../lib/dispatchFailureText";
 import { useInboxStore } from "../inboxStore";
-import { owner, planWire, settle, st } from "./fixtures/planWire";
+import { owner, planWire, restoreRetryWaits, settle, st } from "./fixtures/planWire";
 
 type Wire = Awaited<ReturnType<typeof planWire>>;
 
 setDefaultTimeout(60_000);
-afterEach(() => st()._clearDispatch(owner));
+afterEach(() => { st()._clearDispatch(owner); restoreRetryWaits(); });
 
 describe("Approve", () => {
   test("answers the card, once, and sends the agent one message", async () => {
@@ -59,6 +59,8 @@ describe("a press made offline", () => {
     await p.write("n1", "split this step");
     p.offline();
     expect(await p.press("changes")).toBeNull();
+    // The send was tried four times (the first, then the engine's three retries) before the press went to the outbox.
+    expect(p.calls.filter((c) => c.action === "answerPlanReview").map((c) => c.outcome)).toEqual(["lost", "lost", "lost", "lost"]);
     // Nothing reached the server: the card still waits there, and the person's window shows the answer as made.
     expect((await p.server()).sent).toEqual([]);
     expect((await p.server()).card.status).toBe("pending");

@@ -8,12 +8,12 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { api } from "../_generated/api";
 import { canAccessConversation } from "./access";
-import { decisionRowsForViewer, askCore, finalizeAnswer, inViewerQueue, personMayResolve, withdrawCore, withLiveSession, userMayRead } from "../sessionDecisions";
+import { answerRefusal, decisionRowsForViewer, askCore, finalizeAnswer, inViewerQueue, personMayResolve, withdrawCore, withLiveSession, userMayRead } from "../sessionDecisions";
 import { writingSessionOfRef } from "../conversationSessionLookup";
 import { enqueuePendingMessage } from "../pendingMessages";
 import { decisionAnswerClientId, formatDecisionAnswer } from "@codecast/shared/contracts";
 import { sha256Hex } from "./hash";
-import { PLAN_OVERVIEW_BLOCK, PLAN_UNSENT_NOTES_MAX, planNoteTaken, planNotesFullWords, planNotesTooLongWords, planFolders, planPathRefusal, planRootRefusal } from "@codecast/shared/contracts/planReview";
+import { PLAN_OVERVIEW_BLOCK, PLAN_UNSENT_NOTES_MAX, planNoteTaken, planSessionGone, planNotesFullWords, planNotesTooLongWords, planFolders, planPathRefusal, planRootRefusal } from "@codecast/shared/contracts/planReview";
 import { notesForViewer, parsePlanNotes, sentAmong, unsentNotesOf, writeNotes } from "./planNotes";
 import {
   APPROVE, CHANGES, PLAN_FILE_MAX_BYTES, PLAN_OPTIONS,
@@ -171,14 +171,14 @@ export const approvalMessage = (title: string, round: number, hash: string, path
  * notes (nothing to send). One press wins; a second, or one from another device, finds the card answered and changes
  * nothing, so every note goes once. The answer is delivered into the asking session, which a stopped one wakes for.
  */
-export async function answerPlanReview(ctx: Ctx, userId: Id<"users">, a: { decision_id: string; action: PlanReviewAnswer; hash?: string; notes?: unknown }): Promise<any> {
+export async function answerPlanReview(ctx: Ctx, userId: Id<"users">, a: { decision_id: string; action: PlanReviewAnswer; hash?: string; notes?: unknown; agent_tab?: boolean }): Promise<any> {
   const id = ctx.db.normalizeId("session_decisions", a.decision_id);
   const row: Doc<"session_decisions"> | null = id ? await ctx.db.get(id) : null;
   const review = row?.plan_review;
   if (!row || !review) return { error: "Plan review not found" };
   if (!(await userMayRead(ctx, userId, row)) || !personMayResolve(row, userId)) return { error: "Unauthorized: not your decision" };
   const conversation = await ctx.db.get(row.conversation_id);
-  if (!conversation || conversation.ended_at || conversation.inbox_killed_at) return { refused: "gone", error: "The session is gone, so nobody is waiting for this answer" };
+  if (planSessionGone(conversation)) return { refused: "gone", error: "The session is gone, so nobody is waiting for this answer" };
   if (!(await canAccessConversation(ctx as any, userId, conversation))) return { error: "Unauthorized: not your decision" };
   const latest = await latestRound(ctx, review.plan_id);
   // A card a newer round took over (withdrawn) or still waiting on an old round: Approve is refused, and the new card is named.
@@ -186,7 +186,13 @@ export async function answerPlanReview(ctx: Ctx, userId: Id<"users">, a: { decis
     const open = (await reviewRows(ctx, review.plan_id, ["pending"])).find((r) => r.plan_review?.round === latest.round);
     return { refused: "superseded", error: `Round ${latest.round} replaced this one`, round: latest.round, ...(open ? { decision_id: open._id, short_id: open.short_id } : {}) };
   }
-  if (row.status !== "pending") return { already_resolved: true, status: row.status, sent: await sentAmong(ctx, userId, review.plan_id, a.notes) };
+  // What the card is now (status, and which answer when answered), so a press that arrives late says what really happened.
+  if (row.status !== "pending") return { already_resolved: true, status: row.status, ...(row.status === "answered" && row.answer_index !== undefined ? { answer_index: row.answer_index } : {}), sent: await sentAmong(ctx, userId, review.plan_id, a.notes) };
+  // Who answers, and by which route (lib/answerRoute.ts): refused as any card's answer is, before a note is written.
+  const verdict = { status: "answered" as const, answer_index: a.action === "approve" ? APPROVE : CHANGES };
+  const by = { kind: "user" as const, id: String(userId), user_id: userId, signed_in: true, plan_review: true, ...(a.agent_tab ? { agent_tab: true } : {}) };
+  const refusal = await answerRefusal(ctx as any, row, by, verdict);
+  if (refusal) return { error: refusal };
   // Approve names the text the screen drew (the plan's page draws the round's own text, plans.webGet), so no one approves words they did not read.
   if ((a.action === "approve" && !a.hash) || (a.hash && a.hash !== review.hash)) return { refused: "stale", error: "The plan on your screen is not the one this card asks about" };
   const plan: Doc<"plans"> | null = await ctx.db.get(review.plan_id);
@@ -215,8 +221,6 @@ export async function answerPlanReview(ctx: Ctx, userId: Id<"users">, a: { decis
   if (a.action === "changes" && unsent.length === 0) return { refused: "no_notes", error: "Write a note first" };
 
   const now = Date.now();
-  const verdict = { status: "answered" as const, answer_index: a.action === "approve" ? APPROVE : CHANGES };
-  const by = { kind: "user" as const, id: String(userId), user_id: userId, signed_in: true, plan_review: true };
   const result = await finalizeAnswer(ctx as any, row, verdict, by, { deliver: false, now });
   if (result.already_resolved) return { already_resolved: true };
 
@@ -253,7 +257,7 @@ export async function planReviewFor(ctx: Ctx, userId: Id<"users">, planId: Id<"p
   const rows = await decisionRowsForViewer(ctx, userId, await withLiveSession(ctx, visible), (r) => inViewerQueue(ctx, r, userId));
   // A card says its session has ended before anyone presses on it, whether or not the viewer's queue holds it.
   const ended = new Map<string, boolean>();
-  for (const r of rows) if (!ended.has(String(r.conversation_id))) { const c = await ctx.db.get(r.conversation_id); ended.set(String(r.conversation_id), !c || !!c.ended_at || !!c.inbox_killed_at); }
+  for (const r of rows) if (!ended.has(String(r.conversation_id))) { const c = await ctx.db.get(r.conversation_id); ended.set(String(r.conversation_id), planSessionGone(c)); }
   return { decisions: rows.map((r) => (ended.get(String(r.conversation_id)) ? { ...r, asker_ended: true } : r)), notes };
 }
 
