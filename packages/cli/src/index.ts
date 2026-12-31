@@ -22538,7 +22538,7 @@ workflow
       const { acquireWithin } = await import("./flowAcquire.js");
       const castRun = (args: string[], cwd: string) => acquireWithin(args, cwd);
       // Said before the work: a start that then goes silent moves to another machine, and this one hears it here.
-      const bound = await cliPost("/cli/workflow-runs/progress", { run_id: runId, runner_device: deviceId(), binds: true, current_node_id: "start" }).catch(() => null);
+      const bound = await cliPost("/cli/workflow-runs/progress", { run_id: runId, runner_device: deviceId(), binds: true, current_node_id: "start" }, { throwOnError: true }).catch(() => null);
       if (bound?.ended) { console.error(`Run ${runId}: ${bound.ended.reason}.`); process.exit(1); }
       try {
         const { runHandsVia } = await import("./lineTrialBranch.js");
@@ -22549,7 +22549,8 @@ workflow
         const claim = (branch: string) => claimRunBranchVia(projectPath, run.placed_change.worktree, branch, { rewrites: false, cwd: projectPath }, (route, body) => cliPost(route, body));
         const { reportingAlive } = await import("./workflow/launchAlive.js");
         const change = await reportingAlive(
-          () => cliPost("/cli/workflow-runs/preparing", { run_id: runId }),
+          // Thrown, for reportingAlive to pass over: cliPost otherwise ends this process on an error answer.
+          () => cliPost("/cli/workflow-runs/preparing", { run_id: runId, runner_device: deviceId() }, { throwOnError: true }),
           () => preparePlacedChange(projectPath, lineRunDir(projectPath, run.placed_change.worktree), run.placed_change, castRun, runId, { ref: run.change_short_id ?? run.task_short_id ?? undefined, hands, claim }),
         );
         console.log(`On ${change.branch} at ${change.tip.slice(0, 10)}, fetched from origin into worktree ${change.worktree}`);
