@@ -363,6 +363,9 @@ test("a person given a session another account runs is told the same, for either
     if (reserved_for) {
       expect(leaving).toContain("Kept is ");
       expect(unread).toContain("this machine is ");
+      // What its person wrote on it is not for someone who may not read the session.
+      expect(unread).not.toContain("account blocked");
+      if (reserved_for.startsWith("off")) expect(leaving).toContain('(reserved as "off: account blocked")');
       expect(arriving).toContain("Theirs is ");
     } else expect([leaving, unread, arriving]).toEqual([null, null, null]);
     expect(await on("home", true, mine)).toBeNull();
