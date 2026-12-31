@@ -145,3 +145,14 @@ test("a kept page sits in a document of ours with the served address as base, an
   const page = new JSDOM(frame.getAttribute("srcdoc")!).window.document;
   expect([page.baseURI, page.title, page.documentElement.lang, page.body.className, page.compatMode]).toEqual([src, "T", "en", "b", "CSS1Compat"]);
 });
+
+test("a kept page's Google Fonts never hold back its first paint; its other styles still do", () => {
+  const google = "https://fonts.googleapis.com/css2?family=Inter:wght@400;700&display=swap";
+  const doc = keptDocument(`<!doctype html><html><head><style>@import url("${google}");@import url(https://x.test/a.css);b{color:red}</style><link href="${google}" rel="stylesheet"><link rel="stylesheet" href="b.css"><link rel="preconnect" href="https://fonts.googleapis.com"></head><body><p>@import url("${google}");</p></body></html>`, "https://a.codecast.sh/cli/a/x?r=v1");
+  const page = new JSDOM(new JSDOM(doc).window.document.querySelector("iframe")!.getAttribute("srcdoc")!).window.document;
+  const sheets = [...page.querySelectorAll<HTMLLinkElement>("link[rel=stylesheet]")].map((l) => [l.getAttribute("href"), l.media]);
+  expect(sheets).toEqual([[google, "print"], [google, "print"], ["b.css", ""]]);
+  expect(page.querySelector("style")!.textContent).toBe("@import url(https://x.test/a.css);b{color:red}");
+  expect(page.querySelector("p")!.textContent).toContain("@import");
+  expect(page.querySelector("link[rel=preconnect]")!.hasAttribute("media")).toBe(false);
+});

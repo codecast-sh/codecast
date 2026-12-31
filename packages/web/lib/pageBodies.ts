@@ -30,6 +30,30 @@ const attr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
  *  codecast itself. A frame around it can only narrow this. */
 export const KEPT_PAGE_SANDBOX = "allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads allow-pointer-lock";
 
+const FONTS = "fonts\\.googleapis\\.com";
+const FONT_IMPORT = new RegExp(`@import\\s+(?:url\\(\\s*)?(["']?)(https://${FONTS}/[^"')\\s]+)\\1\\s*\\)?\\s*;`, "gi");
+const FONT_LINK = new RegExp(`<link\\b(?=[^>]*\\bstylesheet\\b)(?=[^>]*${FONTS})(?![^>]*\\b(?:media|onload)\\s*=)`, "gi");
+// Applied once it is here: a print sheet never holds back the first paint.
+const LATER = `media="print" onload="this.media='all'"`;
+
+/** A page's Google Fonts, loaded behind its first paint: the browser draws nothing until a stylesheet answers, which
+ *  is the one wait left in a page read from disk. Those sheets hold only font faces, so where they come changes nothing. */
+function fontsLater(body: string): { page: string; links: string } {
+  const sheets = new Set<string>();
+  const page = body
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, (style) => style.replace(FONT_IMPORT, (_all, _quote, url: string) => {
+      sheets.add(url.replace(/&amp;/g, "&"));
+      return "";
+    }))
+    .replace(FONT_LINK, `<link ${LATER}`);
+  return { page, links: [...sheets].map((url) => `<link rel="stylesheet" href="${attr(url)}" ${LATER}>`).join("") };
+}
+
+/** A kept page says this once its content is in place. Not every page reports a height, and its load event also
+ *  waits for the fonts. */
+export const PAGE_DRAWN_MESSAGE = "codecast:drawn";
+const DRAWN = `<script>addEventListener("DOMContentLoaded",function(){parent.postMessage({type:"${PAGE_DRAWN_MESSAGE}"},"*")})</script>`;
+
 // Ours, around the page: passes messages between it and the app, each only to the other.
 const RELAY = `addEventListener("message",function(e){var f=document.querySelector("iframe");if(!f)return;if(e.source===f.contentWindow)parent.postMessage(e.data,"*");else if(e.source===parent)f.contentWindow.postMessage(e.data,"*");});`;
 
@@ -43,7 +67,8 @@ export function keptDocument(body: string, src: string): string {
   const head = `<meta name="referrer" content="no-referrer"><base data-codecast-kept href="${attr(src)}">`;
   // First in the document, where no markup of the page's can swallow it; the parser opens the head for it.
   const doctype = /^(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/i.exec(body)?.[0] ?? "";
-  const page = doctype + head + body.slice(doctype.length);
+  const { page: rest, links } = fontsLater(body.slice(doctype.length));
+  const page = doctype + head + DRAWN + links + rest;
   return `<!doctype html><html><head><meta charset="utf-8">${head}<style>html,body{margin:0;height:100%;overflow:hidden;background:transparent}iframe{display:block;border:0;width:100%;height:100%}</style></head><body><script>${RELAY}</script><iframe sandbox="${KEPT_PAGE_SANDBOX}" referrerpolicy="no-referrer" srcdoc="${attr(page)}"></iframe></body></html>`;
 }
 

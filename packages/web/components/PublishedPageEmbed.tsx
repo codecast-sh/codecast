@@ -9,7 +9,7 @@ import { hasStoredAuthToken } from "../lib/localAuth";
 import { frameKey, hasParkedFrame, preloadFrame, type PageHeight } from "../lib/pageFramePool";
 import { PooledFrame } from "./PooledFrame";
 import { usePageBody } from "../hooks/usePageBody";
-import { keptDocument } from "../lib/pageBodies";
+import { keptDocument, PAGE_DRAWN_MESSAGE } from "../lib/pageBodies";
 import { keepableVersion } from "../lib/pageConfirmed";
 import { useTheme } from "./ThemeProvider";
 import { linkPreviewStale } from "@codecast/convex/convex/lib/linkPreviewMeta";
@@ -512,8 +512,8 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
   const frameHeight = whole && reported && dragged == null ? reported : Math.min(content, dragged ?? (expanded ? short * EMBED_EXPAND_FACTOR : short));
   const { theme, onLoad: onThemeLoad } = useFrameTheme(frameRef, { blend: true });
   const notes = usePageNotes(frameRef, slug, meta?.title || "Published page");
-  // The page is shown the moment it is there: the frame's own load event, or
-  // the page reporting its painted height, whichever comes first. Neither waits
+  // The page is shown the moment it is there: the frame's own load event, the
+  // page reporting its painted height, or a kept page saying it is drawn, whichever comes first. Neither waits
   // on a timer, which a background tab holds back for a minute; the theme rides
   // the address, so the first paint already matches. What loaded is the address
   // it loaded, so a frame started before the page's info was known shows only
@@ -555,7 +555,10 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
   // so: PAGE_GATE_MESSAGE): then it waits for the info, which brings the tokens past it or says the reader has none.
   const [gateSrc, setGateSrc] = useState<string | null>(null);
   useEventListener("message", useCallback((e: MessageEvent) => {
-    if (frameRef.current && e.source === frameRef.current.contentWindow && (e.data as { type?: unknown } | null)?.type === PAGE_GATE_MESSAGE) setGateSrc(srcRef.current);
+    if (!frameRef.current || e.source !== frameRef.current.contentWindow) return;
+    const type = (e.data as { type?: unknown } | null)?.type;
+    if (type === PAGE_GATE_MESSAGE) setGateSrc(srcRef.current);
+    if (type === PAGE_DRAWN_MESSAGE) setLoadedSrc(srcRef.current);
   }, []));
   const loaded = loadedSrc === src && (confirmed || gateSrc !== src);
   const agent = usePageAgent(slug, !collapsed && !!meta && !meta.gated);

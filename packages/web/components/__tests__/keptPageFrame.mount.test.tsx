@@ -85,6 +85,23 @@ test("an embed draws the kept body at its address, sandboxed", async () => {
   await m.unmount();
 });
 
+test("a kept page is shown once its content is in place, before its load event", async () => {
+  seed("Draw12345678");
+  keep("Draw12345678");
+  const m = await mount(<PublishedPageEmbed slug="Draw12345678" />);
+  const frame = m.frame()!;
+  const says = (source: unknown) => act(async () => {
+    window.dispatchEvent(new window.MessageEvent("message", { data: { type: "codecast:drawn" }, source: source as Window }));
+  });
+  expect(frame.getAttribute("srcdoc")).toContain("codecast:drawn");
+  const box = frame.closest(".page-embed")!;
+  expect(box.hasAttribute("data-loaded")).toBe(false);
+  await says(window);
+  expect(box.hasAttribute("data-loaded")).toBe(false);
+  await says(frame.contentWindow);
+  expect(box.hasAttribute("data-loaded")).toBe(true);
+  await m.unmount();
+});
 test("a page not kept is framed where it is served", async () => {
   seed("Miss12345678");
   confirmPages([{ slug: "Miss12345678", gated: false, version: 2 }]);
