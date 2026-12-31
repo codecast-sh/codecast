@@ -47,6 +47,7 @@ export function persistedMessageTail<T>(
 //   • the restored focus target,
 //   • optimistic stubs (non-Convex ids — local truths the server can't restore),
 //   • pinned rows (an explicit keep),
+//   • the conversation details of threads this device opened lately (`openedIds`),
 //   • stashed/dismissed rows inside the reconcile window (the Stashed/Killed
 //     browse views),
 //   • anything touched inside the TTL, capped at the newest MAX_CACHED_SESSIONS.
@@ -81,18 +82,31 @@ export function admitUnheldSessions<T extends { _id: string }>(
   return candidates.filter((r) => sessionStampedAt(r) === 0 || kept.has(r._id));
 }
 
+/**
+ * The conversations this device opened lately, from its persisted visit list
+ * (bounded by recentVisitsList). A thread's own age says nothing about whether
+ * it is being read: an old one opened today paints from disk on the next load
+ * only if both its row and its messages stay.
+ */
+export function openedConversationIds(visits: unknown): Set<string> {
+  const ids = new Set<string>();
+  if (Array.isArray(visits)) for (const v of visits) if (v?.kind === "session" && typeof v.key === "string") ids.add(v.key);
+  return ids;
+}
+
 export function partitionSessionRetention(
   rows: any[],
   liveInboxIdList: string[] | undefined,
   lastFocusedId: string | null | undefined,
   now: number,
+  openedIds?: ReadonlySet<string>,
 ): { keep: any[]; drop: string[] } {
   const liveIds = new Set(liveInboxIdList ?? []);
   return partitionCacheRetention(rows, now, {
     ttlMs: SESSION_CACHE_TTL_MS,
     maxRows: MAX_CACHED_SESSIONS,
     alwaysKeep: (row) =>
-      liveIds.has(row._id) || row._id === lastFocusedId || !isConvexId(row._id) || !!row.is_pinned,
+      liveIds.has(row._id) || row._id === lastFocusedId || !isConvexId(row._id) || !!row.is_pinned || !!openedIds?.has(row._id),
     stampedAt: sessionStampedAt,
     sortStamp: (row) => row.updated_at ?? 0,
   });

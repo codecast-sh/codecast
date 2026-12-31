@@ -12,7 +12,7 @@ import {
   isPersistedClientStoreKey,
 } from "./clientSyncRegistry";
 import { createCoalescedWriter, deleteAllowed, diffCollection, diffPatchedRows, durableDeletes, hasSnapshotDrops, patchedIds } from "./idbCollectionDiff";
-import { partitionSessionRetention, COLLECTION_RETENTION, expireExcludeTombstones, persistedMessageTail } from "./cacheRetention";
+import { openedConversationIds, partitionSessionRetention, COLLECTION_RETENTION, expireExcludeTombstones, persistedMessageTail } from "./cacheRetention";
 import { OUTBOX_STAMP_STORE, overlayHeldLocks, pendingForStructuredClone, type OutboxEnqueueOptions } from "@platform/engine"; // overlayHeldLocks: a loaded row shows the value of the field lock held on it (engine F31)
 import { putStampedOutboxRow, rewriteOutboxRow } from "./outboxStampedPut";
 import { authPrincipal } from "../lib/authPrincipal";
@@ -552,6 +552,7 @@ export async function loadCache(
         metaByKey.liveInboxIdList,
         metaByKey.lastFocusedConversationId,
         Date.now(),
+        openedConversationIds(metaByKey.recentVisits),
       );
       const pruned: Record<string, any> = {};
       for (const row of keep) pruned[row._id] = row;
@@ -659,8 +660,8 @@ function _scheduleMessageWrites(delay = MSG_WRITE_DEBOUNCE_MS) {
 }
 
 // Drop conversationMessages rows beyond the cap (oldest by latestTimestamp) and
-// past the TTL, skipping any conversation currently buffered or recently touched
-// (open/on-screen). Reads only primary keys off the latestTimestamp index, so the
+// past the TTL, skipping any conversation currently buffered, recently touched
+// (open/on-screen) or on this device's list of recently opened ones. Reads only primary keys off the latestTimestamp index, so the
 // multi-MB message payloads are never loaded; best-effort and never throws.
 async function _pruneConversations() {
   try {
@@ -670,6 +671,7 @@ async function _pruneConversations() {
       if (now - ts <= PROTECT_RECENT_MS) protectedIds.add(convId);
       else _touchedAt.delete(convId); // let the recency map self-bound
     }
+    for (const id of openedConversationIds((await db.meta.get("recentVisits"))?.value)) protectedIds.add(id);
 
     // One WRITABLE transaction, even when nothing gets deleted. Each flush of a
     // streaming conversation moves its latestTimestamp and strands the old index

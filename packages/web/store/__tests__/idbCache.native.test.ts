@@ -408,6 +408,15 @@ describe("idbCache.native", () => {
     expect(kv.has(`meta:conversations:${cid(2)}`)).toBe(false);
   });
 
+  it("keeps the row of an old conversation this phone opened lately", async () => {
+    const cid = (n: number) => `k${String(n).padStart(31, "0")}`;
+    const old = Date.now() - 42 * 24 * 60 * 60 * 1000;
+    for (const n of [1, 2]) kv.set(`meta:conversations:${cid(n)}`, JSON.stringify({ _id: cid(n), updated_at: old }));
+    kv.set("meta:recentVisits", JSON.stringify([{ kind: "session", key: cid(1), ts: Date.now() }]));
+    const cached = await loadCache();
+    expect(Object.keys(cached!.conversations)).toEqual([cid(1)]);
+  });
+
   it("writes only the changed conversation row, not the whole conversations map", async () => {
     // New-session send freeze: beginOptimisticSession patched conversations
     // and JSON.stringified every cached conversation on the JS thread.
