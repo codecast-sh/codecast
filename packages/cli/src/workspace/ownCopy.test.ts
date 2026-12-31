@@ -111,6 +111,17 @@ function setUpAgain(c: Copy, writes: () => void, end = "=== setup complete ===\n
   Bun.sleepSync(30);
 }
 
+/** A folder of results older than the marker, moved among the packages: from the copy's own file system, so the move leaves the files' own times alone. */
+function moveOldIn(c: Copy) {
+  const old = path.join(c.repo, "notes-old");
+  fs.mkdirSync(old);
+  fs.writeFileSync(path.join(old, "results.json"), "mine");
+  Bun.sleepSync(30);
+  markOwnCopy(c.record, { run: "run-1", tree: c.tree, made: madeTree(c.tree) });
+  Bun.sleepSync(30);
+  fs.renameSync(old, path.join(c.tree, "node_modules/p/old"));
+}
+
 async function expectStays(c: Copy, why: string | RegExp, act: () => ReturnType<typeof remove> = () => remove(c)) {
   const before = [files(c.tree), git(c.repo, "worktree", "list"), git(c.repo, "rev-parse", c.branch), fs.readFileSync(c.record, "utf-8")];
   const r = await act();
@@ -293,15 +304,9 @@ describe("a run's own copy stays", () => {
     ["a result among the packages", (c: Copy) => c.write("node_modules/.cache/experiments/results.json"), "it holds 1 ignored file not known to be rebuildable, the first is node_modules/.cache/experiments/results.json"],
     ["a package edited since", (c: Copy) => c.write("node_modules/p/index.js", "patched"), "it holds 1 ignored file not known to be rebuildable, the first is node_modules/p/index.js"],
     ["one with an old date", (c: Copy) => { c.write("node_modules/p/old.json"); fs.utimesSync(path.join(c.tree, "node_modules/p/old.json"), 1, 1); }, "it holds 1 ignored file not known to be rebuildable, the first is node_modules/p/old.json"],
-    ["a folder of old files moved among the packages", (c: Copy) => {
-      // On the copy's own file system, so a move leaves the files' own times alone.
-      const old = path.join(c.repo, "notes-old");
-      fs.mkdirSync(old);
-      fs.writeFileSync(path.join(old, "results.json"), "mine");
-      markOwnCopy(c.record, { run: "run-1", tree: c.tree, made: madeTree(c.tree) });
-      Bun.sleepSync(30);
-      fs.renameSync(old, path.join(c.tree, "node_modules/p/old"));
-    }, "it holds 1 ignored file not known to be rebuildable, the first is node_modules/p/old"],
+    ["a folder of old files moved among the packages", moveOldIn, "it holds 1 ignored file not known to be rebuildable, the first is node_modules/p/old"],
+    ["the same, with a file in it that a commit has too", (c: Copy) => { moveOldIn(c); c.write("node_modules/p/old/a.txt", fs.readFileSync(path.join(c.tree, "a.txt"), "utf-8")); }, "it holds 1 ignored file not known to be rebuildable, the first is node_modules/p/old"],
+    ["the same, with a file in it that a second setup wrote", (c: Copy) => { moveOldIn(c); setUpAgain(c, () => fs.writeFileSync(path.join(c.tree, "node_modules/p/old/k.js"), "k")); }, "it holds 1 ignored file not known to be rebuildable, the first is node_modules/p"],
     ["one written before a second setup", (c: Copy) => { c.write("node_modules/p/results.json"); setUpAgain(c, () => c.write("node_modules/p/index.js", "patched")); }, "it holds 1 ignored file not known to be rebuildable, the first is node_modules/p/results.json"],
     ["one written after a second setup", (c: Copy) => { setUpAgain(c, () => c.write("node_modules/p/index.js", "patched")); c.write("node_modules/p/results.json"); }, "it holds 1 ignored file not known to be rebuildable, the first is node_modules/p/results.json"],
     ["what a second setup changed that did not finish", (c: Copy) => setUpAgain(c, () => c.write("node_modules/p/index.js", "patched"), "--- install: FAILED with exit 1 ---\n"), "it holds 1 ignored file not known to be rebuildable, the first is node_modules/p/index.js"],
