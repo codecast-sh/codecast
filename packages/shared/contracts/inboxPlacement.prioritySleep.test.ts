@@ -1,4 +1,4 @@
-// A priority the person set aside, snoozed or is evaluating holds its own
+// A priority the person set aside or snoozed holds its own
 // session asleep (parked_wake_kind "priority"), and placement treats that as
 // the person's own snooze: the session files under Sleeping whatever its soft
 // verdict says, and only a hard block or a pinned block surfaces it.
@@ -32,6 +32,15 @@ describe("a priority's sleep is the person's snooze", () => {
   test("a dormant claim past its 2h trust stays asleep", () => {
     const pin = { thread_state_status: "dormant", settle_verdict: null, settle_verdict_at: null, updated_at: NOW - 3 * HOUR, thread_state_at: NOW - 3 * HOUR, last_turn_at: NOW - 3 * HOUR - 5_000 };
     expect(place(pin).bucket).toBe("dormant");
+  });
+
+  // jx7975r (2026-12-31): quiet was the priority pass's word, not the person's.
+  test("a priority resting on the system's word lets an ask through, and is a wake without one", () => {
+    const rest = { parked_wake_kind: "priority_rest", thread_state_status: "dormant" };
+    expect(place(rest).bucket).toBe("needs_input");
+    expect(place({ ...rest, settle_verdict: "machine_wait" }).bucket).toBe("dormant");
+    const old = { settle_verdict: null, settle_verdict_at: null, updated_at: NOW - 100 * HOUR, thread_state_at: NOW - 100 * HOUR, last_turn_at: NOW - 100 * HOUR - 5_000 };
+    expect(place({ ...rest, ...old }).bucket).toBe("dormant");
   });
 
   test("a pinned block surfaces it", () => {

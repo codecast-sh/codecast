@@ -616,7 +616,7 @@ describe("evaluating: the check and the done", () => {
     const kind = async () => (await w.t.run((ctx: any) => ctx.db.get(w.session))).parked_wake_kind ?? "none";
     expect(await kind()).toBe("none");
     await w.check(NOW + 2 * DAY);
-    expect(await kind()).toBe("priority");
+    expect(await kind()).toBe("priority_rest");
     const [job] = await w.checks();
     await w.t.run((ctx: any) => ctx.db.patch(w.p1, { status: "active", check_at: undefined }));
     expect(await w.fire(job)).toEqual({ woke: false });
