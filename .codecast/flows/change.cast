@@ -1,14 +1,17 @@
 // How this project's change differs from the library's: one line per edit (cast flow edit change --help).
 digraph change {
   graph [extends="change", description="One review, one fix, then CI and Land, straight to main and live; no person is asked"]
-  // Codecast ships straight to main ([ship] mode = "direct", [line.commands] ship = "cast ship land"). The review comes
-  // first and alone: it answers in about 4 minutes and sends back about 7 changes in 10, and a CI run beside it tested
-  // commits nobody lands. On 2026-12-29 those runs filled the pool, and 24 of 37 ended after 20 minutes with no verdict.
-  // It runs once. Its findings go to the session once, and the fix goes on to Land: no station leads back to the review.
+  // Codecast ships straight to main ([ship] mode = "direct", [line.commands] ship = "cast ship land"). CI is asked
+  // for as the review starts (Ask CI), and nothing waits for it before Land: a pass lets the change go with the landing
+  // ahead of it, a red sends it back before it waits in line (earlyCi.ts). On 2026-12-29 the reviews sent back 7 changes in
+  // 10 and such runs filled the pool; on 2026-12-31 it was 5 of 34.
+  // The review runs once. Its findings go to the session once, and the fix goes on to Land: no station leads back to the review.
   // Changes took up to six rounds over several days, each reviewer finding something new (ct-120126, 2026-12-29).
-  // Land puts the change on main under the repository's lease, Convex first, once CI passed the tree it lands. CI has no
-  // station: a change that waits in line is tested while it waits, and a change granted at once is tested by the
-  // landing's own run (landBatch.ts ownCi). A CI run before Land cost every change 7 minutes more (2026-12-30).
+  // Land puts the change on main under the repository's lease, Convex first, once CI passed the tree it lands. No
+  // station waits for CI before Land: a change is tested while it waits in line, and one granted at once by the
+  // landing's own run (landBatch.ts ownCi), unless CI passed the very tree already. A CI run before Land cost every change 7 minutes more (2026-12-30).
+  // A machine with no worktree or an older cast asks nothing, and Land asks for what it lacks.
+  early_ci [label="Ask CI", shape=parallelogram, timeout=300, script="cd \"$(cast ws path $worktree)\" && cast ci early HEAD --into \"$default_branch\" --run \"$run_id\"; exit 0"]
   direct_check [removed]
   direct_fix [removed]
   direct_changes [removed]
@@ -23,7 +26,8 @@ digraph change {
   land__rebase [max_visits=10]
 
   start -> pr
-  start -> direct_review [condition="ship_mode = direct", label="straight to main"]
+  start -> early_ci [condition="ship_mode = direct", label="straight to main"]
+  early_ci -> direct_review
   direct_review -> land [condition="review_verdict = approve", label="approved"]
   // The fix goes to the session the change came from; a change from no session is fixed by a hand of the run's own.
   direct_review -> direct_revise [condition="review_verdict = changes", label="changes asked"]

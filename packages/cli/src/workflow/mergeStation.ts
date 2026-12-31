@@ -83,6 +83,7 @@ import { readGate } from "./landingCi";
 import type { CheckCi } from "./checkCi";
 import { fetchFailed } from "./fetchVisits.js";
 import { judgeInLine, type Train } from "./trainCi";
+import { dropEarly, earlyRed, earlyRun } from "./earlyCi";
 import { noteCommand } from "./runNoteCmd";
 import { LANDING_HOLDER, RUN_TRAILER, batchPass, batchWithdrawn, nameTop, runName, testedWaits, waitingLanding, withRunTrailer, type LineOutcome, type OwnCi, type ShipPassBatch, type StackedMate } from "./landBatch";
 
@@ -146,7 +147,9 @@ export async function runMergeStation(args: MergeStationArgs): Promise<MergeStat
   noteLanded(null);
   const afterLease: Array<() => Promise<void>> = [];
   try {
-    return await mergeStation(args, afterLease);
+    const r = await mergeStation(args, afterLease);
+    if (args.pr === null && (r.code === 0 || r.code === 7)) dropEarly({ exec: args.exec ?? defaultExec, at: args.cwd, runId: args.runId });
+    return r;
   } catch (err) {
     const first = (err instanceof Error ? `${err.name}: ${err.message}` : String(err)).split("\n")[0];
     return { code: 2, line: `station crashed: ${first}` };
@@ -217,15 +220,16 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   // CI on the change while it waits in line (landBatch.ts), on top of the landings ahead of it and by itself (trainCi.ts
   // judgeInLine). Its red brief goes on the change here, as a holder's does.
   const trains: Train[] = [];
+  const asked = pr === null && args.repository && !already ? earlyRun({ exec, at: args.cwd, into, runId: args.runId, head }) : null;
+  const brief = (r: CheckCi | null) => { const on = stationRef(); if (r?.verdict === "red" && on) exec("cast", noteCommand(on, r.line, "blocker"), args.cwd); return r; };
   const ownCi = async (stopped: AbortSignal): Promise<OwnCi> => {
     const repository = args.repository!;
     const gate = await readGate(args.post, repository);
     if ("refused" in gate || !gate.on) return { verdict: "none", line: "refused" in gate ? gate.refused : `${repository}'s landing gate is off, so CI is not asked about the change while it waits` };
-    const found = await judgeInLine({ post: args.post, repository, exec, at: args.cwd, into, runId: args.runId, head, onto: first, runner: gate.name, stopped, trains, sleep: args.landingCi?.sleep ?? Bun.sleep, log });
-    const on = stationRef();
-    const brief = (r: CheckCi | null) => { if (r?.verdict === "red" && on && !stopped.aborted) exec("cast", noteCommand(on, r.line, "blocker"), args.cwd); return r; };
-    brief(found);
-    return found.rest ? { ...found, rest: found.rest.then(brief) } : found;
+    const found = await judgeInLine({ post: args.post, repository, exec, at: args.cwd, into, runId: args.runId, head, onto: first, runner: gate.name, stopped, trains, early: asked, sleep: args.landingCi?.sleep ?? Bun.sleep, log });
+    const said = (r: CheckCi | null) => (stopped.aborted ? r : brief(r));
+    said(found);
+    return found.rest ? { ...found, rest: found.rest.then(said) } : found;
   };
   /** Whether CI runs on the very tree its turn would land. */
   const onTrain = () => { const main = trains.length ? git(args.cwd, "ls-remote", "origin", `refs/heads/${into}`).stdout.split(/\s/)[0] : ""; return trains.some((t) => t.below === main); };
@@ -256,7 +260,9 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   const holder = leaseHolder(`${pr === null ? `${LANDING_HOLDER}${short(head)}` : `the merge of PR #${pr}`} (run ${args.runId})`);
   // Landed or red while this run was not in line (an earlier visit that kept its place, a Land that pushed and died).
   // The place an earlier visit kept is given up first, or parked for the fix of a red one: no one behind waits on it.
-  const before = line?.check(true);
+  // So is one CI turned red while its review ran (earlyCi.ts): it goes back now, not after its wait.
+  const red = asked ? brief(await earlyRed({ repository: args.repository!, runId: args.runId, exec, at: args.cwd, into, post: args.post, early: asked, log })) : null;
+  const before = line?.check(true) ?? (red ? { red: red.line } : null);
   if (before) {
     if (kept && args.repository) keepPlaceIn(tokenFile, await args.post("/cli/repo-lease", { repository: args.repository, op: "red" in before ? "park" : "release", token: kept, holder, run_id: args.runId }).then((r) => (r?.parked ? { token: kept } : null), () => null));
     line?.cleanup();

@@ -162,6 +162,11 @@ describe("codecast's change flow: one review, one fix, CI, Land", () => {
     expect(s.spawned.map((b) => b.agent_type)).toEqual(["codex"]);
     expect(s.starts("land__ship")).toBe(1);
     expect(git(w.origin, "show", "main:a.txt")).toBe("good");
+    // CI is asked about the change's commit before the reviewer starts.
+    expect(fs.readFileSync(path.join(w.state, "calls.log"), "utf-8")).toContain("ci early HEAD --into main --run run-9");
+    const ran = s.progress().filter((b) => b.node_status === "running").map((b) => b.node_id);
+    expect(ran.indexOf("early_ci")).toBeGreaterThan(-1);
+    expect(ran.indexOf("early_ci")).toBeLessThan(ran.indexOf("direct_review"));
   }, 120_000);
 
   test("a Land no verdict covers stops there: nothing leads back to the review", async () => {

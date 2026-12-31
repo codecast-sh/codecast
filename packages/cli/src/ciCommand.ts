@@ -266,6 +266,23 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
       } catch (err) { fail(err); }
     });
 
+  ci.command("early")
+    .description("Ask the repository's CI pool about a change as it would land now, and do not wait: the change flow asks as the review starts, and Land reads the answer")
+    .argument("<ref>", "The change's last commit, in this checkout")
+    .option("--into <branch>", "The default branch", "main")
+    .option("--run <id>", "The flow run asking (default: $run_id)")
+    .action(async (ref, opts) => {
+      const at = process.env.CODECAST_CWD || process.cwd();
+      try {
+        const runId = opts.run || process.env.run_id || "";
+        if (!/^[\w-]+$/.test(runId)) throw new Error("Name the run asking: --run <id>.");
+        const { askEarly } = await import("./workflow/earlyCi.js");
+        const { defaultExec } = await import("./lineMerge.js");
+        const head = execFileSync("git", ["rev-parse", "--verify", `${ref}^{commit}`], { cwd: at, encoding: "utf-8" }).trim();
+        console.log(await askEarly({ repository: repositoryOf(undefined), runId, exec: defaultExec, at, into: opts.into, head, post: (route, body) => apiPost(deps, route, body, { exitOnError: false, retries: 2 }) }));
+      } catch (err) { fail(err); }
+    });
+
   ci.command("judge")
     .description("Have the repository's CI pool judge a change's commit as Land would, after its quick tests here, and wait: a flow can run it before Land (exit 0 green, 1 red with what failed, 3 no verdict)")
     .argument("<ref>", "The commit, in this checkout")

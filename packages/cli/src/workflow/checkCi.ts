@@ -1,5 +1,5 @@
 // CI on a change by itself, as Land would ask for it: Land runs it while the change waits in line (mergeStation.ts ownCi),
-// and `cast ci judge` for a flow that wants it earlier. The change goes to the repository's CI pool as a landing run. Land pushes only a commit the pool passed (landingCi.ts) and takes a pass
+// `cast ci judge` for a flow that wants it earlier, and earlyCi.ts reads the run asked for beside the review. The change goes to the repository's CI pool as a landing run. Land pushes only a commit the pool passed (landingCi.ts) and takes a pass
 // already on record, so when main has not moved since, the change lands with no CI run of its own; when it has, Land
 // runs CI on the new tree as before. One red run is the answer here, since a flaky one costs the session a look and
 // never the change: the next round, or Land, asks again.
@@ -25,6 +25,8 @@ export type CheckCi = { verdict: "green" | "red" | "none"; line: string };
  *  the change fails only what main at `onto` fails too. */
 export async function checkCi(a: {
   repository: string; sha: string; onto: string; runId: string; at: string; exec: Exec;
+  /** Take a red already on the commit as the answer: nobody has read it yet (earlyCi.ts). */
+  standing?: boolean;
   post: LandingCiArgs["post"]; log: (line: string) => void; sleep?: LandingCiArgs["sleep"]; now?: LandingCiArgs["now"]; budgetMs?: number;
 }): Promise<CheckCi> {
   const { repository, sha } = a;
@@ -35,7 +37,7 @@ export async function checkCi(a: {
   if (!pool.name) return none(`${repository} has no CI pool`);
   // A red left by an earlier round on this same commit is asked again, never repeated to the session.
   let again: boolean;
-  try { const last = landingRequest(await show(sha)); again = last?.status === "completed" && last.conclusion !== "success"; }
+  try { const last = landingRequest(await show(sha)); again = !a.standing && last?.status === "completed" && last.conclusion !== "success"; }
   catch (err) { return none(`could not read CI on ${sha.slice(0, 10)} (${err instanceof Error ? err.message : String(err)})`); }
   const found = await landingCi({
     repository, runId: a.runId, tip: sha, onto: a.onto, at: a.at, post: a.post, exec: a.exec, log: a.log,

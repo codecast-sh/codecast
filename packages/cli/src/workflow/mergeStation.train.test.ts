@@ -6,6 +6,7 @@ import { pollUntil } from "../test-helpers/pollUntil.js";
 import { T, setup } from "./mergeStation.testkit";
 import { defaultExec, type Exec } from "../lineMerge";
 import { carryCommits, withRunTrailer } from "./landBatch";
+import { askEarly, earlyBranch, earlyRun } from "./earlyCi";
 import { MATE_HOLDER, RUN, fast, holderClone, mate, onOrigin, subjects, type Setup } from "./mergeStation.batch.testkit";
 
 // CI on a `cast ship land` while it waits in line (mergeStation.ts ownCi), on top of the landings ahead of it (trainCi.ts):
@@ -266,6 +267,77 @@ describe("cast ship land tested while it waits in line", () => {
       expect(r.code).toBe(0);
       expect(new Set(w.asked)).toEqual(new Set([r.line]));
       expect(w.seen.some((x) => x.op === "park")).toBe(false);
+    } finally { s.done(); }
+  }, T);
+
+  // CI asked for as the review starts (earlyCi.ts), before the change reaches Land.
+  const early = async (s: Setup, w: ReturnType<typeof whileInLine>, head: string) => {
+    await askEarly({ repository: "o/r", runId: RUN, exec: w.args.exec, at: s.work, into: "main", head, post: async (p, b) => s.answers[p]!(b) });
+    return onOrigin(s, `refs/heads/${earlyBranch(RUN)}`).split(/\s/)[0];
+  };
+  const mainMoves = (s: Setup) => { const dir = holderClone(s); s.git(dir, "commit", "-q", "--allow-empty", "-m", "main moved on"); s.git(dir, "push", "-q", "origin", "HEAD:main"); };
+
+  test("asked beside the review and passed, main where it was: it lands on that pass with no other run", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n"), w = whileInLine(s, () => held(), () => "success");
+      const tip = await early(s, w, head);
+      const r = await s.land(head, w.args);
+      expect([r.code, r.line]).toEqual([0, tip]);
+      expect(w.asked).toEqual([tip]);
+      expect(onOrigin(s, `refs/heads/${earlyBranch(RUN)}`)).toBe("");
+    } finally { s.done(); }
+  }, T);
+
+  test("asked beside the review and passed, main moved on and a landing ahead: a holder may stack it at once, with no run by itself", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      let tip = "";
+      const w: ReturnType<typeof whileInLine> = whileInLine(s, () => (w.seen.at(-1)!.ci === "answered" ? held() : inLine), (sha) => (sha === tip || s.originMain() === s.git(s.work, "rev-parse", `${sha}~1`) ? "success" : "running"));
+      tip = await early(s, w, head);
+      mainMoves(s);
+      const h = holderTests(s);
+      s.answers["/cli/repo-lease/history"] = () => inTrain(s, head, [], h.note);
+      const r = await s.land(head, w.args);
+      expect(r.code).toBe(0);
+      expect(w.asked[0]).toBe(tip);
+      expect(s.git(s.work, "rev-parse", `${w.asked[1]}~1`)).toBe(h.top);
+      // The third is its turn's own, on the main it lands on.
+      expect(w.asked.slice(2)).toEqual([r.line]);
+    } finally { s.done(); }
+  }, T);
+
+  test("asked beside the review and red: it goes back before it takes a place in line, once", async () => {
+    const s = setup();
+    process.env.task_id = "ct-1";
+    try {
+      const head = s.branch("feature.txt", "new\n"), w = whileInLine(s, () => inLine, () => "failure");
+      const tip = await early(s, w, head);
+      mainMoves(s);
+      const r = await s.land(head, w.args);
+      expect(r.code).toBe(7);
+      expect(r.line).toContain(tip.slice(0, 10));
+      expect(w.seen.some((x) => x.op === "take")).toBe(false);
+      expect(w.casts.filter((c) => c.includes("blocker")).length).toBe(1);
+      expect(onOrigin(s, `refs/heads/${earlyBranch(RUN)}`)).toBe("");
+    } finally { delete process.env.task_id; s.done(); }
+  }, T);
+
+  test("fixed since it was asked: the answer is about other code, and is not used", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n"), w = whileInLine(s, () => held(), (sha) => (sha === old ? "failure" : "success"));
+      let old = "";
+      old = await early(s, w, head);
+      const where = { runId: RUN, exec: defaultExec, at: s.work, into: "main" };
+      expect(earlyRun({ ...where, head })?.tip).toBe(old);
+      s.git(s.work, "checkout", "-q", "change");
+      const fixed = s.commit("feature.txt", "fixed\n", "fix");
+      s.git(s.work, "push", "-q", "origin", "change");
+      s.git(s.work, "checkout", "-q", "main");
+      expect(earlyRun({ ...where, head: fixed })).toBeNull();
+      expect((await s.land(fixed, w.args)).code).toBe(0);
     } finally { s.done(); }
   }, T);
 });
