@@ -879,14 +879,23 @@ the oldest commit of the red run main's first-parent history ends in. Deadlines 
 a day for a target a person sends, an hour for one the stage sends and
 half an hour for one that deploys itself, ten minutes for one Merge sent; `deadline`
 overrides each, up to a day.
-The whole wait is capped at the longest deadline and an hour, from the station's
-first start. `$run_dir/deploy-clock.json` keeps that start for the merged commit
-across a station re-run mid-wait; it is deleted wherever merge.json is, and a
-resume of a run that ended at Deploy stuck starts a fresh clock. The station's
-own timeout is 15 minutes past the cap. When every target is live it prints
+The whole wait's active time is capped at the longest deadline and an hour (25h).
+While production is paused (`productions[].pause`, or `auto_held` naming a
+production pause on an older server), both each target's deadline and the 25h
+active cap stand still, resuming with the time they had left once the pause
+lifts. An endless pause stops after 7 days of wall-clock time
+(`DEPLOY_PAUSE_CAP_MS`), posting one blocker on the task and exiting 6 to `Still
+paused` (noting the commit is on main and will go out once the pause lifts; a
+later deploy that carries the commit completes the run at Live).
+`$run_dir/deploy-clock.json` keeps the wait's start, active elapsed time and
+pause state for the merged commit across a station re-run mid-wait; it is
+deleted wherever merge.json is, and a resume of a run that ended at Deploy stuck
+starts a fresh clock. The station's own timeout (`695700`s) covers the 7-day
+pause cap plus the 25h active cap and a 15-minute margin. When every target is
+live it prints
 `Live: 1a2b3c4 on backend dp-12, cli dp-13.` and exits 0. A deploy that would
 carry the commit failing ends it at Deploy failed. A target past its deadline,
-or any target still waiting at the cap, posts one blocker on the run's task
+or any target still waiting at the active cap, posts one blocker on the run's task
 naming the target, the commit and its last state, and ends it at Deploy stuck.
 Deploy targets have no owner of their own, so the task's blocker is the one
 card.

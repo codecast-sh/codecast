@@ -1,6 +1,8 @@
-// Behavior after Union's change flow ends at outer exit `notlive` (ct-118161):
-// 1. A later live deploy does NOT auto-complete a run stopped at `notlive` (only
-//    `deploy__failed` / `deploy__stuck`), so the owner hears nothing.
+// Records today's current behavior (including a known gap) after Union's change
+// flow ends at outer exit `notlive` (ct-118161):
+// 1. Known gap: a later live deploy does NOT auto-complete a run stopped at outer
+//    `notlive` (deployStopOf only matches `<prefix>__(failed|stuck|paused)`), so
+//    the owner hears nothing. Recorded here so the gap stays visible until fixed.
 // 2. Resuming the failed run at `deploy__wait` works via resumeFailedRunCore,
 //    clears the stop blocker, and re-queues the run on its daemon.
 import { describe, expect, test } from "bun:test";
@@ -103,11 +105,11 @@ async function makeUnionWorld() {
   return { t, ctx };
 }
 
-describe("after Union change flow stops at Not live", () => {
-  test("when a deploy goes live later, deployStopOf does not match outer `notlive`, so completeRunsOnLive skips it and the owner hears nothing", async () => {
+describe("today's behavior after Union change flow stops at outer Not live", () => {
+  test("known gap: when a deploy goes live later, deployStopOf does not match outer `notlive`, so completeRunsOnLive currently skips it", async () => {
     const { t, ctx } = await makeUnionWorld();
     const run = t.workflow_runs[0];
-    // deployStopOf only matches `<prefix>__(failed|stuck)`, not outer exit `notlive`.
+    // deployStopOf only matches `<prefix>__(failed|stuck|paused)`, not outer exit `notlive`.
     expect(deployStopOf(run)).toBeNull();
 
     await stampMainOrder(ctx, ["c_1" as any], NOW - 60_000);
