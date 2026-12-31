@@ -100,7 +100,7 @@ async function judgeOnce(o: Parameters<typeof judgeLanding>[0]): Promise<{ code:
   const mates = batch ? await batchMates(batch) : [];
   const proven = batch ? await provenStack({ ...batch, mates, runner: o.gate!.name }) : null;
   const names = (top: string) => { if (batch) nameTop(o.exec, o.at, o.runId, top, o.log); };
-  if (proven && "names" in proven) { forgetMates(o.exec, o.at, mates); names(proven.top); return proven; }
+  if (proven && proven.names !== undefined) { forgetMates(o.exec, o.at, mates); names(proven.top); return proven; }
   const running = !!proven && "running" in proven, ready = proven && "stacked" in proven ? proven.stacked : undefined;
   const alone = running || !mates.length || (mates.length < WORTH_A_RUN && await ownPass({ ...batch!, runner: o.gate!.name }));
   if (alone) forgetMates(o.exec, o.at, mates);
@@ -131,7 +131,7 @@ const WORTH_A_RUN = 4;
  * for rather than asking anew; the landings behind it are tested on top of that commit. `stacked` alone: the turn judges that
  * batch itself, as it does with a line long enough to be worth a run where only the holder's own tip passed.
  */
-async function provenStack(o: Parameters<typeof judgeLanding>[0] & { repository: string; mates: Mate[]; runner: string | null; undone: (base: string, landing: string, head: string) => string[] }): Promise<Kept | { running: true } | { stacked: StackedMate[] }> {
+async function provenStack(o: Parameters<typeof judgeLanding>[0] & { repository: string; mates: Mate[]; runner: string | null; undone: (base: string, landing: string, head: string) => string[] }): Promise<Kept | { running: true; names?: undefined } | { stacked: StackedMate[]; names?: undefined }> {
   const { stacked } = o.mates.length ? await stackMates({ ...o, top: o.tip, quick: null, keepRefs: true }) : { stacked: [] };
   const show = (sha: string): Promise<Show> => o.post("/cli/ci/show", { repository: o.repository, sha }).catch(() => ({}));
   const shows = await Promise.all([o.tip, ...stacked.map((b) => b.commit)].map(show));
