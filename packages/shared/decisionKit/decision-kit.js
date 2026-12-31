@@ -853,8 +853,9 @@
         moved = false;
         placed[side].forEach(function (p) {
           if (box.left < p.right + GAP && box.right > p.left - GAP && box.top + dir * s < p.bottom + GAP && box.bottom + dir * s > p.top - GAP) {
-            s = dir < 0 ? box.bottom - p.top + GAP : p.bottom - box.top + GAP;
-            moved = true;
+            // Only ever further out: rounding can leave a cleared label a hair short, and the same move again never ends.
+            var out = dir < 0 ? box.bottom - p.top + GAP : p.bottom - box.top + GAP;
+            if (out > s) { s = out; moved = true; }
           }
         });
       }
