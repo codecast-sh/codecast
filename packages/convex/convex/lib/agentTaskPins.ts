@@ -133,11 +133,13 @@ export async function claimView(ctx: TaskCtx, task: Doc<"agent_tasks">) {
 }
 
 /** What a daemon says of itself when it polls or claims: `run_pins` that it keeps a trigger's account and Claude profile pins,
- *  and `profile_pins` that it also knows the Codex and OpenCode ones (a daemon without it would start such a run on the
- *  machine's own login, so it is told what an older one is told). */
-export type DaemonSays = { run_pins?: boolean; profile_pins?: boolean };
-export const DAEMON_SAYS_ARGS = { run_pins: v.optional(v.boolean()), profile_pins: v.optional(v.boolean()) };
-const honors = (says: DaemonSays, task: TriggerPins): boolean => !!says.run_pins && (!triggerHasNewProfile(task) || !!says.profile_pins);
+ *  `profile_pins` that it also knows the Codex and OpenCode ones (a daemon without it would start such a run on the
+ *  machine's own login, so it is told what an older one is told), and `codex_profile_runs` that it starts a Codex run in
+ *  its profile's app-server (a daemon with `profile_pins` alone knows the pin but refuses the run, and is told so in the
+ *  same words). */
+export type DaemonSays = { run_pins?: boolean; profile_pins?: boolean; codex_profile_runs?: boolean };
+export const DAEMON_SAYS_ARGS = { run_pins: v.optional(v.boolean()), profile_pins: v.optional(v.boolean()), codex_profile_runs: v.optional(v.boolean()) };
+const honors = (says: DaemonSays, task: TriggerPins): boolean => !!says.run_pins && (!triggerHasNewProfile(task) || !!says.profile_pins) && (!task.codex_profile || !!says.codex_profile_runs);
 
 /** Why a daemon that did not say it honors pins may not start this trigger, as the summary its log gets, or null. */
 function oldDaemonRefusal(task: Doc<"agent_tasks">, { row, agent, definition }: Awaited<ReturnType<typeof claimView>>): string | null {

@@ -1,7 +1,8 @@
 // What a spawned trigger run launches: the binary and flags, and the account it runs on. The script is triggerRunFiles.ts.
 import * as crypto from "crypto";
 import { type Config, getAgentArgs } from "./config/types.js";
-import { appendModelEffortFlags, beforePrompt, buildPrintArgs, getConfiguredAgentArgs, getDefaultParamFlags, getPermissionFlags, launchBinary, resolvePrintModelAlias } from "./launchCommand.js";
+import { appendModelEffortFlags, beforePrompt, buildPrintArgs, codexPermissionsFromArgs, getConfiguredAgentArgs, getDefaultParamFlags, getPermissionFlags, launchBinary, resolvePrintModelAlias } from "./launchCommand.js";
+import type { ApprovalPolicy, SandboxMode } from "./codexAppServer.js";
 import { SAFE_MODE_DENY_RULES, SAFE_MODE_MANDATE, definitionLaunchFlags, describeDropped } from "./agentLaunch.js";
 import { resolveAgentLaunch, type AgentDefinitionSpec, type LocalAgentClientId } from "@codecast/shared/contracts";
 import { triggerAgentRefusal, triggerClientOf } from "@codecast/shared/contracts/triggerAgent";
@@ -11,7 +12,7 @@ import { defaultConfigDir } from "./config/configDir.js";
 import { providerKeySourcePrefix } from "./providerKeyLaunch.js";
 import { RUN_PROMPT_PLACEHOLDER } from "./triggerRunFiles.js";
 import { withLine } from "./noMemoryLaunch.js";
-import { resolveRunAccount, resolveRunProfile, type PinDeps, type TriggerRunAccount } from "./triggerPins.js";
+import { resolveRunAccount, resolveRunCodexProfile, resolveRunProfile, type PinDeps, type TriggerRunAccount, type TriggerRunCodexProfile } from "./triggerPins.js";
 
 /** What a run launches: a Claude or Codex run keeps its own flags, and every other client runs its headless form
  *  from the client table, the way `cast exec` does. */
@@ -179,6 +180,9 @@ export interface PreparedRunLaunch {
   /** What the run sources first, for opencode and pi: the managed provider keys the way a daemon session does, or for an
    *  opencode run pinned to a profile the profile's own env file instead (a profile never meets the machine's keys). "" for the rest. */
   providerKeyPrefix: string;
+  /** A codex run under a Codex profile: not a pane at all, but a thread in the profile's own app-server (codexTriggerRun), started
+   *  with the same sandbox and approvals the pane's flags give, and the model and effort the trigger asks for. */
+  codexProfile?: TriggerRunCodexProfile & { sandbox: SandboxMode; approvalPolicy: ApprovalPolicy; model?: string; effort?: string };
 }
 
 /** A run's launch, settled in full before anything is written or started: the agent and its flags, and the account a
@@ -189,11 +193,20 @@ export async function prepareRunLaunch(
   config: Config,
   definition: AgentDefinitionSpec | undefined,
   warn: (msg: string) => void,
-  deps: { pins?: PinDeps; which?: (bin: string) => string | null; providerKeys?: (client: LocalAgentClientId) => string } = {},
+  deps: { pins?: PinDeps; which?: (bin: string) => string | null; providerKeys?: (client: LocalAgentClientId) => string; codexProfile?: Parameters<typeof resolveRunCodexProfile>[1] } = {},
 ): Promise<PreparedRunLaunch> {
   const launch = buildRunLaunch(task, config, definition);
   const scriptKind = launch.agent === "claude" ? "claude" : launch.agent === "codex" ? "codex" : "print";
   let account: TriggerRunAccount = { prefix: "" };
+  // A codex run pinned to a Codex profile never reaches a pane, whose codex would start on the machine's own login.
+  const codexProfile = launch.agent === "codex" ? await resolveRunCodexProfile(task, deps.codexProfile) : undefined;
+  if (codexProfile) {
+    const asked = resolveAgentLaunch(definition, { agent: "codex", model: task.model || undefined }, "claude");
+    return {
+      launch, scriptKind, account: { prefix: "", pinned: codexProfile.pinned }, providerKeyPrefix: "",
+      codexProfile: { ...codexProfile, ...codexPermissionsFromArgs(launch.extraAgentArgs), model: resolvePrintModelAlias("codex", asked.model) ?? codexProfile.profile.model, effort: asked.effort },
+    };
+  }
   if (launch.agent === "claude") account = await resolveRunAccount(task, warn, deps.pins);
   else if (scriptKind === "print" && !(deps.which ?? ((bin: string) => whichBin(bin, agentSpawnPath())))(launch.agentBin)) {
     throw new Error(`${launch.agentBin} is not installed on this machine, so the ${launch.agent} run did not start`);

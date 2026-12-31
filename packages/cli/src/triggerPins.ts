@@ -3,13 +3,14 @@
 // on the trigger's log. It never falls back to the fleet account or the active login, whatever is left in reach:
 // the launch prefix a pin resolves to is checked against the pin itself, and a mismatch is a failure. A Claude run
 // resolves to an account or a provider profile (resolveRunAccount), an OpenCode run to an OpenCode profile
-// (resolveRunProfile). A Codex profile lives only in its own Codex app-server and a run here is a pane, so a Codex run
-// pinned to one never gets this far: it is refused before it starts (triggerRunLaunch).
+// (resolveRunProfile), a Codex run to a Codex profile (resolveRunCodexProfile), which lives only in its own Codex
+// app-server: that run is a thread there (codexTriggerRun), never a pane.
 import { PIN_NEVER_FALLS_BACK } from "@codecast/shared/contracts/triggerAgent";
 import { launchAccountPrefix, pinnedAccountProblem } from "./ccAccounts.js";
 import { fixedPinPrefix } from "./fixedPinLaunch.js";
 import { launchesOnPin } from "./profileShared.js";
 import { requireSourced } from "./providerKeyLaunch.js";
+import type { ResolvedCodexProfile } from "./codexProfileLaunch.js";
 
 export interface TriggerRunAccount {
   /** Put directly in front of the agent command. "" when the trigger pins nothing and the fleet's launch applies. */
@@ -90,6 +91,37 @@ export async function resolveRunProfile(
     // The profile launch words its own refusals without the machine (OpenCode missing, v1: they end in a full stop).
     if (name === "OpencodeProfileRefusedError") throw new TriggerPinError(`OpenCode profile "${id}" cannot start here: ${(err as Error).message.replace(/\.$/, "")}`);
     throw new TriggerPinError(`OpenCode profile "${id}" could not be started on this machine`);
+  }
+}
+
+/** What a Codex run under a profile starts with: the profile as this machine has it, and the model it asks for. */
+export interface TriggerRunCodexProfile {
+  profile: ResolvedCodexProfile;
+  /** What the pin names, for the log. */
+  pinned: string;
+}
+
+/** The Codex profile a codex run starts its thread under, or undefined when the trigger pins none. Throws TriggerPinError
+ *  when this machine does not have it, or it lists models and the trigger asks for one it lacks (the rule a session under
+ *  the profile gets, codexProfileRefusal): the run is never started on the machine's own Codex login. Reads the disk only. */
+export async function resolveRunCodexProfile(
+  task: { codex_profile?: string | null; model?: string | null },
+  deps: { profile?: (id: string) => Promise<ResolvedCodexProfile>; models?: (id: string) => Promise<string[]> } = {},
+): Promise<TriggerRunCodexProfile | undefined> {
+  const id = task.codex_profile;
+  if (!id) return undefined;
+  const asked = task.model && task.model !== "default" ? task.model : undefined;
+  try {
+    const profile = await (deps.profile ?? (async (name) => (await (await import("./codexProfileLaunch.js")).codexProfileLaunchFor(null, undefined, { id: name, model: asked }))!))(id);
+    const listed = await (deps.models ?? (async (name) => (await (await import("./codexProfileInventory.js")).collectCodexProfileHomes()).find((p) => p.profile.id === name)?.profile.models.map((m) => m.id) ?? []))(id);
+    if (asked && listed.length > 0 && !listed.includes(asked)) throw new TriggerPinError(`Codex profile "${id}" has no model "${asked}". Change the trigger's model, or its profile`);
+    return { profile, pinned: `profile ${id}` };
+  } catch (err) {
+    if (err instanceof TriggerPinError) throw err;
+    const name = (err as Error)?.name;
+    // The profile's own wording says nothing about the machine, and the trigger's way out differs.
+    if (name === "CodexProfileUnavailableError") throw new TriggerPinError(`Codex profile "${id}" is not on this machine. Restore it, or change the trigger's profile`);
+    throw new TriggerPinError(`Codex profile "${id}" could not be checked on this machine`);
   }
 }
 

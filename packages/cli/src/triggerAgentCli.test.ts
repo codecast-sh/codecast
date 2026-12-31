@@ -27,11 +27,11 @@ describe("cast trigger add: the agent and its pin", () => {
     expect((await run({ agent: "claude", account: "work", profile: "claude-go" })).error).toContain("one of --account and --profile");
   });
 
-  it("reads --profile as the profile of the client the run is: OpenCode's on opencode, and none on codex, which no pane can carry", async () => {
+  it("reads --profile as the profile of the client the run is: OpenCode's on opencode, a Codex one on codex", async () => {
     expect((await run({ agent: "opencode", profile: "go" })).error).toBeUndefined();
     expect((await run({ as: "scout", profile: "go" }, { definition: async () => ({ agent: "opencode" }) })).error).toBeUndefined();
     expect((await run({ agent: "opencode", profile: "Go" })).error).toContain("not a profile id");
-    expect((await run({ agent: "codex", profile: "work" })).error).toContain("cannot run under a Codex profile yet");
+    expect((await run({ agent: "codex", profile: "work" })).error).toBeUndefined();
     expect((await run({ agent: "opencode", profile: "go", account: "work" })).error).toContain("one of --account and --profile");
   });
 

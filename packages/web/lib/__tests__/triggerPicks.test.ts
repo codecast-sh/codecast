@@ -1,7 +1,7 @@
 // The choices the trigger form offers: derived from the registry and the support table, the union of what the viewer's
 // own machines report, and never a name from a team pool.
 import { expect, test } from "bun:test";
-import { pinChoices, pinRosterSig, triggerAgentOptions, agentTakesPin, type PinMachine } from "../triggerPicks";
+import { pinChoices, pinRosterSig, triggerAgentOptions, agentTakesPin, pinProfileKind, type PinMachine } from "../triggerPicks";
 import { pinEdit, pinForAgent } from "../../app/triggers/triggerFormCheck";
 
 const report = (ids: string[], can_launch = true) => ({ hash: "h", collected_at: 1, can_launch, profiles: ids.map((id) => ({ id, models: [] })) });
@@ -69,9 +69,11 @@ test("a pooled account the trigger holds is on the machine that carries it, and 
   expect(out.accounts.find((c) => c.name === "work")!.missingOn).toEqual(["Mac"]);
 });
 
-test("an OpenCode run is picked a profile and Codex, which cannot run under one yet, is not", () => {
+test("an OpenCode run is picked a profile and Codex, which has no picker yet, is not", () => {
   expect(agentTakesPin("opencode")).toBe(true);
   expect(agentTakesPin("codex")).toBe(false);
+  expect(pinProfileKind("codex")).toBeUndefined(); // a trigger can hold a Codex profile, but the form has no picker for it yet
+  expect(pinProfileKind("opencode")).toBe("opencode");
   expect(agentTakesPin("not-an-agent")).toBe(false);
 });
 

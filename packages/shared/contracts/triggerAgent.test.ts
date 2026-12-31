@@ -88,15 +88,17 @@ describe("triggerAgentRefusal", () => {
     expect(triggerRefusalOf({ agent_type: "opencode", opencode_profile: "go", claude_profile: "claude-go" })!.kind).toBe("two_pins");
   });
 
-  it("refuses a Codex profile on every client, because a trigger's run is a pane and the profile lives in the app-server", () => {
-    const refusal = triggerRefusalOf({ agent_type: "codex", codex_profile: "work" })!;
-    expect(refusal.kind).toBe("profile_pane");
-    expect(refusal.cli).toContain("machine's own login");
-    expect(refusal.plain).not.toMatch(/--|cast /);
-    // On another client it is the wrong kind, and nothing says to run it as codex.
+  it("takes a Codex profile on a codex run, and on no other client", () => {
+    expect(triggerAgentRefusal({ agent_type: "codex", codex_profile: "work" })).toBeNull();
+    expect(triggerRefusalOf({ agent_type: "codex", codex_profile: "Work Home" })!.kind).toBe("profile_name");
+    // On another client it is the wrong kind, and now says to run it as codex, which can hold one.
     const other = triggerRefusalOf({ agent_type: "opencode", codex_profile: "work" })!;
     expect(other.kind).toBe("profile_client");
-    expect(other.cli).not.toContain("run it as codex");
+    expect(other.cli).toContain("run it as codex");
+    expect(other.plain).not.toMatch(/--|cast /);
+    expect(triggerRefusalOf({ agent_type: "claude", codex_profile: "work" })!.kind).toBe("profile_client");
+    expect(triggerRefusalOf({ agent_type: "codex", codex_profile: "work", cc_account: "a" })!.kind).toBe("two_pins");
+    expect(triggerRefusalOf({ agent_type: "codex", codex_profile: "work", opencode_profile: "go" })!.kind).toBe("two_pins");
   });
 
   it("reads --profile as the profile of the client the trigger runs", () => {
@@ -124,6 +126,17 @@ describe("triggerAgentRefusal", () => {
     expect(triggerAgentRefusal({ agent_type: "codex", storedAgent: null, mode: "propose", existing: true })).toContain("cannot be fenced read-only");
     expect(triggerAgentRefusal({ agent_type: "cursor", storedAgent: "cursor", mode: "propose", existing: true })).not.toBeNull();
     expect(triggerAgentRefusal({ agent_type: "claude", mode: "propose" })).toBeNull();
+  });
+
+  it("does not let the old read-only codex row gain a profile: it would run with full access", () => {
+    const stored = { agent_type: "codex", storedAgent: "codex", mode: "propose", existing: true };
+    expect(triggerAgentRefusal(stored)).toBeNull();
+    const withProfile = triggerRefusalOf({ ...stored, codex_profile: "work" })!;
+    expect(withProfile.kind).toBe("read_only_client");
+    expect(withProfile.plain).toContain("cannot be read-only");
+    // Taking the mode off, or the profile away, is allowed again.
+    expect(triggerAgentRefusal({ ...stored, mode: "apply", codex_profile: "work" })).toBeNull();
+    expect(triggerAgentRefusal({ ...stored, codex_profile: null })).toBeNull();
   });
 });
 
