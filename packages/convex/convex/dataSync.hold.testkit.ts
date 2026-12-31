@@ -10,6 +10,7 @@ import * as path from "node:path";
 import { convexTest } from "convex-test";
 import { DEVICE_BOUND_TOKEN_PREFIX, presentToken } from "@platform/auth/tokenFormat";
 import { syncOnce, type DataSyncApi } from "../../cli/src/dataSync/engine";
+import type { HeldApi } from "../../cli/src/dataSync/held";
 import schema from "./schema";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
@@ -113,15 +114,21 @@ export async function world() {
       async commit(changes) { await at("commit"); return await t.mutation(api.dataSync.commit, { api_token, device_id, changes: changes as any }); },
       async download(url) {
         return Buffer.from(await t.run(async (ctx) => {
-          for (const r of await ctx.db.query("data_files").collect()) {
+          for (const r of [...await ctx.db.query("data_files").collect(), ...await ctx.db.query("data_sync_held").collect()]) {
             if (r.storage_id && (await ctx.storage.getUrl(r.storage_id)) === url) return await (await ctx.storage.get(r.storage_id))!.arrayBuffer();
           }
           throw new Error("no such content");
         }));
       },
     };
+    const held: HeldApi = {
+      heldTotals: () => t.query(api.dataSync.heldTotals, { api_token }),
+      heldPage: (cursor) => t.query(api.dataSync.heldChanges, { api_token, cursor, limit }),
+      heldFile: (id) => t.query(api.dataSync.heldFile, { api_token, id: id as any }),
+      download: client.download,
+    };
     return {
-      stateDir, calls,
+      stateDir, calls, held,
       sync: async (hook?: (call: Call) => Promise<unknown>) => {
         calls.length = 0;
         before = hook ?? (async () => {});
