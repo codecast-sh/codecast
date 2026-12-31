@@ -395,7 +395,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
         ...launchStampsForCreate(),
         // Linked at creation (lib/compose) to its priority, plan and task, as on web.
         ...linkedCreateArgs(start ?? null, task ?? null),
-        ...launchSwitchArgs(launch, shareSummary),
+        ...launchSwitchArgs(launch, shareSummary, stubId),
       }), start, (message) => appAlert("Not on the priority", message));
       return markedWhenCreated(launch, store, stubId, made);
     };
@@ -682,7 +682,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
                 <SettingsSwitch value={isolated} onValueChange={setIsolated} />
               </RNView>
             </RNView>
-            <NewSessionSwitchRows launch={launch} agentType={toConvexAgentType(agentId)} machine={selectedDevice as never} />
+            <NewSessionSwitchRows launch={launch} agentType={toConvexAgentType(agentId)} deviceId={targetDeviceId} />
           </RNView>
           </>)}
           {/* Today's screenshots, offered under the choices so they never

@@ -7,13 +7,14 @@ import { SettingsSwitch } from '@/components/settings/SettingsUI';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { appAlert } from '@/lib/popups';
 import { useI18n } from '@codecast/web/hooks/useI18n';
-import { noMemoryMachineNote, noMemoryWords, type NoMemoryMachine } from '@codecast/shared/contracts/noMemoryWords';
+import { useNoMemoryMachineNote, useNoMemoryWords } from '@codecast/web/hooks/useNoMemory';
 
-export function NewSessionNoMemoryRow({ value, onValueChange, agentType, machine }: { value: boolean; onValueChange: (on: boolean) => void; agentType: string; machine?: NoMemoryMachine | null }) {
+export function NewSessionNoMemoryRow({ value, onValueChange, agentType, deviceId }: { value: boolean; onValueChange: (on: boolean) => void; agentType: string; deviceId?: string | null }) {
   const Theme = useTheme();
   const { t } = useI18n();
-  const words = noMemoryWords(agentType, t);
-  const note = value ? noMemoryMachineNote(machine, t) : null;
+  const words = useNoMemoryWords(agentType);
+  const machineNote = useNoMemoryMachineNote(deviceId);
+  const note = value ? machineNote : null;
   return (
     <RNView testID="new-session-no-memory">
       <RNView style={styles.row}>

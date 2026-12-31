@@ -3,13 +3,12 @@
 import { NewSessionTemporaryRow } from './NewSessionTemporaryRow';
 import { NewSessionNoMemoryRow } from './NewSessionNoMemoryRow';
 import type { LaunchSwitches } from './launchSwitches';
-import type { NoMemoryMachine } from '@codecast/shared/contracts/noMemoryWords';
 
-export function NewSessionSwitchRows({ launch, agentType, machine }: { launch: LaunchSwitches; agentType: string; machine?: NoMemoryMachine | null }) {
+export function NewSessionSwitchRows({ launch, agentType, deviceId }: { launch: LaunchSwitches; agentType: string; deviceId?: string | null }) {
   return (
     <>
       <NewSessionTemporaryRow value={launch.temporary} onValueChange={launch.setTemporary} />
-      <NewSessionNoMemoryRow value={launch.noMemory} onValueChange={launch.setNoMemory} agentType={agentType} machine={machine} />
+      <NewSessionNoMemoryRow value={launch.noMemory} onValueChange={launch.setNoMemory} agentType={agentType} deviceId={deviceId} />
     </>
   );
 }

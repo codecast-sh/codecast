@@ -57,7 +57,7 @@ beforeAll(async () => {
   ({ NoMemoryRowMark } = await import('../inbox/RowStatusMark'));
   ({ launchSwitchArgs } = await import('./launchSwitches'));
 });
-beforeEach(() => { alerts.length = 0; LOCALE = 'en'; state = { sessions: {}, conversations: {}, temporarySessions: {}, temporarySettings: null }; });
+beforeEach(() => { alerts.length = 0; LOCALE = 'en'; state = { sessions: {}, conversations: {}, temporarySessions: {}, temporarySettings: null, machineRoster: [], machineRosterLive: false }; });
 
 type Inst = import('react-test-renderer').ReactTestInstance;
 const textOf = (n: Inst): string => n.children.map((c) => (typeof c === 'string' ? c : textOf(c))).join('');
@@ -83,9 +83,9 @@ describe('the sheet\'s No memory switch', () => {
 
   test('on, one short line says what is off for the agent picked and that it is not a sandbox, and a change of agent changes it', () => {
     const lineFor = (agent: string) => textOf(byId(render(<NewSessionNoMemoryRow value onValueChange={() => {}} agentType={agent} />).root, 'no-memory-line')[0]);
-    expect(lineFor('claude_code')).toBe('Claude memory is off. Not a sandbox.');
-    expect(lineFor('codex')).toBe('Codex memory is off. Not a sandbox.');
-    expect(lineFor('cursor')).toBe('Cursor keeps its own notes. Not a sandbox.');
+    expect(lineFor('claude_code')).toBe("Claude's own notes are off. Not a sandbox.");
+    expect(lineFor('codex')).toBe("Codex's own notes are off. Not a sandbox.");
+    expect(lineFor('cursor')).toBe("Cursor's own notes are not turned off. Not a sandbox.");
   });
 
   test('a tap on the line opens the full words, which name what is and is not covered', () => {
@@ -93,24 +93,38 @@ describe('the sheet\'s No memory switch', () => {
     press(byId(r.root, 'no-memory-line')[0]);
     expect(alerts).toHaveLength(1);
     expect(alerts[0].title).toBe('No memory');
-    expect(alerts[0].message).toContain('Covered: Codex memories');
-    expect(alerts[0].message).toContain('Not covered: AGENTS.md still loads.');
-    expect(alerts[0].message).toContain('Not a sandbox');
+    expect(alerts[0].message).toContain('Codex neither reads its memories nor makes new ones from this session.');
+    expect(alerts[0].message).toContain('AGENTS.md still loads.');
+    expect(alerts[0].message).toContain('This is not a sandbox.');
   });
 
   test('the words read in Simplified Chinese', () => {
     LOCALE = 'zh-CN';
     const r = render(<NewSessionNoMemoryRow value onValueChange={() => {}} agentType="codex" />);
     expect(textOf(byId(r.root, 'new-session-no-memory')[0])).toContain('无记忆');
-    expect(textOf(byId(r.root, 'no-memory-line')[0])).toBe('Codex 的记忆已关闭。这不是沙箱。');
+    expect(textOf(byId(r.root, 'no-memory-line')[0])).toBe('Codex 自己的笔记已关闭。这不是沙箱。');
   });
 
-  test('a machine that does not report support is named before the start, and one that does is not', () => {
+  // The roster comes through the real hook and the shared selector, as on web: a persisted roster says nothing, a live one names the
+  // machine the sheet will send to when its row does not report support, and nothing is claimed for a machine it does not hold.
+  test('a machine that does not report support is named once the roster is live, and one that does is not', () => {
     const lacking = { device_id: 'd1', display_name: 'Studio', settings: {} };
-    expect(textOf(byId(render(<NewSessionNoMemoryRow value onValueChange={() => {}} agentType="claude" machine={lacking} />).root, 'no-memory-machine')[0])).toBe('Studio does not report support for this yet. Update Codecast there.');
-    expect(byId(render(<NewSessionNoMemoryRow value onValueChange={() => {}} agentType="claude" machine={{ ...lacking, settings: { no_memory_launch: true } }} />).root, 'no-memory-machine')).toHaveLength(0);
-    expect(byId(render(<NewSessionNoMemoryRow value onValueChange={() => {}} agentType="claude" machine={null} />).root, 'no-memory-machine')).toHaveLength(0);
-    expect(byId(render(<NewSessionNoMemoryRow value={false} onValueChange={() => {}} agentType="claude" machine={lacking} />).root, 'no-memory-machine')).toHaveLength(0);
+    const note = (deviceId: string | null, value = true) => byId(render(<NewSessionNoMemoryRow value={value} onValueChange={() => {}} agentType="claude" deviceId={deviceId} />).root, 'no-memory-machine');
+    state.machineRoster = [lacking, { device_id: 'd2', display_name: 'Mini', settings: { no_memory_launch: true } }];
+    state.machineRosterLive = false;
+    expect(note('d1')).toHaveLength(0);
+    state.machineRosterLive = true;
+    expect(textOf(note('d1')[0])).toBe('Studio does not report support for this yet. Update Codecast there.');
+    expect(note('d2')).toHaveLength(0);
+    expect(note('unknown')).toHaveLength(0);
+    expect(note(null)).toHaveLength(0);
+    expect(note('d1', false)).toHaveLength(0);
+  });
+
+  test('a machine with no name is "That machine", never its raw id', () => {
+    state.machineRoster = [{ device_id: 'dev-9f3a', settings: {} }];
+    state.machineRosterLive = true;
+    expect(textOf(byId(render(<NewSessionNoMemoryRow value onValueChange={() => {}} agentType="claude" deviceId="dev-9f3a" />).root, 'no-memory-machine')[0])).toBe('That machine does not report support for this yet. Update Codecast there.');
   });
 
   test('it sits after Temporary, and each switch writes its own value', () => {
@@ -125,25 +139,42 @@ describe('the sheet\'s No memory switch', () => {
 });
 
 describe('what the create carries', () => {
+  // No memory is read off the stub as well as the switch, so a press of "Start with memory" (which drops the stub's mark) re-sends without it.
+  const STUB = 'stub-no-memory';
+  const marked = () => { state.sessions = { [STUB]: { _id: STUB, no_memory: true } }; };
   test('neither, either or both: the two are independent', () => {
-    expect(launchSwitchArgs({ temporary: false, noMemory: false }, false)).toEqual({});
-    expect(launchSwitchArgs({ temporary: true, noMemory: false }, false)).toEqual({ private: true });
-    expect(launchSwitchArgs({ temporary: false, noMemory: true }, false)).toEqual({ no_memory: true });
-    expect(launchSwitchArgs({ temporary: true, noMemory: true }, false)).toEqual({ private: true, no_memory: true });
+    marked();
+    expect(launchSwitchArgs({ temporary: false, noMemory: false }, false, STUB)).toEqual({});
+    expect(launchSwitchArgs({ temporary: true, noMemory: false }, false, STUB)).toEqual({ private: true });
+    expect(launchSwitchArgs({ temporary: false, noMemory: true }, false, STUB)).toEqual({ no_memory: true });
+    expect(launchSwitchArgs({ temporary: true, noMemory: true }, false, STUB)).toEqual({ private: true, no_memory: true });
   });
   test('No memory changes nothing about who sees the session', () => {
-    expect(launchSwitchArgs({ temporary: false, noMemory: true }, true)).toEqual({ team_visibility: 'summary', no_memory: true });
-    expect(launchSwitchArgs({ temporary: false, noMemory: false }, true)).toEqual({ team_visibility: 'summary' });
+    marked();
+    expect(launchSwitchArgs({ temporary: false, noMemory: true }, true, STUB)).toEqual({ team_visibility: 'summary', no_memory: true });
+    expect(launchSwitchArgs({ temporary: false, noMemory: false }, true, STUB)).toEqual({ team_visibility: 'summary' });
   });
+  test('a stub that lost its mark sends no flag, whatever the switch held when the sheet closed', () => {
+    state.sessions = { [STUB]: { _id: STUB } };
+    expect(launchSwitchArgs({ temporary: false, noMemory: true }, false, STUB)).toEqual({});
+    state.sessions = {};
+    expect(launchSwitchArgs({ temporary: false, noMemory: true }, false, STUB)).toEqual({});
+  });
+  // A source-text check, on purpose: NewSessionSheet is an 850-line screen over a dozen hooks and native pickers, and a mount costs more
+  // than it proves. What it stands for is covered by behavior above and in refusedCreate.test.ts (the create's arguments read from the
+  // stub, and the press that drops the mark, through the real store). This pins only that the sheet calls them, and in this order.
   test('the sheet builds its create from them, and flags the stub so the mark and a heal carry it', () => {
     const sheet = readFileSync(`${import.meta.dir}/NewSessionSheet.tsx`, 'utf8');
-    expect(sheet).toContain('...launchSwitchArgs(launch, shareSummary),');
+    expect(sheet).toContain('...launchSwitchArgs(launch, shareSummary, stubId),');
     expect(sheet).toContain('if (launch.noMemory) store.setStubNoMemory(stubId, true);');
+    expect(sheet.indexOf('store.setStubNoMemory(stubId, true)')).toBeLessThan(sheet.indexOf('started.materialize()'));
     expect(sheet).toContain('<NewSessionSwitchRows launch={launch}');
   });
 });
 
 describe('where the marks are drawn', () => {
+  // Source text, on purpose: the session screen (app/session/[id].tsx, 6,500 lines) and the list row are whole screens, too costly to mount
+  // here. The chip and the mark themselves are rendered and pressed above; this pins only that the two places draw them.
   test('the session screen draws the chip in its header row, and the list row draws the mark', () => {
     const screen = readFileSync(`${import.meta.dir}/../../app/session/[id].tsx`, 'utf8');
     expect(screen).toContain('<NoMemoryChip conversationId={String(conversation._id)} />');
@@ -167,7 +198,7 @@ describe('the header chip', () => {
   test('a press says what it means for the agent the session runs on', () => {
     state.sessions = { [ID]: { _id: ID, agent_type: 'codex', no_memory: true } };
     press(byId(render(<NoMemoryChip conversationId={ID} />).root, 'no-memory-chip')[0]);
-    expect(alerts[0].message).toContain('Codex memories');
+    expect(alerts[0].message).toContain('Codex neither reads its memories');
   });
 });
 

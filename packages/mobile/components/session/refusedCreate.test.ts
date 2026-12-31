@@ -4,7 +4,8 @@ import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
 
 const alerts: string[] = [];
 const bodies: string[] = [];
-mock.module('@/lib/popups', () => ({ appAlert: (title: string, body?: string) => { alerts.push(title); bodies.push(body ?? ''); } }));
+const buttons: { text: string; onPress?: () => void }[][] = [];
+mock.module('@/lib/popups', () => ({ appAlert: (title: string, body?: string, b?: { text: string; onPress?: () => void }[]) => { alerts.push(title); bodies.push(body ?? ''); buttons.push(b ?? []); } }));
 
 const { applyDispatchFailure } = await import('@codecast/web/lib/dispatchBinding');
 const { useInboxStore } = await import('@codecast/web/store/inboxStore');
@@ -19,7 +20,7 @@ let watching: ReturnType<typeof watchDispatchFailures>;
 const lineOver = () => new Promise((resolve) => setTimeout(resolve, BURST_MS + 100));
 
 beforeEach(() => {
-  alerts.length = bodies.length = shown.length = reported.length = sent.length = 0;
+  alerts.length = bodies.length = buttons.length = shown.length = reported.length = sent.length = 0;
   useInboxStore.setState({ sessions: {}, conversations: {}, buckets: {}, bucketAssignments: {}, pending: {}, lastDispatchFailure: null } as any);
   store()._setDispatchError(applyDispatchFailure);
   store()._setDispatch(async (action: string) => {
@@ -48,22 +49,6 @@ test('a session the server refuses opens its dialog and no line', async () => {
   expect(reported).toEqual(['createSession']);
 });
 
-// A start refused for a machine that cannot start a session without memory: the dialog names the machine, through the real store, the
-// real failure handler and the real watcher.
-test('a refused start for a machine without support says so in the dialog', async () => {
-  const { noMemoryRefusal } = await import('@codecast/convex/convex/sessionLaunch');
-  const reason = noMemoryRefusal({ device_id: 'd1', display_name: 'Studio', settings: {} }, true)!;
-  store()._setDispatch(async () => { throw new Error(`[CONVEX M(dispatch:dispatch)] Server Error Uncaught Error: ${reason} at handler (../../convex/dispatch.ts:1:1)`); });
-  const create = (stubId: string) => store().createSession({ agent_type: 'claude_code', session_id: stubId, no_memory: true });
-  const started = store().beginOptimisticSession({ agentType: 'claude_code', deferCreate: true, create });
-  watchSessionCreate(started.stubId, started.materialize(), create);
-  await lineOver();
-  expect(alerts).toEqual(["Session didn't start"]);
-  expect(bodies[0]).toContain('Studio cannot start a session without memory yet');
-  expect(bodies[0]).toContain('Retrying is safe.');
-  expect(shown).toEqual([]);
-});
-
 test('a label the server refuses hands its caller the error the line was told of', async () => {
   const refused = await store().createBucket({ name: 'Later' }).then(() => null, (error: unknown) => error);
   callerTells(refused);
@@ -79,15 +64,130 @@ test('without the caller taking it, the line says it', async () => {
   expect(shown).toHaveLength(1);
 });
 
-// A start the server refuses for a machine that cannot start a session without memory says so in the dialog, by the machine's name,
-// and the dialog still holds the Retry (docs/architecture/no-memory.md NM6).
-test("the dialog carries the server's own reason when it gave one, and the old words when it did not", async () => {
-  const { refusedCreateBody } = await import('./watchSessionCreate');
+const REFUSAL_HEAD = '[CONVEX M(dispatch:dispatch)] [Request ID: 0a1b2c3d4e5f] Server Error Uncaught Error:';
+const refusedWith = (reason: string) => new Error(`${REFUSAL_HEAD} ${reason} at handler (../../convex/dispatch.ts:1:1)\n  Called by client`);
+const noMemoryReason = async () => {
   const { noMemoryRefusal } = await import('@codecast/convex/convex/sessionLaunch');
-  const reason = noMemoryRefusal({ device_id: 'd1', display_name: 'Studio', settings: {} }, true)!;
-  const body = refusedCreateBody(new Error(`[CONVEX M(dispatch:dispatch)] Server Error Uncaught Error: ${reason} at handler (../../convex/dispatch.ts:1:1)`));
-  expect(body).toContain('Studio cannot start a session without memory yet');
-  expect(body.endsWith('Retrying is safe.')).toBe(true);
+  return noMemoryRefusal({ device_id: 'd1', display_name: 'Studio', settings: {} }, true)!;
+};
+
+// The dialog speaks the server's words only for a message that carries the marker of a thrown refusal. Every other shape keeps the old
+// sentence, which is the only text that says "Retrying is safe". Real message shapes, a request id included.
+const DIDNT = "The server didn't confirm the new session. Retrying is safe.";
+test("the dialog carries the server's own words only when the server spoke them", async () => {
+  const { refusedCreateBody } = await import('./watchSessionCreate');
+  const reason = await noMemoryReason();
+  const body = refusedCreateBody(refusedWith(reason));
+  expect(body).toBe(reason);
+  expect(body).toContain('Studio cannot start a session without memory yet.');
+  expect(body).not.toContain('Retrying is safe');
+  expect(body).not.toContain('Request ID');
   expect(body).not.toContain('..');
-  expect(refusedCreateBody(new Error(''))).toBe("The server didn't confirm the new session. Retrying is safe.");
+  // A sentence of the server's with no full stop gets one; a lowercase start is capitalized.
+  expect(refusedCreateBody(refusedWith('the session limit was reached'))).toBe('The session limit was reached.');
+  expect(refusedCreateBody(new Error(`${REFUSAL_HEAD} Pick a folder first`))).toBe('Pick a folder first.');
+});
+
+test('every message without that marker, and the ones that are not sentences for a person, keep the old sentence', async () => {
+  const { refusedCreateBody } = await import('./watchSessionCreate');
+  const shapes: unknown[] = [
+    new Error(''),
+    undefined,
+    'network error',
+    // a validation error: no marker
+    new Error('[CONVEX M(dispatch:dispatch)] [Request ID: 0a1b2c3d4e5f] Server Error\nArgumentValidationError: Object contains extra field `no_memory` that is not in the validator.'),
+    // a missing function: no marker
+    new Error("[CONVEX M(dispatch:dispatch)] [Request ID: 0a1b2c3d4e5f] Server Error Could not find public function for 'dispatch:dispatch'. Did you forget to run `npx convex dev`?"),
+    // a request id alone
+    new Error('[Request ID: 0a1b2c3d4e5f] Server Error'),
+    // a dropped dispatch
+    new Error('dispatch dropped: the connection closed before the server answered'),
+    // marked, but not a sentence for a person
+    refusedWith('createSession: Not authorized'),
+    refusedWith('Too many reads in a single function execution (limit: 4096)'),
+    new Error(`${REFUSAL_HEAD} Convex limit exceeded`),
+  ];
+  for (const shape of shapes) expect(refusedCreateBody(shape)).toBe(DIDNT);
+});
+
+test('a refused start for a machine without support says so in the dialog, through the real store and watcher', async () => {
+  const reason = await noMemoryReason();
+  store()._setDispatch(async () => { throw refusedWith(reason); });
+  const create = (stubId: string) => store().createSession({ agent_type: 'claude_code', session_id: stubId, no_memory: true });
+  const started = store().beginOptimisticSession({ agentType: 'claude_code', deferCreate: true, create });
+  watchSessionCreate(started.stubId, started.materialize(), create);
+  await lineOver();
+  expect(alerts).toEqual(["Session didn't start"]);
+  expect(bodies[0]).toBe(reason);
+  expect(shown).toEqual([]);
+});
+
+// The no-memory refusal is not a dead end: the dialog offers a third button, and only that refusal does. The press is the person's.
+// Through the real store: the first create is refused, the press drops the stub's mark, and the create goes out again without the
+// flag (launchSwitchArgs reads the stub, as the sheet's own create does), with the typed message still on the stub.
+test('Start with memory re-sends the create without the flag, drops the mark and keeps the typed message', async () => {
+  const { launchSwitchArgs } = await import('./launchSwitches');
+  const reason = await noMemoryReason();
+  const creates: Record<string, unknown>[] = [];
+  store()._setDispatch(async (action: string, args: Record<string, unknown>[]) => {
+    if (action !== 'createSession') return undefined;
+    creates.push(args[0]);
+    if (creates.length === 1) throw refusedWith(reason);
+    return args[0].session_id;
+  });
+  const launch = { temporary: false, noMemory: true };
+  const create = (stubId: string) => store().createSession({ agent_type: 'claude_code', session_id: stubId, ...launchSwitchArgs(launch, false, stubId) });
+  const started = store().beginOptimisticSession({ agentType: 'claude_code', deferCreate: true, create });
+  const stubId = started.stubId;
+  store().setStubNoMemory(stubId, true);
+  const clientId = store().addOptimisticMessage(stubId, 'first words typed before the start');
+  store().sendMessageWhenReady(stubId, 'first words typed before the start', undefined, clientId);
+  const typed = () => ((store().pendingMessages as any)[stubId] ?? []).filter((m: any) => m.content === 'first words typed before the start');
+  watchSessionCreate(stubId, started.materialize(), create);
+  await lineOver();
+  expect(creates).toHaveLength(1);
+  expect(creates[0].no_memory).toBe(true);
+  expect(buttons[0].map((b) => b.text)).toEqual(['Not now', 'Retry', 'Start with memory']);
+  // Nothing re-sends on its own.
+  expect(creates).toHaveLength(1);
+  expect((store().sessions[stubId] as any).no_memory).toBe(true);
+  expect(typed()).toHaveLength(1);
+
+  buttons[0][2].onPress!();
+  await lineOver();
+  expect(creates).toHaveLength(2);
+  expect(creates[1].session_id).toBe(stubId);
+  expect('no_memory' in creates[1]).toBe(false);
+  expect((store().sessions[stubId] as any)?.no_memory).toBeUndefined();
+  expect((store().conversations[stubId] as any)?.no_memory).toBeUndefined();
+  expect(typed()).toHaveLength(1);
+  expect(typed()[0]._isFailed).toBeFalsy();
+});
+
+test('Retry re-sends the same create with the flag, and other refusals offer no third button', async () => {
+  const { launchSwitchArgs } = await import('./launchSwitches');
+  const reason = await noMemoryReason();
+  const creates: Record<string, unknown>[] = [];
+  store()._setDispatch(async (action: string, args: Record<string, unknown>[]) => {
+    if (action !== 'createSession') return undefined;
+    creates.push(args[0]);
+    if (creates.length === 1) throw refusedWith(reason);
+    return args[0].session_id;
+  });
+  const create = (stubId: string) => store().createSession({ agent_type: 'claude_code', session_id: stubId, ...launchSwitchArgs({ temporary: false, noMemory: true }, false, stubId) });
+  const started = store().beginOptimisticSession({ agentType: 'claude_code', deferCreate: true, create });
+  store().setStubNoMemory(started.stubId, true);
+  watchSessionCreate(started.stubId, started.materialize(), create);
+  await lineOver();
+  buttons[0][1].onPress!();
+  await lineOver();
+  expect(creates.map((c) => c.no_memory)).toEqual([true, true]);
+
+  buttons.length = 0;
+  store()._setDispatch(async () => { throw refusedWith('Pick a folder first'); });
+  const other = (stubId: string) => store().createSession({ agent_type: 'claude_code', session_id: stubId });
+  const second = store().beginOptimisticSession({ agentType: 'claude_code', deferCreate: true, create: other });
+  watchSessionCreate(second.stubId, second.materialize(), other);
+  await lineOver();
+  expect(buttons[0].map((b) => b.text)).toEqual(['Not now', 'Retry']);
 });
