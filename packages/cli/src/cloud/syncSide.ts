@@ -432,9 +432,11 @@ function placeFor(rel) {
   return path.join(cwd, rel);
 }
 
+const refuseUnsafe = (edits) => { for (const e of edits) if (UNSAFE_RE.test(e.path.replace(IGNORED_RE, ""))) placeFor(e.path); };
+
 async function applyEdits(edits) {
   // All of them before the first write, and each again as it is written.
-  for (const e of edits) if (UNSAFE_RE.test(e.path.replace(IGNORED_RE, ""))) placeFor(e.path);
+  refuseUnsafe(edits);
   const blobs = edits.filter((e) => e.status !== "D" && e.mode !== "160000").map((e) => e.sha);
   const bodies = new Map();
   if (blobs.length) {
@@ -525,25 +527,27 @@ async function unheld() {
 async function refuseLoss(edits) {
   const stays = (what) => { throw new Error(what + ", which stays on this one; nothing was changed"); };
   const replaces = (e, rel) => stays("the other machine's " + e.path + " would replace the file " + rel);
-  // A disk that ignores case finds a file about to be renamed under its new name too.
-  const same = (rel) => rel.normalize("NFC").toLowerCase();
-  const going = new Set(edits.filter((e) => e.status === "D").map((e) => same(e.path)));
-  const lstat = (rel) => fs.lstatSync(path.join(cwd, rel), { throwIfNoEntry: false });
+  // Nothing is there either when a file is on the way to it.
+  const lstat = (rel) => { try { return fs.lstatSync(path.join(cwd, rel)); } catch (err) { if (err.code === "ENOENT" || err.code === "ENOTDIR") return null; throw err; } };
+  const fold = (rel) => rel.normalize("NFC").toLowerCase();
+  const going = new Map();
+  for (const e of edits) if (e.status === "D") going.set(fold(e.path), [...(going.get(fold(e.path)) || []), e.path]);
+  // Whether the edits delete what is at a path. A disk that ignores case finds a file under its old name and its new one.
+  const goes = (rel, st) => (going.get(fold(rel)) || []).some((old) => { const was = old === rel ? st : lstat(old); return !!was && was.dev === st.dev && was.ino === st.ino; });
+  refuseUnsafe(edits);
   for (const e of edits) {
     if (e.status === "D") continue;
     if (e.status === "A") {
-      const parts = e.path.split("/");
-      for (let n = 1; n < parts.length; n++) {
-        const at = parts.slice(0, n).join("/"), st = lstat(at);
-        if (!st) break;
-        if (!st.isDirectory() && !st.isSymbolicLink() && !going.has(same(at))) replaces(e, at);
-        if (!st.isDirectory()) break;
-      }
+      // The first on the way that is no folder: gone or going, it leaves nothing below it to look at.
+      const at = e.path.split("/").slice(0, -1).map((_, n, all) => all.slice(0, n + 1).join("/")).find((r) => !lstat(r)?.isDirectory());
+      const way = at && lstat(at);
+      if (way && !goes(at, way)) replaces(e, at);
+      if (at) continue;
     }
     const st = lstat(e.path);
     if (!st) continue;
     if (!st.isDirectory()) {
-      if (e.status !== "A" || going.has(same(e.path)) || EMPTY_RE.test(e.path)) continue;
+      if (e.status !== "A" || goes(e.path, st) || EMPTY_RE.test(e.path)) continue;
       if (st.isFile() && (await out(["hash-object", "--no-filters", "--", e.path])) === e.sha) continue;
       replaces(e, e.path);
     }

@@ -257,6 +257,57 @@ test("a file no snapshot carries is not replaced by the other machine's, nor by 
   expect([read(local, "data/take.bin/part.txt"), read(local, "aaa.txt")]).toEqual(["x\n", "new\n"]);
 });
 
+test("a synced file that becomes a folder on either side does so on the other", async () => {
+  const state: SyncState = {};
+  const tick = () => syncTick(local, state, side(), opts);
+  await tick();
+  for (const [from, to, file] of [[hostDir, local, "b.txt"], [local, hostDir, "a.txt"]] as const) {
+    fs.rmSync(path.join(from, file));
+    put(from, `${file}/index.ts`, "x\n");
+    expect(await tick()).toMatchObject({ kind: "synced" });
+    expect(read(to, `${file}/index.ts`)).toBe("x\n");
+  }
+});
+
+test("a link that becomes a folder does, and one that is only here stays with what it leads to", async () => {
+  const state: SyncState = {};
+  const scope = { never: ["mine"] };
+  const tick = () => syncTick(local, state, side(scope), { ...opts, scope });
+  const out = path.join(root, "elsewhere");
+  put(out, "x.txt", "elsewhere\n");
+  fs.symlinkSync(out, path.join(hostDir, "both"));
+  await tick();
+  fs.rmSync(path.join(hostDir, "both"));
+  put(hostDir, "both/x.txt", "new\n");
+  expect(await tick()).toMatchObject({ kind: "synced" });
+  expect([read(local, "both/x.txt"), read(out, "x.txt")]).toEqual(["new\n", "elsewhere\n"]);
+  fs.symlinkSync(out, path.join(local, "mine"));
+  put(hostDir, "aaa.txt", "new\n");
+  put(hostDir, "mine/y.txt", "new\n");
+  git(hostDir, "add", "-f", "mine/y.txt");
+  await expect(tick()).rejects.toThrow("would replace the file mine, which stays on this one; nothing was changed");
+  expect([read(local, "aaa.txt"), read(out, "y.txt")]).toEqual([null, null]);
+});
+
+test("a rename that changes only case does not take a file of that name that is only here", async () => {
+  const state: SyncState = {};
+  const scope = { maxFileBytes: 100 };
+  const tick = () => syncTick(local, state, side(scope), { ...opts, scope });
+  put(hostDir, "Foo", "tracked\n");
+  await tick();
+  // On a disk that ignores case both names are one file, so nothing is only here.
+  if (!fs.existsSync(path.join(local, "foo"))) {
+    const large = "only here ".repeat(20);
+    put(local, "foo", large);
+    fs.renameSync(path.join(hostDir, "Foo"), path.join(hostDir, "foo"));
+    await expect(tick()).rejects.toThrow("would replace the file foo, which stays on this one; nothing was changed");
+    expect([read(local, "foo"), read(local, "Foo")]).toEqual([large, "tracked\n"]);
+    fs.rmSync(path.join(local, "foo"));
+  } else fs.renameSync(path.join(hostDir, "Foo"), path.join(hostDir, "foo"));
+  expect(await tick()).toMatchObject({ kind: "synced" });
+  expect(fs.readdirSync(local).filter((f) => /^foo$/i.test(f))).toEqual(["foo"]);
+});
+
 test("one a pattern names travels both ways, and no push goes anywhere but the other machine", async () => {
   const named = [LOOSE, TRACKED, "deploy.pem", "app/prod.env"];
   const scope = { always: named };
