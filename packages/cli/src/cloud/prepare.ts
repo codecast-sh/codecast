@@ -1071,25 +1071,6 @@ export function readyMovedCheckout(host: RemoteHost, remoteRoot: string, run: ty
 }
 
 /**
- * Drop a worktree this laptop just acquired on the host but could not place
- * (the row was re-pointed or re-parked while the ssh ran). Best-effort: the
- * host's `cast ws destroy` runs teardown, removes the worktree and its state;
- * a failure is reported, never thrown — the placement refusal is the outcome
- * the caller prints, and an orphan is cheaper than a crashed child.
- */
-export function releaseRemoteWorkspace(host: RemoteHost, repoPath: string, name: string): { removed: boolean; error?: string } {
-  const result = spawnSync("ssh", [...sshBase(host), sshDestination(host),
-      // Just acquired and seeded from this laptop, which holds all of it: --force, and plain for a host cast without the flag.
-      `${HOST_PATH}; cd ${shq(repoPath)} && { cast ws destroy --force ${shq(name)} || cast ws destroy ${shq(name)}; }`,
-  ], { encoding: "utf-8", stdio: "pipe", env: process.env, timeout: 5 * 60_000, maxBuffer: 16 * 1024 * 1024 });
-  if (result.error || result.status !== 0) {
-    const detail = (result.stderr || result.stdout || "").trim().split("\n").pop() ?? "";
-    return { removed: false, error: `cast ws destroy ${name} failed on the host (${result.signal ?? `exit ${result.status}`})${detail ? `: ${detail}` : ""}` };
-  }
-  return { removed: true };
-}
-
-/**
  * The workspace from `cast ws acquire --json` output. Install output may
  * precede the JSON line (bun prints to stdout), so the LAST line that looks
  * like JSON is the answer. A broken contract is an error, not a workspace.

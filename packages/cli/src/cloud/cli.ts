@@ -25,7 +25,6 @@ import {
   parseStartFrom,
   prepareCloudHost,
   refreshCloudCheckout,
-  releaseRemoteWorkspace,
   resolveSeedRoots,
   sameGitOrigin,
   seedForHost,
@@ -33,6 +32,7 @@ import {
   wakeCloudHost,
   type CloudSeed,
 } from "./prepare.js";
+import { releaseLine, releaseRemoteWorkspace } from "./releaseRemote.js";
 import { commandGroup } from "../commandGroupLookup.js";
 import { hostAccessPath, repoOrigin } from "./hostGit.js";
 import { registerCloudEnvAction } from "./env/command.js";
@@ -561,15 +561,17 @@ export function registerCloudCommand(program: Command): void {
           start: true,
           ...launch,
           // Fenced placement: the token the park stamped. A row re-pointed or
-          // re-parked while the ssh ran is refused, and the worktree we just
-          // acquired is dropped rather than left holding the manifest's secrets.
+          // re-parked while the ssh ran is refused. The worktree goes only when
+          // this start made it under a name it made up, and the host's own
+          // destroy guard agrees (releaseRemoteWorkspace); otherwise it stays and
+          // is named.
           expect_token: expectToken,
         });
         if (r.placed === false) {
-          say(`the row was ${r.reason === "superseded" ? "re-parked" : "re-pointed"} while the host was being prepared — removing worktree ${ws.name}`);
-          const drop = releaseRemoteWorkspace(prepared.host, prepared.repoPath, ws.name);
-          if (drop.error) say(drop.error);
-          console.log(JSON.stringify({ placed: false, reason: r.reason, workspace: mode, worktree: ws.name, removed: drop.removed }));
+          say(`the row was ${r.reason === "superseded" ? "re-parked" : "re-pointed"} while the host was being prepared`);
+          const drop = releaseRemoteWorkspace(prepared.host, prepared.repoPath, ws, { nameMadeHere: !target.worktree_name });
+          say(releaseLine(drop, ws, prepared.cloud.id));
+          console.log(JSON.stringify({ placed: false, reason: r.reason, workspace: mode, worktree: ws.name, removed: drop.removed, ...(drop.kept ? { kept: drop.kept } : {}) }));
           process.exit(0);
         }
         console.log(JSON.stringify({
