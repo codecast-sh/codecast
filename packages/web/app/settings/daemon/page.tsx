@@ -132,7 +132,7 @@ function ChangeRunsSection({ d }: { d: Device }) {
   const n = d.settings?.change_checks_per_machine;
   if (n === undefined) return null;
   return (
-    <SettingsSection title={t("Change runs")} icon={ListOrdered} description={t("A change run typechecks, tests and reviews its change on one machine.")}>
+    <SettingsSection title={t("Change runs")} icon={ListOrdered} description={t("A change run takes a place here while it runs the repository's own checks on this machine.")}>
       <SettingsRow
         label={t("Checked at once")}
         description={n === 0 ? t("A run sent here is refused as it starts, with the machines that take one.") : t("Further runs wait in line, and each run's page shows its place.")}

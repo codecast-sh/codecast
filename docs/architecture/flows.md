@@ -1441,7 +1441,9 @@ list each slot's holders and waiters.
 `change_checks` is the slot of a change run's check round, and a run waits for
 it as long as it takes, never `no_slot`. A flow that checks in one command
 station, after its review and not beside it, puts `machine_slot="change_checks"`
-on that station, whose clock starts once it holds the place. A fan-out takes one
+on that station, whose clock starts once it holds the place. The shipped `check`
+segment does, so a repository that checks on the machine itself has the limit;
+one whose checks run on a CI pool, as codecast's own do, takes no place. A fan-out takes one
 place for its whole round: the attribute on it holds the place from before its first branch starts until only session
 branches are left (`roundPlace.ts`): a review parked on a usage limit may wait
 for hours, and it goes on without a place. A round resumed with only its
