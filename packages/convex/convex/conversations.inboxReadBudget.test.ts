@@ -46,6 +46,7 @@ function countingDb(db: any) {
   let calls = 0;
   const byTable = new Map<string, number>();
   const getsById = new Map<string, number>();
+  const docsByTable = new Map<string, number>();
   const wrap = (q: any, table: string | null): any => new Proxy(q, {
     get(target, prop) {
       const value = target[prop];
@@ -58,6 +59,7 @@ function countingDb(db: any) {
           return out.then((v: any) => {
             calls++;
             if (t) byTable.set(t, (byTable.get(t) ?? 0) + 1);
+            if (t) docsByTable.set(t, (docsByTable.get(t) ?? 0) + (Array.isArray(v) ? v.length : v ? 1 : 0));
             return v;
           });
         }
@@ -69,6 +71,7 @@ function countingDb(db: any) {
     db: wrap(db, null),
     calls: () => calls,
     queriesOf: (table: string) => byTable.get(table) ?? 0,
+    docsOf: (table: string) => docsByTable.get(table) ?? 0,
     // Ids one execution got more than once: each duplicate is a read a shared memo saves.
     regets: () => [...getsById].filter(([, n]) => n > 1).map(([id]) => id),
   };
@@ -209,9 +212,9 @@ const light = () => account(() => 20);
 
 async function run(fixture: ReturnType<typeof account>, opts: any) {
   _resetChildAuqProbeCacheForTests();
-  const { db, calls, queriesOf, regets } = countingDb(makeFakeDb(fixture.data, { indexes: schemaIndexes(schema as any) }));
+  const { db, calls, queriesOf, docsOf, regets } = countingDb(makeFakeDb(fixture.data, { indexes: schemaIndexes(schema as any) }));
   const result = await computeInboxSessions({ db } as any, ME as any, opts);
-  return { result, calls: calls(), queriesOf, regets: regets() };
+  return { result, calls: calls(), queriesOf, docsOf, regets: regets() };
 }
 
 // Every row a window would admit that the result leaves out must name its
@@ -324,6 +327,32 @@ describe("listInboxSessions read budget on a full account", () => {
     // The same rows the pre-change code (798caddd8) returns on this account.
     expect(snapshot(fixture, (await run(fixture, WEB)).result)).toEqual(FULL_BEFORE.web);
     expect(snapshot(fixture, (await run(fixture, CLI)).result)).toEqual(FULL_BEFORE.cli);
+  });
+
+  // An account that has owned 1,500 sessions reads the owner rows its candidates need, not all 1,500 on every run: that
+  // range was the longest read of the live list and its overlay (2026-12-31).
+  test("a long ownership history costs a read per owned candidate, and each still knows its owner", async () => {
+    const fixture = account(() => 5);
+    const now = Date.now();
+    const old = (i: number) => now - 400 * 24 * 60 * MIN - i;
+    const row = (id: string, user_id: string, added_at: number) => ({ _id: `session_owners_${id}`, conversation_id: `conversations_${id}`, user_id, added_by: ME, added_at, seen_at: added_at });
+    for (let i = 0; i < 1500; i++) fixture.data.session_owners.push(row(`past_${i}`, ME, now + 1e10 - i));
+    // Listed rows whose owner row is older than the window: 20 mine, 20 handed to another person.
+    for (let i = 0; i < 40; i++) {
+      const owner = i < 20 ? ME : OTHER;
+      fixture.data.conversations.push({
+        _id: `conversations_late_${i}`, user_id: ME, status: "active", is_subagent: false, session_id: `late_${i}`, owner_user_id: owner,
+        started_at: now - 60 * MIN, updated_at: now - i, message_count: 3, last_message_role: "assistant", title: `Late ${i}`,
+      });
+      fixture.data.session_owners.push(row(`late_${i}`, owner, old(i)));
+    }
+    for (const opts of [WEB, CLI]) {
+      const { result, docsOf } = await run(fixture, { ...opts, show_all: true });
+      const late = result.sessions.filter((r: any) => String(r._id).startsWith("conversations_late_"));
+      expect(late.map((r: any) => Number(String(r._id).split("_").pop())).sort((a: number, b: number) => a - b)).toEqual(Array.from({ length: 20 }, (_, i) => i));
+      expect(late.every((r: any) => r.owned_by_me === true)).toBe(true);
+      expect(docsOf("session_owners")).toBeLessThan(500);
+    }
   });
 
   test("a light account (20 per window) returns every row, the same as before the change", async () => {
