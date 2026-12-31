@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { flowDeviceChoice, preparePlacedChange, pushChangeBranch, pushDenied, repoKeyMatches, standInDevice, unfitForRuns, type CastRun, type RunDevice } from "./placedChange";
+import { flowDeviceChoice, preparePlacedChange, pushChangeBranch, pushDenied, repoKeyMatches, runNameHere, standInDevice, unfitForRuns, type CastRun, type RunDevice } from "./placedChange";
 import { changeReturnWords, readFrozenChange, type FrozenChange } from "./flowChangeFile";
 import { refreezeSessionChange } from "./flowChange";
 import { claimRunBranch, YOUNG_TREE_MS, type RunLiveness } from "./runBranch";
@@ -248,6 +248,49 @@ describe("a change placed on another machine", () => {
     }
     expect(git(path.join(worktrees, "change-ct-906"), "symbolic-ref", "--short", "HEAD")).toBe(branch);
     expect(git(leftover, "rev-parse", "HEAD")).toBe(tip);
+  }, 180_000);
+
+  // ct-116426 and ct-122518: on a host that keeps its worktrees, a task's second change with a new branch failed at start.
+  test("a second change on a task goes to a folder of its own where the first one's worktree must stay", async () => {
+    const laptop = path.join(sandbox, "laptop");
+    const box = path.join(sandbox, "box");
+    const worktrees = path.join(sandbox, "kept-worktrees");
+    const cast = fakeCast(worktrees);
+    const start = async (branch: string, run: string) => {
+      const tip = git(laptop, "rev-parse", branch);
+      const worktree = await runNameHere(box, "change-ct-77", branch, cast);
+      await preparePlacedChange(box, lineRunDir(box, worktree), { source: "branch", base: tip, tip, branch, worktree, paths: [], shared: [], held: [], pushed: true }, cast, run);
+      return worktree;
+    };
+    for (const [i, branch] of ["codecast/kept-1", "codecast/kept-2", "codecast/kept-3"].entries()) {
+      git(laptop, "checkout", "-q", "-B", branch, "main");
+      fs.writeFileSync(path.join(laptop, "a.ts"), `kept ${i + 1}\n`);
+      git(laptop, "commit", "-q", "-am", branch);
+      git(laptop, "push", "-q", "-f", "origin", branch);
+    }
+    git(laptop, "checkout", "-q", "main");
+    const dir = process.env.CODECAST_DIR;
+    process.env.CODECAST_DIR = path.join(sandbox, "kept-policy");
+    fs.mkdirSync(process.env.CODECAST_DIR, { recursive: true });
+    const list = path.join(process.env.CODECAST_DIR, "host-trees.json");
+    try {
+      expect(await start("codecast/kept-1", "run1")).toBe("change-ct-77");
+      fs.writeFileSync(path.join(worktrees, "change-ct-77", "note.txt"), "kept\n");
+      fs.writeFileSync(list, JSON.stringify({ hold: { host: "records are kept" } }));
+      expect(await start("codecast/kept-2", "run2")).toBe("change-ct-77-2");
+      expect(await start("codecast/kept-3", "run3")).toBe("change-ct-77-3");
+      // The same branch again goes back to its own folder.
+      expect(await start("codecast/kept-2", "run4")).toBe("change-ct-77-2");
+      expect(fs.readFileSync(path.join(worktrees, "change-ct-77-2", "a.ts"), "utf-8")).toBe("kept 2\n");
+      // Nothing of the first one moved.
+      expect(git(path.join(worktrees, "change-ct-77"), "symbolic-ref", "--short", "HEAD")).toBe("codecast/kept-1");
+      expect(fs.readFileSync(path.join(worktrees, "change-ct-77", "note.txt"), "utf-8")).toBe("kept\n");
+      // Where a worktree may go, the name stays the task's.
+      fs.rmSync(list);
+      expect(await runNameHere(box, "change-ct-77", "codecast/another", cast)).toBe("change-ct-77");
+    } finally {
+      if (dir === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = dir;
+    }
   }, 180_000);
 
   // Dec 20-22: five change runs on Union's line hosts failed at start with "has commits origin does not" over tips origin

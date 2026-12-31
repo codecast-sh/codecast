@@ -12,6 +12,7 @@ import { spawnSync } from "../proc.js";
 import { isCiReservation, isRecordsReservation, normalizeGitOrigin } from "@codecast/shared/contracts";
 import { readPlacedChange, writePlacedChange, type FrozenChange } from "./flowChangeFile.js";
 import { runLiveVia, type RunLive } from "./liveRuns.js";
+import { nthRunName } from "./runNames.js";
 import type { RunHands } from "../lineTrialBranch.js";
 import { CHANGE_MIN_CLI } from "@codecast/shared/contracts/codeChange";
 import { compareVersions } from "@platform/cli-kit/update";
@@ -136,6 +137,22 @@ export type ClaimBranch = (branch: string) => Promise<string | null>;
 
 /** A child `cast` on the run's machine; `stopped` when it ran out of its wait (flowAcquire.ts acquireWithin). */
 export type CastRun = (args: string[], cwd: string) => Promise<{ code: number; out: string; err: string; stopped?: { afterMs: number; doing: string | null } }>;
+
+/**
+ * The name a placed run takes on this machine, for its worktree and its directory: `name`, or the first numbered one
+ * (nthRunName) free when an earlier run's worktree of that name is on another branch and may not be released. A host
+ * that keeps its worktrees refused every second change on a task (ct-116426, ct-122518: each went out under a new task).
+ */
+export async function runNameHere(projectPath: string, name: string, branch: string, cast: CastRun): Promise<string> {
+  const { releaseKeepReason } = await import("../worktreeGc.js");
+  for (let n = 1; ; n++) {
+    const here = nthRunName(name, n);
+    const tree = (await cast(["ws", "path", here], projectPath)).out.trim();
+    if (!tree || !fs.existsSync(tree)) return here;
+    const on = spawnSync("git", ["-C", tree, "symbolic-ref", "--quiet", "--short", "HEAD"], { encoding: "utf-8" }).stdout.trim();
+    if (on === branch || !(await releaseKeepReason(projectPath, tree))) return here;
+  }
+}
 
 /**
  * On the run's machine, before the runner starts: the change's branch fetched from origin into this checkout, the
