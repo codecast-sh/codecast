@@ -197,10 +197,11 @@ const isArmedSpawnTrigger = (t: any): boolean =>
   !!t?.created_by_conversation_id && !t.originating_conversation_id && (ARMED_TRIGGER_STATUSES as readonly string[]).includes(t.status);
 
 /** A card that holds up the session that asked it: its answer is delivered
- *  there, so it wakes it. One its readers are still checking counts too. */
+ *  there, so it wakes it. One its readers are still checking counts too. A
+ *  silent card delivers nothing, so it wakes nothing. */
 const CARD_OPEN_STATUSES = ["pending", "checking"] as const;
 const OPEN_CARD_SCAN = 20;
-const isOpenCard = (d: any): boolean => !!d?.blocking && (CARD_OPEN_STATUSES as readonly string[]).includes(d.status);
+const isOpenCard = (d: any): boolean => !!d?.blocking && !d.silent && (CARD_OPEN_STATUSES as readonly string[]).includes(d.status);
 async function hasOpenCard(ctx: { db: any }, convId: Id<"conversations">): Promise<boolean> {
   for (const status of CARD_OPEN_STATUSES) {
     const cards: Doc<"session_decisions">[] = await ctx.db.query("session_decisions")
