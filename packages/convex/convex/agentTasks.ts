@@ -43,7 +43,7 @@ import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, hand
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
 import { firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
-import { assertMayRewrite, claimView, CREATE_PIN_ARGS, dueFor, failureForArmingSession, copiedWithPins, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor } from "./lib/agentTaskPins";
+import { assertMayRewrite, claimView, CREATE_PIN_ARGS, DAEMON_SAYS_ARGS, dueFor, failureForArmingSession, copiedWithPins, PIN_ARGS, PIN_AND_AGENT_KEYS, PIN_FIELDS, pinPatchOf, pinSnapshotOf, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor, type PinArgs } from "./lib/agentTaskPins";
 import { firingRunConversation, lostFiringFields, offCadence } from "./lib/agentTaskRows";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
 export { isUnansweredClaimRetry } from "./lib/roleRouteUp";
@@ -495,8 +495,7 @@ export const createTask = mutation({
     agent_type: v.optional(v.string()),
     model: v.optional(v.string()),
     agent_definition: v.optional(v.string()),
-    cc_account: v.optional(v.string()),
-    claude_profile: v.optional(v.string()),
+    ...PIN_ARGS,
     created_device_id: v.optional(v.string()),
     schedule_type: v.union(v.literal("once"), v.literal("recurring"), v.literal("event")),
     run_at: v.optional(v.number()),
@@ -957,7 +956,7 @@ export const getDueTasks = query({
   args: {
     api_token: v.string(),
     limit: v.optional(v.number()),
-    run_pins: v.optional(v.boolean()), // as claimTask's
+    ...DAEMON_SAYS_ARGS, // as claimTask's
   },
   handler: async (ctx, args) => {
     const auth = await deviceTokenCaller(ctx, args.api_token);
@@ -983,7 +982,7 @@ export const getDueTasks = query({
     const toldPerDevice = new Map<string, number>();
     for (const task of tasks) {
       const device = task.created_device_id ?? "";
-      const due = await dueFor(ctx, task, args.run_pins);
+      const due = await dueFor(ctx, task, args);
       if (due === "skip") continue;
       const window = due === "tell" ? toldPerDevice : watchPrecheckDue(task) ? watchesPerDevice : perDevice;
       const taken = window.get(device) ?? 0;
@@ -1005,8 +1004,7 @@ export const claimTask = mutation({
     task_id: v.id("agent_tasks"),
     daemon_id: v.string(),
     delivery_protocol: v.optional(v.literal("claim-v1")),
-    // The daemon honors a trigger's account pins. One that does not say so is refused a trigger that needs them: it would start the run on the fleet account.
-    run_pins: v.optional(v.boolean()),
+    ...DAEMON_SAYS_ARGS, // what the daemon honors: one that does not say so is refused a trigger that needs it, which it would start on the fleet account
     device_id: v.optional(v.string()), // the machine asking; an older daemon does not say
   },
   handler: async (ctx, args) => {
@@ -1025,7 +1023,7 @@ export const claimTask = mutation({
     if (await cloudTriggerConversation(ctx, task)) return null;
     if (await roleTriggerHeld(ctx, task)) return null;
     if (projectRunsInline(task) || await claimRefusedOnRecords(ctx, task, auth.boundDeviceId)) return null;
-    const view = await claimView(ctx, task); if (await refusedForOldDaemon(ctx, task, args.run_pins, view)) return null;
+    const view = await claimView(ctx, task); if (await refusedForOldDaemon(ctx, task, args, view)) return null;
     // A role trigger whose session another account now runs: whatever moved
     // the session, the firing is that account's, so the trigger goes to it
     // and its daemon claims it on its next poll (roleTriggerRunnerOf).
@@ -2147,7 +2145,7 @@ export const webRegenerateSummary = mutation({
 
 // --- Editing: shared core with version history + audit log ---
 
-type TaskUpdateArgs = {
+type TaskUpdateArgs = PinArgs & { // cc_account, the profiles ("" clears a pin) and `profile`, which sets the one of the client the trigger runs
   title?: string;
   prompt?: string;
   schedule_type?: "once" | "recurring" | "event";
@@ -2158,9 +2156,6 @@ type TaskUpdateArgs = {
   agent_type?: string;
   model?: string;
   agent_definition?: string;
-  /** "" clears a pin. */
-  cc_account?: string;
-  claude_profile?: string;
   project_path?: string;
   max_runtime_ms?: number;
   watch?: boolean;
@@ -2198,8 +2193,7 @@ const EDITABLE_FIELDS = [
   "agent_type",
   "model",
   "agent_definition",
-  "cc_account",
-  "claude_profile",
+  ...PIN_FIELDS,
   "project_path",
   "max_runtime_ms",
   "watch",
@@ -2226,8 +2220,7 @@ function snapshotEditable(task: Doc<"agent_tasks">) {
     agent_type: task.agent_type,
     model: task.model,
     agent_definition: task.agent_definition,
-    cc_account: task.cc_account,
-    claude_profile: task.claude_profile,
+    ...pinSnapshotOf(task),
     project_path: task.project_path,
     status: task.status,
     max_runtime_ms: task.max_runtime_ms,
@@ -2296,9 +2289,8 @@ export async function applyTaskUpdate(
   if (args.model !== undefined) patch.model = args.model && args.model !== "default" ? args.model : undefined;
   if (args.agent_definition !== undefined) patch.agent_definition = args.agent_definition || undefined;
   // "" clears a pin. What the row will be is what must be runnable: another agent, a read-only mode or a pin each change that.
-  if (args.cc_account !== undefined) patch.cc_account = args.cc_account.trim() || undefined;
-  if (args.claude_profile !== undefined) patch.claude_profile = args.claude_profile.trim() || undefined;
-  if (["agent_type", "mode", "cc_account", "claude_profile", "agent_definition"].some((k) => k in patch)) await refuseTaskAgentFor(ctx, task.user_id, { ...task, ...patch, existing: !["agent_type", "mode", "agent_definition"].some((k) => k in patch) } as any, actor.source === "web");
+  Object.assign(patch, await pinPatchOf(ctx, task, args));
+  if (PIN_AND_AGENT_KEYS.some((k) => k in patch)) await refuseTaskAgentFor(ctx, task.user_id, { ...task, ...patch, existing: !["agent_type", "mode", "agent_definition"].some((k) => k in patch) } as any, actor.source === "web");
   if (args.project_path !== undefined) patch.project_path = args.project_path || undefined;
   if (args.max_runtime_ms !== undefined) patch.max_runtime_ms = args.max_runtime_ms;
   if (args.watch !== undefined) patch.watch = args.watch || undefined;
@@ -2348,7 +2340,7 @@ export async function applyTaskUpdate(
   }
   if (args.wake_creator !== undefined) patch.wake_creator = args.wake_creator || undefined;
   // What the trigger will be after this edit: a pin on a trigger that runs inside a session is stored and ignored.
-  if ("originating_conversation_id" in patch || "cc_account" in patch || "claude_profile" in patch) refusePinInSession({ ...task, ...patch } as any);
+  if ("originating_conversation_id" in patch || PIN_FIELDS.some((f) => f in patch)) refusePinInSession({ ...task, ...patch } as any);
 
   // The machine. A trigger runs only on the device it is bound to
   // (TaskScheduler.canServeTask), under its owner's account, so the new one
@@ -2453,8 +2445,7 @@ const TASK_UPDATE_ARG_VALIDATORS = {
   agent_type: v.optional(v.string()),
   model: v.optional(v.string()),
   agent_definition: v.optional(v.string()),
-  cc_account: v.optional(v.string()),
-  claude_profile: v.optional(v.string()),
+  ...PIN_ARGS,
   project_path: v.optional(v.string()),
   max_runtime_ms: v.optional(v.number()),
   watch: v.optional(v.boolean()),

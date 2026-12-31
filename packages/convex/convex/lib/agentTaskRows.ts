@@ -7,6 +7,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { armedTriggerKindFor, liveTasksOf, type ArmedTriggerKind } from "../dormancy";
 import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
+import { TRIGGER_PROFILE_FIELDS } from "@codecast/shared/contracts/triggerAgent";
 import { hostedHomeStamp } from "../assistant/routines";
 import { makePermanent } from "./accessKeys";
 import { withTriggerWakeBatch } from "./parkedWake";
@@ -242,9 +243,15 @@ export function beganWithThisRun(
  *  a revived pane, limit recovery. `cc_pin_fixed` tells the account rules (resumePinFor, the switch and the model
  *  room moves) that this pin is a choice about who pays and is never moved to an account with room. */
 export function runPinsOf(
-  task: Pick<Doc<"agent_tasks">, "cc_account" | "claude_profile" | "originating_conversation_id">,
-  conv: Pick<Doc<"conversations">, "cc_account" | "claude_profile" | "cc_pin_fixed" | "cc_account_auto">,
+  task: Pick<Doc<"agent_tasks">, "cc_account" | "claude_profile" | "codex_profile" | "opencode_profile" | "originating_conversation_id">,
+  conv: Pick<Doc<"conversations">, "cc_account" | "claude_profile" | "codex_profile" | "opencode_profile" | "cc_pin_fixed" | "cc_account_auto">,
 ): Record<string, unknown> {
+  // A Codex or OpenCode run is no Claude account's: its profile goes on the row unless the row already has one, which
+  // is the one the run launched under and keeps whatever a later edit of the trigger says. cc_pin_fixed is the
+  // Claude account rules' marker, so it stays unset.
+  if (!task.originating_conversation_id && !task.claude_profile && !task.cc_account) {
+    return Object.fromEntries((["codex_profile", "opencode_profile"] as const).filter((f) => task[f] && !conv[f]).map((f) => [f, task[f]]));
+  }
   // The pin a run started with is the pin it keeps: a later edit of the trigger, or taking its pin away, changes the
   // next run and leaves this one on what it was launched under.
   if (conv.cc_pin_fixed !== undefined || task.originating_conversation_id || (!task.cc_account && !task.claude_profile)) return {};
@@ -260,7 +267,7 @@ export function runPinsOf(
  *  agent, account, profile or definition drops the parked session (the patch says so, in every path that edits them), and
  *  a claim whose trigger moved some other way (the definition's own client) drops it in parkedRunKept. */
 export function parkedRunDroppedBy(task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "agent_type">, patch: Record<string, unknown>, changed: readonly string[]): { parked_run_session_uuid?: undefined } {
-  const moved = changed.some((k) => (k === "agent_type" ? ((patch.agent_type as string | undefined) ?? "claude") !== (task.agent_type ?? "claude") : ["cc_account", "claude_profile", "agent_definition"].includes(k)));
+  const moved = changed.some((k) => (k === "agent_type" ? ((patch.agent_type as string | undefined) ?? "claude") !== (task.agent_type ?? "claude") : ["cc_account", ...TRIGGER_PROFILE_FIELDS, "agent_definition"].includes(k)));
   return task.parked_run_session_uuid && moved ? { parked_run_session_uuid: undefined } : {};
 }
 
