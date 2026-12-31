@@ -39,6 +39,7 @@ import { armedTriggers, channelTriggers, ownerTriggers, pageTriggers, triggerMat
 import { hostedHomeStamp, hostedOwnerRefusal, hostedRoutineRefusal, hostedWallCadence, type HostedRoutine } from "./assistant/routines";
 import { workspaceOrgEnabledBefore } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
+import { liveTasksOf } from "./dormancy";
 import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire, parkedRunDroppedBy } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
 import { firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
@@ -1773,17 +1774,20 @@ async function tasksAnchoredToConversations(
   for (const convId of conversationIds) {
     const conv = await ctx.db.get(convId);
     if (!conv || !(await canAccessConversation(ctx as any, userId, conv))) continue;
-    const [created, originating] = await Promise.all([
-      ctx.db
-        .query("agent_tasks")
-        .withIndex("by_created_by_conversation", (q: any) =>
-          q.eq("created_by_conversation_id", convId)
-        )
-        .collect(),
-      tasksOriginatedBy(ctx, convId),
-    ]);
+    // A busy session keeps thousands of finished triggers, so an armed-only
+    // ask reads the armed ones by status rather than all of them.
+    const [created, originating] = await Promise.all(armedOnly
+      ? [liveTasksOf(ctx, convId, "created_by_conversation_id"), liveTasksOf(ctx, convId)]
+      : [
+          ctx.db
+            .query("agent_tasks")
+            .withIndex("by_created_by_conversation", (q: any) =>
+              q.eq("created_by_conversation_id", convId)
+            )
+            .collect(),
+          tasksOriginatedBy(ctx, convId),
+        ]);
     for (const t of [...created, ...originating]) {
-      if (armedOnly && !(ARMED_TASK_STATUSES as readonly string[]).includes(t.status)) continue;
       if (seen.has(t._id.toString())) continue;
       seen.add(t._id.toString());
       tasks.push(t);
