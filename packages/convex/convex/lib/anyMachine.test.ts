@@ -85,6 +85,23 @@ describe("a change nobody named a machine for", () => {
     expect(["one", "two"]).toContain(got[2]);
   });
 
+  test("goes to a machine with usage left before a freer one with none, and to a spent one when all are", async () => {
+    const usage = (percent: number) => ({ weekly: { percent, resets_at: Date.now() + 86_400_000 }, fetched_at: Date.now() });
+    const accounts = (...percents: number[]) => ({ active_email: "0@x.co", updated_at: 1, profiles: percents.map((p, i) => ({ name: `p${i}`, email: `${i}@x.co`, usage: usage(p) })) });
+    const spent = { cc_accounts: accounts(100, 100), codex_usage: usage(100) };
+    const w = await world([box("spent", spent), box("busy", { cc_accounts: accounts(100, 30), codex_usage: usage(100) })]);
+    for (let i = 0; i < 3; i++) expect((await w.run(((await w.start()) as any).run_id)).runner_device).toBe("busy");
+    const roster = (await w.t.query(api.devices.listDevices, { api_token: "t" })) as any[];
+    expect(roster.map((d) => [d.device_id, d.out_of_usage]).sort()).toEqual([["busy", undefined], ["spent", true]]);
+    const none = await world([box("spent", spent)]);
+    expect((await none.run(((await none.start()) as any).run_id)).runner_device).toBe("spent");
+    // Codex with room, or with no reading, is not known to be spent.
+    for (const codex of [{ codex_usage: usage(40) }, { codex_usage: undefined }]) {
+      const c = await world([box("a", { cc_accounts: accounts(100), ...codex })]);
+      expect(((await c.t.query(api.devices.listDevices, { api_token: "t" })) as any[])[0].out_of_usage).toBeUndefined();
+    }
+  });
+
   test("is refused, making no run, when no machine can take it", async () => {
     const w = await world([box("laptop", { is_remote: false })]);
     await expect(w.start()).rejects.toThrow("no machine can take the change right now");
