@@ -74,6 +74,7 @@ describe("anonymous callers", () => {
     await expect(t.mutation(anyApi.systemConfig.setMinCliVersion, { version: "9.9.9", api_token: "not-a-token" })).rejects.toThrow("Unauthorized");
     await expect(t.mutation(anyApi.systemConfig.setMinCliVersion, { version: "9.9.9", api_token: memberToken })).rejects.toThrow("Admin access required");
     await expect(t.mutation(anyApi.systemConfig.setMinDesktopVersion, { version: "9.9.9", api_token: memberToken })).rejects.toThrow("Admin access required");
+    for (const which of ["minting", "enforce"]) await expect(t.mutation(anyApi.systemConfig.setChangeSwitch, { which, on: true, api_token: memberToken })).rejects.toThrow("Admin access required");
     expect(await t.query(anyApi.systemConfig.getMinCliVersion, {})).toBeNull();
     expect(await t.run((ctx) => ctx.db.query("system_config").collect())).toHaveLength(0);
   });
