@@ -577,18 +577,16 @@ async function pinFor(ctx: Ctx, workflowId: Id<"workflows"> | undefined, named: 
 }
 
 /**
- * Whether a run comes out of private work: its starter's session is private, or one of its task's own sessions is (bound
- * to it, or having handed it off). The run's log is then locked private as it is made, and every session the run starts
- * copies the log (privacy.ts inheritedChildPrivacy), so none is the team's to read for even a moment. No folder rule
- * opens a locked session again; a person may.
+ * Whether a run comes out of private work: its starter's session is private (startedPrivately), or one of its task's own
+ * sessions is (bound to it, or having handed it off: workedPrivately). The log made for the run is then locked private as
+ * it is made, and every session the run starts copies the log (privacy.ts inheritedChildPrivacy), so none is the team's to
+ * read for even a moment. No folder rule opens a locked session again; a person may. A run logging into a person's own
+ * session (opts.log) leaves it as they have it, and its stations copy that.
  */
-async function startedPrivately(ctx: Ctx, opts: { spawner_conversation_id?: Id<"conversations">; task?: any }): Promise<boolean> {
-  const hidden = (c: any) => !!c && computeWorkspaceKey({ user_id: c.user_id }, c).startsWith("user:");
-  if (opts.spawner_conversation_id && hidden(await ctx.db.get(opts.spawner_conversation_id))) return true;
-  if (!opts.task) return false;
-  return (await boundSessionsOf(ctx, opts.task)).some(hidden)
-    || (await handoffSessionsOf(ctx, opts.task, await taskCommentsOf(ctx, opts.task._id))).some(hidden);
-}
+const hidden = (c: any) => !!c && computeWorkspaceKey({ user_id: c.user_id }, c).startsWith("user:");
+const startedPrivately = async (ctx: Ctx, starter: Id<"conversations"> | undefined): Promise<boolean> => !!starter && hidden(await ctx.db.get(starter));
+const workedPrivately = async (ctx: Ctx, task: any): Promise<boolean> =>
+  !!task && ((await boundSessionsOf(ctx, task)).some(hidden) || (await handoffSessionsOf(ctx, task, await taskCommentsOf(ctx, task._id))).some(hidden));
 
 export async function createRunCore(
   ctx: Ctx,
@@ -633,7 +631,7 @@ export async function createRunCore(
   // the-line.md L8: stamp the workspace (access) and team (routing) at
   // create, from the bound work item or the primary session's privacy.
   const folder = await resolveCreationPrivacy(ctx, userId, opts.project_path, opts.fallback_team_id);
-  const privacy = (await startedPrivately(ctx, opts)) ? { ...folder, ...PRIVATE_LOCK } : folder;
+  const privacy = (await startedPrivately(ctx, opts.spawner_conversation_id)) ? { ...folder, ...PRIVATE_LOCK } : folder;
   const own = await runScope(ctx, userId, { task: opts.task, plan: opts.plan, conversation: opts.log ?? privacy });
   const pins = { workflow_id: opts.workflow_id, ...(await runFlowVersions(ctx, opts.workflow_id)), ...(await pinFor(ctx, opts.workflow_id, opts.graph_version_id)) };
   const at = await runRepository(ctx, userId, opts.project_path);
@@ -690,8 +688,9 @@ export async function createRunCore(
     started_at: now,
     updated_at: now,
     message_count: 0,
-    // The log tells of the change and of what started it, so it is private when either is (changes.md CH14).
-    ...privacy, ...(change?.workspace.startsWith("user:") ? PRIVATE_LOCK : {}),
+    // The log tells of the change, its task's work and what started it, so it is private when any is (changes.md CH14).
+    // The task is the one the run ends up with: a start that names only its change, or its branch, has it from there.
+    ...privacy, ...(change?.workspace.startsWith("user:") || (await workedPrivately(ctx, task)) ? PRIVATE_LOCK : {}),
     status: "active",
     workflow_run_id: runId,
     is_workflow_primary: true,

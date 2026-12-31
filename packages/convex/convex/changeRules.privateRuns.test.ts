@@ -1,7 +1,8 @@
 // A run out of private work is private from its first line, whether or not its repository records changes (docs/architecture/changes.md CH14).
 import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
-import { setUp } from "./changeRules.testkit";
+import { LIVE, setUp } from "./changeRules.testkit";
+import { REPO } from "./codeChanges.testkit";
 import { buildPathRestampUpdate, checkConversationAccess } from "./privacy";
 
 describe("who reads a run's sessions", () => {
@@ -11,8 +12,8 @@ describe("who reads a run's sessions", () => {
     await w.run((db) => db.insert("directory_team_mappings", { user_id: w.ann, path_prefix: "/work/app", team_id: w.team, auto_share: true, created_at: 0 }));
     await w.switchTo("off");
     const hidden = { is_private: true, team_visibility: "private" };
-    const runOf = async (more: Record<string, unknown>) => {
-      const { run_id } = await w.oldCast({ project_path: "/work/app", branch: undefined, ...more });
+    const runOf = async (more: Record<string, unknown>, start: (more: Record<string, unknown>) => Promise<any> = (m) => w.oldCast({ branch: undefined, ...m })) => {
+      const { run_id } = await start({ project_path: "/work/app", ...more });
       const run = await w.get(run_id), log = await w.get(run.primary_conversation_id);
       const hand = await w.t.mutation(api.spawn.createSessionFromCli, { api_token: w.tokenOf(w.ann), prompt: "Review it", project_path: "/work/app", parent_session: String(log._id), workflow_station: true } as any) as any;
       const station = await w.get(hand.conversation_id);
@@ -43,6 +44,23 @@ describe("who reads a run's sessions", () => {
       }
       // A run on a task is read where the task is; one on none is its starter's alone.
       expect(got.run.workspace).toBe(start.task_id ? w.teamKey : `user:${w.ann}`);
+    }
+
+    // A start that names only its change, or its branch, has its task from the change, and that task's sessions count too.
+    await w.switchTo("on");
+    for (const [n, session] of [own, open].entries()) {
+      const branch = `codecast/linked-${n}`, linked = await task(session);
+      const first = await w.cast({ branch, task_id: linked.ref, spawner_session: open });
+      const again = {
+        "by its change": (m: Record<string, unknown>) => w.create({ ...m, change_id: first.change.short_id }),
+        "by its branch": (m: Record<string, unknown>) => w.create({ ...m, branch, repository: REPO, find: { source: "branch", branch, repository: REPO, project_path: "/work/app" } }),
+      };
+      for (const [how, begin] of Object.entries(again)) {
+        for (const run of await w.all("workflow_runs")) if (String(run.change_id) === String(first.change.change_id) && LIVE.has(run.status)) await w.stop(run._id);
+        const got = await runOf({ spawner_session: open }, begin);
+        expect([how, String(got.run.change_id), String(got.run.task_id)]).toEqual([how, String(first.change.change_id), String(linked.id)]);
+        expect([how, got.mine, got.team]).toEqual([how, [true, true], session === own ? [false, false] : [true, true]]);
+      }
     }
   });
 });
