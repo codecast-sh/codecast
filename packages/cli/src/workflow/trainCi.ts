@@ -7,7 +7,9 @@
 // It is a guess: a landing ahead may go red, leave or conflict. Then this one's pass still says it works with others,
 // and its turn runs CI on the batch as before.
 import { contentsHeld, fetchOrigin, notHeld, undoneChanges, type Exec } from "../lineMerge.js";
-import { LANDING_HOLDER, carries, landBranch, stackMates, topBranch, type LandingNote, type Mate } from "./landBatch";
+import { checkCi, type CheckCi } from "./checkCi";
+import { LANDING_HOLDER, carries, landBranch, stackMates, topBranch, type LandingNote, type Mate, type OwnCi } from "./landBatch";
+import { passed } from "./landingCi";
 
 /** How long to wait for the holder to say what it lands (its rebase and quick tests come first), and how often to look. */
 export const HOLDER_TOP_MS = 3 * 60_000;
@@ -76,4 +78,62 @@ export async function trainFor(o: {
   if (last?.mate.run !== o.runId) return null;
   const alone = stacked.length === 1 && base === git("rev-parse", `origin/${o.into}`).stdout.trim();
   return { tip: last.commit, below: stacked.at(-2)?.commit ?? base, alone };
+}
+
+const short = (sha: string) => sha.slice(0, 10);
+
+/**
+ * CI's word on a change that waits in line, tested on top of the landings ahead of it and, unless CI passed those
+ * already, by itself on main beside that. One run after the other cost it both: on 2026-12-31, 27 of 68 changes were red
+ * only for a landing ahead of them, 8 minutes each, before the run by themselves that passed.
+ *
+ * Passed either way it is answered, and a holder may stack it. Passed by itself first, the other run goes on (`rest`): it
+ * is the one that lands with no further run if those ahead land. Red on top of landings CI passed, it is the change's own.
+ * Red by itself, the other run is waited for: a pass there says the red was a flaky test or is mended ahead of it.
+ * `trains` gets each tree as it goes to CI.
+ */
+export async function judgeInLine(o: Omit<Parameters<typeof trainFor>[0], "byItself"> & {
+  onto: string; runner: string | null; stopped: AbortSignal; trains: Train[];
+}): Promise<OwnCi> {
+  const { repository, runId, at, exec, post, log, head } = o;
+  const ends = (signal: AbortSignal) => {
+    const ended = new Promise<never>((_, no) => signal.addEventListener("abort", () => no(new Error("the wait in line ended")), { once: true }));
+    ended.catch(() => {});
+    return (ms: number) => Promise.race([ended, o.sleep(ms)]) as Promise<void>;
+  };
+  const judge = (sha: string, signal: AbortSignal) => checkCi({ repository, sha, onto: o.onto, runId, at, exec, post, log, sleep: ends(signal) });
+  const over: CheckCi = { verdict: "none", line: "the wait in line ended" };
+  const train = await trainFor({ ...o, sleep: ends(o.stopped) }).catch(() => null);
+  if (o.stopped.aborted) return over;
+  if (train) o.trains.push(train);
+  if (!train || train.alone) return await judge(train?.tip ?? head, o.stopped);
+
+  const belowPassed = async () => passed(await post("/cli/ci/show", { repository, sha: train.below }).catch(() => ({})), o.runner);
+  const itsOwn = (found: CheckCi): CheckCi => ({ ...found, line: `${found.line}\n\n${short(train.tip)} is this change (${short(head)}) on top of the landings ahead of it in line (${short(train.below)}), which CI passed without it.` });
+  // Asked for first: the pool serves runs in the order asked, and this is the one that can land with no other.
+  const stacked = judge(train.tip, o.stopped).catch((err): CheckCi => ({ verdict: "none", line: `CI could not be asked about ${short(train.tip)} (${err instanceof Error ? err.message : String(err)})` }));
+  if (await belowPassed()) { const found = await stacked; return found.verdict === "red" ? itsOwn(found) : found; }
+
+  const drop = new AbortController(), stop = () => drop.abort();
+  o.stopped.addEventListener("abort", stop, { once: true });
+  // On main as it is now: where it started, a pass would not cover the commit it lands as, and its turn ran CI again.
+  const byItself = (async (): Promise<CheckCi> => {
+    const own = await trainFor({ ...o, byItself: true }).catch(() => null);
+    if (drop.signal.aborted) return over;
+    if (own) o.trains.push(own);
+    return await judge(own?.tip ?? head, drop.signal);
+  })().catch((): CheckCi => over);
+
+  const first = await Promise.race([stacked.then((found) => ({ found, on: "stack" as const })), byItself.then((found) => ({ found, on: "main" as const }))]);
+  if (first.on === "main" && first.found.verdict === "green") {
+    return { ...first.found, rest: stacked.then(async (found) => (found.verdict === "red" && !o.stopped.aborted && (await belowPassed()) ? itsOwn(found) : null)) };
+  }
+  const found = first.on === "stack" ? first.found : await stacked;
+  if (found.verdict === "green") { stop(); await byItself; return found; }
+  if (found.verdict === "red") {
+    if (await belowPassed()) { stop(); await byItself; return itsOwn(found); }
+    log(`CI failed on ${short(train.tip)}, this change on top of the landings ahead of it, which CI has not passed; its run by itself says whose that is`);
+  }
+  const alone = await byItself;
+  return alone.verdict === "none" && found.verdict === "none" ? found : alone;
 }
