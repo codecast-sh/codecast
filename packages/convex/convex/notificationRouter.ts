@@ -56,6 +56,7 @@ export const PREFERENCE_MAP: Record<string, string> = {
   daemon_overloaded: "machine_alerts",
   machine_overloaded: "machine_alerts",
   daemon_down: "machine_alerts",
+  shared_folders: "machine_alerts",
   // The digest says the same thing its members say, so it rides the same
   // switch: muting "session idle" mutes the fold-up too.
   sessions_need_input: "session_idle",

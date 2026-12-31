@@ -47,6 +47,20 @@ The comparison settles each file:
 
 After that a machine sends deletions and changes again, and each names the version it was made from. The server writes a change only when that is the shared version it replaces (`verdictOf`). A change made from another version, or a file older than the shared one, goes on the held list. When the shared version is newer than what the machine has read, nothing is written and its next pass settles the two. A deletion or an edit at a path whose row is an old deletion takes no other machine's file: the deletion writes nothing, and a machine that gets the edit sets its own file aside.
 
+### Picking from the list
+
+`cast datasync apply <id> --reason <why>` makes one entry the shared version, or deletes the file for a deletion. `cast datasync keep <id> --reason <why>` keeps the shared version, closes the entry and sends the shared file to the machine the entry came from. Both go through `decideHeld` (`convex/dataSyncPicks.ts`), which is refused while the hold is on, touches only the entries it is given, and first keeps on the list what loses its place, so a pick can be taken back with another. A deletion is not applied when the shared file has changed since.
+
+The person gets a notification (`shared_folders`) when the hold is switched, when a pick replaces a version, when a machine that caught up had files replaced or has entries waiting, and at most once a day when machines replace versions from before the switch.
+
+### Switching it off
+
+1. Read the list: `cast datasync held --all`.
+2. Remove the reservation of each machine whose shared folders are present and readable. Its own token stays refused until then.
+3. A person switches it off, by saying yes to `cast datasync hold --off --yes --reason <why>`.
+4. Each machine compares its files by itself. No machine has to sync before the switch.
+5. Pick from the list with `apply` and `keep`.
+
 The held list also keeps the server's own version when a commit replaces one from before the switch. For a changed file it keeps each machine's first version and then one an hour. The list has no upper limit and does not count toward the 2 GiB; `heldTotals` gives its size, `heldChanges` its entries and `heldFile` the bytes one of them names.
 
 `cast datasync held` prints the list and `cast datasync get <id>` downloads a file from it, a deleted one included. It writes under `~/.codecast/data-sync/held/` or to the place `--output` names, and leaves the list and the shared folder as they are.

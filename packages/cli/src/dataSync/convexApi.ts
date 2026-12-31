@@ -17,12 +17,15 @@ export function convexDataSyncApi(o: { convexUrl: string; apiToken: string; devi
   return {
     device: o.deviceId,
     async declareFolders(folders) { await mutate("dataSync:declareFolders", { folders }); },
+    caughtUp: (news) => mutate("dataSyncPicks:caughtUp", { device_id: o.deviceId, ...news }),
     folders: () => query("dataSync:folders", {}),
     // level and the fields beside it go only to a server that named the switch, so an older one never sees them.
     changes: (since, level) => query("dataSync:changes", { since, ...(level === undefined ? {} : { level }) }),
     catchUp: (cursor) => query("dataSync:catchUp", { device_id: o.deviceId, cursor }),
     knownContents: (shas) => (shas.length ? query("dataSync:knownContents", { shas }) : Promise.resolve([])),
     commit: (changes, at) => mutate("dataSync:commit", { device_id: o.deviceId, changes, ...at }),
+    decideHeld: (ids, take, reason) => mutate("dataSyncPicks:decideHeld", { ids, take, reason }),
+    setHold: (on, reason) => mutate("dataSync:setHold", { on, reason }),
     holdState: () => query("dataSync:holdState", {}),
     heldTotals: () => query("dataSync:heldTotals", {}),
     heldPage: (cursor) => query("dataSync:heldChanges", { cursor }),
