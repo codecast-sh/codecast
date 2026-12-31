@@ -193,6 +193,8 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   56: "fb4411d0e118d188",
   // v57: an ask surfaces under a priority resting on the system's word. No fixture row has that stamp, so none moved.
   57: "fb4411d0e118d188",
+  // v58: a limit stop nobody pinned files dormant on a standing wake. No fixture row has that stop, so none moved.
+  58: "fb4411d0e118d188",
 };
 
 type Expected = {

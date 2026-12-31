@@ -287,7 +287,11 @@ export function rowWakeInputs(
     limitWait: recoveryWait || (row.pending_api_error_kind === "limit" && verifiedWake &&
       (!pinPredatesTurn || (row.last_turn_origin === "machine" && !row.pin_predates_user_message &&
         current && !!row.settle_ask && !row.settle_ask.need)) &&
-      row.thread_state_status === "dormant" && !pinAsks()),
+      row.thread_state_status === "dormant" && !pinAsks()) ||
+      // Never pinned (jx70msm6): a machine's turn hit the limit and the check
+      // found nothing for the person, so the wake that stands runs it again.
+      (row.pending_api_error_kind === "limit" && verifiedWake && !row.thread_state_status &&
+        row.last_turn_origin === "machine" && current && row.settle_verdict === "machine_wait"),
     // A stalled verdict may also file as needs_input but has no human need.
     personAsk,
     verifiedBlockWait: verifiedWake && row.thread_state_status === "blocked" &&
