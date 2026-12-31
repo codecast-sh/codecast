@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { cloudHostRetired, cloudPlacementFor, deviceWakesOnUse, isCiReservation, isRecordsReservation, keptStoppedText, pathUnderRoot, platformCanOpenPath } from "./cloudPlacement";
+import { cloudHostRetired, cloudPlacementFor, deviceWakesOnUse, isBusyReservation, isCiReservation, isRecordsReservation, keptStoppedText, pathUnderRoot, platformCanOpenPath } from "./cloudPlacement";
 
 const host = { platform: "linux", local_project_roots: ["/home/ubuntu/work/codecast"] };
 const mac = { platform: "darwin", local_project_roots: ["/Users/me/src/app"] };
@@ -123,6 +123,11 @@ describe("isCiReservation", () => {
     expect(isCiReservation(null)).toBe(false);
     expect(isCiReservation(undefined)).toBe(false);
   });
+});
+
+test("a reservation that says only that the machine is overloaded is a busy one; a job, or another shortage, is not", () => {
+  for (const reserved_for of ["load too high, new runs elsewhere until it is under 40", " Busy", "overloaded: tests"]) expect(isBusyReservation({ reserved_for })).toBe(true);
+  for (const reserved_for of [undefined, null, "", "load tests", "loader builds", "business", "short of memory, new runs elsewhere", "records: load"]) expect(isBusyReservation({ reserved_for })).toBe(false);
 });
 
 describe("isRecordsReservation", () => {

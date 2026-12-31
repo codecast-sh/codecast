@@ -231,6 +231,15 @@ export function isOffReservation(d: { reserved_for?: string | null } | null | un
   return /^off(\s*[:(]|\s+until\b|$)/i.test(d?.reserved_for?.trim() ?? "");
 }
 
+/**
+ * A machine set aside only because it was overloaded ("load too high, new runs elsewhere until it is under 40", "busy").
+ * Work goes elsewhere while anywhere else can take it. A change's start still takes the machine when nowhere else can:
+ * a busy machine is slow, and a refused start stands still.
+ */
+export function isBusyReservation(d: { reserved_for?: string | null } | null | undefined): boolean {
+  return /^(load|busy|overloaded)\b(?!\s+test)/i.test(d?.reserved_for?.trim() ?? "");
+}
+
 /** What holds this machine, to follow its name in a sentence, or null: kept for its records, or switched off, with the
  *  reservation as the person wrote it when that says more than "off". */
 export function machineHoldText(d: { reserved_for?: string | null } | null | undefined): string | null {
