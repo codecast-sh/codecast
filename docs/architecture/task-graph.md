@@ -361,7 +361,8 @@ ready frontier of everyone but their owner: the session that filed one, else
 the person who did (`ownsEphemeral`, which readiness and the claim share;
 every session runs under its person's token, so the user alone would hand one
 session's checklist to the whole fleet). `cast task create --ephemeral`
-sets it; `cast task keep <id>` clears it. Nothing is deleted.
+sets it; `cast task keep <id>` clears it. A run's card that waits on a person
+still reaches that person. Nothing is deleted.
 
 ## TG10. Context survives compaction
 
