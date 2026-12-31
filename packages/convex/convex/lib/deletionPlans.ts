@@ -399,6 +399,7 @@ export const LEFT_OUT: Record<string, string> = {
   replaced_workspace_keys: "the old reader key of a row that went back to its owner, kept by person: ids, no content",
   deleted_sessions: "tombstones that stop a daemon re-uploading a deleted transcript",
   left_session_ids: "the session ids a conversation left, which keep a temporary session's tombstone off an id a deleted conversation held",
+  github_push_progress: "how far a large push is recorded, for the seconds that takes: counts and ids, no content, deleted with the push's last page or when it is given up",
   users: "accounts belong to people, not to the team; retireTeam repoints their team",
   team_subscriptions: "billing records",
   user_send_daily: "per-person counts, no content",
