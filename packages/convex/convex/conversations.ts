@@ -9585,8 +9585,10 @@ export async function scanInboxConversations(
       if (escalated.length > INBOX_WINDOW_CAPS.escalated) truncated.add("escalated");
       return { nested: nested.slice(0, INBOX_WINDOW_CAPS.nested), escalated: noted(escalated).slice(0, INBOX_WINDOW_CAPS.escalated) };
     });
-  const [recentConversations, ownConversations, pinnedConversations, dismissedConversations, stashedConversations, snoozedConversations, ownerRows, recentSubagents, adoptedConversations, modelWindows] =
-    await Promise.all([recentConversationsQ, ownConversationsQ, pinnedConversationsQ, dismissedConversationsQ, stashedConversationsQ, snoozedConversationsQ, ownerRowsQ, recentSubagentsQ, adoptedConversationsQ, modelWindowsQ]);
+  const [recentConversations, ownConversations, pinnedConversations, dismissedConversations, stashedConversations, snoozedConversations, ownerRows, recentSubagents, adoptedConversations, modelWindows, userMaps] =
+    await Promise.all([recentConversationsQ, ownConversationsQ, pinnedConversationsQ, dismissedConversationsQ, stashedConversationsQ, snoozedConversationsQ, ownerRowsQ, recentSubagentsQ, adoptedConversationsQ, modelWindowsQ,
+      // Needs nothing the windows find, and is the longest read here: 2.7 s for an account with 4,800 parked sessions.
+      opts.includeLiveness && !opts.namedOnly ? buildUserSessionMaps(ctx, userId, now) : EMPTY_INBOX_MAPS]);
   const ownedByMeIds = new Set<string>(
     ownerRows.map((r: any) => r.conversation_id.toString())
   );
@@ -9849,15 +9851,11 @@ export async function scanInboxConversations(
   // scan's windows would have pooled, so a teammate's ask still surfaces on
   // its lead (groupPoolChildren) without the teammate becoming a row here.
   let poolChildren: any[] = [];
-  let maps: InboxSessionMaps;
-  if (!opts.includeLiveness) {
-    maps = EMPTY_INBOX_MAPS;
-  } else if (opts.namedOnly) {
+  let maps: InboxSessionMaps = userMaps;
+  if (opts.includeLiveness && opts.namedOnly) {
     const named = await buildNamedSessionMaps(ctx, userId, conversations, now);
     maps = named.maps;
     poolChildren = noted(named.children).filter((c: any) => !byId.has(c._id.toString()) && pooledByWindows(c, userId, now));
-  } else {
-    maps = await buildUserSessionMaps(ctx, userId, now);
   }
 
   // buildUserSessionMaps only covers managed_sessions belonging to THIS user;
@@ -10499,23 +10497,21 @@ function isOpenAskUserQuestion(msg: any): boolean {
 export async function loadPendingDecisionConvIds(ctx: any, userId: Id<"users">): Promise<Set<string>> {
   const ids = new Set<string>();
   const uid = userId.toString();
-  const inbox = await ctx.db
-    .query("decision_inbox")
+  const pendingIn = (table: string) => ctx.db
+    .query(table)
     .withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending"))
     .collect();
   const now = Date.now();
-  for (const r of inbox) {
+  const [asked, legacy] = await Promise.all([
     // A decision the person snoozed lifts nothing until it wakes.
-    if (parkedNow(r, now)) continue;
-    const d = await ctx.db.get(r.decision_id);
+    pendingIn("decision_inbox").then((rows: any[]) => Promise.all(rows.filter((r) => !parkedNow(r, now)).map((r) => ctx.db.get(r.decision_id)))),
+    pendingIn("session_decisions"),
+  ]);
+  for (const d of asked) {
     if (!d || !liftsAskingSession(d)) continue;
     if (d.asked_user_ids !== undefined && !d.asked_user_ids.some((id: any) => String(id) === uid)) continue;
     ids.add(d.conversation_id.toString());
   }
-  const legacy = await ctx.db
-    .query("session_decisions")
-    .withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending"))
-    .collect();
   for (const r of legacy) {
     if (r.asked_user_ids !== undefined || !liftsAskingSession(r)) continue;
     ids.add(r.conversation_id.toString());
@@ -11052,12 +11048,14 @@ export async function computeSessionsLiveness(
   // The epoch is the payload's ONLY clock: no raw Date.now() may reach the
   // result, so two executions inside one minute are byte identical (C2).
   const now = inboxEpoch(Date.now());
-  const scan = await scanInboxConversations(ctx, userId, now, { includeLiveness: true, teamScope, subagentWindow: true });
-  const { conversations, maps, truncated } = scan;
-  // Decisions FIRST: a parent already asking through a pending `cast decide`
+  // Decisions before the pool: a parent already asking through a pending `cast decide`
   // never spends child message probes (see buildAskingParents), and a child
   // holding one joins the pool so its parent is lifted.
-  const pendingDecisionIds = await loadPendingDecisionConvIds(ctx, userId);
+  const [scan, pendingDecisionIds] = await Promise.all([
+    scanInboxConversations(ctx, userId, now, { includeLiveness: true, teamScope, subagentWindow: true }),
+    loadPendingDecisionConvIds(ctx, userId),
+  ]);
+  const { conversations, maps, truncated } = scan;
   const pool = await hydrateLivePool(ctx, conversations, maps, pendingDecisionIds, truncated);
   const childrenByParent = groupPoolChildren(pool);
   const scannedIds = new Set(conversations.map((c: any) => c._id.toString()));

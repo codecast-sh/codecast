@@ -401,6 +401,33 @@ describe("sessionsLiveness read budget with thousands of live hidden sessions", 
   });
 });
 
+describe("sessionsLiveness reads that need nothing from each other", () => {
+  // Each read is a wait on the database. In line, an account with 4,800 parked sessions waited 8 s a run (2026-12-31).
+  test("the inbox windows, the managed rows and both decision reads start before any of them answers", async () => {
+    const world = account(() => 2);
+    const waitingFor = new Set(["conversations", "managed_sessions", "decision_inbox", "session_decisions"]);
+    let open!: (together: boolean) => void;
+    const allAsked = new Promise<boolean>((resolve) => { open = resolve; });
+    const timer = setTimeout(() => open(false), 1000);
+    const gate = (q: any): any => new Proxy(q, {
+      get(target, prop) {
+        const value = target[prop];
+        if (typeof value !== "function") return value;
+        return (...args: any[]) => {
+          if (prop === "query" && waitingFor.delete(String(args[0])) && waitingFor.size === 0) open(true);
+          const out = value.apply(target, args);
+          if (out && typeof out.then === "function") return allAsked.then(() => out);
+          return out && typeof out === "object" ? gate(out) : out;
+        };
+      },
+    });
+    const { liveness } = await computeSessionsLiveness({ db: gate(makeFakeDb(world.data, { indexes: schemaIndexes(schema as any) })) }, ME as any);
+    clearTimeout(timer);
+    expect(await allAsked).toBe(true);
+    expect(Object.keys(liveness).length).toBeGreaterThan(0);
+  });
+});
+
 describe("buildAskingParents spends its probe budget on parents not yet asking", () => {
   test("a probe queued before a sibling's permission prompt lifted its parent takes no slot", async () => {
     const now = Date.now();
