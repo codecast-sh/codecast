@@ -25,6 +25,21 @@ describe("the daemon hosts a trigger's Codex profile run", () => {
     expect(body).not.toContain("codexAccounts");
   });
 
+  test("a failed run ends the daemon's recovery of its turn the way a remote Escape does, and waits for one already under way", () => {
+    const start = src.indexOf("async function settleCodexRunRecovery(");
+    const body = src.slice(start, src.indexOf("\n}\n", start));
+    expect(body).toContain("settlePersistedAppServerConversation(conversationId)");
+    expect(body).toContain("appServerRecoveringThreads.has(threadId)");
+    expect(src.slice(src.indexOf("function codexRunHost("), start)).toContain("settle: settleCodexRunRecovery, lastTurn: codexThreadLastTurn");
+  });
+
+  test("the thread's last turn is read from its own server, as the recovery reads it", () => {
+    const start = src.indexOf("async function codexThreadLastTurn(");
+    const body = src.slice(start, src.indexOf("\n}\n", start));
+    expect(body).toContain("selectCodexServerFor(conversationId)");
+    expect(body).toContain("target.threadResume(codexResumeParams(record,");
+  });
+
   test("the poll and the claim say this daemon starts it", () => {
     expect(sync.match(/codex_profile_runs: true/g)).toHaveLength(2);
   });

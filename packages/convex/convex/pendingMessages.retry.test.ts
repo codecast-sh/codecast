@@ -90,6 +90,16 @@ describe("explicit message cancel", () => {
     expect(ctx.db._patched).toHaveLength(0);
   });
 
+  test("the daemon's cancel says why it was skipped: a delivered row says delivered, a cancelled one cancelled", async () => {
+    const as = (ctx: any) => ({ ...ctx, auth: { getUserIdentity: async () => ({ subject: "sender|session" }) } });
+    const cancel = (ctx: any) => (cancelPendingMessage as any)._handler(as(ctx), { message_id: "msg" });
+    const delivered = world("delivered");
+    expect(await cancel(delivered)).toMatchObject({ success: true, skipped: true, status: "delivered" });
+    const pending = world("pending", {}, { has_pending_messages: true });
+    expect(await cancel(pending)).toMatchObject({ skipped: false });
+    expect(await cancel(pending)).toMatchObject({ skipped: true, status: "cancelled" });
+  });
+
   test("never cancels a different message in the conversation", async () => {
     const ctx = world("pending");
     expect(await cancelPendingMessageForUser(ctx, "owner" as any, "conv" as any, { clientId: "other" })).toBe("not_found");

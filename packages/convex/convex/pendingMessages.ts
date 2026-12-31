@@ -1675,7 +1675,8 @@ export const cancelPendingMessage = mutation({
 
     const updated = await patchPendingMessageStatus(ctx, message, { status: "cancelled" as const });
     if (updated) await releaseUnreachableWorkerPark(ctx, message.conversation_id);
-    return { success: true, skipped: !updated };
+    // `status` is the row's as it was read: why a cancel was skipped (delivered, or already cancelled).
+    return { success: true, skipped: !updated, status: message.status };
   },
 });
 

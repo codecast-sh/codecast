@@ -2298,14 +2298,15 @@ export class SyncService {
     });
   }
 
-  /** `skipped`: the message could not be withdrawn (it is delivered, being delivered, or already over). */
-  async cancelPendingMessage(messageId: string): Promise<{ skipped: boolean }> {
+  /** `skipped`: the message could not be withdrawn. `status` is the row's own (an older server sends none), `cancelled` when it already was. */
+  async cancelPendingMessage(messageId: string): Promise<{ skipped: boolean; status?: string }> {
     return this.guarded(async () => {
       const done = await this.mutate("pendingMessages:cancelPendingMessage" as any, {
         message_id: messageId,
         api_token: this.apiToken,
       });
-      return { skipped: !!(done as { skipped?: boolean } | undefined)?.skipped };
+      const result = done as { skipped?: boolean; status?: string } | undefined;
+      return { skipped: !!result?.skipped, status: result?.status };
     });
   }
 

@@ -537,7 +537,7 @@ export class TaskScheduler {
       sync: this.syncService, daemonId: this.daemonId, log: this.log, register: this.registerRun, confirmMs: FINISH_CONFIRM_MS,
       untilAnswered: (what, call) => this.untilAnswered(what, call), release: (id) => this.cleanupTask(id),
       hold: (run) => { const held = this.running.get(run.taskId); if (held) { held.appServer = run.appServer; this.saveRuns(); } else this.track({ ...run, tmuxSession: profileRunPane(run.taskId) }); },
-      keepLease: (id) => { const timer = setInterval(() => void this.syncService.renewTaskLease(id, this.daemonId).catch(() => null), HEARTBEAT_INTERVAL_MS); return () => clearInterval(timer); },
+      keepLease: (id) => { let lost = false; const timer = setInterval(() => void this.syncService.renewTaskLease(id, this.daemonId).then((ok) => { if (ok === false) lost = true; }, () => null), HEARTBEAT_INTERVAL_MS); return { stop: () => clearInterval(timer), lost: () => lost }; },
     }));
   }
 

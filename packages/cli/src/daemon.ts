@@ -20625,7 +20625,29 @@ async function codexRunHost(config: Config | null): Promise<import("./codexTrigg
   // The scheduler starts, and adopts a run a previous daemon left, before the daemon has built its Codex app-server: wait for it.
   for (let waited = 0; !codexAppServerInstance && waited < 30_000; waited += 500) await new Promise((resolve) => setTimeout(resolve, 500));
   if (!codexAppServerInstance) throw new Error("the Codex app-server is not available on this machine");
-  return { thread: codexThreadStartDeps(config), bind: codexThreadBindDeps(), log, ready: readyCodexAppServer, serverOf: (id) => readyCodexAppServer(id), events: codexAppServerInstance, live: (id) => appServerConversations.has(id) };
+  return {
+    thread: codexThreadStartDeps(config), bind: codexThreadBindDeps(), log, ready: readyCodexAppServer, serverOf: (id) => readyCodexAppServer(id), events: codexAppServerInstance, live: (id) => appServerConversations.has(id),
+    settle: settleCodexRunRecovery, lastTurn: codexThreadLastTurn,
+  };
+}
+
+/** Ends the recovery of a conversation's turn (as a remote Escape does) and waits for one that is already starting it. */
+async function settleCodexRunRecovery(conversationId: string): Promise<void> {
+  settlePersistedAppServerConversation(conversationId);
+  const threadId = appServerConversations.get(conversationId) ?? persistedAppServerThreads.get(conversationId)?.threadId;
+  for (let waited = 0; threadId && appServerRecoveringThreads.has(threadId) && waited < 5_000; waited += 100) await new Promise((resolve) => setTimeout(resolve, 100));
+}
+
+/** The last turn of a conversation's thread as its server holds it, read the way the recovery reads it (null: it cannot say). */
+async function codexThreadLastTurn(conversationId: string): Promise<{ status: string; message?: string } | null> {
+  const record = persistedAppServerThreads.get(conversationId);
+  const target = record && await selectCodexServerFor(conversationId);
+  if (!record || !target?.running) return null;
+  const policy = record.approvalPolicy ?? resolveCodexPermissionDefaults(activeConfig).approvalPolicy;
+  const { thread } = await target.threadResume(codexResumeParams(record, policy));
+  const last = thread.turns?.at(-1);
+  if (thread.status?.type === "active") return { status: "inProgress" };
+  return last ? { status: last.status, message: (last as { error?: { message?: string } | null }).error?.message } : null;
 }
 
 export function isSupersededAppServerSession(

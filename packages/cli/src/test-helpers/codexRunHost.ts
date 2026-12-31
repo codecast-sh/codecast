@@ -12,6 +12,8 @@ export interface FakeCodexRunHost {
   events: EventEmitter;
   /** The conversations this daemon holds a live thread for. */
   liveConversations: Set<string>;
+  /** What the thread's server says its last turn is (null: it cannot say). */
+  last: { status: string; message?: string } | null;
   /** Fails the thread start, or the profile's server. */
   fail: { thread?: string; ready?: string; noServer?: boolean };
   /** The turn events the thread of the run sends. */
@@ -25,6 +27,7 @@ export function fakeCodexRunHost(over: { threadId?: string } = {}): FakeCodexRun
   const events = new EventEmitter();
   const liveConversations = new Set<string>();
   const fail: FakeCodexRunHost["fail"] = {};
+  const state = { last: null as FakeCodexRunHost["last"] };
   const threadId = over.threadId ?? "thread-run-1";
   const server = {
     threadStart: async (params: unknown) => {
@@ -64,9 +67,13 @@ export function fakeCodexRunHost(over: { threadId?: string } = {}): FakeCodexRun
     serverOf: async () => server as never,
     events: events as never,
     live: (id) => liveConversations.has(id),
+    settle: async (id) => { steps.push(`settle ${id}`); },
+    lastTurn: async (id) => { steps.push(`lastTurn ${id}`); return state.last; },
   };
   return {
     host, steps, starts, events, liveConversations, fail,
+    get last() { return state.last; },
+    set last(value) { state.last = value; },
     turnStarted: (thread, turn) => { events.emit("turnStarted", thread, turn); },
     turnCompleted: (thread, turn, status, message) => { events.emit("turnCompleted", thread, turn, [], status, message ? { message } : null); },
   };

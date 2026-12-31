@@ -1,11 +1,10 @@
-// The scheduler's side of a run under a Codex profile (codexTriggerRun): starting it, following it, and ending its trigger
-// firing. The scheduler keeps the lease, the heartbeat and the record on disk, and hands the Codex side to this. Loaded by
-// dynamic import, so the daemon's boot graph does not hold it.
+// The scheduler's side of a run under a Codex profile (codexTriggerRun): starting it, following it, and ending its firing.
+// The scheduler keeps the lease, the heartbeat and the record on disk, and hands the Codex side to this.
+// Loaded by dynamic import, so the daemon's boot graph does not hold it.
 import { codexHomeOfKind } from "./codexProfileInventory.js";
-import { ProfileRunStartError, sendRunPrompt, startProfileRun, watchRun, withoutHome, type CodexRunHost, type ProfileRunRecord, type ProfileRunStart, type RunProgress } from "./codexTriggerRun.js";
+import { ProfileRunStartError, RunProgress, sendRunPrompt, startProfileRun, watchRun, withoutHome, type CodexRunHost, type ProfileRunRecord, type ProfileRunStart, type RunVerdict } from "./codexTriggerRun.js";
 import type { RegisterTriggerRun } from "./triggerRunRegister.js";
 import type { SyncService } from "./syncService.js";
-import type { TriggerRunCodexProfile } from "./triggerPins.js";
 import { readRunPrompt, removeRunFiles, writeRunPrompt } from "./triggerRunFiles.js";
 
 /** A run the scheduler holds: what it keeps on disk and watches by its lease. */
@@ -29,22 +28,22 @@ export interface ProfileRunsDeps {
   release(taskId: string): void;
   /** How long an end of the run's turn must stand before it counts. */
   confirmMs: number;
-  /** Keeps the firing's lease while the run starts, before the scheduler holds it. Returns the stop. */
-  keepLease(taskId: string): () => void;
+  /** Keeps the firing's lease while the run starts, before the scheduler holds it. `lost`: the server took the firing back. */
+  keepLease(taskId: string): { stop(): void; lost(): boolean };
 }
 
-/** After a run is failed with its turn interrupted, a turn that still comes in its thread (the daemon's own recovery continues an open one) is interrupted too, for this long. */
-const GUARD_MS = 10 * 60_000;
+/** How long past its runtime cap a run waits for the server to answer a withdrawal of its prompt, before it is failed anyway. */
+const WITHDRAW_GRACE_MS = 5 * 60_000;
 
-interface Watch {
-  host: CodexRunHost;
-  record: ProfileRunRecord;
+interface Watch extends HeldProfileRun {
   progress: RunProgress;
-  stop(): void;
-  /** Its prompt is being sent now. */
-  sending?: boolean;
-  /** Its prompt was withdrawn: the server will not deliver it. */
-  withdrawn?: boolean;
+  /** Not there until the daemon's host answers (an adopted run). */
+  host?: CodexRunHost;
+  stop?: () => void;
+  /** The prompt is being sent now. */
+  busy?: boolean;
+  /** Why the run cannot go on, found before it could be followed. */
+  failure?: string;
 }
 
 /** Every home the profile can run in on this machine, so a Codex error that quotes one is shown without it. */
@@ -58,157 +57,174 @@ function withoutHomes(text: string, profileId: string): string {
 
 export class ProfileRuns {
   private watches = new Map<string, Watch>();
-  /** Runs that cannot go on, and why: found at adoption, said at the next beat. */
-  private lost = new Map<string, string>();
-  private adopting = new Set<string>();
 
   constructor(private d: ProfileRunsDeps) {}
 
-  private watch(host: CodexRunHost, taskId: string, record: ProfileRunRecord, startedAt: number, adopted: boolean): Watch {
-    const w: Watch = { host, record, ...watchRun(host, record, startedAt, adopted) };
-    this.watches.set(taskId, w);
+  private open(run: HeldProfileRun, adopted: boolean, host?: CodexRunHost): Watch {
+    const w: Watch = { ...run, progress: new RunProgress(run.appServer, run.startedAt, Date.now(), adopted) };
+    this.watches.set(run.taskId, w);
+    if (host) this.attach(w, host);
     return w;
   }
 
-  /** Starts the run. Returns true once the run is held and its prompt is sent or being sent (an answer lost on the way is sent again at the
-   *  next beat, under the same id); otherwise the trigger's firing is failed here, with the reason. */
+  /** Listens to the thread, from before its prompt is sent. */
+  private attach(w: Watch, host: CodexRunHost): void {
+    w.host = host;
+    w.stop = watchRun(host, w.appServer.threadId, w.progress, () => this.keep(w, { ...w.appServer, ...w.progress.state() }));
+  }
+
+  /** The one place a run's record changes: the watch and the scheduler both take the new one. */
+  private keep(w: Watch, record: ProfileRunRecord): void {
+    if (record.prompt === "queued" && w.appServer.prompt !== "queued") w.progress.queued(Date.now());
+    w.appServer = record;
+    this.d.hold({ taskId: w.taskId, startedAt: w.startedAt, maxRuntimeMs: w.maxRuntimeMs, appServer: record });
+  }
+
+  /** Starts the run. True once it is held and its prompt is sent, or sent again at the next beat (an answer lost on the way).
+   *  Otherwise the firing is failed here with the reason, or let go when the server took it back. */
   async start(task: { _id: string; max_runtime_ms?: number }, codex: NonNullable<import("./triggerRunLaunch.js").PreparedRunLaunch["codexProfile"]>, prompt: string, cwd: string): Promise<boolean> {
     const taskId = String(task._id);
     const startedAt = Date.now();
     const maxRuntimeMs = task.max_runtime_ms || 10 * 60 * 1000;
     const { profile } = codex;
-    let threadId: string | undefined;
-    // The scheduler beats for a run only once it holds it: the profile's server, its thread and the registration come first.
-    const stopLease = this.d.keepLease(taskId);
+    const lease = this.d.keepLease(taskId); // the scheduler beats for a run only once it holds it
+    let w: Watch | undefined;
     writeRunPrompt(taskId, prompt);
     try {
       const host = await this.d.host();
-      const record: ProfileRunStart["record"] = (rec) => {
-        threadId = rec.threadId;
-        const w = this.watches.get(taskId) ?? this.watch(host, taskId, rec, startedAt, false); // before the prompt is sent, so a turn that ends at once is seen
-        if (rec.prompt === "queued") w.progress.queued(Date.now());
-        w.record = rec;
-        this.d.hold({ taskId, startedAt, maxRuntimeMs, appServer: rec });
-      };
       const run: ProfileRunStart = {
         taskId, profile, cwd, prompt, sandbox: codex.sandbox, approvalPolicy: codex.approvalPolicy, model: codex.model, effort: codex.effort,
         register: (sessionId) => this.d.untilAnswered(`register the run of task ${taskId}`, async () => this.d.register?.({ taskId, sessionId, cwd, prompt, codex: { profile: profile.id, model: codex.model } })),
         send: (conversationId, text, clientId) => this.d.untilAnswered(`queue the prompt of task ${taskId}`, () => this.d.sync.sendMessageToSession(conversationId, text, "scheduler", clientId)),
-        record,
+        record: (rec) => { w ??= this.open({ taskId, startedAt, maxRuntimeMs, appServer: rec }, false, host); this.keep(w, rec); },
       };
-      const started = await startProfileRun(host, run);
-      try {
-        await sendRunPrompt(run, started, prompt);
+      await startProfileRun(host, run);
+      if (lease.lost()) {
+        this.d.log(`The firing of task ${taskId} was taken back while its run started, so its prompt was not sent`, "warn");
         removeRunFiles(taskId);
-      } catch (err) {
-        // A refusal queued nothing. An answer that never came may have: the prompt stays, and the next beat sends it again under its one id.
-        if (err instanceof ProfileRunStartError) throw err;
-        this.d.log(`The prompt of task ${taskId} was sent without an answer (${err instanceof Error ? err.message : String(err)}), and goes again at the next beat`, "warn");
+        this.stop(taskId);
+        this.d.release(taskId);
+        return false;
       }
+      // A refusal queued nothing. An answer that never came may have: the prompt stays, and the next beat sends it again.
+      await this.queue(w!).catch((err) => { if (err instanceof ProfileRunStartError) throw err; });
       return true;
     } catch (err) {
       const reason = withoutHome(err instanceof Error ? err.message : String(err), profile);
       this.d.log(`Cannot launch task "${taskId}" under its Codex profile: ${reason}`, "error");
       removeRunFiles(taskId);
       this.stop(taskId);
-      await this.d.sync.failTaskRun(taskId, this.d.daemonId, reason, threadId);
+      await this.d.sync.failTaskRun(taskId, this.d.daemonId, reason, w?.appServer.threadId);
       this.d.release(taskId);
       return false;
     } finally {
-      stopLease();
+      lease.stop();
     }
   }
 
-  /** Follows a run a previous daemon left. Its thread comes back through the daemon's own recovery, which continues an open turn, so this
-   *  only watches; the one step it may finish is the prompt, when the restart came before it was queued. */
+  /** Follows a run a previous daemon left. Its thread comes back through the daemon's own recovery, so this only watches. */
   async adopt(run: HeldProfileRun): Promise<void> {
-    const { taskId, appServer: record } = run;
-    if (this.watches.has(taskId) || this.adopting.has(taskId)) return;
-    this.adopting.add(taskId);
+    if (this.watches.has(run.taskId)) return;
+    const w = this.open(run, true);
     try {
-      const w = this.watch(await this.d.host(), taskId, record, run.startedAt, true);
-      await this.queue(run, w).catch((err) => this.d.log(`The prompt of task ${taskId} could not be queued yet: ${err instanceof Error ? err.message : String(err)}`, "warn"));
+      this.attach(w, await this.d.host());
+      await this.queue(w);
     } catch (err) {
-      this.lost.set(taskId, `The run could not be picked up after the daemon restarted (${err instanceof Error ? err.message : String(err)})`);
-    } finally {
-      this.adopting.delete(taskId);
+      const reason = err instanceof Error ? err.message : String(err);
+      if (!w.host) w.failure = `The run could not be picked up after the daemon restarted (${reason})`;
+      else this.d.log(`The prompt of task ${w.taskId} could not be queued yet: ${reason}`, "warn");
     }
   }
 
-  /** Sends the prompt of a run whose message may not be queued: the message has one fixed id on the conversation, so sending it again can only find the first. */
-  private async queue(run: HeldProfileRun, w: Watch): Promise<void> {
-    const { taskId } = run;
-    if (w.record.prompt === "queued" || w.sending) return;
-    const prompt = readRunPrompt(taskId);
+  /** Sends the prompt if its message may not be queued: it has one fixed id, so sending it again can only find the first. */
+  private async queue(w: Watch): Promise<void> {
+    if (w.appServer.prompt === "queued" || w.busy || !w.host) return;
+    const prompt = readRunPrompt(w.taskId);
     if (!prompt) {
-      this.lost.set(taskId, "The daemon restarted before the run's prompt was known to be queued, and it could not tell whether it was, so the run was not continued");
+      w.failure = "The daemon restarted before the run's prompt was known to be queued, and it could not tell whether it was, so the run was not continued";
       return;
     }
-    w.sending = true;
+    w.busy = true;
     try {
-      const send = (conversationId: string, text: string, clientId: string) => this.d.untilAnswered(`queue the prompt of task ${taskId}`, () => this.d.sync.sendMessageToSession(conversationId, text, "scheduler", clientId));
-      await sendRunPrompt({ taskId, send, record: (rec) => { w.progress.queued(Date.now()); w.record = rec; this.d.hold({ ...run, appServer: rec }); } }, w.record, prompt);
-      removeRunFiles(taskId);
+      const send = (conversationId: string, text: string, clientId: string) => this.d.untilAnswered(`queue the prompt of task ${w.taskId}`, () => this.d.sync.sendMessageToSession(conversationId, text, "scheduler", clientId));
+      await sendRunPrompt({ taskId: w.taskId, send, record: (rec) => this.keep(w, rec) }, w.appServer, prompt);
+      removeRunFiles(w.taskId);
     } finally {
-      w.sending = false;
+      w.busy = false;
     }
   }
 
-  /** Takes the run's prompt back from the server before the run is failed, so it is not delivered later on a firing that is over.
-   *  False when the run is not over: the prompt was delivered after all (its turn gets another wait to show), or the server did not answer. */
-  private async withdraw(run: HeldProfileRun, w: Watch): Promise<boolean> {
-    if (w.withdrawn) return true;
-    try {
-      await this.queue(run, w); // a prompt that may not be queued is sent once more to learn its message
-      const id = w.record.messageId;
-      if (!id) return true; // nothing is known to be waiting
-      if (!(await this.d.sync.cancelPendingMessage(id)).skipped) return (w.withdrawn = true);
-      w.progress.delivered(Date.now());
-    } catch (err) {
-      this.d.log(`The prompt of task ${run.taskId} could not be withdrawn yet: ${err instanceof Error ? err.message : String(err)}`, "warn");
-    }
-    return false;
-  }
-
-  /** A turn that comes in the thread of a run that was failed is interrupted, for a while. */
-  private guard(w: Watch): void {
-    const { threadId, conversationId } = w.record;
-    const onStart = (thread: string, turn: string) => { if (thread === threadId) void w.host.serverOf(conversationId).then((server) => server?.turnInterrupt(threadId, turn)).catch(() => {}); };
-    w.host.events.on("turnStarted", onStart as never);
-    setTimeout(() => w.host.events.off("turnStarted", onStart as never), GUARD_MS).unref();
-  }
-
-  /** One beat. Ends the trigger's firing when the run is over, and says so by returning true. */
+  /** One beat: adopt, send the prompt, read the verdict, end the firing. True when the run is over. */
   async check(run: HeldProfileRun): Promise<boolean> {
-    const { taskId, appServer: record } = run;
-    const w = this.watches.get(taskId);
-    const gone = this.lost.get(taskId);
-    if (!w && !gone) { void this.adopt(run); return false; } // still being picked up (or its host was not there yet)
-    if (w && !gone) await this.queue(run, w).catch((err) => this.d.log(`The prompt of task ${taskId} could not be queued yet: ${err instanceof Error ? err.message : String(err)}`, "warn"));
-    const verdict = this.lost.get(taskId) ? { kind: "fail" as const, reason: this.lost.get(taskId)! } : w!.progress.verdict(Date.now(), { maxRuntimeMs: run.maxRuntimeMs, confirmMs: this.d.confirmMs, live: w!.host.live(record.conversationId) });
-    if (verdict.kind === "running") return false;
+    const w = this.watches.get(run.taskId);
+    if (!w) { void this.adopt(run); return false; }
+    if (!w.host && !w.failure) return false; // its host has not answered yet
+    await this.queue(w).catch((err) => this.d.log(`The prompt of task ${w.taskId} could not be queued yet: ${err instanceof Error ? err.message : String(err)}`, "warn"));
+    const verdict = await this.verdictOf(w);
+    return verdict.kind === "running" ? false : this.end(w, verdict);
+  }
+
+  private async verdictOf(w: Watch): Promise<RunVerdict> {
+    if (w.failure) return { kind: "fail", reason: w.failure };
+    const host = w.host!;
+    const read = () => w.progress.verdict(Date.now(), { maxRuntimeMs: w.maxRuntimeMs, confirmMs: this.d.confirmMs, live: host.live(w.appServer.conversationId) });
+    const verdict = read();
+    if (verdict.kind !== "fail" || !verdict.unknown) return verdict;
+    const last = await host.lastTurn(w.appServer.conversationId).catch(() => null);
+    if (!last) return verdict;
+    w.progress.learn(last, Date.now());
+    this.keep(w, { ...w.appServer, ...w.progress.state() });
+    return read();
+  }
+
+  private async end(w: Watch, verdict: Exclude<RunVerdict, { kind: "running" }>): Promise<boolean> {
+    const { threadId, profile } = w.appServer;
     if (verdict.kind === "complete") {
-      this.d.log(`Task ${taskId} run ended with its turn`);
-      await this.d.sync.completeTaskRun(taskId, this.d.daemonId, verdict.summary, undefined, record.threadId);
+      this.d.log(`Task ${w.taskId} run ended with its turn`);
+      await this.d.sync.completeTaskRun(w.taskId, this.d.daemonId, verdict.summary, undefined, threadId);
     } else {
-      
-      if (w && "pending" in verdict && !(await this.withdraw(run, w))) return false;
-      if (w && "interrupt" in verdict) {
-        const server = await w.host.serverOf(record.conversationId).catch(() => null);
-        for (const turn of w.progress.activeTurns()) await server?.turnInterrupt(record.threadId, turn).catch(() => {});
-        this.guard(w);
-      }
-      this.d.log(`Task ${taskId} run failed: ${verdict.reason}`, "warn");
-      await this.d.sync.failTaskRun(taskId, this.d.daemonId, withoutHomes(verdict.reason, record.profile), record.threadId);
+      if (w.progress.undelivered() && !(await this.withdrawn(w))) return false;
+      await this.quiet(w);
+      this.d.log(`Task ${w.taskId} run failed: ${verdict.reason}`, "warn");
+      await this.d.sync.failTaskRun(w.taskId, this.d.daemonId, withoutHomes(verdict.reason, profile), threadId);
     }
-    this.stop(taskId);
+    this.stop(w.taskId);
     return true;
+  }
+
+  /** True when the run may be failed: its prompt is taken back, refused for good, or not worth waiting for any longer. */
+  private async withdrawn(w: Watch): Promise<boolean> {
+    const id = w.appServer.messageId;
+    // A send never answered leaves no known message, and no read finds one by its client id: sending again would only risk a turn.
+    if (!id) return true;
+    try {
+      const done = await this.d.sync.cancelPendingMessage(id);
+      if (!done.skipped || done.status === "cancelled") return true;
+      w.progress.delivered(Date.now());
+      return false;
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      if (/Message not found|Unauthorized/.test(reason)) return true;
+      this.d.log(`The prompt of task ${w.taskId} could not be withdrawn yet: ${reason}`, "warn");
+      return Date.now() > w.startedAt + w.maxRuntimeMs + WITHDRAW_GRACE_MS;
+    }
+  }
+
+  /** Before a run is failed: ends the daemon's own recovery of its turn, and interrupts a turn that is still going. */
+  private async quiet(w: Watch): Promise<void> {
+    const { host } = w;
+    const { conversationId, threadId } = w.appServer;
+    if (!host) return;
+    await host.settle(conversationId).catch(() => {});
+    const turns = w.progress.activeTurns();
+    if (turns.length === 0 || !host.live(conversationId)) return; // a thread that is not live would be resumed only to be interrupted
+    const server = await host.serverOf(conversationId).catch(() => null);
+    for (const turn of turns) await server?.turnInterrupt(threadId, turn).catch(() => {});
   }
 
   /** The firing is over, or the lease lost: nothing more to watch. */
   stop(taskId: string): void {
-    this.watches.get(taskId)?.stop();
+    this.watches.get(taskId)?.stop?.();
     this.watches.delete(taskId);
-    this.lost.delete(taskId);
   }
 }
