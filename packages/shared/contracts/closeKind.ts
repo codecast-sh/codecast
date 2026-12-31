@@ -66,7 +66,7 @@ export function closeFactsFrom(row: CloseFactsRow, g: GatheredCloseFacts, now: n
     returnsOnDone: closeReturnsOnDone(row),
     // The row says a trigger is armed before the roster or the scan has seen it.
     triggers: Math.max(g.armedTriggers, (row.armed_trigger_kind ?? "none") !== "none" ? 1 : 0),
-    parkedWake: parked ? (row.parked_wake_kind as CloseFacts["parkedWake"]) : null,
+    parkedWake: parked ? (row.parked_wake_kind === "priority_rest" ? "priority" : (row.parked_wake_kind as CloseFacts["parkedWake"])) : null,
     waitingOnRun: g.runLive && !g.inProcessRun,
     takesDown: g.takesDown,
   };

@@ -97,9 +97,10 @@ export function rowLiveDeadlines(row: LiveFactsRow): Array<number | null> {
 // still holding its slot, ends by its own declaration or a drain's at-rest
 // check, and a worker whose machine died is seen only at the next drain, so it
 // counts for PARKED_WAKE_TTL_MS of quiet, as a wait does. "priority", a
-// priority's own session its priority holds asleep (set aside, snoozed, or
-// evaluating with a check ahead), is recomputed on every write to that sleep
-// and by the scheduled wake that ends it, so it is exact, as a blocker is.
+// priority's own session whose priority the person set aside or snoozed, and
+// "priority_rest", one whose priority went quiet or is evaluating with a check
+// ahead, are recomputed on every write to that sleep and by the scheduled wake
+// that ends it, so they are exact, as a blocker is.
 // "spawn", an armed `--spawn` trigger the session created, whose runs report to
 // it, is recomputed on every write to that trigger, so it is exact too.
 export function rowParkedWakeLive(row: Pick<ProjectableInboxRow, "parked_wake_kind" | "updated_at">, epoch: number): boolean {
@@ -107,6 +108,7 @@ export function rowParkedWakeLive(row: Pick<ProjectableInboxRow, "parked_wake_ki
   switch (row.parked_wake_kind) {
     case "blocker":
     case "priority":
+    case "priority_rest":
     case "spawn": return true;
     case "worker":
     case "wait":
@@ -298,7 +300,8 @@ export function rowWakeInputs(
     parkedWakeLive: rowParkedWakeLive(row, epoch) && rowLastTurnAllowsPark(row) &&
       !(row.parked_wake_kind === "worker" && row.thread_state_status === "done" && !pinPredatesTurn),
     // The person put the session's priority to sleep: a snooze of their own,
-    // which a person's turn ends as a send ends a snooze.
+    // which a person's turn ends as a send ends a snooze. A priority resting on
+    // the system's word ("priority_rest") is only a wake: an ask still surfaces.
     prioritySleep: row.parked_wake_kind === "priority" && rowLastTurnAllowsPark(row),
     pinPredatesTurn,
     pinSpeaks,
