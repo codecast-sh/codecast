@@ -6,7 +6,8 @@
 // few calls and never one per run. A judged session is refused as current.
 // From ROLE_ANSWER_MS on, an ask its role still holds is offered to its people
 // too: the job booked when the role was told may be missing, or may have found
-// the session in the middle of a turn.
+// the session in the middle of a turn. None is booked for a session with a
+// card open to someone (lib/roleRouteUp), whatever else its pin asks.
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -36,7 +37,8 @@ async function judge(ctx: MutationCtx, rows: Doc<"conversations">[], age: number
   let n = 0;
   for (const conv of rows) {
     const episode = conv.hand_wake_notified_key;
-    if (episode && age >= ROLE_ANSWER_MS && !waitReachedPeople(conv)) await ctx.scheduler.runAfter(0, internal.notifications.raiseHeldAsk, { conversation_id: conv._id, episode, once: true });
+    const asks = !!episode || conv.thread_state_status === "blocked" || conv.settle_verdict === "needs_input";
+    if (asks && age >= ROLE_ANSWER_MS && !waitReachedPeople(conv)) await ctx.scheduler.runAfter(0, internal.notifications.raiseHeldAsk, { conversation_id: conv._id, episode, once: true });
     if (await missedSettleCheck(ctx, conv)) continue;
     // Hours later the wait is old news: say what it is, and ring nobody.
     await ctx.scheduler.runAfter((booked + n++) * STAGGER_MS, internal.idleSummary.generateIdleSummary, { conversation_id: conv._id, revision: revisionOf(conv), ...(age > HOUR ? { silent: true } : {}) });
