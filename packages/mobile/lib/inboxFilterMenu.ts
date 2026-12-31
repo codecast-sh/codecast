@@ -1,4 +1,4 @@
-// The phone inbox's Filter menu: the desktop's sections (store/RailFilterMenu)
+// The phone inbox's Filter menu: the desktop's sections (LabelChipsRow / LabelChipsPopover)
 // as rows, each with the count of cards the list would hold after picking it.
 // The phone picks one term at a time and a pick replaces the whole filter, so
 // a row's count is the shared predicate run over that one term

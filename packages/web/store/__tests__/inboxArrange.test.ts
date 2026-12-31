@@ -1,21 +1,23 @@
 import { describe, expect, it } from "bun:test";
 import { computeVisualOrder, useInboxStore, type InboxSession } from "../inboxStore";
-import { arrangeOfMode, inboxArrangeOptions, modeOfArrange, resolveInboxArrange, resolveNoProjectGrouping } from "../inboxArrange";
+import { arrangeOfMode, modeOfArrange, resolveInboxArrange, resolveInboxOldestFirst, resolveNoProjectGrouping } from "../inboxArrange";
 import type { InboxGroup, InboxSort, InboxViewMode } from "../clientPrefsTypes";
 import { arrangeInbox } from "../../shortcuts/actions";
 
-// Group and Sort: two synced prefs, read with a fallback to the legacy
-// inbox_view_mode, and every grouping orders its sessions by the chosen sort.
-// computeVisualOrder is the order Ctrl+J/K walks, built from the same placement
-// the panel draws.
+// Canonical inbox arrangement: the single Sort/Group picker offers one view
+// mode (flat sorts Recent/Created with Newest/Oldest direction, or groupings
+// Status/Priorities/Label/Plan/Project/Goal/Reports/Trigger/Machine/Browser
+// in their own built-in order). Stored split pairs from earlier clients
+// canonicalize to the view mode the picker names, and oldestFirst applies only
+// to the two flat sorts.
 
 const ME = "user_me";
 const TEAM = { _id: "team_p", name: "Team", features: { priorities: true } };
 const OFF_TEAM = { ...TEAM, features: { priorities: false } };
 const ui = (extra: Record<string, unknown>) => ({ clientState: { ui: { active_team_id: TEAM._id, ...extra } }, teams: [TEAM] });
 
-describe("resolving Group and Sort", () => {
-  const legacy: Array<[InboxViewMode, InboxGroup, InboxSort]> = [
+describe("resolving inbox view arrangement", () => {
+  const modes: Array<[InboxViewMode, InboxGroup, InboxSort]> = [
     ["priorities", "status", "priority"],
     ["grouped", "status", "recent"],
     ["recent", "none", "recent"],
@@ -30,8 +32,8 @@ describe("resolving Group and Sort", () => {
     ["browser", "browser", "recent"],
   ];
 
-  it("an account with only the legacy mode sees the pair that mode meant", () => {
-    for (const [mode, group, sort] of legacy) {
+  it("an account with only inbox_view_mode sees the pair that mode means", () => {
+    for (const [mode, group, sort] of modes) {
       expect(resolveInboxArrange(ui({ inbox_view_mode: mode }))).toEqual({ group, sort, oldestFirst: false });
       expect(arrangeOfMode(mode)).toEqual({ group, sort });
     }
@@ -43,23 +45,36 @@ describe("resolving Group and Sort", () => {
     expect(resolveInboxArrange(ui({ inbox_flat_view: true }))).toMatchObject({ group: "none", sort: "created" });
   });
 
-  it("the new prefs win field by field over the legacy mode", () => {
-    expect(resolveInboxArrange(ui({ inbox_view_mode: "time", inbox_group: "bucket" }))).toMatchObject({ group: "bucket", sort: "created" });
-    expect(resolveInboxArrange(ui({ inbox_view_mode: "plan", inbox_sort: "priority" }))).toMatchObject({ group: "plan", sort: "priority" });
+  it("stored split pairs from earlier clients canonicalize to the single view mode the picker names", () => {
+    // None + Priority -> Sort Recent (none + recent)
+    expect(resolveInboxArrange(ui({ inbox_group: "none", inbox_sort: "priority" }))).toEqual({ group: "none", sort: "recent", oldestFirst: false });
+    // Status + Created -> Group Status (status + recent)
+    expect(resolveInboxArrange(ui({ inbox_group: "status", inbox_sort: "created" }))).toEqual({ group: "status", sort: "recent", oldestFirst: false });
+    // Project/Label + Created/Priority -> that grouping + recent
+    expect(resolveInboxArrange(ui({ inbox_group: "project", inbox_sort: "created" }))).toEqual({ group: "project", sort: "recent", oldestFirst: false });
+    expect(resolveInboxArrange(ui({ inbox_group: "bucket", inbox_sort: "priority" }))).toEqual({ group: "bucket", sort: "recent", oldestFirst: false });
     expect(resolveInboxArrange(ui({ inbox_view_mode: "plan", inbox_group: "none", inbox_sort: "created", inbox_sort_oldest_first: true }))).toEqual({ group: "none", sort: "created", oldestFirst: true });
   });
 
-  it("a legacy grouped account's leftover oldest-first flag stays off until a pair is chosen", () => {
-    // Main applied the flag in flat views only; a grouped account that once tried it keeps its sections newest first.
+  it("oldest-first applies only to the two flat sorts (Recent, Created) and never reverses a grouping", () => {
     expect(resolveInboxArrange(ui({ inbox_view_mode: "grouped", inbox_sort_oldest_first: true }))).toEqual({ group: "status", sort: "recent", oldestFirst: false });
-    expect(resolveInboxArrange(ui({ inbox_view_mode: "bucket", inbox_sort_oldest_first: true })).oldestFirst).toBe(false);
-    expect(resolveInboxArrange(ui({ inbox_view_mode: "time", inbox_sort_oldest_first: true })).oldestFirst).toBe(true);
-    expect(resolveInboxArrange(ui({ inbox_flat_view: true, inbox_sort_oldest_first: true })).oldestFirst).toBe(true);
-    useInboxStore.setState({ teams: [TEAM], clientState: { ui: { active_team_id: TEAM._id, inbox_view_mode: "grouped", inbox_sort_oldest_first: true } }, pending: {} } as any);
-    useInboxStore.getState().setInboxGroup("bucket");
-    expect(resolveInboxArrange(useInboxStore.getState()).oldestFirst).toBe(false);
+    expect(resolveInboxArrange(ui({ inbox_view_mode: "bucket", inbox_sort_oldest_first: true }))).toEqual({ group: "bucket", sort: "recent", oldestFirst: false });
+    expect(resolveInboxArrange(ui({ inbox_group: "project", inbox_sort: "recent", inbox_sort_oldest_first: true }))).toEqual({ group: "project", sort: "recent", oldestFirst: false });
+    expect(resolveInboxOldestFirst({ inbox_group: "project", inbox_sort: "recent", inbox_sort_oldest_first: true })).toBe(false);
+    expect(resolveInboxArrange(ui({ inbox_view_mode: "recent", inbox_sort_oldest_first: true }))).toEqual({ group: "none", sort: "recent", oldestFirst: true });
+    expect(resolveInboxArrange(ui({ inbox_view_mode: "time", inbox_sort_oldest_first: true }))).toEqual({ group: "none", sort: "created", oldestFirst: true });
+    expect(resolveInboxArrange(ui({ inbox_flat_view: true, inbox_sort_oldest_first: true }))).toEqual({ group: "none", sort: "created", oldestFirst: true });
+  });
+
+  it("picking Oldest first under Recent and then switching to Project, Label or Machine does not reverse groups", () => {
+    useInboxStore.setState({ teams: [TEAM], clientState: { ui: { active_team_id: TEAM._id, inbox_view_mode: "recent" } }, pending: {} } as any);
     useInboxStore.getState().setInboxOldestFirst(true);
-    expect(resolveInboxArrange(useInboxStore.getState())).toMatchObject({ group: "bucket", oldestFirst: true });
+    expect(resolveInboxArrange(useInboxStore.getState())).toEqual({ group: "none", sort: "recent", oldestFirst: true });
+    for (const mode of ["project", "bucket", "machine", "grouped"] as const) {
+      useInboxStore.getState().setInboxViewMode(mode);
+      expect(resolveInboxArrange(useInboxStore.getState()).oldestFirst).toBe(false);
+      expect(useInboxStore.getState().clientState.ui?.inbox_sort_oldest_first).toBe(false);
+    }
     useInboxStore.setState({ clientState: {} } as any);
   });
 
@@ -71,24 +86,18 @@ describe("resolving Group and Sort", () => {
   });
 
   it("Priority sort in a workspace with Priorities off reads as Recent", () => {
-    expect(resolveInboxArrange({ ...ui({ inbox_group: "machine", inbox_sort: "priority" }), teams: [OFF_TEAM] })).toMatchObject({ group: "machine", sort: "recent" });
+    expect(resolveInboxArrange({ ...ui({ inbox_view_mode: "priorities" }), teams: [OFF_TEAM] })).toMatchObject({ group: "status", sort: "recent" });
   });
 
-  it("each pair maps back to the structure older clients draw", () => {
-    for (const [mode, group, sort] of legacy) expect(modeOfArrange({ group, sort })).toBe(mode);
+  it("each pair maps back to the view mode older clients draw", () => {
+    for (const [mode, group, sort] of modes) expect(modeOfArrange({ group, sort })).toBe(mode);
     expect(modeOfArrange({ group: "none", sort: "priority" })).toBe("recent");
     expect(modeOfArrange({ group: "status", sort: "created" })).toBe("grouped");
     expect(modeOfArrange({ group: "bucket", sort: "priority" })).toBe("bucket");
   });
-
-  it("offers None, Status and each available lens, and Priority only while the workspace has it", () => {
-    const base = { hasPriorities: true, hasLabels: true, hasPlans: false, orgLenses: ["project" as const], hasTriggers: false, hasMachines: true, hasBrowser: false };
-    expect(inboxArrangeOptions(base)).toEqual({ groups: ["none", "status", "bucket", "project", "machine"], sorts: ["recent", "created", "priority"] });
-    expect(inboxArrangeOptions({ ...base, hasPriorities: false, hasLabels: false }).sorts).toEqual(["recent", "created"]);
-  });
 });
 
-describe("setting Group and Sort", () => {
+describe("setting inbox view mode", () => {
   it("the palette's Sort and Group commands switch to that view mode", () => {
     useInboxStore.setState({ teams: [TEAM], showFavorites: true, clientState: { ui: { active_team_id: TEAM._id, inbox_group: "bucket", inbox_sort: "priority" } }, pending: {} } as any);
     const now = () => resolveInboxArrange(useInboxStore.getState());
@@ -102,22 +111,22 @@ describe("setting Group and Sort", () => {
     useInboxStore.setState({ clientState: {} } as any);
   });
 
-  it("each setter keeps the other field as stored and writes the legacy mode older clients read", () => {
+  it("setInboxViewMode writes canonical group, sort, direction and legacy view mode together", () => {
     useInboxStore.setState({ teams: [TEAM], clientState: { ui: { active_team_id: TEAM._id, inbox_view_mode: "priorities" } }, pending: {} } as any);
-    const ui = () => useInboxStore.getState().clientState.ui!;
-    useInboxStore.getState().setInboxGroup("none");
-    expect(ui()).toMatchObject({ inbox_group: "none", inbox_sort: "priority", inbox_view_mode: "recent", inbox_flat_view: true });
-    useInboxStore.getState().setInboxSort("created");
-    expect(ui()).toMatchObject({ inbox_group: "none", inbox_sort: "created", inbox_view_mode: "time" });
+    const cur = () => useInboxStore.getState().clientState.ui!;
+    useInboxStore.getState().setInboxViewMode("recent");
+    expect(cur()).toMatchObject({ inbox_group: "none", inbox_sort: "recent", inbox_view_mode: "recent", inbox_flat_view: true });
+    useInboxStore.getState().setInboxViewMode("time");
+    expect(cur()).toMatchObject({ inbox_group: "none", inbox_sort: "created", inbox_view_mode: "time", inbox_flat_view: true });
     useInboxStore.getState().setInboxViewMode("bucket");
-    expect(ui()).toMatchObject({ inbox_group: "bucket", inbox_sort: "recent", inbox_view_mode: "bucket", inbox_flat_view: false });
+    expect(cur()).toMatchObject({ inbox_group: "bucket", inbox_sort: "recent", inbox_view_mode: "bucket", inbox_flat_view: false, inbox_sort_oldest_first: false });
     useInboxStore.setState({ clientState: {} } as any);
   });
 });
 
-// Four sessions that every lens files together, chosen so the three sorts
-// disagree: by recent activity s1 s2 s3 s4; by creation s3 s1 s4 s2; by
-// priority rank s2 (#1) s4 (#2) s1 (#3), then the unranked s3.
+// Four sessions that every lens files together, chosen so recent, created and
+// priority orders disagree: recent s1 s2 s3 s4; created s3 s1 s4 s2; priority
+// s2 (#1) s4 (#2) s1 (#3), then unranked s3.
 const cid = (t: string) => `${t}z${t.length}`.padEnd(32, "0");
 const tagOf = (s: InboxSession) => (s.session_id ?? "").slice("session-".length);
 const NOW = Date.now();
@@ -148,7 +157,6 @@ const members = [
   row("s3", 3, 10, { ...shared }),
   row("s4", 4, 30, { ...shared, priority_id: "pB" }),
 ];
-// Outside every group: no label, machine, plan or project; working, so it sits in another status section.
 const outsider = row("w1", 0, 5, { is_idle: false, agent_status: "working", last_heartbeat: NOW - 5_000, daemon_alive_until: NOW + 85_000, git_root: "/x/other", project_path: "/x/other" } as Partial<InboxSession>);
 const rows = [...members, outsider];
 const IDS = members.map((s) => s._id);
@@ -186,105 +194,81 @@ const RECENT = ["s1", "s2", "s3", "s4"];
 const CREATED = ["s3", "s1", "s4", "s2"];
 const PRIORITY = ["s2", "s4", "s1", "s3"];
 
-describe("every grouping orders its sessions by the chosen sort", () => {
-  for (const group of ["status", "bucket", "machine", "project", "goal", "browser", "trigger"] as const) {
-    it(`${group}: recent, oldest first, created both ways, priority`, () => {
-      // Recent keeps each grouping's own activity order. A status section
-      // has its own: this one (settled turns waiting on the person) leads
-      // with the longest wait, exactly as the grouped view always has, and
-      // has no direction to flip (arrangeHasDirection).
-      const recent = group === "status" ? [...RECENT].reverse() : RECENT;
-      expect(groupOrder({ inbox_group: group, inbox_sort: "recent" })).toEqual(recent);
-      expect(groupOrder({ inbox_group: group, inbox_sort: "recent", inbox_sort_oldest_first: true })).toEqual(group === "status" ? recent : [...recent].reverse());
-      expect(groupOrder({ inbox_group: group, inbox_sort: "created" })).toEqual(CREATED);
-      expect(groupOrder({ inbox_group: group, inbox_sort: "created", inbox_sort_oldest_first: true })).toEqual([...CREATED].reverse());
-      expect(groupOrder({ inbox_group: group, inbox_sort: "priority" })).toEqual(PRIORITY);
+describe("every picker view orders sessions consistently", () => {
+  for (const mode of ["grouped", "bucket", "machine", "project", "goal", "browser", "trigger"] as const) {
+    it(`${mode}: keeps its built-in order and ignores stale oldest_first or split sort prefs`, () => {
+      const expected = mode === "grouped" ? [...RECENT].reverse() : RECENT;
+      expect(groupOrder({ inbox_view_mode: mode })).toEqual(expected);
+      expect(groupOrder({ inbox_view_mode: mode, inbox_sort_oldest_first: true })).toEqual(expected);
+      expect(groupOrder({ inbox_group: mode === "grouped" ? "status" : mode, inbox_sort: "created", inbox_sort_oldest_first: true })).toEqual(expected);
     });
   }
 
-  it("plan: the plan's lead thread opens the group, the rest follow the sort", () => {
-    // s1 has the most messages, so it leads the plan whatever the sort.
-    expect(groupOrder({ inbox_group: "plan", inbox_sort: "recent" })).toEqual(["s1", "s2", "s3", "s4"]);
-    expect(groupOrder({ inbox_group: "plan", inbox_sort: "created" })).toEqual(["s1", "s3", "s4", "s2"]);
-    expect(groupOrder({ inbox_group: "plan", inbox_sort: "created", inbox_sort_oldest_first: true })).toEqual(["s1", "s2", "s4", "s3"]);
-    expect(groupOrder({ inbox_group: "plan", inbox_sort: "priority" })).toEqual(["s1", "s2", "s4", "s3"]);
+  it("priorities: orders status sections by priority rank", () => {
+    expect(groupOrder({ inbox_view_mode: "priorities" })).toEqual(PRIORITY);
+    expect(groupOrder({ inbox_group: "status", inbox_sort: "priority" })).toEqual(PRIORITY);
   });
 
-  it("reports: a role's group, its standing session first, the rest by the sort", () => {
+  it("plan: the plan's lead thread opens the group", () => {
+    expect(groupOrder({ inbox_view_mode: "plan" })).toEqual(["s1", "s2", "s3", "s4"]);
+  });
+
+  it("reports: a role's group opens with its standing session", () => {
     const role = { _id: "role1", name: "Ops", status: "active", reports_to: { kind: "user", user_id: ME }, standing: { conversation_id: members[3]._id } };
     const extra = {
       orgTree: { roles: [role], people: [], workspace: { kind: "team", id: TEAM._id } },
       sessions: Object.fromEntries(rows.map((s) => [s._id, IDS.includes(s._id) ? { ...s, org_role_id: "role1" } : s])),
     };
-    const lensOrder = (arrange: Record<string, unknown>) => order({ inbox_group: "reports", ...arrange }, extra).filter((s) => IDS.includes(s._id)).map(tagOf);
-    expect(lensOrder({ inbox_sort: "recent" })).toEqual(["s4", "s1", "s2", "s3"]);
-    expect(lensOrder({ inbox_sort: "created" })).toEqual(["s4", "s3", "s1", "s2"]);
-    expect(lensOrder({ inbox_sort: "priority" })).toEqual(["s4", "s2", "s1", "s3"]);
+    expect(order({ inbox_view_mode: "reports" }, extra).filter((s) => IDS.includes(s._id)).map(tagOf)).toEqual(["s4", "s1", "s2", "s3"]);
   });
 
-  it("None + Recent and None + Created are the flat lists, either direction", () => {
-    expect(order({ inbox_group: "none", inbox_sort: "recent" }).map(tagOf)).toEqual(["w1", ...RECENT]);
-    expect(order({ inbox_group: "none", inbox_sort: "recent", inbox_sort_oldest_first: true }).map(tagOf)).toEqual([...RECENT].reverse().concat("w1"));
-    expect(order({ inbox_group: "none", inbox_sort: "created" }).map(tagOf)).toEqual(["w1", ...CREATED]);
-    expect(order({ inbox_group: "none", inbox_sort: "created", inbox_sort_oldest_first: true }).map(tagOf)).toEqual([...CREATED].reverse().concat("w1"));
+  it("Recent and Created are flat lists in either direction, and legacy None + Priority reads as Recent", () => {
+    expect(order({ inbox_view_mode: "recent" }).map(tagOf)).toEqual(["w1", ...RECENT]);
+    expect(order({ inbox_view_mode: "recent", inbox_sort_oldest_first: true }).map(tagOf)).toEqual([...RECENT].reverse().concat("w1"));
+    expect(order({ inbox_group: "none", inbox_sort: "priority" }).map(tagOf)).toEqual(["w1", ...RECENT]);
+    expect(order({ inbox_view_mode: "time" }).map(tagOf)).toEqual(["w1", ...CREATED]);
+    expect(order({ inbox_view_mode: "time", inbox_sort_oldest_first: true }).map(tagOf)).toEqual([...CREATED].reverse().concat("w1"));
   });
 
-  it("None + Priority is one flat list by rank, the unranked after by recent activity", () => {
-    expect(order({ inbox_group: "none", inbox_sort: "priority" }).map(tagOf)).toEqual(["s2", "s4", "s1", "w1", "s3"]);
-  });
-
-  it("Status + Priority is exactly the legacy Priorities view; Status + Recent the legacy grouped view", () => {
-    expect(order({ inbox_group: "status", inbox_sort: "priority" }).map(tagOf)).toEqual(order({ inbox_view_mode: "priorities" }).map(tagOf));
-    expect(order({ inbox_group: "status", inbox_sort: "recent" }).map(tagOf)).toEqual(order({ inbox_view_mode: "grouped" }).map(tagOf));
-    expect(order({ inbox_group: "none", inbox_sort: "recent" }).map(tagOf)).toEqual(order({ inbox_view_mode: "recent" }).map(tagOf));
-    expect(order({ inbox_group: "none", inbox_sort: "created" }).map(tagOf)).toEqual(order({ inbox_view_mode: "time" }).map(tagOf));
-  });
-
-  it("a deferred session sinks to the end of its section in every sort", () => {
-    // s2 leads Priority (#1) and trails Created; s4 leads nothing. Deferring
-    // s2 then s4 sends both to the end, s4 under s2, whatever the sort.
+  it("a deferred session sinks to the end of its section in grouped and priorities views", () => {
     const deferred = (id: string, at: number) => ({ ...rows.find((s) => tagOf(s) === id)!, is_deferred: true, inbox_deferred_at: at });
     const extra = { sessions: Object.fromEntries(rows.map((s) => [s._id, s])) as Record<string, InboxSession> };
     for (const d of [deferred("s2", NOW - 2 * MIN), deferred("s4", NOW - MIN)]) extra.sessions[d._id] = d;
-    const sectionOrder = (arrange: Record<string, unknown>) => order({ inbox_group: "status", ...arrange }, extra).filter((s) => IDS.includes(s._id)).map(tagOf);
-    for (const sort of ["recent", "created", "priority"] as const) {
-      expect(sectionOrder({ inbox_sort: sort }).slice(-2)).toEqual(["s2", "s4"]);
+    for (const mode of ["grouped", "priorities"] as const) {
+      expect(order({ inbox_view_mode: mode }, extra).filter((s) => IDS.includes(s._id)).map(tagOf).slice(-2)).toEqual(["s2", "s4"]);
     }
-    expect(sectionOrder({ inbox_sort: "created", inbox_sort_oldest_first: true }).slice(-2)).toEqual(["s2", "s4"]);
   });
 
-  it("a status sort orders inside each section and never moves a session across sections", () => {
+  it("priorities orders inside each status section and never moves a session across sections", () => {
     const sections = (o: InboxSession[]) => o.map((s) => (s._id === outsider._id ? "working" : "idle"));
-    const byRecent = order({ inbox_group: "status", inbox_sort: "recent" });
-    expect(sections(order({ inbox_group: "status", inbox_sort: "created" }))).toEqual(sections(byRecent));
-    expect(sections(order({ inbox_group: "status", inbox_sort: "priority" }))).toEqual(sections(byRecent));
+    expect(sections(order({ inbox_view_mode: "priorities" }))).toEqual(sections(order({ inbox_view_mode: "grouped" })));
   });
 });
 
 describe("the Project view's sessions with no project", () => {
-  it("the setter writes the pref beside Group and Sort, and the resolver reads it back", () => {
-    useInboxStore.setState({ teams: [TEAM], clientState: { ui: { active_team_id: TEAM._id, inbox_group: "project", inbox_sort: "recent" } }, pending: {} } as any);
-    const ui = () => useInboxStore.getState().clientState.ui!;
-    expect(resolveNoProjectGrouping(ui())).toBe("folder");
+  it("the setter writes the pref beside the view, and the resolver reads it back", () => {
+    useInboxStore.setState({ teams: [TEAM], clientState: { ui: { active_team_id: TEAM._id, inbox_view_mode: "project" } }, pending: {} } as any);
+    const cur = () => useInboxStore.getState().clientState.ui!;
+    expect(resolveNoProjectGrouping(cur())).toBe("folder");
     useInboxStore.getState().setInboxNoProject("together");
-    expect(ui()).toMatchObject({ inbox_no_project: "together", inbox_group: "project", inbox_sort: "recent" });
-    expect(resolveNoProjectGrouping(ui())).toBe("together");
+    expect(cur()).toMatchObject({ inbox_no_project: "together", inbox_view_mode: "project" });
+    expect(resolveNoProjectGrouping(cur())).toBe("together");
     useInboxStore.getState().setInboxNoProject("folder");
-    expect(resolveNoProjectGrouping(ui())).toBe("folder");
+    expect(resolveNoProjectGrouping(cur())).toBe("folder");
     useInboxStore.setState({ clientState: {} } as any);
   });
 
   it("the keyboard walk follows the pref: folders by size, or one other group among the projects", () => {
     const loose = [row("x1", 6, 60, { git_root: "/x/a", project_path: "/x/a" }), row("x2", 7, 70, { git_root: "/x/b", project_path: "/x/b" }), row("x3", 8, 80, { git_root: "/x/b", project_path: "/x/b" })];
     const extra = { sessions: Object.fromEntries([...members, ...loose].map((s) => [s._id, s])) };
-    const walk = (arrange: Record<string, unknown>) => order({ inbox_group: "project", inbox_sort: "recent", ...arrange }, extra).map(tagOf);
+    const walk = (arrange: Record<string, unknown>) => order({ inbox_view_mode: "project", ...arrange }, extra).map(tagOf);
     const byFolder = ["s1", "s2", "s3", "s4", "x2", "x3", "x1"];
     expect(walk({})).toEqual(byFolder);
     expect(walk({ inbox_no_project: "folder" })).toEqual(byFolder);
     expect(walk({ inbox_no_project: "together" })).toEqual(["s1", "s2", "s3", "s4", "x1", "x2", "x3"]);
-    // Oldest first flips the rows inside the group, as it does in every group.
-    expect(walk({ inbox_no_project: "together", inbox_sort_oldest_first: true })).toEqual(["s4", "s3", "s2", "s1", "x3", "x2", "x1"]);
+    // A leftover oldest_first flag from a flat sort does not reverse Project groups.
+    expect(walk({ inbox_no_project: "together", inbox_sort_oldest_first: true })).toEqual(["s1", "s2", "s3", "s4", "x1", "x2", "x3"]);
     // The pref belongs to the Project view: another lens keeps its folder tier.
-    expect(order({ inbox_group: "goal", inbox_sort: "recent", inbox_no_project: "together" }, extra).map(tagOf)).toEqual(order({ inbox_group: "goal", inbox_sort: "recent" }, extra).map(tagOf));
+    expect(order({ inbox_view_mode: "goal", inbox_no_project: "together" }, extra).map(tagOf)).toEqual(order({ inbox_view_mode: "goal" }, extra).map(tagOf));
   });
 });

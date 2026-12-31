@@ -4,6 +4,7 @@ import type { InboxViewMode, NoProjectGrouping } from "../store/clientPrefsTypes
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { modernButton } from "./ui/modernLook";
+import { useT } from "../hooks/useI18n";
 
 type ViewOption = { key: InboxViewMode; label: string; icon: typeof List };
 
@@ -85,6 +86,7 @@ export function InboxViewPicker({ value, onChange, modes, oldestFirst, onOldestF
   noProject?: NoProjectGrouping;
   onNoProject?: (grouping: NoProjectGrouping) => void;
 }) {
+  const t = useT();
   const options = modes.map((key) => ({ key, ...VIEW_OPTIONS[key] }));
   const current = options.find((option) => option.key === value) ?? options[0];
   if (!current) return null;
@@ -96,14 +98,14 @@ export function InboxViewPicker({ value, onChange, modes, oldestFirst, onOldestF
     return (
       <DropdownMenuItem key={option.key} data-view-option={option.key} onSelect={() => onChange(option.key)} className="text-xs">
         <OptionIcon className="w-3 h-3 mr-1.5 shrink-0" />
-        <span className="flex-1">{label}</span>
+        <span className="flex-1">{t(label)}</span>
         {option.key === current.key && <Check className="w-3 h-3 text-sol-cyan" />}
       </DropdownMenuItem>
     );
   };
   return (
     <DropdownMenu>
-      <ShortcutTooltip label="Sort or group sessions" action="inbox.toggleFlatView" hint="cycles" side="bottom">
+      <ShortcutTooltip label={t("Sort or group sessions")} action="inbox.toggleFlatView" hint={t("cycles")} side="bottom">
         <DropdownMenuTrigger asChild>
           <PickerButton option={current} oldestFirst={sorted && oldestFirst} />
         </DropdownMenuTrigger>
@@ -111,7 +113,7 @@ export function InboxViewPicker({ value, onChange, modes, oldestFirst, onOldestF
       <DropdownMenuContent align="start" className="w-44">
         {sorts.length > 0 && (
           <>
-            <DropdownMenuLabel className={SECTION_LABEL}>Sort by</DropdownMenuLabel>
+            <DropdownMenuLabel className={SECTION_LABEL}>{t("Sort by")}</DropdownMenuLabel>
             {sorts.map((option) => item(option, SORT_MENU_LABEL[option.key]!))}
             {sorted && (
               <>
@@ -121,7 +123,7 @@ export function InboxViewPicker({ value, onChange, modes, oldestFirst, onOldestF
                   return (
                     <DropdownMenuItem key={option.label} data-sort-option={option.oldestFirst ? "oldest" : "newest"} onSelect={() => onOldestFirstChange(option.oldestFirst)} className="text-xs">
                       <OptionIcon className="w-3 h-3 mr-1.5 shrink-0" />
-                      <span className="flex-1">{option.label}</span>
+                      <span className="flex-1">{t(option.label)}</span>
                       {option.oldestFirst === oldestFirst && <Check className="w-3 h-3 text-sol-cyan" />}
                     </DropdownMenuItem>
                   );
@@ -133,22 +135,22 @@ export function InboxViewPicker({ value, onChange, modes, oldestFirst, onOldestF
         {sorts.length > 0 && groups.length > 0 && <DropdownMenuSeparator />}
         {groups.length > 0 && (
           <>
-            <DropdownMenuLabel className={SECTION_LABEL}>Group by</DropdownMenuLabel>
+            <DropdownMenuLabel className={SECTION_LABEL}>{t("Group by")}</DropdownMenuLabel>
             {groups.map((option) => item(option, option.label))}
           </>
         )}
         {current.key === "project" && onNoProject && (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuLabel className={SECTION_LABEL}>No project</DropdownMenuLabel>
+            <DropdownMenuLabel className={SECTION_LABEL}>{t("No project")}</DropdownMenuLabel>
             <DropdownMenuItem data-no-project-option="folder" onSelect={() => onNoProject("folder")} className="text-xs">
               <Folder className="w-3 h-3 mr-1.5 shrink-0" />
-              <span className="flex-1">By folder</span>
+              <span className="flex-1">{t("By folder")}</span>
               {noProject === "folder" && <Check className="w-3 h-3 text-sol-cyan" />}
             </DropdownMenuItem>
             <DropdownMenuItem data-no-project-option="together" onSelect={() => onNoProject("together")} className="text-xs">
               <Layers className="w-3 h-3 mr-1.5 shrink-0" />
-              <span className="flex-1">Together</span>
+              <span className="flex-1">{t("Together")}</span>
               {noProject === "together" && <Check className="w-3 h-3 text-sol-cyan" />}
             </DropdownMenuItem>
           </>
