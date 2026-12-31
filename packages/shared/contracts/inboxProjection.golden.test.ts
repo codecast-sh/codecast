@@ -189,6 +189,8 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   54: "fb4411d0e118d188",
   // v55 (ct-122690): a done pin outranks a worker at rest. No fixture row has both, so none moved.
   55: "fb4411d0e118d188",
+  // v56: a settle judged done stays done when its process exits. No fixture row has both, so none moved.
+  56: "fb4411d0e118d188",
 };
 
 type Expected = {

@@ -158,6 +158,11 @@ describe("classifyWorkState — the pending API error rule", () => {
 // anything: every headless trigger run ends this way, and reading that exit as
 // a death filed each clean run under Needs You.
 describe("classifyWorkState — an exit after a declared done", () => {
+  test("a settle judged done files under done once its process exits, whatever the pin but a block", () => {
+    const exited = (over: Parameters<typeof input>[0]) => classifyWorkState(input({ agentStatus: "stopped", settleVerdict: "done", ...over }));
+    for (const declaredStatus of [undefined, "working", "dormant"]) expect(exited({ declaredStatus })).toBe("done");
+    for (const over of [{ declaredStatus: "blocked" }, { hasPending: true }, { personAsk: true }, { settleVerdict: "needs_input" }, { settleVerdict: null }]) expect(exited(over)).toBe("needs_input");
+  });
   test("a stopped agent whose row says done files under done", () => {
     expect(classifyWorkState(input({ agentStatus: "stopped", declaredStatus: "done" }))).toBe("done");
     expect(isHardBlocked(input({ agentStatus: "stopped", declaredStatus: "done" }))).toBe(false);
@@ -818,9 +823,9 @@ describe("field ownership constants", () => {
     for (const f of INBOX_PROJECTION_FIELDS) expect(INBOX_FACT_FIELDS).not.toContain(f);
   });
 
-  test("the caps are the single source and the version is 54", () => {
+  test("the caps are the single source and the version is 56", () => {
     expect(INBOX_WINDOW_CAPS).toEqual({ recent: 200, pinned: 100, dismissed: 200, stashed: 200, snoozed: 200, owned: 200, adopted: 100, nested: 25, escalated: 200 });
-    expect(INBOX_PROJECTION_VERSION).toBe(55);
+    expect(INBOX_PROJECTION_VERSION).toBe(56);
   });
 });
 
