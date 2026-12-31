@@ -294,8 +294,10 @@ export const CollabComposer = memo(function CollabComposer(props: CollabProps) {
     isConvexId(conversation._id.toString()) ? { conversation_id: conversation._id as Id<"conversations"> } : "skip"
   ).data;
   // The conversation row already says who is a teammate, so the box paints
-  // whole before the grant is read (and offline).
-  const known: SendLevel = conversation.access_level === "team" || conversation.access_level === "owner" ? conversation.access_level : "shared";
+  // whole before the grant is read (and offline). Before the row says anything,
+  // a session run by someone on the roster is a teammate's.
+  const ownerOnRoster = useInboxStore((s) => teamMembersOf(s).some((m: any) => String(m._id) === String(conversation.user_id)));
+  const known: SendLevel = conversation.access_level ?? (ownerOnRoster ? "team" : "shared");
   const level: SendLevel = !isAuthenticated ? "anonymous" : (access?.level as SendLevel) ?? known;
   // The hosted assistant spends its owner's wallet, so the server takes input
   // from an owner alone (canSendProductMessage): no box, and no grant to ask for.

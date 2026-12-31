@@ -64,7 +64,7 @@ async function mounted(node: any, check: (container: any) => Promise<void> | voi
   }
 }
 
-async function boxFor(access_level: string, check: (box: TeammateBox | null, container: any) => void, agent_type = "claude_code") {
+async function boxFor(access_level: string | undefined, check: (box: TeammateBox | null, container: any) => void, agent_type = "claude_code") {
   const { CollabComposer } = await import("../CollabComposer");
   let box: TeammateBox | null = null;
   const conversation = { _id: CONV_ID, user_id: OWNER, team_id: TEAM, agent_type, access_level, user: { name: "Olive Owner" } } as any;
@@ -100,6 +100,25 @@ test("while the owner is in the session, a teammate's box says so and takes no p
     expect(box!.placeholder).toContain("Suggest to");
     expect(box!.imageRefusal).toBeTruthy();
   });
+});
+
+test("before the server says who the viewer is, a roster member's session has the full box and a stranger's the small one", async () => {
+  useInboxStore.setState({ teamMembers: [{ _id: OWNER, name: "Olive Owner", roster_team: TEAM }] } as any);
+  await boxFor(undefined, (box) => { expect(box).toBeTruthy(); });
+  await boxFor("shared", (box) => { expect(box).toBeNull(); });
+  useInboxStore.setState({ teamMembers: [] } as any);
+  await boxFor(undefined, (box) => { expect(box).toBeNull(); });
+});
+
+test("a box told to rest open is full width while nobody types in it", async () => {
+  const { MessageInput } = await import("../MessageInput");
+  const wide = async (restsOpen: boolean) => {
+    let found = false;
+    await mounted(<MessageInput conversationId={CONV_ID} status="active" agentType="claude_code" restsOpen={restsOpen} />, (c) => { found = !!c.querySelector("textarea").closest(".conv-col"); });
+    return found;
+  };
+  expect(await wide(true)).toBe(true);
+  expect(await wide(false)).toBe(false);
 });
 
 test("a share link viewer without send access keeps the small box that asks for it", async () => {
