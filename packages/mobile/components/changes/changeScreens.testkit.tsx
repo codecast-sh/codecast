@@ -62,7 +62,7 @@ mock.module('@expo/vector-icons/Feather', () => ({ default: el('Feather') }));
 mock.module('@expo/vector-icons/FontAwesome', () => ({ default: el('FontAwesome') }));
 const Svg = el('Svg');
 mock.module('react-native-svg', () => ({ default: Svg, Svg, ...Object.fromEntries(['Path', 'Circle', 'Line', 'Rect', 'G', 'Polyline', 'Polygon', 'Text', 'Defs', 'ClipPath', 'SvgXml'].map((n) => [n, el(n)])) }));
-mock.module('@/components/Themed', () => ({ Text: el('Text'), TextInput: el('TextInput') }));
+mock.module('@/components/Themed', () => ({ Text: el('Text'), TextInput: el('TextInput'), View: el('View') }));
 mock.module('@/constants/Theme', () => ({
   CHROME_FONT_CAP: 1.3, Theme: colours, useTheme: () => colours, themedStyles: (f: (t: unknown) => unknown) => f(colours),
   Spacing: { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32, xxxl: 48 }, BorderRadius: { sm: 4, md: 8, lg: 12 }, chipShell: {}, chipText: {}, chipTint: () => ({}), mixHex: () => '<mix>', useActiveScheme: () => 'light',
