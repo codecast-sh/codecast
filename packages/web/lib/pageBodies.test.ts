@@ -41,7 +41,7 @@ beforeEach(async () => {
 
 test("only an open page with no expiry may be kept", () => {
   expect(keepableVersion(row("aaaaaaaa", 3))).toBe(3);
-  for (const r of [undefined, row("a", 3, { gated: true }), row("a", 3, { missing: true }), row("a", 3, { expires_at: 9 }), { slug: "a", version: 3 }, row("a", 0)])
+  for (const r of [undefined, row("a", 3, { gated: true }), row("a", 3, { missing: true }), row("a", 3, { expires_at: 9 }), row("a", 3, { kind: "bundle" }), { slug: "a", version: 3 }, row("a", 0)])
     expect(keepableVersion(r as any)).toBeUndefined();
 });
 
