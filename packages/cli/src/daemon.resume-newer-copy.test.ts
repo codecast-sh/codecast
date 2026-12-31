@@ -140,9 +140,9 @@ test("while the first walk still runs, a resume knows every copy, and only the o
   } finally { await warm; }
 });
 
-test("every resume path asks the disk before the index", () => {
+test("every resume path, and an account switch's queue, asks the disk before the index", () => {
   const src = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf8");
-  for (const at of ["async function autoResumeSessionInner(", "async function switchConversationBackend(", "    prepareLaunch: async (sessionId) =>", "    buildLine: async (sessionId, cwd) =>", "    transcriptExists: (sessionId, cwd, agent) =>"]) {
+  for (const at of ["async function autoResumeSessionInner(", "async function switchConversationBackend(", "    prepareLaunch: async (sessionId) =>", "    buildLine: async (sessionId, cwd) =>", "    transcriptExists: (sessionId, cwd, agent) =>", "function switchParkOf("]) {
     const body = src.slice(src.indexOf(at));
     expect(body.indexOf("newestSessionFile(")).toBeGreaterThan(0);
     expect(body.indexOf("newestSessionFile(")).toBeLessThan(body.search(/awaitRecentSessionFile\(|[^t]findSessionFile\(sessionId\)|claudeTranscriptFor\(/));

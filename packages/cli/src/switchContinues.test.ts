@@ -221,12 +221,14 @@ test("a switched session is owed a continue on a limit banner or an open turn, a
   };
   try {
     for (const [id, text] of Object.entries(transcripts)) fs.writeFileSync(path.join(dir, `${id}.jsonl`), text + "\n");
-    const parkOf = new Function("fs", "findSessionFile", "readFileTailSync", "tailTurnFinished", "buildReverseConversationCache", "readConversationCache", `${code}; return switchParkOf;`)(
-      fs, (id: string) => (transcripts[id] ? { path: path.join(dir, `${id}.jsonl`) } : null), readFileTailSync, tailTurnFinished, () => ({}), () => ({}),
+    const parkOf = new Function("fs", "newestSessionFile", "findSessionFile", "readFileTailSync", "tailTurnFinished", "buildReverseConversationCache", "readConversationCache", `${code}; return switchParkOf;`)(
+      // The disk answers for one session the index has not met yet, as just after a daemon start.
+      fs, (id: string) => (id === "unindexed" ? { path: path.join(dir, "banner.jsonl") } : null), (id: string) => (transcripts[id] ? { path: path.join(dir, `${id}.jsonl`) } : null), readFileTailSync, tailTurnFinished, () => ({}), () => ({}),
     ) as (conv: string, session?: string) => SwitchPark;
     expect(parkOf("c1", "banner")).toMatchObject({ owed: true });
     expect(parkOf("c2", "dialog")).toMatchObject({ owed: true });
     expect(parkOf("c3", "answered")).toEqual({ owed: false, why: "turn finished" });
+    expect(parkOf("c5", "unindexed")).toMatchObject({ owed: true });
     expect(parkOf("c4", "gone")).toEqual({ owed: false, why: "no transcript on this machine" });
     // The same park keeps its mark; an appended turn moves it.
     const before = parkOf("c1", "banner");

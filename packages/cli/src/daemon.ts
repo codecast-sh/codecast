@@ -25489,8 +25489,8 @@ let machineStrain: MachineStrain | null = null;
 function switchParkOf(conversationId: string, sessionIdHint?: string): SwitchPark {
   const sessionId = sessionIdHint ?? buildReverseConversationCache(readConversationCache())[conversationId];
   if (!sessionId) return { owed: false, why: "no session on this machine" };
-  // The full lookup: a switch is rare, and an index miss must not strand a parked session.
-  const transcript = findSessionFile(sessionId);
+  // The disk first: just after a daemon start the index is not built yet, and a miss strands a parked session.
+  const transcript = newestSessionFile(sessionId) ?? findSessionFile(sessionId);
   if (!transcript) return { owed: false, why: "no transcript on this machine" };
   let tail = "";
   let size = 0;
