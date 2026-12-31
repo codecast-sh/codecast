@@ -46,7 +46,6 @@ import type { DeviceSnippetChange, ProviderKeyCommand } from "@codecast/shared/c
 import { upsertBinding } from "./capabilityBindings";
 import { Id } from "./_generated/dataModel";
 import { checkRateLimit } from "./rateLimit";
-import { newSessionRepository } from "./lib/checkoutRepository";
 import { resolveTeamForPath, buildShareUpdate, buildCreationShare, isTeamMember, matchDirectoryMapping, PRIVATE_LOCK } from "./privacy";
 import { applyMembershipVisibilityChange } from "./teams";
 import { isTeamVisibilityLevel } from "./teamVisibility";
@@ -88,8 +87,8 @@ import { parseQuoteDrafts, quotesWaiting, removeQuotes, saveQuotes, stampQuotesS
 import { canSendProductMessage, enqueuePendingMessage, retryPendingMessageForUser, reorderQueuedForUser, mergeQueuedForUser, releaseQueuedForUser } from "./pendingMessages";
 import { cancelPendingMessageForUser } from "./lib/cancelMessages";
 import { composerChannel } from "./pendingMessageWrites";
-import { samePool, routableMember } from "../../shared/contracts/routingPool";
-import { performSetRoutingPool, performCloudHostAction, performSetCloudAutoscale, performSetLocalMirror } from "./cloud";
+import { performSetLocalMirror } from "./cloud";
+import { performCloudHostAction, performSetCloudAutoscale, performSetRoutingPool, poolSessionTeam } from "./lib/machineSettings";
 import type { CloudHostAction, LocalMirrorMode, MirrorResolve } from "@codecast/shared/contracts";
 import { effectiveStartFrom, enqueueCloudSpawn, findSharedCheckoutOccupant, parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
 import { findConversationBySessionReference } from "./conversationSessionLookup";
@@ -1383,21 +1382,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
         sharedVisibility = pickedVisibility;
       }
     }
-    if (opts.target_pool) {
-      // The composer offers a pool by the project list's team, which a second clone gets from its repository's
-      // rule. Routing only: who reads the session was settled above, by the folder or the person's own pick.
-      if (!resolvedTeamId) {
-        const repository = await newSessionRepository(ctx, userId, mappings, conversationPath);
-        if (repository) resolvedTeamId = resolveTeamForPath(mappings, conversationPath, undefined, undefined, repository).teamId;
-      }
-      if (!opts.target_device_id || runnerUserId !== userId || opts.target_pool.team !== resolvedTeamId ||
-          (opts.cloud_device_id && opts.cloud_device_id !== opts.target_device_id)) throw new Error("Choose a pool for this project’s team");
-      const member = await ctx.db.query("devices").withIndex("by_user_device", (q: any) =>
-        q.eq("user_id", userId).eq("device_id", opts.target_device_id)).first();
-      if (!member?.routing_pool || !samePool(member.routing_pool, opts.target_pool) || !routableMember(member)) {
-        throw new Error("Pool membership changed. Choose the pool again.");
-      }
-    }
+    if (opts.target_pool) resolvedTeamId = await poolSessionTeam(ctx, userId, { ...opts, target_pool: opts.target_pool }, { runner: runnerUserId, team: resolvedTeamId, mappings, folder: conversationPath });
     const conversationId = await ctx.db.insert("conversations", {
       runs_in_parent: false,
       user_id: runnerUserId,

@@ -279,8 +279,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const pool = poolPick && poolPick.team === poolTeam ? poolPick : null;
   const pickedId = poolPick && !pool ? null : deviceId;
   const { defaultDeviceId, devices, selectedDevice, selectedDeviceId, targetDeviceId } = useMemo(
-    () => newSessionMachine(teamMachines(rawDevices, sessionTeam, [pickedId, intendedDeviceId]), { picked: pickedId, intended: intendedDeviceId, projectPath }),
-    [rawDevices, sessionTeam, pickedId, intendedDeviceId, projectPath],
+    () => newSessionMachine(rawDevices, { picked: pickedId, intended: intendedDeviceId, projectPath, team: sessionTeam, pool: !!pool }),
+    [rawDevices, sessionTeam, pickedId, pool, intendedDeviceId, projectPath],
   );
   const pools = useMemo(() => (poolTeam ? poolChoices(teamMachines(rawDevices, poolTeam)) : []), [rawDevices, poolTeam]);
 
@@ -297,7 +297,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // setting. Read at submit time because heartbeats can reorder the devices
   // between the pick and the send.
   const launchStampsForCreate = () => ({
-    target_device_id: pool ? selectedDeviceId ?? undefined : targetDeviceId,
+    target_device_id: targetDeviceId,
     ...(pool ? { target_picked: true, target_pool: pool } : {}),
     model: orchestrates ? PRIORITY_SESSION_MODEL : model !== "default" ? model : undefined,
     effort: effort !== "default" ? effort : undefined,

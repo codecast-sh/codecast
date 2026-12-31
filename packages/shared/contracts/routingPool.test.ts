@@ -5,9 +5,11 @@ const member = (device_id: string, team = "a") => ({ device_id, online: true, ro
 const rows = [member("one"), member("two"), member("three", "b"), { ...member("reserved"), reserved_for: "records" }, { ...member("line"), line_host: true }];
 
 test("the current machine remains visible across teams without merging their pools", () => {
-  expect(teamMachines(rows, "a", ["three"]).map(d => d.device_id)).toEqual(["one", "two", "three", "reserved"]);
+  expect(teamMachines(rows, "a", ["three"]).map(d => d.device_id)).toEqual(["one", "two", "three", "reserved", "line"]);
   expect(teamMachines(rows, null)).toEqual([]);
   expect(poolChoices(rows)).toHaveLength(2);
+  // A line host is the team's, but no pool sends a session there.
+  expect(poolChoices(rows)[0]!.members.map(d => d.device_id)).toEqual(["one", "two"]);
 });
 
 test("a pool spreads picks across healthy hosts and skips the source of a move", () => {

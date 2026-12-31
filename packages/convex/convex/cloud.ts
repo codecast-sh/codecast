@@ -10,7 +10,7 @@
  * message delivery, resume on wake — treats it like any other device.
  */
 import { requirePlaceable } from "./lib/recordsMachine";
-import { isTeamMember as poolTeamMember } from "./privacy";
+import { performSetCloudAutoscale, performSetRoutingPool, requireInPool } from "./lib/machineSettings";
 import { placementScope } from "../../shared/contracts/routingPool";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { action, internalQuery, mutation, query } from "./functions";
@@ -30,7 +30,7 @@ import { enqueueStartSession } from "./lib/startQueue";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { releasePreviousOwner } from "./sessionRelease";
 import { requireClaudeProfileOn } from "./sessionLaunch";
-import { checkoutInUseMessage, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_ACTIONS, CLOUD_HOST_MIN_MEMORY_GB, isOfferedCloudHostSize, CLOUD_LEAVE_OUT_MAX, CLOUD_PLACEMENT_LINE_CHARS, CLOUD_PLACEMENT_LINES_MAX, CLOUD_PLACEMENT_STEPS, deviceDisplayName, fromConvexAgentType, isHttpOrigin, LOCAL_MIRROR_MODES, LOCAL_MIRROR_STATUSES, mirrorLaptops, parseOwnerRepo, type CloudHostAction, type CloudPlacementProgress, type CloudWorkspaceMode, type LocalMirrorMode, type MirrorResolve } from "@codecast/shared/contracts";
+import { checkoutInUseMessage, CLOUD_LEAVE_OUT_MAX, CLOUD_PLACEMENT_LINE_CHARS, CLOUD_PLACEMENT_LINES_MAX, CLOUD_PLACEMENT_STEPS, deviceDisplayName, fromConvexAgentType, isHttpOrigin, LOCAL_MIRROR_MODES, LOCAL_MIRROR_STATUSES, mirrorLaptops, parseOwnerRepo, type CloudPlacementProgress, type CloudWorkspaceMode, type LocalMirrorMode, type MirrorResolve } from "@codecast/shared/contracts";
 import { resolveConversationRefRanked } from "./conversationSessionLookup";
 import { cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorFields } from "./lib/cloudHostValidators";
 import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant, placementFailureText, spawnerNotice } from "./cloudPlacement";
@@ -110,12 +110,7 @@ export const placeConversation = mutation({
     if (fence) return { placed: false as const, reason: fence, command_id: null, owner_device_id: conv.owner_device_id ?? null };
     await requirePlaceable(ctx, conv, args.device_id);
     const priorOwner: string | undefined = conv.owner_device_id;
-    // A session sent to a pool stays in it, whatever roster the preparing laptop read; a machine the person named is theirs to change.
-    if (conv.cloud_machine_default && priorOwner && priorOwner !== args.device_id && conv.cloud_placement === "pending") {
-      const fleet = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
-      const scope = placementScope(fleet, priorOwner, conv.team_id);
-      if (scope.pool && !scope.eligible.includes(args.device_id)) throw new Error(`That machine is outside the session's pool (${scope.pool.name})`);
-    }
+    await requireInPool(ctx, userId, conv, args.device_id);
     const mode: CloudWorkspaceMode | undefined = args.cloud_workspace
       ?? (conv.cloud_workspace as CloudWorkspaceMode | undefined)
       ?? (args.worktree_name ? "isolated" : undefined);
@@ -1086,21 +1081,6 @@ export const reportCloudHost = mutation({
   },
 });
 
-/** The CLI and web save the policy here. The preparing laptop applies it in cloud/hostHeadroom. */
-export async function performSetCloudAutoscale(ctx: any, userId: Id<"users">, hostDeviceId: string, policy: { enabled: boolean; max_extra: number; size: string }) {
-  const host = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).filter((q: any) => q.eq(q.field("device_id"), hostDeviceId)).first();
-  if (!host?.is_remote) throw new Error("Not a cloud host of yours");
-  if (!/linux/i.test(host.platform ?? "")) throw new Error("Autoscale adds Linux hosts; a Mac needs a dedicated host first");
-  if (!policy.enabled) {
-    // Older clients echo the saved size. Stopping never needs a new size or cap.
-    if (host.cloud_autoscale) await ctx.db.patch(host._id, { cloud_autoscale: { ...host.cloud_autoscale, enabled: false, at: Date.now() } });
-    return;
-  }
-  if (!(CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES as readonly number[]).includes(policy.max_extra)) throw new Error(`autoscale adds 1 to ${Math.max(...CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES)} hosts`);
-  if (!isOfferedCloudHostSize(policy.size)) throw new Error(`host size ${policy.size} is not offered: cloud hosts get at least ${CLOUD_HOST_MIN_MEMORY_GB} GB`);
-  await ctx.db.patch(host._id, { cloud_autoscale: { enabled: policy.enabled, max_extra: policy.max_extra, size: policy.size, at: Date.now() } });
-}
-
 export const setCloudAutoscale = mutation({
   args: {
     api_token: v.optional(v.string()),
@@ -1129,48 +1109,6 @@ export const autoscalePolicies = query({
       .map((d: any) => ({ device_id: d.device_id as string, max_extra: d.cloud_autoscale.max_extra as number, size: d.cloud_autoscale.size as string }));
   },
 });
-
-/**
- * The web's action on a cloud host: queued on the laptop that manages it (its
- * cloud_host report names it), else the most recently seen online laptop.
- * The host's row shows it as running at once; the laptop's next report
- * carries the outcome.
- */
-export async function performCloudHostAction(ctx: any, userId: Id<"users">, hostDeviceId: string, action: CloudHostAction, arg?: string) {
-  if (!CLOUD_HOST_ACTIONS.includes(action)) throw new Error(`unknown action ${action}`);
-  // The one argument an action takes: the image to delete, or the size of the
-  // new host a clone launches (CLOUD_HOST_OFFERED_SIZES, at or above the memory floor).
-  if (action === "clone" && !isOfferedCloudHostSize(arg)) throw new Error(`host size ${arg} is not offered: cloud hosts get at least ${CLOUD_HOST_MIN_MEMORY_GB} GB`);
-  const devices = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
-  const host = devices.find((d: any) => d.device_id === hostDeviceId);
-  if (!host?.is_remote) throw new Error("Not a cloud host of yours");
-  const now = Date.now();
-  const online = devices.filter((d: any) => !d.is_remote && now - d.last_seen < DEVICE_ONLINE_MS).sort((a: any, b: any) => b.last_seen - a.last_seen);
-  const manager = online.find((d: any) => d.device_id === host.cloud_host?.managed_by) ?? online[0];
-  if (!manager) throw new Error("No laptop of yours is online to act on the host");
-  const commandId = await ctx.db.insert("daemon_commands", {
-    user_id: userId,
-    command: "cloud_host_action" as const,
-    args: JSON.stringify({ host_device_id: hostDeviceId, action, ...(action === "clone" ? { instance_type: arg } : arg ? { image_id: arg } : {}) }),
-    created_at: now,
-    target_device_id: manager.device_id,
-  });
-  if (host.cloud_host) await ctx.db.patch(host._id, { cloud_host: { ...host.cloud_host, last_action: { action, status: "running" as const, at: now } } });
-  return { command_id: commandId, managed_by: manager.device_id };
-}
-
-
-/** Which pool a machine belongs to (devices.routing_pool). Membership routes sessions; it grants nobody access. */
-export async function performSetRoutingPool(ctx: any, userId: Id<"users">, deviceId: string, pool: { team: string; name: string } | null) {
-  const device = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
-    .filter((q: any) => q.eq(q.field("device_id"), deviceId)).first();
-  if (!device) throw new Error("Machine not found");
-  if (!pool) return await ctx.db.patch(device._id, { routing_pool: undefined });
-  const team = ctx.db.normalizeId("teams", pool.team);
-  const name = pool.name.trim();
-  if (!team || !await poolTeamMember(ctx, userId, team) || !name || name.length > 50) throw new Error("Choose a team and a pool name");
-  await ctx.db.patch(device._id, { routing_pool: { team, name } });
-}
 
 export const setRoutingPool = mutation({
   args: { api_token: v.optional(v.string()), device_id: v.string(), pool: v.union(v.null(), v.object({ team: v.id("teams"), name: v.string() })) },

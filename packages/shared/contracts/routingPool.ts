@@ -1,4 +1,4 @@
-import { deviceWakesOnUse, isReservedDevice, isCiReservation } from "./cloudPlacement";
+import { deviceWakesOnUse, isReservedDevice } from "./cloudPlacement";
 
 export type RoutingPool = { team: string; name: string };
 type Member = {
@@ -25,10 +25,10 @@ export function routableMember(d: Member) {
   return !d.infrastructure && !d.line_host && !d.line_slots?.length && !d.update_required && !isReservedDevice(d);
 }
 
+/** The machines a team's sessions may be offered: none in another team's pool, and shared ones only from that team. Which kinds of machine a picker shows is everydayMachines' call. */
 export function teamMachines<T extends Member>(rows: T[], team: string | null | undefined, keep: (string | null | undefined)[] = []) {
   return rows.filter(d => keep.includes(d.device_id) ||
-    (!d.infrastructure && !d.line_host && !d.line_slots?.length && !isCiReservation(d) &&
-      (d.bot_name === undefined || (!!team && (d.routing_teams?.includes(team) ?? d.team_id === team))) &&
+    ((d.bot_name === undefined || (!!team && (d.routing_teams?.includes(team) ?? d.team_id === team))) &&
       (!d.routing_pool || d.routing_pool.team === team)));
 }
 

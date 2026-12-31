@@ -124,8 +124,11 @@ describe("mobile new-session launch options", () => {
     const builder = sourceBetween("const launchStampsForCreate", "const finishSessionCreate");
     // newSessionMachine decides the target from the pick and the intent; its
     // rules (a heuristic default is left to routing) are in newSessionMachine.test.ts.
-    expect(sheetSource).toMatch(/const \{[^}]*\btargetDeviceId\b[^}]*\} = useMemo\(\s*\(\) => newSessionMachine\(rawDevices, \{ picked: deviceId, intended: intendedDeviceId, projectPath \}\)/);
+    expect(sheetSource).toMatch(/const \{[^}]*\btargetDeviceId\b[^}]*\} = useMemo\(\s*\(\) => newSessionMachine\(rawDevices, \{ picked: pickedId, intended: intendedDeviceId, projectPath, team: sessionTeam, pool: !!pool \}\)/);
+    // The pick, unless it came from a pool of another team than the folder's.
+    expect(sheetSource).toContain("const pickedId = poolPick && !pool ? null : deviceId;");
     expect(builder).toContain("target_device_id: targetDeviceId,");
+    expect(builder).toContain("...(pool ? { target_picked: true, target_pool: pool } : {}),");
     // An orchestrator's model is fixed; anything else stamps only a pick.
     expect(builder).toContain('model: orchestrates ? PRIORITY_SESSION_MODEL : model !== "default" ? model : undefined');
     expect(builder).toContain('effort: effort !== "default" ? effort : undefined');
