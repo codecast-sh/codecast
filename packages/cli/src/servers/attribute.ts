@@ -58,6 +58,9 @@ export const COMMAND_ARGS: Record<string, Spec> = {
   apply_snippet: NOTHING, set_provider_key: NOTHING, cloud_agent_login: NOTHING, agent_tool_setup: NOTHING, cloud_host_action: NOTHING, start_login: NOTHING,
   rehearse_moves: NOTHING, migrate_sessions: NOTHING, team_host_member: NOTHING, run_workflow: NOTHING,
   vault_capture_signin: NOTHING, vault_check_signin: NOTHING,
+  // Lists directory names under a path (or folders by name) for the person's own picker. The handler asks the rules itself
+  // (fs/browseCommand.ts): a refusal from here names the folder, and is logged and reported.
+  browse_folders: NOTHING,
   // Publishes an item looked up by name in this machine's own folders, or the section of the file `instructions` names.
   cap_publish: { files: ["instructions"] },
   // Carries this laptop's browser login into a cloud host for one conversation.
@@ -74,7 +77,7 @@ export const COMMAND_ARGS: Record<string, Spec> = {
   resume_session: { own: OWN, other: ["parent_session_id"], place: ["project_path"], recorded: true },
   fork_session: { own: OWN, other: ["parent_session_id"], place: ["project_path"], recorded: true },
   escape: OWNED, rewind: OWNED, send_keys: OWNED, set_permission_mode: OWNED, kill_session: OWNED, retire_on_live: OWNED, hibernate_session: OWNED,
-  quiesce_session: OWNED, release_session: OWNED, rewind_files: OWNED, move_to_device: OWNED, cloud_spawn: OWNED, cloud_agent_action: OWNED,
+  quiesce_session: OWNED, release_session: OWNED, drop_start: OWNED, rewind_files: OWNED, move_to_device: OWNED, cloud_spawn: OWNED, cloud_agent_action: OWNED,
   switch_claude_backend: { own: OWN, place: ["project_path"], recorded: true },
   cloud_live_sync: { own: OWN, folders: ["local_root"] },
   merge_back: { own: OWN, folders: ["worktree_path", "target_path"] },

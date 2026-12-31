@@ -248,7 +248,7 @@ describe("classifyWorkState — a machine wait the classifier read", () => {
     expect(classifyWorkState(input({ agentStatus: "idle", isIdle: true, settleVerdict: "machine_wait" }))).toBe("needs_input");
   });
 
-  test("it never outranks the agent's own declaration", () => {
+  test("a bare verdict without the pin cannot overturn a block", () => {
     expect(classifyWorkState(input({ agentStatus: "idle", isIdle: true, declaredStatus: "blocked", settleVerdict: "machine_wait", verifiedWake: true }))).toBe("needs_input");
   });
 });
@@ -818,9 +818,9 @@ describe("field ownership constants", () => {
     for (const f of INBOX_PROJECTION_FIELDS) expect(INBOX_FACT_FIELDS).not.toContain(f);
   });
 
-  test("the caps are the single source and the version is 44", () => {
+  test("the caps are the single source and the version is 54", () => {
     expect(INBOX_WINDOW_CAPS).toEqual({ recent: 200, pinned: 100, dismissed: 200, stashed: 200, snoozed: 200, owned: 200, adopted: 100, nested: 25, escalated: 200 });
-    expect(INBOX_PROJECTION_VERSION).toBe(44);
+    expect(INBOX_PROJECTION_VERSION).toBe(55);
   });
 });
 

@@ -11,8 +11,10 @@ export const CALLS_SOURCE = "calls";
  * only under All). Every machine-made unpromoted task sits behind "agent";
  * "all" shows both. Insight suggestions stay behind triage. "calls" is every
  * active task pulled from a call (tasks.from_call), the Huddles view's rows.
+ * A task that only carries a change's run (carrier_of) is in none of them: the change is its row.
  */
-export function tasksForSource<T extends { source?: string | null; promoted?: boolean | null; assignee?: string | null; triage_status?: string | null; status?: string | null; from_call?: string | null }>(rows: T[], sourceFilter: string): T[] {
+export function tasksForSource<T extends { source?: string | null; promoted?: boolean | null; assignee?: string | null; triage_status?: string | null; status?: string | null; from_call?: string | null; carrier_of?: string | null }>(all: T[], sourceFilter: string): T[] {
+  const rows = all.filter((t) => !t.carrier_of);
   const isTriage = (t: T) => (t.source === "insight" ? t.triage_status !== "dismissed" : t.triage_status === "suggested");
   switch (sourceFilter) {
     case "agent": return rows.filter((t) => !isOnHumanBoard(t) && isActiveTask(t));

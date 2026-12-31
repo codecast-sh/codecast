@@ -11,6 +11,7 @@ import { normalizeDeployTarget } from "@codecast/shared/contracts/deploys";
 import { recordDeployMarker } from "./deploys";
 import type { DeployMarker } from "./lib/deployMarker";
 import { closeSuperseded, supersededNote, urlFields } from "./lib/deployRows";
+import { holdsCarried } from "./lib/carriedWork";
 import { carriesForMarker, lineDeployTargets, sameSha, workspaceMergeWindow } from "./deployCarries";
 import { fillDeployRange } from "./deployTargets";
 import { awaitsPlace, liveDeploysSince, mainAtOf } from "./deployTargetsState";
@@ -125,7 +126,10 @@ export const recarry = internalMutation({
         if (cut != null) cuts.set(String(d._id), cut);
       }
     }
-    const shortOf = async (id: string) => ((await ctx.db.get(id as Id<"tasks">)) as Doc<"tasks"> | null)?.short_id ?? id;
+    const namedOf = async (c: Doc<"deploys">["carries"][number]): Promise<string> => {
+      const id = c.task_id ?? c.change_id;
+      return id ? ((await ctx.db.get(id)) as { short_id?: string } | null)?.short_id ?? String(id) : "-";
+    };
     let changed = 0, skipped = 0;
     const deploys = [];
     const shown: Array<{ deploy: string; carries: string[] }> = [];
@@ -139,15 +143,13 @@ export const recarry = internalMutation({
       // A marker's deploy names no project (it ships the code); one recorded before that rule lets go of its project.
       const wide = d.project_id ? { ...d, project_id: undefined } : d;
       const carries = await carriesForMarker(ctx, wide, now, cuts, read);
-      if (args.show?.includes(d.short_id)) shown.push({ deploy: d.short_id, carries: await Promise.all(carries.map(async (c) => `${await shortOf(String(c.task_id))} ${c.merge_sha?.slice(0, 10) ?? "-"}`)) });
+      if (args.show?.includes(d.short_id)) shown.push({ deploy: d.short_id, carries: await Promise.all(carries.map(async (c) => `${await namedOf(c)} ${c.merge_sha?.slice(0, 10) ?? "-"}`)) });
       // Stored objects come back with their keys in another order, so compare what each carry says, not its JSON.
-      const said = (cs: Doc<"deploys">["carries"]) => cs.map((c) => [c.task_id, c.run_id, c.decision_id, c.merge_sha, c.merged_at, c.pr_url, c.how].join("|")).sort().join("\n");
+      const said = (cs: Doc<"deploys">["carries"]) => cs.map((c) => [c.change_id, c.task_id, c.run_id, c.decision_id, c.merge_sha, c.merged_at, c.pr_url, c.how].join("|")).sort().join("\n");
       if (!d.project_id && said(carries) === said(d.carries)) continue;
       changed++;
-      const before = new Set(d.carries.map((c) => String(c.task_id)));
-      const after = new Set(carries.map((c) => String(c.task_id)));
-      const dropped = await Promise.all([...before].filter((t) => !after.has(t)).map(shortOf));
-      const added = await Promise.all([...after].filter((t) => !before.has(t)).map(shortOf));
+      const dropped = await Promise.all(d.carries.filter((c) => !holdsCarried(carries, c)).map(namedOf));
+      const added = await Promise.all(carries.filter((c) => !holdsCarried(d.carries, c)).map(namedOf));
       if (dropped.length || added.length) deploys.push({ deploy: d.short_id, sha: d.sha ?? null, target: d.target, dropped, added });
       if (!args.dry) await ctx.db.patch(d._id, { carries, project_id: undefined, updated_at: now });
     }
@@ -194,8 +196,7 @@ export const takeLateCommits = internalMutation({
       const d = (await ctx.db.get(id))!;
       // A deploy the line sent keeps what it sent, as in recarry.
       if (d.trigger === "outside") {
-        const held = new Set(d.carries.map((c) => String(c.task_id)));
-        const carries = (await carriesForMarker(ctx, d, now)).filter((c) => (which === "all" || (c.merge_sha && which.includes(c.merge_sha))) && !held.has(String(c.task_id)));
+        const carries = (await carriesForMarker(ctx, d, now)).filter((c) => (which === "all" || (c.merge_sha && which.includes(c.merge_sha))) && !holdsCarried(d.carries, c));
         if (carries.length) await ctx.db.patch(id, { carries: [...d.carries, ...carries], updated_at: now });
       }
       await ctx.scheduler.runAfter(0, internal.deployCarries.completeRunsOnLive, { deploy: id });

@@ -12,16 +12,19 @@
 
 import * as fs from "node:fs";
 import {
+  compareVersions,
   createUpdater,
   type DownloadOptions,
   type Updater,
+  type UpdateResult,
   type UpdaterConfig,
 } from "@platform/cli-kit/update";
 import { execFileSync, spawnSync } from "./proc.js";
-import { DARWIN_SIGNING_TEAM, RELEASE_BASE_URL, RELEASE_MANIFEST_SIGNING } from "./releaseTrust.js";
+import { DARWIN_RELEASE_REQUIREMENT, DARWIN_SIGNING_TEAM, RELEASE_BASE_URL, RELEASE_MANIFEST_SIGNING } from "./releaseTrust.js";
 import { getVersion, RUNS_FROM_SOURCE } from "./cliVersion.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { isManagedInstall } from "./managedInstall.js";
+import type { InstallCause } from "./installLog.js";
 
 export * from "./snippetVersions.js";
 export { getVersion, RUNS_FROM_SOURCE };
@@ -99,6 +102,8 @@ export function makeDarwinSignatureCheck(opts: { spawn?: SpawnSync; platform?: s
     const team = teamOf(binary);
     if (team === undefined) return { ok: false, reason: "unreadable" };
     if (team !== DARWIN_SIGNING_TEAM) return { ok: false, reason: "wrong_team" };
+    const ours = spawn("/usr/bin/codesign", ["--verify", "--strict", `-R=${DARWIN_RELEASE_REQUIREMENT}`, "--", binary], { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", timeout: 60000 });
+    if (ours.status !== 0) return { ok: false, reason: "wrong_team" };
     return { ok: true };
   };
 }
@@ -109,6 +114,16 @@ export function makeDarwinSignatureCheck(opts: { spawn?: SpawnSync; platform?: s
  *  releases (2026-12-14 to 15). At an hour, a release and any fix for it reach busy machines within the hour, and the
  *  floor's 8 h soak still decides when machines that do not update themselves move. */
 export const RELEASE_CHECK_INTERVAL_MS = 60 * 60_000;
+
+/**
+ * Where this install's binary lives, whatever the running process was started from. An update renames the old binary
+ * to `<binary>.backup` and deletes it, and a host install renames a new one over it. On Linux a command that starts in
+ * that moment is told its own path is `codecast.backup`, or `codecast.backup (deleted)`; written into the `cast`
+ * link, that left a shared server without `cast` (Dec 28 2026).
+ */
+export function installedPath(execPath = process.execPath): string {
+  return execPath.replace(/ \(deleted\)$/, "").replace(/\.backup$/, "");
+}
 
 /** The production updater, with any field overridable for a test. */
 export function createCodecastUpdater(overrides: Partial<UpdaterConfig> = {}): Updater {
@@ -126,11 +141,37 @@ export function createCodecastUpdater(overrides: Partial<UpdaterConfig> = {}): U
     download: makeCurlDownload(),
     verifyPlatformSignature: makeDarwinSignatureCheck(),
     checkIntervalMs: RELEASE_CHECK_INTERVAL_MS,
+    execPath: installedPath(),
     ...overrides,
   });
 }
 
 export const updater = createCodecastUpdater();
+
+/** Reads each address once, so the manifest judged is the manifest installed. */
+function readOnce(fetchFn: typeof fetch): typeof fetch {
+  const read = new Map<string, Promise<{ status: number; bytes: ArrayBuffer }>>();
+  return (async (input: string | URL | Request) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (!read.has(url)) read.set(url, fetchFn(url).then(async (r) => ({ status: r.status, bytes: await r.arrayBuffer() })));
+    const { status, bytes } = await read.get(url)!;
+    return new Response(bytes, { status });
+  }) as typeof fetch;
+}
+
+/**
+ * Install what latest.json names, the same version again included, and never
+ * one older than the version running: latest.json only moves forward
+ * (docs/architecture/cli-releases.md), and an old one still carries a valid
+ * signature. The updater's own stamp says so only from a machine's second
+ * update on.
+ */
+export async function installLatest(overrides: Partial<UpdaterConfig> = {}): Promise<UpdateResult> {
+  const once = createCodecastUpdater({ ...overrides, fetch: readOnce(overrides.fetch ?? fetch) });
+  const latest = await once.fetchManifest();
+  if (latest && compareVersions(latest.version, overrides.currentVersion ?? VERSION) < 0) return { success: false, error: "older_release_refused" };
+  return once.performUpdate();
+}
 
 export async function checkForUpdates(force = false): Promise<string | null> {
   return updater.checkForUpdates(force);
@@ -147,7 +188,7 @@ export function isDevMode(): boolean {
 export type Distribution = "installer" | "brew" | "npm" | "source";
 
 export function installChannel(
-  execPath = process.execPath,
+  execPath = installedPath(),
   devMode = isDevMode(),
   writable = (dir: string) => { try { fs.accessSync(dir, fs.constants.W_OK); return true; } catch { return false; } },
   managed: (execPath: string) => boolean = isManagedInstall,
@@ -169,15 +210,23 @@ export function recordUpdateFailure(version: string): void {
 /** Printed where an update was asked for on a managed install. */
 export const MANAGED_UPDATE_NOTE = `cast was installed by your organization (${process.execPath}); it updates when your MDM installs a newer Codecast.pkg.`;
 
+export const SOURCE_UPDATE_NOTE = "cast is running from a source checkout; update it with git pull instead.";
+
+/** How a newer version gets onto this machine, for a line that names one without installing it. */
+export function howToUpdate(devMode = isDevMode(), managed = isManagedInstall()): string {
+  return devMode ? SOURCE_UPDATE_NOTE : managed ? MANAGED_UPDATE_NOTE : "install it with: cast update";
+}
+
 /** performUpdate's error when it skipped the round because another process
  *  is updating this install (updateRetry.ts exclusiveUpdate). */
 export const UPDATE_IN_PROGRESS = "update_in_progress";
 
 /** The update lock sits beside the binary it guards (the updater's `<binary>.new`): two config dirs (a CODECAST_DIR
  *  override, another HOME) updating one install still meet at it. */
-export const updateLockPath = (execPath = process.execPath): string => `${execPath}.update.lock`;
+export const updateLockPath = (execPath = installedPath()): string => `${execPath}.update.lock`;
 
-export async function performUpdate(): Promise<{ success: boolean; error?: string }> {
+/** Install the newest release. `cause` says who wanted it, for the line it leaves in installs.jsonl. */
+export async function performUpdate(cause: InstallCause): Promise<{ success: boolean; error?: string }> {
   // A root-owned binary (Codecast.pkg from an MDM) is not this user's to
   // replace; the organization ships the next version (managedInstall.ts).
   if (!isDevMode() && isManagedInstall()) {
@@ -186,8 +235,8 @@ export async function performUpdate(): Promise<{ success: boolean; error?: strin
   }
   if (isDevMode()) return { success: false, error: "dev_mode" };
   // Loaded here, off the boot graph: only an update needs it.
-  const { exclusiveUpdate, updateWithRetry } = await import("./updateRetry.js");
-  const result = await exclusiveUpdate(updateLockPath(), () => updateWithRetry(() => updater.performUpdate()));
+  const [{ exclusiveUpdate, updateWithRetry }, { recordedInstall }] = await Promise.all([import("./updateRetry.js"), import("./installLog.js")]);
+  const result = await exclusiveUpdate(updateLockPath(), () => recordedInstall({ configDir: CONFIG_DIR, from: VERSION, cause }, () => updateWithRetry(() => installLatest())));
   // Callers print their own "Update failed" line without the reason, so name it
   // here. Dev mode is a refusal, not a failure, and stays quiet; so is a round
   // skipped because another updater is installing.
@@ -197,8 +246,9 @@ export async function performUpdate(): Promise<{ success: boolean; error?: strin
   return { success: result.success, error: result.error };
 }
 
-export function ensureCastAlias(): void {
-  updater.ensureAlias();
+/** Keep `cast` beside the binary pointing at it. Between an update's two renames the binary is missing, and the link stays as it is. */
+export function ensureCastAlias(binary = installedPath(), up: Pick<Updater, "ensureAlias"> = updater): void {
+  if (fs.existsSync(binary)) up.ensureAlias();
 }
 
 /** The "Run 'cast update'" notice, for a person at a terminal only: an agent's shell has no terminal, the daemon updates on its own, and an agent would only pass the command on to its person. */

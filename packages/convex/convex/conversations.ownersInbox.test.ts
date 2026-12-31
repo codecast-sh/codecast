@@ -66,6 +66,20 @@ function world(flag: boolean) {
   });
 }
 
+// The same account busy: more fresh role runs and workers than the recent window
+// has seats, and three settled sessions of my own older than all of them.
+function crowded(flag: boolean) {
+  const db = world(flag);
+  const n = INBOX_WINDOW_CAPS.recent + 20;
+  const row = (id: string, at: number, extra: Record<string, any> = {}) => db._tables.conversations.push({
+    _id: `conversations_${id}`, user_id: ME, updated_at: at, started_at: at - H, title: id, ...live, ...extra,
+  });
+  for (let i = 0; i < n; i++) row(`run_${i}`, EPOCH - i * 1000, i % 2 ? { org_role_id: "org_roles_r", role_started: true } : { parent_conversation_id: "conversations_own" });
+  const own = ["mine_1", "mine_2", "mine_3"];
+  for (const [i, id] of own.entries()) row(id, EPOCH - (20 + i) * H);
+  return { db, own };
+}
+
 const ids = (rows: any[]) => rows.filter((r) => !r.is_subagent || r.owners_model).map((r) => String(r._id).replace("conversations_", "")).sort();
 // The viewer's inbox members: a child its session owns comes with that
 // session's row for its card only (owned by nobody here), never a member.
@@ -83,6 +97,23 @@ describe("membership: the inbox is the sessions you own", () => {
     expect(sessions.find((s: any) => s._id === "conversations_role_hand")).toMatchObject({ owners_model: true, implicit_owner: null, owned_by_me: true });
     expect("owner_ids" in own).toBe(false);
     expect(sessions.find((s: any) => s._id === "conversations_added_sub").owner_session_id).toBe("conversations_own");
+  });
+
+  test("a session of your own keeps its place however many role runs and workers are fresher", async () => {
+    const { db, own } = crowded(true);
+    const { sessions, truncated } = await computeInboxSessions({ db }, ME as any, { includeLiveness: false, show_all: true });
+    expect(members(sessions)).toEqual(expect.arrayContaining(own));
+    // The agents' rows still overflow the shared window, and it says so.
+    expect(truncated).toContain("recent");
+  });
+
+  test("flag off: every one of the runner's rows is theirs, and the person's own still list", async () => {
+    const { db } = crowded(false);
+    const { sessions } = await computeInboxSessions({ db }, ME as any, { includeLiveness: false, show_all: true });
+    // Half are workers that ride their parent; the person's three join the 110 role runs under the cap.
+    const listed = ids(sessions.filter((s: any) => !s.is_subagent));
+    expect(listed.filter((id) => id.startsWith("run_")).length).toBe(100);
+    expect(listed).toEqual(expect.arrayContaining(["mine_1", "mine_2", "mine_3"]));
   });
 
   test("flag off: today's inbox, owner fields absent", async () => {
@@ -533,6 +564,38 @@ describe("the nested window: released subagents only", () => {
     const local = selectWorkingSet(released.map((r) => ({ ...r, owners_model: true, implicit_owner: ME })), EPOCH, ME);
     expect([...local.members.keys()].sort()).toEqual(listed.map((id) => `conversations_${id}`).sort());
     expect(local.truncated).toEqual(["nested"]);
+  });
+
+  // The release its parent's end wrote, and a done pin that answers the latest turn.
+  const finished = (minutesAgo: number) => ({ parent_released_at: EPOCH - minutesAgo * 60_000, thread_state_status: "done", thread_state_at: EPOCH - 3 * H, last_turn_at: EPOCH - 4 * H, last_turn_origin: "machine" });
+
+  test("finished helpers take no seat, so more of them than the cap never push out one still at work", async () => {
+    // Every other one heard a machine's notice after it pinned done, some long after, and that turn is over.
+    const busy = Array.from({ length: 2 * INBOX_WINDOW_CAPS.nested + 10 }, (_, i) => sub(`fin${i}`, i + 1, { ...finished(i + 1), ...(i % 2 ? { last_turn_at: EPOCH - 3 * H + [84, 20_000, 60 * 60_000][i % 3]! } : {}) }));
+    const { sessions, truncated } = await computeInboxSessions({ db: nestedWorld([...busy, sub("at_work", 120, { parent_released_at: EPOCH - 2 * H })]) }, ME as any, { includeLiveness: false });
+    expect(ids(sessions).filter((id) => id !== "lead")).toEqual(["at_work"]);
+    expect(truncated).not.toContain("nested");
+  });
+
+  test("a done helper keeps its seat while it is not finished, on the server and on a replica alike", async () => {
+    const rows = [
+      sub("finished", 1, finished(60)),
+      sub("legacy", 2, { ...finished(60), last_turn_at: undefined, last_turn_origin: undefined }),
+      sub("owners_changed_before", 3, { ...finished(60), owners_changed_at: EPOCH - 2 * H }),
+      sub("noticed", 9, { ...finished(60), last_turn_at: EPOCH - 3 * H + 20_000 }),
+      sub("queued", 11, { ...finished(60), has_pending_messages: true }),
+      sub("no_pin_time", 10, { ...finished(60), thread_state_at: undefined }),
+      sub("back_at_work", 4, { ...finished(60), last_turn_at: EPOCH - 3 * H + 3_000, pin_reopened_at: EPOCH - 3 * H + 3_000 }),
+      sub("answered_me", 5, { ...finished(60), last_turn_origin: "person" }),
+      sub("released_by_me", 6, { ...finished(60), owners_changed_at: EPOCH - H }),
+      sub("waits", 7, { ...finished(60), message_count: 4, wait_up_count: 4 }),
+      sub("waited", 8, { ...finished(60), message_count: 5, wait_up_count: 4 }),
+    ];
+    const seated = ["answered_me", "back_at_work", "no_pin_time", "queued", "released_by_me", "waits"];
+    const { sessions } = await computeInboxSessions({ db: nestedWorld(rows) }, ME as any, { includeLiveness: false });
+    expect(ids(sessions).filter((id) => id !== "lead").sort()).toEqual(seated);
+    const local = selectWorkingSet(rows.map((r) => ({ ...r, owners_model: true, implicit_owner: ME })), EPOCH, ME);
+    expect([...local.members.keys()].sort()).toEqual(seated.map((id) => `conversations_${id}`));
   });
 
   test("another person's or a role's released subagent takes no seat of mine", async () => {

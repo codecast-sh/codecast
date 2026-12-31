@@ -23,12 +23,12 @@ describe("repo leases", () => {
         expect(placeOf(r, 3)).toEqual({ holds: false, since: NOW + 3000, position: 4 });
         expect(runWrites(r, 3)).toBe(1);
         // Refreshes with nobody ahead leaving and someone behind joining: the run row is not written again.
-        for (const t of [NOW + 22_000, NOW + 42_000, NOW + 62_000]) await r.take(2, t);
+        const refresh = (n: number) => NOW + 2000 + n * WAITER_REFRESH_MS;
+        for (const n of [1, 2]) await r.take(2, refresh(n));
         expect(runWrites(r, 2)).toBe(1);
         // A run ahead gives up: the next refresh moves the run up, written once.
-        await leaseCore(r.ctx, ME as any, { repository: "codecast-sh/codecast", op: "release", token: "t1", run_id: r.ids[1] }, NOW + 63_000);
-        await r.take(2, NOW + 83_000);
-        await r.take(2, NOW + 103_000);
+        await leaseCore(r.ctx, ME as any, { repository: "codecast-sh/codecast", op: "release", token: "t1", run_id: r.ids[1] }, refresh(2) + 1000);
+        for (const n of [3, 4]) await r.take(2, refresh(n));
         expect(placeOf(r, 2)).toEqual({ holds: false, since: NOW + 2000, position: 2 });
         expect(runWrites(r, 2)).toBe(2);
       });

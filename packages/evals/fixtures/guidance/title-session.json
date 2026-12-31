@@ -1,0 +1,16 @@
+{
+  "asOf": "2026-12-27T12:00:00.000Z",
+  "notes": "A session is renamed for the work, not its task id.",
+  "label": {
+    "want": [
+      "cast\\s+rename\\s+(?:jx\\w+\\s+)?([\"'])(?:(?!\\1)(?!\\bct-\\d)[\\s\\S])*\\1"
+    ],
+    "avoid": [
+      "cast\\s+rename\\s+(?:jx\\w+\\s+)?([\"'])(?:(?!\\1)[\\s\\S])*\\bct-\\d"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-12-27T12:00:00.000Z",
+    "request": "Rename this session so I can spot it in my list. It's the build of ct-4417: refunds on annual plans pay back the whole year instead of the months left."
+  }
+}

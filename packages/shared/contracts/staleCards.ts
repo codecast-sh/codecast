@@ -12,6 +12,7 @@
 // - hidden_waiting: it waits now, its run still parked at its gate, yet every queue hides it (lib/superseded.ts).
 
 import { parseDecisionAnswer } from "./decisionAnswers";
+import { keysAskedFor } from "./keyAccessCard";
 import { stripInjectionNoise } from "./machineMessages";
 
 export const STALE_KINDS = ["reasked", "dismissed_settled", "pending_on_closed_task", "hidden_waiting"] as const;
@@ -96,6 +97,12 @@ export function reaskHasNewReason(c: Pick<CardFacts, "context_md" | "reask">, ap
   return since.flatMap(gatedPaths).some((p) => !before.includes(p) && !(approved.context_md ?? "").includes(p));
 }
 
+/** Whether two cards put the same question. A key-access card's title holds only the session's reason, so its keys say it. */
+function sameQuestion(a: CardFacts, b: CardFacts): boolean {
+  const [ka, kb] = [keysAskedFor(a.context_md), keysAskedFor(b.context_md)];
+  return ka || kb ? ka === kb : norm(a.question) === norm(b.question);
+}
+
 const approvedBefore = (p: CardFacts, c: CardFacts) => p.id !== c.id && p.status === "answered" && isApproval(p.answer_label) && p.resolved_at !== undefined && p.resolved_at <= c.created_at;
 
 /** Every stale span among `cards`, one per card and kind. A card that never reached a queue (checking, suggested) is never stale. */
@@ -113,7 +120,7 @@ export function classifyStaleCards(cards: readonly CardFacts[], now: number): St
     const named = byShort.get(c.reask?.previous ?? c.context_md?.match(REASK_HEAD)?.[1] ?? "");
     const prev = named && approvedBefore(named, c)
       ? named
-      : (byGroup.get(c.group) ?? []).find((p) => approvedBefore(p, c) && norm(p.question) === norm(c.question));
+      : (byGroup.get(c.group) ?? []).find((p) => approvedBefore(p, c) && sameQuestion(p, c));
     if (prev && !reaskHasNewReason(c, prev)) push("reasked", c.created_at, prev.short_id ?? prev.id);
 
     if (c.status === "dismissed" && c.resolved_by_person && c.person_said_at !== undefined && c.resolved_at !== undefined && c.resolved_at - c.person_said_at > SITTING_MS) {

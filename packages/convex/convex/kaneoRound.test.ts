@@ -1,12 +1,12 @@
 // A source that reads only part of itself on each pull (Kaneo's comments)
 // rotates by its own count of completed pulls, not by the clock, so the step
 // is one per round however the pulls are spaced or overlap (issue-sync.md S13).
+import { connectionEnc } from "./credentials.testkit";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
-import { encryptConnectionSecret } from "./tokenConnectors";
 import { serializeEndpoint } from "./lib/issueEndpoint";
 import { roundFor } from "./lib/issueMapping";
 import { TOKEN, board, fakeKaneo, task } from "./lib/issueProviders/kaneo.testkit";
@@ -101,8 +101,8 @@ const playKaneo = (handler: Parameters<typeof fakeKaneo>[0]) => fakeKaneo(handle
       const project = await ctx.db.insert("projects", { user_id: user, team_id: team, workspace: `team:${team}`, short_id: "pj-1", title: "Kanban", status: "active" } as any);
       await ctx.db.insert("app_installations", {
         provider: "kaneo", team_id: team, connected_by: user,
-        access_token_enc: await encryptConnectionSecret(TOKEN, KEY),
-        endpoint_enc: await encryptConnectionSecret(serializeEndpoint({ base_url: `https://${HOST}`, headers: {} }), KEY),
+        access_token_enc: await connectionEnc(TOKEN, KEY),
+        endpoint_enc: await connectionEnc(serializeEndpoint({ base_url: `https://${HOST}`, headers: {} }), KEY),
         endpoint_has: { base_url: true, headers: true }, config: {}, granted_scopes: [], created_at: NOW, updated_at: NOW,
       } as any);
       return await ctx.db.insert("issue_sync_sources", {

@@ -383,12 +383,14 @@ describe("the team's open line decisions", () => {
     expect(queue.find((r: any) => r.short_id === "sd-9")).toMatchObject({ in_queue: true, problem_severity: 8, passed_to: null });
   });
 
-  test("a teammate assigns it to themself and takes it back: theirs, then back with the people it was asked of", async () => {
+  test("a teammate joins the owner's queue for a Ship decision and leaves it on unassign", async () => {
     const { team, ana, bo, decision, as, dispatch, t } = await withDecision();
     const workspace = `team:${team}`;
     await dispatch(String(bo), "passDecision", [String(decision), { kind: "user", id: String(bo) }]);
     const given = await as(String(bo)).query(api.sessionDecisions.listOpenForLines, { workspaces: [workspace] });
-    expect(given[0]).toMatchObject({ passed_to: { kind: "user", id: String(bo) }, asked_user_ids: [String(bo)], in_queue: true });
+    expect(given[0]).toMatchObject({ passed_to: { kind: "user", id: String(bo) }, asked_user_ids: [String(ana), String(bo)], in_queue: true });
+    const owner = await as(String(ana)).query(api.sessionDecisions.listOpenForLines, { workspaces: [workspace] });
+    expect(owner[0]).toMatchObject({ short_id: "sd-9", in_queue: true });
     await dispatch(String(bo), "unassignDecision", [String(decision)]);
     const back = await as(String(bo)).query(api.sessionDecisions.listOpenForLines, { workspaces: [workspace] });
     expect(back[0]).toMatchObject({ passed_to: null, in_queue: false });

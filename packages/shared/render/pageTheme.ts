@@ -1,3 +1,5 @@
+import { PAGE_ADDRESS_JS } from "../contracts/pageEdge";
+
 // The theme contract between codecast and a published HTML page framed in it.
 //
 // A page served by `cast publish` gets a small bootstrap at the top of its
@@ -100,11 +102,12 @@ function put(mode,tokens){var c=":root{";for(var k in tokens){if(/^sol-[a-z0-9-]
 function rgba(c){c=String(c||"").trim();var h=/^#([0-9a-f]{3,8})$/i.exec(c);if(h){h=h[1];if(h.length<6)h=h.replace(/./g,"$&$&");return [parseInt(h.slice(0,2),16),parseInt(h.slice(2,4),16),parseInt(h.slice(4,6),16),h.length>6?parseInt(h.slice(6,8),16)/255:1];}var m=/^(rgba?|color)\\(\\s*(?:srgb\\s+)?([^)]*)\\)$/i.exec(c);if(!m)return null;var p=m[2].split(/[\\s,\\/]+/).filter(Boolean).map(function(v){return v.slice(-1)==="%"?parseFloat(v)/100:parseFloat(v);});var k=m[1].toLowerCase()==="color"?255:1;return [p[0]*k,p[1]*k,p[2]*k,p.length>3?p[3]:1];}
 function dark(c){return (0.2126*c[0]+0.7152*c[1]+0.0722*c[2])/255<0.5;}
 var bd=null;function backdrop(){try{paint();}catch(e){}}function paint(){if(!framed||!document.body)return;if(!bd){bd=document.createElement("style");bd.id="cc-page-backdrop";(document.head||d).appendChild(bd);}bd.textContent="";var html=rgba(getComputedStyle(d).backgroundColor),body=rgba(getComputedStyle(document.body).backgroundColor);if((html&&html[3]>0)||(body&&body[3]>0))return;var ink=rgba(getComputedStyle(document.body).color),under=rgba(getComputedStyle(d).getPropertyValue("--sol-bg"));if(!ink||!under||dark(ink)!==dark(under))return;bd.textContent="html{background-color:"+(dark(ink)?"#ffffff":D.dark["sol-bg"])+"}";}
-try{var t=new URLSearchParams(location.search).get("theme");if(t==="dark"||t==="light")put(t,D[t]);}catch(e){}
+try{var t=new URLSearchParams(${PAGE_ADDRESS_JS}.search).get("theme");if(t==="dark"||t==="light")put(t,D[t]);}catch(e){}
 var framed=false;try{framed=window.self!==window.top;}catch(e){framed=true;}
 ${PAGE_WHEEL_JS}
 function hush(root){var all=root.querySelectorAll("*");for(var i=0;i<all.length;i++){var n=all[i];if((n.tagName==="VIDEO"||n.tagName==="AUDIO")&&!n.paused)try{n.pause();}catch(e){}if(n.shadowRoot)hush(n.shadowRoot);}}
 window.addEventListener("message",function(e){var m=e.data;if(e.source===window.parent&&m&&m.type===${JSON.stringify(PAGE_PARK_MESSAGE)}){hush(document);return;}if(e.source===window.parent&&m&&m.type===${JSON.stringify(PAGE_WHEEL_MESSAGE)}){ccWheel(m);return;}if(e.source!==window.parent||!m||m.type!==${JSON.stringify(PAGE_THEME_MESSAGE)})return;var mode=m.theme==="dark"||m.theme==="light"?m.theme:null;if(m.tokens&&typeof m.tokens==="object")put(mode,m.tokens);else if(mode)put(mode,D[mode]);});
+/* A kept page has a base, so a section link would load the served page: scroll instead. */window.addEventListener("click",function(e){if(!document.querySelector("base[data-codecast-kept]"))return;var a=!e.defaultPrevented&&e.target&&e.target.closest&&e.target.closest("a[href]"),h=a&&a.getAttribute("href");if(!h||h.charAt(0)!=="#")return;e.preventDefault();var n=h.slice(1),i=n;try{i=decodeURIComponent(n);}catch(x){}var to=document.getElementById(i)||document.getElementsByName(i)[0];if(to)to.scrollIntoView();else if(!i||i==="top")window.scrollTo(0,0);});
 if(framed){if(document.body)backdrop();document.addEventListener("DOMContentLoaded",backdrop);window.addEventListener("load",backdrop);}
 if(framed)window.addEventListener("keydown",function(e){if(e.key==="Escape"&&!e.defaultPrevented)try{window.parent.postMessage({type:${JSON.stringify(PAGE_ESCAPE_MESSAGE)}},"*")}catch(x){}});
 if(!framed||typeof ResizeObserver==="undefined")return;
@@ -114,11 +117,13 @@ if(document.body)watch();else document.addEventListener("DOMContentLoaded",watch
 window.addEventListener("load",report);window.addEventListener("resize",report);
 })();`;
 
-const BOOTSTRAP = `<style id="cc-page-theme">${DEFAULT_CSS}</style><script>${BOOT_SCRIPT}</script>`;
+const bootstrap = (css: string) => `<style id="cc-page-theme">${css}</style><script>${BOOT_SCRIPT}</script>`;
 
-/** Insert the theme bootstrap at the start of <head>, so the page's own styles come after it. */
-export function injectPageTheme(html: string): string {
+/** Insert the theme bootstrap at the start of <head>, so the page's own styles come after it. `tokens` are the colours
+ *  it first paints with, when the host already knows them. */
+export function injectPageTheme(html: string, tokens?: PageThemeTokens): string {
   if (html.includes('id="cc-page-theme"')) return html;
+  const BOOTSTRAP = bootstrap(tokens ? `:root{${declarations(tokens)}}` : DEFAULT_CSS);
   const head = /<head(?:\s[^>]*)?>/i.exec(html);
   if (head) return html.slice(0, head.index + head[0].length) + BOOTSTRAP + html.slice(head.index + head[0].length);
   const root = /<html(?:\s[^>]*)?>/i.exec(html);
@@ -126,4 +131,13 @@ export function injectPageTheme(html: string): string {
   const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
   if (doctype) return doctype[0] + `<head>${BOOTSTRAP}</head>` + html.slice(doctype[0].length);
   return BOOTSTRAP + html;
+}
+
+// A page carries the decision kit as it was when it was published. Until 2026-12-31 that copy could lay out a
+// timeline's labels forever (the kit's `place`), which holds a core and freezes whatever shares the page's process.
+const KIT_ENDLESS = /\bs = (dir < 0 \? box\.bottom - p\.top \+ GAP : p\.bottom - box\.top \+ GAP);\s*moved = true;/g;
+
+/** A published page with the endless loop taken out of its copy of the decision kit; any other page as it is. */
+export function mendDecisionKit(html: string): string {
+  return html.replace(KIT_ENDLESS, "var out = $1; if (out > s) { s = out; moved = true; }");
 }

@@ -16,6 +16,10 @@
 //     `FORK_BATCH_MAX_BYTES` of message body bytes (whichever hits first),
 //     so it stays under Convex's per-transaction limits.
 
+import { isSessionNoticeUuid } from "@codecast/shared/contracts/sessionNotice";
+import type { Id } from "./_generated/dataModel";
+import { earlySummaryPatch } from "./lib/conversationRead";
+
 export const FORK_BATCH_DOCS = 500;
 export const FORK_BATCH_MAX_BYTES = 8 * 1024 * 1024;
 
@@ -50,6 +54,7 @@ export type ForkConvRow = {
   fork_cutoff_timestamp?: number;
   fork_daemon_args?: string;
   message_count?: number;
+  early_summary?: { message_id: Id<"messages">; timestamp: number };
 };
 
 // Minimal ctx shape needed by advanceForkCopy. The real Convex MutationCtx
@@ -160,12 +165,18 @@ export async function advanceForkCopy(
   let copied = 0;
   let bytes = 0;
   let lastTs = cursor;
+  let earlySummary: ReturnType<typeof earlySummaryPatch> = {};
   for (const msg of batch) {
     const sz = estimateMsgBytes(msg);
     // First message always goes regardless of size, so we make progress even
     // if a single message body somehow exceeds the per-batch byte cap.
     if (copied > 0 && bytes + sz > FORK_BATCH_MAX_BYTES) break;
-    await ctx.db.insertMessage({
+    // A notice says how ONE session opened (a fork that could not keep its account): a later fork does not inherit it.
+    if (isSessionNoticeUuid(msg.message_uuid)) {
+      lastTs = msg.timestamp;
+      continue;
+    }
+    const copyId = await ctx.db.insertMessage({
       conversation_id: forkId,
       from_user_id: msg.from_user_id,
       message_uuid: msg.message_uuid,
@@ -187,6 +198,7 @@ export async function advanceForkCopy(
       usage: msg.usage,
       nav_prompt: msg.nav_prompt,
     });
+    earlySummary = { ...earlySummary, ...earlySummaryPatch(earlySummary.early_summary ?? fork.early_summary, { _id: copyId as Id<"messages">, timestamp: msg.timestamp, covers_until: msg.covers_until }) };
     copied++;
     bytes += sz;
     lastTs = msg.timestamp;
@@ -201,6 +213,7 @@ export async function advanceForkCopy(
     // increments. The mutation is one serializable transaction, so this
     // composes with them correctly.
     message_count: (fork.message_count ?? 0) + copied,
+    ...earlySummary,
   });
 
   const moreExpected = copied < batch.length || batch.length === FORK_BATCH_DOCS;

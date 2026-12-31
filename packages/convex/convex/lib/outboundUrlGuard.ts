@@ -34,7 +34,7 @@
 //
 // A leaf module with no Convex imports.
 
-import { dohResolver, internalHostRefusal, loopbackNameRefusal, ownHostRefusal, type FetchLike, type Resolver } from "./guardedFetch";
+import { dohResolver, internalHostRefusal, loopbackNameRefusal, ownHostRefusal, withoutResolvedAddress, type FetchLike, type Resolver } from "./guardedFetch";
 import { internalAddressRefusal, internalNameRefusal, isCloudMetadataAddress, isIpLiteral } from "@codecast/shared/contracts/internalHost";
 import { operatorPrivateHostPolicy, reachesOwnMachine } from "./privateHostAllowlist";
 
@@ -165,19 +165,6 @@ export async function outboundUrlRefusal(raw: string, opts: OutboundGuardOptions
     if (refused && !policy.allows(host, addr)) return `${host} resolves to ${refused}`;
   }
   return null;
-}
-
-/**
- * A refusal as a request may report it. DNS can change after an address is
- * saved, and the message of a request that then fails reaches `last_error`,
- * which the whole team reads: it must not tell them which address the name
- * now resolves to. The save-time check keeps the address, since the admin who
- * typed the URL is the one reading it.
- */
-function withoutResolvedAddress(refusal: string): string {
-  return refusal
-    .replace(/ resolves to \S+ is a private address/, " resolves to a private address")
-    .replace(/ resolves to \S+ is not an address/, " resolves to something that is not an address");
 }
 
 /**

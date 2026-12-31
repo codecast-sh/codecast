@@ -7,6 +7,7 @@
 // optionally materializes the quotes as editable text in the composer (answers
 // stay); "Clear" discards everything.
 
+import { PictureImg } from "./ClosedPicture";
 import React, { useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { X, Trash2, PencilLine } from "lucide-react";
@@ -20,7 +21,6 @@ import { VerdictLabel } from "./ReviewVerdictLabel";
 import "./ReviewNavigation.css";
 
 import { useWatchEffect } from "../hooks/useWatchEffect";
-import { isPlanNote } from "../lib/planReview";
 
 type Answer = PendingComment & { proposal: PendingProposalAnswer };
 
@@ -86,7 +86,7 @@ function jumpToAnswer(a: Answer): void {
  * proposal and cannot send the quotes.
  */
 export function PendingBatchRows({ batchKey, proposalId, onJump }: { batchKey: string; proposalId?: string; onJump?: (comment: PendingComment) => void }) {
-  const comments = useInboxStore(useShallow((s) => (s.reviewComments[batchKey] ?? []).filter((c) => !isPlanNote(c))));
+  const comments = useInboxStore(useShallow((s) => s.reviewComments[batchKey] ?? []));
   const answers = comments.filter(isProposalAnswer).filter((a) => !proposalId || a.proposal.id === proposalId);
   const quotes = proposalId ? [] : sortPendingComments(comments.filter((c) => !isProposalAnswer(c)));
   const byProposal = new Map<string, Answer[]>();
@@ -124,7 +124,7 @@ export function PendingBatchRows({ batchKey, proposalId, onJump }: { batchKey: s
               {c.image
                 ? (
                   <span className="cc-review-tray-thumb">
-                    <img src={c.image.src} alt="" draggable={false} />
+                    <PictureImg small src={c.image.src} alt="" draggable={false} />
                     {c.image.point && (
                       <span className="cc-review-tray-pin" style={{ left: `${c.image.point.x * 100}%`, top: `${c.image.point.y * 100}%` }} />
                     )}
@@ -155,8 +155,7 @@ export function PendingBatchRows({ batchKey, proposalId, onJump }: { batchKey: s
 
 export function ReviewBar({ conversationId }: { conversationId: string }) {
   const composer = useReviewComposer();
-  // A plan's notes sit on its card, not in the next message's tray.
-  const comments = useInboxStore(useShallow((s) => (s.reviewComments[conversationId] ?? []).filter((c) => !isPlanNote(c))));
+  const comments = useInboxStore(useShallow((s) => s.reviewComments[conversationId] ?? []));
   const count = comments.length;
   const hasQuotes = comments.some((c) => !isProposalAnswer(c));
   // Answers are the reply being built, so the list grows to show them (the

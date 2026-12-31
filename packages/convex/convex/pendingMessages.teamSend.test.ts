@@ -774,6 +774,12 @@ describe("idle and killed targets", () => {
     expect(tables.pending_messages).toHaveLength(0);
   });
 
+  test("delivers into a session whose process ended: completed is not killed", async () => {
+    const { ctx, tables } = staleWorld({ ...idle, status: "completed" });
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", from: "jxalice", body: "please stop", wake: false });
+    expect(tables.pending_messages).toHaveLength(1);
+  });
+
   test("delivers into a session that ran recently", async () => {
     const { ctx, tables } = staleWorld(fresh);
     await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", from: "jxalice", body: "hi", wake: false });

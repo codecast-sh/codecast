@@ -17,15 +17,17 @@ const BUBBLE_PATH = `<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2
 const PIN_PATH = `<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/>`;
 
 import { escAttr, escHtml } from "./htmlEscape";
-import { PAGE_AGENT_LABELS, PAGE_AGENT_PICKUP_MS, PAGE_HOSTED_JS } from "@codecast/shared/contracts";
+import { PAGE_AGENT_LABELS, PAGE_ADDRESS_JS, PAGE_AGENT_PICKUP_MS, PAGE_HOSTED_JS, PAGE_KEEPS_META } from "@codecast/shared/contracts";
 import { PAGE_GATE_SIGNAL } from "@codecast/shared/render";
 import { PAGE_VIEWS_CSS, PAGE_VIEWS_JS } from "./lib/pageViews";
 import { PAGE_READING_SCRIPT } from "./lib/pageReading";
 import { PAGE_IDENTITY_GLOBAL } from "./lib/castData";
-import { iconSvg, logoSvg, pageShell, topRow } from "./artifactPageShell";
+import { GATE_ICON, LOCK_SVG, iconSvg, logoSvg, pageShell, topRow } from "./artifactPageShell";
 export { escAttr, escHtml };
 
 export interface BrandOpts {
+  /** Codecast may keep this page and draw it itself (pageKeeps). */
+  keeps?: boolean;
   title: string;
   author?: string | null;
   updatedAt: number;
@@ -516,6 +518,7 @@ ${PAGE_VIEWS_CSS}
 <div id="__cc_mgr" class="__cc_panel" hidden></div>
 <script>(function(){
   var CC=${JSON.stringify(cfg)};
+  var here=${PAGE_ADDRESS_JS};
   var frag=new URLSearchParams(location.hash.replace(/^#/,""));
   var ownerKey=frag.get("o")||"";
   var editKey=frag.get("ed")||"";
@@ -536,13 +539,13 @@ ${PAGE_VIEWS_CSS}
   if(idTok&&frag.has("dr")){try{var cd=JSON.parse(frag.get("dr")||"");if(Array.isArray(cd))carried=cd;}catch(e){}}
   if(frag.has("i")||frag.has("dr")){
     frag.delete("i");frag.delete("dr");
-    try{var fs=frag.toString();history.replaceState(history.state,"",location.pathname+location.search+(fs?"#"+fs:""));}catch(e){}
+    try{var fs=frag.toString();history.replaceState(history.state,"",here.pathname+here.search+(fs?"#"+fs:""));}catch(e){}
   }
   var navHash=function(){var h=new URLSearchParams(location.hash.replace(/^#/,""));if(idTok)h.set("i",idTok);var s=h.toString();return s?"#"+s:"";};
   // The viewing gates this document cleared, in the query string the origin
   // validated before serving us. Echoed back on every write so the mutation
   // re-checks them: it is reachable without going through this page.
-  var qs=new URLSearchParams(location.search);
+  var qs=new URLSearchParams(here.search);
   var gateK=qs.get("k")||"";
   var gateE=qs.get("e")||"";
   var gateM=qs.get("m")||"";
@@ -602,7 +605,7 @@ ${PAGE_VIEWS_CSS}
   // site) starts minimized: the embedder supplies its own chrome, and a 40px
   // bar inside a 420px frame is mostly bar. The pill still restores it, and
   // an explicit restore ("0") wins over the framed default where storage holds.
-  var minKey="__cc_min:"+(CC.slug||location.pathname);
+  var minKey="__cc_min:"+(CC.slug||here.pathname);
   var framed=${PAGE_HOSTED_JS};
   var setMin=function(on,remember){
     document.documentElement.classList.toggle("__cc_min",on);
@@ -617,7 +620,7 @@ ${PAGE_VIEWS_CSS}
   if(minPref==="1"||(framed&&minPref!=="0"))setMin(true,false);
   // A codecast conversation frames the page frameless (?embed=1) and carries
   // every verb in its own toolbar, so neither the bar nor its pill shows.
-  if(framed&&/[?&]embed=1(&|$)/.test(location.search))document.documentElement.classList.add("__cc_embed");
+  if(framed&&/[?&]embed=1(&|$)/.test(here.search))document.documentElement.classList.add("__cc_embed");
   // --- the page's timeline ---
   // window.__castTimeline, provided by <cast-player> and motion pages (it
   // dispatches "cast:timeline-ready" once assigned). A comment made while one
@@ -832,7 +835,7 @@ ${PAGE_VIEWS_CSS}
   var signinUrl=function(){
     var origin="https://codecast.sh";
     try{origin=new URL(CC.shareUrl).origin;}catch(e){}
-    var back=location.pathname+location.search;try{var bu=new URL(location.href);keepGates(bu.searchParams);bu.hash="";back=bu.href;}catch(e){}
+    var back=here.pathname+here.search;try{var bu=new URL(here.href);keepGates(bu.searchParams);bu.hash="";back=bu.href;}catch(e){}
     // Signing in leaves this document, and drafts live only in it. They and
     // this address's fragment (#o and #ed keys) ride in the relay's fragment,
     // out of its query and so out of request logs, and the relay hands them
@@ -858,11 +861,11 @@ ${PAGE_VIEWS_CSS}
   // these links need only the query.
   var keepHash=navHash();
   var keepGates=function(q){if(gateK)q.set("k",gateK);if(gateE)q.set("e",gateE);if(gateM)q.set("m",gateM);if(CC.live)q.set("live","1");};// the tokens read at load: a page that rewrote its query string still links past the gate
-  var withQ=function(extra){var q=new URLSearchParams(location.search);var out=new URLSearchParams();
+  var withQ=function(extra){var q=new URLSearchParams(here.search);var out=new URLSearchParams();
     ["m","k","e","live","view"].forEach(function(p){var val=q.get(p);if(val)out.set(p,val);});
     keepGates(out);
     Object.keys(extra).forEach(function(p){out.set(p,String(extra[p]));});
-    return location.pathname+"?"+out.toString()+keepHash;};
+    return here.pathname+"?"+out.toString()+keepHash;};
   var verUrl=function(n,current){return withQ(current?{r:n}:{v:n});};
   var reloadFresh=function(){location.href=withQ({r:Date.now()});};
   var latest=document.getElementById("__cc_latest");
@@ -1161,7 +1164,7 @@ ${PAGE_VIEWS_JS}
   });};
   // ?c=<comment id> — a notification deep link: open the discussion with that
   // comment's thread selected, and jump the page to its pin when it has one.
-  var focusCid=(new URLSearchParams(location.search)).get("c")||"";
+  var focusCid=(new URLSearchParams(here.search)).get("c")||"";
   if(focusCid){
     refreshSaved(function(){
       var target=null;saved.forEach(function(x){if(x.id===focusCid)target=x;});
@@ -1616,6 +1619,7 @@ ${PAGE_VIEWS_JS}
   // --- manage sheet (owner key only) ---
   var mgr=document.getElementById("__cc_mgr");
   var mgrPw=false;
+  var mgrOpen=false;
   var mnote=function(msg){mgr.innerHTML="";mgr.appendChild(el("div","__cc_note",msg));};
   var mreq=function(extra){
     var b={slug:CC.slug,owner_key:ownerKey},k;
@@ -1662,6 +1666,22 @@ ${PAGE_VIEWS_JS}
       pr.appendChild(pin);pr.appendChild(sv);pr.appendChild(cx);
       mgr.appendChild(pr);
       pin.focus();
+    }
+    if(ac.card_only){
+      var cg=el("div","__cc_kv");
+      cg.appendChild(el("span","__cc_k","Opens for"));
+      cg.appendChild(el("span","__cc_v __cc_on",mgrOpen?"Anyone with the link?":"team members"));
+      cg.appendChild(el("span","__cc_sp"));
+      var og=el("button","__cc_btn __cc_danger",mgrOpen?"Open to anyone":"Open up");og.type="button";
+      og.title="Let anyone who has the link open this page, signed in or not";
+      og.addEventListener("click",function(){if(!mgrOpen){mgrOpen=true;renderMgr(j);return;}mgrOpen=false;og.disabled=true;mset({card_only:false});});
+      cg.appendChild(og);
+      if(mgrOpen){
+        var oc=el("button","__cc_btn","Cancel");oc.type="button";
+        oc.addEventListener("click",function(){mgrOpen=false;renderMgr(j);});
+        cg.appendChild(oc);
+      }
+      mgr.appendChild(cg);
     }
     var eg=el("div","__cc_kv");
     eg.appendChild(el("span","__cc_k","Email gate"));
@@ -1719,7 +1739,7 @@ ${PAGE_VIEWS_JS}
 
     mgr.appendChild(el("div","__cc_h2","Links"));
     var lr=el("div","__cc_chips");
-    var base=CC.shareUrl||location.href.split("#")[0];
+    var base=CC.shareUrl||here.href.split("#")[0];
     var cm=el("button","__cc_btn","Copy manage link");cm.type="button";
     cm.addEventListener("click",function(){copyText(base+"#o="+ownerKey,function(){flashLabel(cm,"Copied","Copy manage link");});});
     lr.appendChild(cm);
@@ -1804,7 +1824,7 @@ ${PAGE_VIEWS_JS}
       var cp=add("Copy link",function(){});
       cp.addEventListener("click",function(){
         var s=cp.querySelector("span");
-        copyText(CC.shareUrl||location.href.split("#")[0],function(){if(s)flashLabel(s,"Copied","Copy link");setTimeout(closeAll,900);});
+        copyText(CC.shareUrl||here.href.split("#")[0],function(){if(s)flashLabel(s,"Copied","Copy link");setTimeout(closeAll,900);});
       });
       add("View source",function(){var x={src:1};if(CC.version!==CC.currentVersion)x.v=CC.version;location.href=withQ(x);});
       if(ownerKey||editKey||CC.editMode==="link"){
@@ -1868,7 +1888,7 @@ function ogMeta(o: BrandOpts): string {
 <meta property="og:site_name" content="codecast">
 <meta property="og:type" content="article">
 <meta property="article:published_time" content="${new Date(o.updatedAt).toISOString()}">${image}
-<meta name="robots" content="noindex">`;
+<meta name="robots" content="noindex">${o.keeps ? `\n${PAGE_KEEPS_META}` : ""}`;
 }
 
 /**
@@ -1898,10 +1918,7 @@ export function brandArtifactHtml(html: string, opts: BrandOpts): string {
 // One shared shell keeps them visually coherent with the bar.
 // ---------------------------------------------------------------------------
 
-const GATE_ICON = { sw: 1.8, stroke: "#e86c5d" };
-const LOCK_SVG = iconSvg(22, `<rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>`, GATE_ICON);
 const MAIL_SVG = iconSvg(22, `<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>`, GATE_ICON);
-const CLOCK_SVG = iconSvg(22, `<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/>`, GATE_ICON);
 
 export function passwordGatePage(o: { slug: string; title: string; apiBase: string; shareUrl: string }): string {
   const body = `
@@ -1969,41 +1986,6 @@ ${PAGE_GATE_SIGNAL}
       },function(){reset("Network error — try again");});
   });
 })();</script>`;
-  return pageShell(o.title, body);
-}
-
-/** A team-gated page (regulated data) seen without its member token. A member
- * opens it through the app: /pages/auth signs them in, asks ownerUnlock for the
- * token, and comes back here with it. Names the team, never the page, whose
- * title may itself be regulated data. */
-export function teamGatePage(o: { slug: string; teamName: string | null; shareUrl: string }): string {
-  let origin = "https://codecast.sh";
-  try { origin = new URL(o.shareUrl).origin; } catch { /* default host */ }
-  const open = `${origin}/pages/auth?slug=${encodeURIComponent(o.slug)}&back=${encodeURIComponent(o.shareUrl)}`;
-  const team = o.teamName ? escHtml(o.teamName) : "this team";
-  const body = `
-${PAGE_GATE_SIGNAL}
-<div class="top"><a class="brand" href="https://codecast.sh" target="_blank" rel="noopener noreferrer">${logoSvg(22)}</a></div>
-<div class="card" style="max-width:420px;margin:12vh auto 0">
-  <div class="glyph">${LOCK_SVG}</div>
-  <h1 style="font-size:16px;color:var(--ink);margin:0 0 6px">${team} members only</h1>
-  <p style="margin:0 0 18px;opacity:.7">Sign in with an account in ${team} to open it.</p>
-  <a class="primary" id="go" href="${escAttr(open)}" style="display:block;text-align:center;text-decoration:none">Open in Codecast</a>
-</div>
-<script>(function(){var a=document.getElementById("go");try{var u=new URL(a.href);u.searchParams.set("back",location.href);a.href=u.toString();}catch(e){}})();</script>`;
-  return pageShell("Members only", body);
-}
-
-export function expiredPage(o: { title: string }): string {
-  const body = `
-${PAGE_GATE_SIGNAL}
-<div class="top"><a class="brand" href="https://codecast.sh" target="_blank" rel="noopener noreferrer">${logoSvg(22)}</a></div>
-<div class="card" style="max-width:420px;margin:16vh auto 0;text-align:center">
-  <div class="glyph" style="margin:0 auto 14px">${CLOCK_SVG}</div>
-  <h1 style="font-size:16px;color:var(--ink);margin:0 0 6px">This link has expired</h1>
-  <p style="margin:0;opacity:.7">The author set an expiry on <b>${escHtml(o.title)}</b> and it has passed.</p>
-  <p style="margin:14px 0 0;opacity:.55">If you need access, ask the author to republish or extend the expiry.</p>
-</div>`;
   return pageShell(o.title, body);
 }
 

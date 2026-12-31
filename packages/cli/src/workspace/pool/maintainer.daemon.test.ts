@@ -73,8 +73,11 @@ describe("startPoolMaintainer — lifecycle on the daemon's clock", () => {
     await flush();
     expect(calls.length).toBe(2);
 
-    timers.advanceTimersByTime(90_000);
-    await flush();
+    // One period at a time: newer bun fires every due tick before a promise settles, and the maintainer merges those.
+    for (let i = 0; i < 3; i++) {
+      timers.advanceTimersByTime(30_000);
+      await flush();
+    }
     expect(calls.length).toBe(5);
 
     await h.stop();

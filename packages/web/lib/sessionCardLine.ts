@@ -6,11 +6,14 @@
 // the one that says the most and leaves the rest to the line's tooltip.
 
 import type { NoticeKind } from "@codecast/shared/contracts/assistant";
-import { queuedWords, ranSinceStashWords } from "@codecast/shared/contracts";
+import { openDialogOf, queuedWords, ranSinceStashWords } from "@codecast/shared/contracts";
 import { isConvexId } from "@codecast/shared/entities";
 import { NOTICE_ROW_WORD } from "./hostedNotice";
 import { sessionStartupState } from "./sessionLifecycle";
-import { undeliveredLine } from "./machineWait";
+import { machineLine } from "./machineWait";
+import { sessionNeedWord } from "./threadState";
+import type { SettleAsk } from "@codecast/shared/contracts/settleAsk";
+import { sendIsHeld } from "../store/inboxOverlays";
 import { statusFailure, type SessionStatus, type StatusLive, type StatusRow } from "./sessionStatus";
 
 export type CardLineRow = StatusRow & {
@@ -22,6 +25,7 @@ export type CardLineRow = StatusRow & {
   subagent_slot?: string | null;
   merge_back?: { state: string } | null;
   implementation_session?: unknown;
+  settle_ask?: SettleAsk | null;
 };
 
 export type CardLineInput = {
@@ -45,7 +49,7 @@ export type CardLineInput = {
   /** The kept compose draft's text. */
   draft?: string | null;
   hosted?: boolean;
-  /** The hidden stash is a Close a machine woke (isClosedHidden): what brings it back. */
+  /** A hidden row an older client closed (isClosedHidden): what brings it back. */
   closedBack?: string;
   /** Its place in the work queue (1 = next) while it waits for a machine with room (workQueuePlaces). */
   queuedPlace?: number | null;
@@ -84,7 +88,7 @@ type Reason = { reason: string | null; reasonTitle?: string; queuedPlace?: numbe
 
 function reasonOf(input: CardLineInput): Reason {
   const { row, status, now } = input;
-  const live = input.live ?? {};
+  const live = sendIsHeld(row, now) ? { ...input.live, pendingSend: false } : input.live ?? {};
   // The person's own move in flight outranks whatever the row last said: the
   // section re-files it the moment the agent confirms.
   if (status !== "stashed" && status !== "killed") {
@@ -92,7 +96,7 @@ function reasonOf(input: CardLineInput): Reason {
     // Its first message is held while it waits for a machine, so the queue outranks "Sending".
     if (input.queuedPlace && row.subagent_slot !== "queued") return { reason: queuedWords(input.queuedPlace), reasonTitle: "Waiting for a machine with room. Open the queue on Resources.", queuedPlace: input.queuedPlace };
     if (live.pendingSend && !input.hosted) return { reason: "Sending", reasonTitle: "Sent; waiting for the agent to confirm delivery" };
-    if (row.subagent_slot === "queued") return { reason: "Queued", reasonTitle: "Waiting for a subagent slot" };
+    if (row.subagent_slot === "queued") return { reason: "Waiting to start", reasonTitle: "Waiting for a subagent slot" };
   }
   switch (status) {
     case "error": {
@@ -102,13 +106,14 @@ function reasonOf(input: CardLineInput): Reason {
     }
     case "needs_you": {
       if (live.asksOk) return { reason: "Waiting for your OK", reasonTitle: "Your assistant is waiting for your OK. Open it to answer." };
+      if (openDialogOf(row)) return { reason: machineLine(row, now) };
       if (row.agent_status === "permission_blocked") return { reason: "Permission" };
       if (row.awaiting_input) return { reason: "Question" };
       if (live.asking) return { reason: "Decision" };
-      const undelivered = undeliveredLine(row, now);
-      if (undelivered) return { reason: undelivered };
+      const undelivered = machineLine(row, now);
+      if (undelivered) return { reason: undelivered, reasonTitle: undelivered };
       if (row.user_rest === "needs_input") return { reason: "Filed by you", reasonTitle: "Filed under Needs You until the next wake" };
-      return { reason: null };
+      return { reason: sessionNeedWord(row) };
     }
     case "working":
     case "shipping":
@@ -135,7 +140,7 @@ function reasonOf(input: CardLineInput): Reason {
       if (row.user_rest === "done") return { reason: "Filed by you", reasonTitle: "Filed as done until the next wake" };
       return { reason: null };
     case "stashed":
-      if (input.closedBack) return { reason: "Closed", reasonTitle: `Closed: ${input.closedBack}` };
+      if (input.closedBack) return { reason: input.closedBack[0]!.toUpperCase() + input.closedBack.slice(1) };
       return ranSinceStash(row, now);
     case "killed":
       return { reason: null };
@@ -145,7 +150,7 @@ function reasonOf(input: CardLineInput): Reason {
 /** A stashed session a wake ran since the stash says when (ranSinceStashWords). */
 function ranSinceStash(row: StatusRow, now: number): { reason: string | null; reasonTitle?: string } {
   const ran = ranSinceStashWords(row, now);
-  return ran ? { reason: ran, reasonTitle: "Woke and ran out of sight since you stashed it. Restore it to bring it back." } : { reason: null };
+  return ran ? { reason: ran, reasonTitle: "Woke and ran out of sight since you hid it. Restore it to bring it back." } : { reason: null };
 }
 
 /** The card's second line. */

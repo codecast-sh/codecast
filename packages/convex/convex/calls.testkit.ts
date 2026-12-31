@@ -44,6 +44,7 @@ export function fakeCtx() {
           return { collect: async () => hit, take: async (n: number) => hit.slice(0, n), unique: async () => hit[0] ?? null, first: async () => hit[0] ?? null };
         },
       }),
+      normalizeId: () => null,
       get: async (id: string) => {
         for (const list of Object.values(rows)) {
           const r = list.find((x) => String(x._id) === String(id));

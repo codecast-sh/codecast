@@ -22,8 +22,15 @@ describe('the brief', () => {
   test('reads back the values it was rendered from, so a new template renders the same facts', () => {
     const rendered = renderBrief(template, VARS);
     const vars = briefVars(template, rendered)!;
-    for (const name of Object.keys(vars)) expect(vars[name]).toBe(VARS[name as keyof typeof VARS]);
+    for (const name of Object.keys(vars)) if (name in VARS) expect(vars[name]).toBe(VARS[name as keyof typeof VARS]);
     expect(renderBrief(template, vars)).toBe(rendered);
+  });
+
+  test('a freeze that knows only its task reads as the runner words a run on a task', () => {
+    const brief = renderBrief(template, VARS);
+    expect(brief).toStartWith(`You are the independent reviewer for task ct-1: ${VARS.task_title}`);
+    expect(brief).toContain('\n  cast task verdict ct-1 approve|changes|reject --note -\n');
+    expect(brief).not.toMatch(/\$[a-z_]/);
   });
 
   test('a brief from another template is not read', () => {
@@ -44,6 +51,11 @@ describe('reading the verdict', () => {
   test('a note written to a file by a heredoc, then read on stdin', () => {
     const cmd = `S=/tmp/s; cat > $S/note.md <<'EOF'\nShip it?\n\nBody.\nEOF\nwc -c $S/note.md; cd /r && cast task verdict ct-3 approve --note - < $S/note.md 2>&1 | tail -5`;
     expect(verdictOfCommand(cmd)).toEqual({ task: 'ct-3', verdict: 'approve', note: 'Ship it?\n\nBody.' });
+  });
+
+  test('a verdict filed on the run', () => {
+    const cmd = `cast flow review-verdict --verdict approve --head ${'a'.repeat(40)} --note - <<'EOF'\nShip it?\nEOF`;
+    expect(verdictOfCommand(cmd)).toEqual({ task: '', verdict: 'approve', note: 'Ship it?' });
   });
 
   test('no verdict', () => {

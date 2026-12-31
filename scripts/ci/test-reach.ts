@@ -280,6 +280,14 @@ export function importClosure(file: string): Map<string, number> {
   return hops;
 }
 
+const repoPaths = new Map<string, string>();
+/** A file's repo-relative path, worked out once: the closures of a suite's tests name the same few thousand files millions of times. */
+export function repoPath(file: string): string {
+  let path = repoPaths.get(file);
+  if (path === undefined) repoPaths.set(file, (path = relative(ROOT, file)));
+  return path;
+}
+
 /** The test files a job runs. */
 export function jobTestFiles(job: string): string[] {
   const excludes = (JOB_TEST_EXCLUDES[job] ?? []).map((dir) => join(ROOT, dir));
@@ -302,19 +310,26 @@ export function reachOf(job: string): Reach {
   return reach;
 }
 
+type CrossingTest = { file: string; areas: Array<[Area, string[]]> };
+const crossing = new Map<string, CrossingTest[]>();
+
 /**
  * A job's test files that reach an area the job does not gate on, with what
  * they reach. The job can be skipped for a change that breaks them, so the
  * always-run job runs them on every change. A file outside every area counts
- * as no crossing: any change to one runs every job.
+ * as no crossing: any change to one runs every job. Found once per process, like
+ * the import graph it reads.
  */
-export function crossingTests(job: string): Array<{ file: string; areas: Array<[Area, string[]]> }> {
+export function crossingTests(job: string): CrossingTest[] {
+  const known = crossing.get(job);
+  if (known) return known;
   const gate = new Set<string>(JOB_AREAS[job]);
-  const out: Array<{ file: string; areas: Array<[Area, string[]]> }> = [];
+  const out: CrossingTest[] = [];
   for (const test of jobTests(job)) {
     const areas = [...reachOfFile(test)].filter(([area]) => area !== "unmapped" && !gate.has(area)) as Array<[Area, string[]]>;
     if (areas.length > 0) out.push({ file: relative(ROOT, test), areas });
   }
+  crossing.set(job, out);
   return out;
 }
 

@@ -13,6 +13,7 @@ type UIPrefs = {
   comments_enabled?: boolean;
   card_bars?: CardBarsMode;
   show_triggers?: boolean;
+  overview_open?: boolean;
 } | null | undefined;
 
 export function resolveImageThumbs(ui: UIPrefs): boolean {
@@ -25,6 +26,10 @@ export function resolveShowCharacters(ui: UIPrefs): boolean {
 
 export function resolveShowBranchPill(ui: UIPrefs): boolean {
   return ui?.show_branch_pill ?? false;
+}
+
+export function resolveOverviewOpen(ui: UIPrefs): boolean {
+  return ui?.overview_open ?? true;
 }
 
 export function resolveCommentsEnabled(ui: UIPrefs): boolean {

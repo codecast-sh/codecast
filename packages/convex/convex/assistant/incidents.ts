@@ -24,12 +24,15 @@ export const incidentDeps: {
   ping: pingProvider,
 };
 
+/** A provider that takes longer than this for one token is not serving yet. */
+const PING_MS = 20_000;
+
 /** One smallest-possible request on the deployment's key: true when the
  *  provider answered it. Spends a few tokens, never a person's usage. */
 async function pingProvider(provider: string, model: string): Promise<boolean> {
   try {
     if (provider === "anthropic") {
-      const response = await postMessages({ model, max_tokens: 1, prompt: "ping" }, { gate: NO_TEAM_CONTENT_GATE });
+      const response = await postMessages({ model, max_tokens: 1, prompt: "ping" }, { timeout_ms: PING_MS, gate: NO_TEAM_CONTENT_GATE });
       return !!response?.ok;
     }
     if (provider === "openai") {
@@ -37,7 +40,7 @@ async function pingProvider(provider: string, model: string): Promise<boolean> {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ model: model.slice(model.indexOf("/") + 1), max_completion_tokens: 16, messages: [{ role: "user", content: "ping" }] }),
-      });
+      }, { timeout_ms: PING_MS });
       return !!response?.ok;
     }
   } catch {

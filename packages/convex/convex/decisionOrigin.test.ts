@@ -409,6 +409,44 @@ test("each session an agent started carries the brief it was given, word for wor
   expect(station.hops[0].brief).toBeUndefined();
 });
 
+test("a person who typed in the worker itself leaves its brief credited to the session that wrote it, for a viewer who may open that one", async () => {
+  const { t, id, ana, root, worker, detail } = await seed();
+  await t.run((ctx: any) => says(ctx, ana, worker, "Say 20% in the headline too.", Date.now() - 30_000));
+  const own: any = (await detail() as any).origin;
+  expect(own.hops.map((h: any) => h.conversation_id)).toEqual([String(worker)]);
+  expect(originSteps(own).map((s) => [s.kind, s.by])).toEqual([["brief", "Pricing work"], ["message", "Ana"]]);
+  // Bob owns the worker with her and may open it, but not the private session above it.
+  const { bob, as } = await withBob(t, id);
+  await t.run((ctx: any) => ctx.db.insert("session_owners", { conversation_id: worker, user_id: bob, added_by: ana, added_at: 1 }));
+  const his: any = (await as(bob) as any).origin;
+  expect(his.hops[0].readable).toBe(true);
+  expect(originSteps(his)[0]).toMatchObject({ kind: "brief", text: "Brief: change the pricing copy." });
+  expect(JSON.stringify(his)).not.toContain("Pricing work");
+  expect(JSON.stringify(his)).not.toContain(String(root));
+});
+
+test("a brief on a task another session filed is credited to its writer, never to the session that filed the task", async () => {
+  const { t, ana } = await seed();
+  const by = (writer: "readable" | "private" | "none") => t.run(async (ctx: any) => {
+    const { decisionOrigin } = await import("./lib/decisionOrigin");
+    const bob = await ctx.db.insert("users", { name: "Bob" } as any);
+    const sweep = await ctx.db.insert("conversations", conv(ana, `sweep-${writer}`, "Nightly sweep", 1) as any);
+    const task = await ctx.db.insert("tasks", { user_id: ana, title: "Slow index", short_id: "ct-1", status: "open", source: "agent", created_from_conversation: sweep, created_at: 1, updated_at: 1, workspace: `user:${String(ana)}` } as any);
+    const lead = await ctx.db.insert("conversations", conv(writer === "private" ? bob : ana, `lead-${writer}`, "Real lead", 1) as any);
+    const link = writer === "none" ? { agent_task_id: await ctx.db.insert("agent_tasks", { user_id: ana, title: "Sweep", prompt: "Go", status: "scheduled", schedule_type: "recurring", created_at: 1, retry_count: 0, max_retries: 1, run_count: 0 } as any) } : { spawned_by_conversation_id: lead };
+    const worker = await ctx.db.insert("conversations", conv(ana, `worker-${writer}`, "Worker", 1, link) as any);
+    await program(ctx, worker, "Brief: fix the index.", (await startOf(ctx, worker)) + 1);
+    const o: any = await decisionOrigin(ctx, { task_id: task, conversation_id: worker, created_at: (await startOf(ctx, worker)) + 60_000 }, ana);
+    expect(o.hops.map((h: any) => h.title)).toContain("Nightly sweep");
+    const brief = originSteps(o).find((s) => s.kind === "brief");
+    expect(brief?.text).toBe("Brief: fix the index.");
+    return brief?.by ?? null;
+  });
+  expect(await by("readable")).toBe("Real lead");
+  expect(await by("private")).toBeNull();
+  expect(await by("none")).toBeNull();
+});
+
 test("in a lead an agent runs, a person's words count only when they opened the turn that briefed the worker", async () => {
   const chain = (wake: boolean) => async (ctx: any, ana: any, session: any) => {
     const lead = await session("Desk lead", await seatOf(ctx, ana, "Desk lead")), t0 = await startOf(ctx, lead);

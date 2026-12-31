@@ -9,6 +9,7 @@ import { Parser, tokenize, inlineRef, isStopExit, mentionsFailure, shapeOf, type
 import { VARIANT_KEYS, applyOverrides, variantEdits, withGuides } from "./variantEdits";
 import { teamFlowFile } from "./teamFlowIndex";
 import { machineSlotProblem } from "../machineSlot.js";
+import { ROUND_SLOT } from "../machineCaps.js";
 
 export type { ReadFile };
 const readDisk: ReadFile = (abs) => (fs.existsSync(abs) && fs.statSync(abs).isFile() ? fs.readFileSync(abs, "utf-8") : null);
@@ -543,6 +544,13 @@ export function validateWorkflow(graph: WorkflowGraph): string[] {
     }
   }
 
+  // A gate writes to its asker (its card sent back, a second visit) and its answerer (each question typed), so a
+  // station whose session gets nothing after its brief can be neither.
+  for (const gate of graph.nodes.values()) for (const role of ["asker", "answerer"] as const) {
+    const named = gate.type === "human" && gate[role] ? graph.nodes.get(gate[role]!) : undefined;
+    if (named?.one_brief) errors.push(`${gate.id} [${role}="${named.id}"]: ${named.id} has one_brief=true, and a gate writes to its ${role} after the brief: name another station, or drop one_brief`);
+  }
+
   // A subagent is a helper its station's session starts, never a step: no route reaches it or leaves it, and it has
   // instructions of its own (the presenter may add none to the base it reads).
   for (const node of graph.nodes.values()) {
@@ -567,7 +575,7 @@ export function validateWorkflow(graph: WorkflowGraph): string[] {
       errors.push(`Command node '${node.id}' has no script attribute`);
     }
     if (node.machine_slot !== undefined) {
-      if (node.type !== "command") errors.push(`${node.id} [machine_slot="${node.machine_slot}"]: only a command station (shape=parallelogram) takes a machine slot`);
+      if (node.type !== "command" && node.type !== "parallel_fanout") errors.push(`${node.id} [machine_slot="${node.machine_slot}"]: only a command station (shape=parallelogram), or a fan-out (shape=component) for its whole round, takes a machine slot`);
       else {
         const problem = machineSlotProblem(node.machine_slot);
         if (problem) errors.push(`${node.id} [machine_slot="${node.machine_slot}"]: ${problem}`);
@@ -576,7 +584,8 @@ export function validateWorkflow(graph: WorkflowGraph): string[] {
     // The name is the incident's key (convex flowStops.ts): one spelling, so two flows naming one breakage meet.
     if (typeof node.shared === "string" && !/^[a-z0-9_]+$/.test(node.shared)) errors.push(`${node.id} [shared="${node.shared}"]: name the breakage in lowercase letters, digits and _ (shared="main_red"), or shared=true for the exit's own id`);
     if (node.resume !== undefined && !node.stop) errors.push(`${node.id} [resume="${node.resume}"]: only a stop exit (stop=) says where a run stopped there resumes`);
-    if (node.no_slot !== undefined && node.machine_slot === undefined) errors.push(`${node.id} [no_slot="${node.no_slot}"]: only a station that takes a machine slot (machine_slot=) can end no_slot`);
+    if (node.no_slot !== undefined && (node.type === "parallel_fanout" || node.machine_slot === ROUND_SLOT)) errors.push(`${node.id} [no_slot="${node.no_slot}"]: a check round waits for its machine slot until it has one, so it never ends no_slot`);
+    else if (node.no_slot !== undefined && node.machine_slot === undefined) errors.push(`${node.id} [no_slot="${node.no_slot}"]: only a station that takes a machine slot (machine_slot=) can end no_slot`);
     if (node.type === "call" && !node.prompt) {
       errors.push(`Call node '${node.id}' has no prompt attribute`);
     }

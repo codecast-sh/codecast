@@ -662,7 +662,8 @@ export async function scanRepo(root: string, opts: { roster: RosterRow[] | null;
   };
   // `only`: the named trees and those nested above or below them, whose verdicts decide whether a named one may go.
   const related = (p: string) => !opts.only || opts.only.some((o) => p === o || p.startsWith(`${o}/`) || o.startsWith(`${p}/`));
-  const entries = parseWorktreeList(await git(root, ["worktree", "list", "--porcelain"])).filter((e) => e.primary || related(e.path));
+  const { listWorktrees } = await import("../workspace/acquireLeftovers.js");
+  const entries = parseWorktreeList(await listWorktrees(root, 120_000)).filter((e) => e.primary || related(e.path));
   const errors: RepoScan["errors"] = [];
   const trees = (await mapLimit(entries, opts.concurrency ?? 4, (e) =>
     scanTree(e, ctx).catch((err) => { errors.push({ path: e.path, error: String(err?.message ?? err).split("\n")[0] }); return null; }),

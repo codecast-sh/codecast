@@ -4,15 +4,16 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import { SidebarNavView, orgRowsActive, type SidebarNavActive } from "./SidebarNav";
 
-// Changes is a per-team opt-in (teams.features.changes): with the flag off
-// the rail has no Changes row at all, and with it on the row sits under Feed.
+// Changes lists every code change and is on every rail, under Feed. The daily
+// edition is the per-team opt-in (teams.features.changes): with the flag off
+// it has no row at all.
 const ACTIVE: SidebarNavActive = {
   tasks: false, docs: false, code: false, files: false, pages: false,
   sessions: false, line: false, triggers: false, org: false, windows: false,
 };
 const shut = { items: [], expanded: false, onToggle: () => {} };
 
-function rail(changesOn: boolean | undefined, active: SidebarNavActive = ACTIVE) {
+function rail(editionOn: boolean | undefined, active: SidebarNavActive = ACTIVE) {
   return renderToStaticMarkup(
     <MemoryRouter>
       <SidebarNavView
@@ -23,18 +24,20 @@ function rail(changesOn: boolean | undefined, active: SidebarNavActive = ACTIVE)
         tasks={shut}
         docs={shut}
         orgOn
-        changesOn={changesOn}
+        editionOn={editionOn}
       />
     </MemoryRouter>,
   );
 }
 
-test("no Changes row unless the active team has the flag on", () => {
-  expect(rail(false)).not.toContain('href="/changes"');
-  expect(rail(undefined)).not.toContain('href="/changes"');
+test("the Changes row is there whatever the team's flags say; the daily edition's only with its flag on", () => {
+  for (const on of [false, undefined, true]) expect(rail(on)).toContain('href="/changes"');
+  expect(rail(false)).not.toContain('href="/edition"');
+  expect(rail(undefined)).not.toContain('href="/edition"');
+  expect(rail(true)).toMatch(/href="\/edition"[^>]*>(?:<[^>]+>)*Daily edition</);
 });
 
-test("with the flag on the Changes row sits right under Feed", () => {
+test("the Changes row sits right under Feed", () => {
   const html = rail(true);
   expect(html).toContain('href="/changes"');
   const feed = html.indexOf("feed-row");
@@ -49,6 +52,9 @@ test("the row reads as active on /changes", () => {
   const on = rail(true, { ...ACTIVE, changes: true });
   const row = (html: string) => html.slice(Math.max(0, html.indexOf('href="/changes"') - 400), html.indexOf('href="/changes"') + 400);
   expect(row(on)).not.toEqual(row(off));
+  const current = (html: string) => [...html.matchAll(/aria-current="page"[^>]*>(?:<[^>]+>)*([^<]+)</g)].map((m) => m[1]);
+  expect(current(on)).toEqual(["Changes"]);
+  expect(current(rail(true, { ...ACTIVE, edition: true }))).toEqual(["Daily edition"]);
 });
 
 test("no Inbox row and no heading over the conversation rows", () => {

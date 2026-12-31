@@ -2,13 +2,13 @@
  * Which of a tree's typecheck projects its changes can reach: the programs
  * `cast check` asks about when no project is named, and the ones
  * `--changed-since` keeps. Read from the program lists tsc's build info
- * records, pooled across the repository's checkouts. Split out of check.ts.
+ * records or a bun run leaves, pooled across the repository's checkouts. Split out of check.ts.
  */
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "./proc.js";
-import { buildInfoPath, gitLines, nearestTsconfig, readBuildInfo, readCheckConfig, resolveProjects, watchDir, type CheckProject } from "./check.js";
+import { buildInfoPath, bunProgramPath, gitLines, nearestTsconfig, readBuildInfo, readCheckConfig, resolveProjects, watchDir, type CheckProject } from "./check.js";
 
 /**
  * Repo-relative paths in a project's program, lowercased, read from
@@ -23,7 +23,7 @@ import { buildInfoPath, gitLines, nearestTsconfig, readBuildInfo, readCheckConfi
 export function programFiles(root: string, project: CheckProject, trees: string[] = [root, ...otherCheckouts(root)]): Set<string> | null {
   const dated = trees.flatMap((tree, i) => {
     try {
-      return [{ tree, i, at: fs.statSync(buildInfoPath(watchDir(tree, project.name))).mtimeMs }];
+      return [{ tree, i, at: newestList(watchDir(tree, project.name)).at }];
     } catch {
       return [];
     }
@@ -64,9 +64,21 @@ export function otherCheckouts(root: string): string[] {
   }
 }
 
+/** The later of a program's two lists, tsc's build info and the one a bun run leaves (checkBun.ts takeProgram); throws when it has neither. */
+function newestList(dir: string): { bun: boolean; at: number } {
+  const [tsc, bun] = [buildInfoPath(dir), bunProgramPath(dir)].map((f) => fs.statSync(f, { throwIfNoEntry: false })?.mtimeMs);
+  if (tsc === undefined && bun === undefined) throw new Error(`no program list in ${dir}`);
+  return { bun: (bun ?? 0) > (tsc ?? 0), at: Math.max(tsc ?? 0, bun ?? 0) };
+}
+
 function builtProgramFiles(root: string, project: CheckProject): Set<string> | null {
   const dir = watchDir(root, project.name);
-  const program = readBuildInfo(dir);
+  let program: { fileNames: unknown[] } | null;
+  try {
+    program = newestList(dir).bun ? JSON.parse(fs.readFileSync(bunProgramPath(dir), "utf-8")) as { fileNames: unknown[] } : readBuildInfo(dir);
+  } catch {
+    return null;
+  }
   if (!program) return null;
   const files = new Set<string>();
   for (const name of program.fileNames) {

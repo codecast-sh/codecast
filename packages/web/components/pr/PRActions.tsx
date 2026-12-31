@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { useAction, useMutation } from "convex/react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { toast } from "sonner";
@@ -34,15 +34,20 @@ import { formatAcceleratorParts, withShortcut } from "../../shortcuts";
 import { ConfirmButton } from "../integrations/parts";
 import { GithubConnectControl } from "../settings/GithubAccess";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
+import { useMergeAccess } from "../../hooks/useMergeAccess";
+import { useMergeCard } from "../../hooks/useMergeCard";
+import { ChangeReads } from "../changes/ChangeReads";
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
-import { prAutoMergeLedger, prMergeLedger, prUpdateBranchLedger } from "../consequential/prLedgers";
 import { CodeMenuItem, CodeShareItems } from "../menus/CodeShareItems";
 import { copyText } from "../../lib/copyText";
-import { sharePageUrl } from "../../lib/utils";
+import { cn, sharePageUrl } from "../../lib/utils";
+import { buttonVariants } from "../ui/button";
 import { useInboxStore } from "../../store/inboxStore";
+import { tActive } from "@codecast/shared/i18n";
 import { deliveredOutcome, describeSendOutcome, failedOutcome, type SendOutcome } from "@codecast/shared/comments";
 import { accentVar } from "../../lib/externalEvents";
-import { mergeStateMeta, notePlace, prStateKey, type CodeCommentRow } from "../../lib/prView";
+import { MERGE_METHODS, mergeReview, mergeStands, type MergeCard, type MergeMethod, type MergePress } from "../../lib/prMerge";
+import { notePlace, prStateKey, type CodeCommentRow } from "../../lib/prView";
 import { prPageHref, toStandaloneHref } from "../../lib/repoView";
 import { useRepoFamily, useRepoLocation } from "../repo/useRepoFamily";
 
@@ -67,10 +72,10 @@ const SUBMIT_LABEL: Record<Verdict, string> = {
   REQUEST_CHANGES: "Request changes",
 };
 
-/** What the server answered, or why it refused, as one toast. */
-function report(result: any, done: string): boolean {
+/** What the server answered, or why it refused, as one toast. `way`: where a refusal leads. */
+function report(result: any, done: string, way?: { label: string; onClick: () => void } | null): boolean {
   if (result?.error) {
-    toast.error(result.error);
+    toast.error(result.error, way ? { action: way } : undefined);
     return false;
   }
   toast.success(done);
@@ -420,19 +425,12 @@ export function ReviewMenu({
   );
 }
 
-type MergeMethod = "squash" | "merge" | "rebase";
-const METHODS: { key: MergeMethod; label: string; hint: string }[] = [
-  { key: "squash", label: "Squash and merge", hint: "One commit on the base branch" },
-  { key: "merge", label: "Merge commit", hint: "Keep every commit, add a merge commit" },
-  { key: "rebase", label: "Rebase and merge", hint: "Replay the commits on the base branch" },
-];
-
 /** Merge: the method is remembered on this device; the branch goes by default.
  *  Every press is pinned to the head on screen, so GitHub refuses it if the
  *  branch moved since (an agent pushing while the person reads). */
-export function MergeMenu({ pr }: { pr: any }) {
+/** `primary`: the page's one filled button, where merging is what its page is waiting for (a change's head). */
+export function MergeMenu({ pr, primary = false }: { pr: any; primary?: boolean }) {
   const merge = useAction(api.prCli.merge);
-  const mergeAccess = useAction(api.prCli.mergeAccess);
   const autoMerge = useAction(api.prCli.autoMerge);
   const updateBranch = useAction(api.prCli.updateBranch);
   // The method and the branch choice follow the person, through the same
@@ -442,37 +440,20 @@ export function MergeMenu({ pr }: { pr: any }) {
   const setMethod = (next: MergeMethod) => useInboxStore.getState().updateClientUI({ pr_merge_method: next });
   const setDeleteBranch = (next: boolean) => useInboxStore.getState().updateClientUI({ pr_delete_branch: next });
   const [busy, setBusy] = useState(false);
-  const [reviewing, setReviewing] = useState<"merge" | "bypass" | "auto" | "update" | null>(null);
+  const [reviewing, setReviewing] = useState<MergePress | null>(null);
 
-  // A pull request the synced state says protection may hold: ask GitHub, as
-  // the account a merge would act as, whether it is held right now and whether
-  // that account may bypass it. Only someone GitHub answers yes for is offered
-  // the bypass. Per viewer and per head, so it is asked here, not stored.
-  const open = prStateKey(pr) === "open";
-  const maybeHeld = open && (pr.mergeable_state === "blocked" || pr.mergeable_state === "behind" || (pr.behind_by ?? 0) > 0);
-  const accessKey = maybeHeld ? `${pr.repository}#${pr.number}@${pr.head_sha ?? ""}` : null;
-  const [access, setAccess] = useState<{ key: string; held: boolean; can_bypass: boolean; merge_state: string; as?: string } | null>(null);
-  useWatchEffect(() => {
-    if (!accessKey) return;
-    let live = true;
-    mergeAccess({ repository: pr.repository, number: pr.number })
-      .then((r: any) => { if (live && r && !r.error) setAccess({ key: accessKey, ...r }); })
-      .catch(() => {});
-    return () => { live = false; };
-  }, [accessKey]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  if (!open) return null;
-  const known = access && access.key === accessKey ? access : null;
-  const state = mergeStateMeta(pr);
-  const blocked = known
-    ? known.held || known.merge_state === "DIRTY"
-    : pr.mergeable === false || pr.mergeable_state === "blocked" || pr.mergeable_state === "dirty";
-  const canBypass = !!known?.held && known.can_bypass;
-  const skips = known?.merge_state === "BEHIND" ? "Up-to-date branch rule" : "Required checks and reviews";
-  const reason = blocked ? state?.label : pr.checks_state === "pending" ? "Checks are still running" : undefined;
-  const behind = pr.mergeable_state === "behind" || (pr.behind_by ?? 0) > 0;
-  const autoOn = !!pr.auto_merge;
-  const methodLabel = METHODS.find((m) => m.key === method)!.label;
+  // Only someone GitHub answers yes for is offered the bypass (hooks/useMergeAccess).
+  const access = useMergeAccess(pr);
+  // The card its run asks a person at holds every merge: the review and a refusal both lead there.
+  const router = useRouter();
+  const { card, reads } = useMergeCard(pr);
+  const waits = useRef(card);
+  waits.current = card;
+  const open = (c: MergeCard) => { setReviewing(null); router.push(c.href); };
+  const way = () => { const c = waits.current; return c && { label: tActive("Open the card"), onClick: () => open(c) }; };
+  if (prStateKey(pr) !== "open") return null;
+  const { blocked, reason, behind, canBypass, auto: autoOn } = mergeStands(pr, access);
+  const methodLabel = MERGE_METHODS.find((m) => m.key === method)!.label;
   const target = { repository: pr.repository, number: pr.number, expected_head_sha: pr.head_sha };
 
   // A merge lands on the base branch and is undone only by a revert: every path to it opens the review first.
@@ -482,7 +463,7 @@ export function MergeMenu({ pr }: { pr: any }) {
     setBusy(true);
     try {
       const result = await fn();
-      report(result, done(result));
+      report(result, done(result), way());
     } catch (e: any) {
       toast.error(e?.message ?? "Refused");
     } finally {
@@ -495,16 +476,8 @@ export function MergeMenu({ pr }: { pr: any }) {
     auto: () => act(() => autoMerge({ ...target, enabled: true, method }), () => "Auto-merge on"),
     update: () => act(() => updateBranch(target), () => `Merged ${pr.base_ref ?? "the base branch"} into ${pr.head_ref ?? "the branch"}`),
   };
-  const mergeFacts = { title: pr.title ?? "", number: pr.number, base: pr.base_ref ?? "the base branch", head: pr.head_ref, headSha: pr.head_sha, method: methodLabel, deleteBranch, files: pr.changed_files, additions: pr.additions, deletions: pr.deletions, checks: pr.checks_state, blockedBy: blocked ? state?.label : undefined };
-  const ledger = {
-    merge: () => prMergeLedger(mergeFacts),
-    bypass: () => prMergeLedger({ ...mergeFacts, bypass: { skips, as: known?.as ?? "you" } }),
-    auto: () => prAutoMergeLedger({ title: pr.title ?? "", number: pr.number, base: pr.base_ref ?? "the base branch", headSha: pr.head_sha, method: methodLabel, checks: pr.checks_state }),
-    update: () => prUpdateBranchLedger({ title: pr.title ?? "", number: pr.number, base: pr.base_ref ?? "the base branch", head: pr.head_ref, headSha: pr.head_sha, behindBy: pr.behind_by }),
-  };
-
   return (
-    <span className="inline-flex items-stretch rounded-full overflow-hidden border" style={{ borderColor: "color-mix(in srgb, var(--sol-violet) 40%, transparent)" }}>
+    <span className={primary ? "inline-flex items-stretch gap-px" : "inline-flex items-stretch rounded-full overflow-hidden border"} style={primary ? undefined : { borderColor: "color-mix(in srgb, var(--sol-violet) 40%, transparent)" }}>
       <button
         type="button"
         disabled={busy || blocked}
@@ -512,20 +485,20 @@ export function MergeMenu({ pr }: { pr: any }) {
         aria-haspopup="dialog"
         data-pr-merge
         title={reason ?? `${methodLabel}${deleteBranch ? ", then delete the branch" : ""}`}
-        className="inline-flex items-center gap-1.5 px-3 py-1 text-[12px] font-medium text-sol-violet hover:bg-sol-violet/10 disabled:opacity-50 transition-colors"
+        className={primary ? cn(buttonVariants({ variant: "primary", size: "sm" }), "gap-1.5 rounded-r-none") : "inline-flex items-center gap-1.5 px-3 py-1 text-[12px] font-medium text-sol-violet hover:bg-sol-violet/10 disabled:opacity-50 transition-colors"}
       >
         <GitMerge className="w-3.5 h-3.5" />
         {busy ? "Working" : "Merge"}
-        {autoOn && <span className="rounded-full bg-sol-violet/15 px-1.5 text-meta" title={`GitHub merges it once checks pass${pr.auto_merge.enabled_by ? `, set by ${pr.auto_merge.enabled_by}` : ""}`}>auto</span>}
+        {autoOn && <span className={primary ? "text-meta opacity-80" : "rounded-full bg-sol-violet/15 px-1.5 text-meta"} title={`GitHub merges it once checks pass${pr.auto_merge.enabled_by ? `, set by ${pr.auto_merge.enabled_by}` : ""}`}>auto</span>}
       </button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <button type="button" className="px-1.5 border-l text-sol-violet hover:bg-sol-violet/10 transition-colors" style={{ borderColor: "color-mix(in srgb, var(--sol-violet) 30%, transparent)" }} aria-label="Merge options">
+          <button type="button" className={primary ? cn(buttonVariants({ variant: "primary", size: "sm" }), "rounded-l-none px-1.5") : "px-1.5 border-l text-sol-violet hover:bg-sol-violet/10 transition-colors"} style={primary ? undefined : { borderColor: "color-mix(in srgb, var(--sol-violet) 30%, transparent)" }} aria-label="Merge options">
             <ChevronDown className="w-3 h-3" />
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-64 bg-sol-bg border-sol-border">
-          {METHODS.map((m) => (
+          {MERGE_METHODS.map((m) => (
             <DropdownMenuItem
               key={m.key}
               className="flex flex-col items-start gap-0 cursor-pointer"
@@ -579,8 +552,9 @@ export function MergeMenu({ pr }: { pr: any }) {
           )}
         </DropdownMenuContent>
       </DropdownMenu>
+      <ChangeReads ids={reads} />
       {reviewing && (
-        <SwitchReview ledger={ledger[reviewing]()} onClose={() => setReviewing(null)} onConfirm={go[reviewing]} />
+        <SwitchReview ledger={mergeReview(reviewing, pr, { method, deleteBranch, access, card, open })} onClose={() => setReviewing(null)} onConfirm={go[reviewing]} />
       )}
     </span>
   );

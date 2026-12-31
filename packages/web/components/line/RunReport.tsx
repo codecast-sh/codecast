@@ -68,17 +68,17 @@ export function StepMark({ state, className }: { state: StepState; className?: s
 
 /** The path a run took, phase by phase: each station's result in one line and
  *  the session that did it; the stations it did not reach fold per phase.
- *  A run with no phases (one group of steps) is just its steps. */
-export function RunPathView({ phases, ended }: { phases: ReportPhase[]; ended: boolean }) {
+ *  A run with no phases (one group of steps) is just its steps. `focus`: the step to look at, by its id. */
+export function RunPathView({ phases, ended, focus }: { phases: ReportPhase[]; ended: boolean; focus?: string | null }) {
   const bare = phases.length === 1 && phases[0].key === "steps";
   return (
     <ol className="space-y-3" data-run-path>
-      {phases.map((p) => <PhaseRow key={p.key} phase={p} ended={ended} bare={bare} />)}
+      {phases.map((p) => <PhaseRow key={p.key} phase={p} ended={ended} bare={bare} focus={focus} />)}
     </ol>
   );
 }
 
-function PhaseRow({ phase, ended, bare }: { phase: ReportPhase; ended: boolean; bare?: boolean }) {
+function PhaseRow({ phase, ended, bare, focus }: { phase: ReportPhase; ended: boolean; bare?: boolean; focus?: string | null }) {
   const [open, setOpen] = useState(false);
   const skipped = phase.steps.length === 0;
   const notReached = ended ? "skipped" : "not reached yet";
@@ -92,7 +92,7 @@ function PhaseRow({ phase, ended, bare }: { phase: ReportPhase; ended: boolean; 
       <div className="min-w-0">
         {skipped && <div className="hidden sm:block text-[12px] text-sol-text-dim/70 pt-0.5">{notReached}</div>}
         <ul className="space-y-1">
-          {phase.steps.map((s, i) => <StepRow key={`${s.id}-${i}`} step={s} />)}
+          {phase.steps.map((s, i) => <StepRow key={`${s.id}-${i}`} step={s} focus={s.id === focus} />)}
         </ul>
         {!skipped && (phase.folded.length > 0 || phase.routine.length > 0) && (
           <>
@@ -113,30 +113,40 @@ function PhaseRow({ phase, ended, bare }: { phase: ReportPhase; ended: boolean; 
 
 const RESULT_TONE: Record<StepState, string> = { failed: "text-sol-red", waiting: "text-sol-yellow", noted: "text-sol-text-muted", nothing: "text-sol-text-muted", unknown: "text-sol-text", done: "text-sol-text", live: "text-sol-text" };
 
-/** One station's result. The station's name sits in a dim fixed column so
- *  results align; the result links to the session that did it, and a note
- *  says why when the result needs it. */
-function StepRow({ step: s }: { step: ReportStep }) {
-  const mark = STEP_MARK[s.state];
-  const Icon = mark.icon;
+/** A result beside its own name: "Review" then "Review approved" says the name twice. */
+const besideName = (label: string, result: string) => {
+  const rest = result.startsWith(`${label} `) ? result.slice(label.length + 1) : "";
+  return rest ? rest[0]!.toUpperCase() + rest.slice(1) : result;
+};
+
+/** One station's result: its name, then what it came to, which links to the session that did it, and a note where the
+ *  result needs one. On a wide page the names keep a column of their own so results align; on a phone they lead the
+ *  line. `focus`: the step to look at. */
+function StepRow({ step: s, focus = false }: { step: ReportStep; focus?: boolean }) {
   const tone = RESULT_TONE[s.state];
+  const said = besideName(s.label, s.result);
   return (
-    <li className="flex items-baseline gap-2 text-[12.5px] min-w-0" data-run-step={s.id} data-step-state={s.state}>
-      <Icon className={cn("w-3.5 h-3.5 shrink-0 self-center", mark.cls)} />
-      {/* Wide enough for a step's whole plain name; a longer one wraps rather than cuts. */}
-      <span className="hidden sm:inline-block w-32 shrink-0 break-words leading-snug text-meta text-sol-text-dim/60" data-step-label>{s.label}</span>
-      {s.href ? (
-        <Link href={s.href} className={cn("group min-w-0 truncate hover:text-sol-blue hover:underline decoration-sol-blue/40 underline-offset-2", tone)} title={s.hrefTitle} data-step-link>
-          {s.result}
-          <ArrowUpRight className="inline w-3 h-3 ml-0.5 -mt-0.5 text-sol-text-dim/60 group-hover:text-sol-blue" />
-        </Link>
-      ) : (
-        <span className={cn("min-w-0 truncate", tone)}>{s.result}</span>
-      )}
-      {s.note && <span className="min-w-0 truncate text-meta text-sol-text-dim" data-step-note>{s.note}</span>}
-      {s.visits && <span className="shrink-0 tabular-nums text-meta text-sol-text-dim" title="Times the run entered this step; the result is the last one's" data-step-visits={s.visits}>{s.visits} visits</span>}
-      {s.asks && <span className="shrink-0 tabular-nums text-meta text-sol-text-dim" title="Times this step asked again in place after its wait ran out; its time counts from the first ask" data-step-asks={s.asks}>asked {s.asks} times</span>}
-      {s.lease && <LeasePlaceText place={s.lease} className="shrink-0 tabular-nums text-meta text-sol-cyan/80" />}
+    <li className="flex items-start gap-2 text-[12.5px] leading-snug min-w-0" data-run-step={s.id} data-step-state={s.state} data-step-focus={focus ? "" : undefined}>
+      <StepMark state={s.state} className="mt-[2px]" />
+      <div className={cn("flex min-w-0 flex-1 flex-wrap gap-x-2 sm:flex-nowrap", focus && "font-medium")}>
+        {/* Wide enough for a step's whole plain name; a longer one wraps rather than cuts. */}
+        <span className={cn("sm:w-32 shrink-0 max-w-full break-words", focus ? "text-sol-text" : "text-sol-text-dim")} data-step-label>{s.label}</span>
+        {/* A step can say a paragraph: it wraps, and past four lines its own page has the rest. */}
+        <div className="min-w-0 break-words line-clamp-4" title={s.result.length > 160 ? s.result : undefined}>
+          {s.href ? (
+            <Link href={s.href} className={cn("group hover:text-sol-blue hover:underline decoration-sol-blue/40 underline-offset-2", tone)} title={s.hrefTitle} data-step-link>
+              {said}
+              <ArrowUpRight className="inline w-3 h-3 ml-0.5 -mt-0.5 text-sol-text-dim/60 group-hover:text-sol-blue" />
+            </Link>
+          ) : (
+            <span className={tone}>{said}</span>
+          )}
+          {s.note && <span className="ml-2 text-meta font-normal text-sol-text-dim" data-step-note>{s.note}</span>}
+          {s.visits && <span className="ml-2 whitespace-nowrap tabular-nums text-meta font-normal text-sol-text-dim" title="Times the run entered this step; the result is the last one's" data-step-visits={s.visits}>{s.visits} visits</span>}
+          {s.asks && <span className="ml-2 whitespace-nowrap tabular-nums text-meta font-normal text-sol-text-dim" title="Times this step asked again in place after its wait ran out; its time counts from the first ask" data-step-asks={s.asks}>asked {s.asks} times</span>}
+          {s.lease && <LeasePlaceText place={s.lease} className="ml-2 whitespace-nowrap tabular-nums text-meta font-normal text-sol-cyan/80" />}
+        </div>
+      </div>
     </li>
   );
 }

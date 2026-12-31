@@ -1,5 +1,5 @@
 import { createContext, useMemo } from "react";
-import { useTrackedStore, sessionsWakeSig, filterInboxScope, resolveInboxArrange, pendingSendIdsOf } from "../store/inboxStore";
+import { useTrackedStore, sessionsWakeSig, filterInboxScope, resolveInboxArrange, pendingSendIdsOf, type SessionDecisionItem } from "../store/inboxStore";
 import { arrangeRows, type InboxArrange } from "../store/inboxArrange";
 import { priorityOrderSig, priorityPlaceReader, sortQueueByPriority } from "../store/priorityOrder";
 import { agentStatusAt } from "../lib/liveness";
@@ -13,6 +13,7 @@ import {
   type QueueItem,
 } from "../lib/decisionQueue";
 import { SYNTHETIC_POLL_OPTION, type PollQuestion } from "../lib/pollPayload";
+import { conversationRows } from "../lib/conversationRows";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 
 // Structural signature for the decision collection: everything the queue
@@ -24,8 +25,14 @@ const decisionsWakeSig = makeCollectionSig<any>(
 
 // listMessages pages newest-first; every other caller works oldest-first.
 // Normalize once here so "the last X" means the same thing in both worlds.
+const chronologicalCache = new WeakMap<any[], any[]>();
 function chronological(messages: any[]): any[] {
-  return [...messages].sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0));
+  let ordered = chronologicalCache.get(messages);
+  if (!ordered) {
+    ordered = [...messages].sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0));
+    chronologicalCache.set(messages, ordered);
+  }
+  return ordered;
 }
 
 /** The last AskUserQuestion tool_use in a conversation that has no result yet. */
@@ -34,7 +41,7 @@ export function openQuestionFromMessages(raw: any[] | undefined): {
   toolUseId: string;
   createdAt: number;
 } | null {
-  if (!raw?.length) return null;
+  if (!raw?.length || !raw.some((m) => m.tool_calls?.some((tc: any) => tc.name === "AskUserQuestion"))) return null;
   const messages = chronological(raw);
   const resultIds = new Set<string>();
   for (const m of messages) {
@@ -245,13 +252,20 @@ export const DecisionStepperContext = createContext<DecisionStepper | null>(null
 // priority card sitting in the session is not one of its asks (THE RULE on
 // isPriorityCard): it lives in its person's queue.
 export const sessionAsk = (d: { conversation_id?: string; priority_card?: unknown }, conversationId: string) => d.conversation_id === conversationId && !isPriorityCard(d);
+const asksByRows = new WeakMap<readonly SessionDecisionItem[], readonly SessionDecisionItem[]>();
+export function sessionAskRows(decisions: Record<string, SessionDecisionItem>, conversationId: string): readonly SessionDecisionItem[] {
+  const rows = conversationRows(decisions, conversationId);
+  let asks = asksByRows.get(rows);
+  if (!asks) { asks = rows.filter(d => !isPriorityCard(d)); asksByRows.set(rows, asks); }
+  return asks;
+}
 export function usePendingDecisionItems(conversationId: string | null | undefined): QueueItem[] {
   const s = useTrackedStore([
     (st: any) => {
       if (!conversationId) return "";
       let sig = "";
-      for (const d of Object.values(st.sessionDecisions) as any[]) {
-        if (sessionAsk(d, conversationId) && d.status === "pending") sig += `${d._id}:${d.created_at}:${d.updated_at ?? 0}|`;
+      for (const d of sessionAskRows(st.sessionDecisions, conversationId)) {
+        if (d.status === "pending") sig += `${d._id}:${d.created_at}:${d.updated_at ?? 0}|`;
       }
       return sig;
     },
@@ -263,8 +277,8 @@ export function usePendingDecisionItems(conversationId: string | null | undefine
   return useMemo(() => {
     if (!conversationId) return [];
     const mine: Record<string, any> = {};
-    for (const d of Object.values(s.sessionDecisions) as any[]) {
-      if (sessionAsk(d, conversationId)) mine[d._id] = d;
+    for (const d of sessionAskRows(s.sessionDecisions, conversationId)) {
+      mine[d._id] = d;
     }
     // A blocking ask parks the session, so it outranks an advisory one that
     // happened to be posted earlier; otherwise oldest first, as in the queue.

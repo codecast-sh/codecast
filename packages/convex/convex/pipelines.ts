@@ -14,6 +14,7 @@ import { normalizeRepository } from "./lib/gitRefs";
 import { deployTeamFor } from "./changesDeploy";
 import { teamKey } from "./deployTargetsCi";
 import { parseOwnerRepo } from "@codecast/shared/contracts";
+import { publishedCommitAt, requirePublishingDevice } from "./lib/targetPublish";
 import { EMPTY_RECENT, recentRefusal } from "@codecast/shared/contracts/pipeline";
 
 /** The most a published pipeline may weigh: well under a document's 1 MiB. */
@@ -72,13 +73,15 @@ export const publish = mutation({
       .withIndex("by_workspace_repository", (q) => q.eq("workspace", workspace).eq("repository", repository))
       .first();
     const device_id = args.device_id ?? undefined;
+    await requirePublishingDevice(ctx, userId, device_id);
     const head_sha = args.head_sha ?? undefined;
+    const head_at = publishedCommitAt(args.head_at, null, now);
     // The newest commit's pipeline stands: a checkout behind it (an old clone, a stale worktree) does not write over it.
-    if (row?.head_at !== undefined && (args.head_at === undefined || args.head_at < row.head_at) && head_sha !== row.head_sha) {
+    if (row?.head_at !== undefined && (head_at === undefined || head_at < row.head_at) && head_sha !== row.head_sha) {
       return { team_id: teamId, repository, changed: false, refused: `the published pipeline is from a newer commit (${String(row.head_sha ?? "").slice(0, 10)})` };
     }
     if (row && row.hash === hash && row.device_id === device_id && row.head_sha === head_sha) return { team_id: teamId, repository, changed: false };
-    const fields = { change: args.change, release: args.release, recent, root, device_id, head_sha, head_at: args.head_at, hash, publisher_user_id: userId, published_at: now, updated_at: now };
+    const fields = { change: args.change, release: args.release, recent, root, device_id, head_sha, head_at, hash, publisher_user_id: userId, published_at: now, updated_at: now };
     if (row) await ctx.db.patch(row._id, fields);
     else await ctx.db.insert("pipelines", { workspace, team_id: teamId, repository, ...fields });
     return { team_id: teamId, repository, changed: true };

@@ -20,6 +20,7 @@ import { DAEMON_WANTED_FILE } from "../systemdDaemonUnit.js";
 import { isLinuxUserName } from "@codecast/shared/contracts/teamHosts";
 import { hostGitScript, knownHostLinesFor } from "../cloud/hostGit.js";
 import { deviceKeyComment } from "../gitIdentity.js";
+import { PORT_BLOCK_EVERYONE, portBlocksStep } from "../portBlock.js";
 
 export { isLinuxUserName };
 
@@ -229,6 +230,7 @@ for l in /usr/local/bin/*; do
 done
 ${bashrcPathScript()}
 ${claudeFirstRunScript()}
+${portBlocksStep(PORT_BLOCK_EVERYONE)}
 echo SHARED-HOST-OK`;
 }
 
@@ -294,6 +296,7 @@ ${accountStep(user, opts.owner)}
 sudo usermod -U -e '' ${user} 2>/dev/null || true
 sudo install -d -m 700 -o ${user} -g ${user} /home/${user}/.codecast
 ${keys}
+${portBlocksStep(user)}
 echo ADD-USER-ROOT-OK`;
 }
 

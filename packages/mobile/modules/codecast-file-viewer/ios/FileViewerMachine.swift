@@ -145,11 +145,15 @@ struct FileViewerMachine {
                 return []
             case .dismissed:
                 return end(.finishClosed)
+            case .cancel:
+                // The card still says "Opening", and iOS can take a second or more to bring the viewer up.
+                return close()
             default:
                 return gone ? close() : []
             }
 
         case .shown:
+            // Not `cancel`: from here on the person closes it, and a card that goes away leaves it open.
             if event == .dismissed { return end(.finishClosed) }
             return gone ? close() : []
 

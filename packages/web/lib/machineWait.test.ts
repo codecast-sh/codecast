@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { notTheMachine } from "../../shared/contracts/__fixtures__/notTheMachine";
-import { keepsPinAt, machineWaitDetail, machineWaitReason, machineWaitsShouldAutoOpen, machineWaitStatusLabel, machineWaitTitle, undeliveredLine, waitingByMachine, waitingFirst } from "./machineWait";
-import { moveTargetsForWait } from "./machineWaitMove";
+import { keepsPinAt, machineLine, machineWaitCause, machineWaitDetail, machineWaitReason, freshMachineWaits, machineWaitStatusLabel, machineWaitTitle, rowBlock, undeliveredLine, waitingByMachine, waitingFirst } from "./machineWait";
+import { moveRefusal, moveTargetsForWait } from "./machineWaitMove";
 import { sessionCardLine } from "./sessionCardLine";
 import { statusFailure, sessionStatusOf } from "./sessionStatus";
 import { threadStateView } from "./threadState";
@@ -35,8 +35,20 @@ describe("a card whose machine does not serve it", () => {
     expect(sessionCardLine({ row: r, status: "needs_you", now: NOW }).reason).toBe("Message not delivered · 2h");
   });
 
+  test("a terminal dialog names its machine, until the next message", () => {
+    const r = row({ dialog_count: 9, dialog_key: "mac:1", dialog_machine: "Studio Mac", awaiting_input: true, person_waiting_since: NOW - 2 * HOUR });
+    expect(machineLine(r, NOW)).toBe("Dialog on Studio Mac");
+    expect(sessionCardLine({ row: r, status: "needs_you", now: NOW }).reason).toBe("Dialog on Studio Mac");
+    expect(machineLine({ ...r, dialog_machine: null }, NOW)).toBe("Dialog open");
+    const recovers = { ...r, pending_api_error: true, pending_api_error_kind: "limit", recovery_until: NOW + HOUR };
+    expect(sessionStatusOf({ row: recovers, placement: placed, now: NOW })).toBe("needs_you");
+    expect(sessionCardLine({ row: recovers, status: "needs_you", now: NOW }).reason).toBe("Dialog on Studio Mac");
+    expect(machineLine({ ...r, message_count: 10, awaiting_input: false }, NOW)).toBe("Message not delivered · 2h");
+  });
+
   test("a row that declared nothing says the same", () => {
     expect(undeliveredLine(row({ thread_state: null, thread_state_status: null }), NOW)).toBe("Message not delivered · 5h");
+    expect(undeliveredLine(row({ thread_state: null, thread_state_status: null, pending_hold_reason: "resuming this session keeps failing" }), NOW)).toBe("Its session won't start · 5h");
   });
 
   test("a message sent a moment ago is on its way", () => {
@@ -70,6 +82,50 @@ describe("a card whose machine does not serve it", () => {
 });
 
 describe("the line for a machine", () => {
+  test("a finished subagent inside its parent's process waits on no machine", () => {
+    const quiet = { has_pending: false, pending_since: null, last_role_is_user: true, thread_state: null, thread_state_status: null, agent_status: null, last_heartbeat: null };
+    const waiting = (over: Record<string, any>) => waitingByMachine([row({ ...quiet, ...over })], new Set(["mac"]), NOW);
+    expect(waiting({ session_id: "0b6e2c1a-uuid", runs_in_parent: false })).toHaveLength(1);
+    expect(waiting({ session_id: "agent-a1b2c3d4e5", runs_in_parent: true })).toEqual([]);
+    expect(waiting({ session_id: "agent-a1b2c3d4e5" })).toEqual([]);
+    // A message somebody queued for it is still undelivered.
+    expect(waiting({ session_id: "agent-a1b2c3d4e5", runs_in_parent: true, has_pending: true, pending_since: NOW - HOUR })).toHaveLength(1);
+  });
+
+  test("a session a person stashed waits on no machine, unless a message is queued for it", () => {
+    const unanswered = { has_pending: false, pending_since: null, last_role_is_user: true, session_id: "0b6e2c1a-uuid", thread_state: null, thread_state_status: null };
+    const waiting = (over: Record<string, any>) => waitingByMachine([row({ ...unanswered, ...over })], new Set(["mac"]), NOW);
+    expect(waiting({})).toHaveLength(1);
+    expect(waiting({ inbox_stashed_at: NOW - HOUR })).toEqual([]);
+    expect(waiting({ inbox_stashed_at: NOW - HOUR, has_pending: true, pending_since: NOW - 30 * MIN })).toHaveLength(1);
+  });
+
+  // Its process ended before its last lines synced, so last_role_is_user stays true (8 of 13 rows on 2026-12-26).
+  test("a session that closed its last turn by its own word waits on no machine", () => {
+    const quiet = { has_pending: false, pending_since: null, last_role_is_user: true, session_id: "0b6e2c1a-uuid", last_turn_at: NOW - 5 * HOUR, thread_state_at: NOW - 5 * HOUR + MIN };
+    const waiting = (over: Record<string, any>) => waitingByMachine([row({ ...quiet, ...over })], new Set(["mac"]), NOW);
+    for (const thread_state_status of ["done", "dormant", "blocked"]) expect(waiting({ thread_state_status })).toEqual([]);
+    // Still mid turn by its own word, pinned before a later turn, or with a message queued: it waits.
+    expect(waiting({ thread_state_status: "working" })).toHaveLength(1);
+    expect(waiting({ thread_state_status: "done", thread_state_at: NOW - 6 * HOUR })).toHaveLength(1);
+    expect(waiting({ thread_state_status: "done", has_pending: true, pending_since: NOW - HOUR })).toHaveLength(1);
+  });
+
+  test("a message sent moments ago is not listed beside one that is stuck", () => {
+    const [wait] = waitingByMachine([row(), row({ _id: "new", pending_since: NOW - MIN })], new Set(["mac"]), NOW);
+    expect(wait.rows.map((r) => r.row._id)).toEqual(["a"]);
+  });
+
+  // The row still stores is_unresponsive: true, as one fetched before the rule did.
+  test("that finished subagent's own card reads done, not failed", () => {
+    const quiet = { is_subagent: true, has_pending: false, pending_since: null, last_role_is_user: true, thread_state: null, thread_state_status: null, agent_status: null, last_heartbeat: null };
+    const inParent = row({ ...quiet, session_id: "agent-ab12", runs_in_parent: true });
+    const ownProcess = row({ ...quiet, session_id: "0b6e2c1a-uuid", runs_in_parent: false });
+    expect(statusFailure(inParent, NOW)).toBeNull();
+    expect(sessionStatusOf({ row: inParent, placement: placed, now: NOW, nested: true })).toBe("done");
+    expect(statusFailure(ownProcess, NOW)).toEqual({ label: "Unresponsive" });
+  });
+
   test("names the machine, how many wait and the longest wait", () => {
     const rows = [row(), row({ _id: "b", pending_since: NOW - HOUR }), row({ _id: "c", has_pending: false })];
     const [wait, ...rest] = waitingByMachine(rows, new Set(["mac"]), NOW);
@@ -78,10 +134,10 @@ describe("the line for a machine", () => {
     expect(machineWaitTitle("Studio Mac")).toBe("Studio Mac isn't responding");
     expect(machineWaitTitle("Studio Mac", "offline")).toBe("Studio Mac is offline");
     expect(machineWaitTitle("Studio Mac", "overloaded")).toBe("Studio Mac is overloaded");
-    expect(machineWaitTitle("Studio Mac", "stalled")).toBe("Studio Mac queue stuck");
+    expect(machineWaitTitle("Studio Mac", "stalled")).toBe("Studio Mac hasn't picked up its messages");
     expect(machineWaitStatusLabel("offline")).toBe("Offline");
     expect(machineWaitStatusLabel("overloaded")).toBe("Overloaded");
-    expect(machineWaitStatusLabel("stalled")).toBe("Queue stuck");
+    expect(machineWaitStatusLabel("stalled")).toBe("Not picked up");
     expect(machineWaitStatusLabel("unreachable")).toBe("Unreachable");
     expect(machineWaitReason(null)).toBe("unreachable");
     expect(machineWaitReason({ online: false })).toBe("offline");
@@ -93,16 +149,16 @@ describe("the line for a machine", () => {
 
   test("auto-open surfaces fresh waits, respects snooze, and leaves multi-day waits behind the pill", () => {
     const wait = (...ages: number[]) => [{ rows: ages.map((age) => ({ row: {}, since: NOW - age })) }];
-    expect(machineWaitsShouldAutoOpen([], 0, NOW)).toBe(false);
+    expect(freshMachineWaits([], 0, NOW)).toHaveLength(0);
     // Fresh wait (< 24h, >= 15m) auto-opens when not snoozed.
-    expect(machineWaitsShouldAutoOpen(wait(2 * HOUR), 0, NOW)).toBe(true);
+    expect(freshMachineWaits(wait(2 * HOUR), 0, NOW)).toHaveLength(1);
     // Multi-day wait stays quietly tucked behind the header pill.
-    expect(machineWaitsShouldAutoOpen(wait(72 * HOUR), 0, NOW)).toBe(false);
+    expect(freshMachineWaits(wait(72 * HOUR), 0, NOW)).toHaveLength(0);
     // Active 24h snooze hides existing waits...
-    expect(machineWaitsShouldAutoOpen(wait(5 * HOUR), NOW - HOUR, NOW)).toBe(false);
+    expect(freshMachineWaits(wait(5 * HOUR), NOW - HOUR, NOW)).toHaveLength(0);
     // ...unless a NEW session started waiting after snooze and stayed stuck >= 15m.
-    expect(machineWaitsShouldAutoOpen(wait(5 * HOUR, 10 * MIN), NOW - HOUR, NOW)).toBe(false);
-    expect(machineWaitsShouldAutoOpen(wait(5 * HOUR, 20 * MIN), NOW - HOUR, NOW)).toBe(true);
+    expect(freshMachineWaits(wait(5 * HOUR, 10 * MIN), NOW - HOUR, NOW)).toHaveLength(0);
+    expect(freshMachineWaits(wait(5 * HOUR, 20 * MIN), NOW - HOUR, NOW)).toHaveLength(1);
   });
 
   test("moveTargetsForWait ranks eligible machines, checks checkout overlap, and never defaults to reserved/CI boxes", () => {
@@ -137,6 +193,15 @@ describe("the line for a machine", () => {
     expect(resReservedOnly.defaultTarget).toBeNull();
     expect(resReservedOnly.options).toHaveLength(1);
     expect(resReservedOnly.options[0].reserved).toBe(true);
+
+    // Remote reserved, line and team workers stay a hand pick in the reserved group, never the default.
+    const worker = (id: string, extra: Record<string, any>) => dev(id, { platform: "linux", is_remote: true, local_project_roots: ["/home/u/repo"], ...extra });
+    const workers = [worker("res-1", { reserved_for: "Union line" }), worker("line-1", { line_host: true }), worker("team-1", { infrastructure: true })];
+    const resWorkers = moveTargetsForWait("main-mac", onlineSessions, [onlineMac, ...workers], [onlineMac, ...workers], "main-mac", NOW, undefined, new Set(["team-1"]));
+    expect(resWorkers.options.map((o) => o.device.device_id).sort()).toEqual(["line-1", "res-1", "team-1"]);
+    expect(resWorkers.options.every((o) => o.reserved)).toBe(true);
+    expect(resWorkers.options.find((o) => o.device.device_id === "line-1")?.movableCount).toBe(1);
+    expect(resWorkers.defaultTarget).toBeNull();
 
     // Stuck or overloaded targets sink below healthy targets and are never auto-selected as defaultTarget.
     const stuckWorker = dev("stuck-worker", { platform: "linux", is_remote: true, online: true, display_name: "Worker A", local_project_roots: ["/home/u/repo"] });
@@ -195,6 +260,46 @@ describe("the line for a machine", () => {
   test("only the viewer's own machines have one", () => {
     expect(waitingByMachine([row({ owner_device_id: "theirs" })], new Set(["mac"]), NOW)).toEqual([]);
   });
+
+  test("a move every online machine refuses says why, never that there is no machine", () => {
+    const device = (id: string, over: Record<string, any> = {}): any => ({ device_id: id, label: id, platform: "darwin", last_seen: NOW, is_remote: false, local_project_roots: [], online: true, ...over });
+    const refusalFor = (session: any, targets: any[]) => moveRefusal(moveTargetsForWait("mac", [session], targets, [device("mac"), ...targets], null, NOW).options);
+    const antigravity = row({ agent_type: "antigravity" });
+    expect(refusalFor(antigravity, [device("laptop"), device("old", { online: false })])).toBe("Only Claude Code sessions can be transferred");
+    expect(refusalFor(row(), [device("laptop")])).toBeNull();
+    expect(refusalFor(antigravity, [])).toBeNull();
+    // Every other machine offline: said of the list, never as "Machine is offline" under the stuck machine's name.
+    expect(refusalFor(antigravity, [device("old", { online: false })])).toBe("No online machine to move to");
+    expect(refusalFor(row(), [device("old", { online: false })])).toBe("No online machine to move to");
+  });
+
+  test("a refusal that opens with a machine's name keeps the name as typed", () => {
+    const device = (id: string, over: Record<string, any> = {}): any => ({ device_id: id, label: id, display_name: id, platform: "darwin", last_seen: NOW, is_remote: false, local_project_roots: [], online: true, ...over });
+    const source = device("main-mac", { online: false });
+    const cloud = device("cloud-1", { platform: "linux", is_remote: true });
+    const { options } = moveTargetsForWait("main-mac", [row({ owner_device_id: "main-mac" })], [cloud], [source, cloud], null, NOW);
+    expect(moveRefusal(options)).toBe("main-mac is offline");
+  });
+
+  test("session errors and empty-queue rows on online machines are not a stuck queue", () => {
+    // Session-level start/resume error (e.g. missing temp folder outside $HOME).
+    const folderErr = "/private/var/folders/x/T/card is outside your home folder, so it can't be copied here.";
+    expect(waitingByMachine([row({ session_error: folderErr })], new Set(["mac"]), NOW)).toEqual([]);
+
+    // A message its daemon holds: the card names the cause.
+    const holdReason = "antigravity is not installed on this machine; start the conversation again to send it";
+    const heldRow = row({ pending_hold_reason: holdReason });
+    expect(statusFailure(heldRow, NOW)).toEqual({
+      label: "Antigravity isn't installed",
+      title: holdReason,
+    });
+
+    // Empty queue (has_pending: false, last_role_is_user: true): NOT a stuck queue when the machine is online,
+    // still counted when the machine is offline.
+    const noQueue = row({ has_pending: false, pending_since: null, last_role_is_user: true, thread_state: null, thread_state_status: null });
+    expect(waitingByMachine([noQueue], new Set(["mac"]), NOW, new Set(["mac"]))).toEqual([]);
+    expect(waitingByMachine([noQueue], new Set(["mac"]), NOW, new Set())).toHaveLength(1);
+  });
 });
 
 describe("a declared block on a row in Needs You", () => {
@@ -208,5 +313,40 @@ describe("a declared block on a row in Needs You", () => {
     expect(threadStateView(blocked, 500, NOW, "working")).toBeNull();
     expect(threadStateView(blocked, 500, NOW)).toBeNull();
     expect(threadStateView({ ...blocked, thread_state_status: "done" }, 500, NOW, "blocked")).toBeNull();
+  });
+});
+
+describe("what the line for a machine says and offers", () => {
+  const NOT_INSTALLED = "antigravity is not installed on this machine; start the conversation again to send it";
+  const held = (over: Record<string, any> = {}) => ({ row: row({ pending_hold_reason: NOT_INSTALLED, ...over }) });
+  const missing = { label: "Antigravity isn't installed", fix: "switch_agent" };
+
+  test("the daemon's own reason names the cause, unless the machine is down", () => {
+    expect(rowBlock(held().row, "stalled")).toMatchObject(missing);
+    expect(rowBlock(held().row, "overloaded")).toMatchObject(missing);
+    expect(rowBlock(held().row, "offline")).toEqual({ label: "Offline", fix: "move" });
+    expect(rowBlock(row(), "stalled")).toEqual({ label: "Not picked up", fix: "restart" });
+  });
+
+  test("one shared cause is the line's; several are counted", () => {
+    expect(machineWaitCause([held(), held()], "stalled")).toEqual({ label: "Antigravity isn't installed", shared: true });
+    expect(machineWaitCause([held(), { row: row() }], "stalled")).toEqual({ label: "2 blocked", shared: false });
+    expect(machineWaitCause([held(), { row: row() }], "offline")).toEqual({ label: "Offline", shared: true });
+  });
+
+  test("a held session is listed while a press ends its hold; one that passes by itself is not, until its machine is down", () => {
+    const here = new Set(["mac"]);
+    const passing = row({ pending_hold_reason: "waiting for the running turn to end" });
+    expect(waitingByMachine([held().row, passing], here, NOW, here).flatMap((w) => w.rows.map((r) => r.row))).toEqual([held().row]);
+    expect(waitingByMachine([passing], here, NOW, new Set())).toHaveLength(1);
+  });
+
+  test("a move every online machine refuses says why, never that there is no machine", () => {
+    const device = (id: string, over: Record<string, any> = {}): any => ({ device_id: id, label: id, platform: "darwin", last_seen: NOW, is_remote: false, local_project_roots: [], online: true, ...over });
+    const refusalFor = (session: any, targets: any[]) => moveRefusal(moveTargetsForWait("mac", [session], targets, [device("mac"), ...targets], null, NOW).options);
+    const antigravity = row({ agent_type: "antigravity" });
+    expect(refusalFor(antigravity, [device("laptop"), device("old", { online: false })])).toBe("Only Claude Code sessions can be transferred");
+    expect(refusalFor(row(), [device("laptop")])).toBeNull();
+    expect(refusalFor(antigravity, [])).toBeNull();
   });
 });

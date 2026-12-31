@@ -1,20 +1,18 @@
 // What the Merge station (mergeStation.ts) holds on this machine while it
-// works: the checkout's merge lock, and a worktree of its own to rebase and
-// deploy from. The lease that orders deploys across machines is the server's
+// works: the checkout's merge lock, and a worktree to rebase and deploy from
+// (landPlace.ts). The lease that orders deploys across machines is the server's
 // (land/repoLease.ts).
 //
 // The lock makes rebase, before-merge deploys and the merge one critical
-// section per checkout: two stations never share a scratch tree's sweep, and
-// never interleave their convex deploys from here. It lives beside convex's
+// section per checkout: two stations never interleave their convex deploys
+// from here. It lives beside convex's
 // own deploy lock, under the repository's common git dir, so every worktree
 // of the checkout shares it.
 
-import type { ChildProcess } from "../proc.js";
-import { watchSteps } from "../land/stepProgress.js";
+import { stepGroups, STOP_GRACE_MS, alive } from "../land/stepGroups.js";
 export type { StepTiming } from "../land/stepProgress.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { randomUUID } from "node:crypto";
 import { defaultExec, sleepSync, type Wait } from "../lineMerge.js";
 import { NoRoomToMake } from "../workspace/materializeSlot.js";
 import { DiskFullError } from "../diskFull.js";
@@ -25,18 +23,9 @@ import { DiskFullError } from "../diskFull.js";
 export type ScratchTree = { path: string; setup: (again?: boolean) => Promise<void>; release: () => Promise<void> };
 
 const LOCK_POLL_MS = 2000;
-const SCRATCH_PREFIX = "merge-scratch-";
-/** Older than any Merge station may run (change.cast gives it 3600s, and a deploy it started may outlive it): a
- *  scratch tree this old has no step running in it, so the sweep may remove it. */
-export const SCRATCH_STALE_MS = 3 * 3_600_000;
-/** How long a step gets to stop after SIGTERM before its tree is left for the sweep instead. */
-const STOP_GRACE_MS = 60_000;
 /** How many times a tree is asked for, and the pause between tries. */
 const TREE_ATTEMPTS = 3;
 const TREE_RETRY_MS = 10_000;
-
-// EPERM: the process lives but belongs to someone else; only "no such process" is dead.
-const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (err: any) { return err?.code === "EPERM"; } };
 
 const commonDir = (cwd: string) => defaultExec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd).stdout.trim() || path.join(cwd, ".git");
 
@@ -48,7 +37,7 @@ export function mainCheckout(cwd: string): string {
 }
 
 /** When a process started, as `ps` says it: with its pid, the identity a reused pid cannot fake. Empty when unknown. */
-function startedAt(pid: number): string {
+export function startedAt(pid: number): string {
   return defaultExec("ps", ["-o", "lstart=", "-p", String(pid)], "/").stdout.trim().replace(/\s+/g, " ");
 }
 
@@ -111,54 +100,8 @@ export async function takeMergeLock(cwd: string, log: (line: string) => void): P
   return release;
 }
 
-/** Release the scratch trees stations left behind (killed before their cleanup ran): only workspaces marked as the
- *  Merge station's own, older than any station runs, whose maker is gone. A workspace merely named like one is a
- *  person's and stays. Called under the merge lock, and by a deploy step before it takes a tree: a tree it removes has
- *  no live maker, and a release another sweep already made fails here quietly. */
-export async function sweepScratchTrees(repo: string, now = Date.now()): Promise<void> {
-  const { listStates } = await import("../workspace/contract.js");
-  const { releaseWorkspace } = await import("../workspace/lifecycle.js");
-  for (const s of listStates(repo)) {
-    const p = s.purpose;
-    if (p?.kind !== "merge-scratch" || !s.name.startsWith(SCRATCH_PREFIX) || now - p.started_at < SCRATCH_STALE_MS || alive(p.pid)) continue;
-    await releaseWorkspace(repo, s.name).catch(() => {});
-    if (s.branch === `codecast/${s.name}`) defaultExec("git", ["branch", "-D", s.branch], repo);
-  }
-}
-
-/** The steps running now, each in a process group of its own (runShell's onChild). */
-const running = new Set<ChildProcess>();
-
-export function trackStep(child: ChildProcess): void {
-  running.add(child);
-  child.once("close", () => running.delete(child));
-}
-
-/** Stop every running step's whole process group with SIGTERM (deploy.sh's launchd job boots itself out on it), or
- *  `signal`, and wait until each group is gone. False when one is still running after the grace: its tree must stay. */
-/** A station's watch over its steps under the lease: a step's progress rides the lease's renewals, and one stalled past
- *  the bound is stopped (killed if it ignores SIGTERM) before the lease goes to the line (a deploy.sh sat 48 minutes
- *  idle on 2026-12-14); a lease lost any other way stops the running step too. */
-export const watchStationSteps = (dir: string) => watchSteps(dir, trackStep, () => stopSteps().then((ok) => ok || stopSteps(undefined, "SIGKILL")));
-
-export async function stopSteps(graceMs = STOP_GRACE_MS, signal: NodeJS.Signals = "SIGTERM"): Promise<boolean> {
-  const live = [...running].filter((c) => c.exitCode === null && c.signalCode === null && c.pid);
-  for (const c of live) { try { process.kill(-c.pid!, signal); } catch {} }
-  const until = Date.now() + graceMs;
-  const ended = await Promise.all(live.map((c) => new Promise<boolean>((resolve) => {
-    if (c.exitCode !== null || c.signalCode !== null) return resolve(true);
-    const timer = setTimeout(() => resolve(false), graceMs);
-    c.once("close", () => { clearTimeout(timer); resolve(true); });
-  })));
-  if (!ended.every(Boolean)) return false;
-  // `close` says only that nothing writes to the step's output any more: a member writing elsewhere may still run,
-  // and one that has exited stays in the group until whatever adopted it reaps it.
-  while (live.some((c) => alive(-c.pid!))) {
-    if (Date.now() >= until) return false;
-    await new Promise((res) => setTimeout(res, 20));
-  }
-  return true;
-}
+// A station's signal handlers and its lease watcher stop the same steps.
+export const { trackStep, stopSteps, watch: watchStationSteps } = stepGroups();
 
 /** The sha the merge landed as, once it has (merge.json is written first): a station stopped after that point still
  *  merged, and says so with exit 0, so the graph does not call a merged change "not merged". */
@@ -180,8 +123,8 @@ export function noteRestoring(what: string | null): void { restoring = what; }
 let exitHold: Promise<unknown> = Promise.resolve();
 export function holdExit(work: Promise<unknown>): void { exitHold = Promise.all([exitHold, work.catch(() => {})]); }
 
-/** On SIGTERM or SIGINT: stop the running step, then release the tree; a step that will not stop leaves its tree to
- *  the age-based sweep. Returns whether the tree was released. */
+/** On SIGTERM or SIGINT: stop the running step, then release the tree; a step that will not stop leaves its tree as
+ *  it is. Returns whether the tree was released. */
 export async function shutDown(release: () => Promise<void>, graceMs = STOP_GRACE_MS): Promise<boolean> {
   if (!(await stopSteps(graceMs))) return false;
   await release();
@@ -207,24 +150,26 @@ export async function treeWithRetries(make: () => Promise<ScratchTree>, why: str
   }
 }
 
-/** A worktree acquired the way a run's is (`cast ws`), marked as the station's own, without its setup until `setup`
- *  asks for it. Released on SIGTERM or SIGINT once its step has stopped; a SIGKILL leaves it to the sweep. The Merge
- *  station's trees. */
-export async function acquiredTree(repo: string, at: string): Promise<ScratchTree> {
-  const { acquireWorkspace, healWorkspace, releaseWorkspace } = await import("../workspace/lifecycle.js");
-  const name = `${SCRATCH_PREFIX}${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
-  const branch = `codecast/${name}`;
-  const purpose = { kind: "merge-scratch" as const, pid: process.pid, started_at: Date.now() };
-  const { workspace } = await acquireWorkspace(repo, name, { branch, startPoint: at, purpose, noPorts: true, skipHooks: true, skipSetup: true, despiteDiskHold: true });
-  let released = false;
-  const release = async () => {
-    if (released) return;
-    released = true;
-    treeExits--;
-    for (const sig of ["SIGTERM", "SIGINT"] as const) process.off(sig, onSignal);
-    await releaseWorkspace(repo, name).catch(() => {});
-    defaultExec("git", ["branch", "-D", branch], repo);
-  };
+/**
+ * The tree to go on in after a step was killed from outside (a host's memory guard). What the step started can outlive
+ * its shell, and beside it a second deploy would write to production; and its tree holds whatever it half wrote, which
+ * a second run would deploy as if CI had passed it. So once nothing of the step's process group is left, the tree
+ * `make` gives is set up and the old one is put back and released. "running": something is still there after `drainMs`.
+ */
+export async function treeAfterKill(old: ScratchTree, make: () => Promise<ScratchTree | { error: string }>, drainMs = STOP_GRACE_MS): Promise<ScratchTree | { error: string } | "running"> {
+  if (!(await stopSteps(drainMs))) return "running";
+  const fresh = await make();
+  if ("error" in fresh) return fresh;
+  // The landing's own tree: put back, or the release keeps a changed one as somebody's work.
+  defaultExec("git", ["reset", "-q", "--hard"], old.path);
+  defaultExec("git", ["clean", "-fdq"], old.path);
+  await old.release();
+  return fresh;
+}
+
+/** Until the returned off, SIGTERM or SIGINT stops the running step, releases the tree with `release` and ends the
+ *  process: exit 0 naming the sha once merged, else 128 + the signal. A SIGKILL leaves the tree as it is. */
+export function releaseOnSignal(release: () => Promise<void>): () => void {
   function onSignal(sig: NodeJS.Signals) {
     if (restoring) console.log(`stopped while ${restoring}: production may run a backend the default branch lacks until the next merge or deploy`);
     void shutDown(release).finally(() => exitHold).finally(() => {
@@ -234,10 +179,11 @@ export async function acquiredTree(repo: string, at: string): Promise<ScratchTre
   }
   for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, onSignal);
   treeExits++;
-  let setUp = false;
-  return {
-    path: workspace.path,
-    setup: async (again = false) => { if (!setUp || again) { await healWorkspace(repo, name); setUp = true; } },
-    release,
+  let on = true;
+  return () => {
+    if (!on) return;
+    on = false;
+    treeExits--;
+    for (const sig of ["SIGTERM", "SIGINT"] as const) process.off(sig, onSignal);
   };
 }

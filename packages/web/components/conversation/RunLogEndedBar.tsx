@@ -8,6 +8,7 @@
 import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
+import { EntityIdPill } from "../EntityIdPill";
 import { RunOutcomeText } from "../line/RunReport";
 import { useRunWorkflow } from "../../hooks/useSyncWorkflows";
 import { decisionHref, runHref } from "../../lib/decisionLinks";
@@ -55,6 +56,7 @@ export function RunLogEndedBar({ run }: { run: ReportRun & { gate_decision_id?: 
         <RunOutcomeText run={run} graph={workflow} />
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        {run.change_short_id && <EntityIdPill type="change" shortId={run.change_short_id} />}
         <Link href={runHref(run._id)} className={chip}>Open the run<ArrowUpRight className="h-3 w-3" /></Link>
         {run.task_id && <Link href={lineRefHref(run._id)} className={chip} title="Play this run through its line, step by step">Replay<ArrowUpRight className="h-3 w-3" /></Link>}
         {decisions.map((d) => (

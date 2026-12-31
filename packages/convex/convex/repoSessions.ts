@@ -17,6 +17,7 @@ import { internalQuery, query } from "./functions";
 import { Doc, Id } from "./_generated/dataModel";
 import { requireUser } from "./lib/auth";
 import { canAccessConversation } from "./lib/access";
+import { PAGE_BYTES, finderWithin } from "./lib/commitRows";
 import { normalizeRepository } from "./lib/gitRefs";
 import { repositoryFromRemote, SESSION_ACTIVITY_FRESH_MS } from "@codecast/shared/contracts";
 import { pathInRepository } from "@codecast/shared/search";
@@ -339,12 +340,10 @@ export const publicCommitSessions = internalQuery({
     const conversations = new Map<string, Doc<"conversations"> | null>();
     const now = Date.now();
     const by_sha: Record<string, SessionRefForReader> = {};
+    const findCommit = finderWithin(PAGE_BYTES);
     for (const sha of args.shas.slice(0, 100)) {
-      const rows: Doc<"commits">[] = await ctx.db
-        .query("commits")
-        .withIndex("by_sha", (q: any) => q.eq("sha", sha))
-        .collect();
-      const row = rows.find((r) => r.conversation_id && normalizeRepository(r.repository) === repo);
+      const rows: AsyncIterable<Doc<"commits">> = ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", sha));
+      const row = await findCommit(rows, (r) => !!r.conversation_id && !!r.repository && normalizeRepository(r.repository) === repo);
       if (!row?.conversation_id) continue;
       const key = row.conversation_id.toString();
       if (!conversations.has(key)) conversations.set(key, await ctx.db.get(row.conversation_id));

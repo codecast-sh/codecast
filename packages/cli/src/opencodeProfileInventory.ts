@@ -21,6 +21,7 @@ import {
 import { opencodeProfilesRoot } from "./opencodeProfileEnv.js";
 import { opencodeProfileRunModels } from "./opencodeProfileModels.js";
 import { createInventoryReporter } from "./profileShared.js";
+import { wholeHostHeld } from "./workspace/treePolicy.js";
 
 const MAX_CONFIG_BYTES = 256 * 1024;
 const CONFIG_FILES = ["opencode.json", "opencode.jsonc"];
@@ -116,6 +117,10 @@ export async function collectOpencodeProfiles(): Promise<OpencodeProfile[]> {
   return profiles;
 }
 
+/** What a beat carries. `models_short` names the profiles that list only what their config names, because the machine is
+ *  held and this daemon has not run `opencode models` since it started: the server keeps the models it knew of those. */
+export type OpencodeProfileReport = DeviceOpencodeProfileInventory & { models_short?: string[] };
+
 export function hashOpencodeProfiles(profiles: OpencodeProfile[]): string {
   return crypto.createHash("sha1").update(JSON.stringify(profiles)).digest("hex").slice(0, 16);
 }
@@ -137,12 +142,18 @@ async function tellProfileStores(ids: string[]): Promise<void> {
 }
 
 /** An empty report is meaningful: it clears profiles removed since the last beat. */
-export async function collectOpencodeProfileInventory(): Promise<DeviceOpencodeProfileInventory> {
+export async function collectOpencodeProfileInventory(): Promise<OpencodeProfileReport> {
   const profiles = await collectOpencodeProfiles();
   await tellProfileStores(profiles.map((p) => p.id));
+  const unasked = profiles.map((p) => p.id).filter((id) => !opencodeProfileRunModels(id));
+  const short = unasked.length && wholeHostHeld() ? unasked : [];
   // can_launch: this daemon starts sessions under these profiles (opencodeProfileLaunch.ts).
   // live_profile: it reads the session's profile from the server at a launch and honors the one a resume carries.
-  return { hash: hashOpencodeProfiles(profiles), collected_at: Date.now(), profiles, can_launch: true, live_profile: true };
+  // The hash differs while lists are short, so the full ones are sent once the hold is over even when they read the same.
+  return {
+    hash: hashOpencodeProfiles(profiles) + (short.length ? `-short-${short.join(",")}` : ""),
+    collected_at: Date.now(), profiles, can_launch: true, live_profile: true, ...(short.length ? { models_short: short } : {}),
+  };
 }
 
 /** Starts a model refresh in the background for these profiles (opencodeProfileModels.ts, loaded only when there are
@@ -161,11 +172,11 @@ const reporter = createInventoryReporter(async () => {
 let sentProfileCount: number | null = null;
 
 export const ensureOpencodeProfileInventoryFresh = (): Promise<void> => reporter.ensureFresh();
-export const pendingOpencodeProfileInventoryPayload = (): DeviceOpencodeProfileInventory | undefined => {
+export const pendingOpencodeProfileInventoryPayload = (): OpencodeProfileReport | undefined => {
   const pending = reporter.pending();
   return pending && pending.profiles.length === 0 && sentProfileCount === 0 ? undefined : pending;
 };
-export const currentOpencodeProfileInventory = (): DeviceOpencodeProfileInventory | undefined => reporter.current();
+export const currentOpencodeProfileInventory = (): OpencodeProfileReport | undefined => reporter.current();
 export const markOpencodeProfileInventorySent = (sent: DeviceOpencodeProfileInventory): void => {
   sentProfileCount = sent.profiles.length;
   reporter.markSent(sent.hash);
@@ -178,7 +189,7 @@ export const resetOpencodeProfileInventoryForTests = (): void => {
 
 /** One heartbeat's share of the report: refresh in the background, take what is
  *  pending, and mark it sent once the beat is accepted. */
-export function opencodeProfileBeat(): { payload: DeviceOpencodeProfileInventory | undefined; markSent(): void } {
+export function opencodeProfileBeat(): { payload: OpencodeProfileReport | undefined; markSent(): void } {
   void ensureOpencodeProfileInventoryFresh();
   const payload = pendingOpencodeProfileInventoryPayload();
   return { payload, markSent: () => { if (payload) markOpencodeProfileInventorySent(payload); } };

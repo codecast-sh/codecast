@@ -6,6 +6,7 @@
 // is used, the workbook as a whole has a budget of cells and characters, and
 // only links to http(s) and mailto addresses are kept.
 import { formatDate, formatDateCopy, formatSystemShortDate, formatValue, formatWithCode, parseRectA1, readerLocale, type CellStyle, type ImpliedFormat } from "@codecast/shared/artifacts/sheets";
+import { safeLink } from "../filePreview/safeLink";
 import { attr, cellsOf, LIMIT, openWorkbook, readFrozen, readWidths, textOf, unescape, unescapeUpTo, type CellKind, type Styles, type ZipLimits } from "./importFile";
 
 /** What a preview keeps. Past a cap the rest is counted, not kept. */
@@ -46,13 +47,6 @@ export type PreviewTable = {
 };
 
 export type PreviewWorkbook = { tables: PreviewTable[]; omittedSheets: number };
-
-/** Whether a link a file carries is one a person may be sent to: a web page or a mail address. */
-export function safeLink(href: string | undefined): string | undefined {
-  if (!href) return undefined;
-  const t = href.trim();
-  return /^(https?:\/\/|mailto:)/i.test(t) && !/[\u0000-\u001f\s]/.test(t) ? t : undefined;
-}
 
 const DAY_1904_OFFSET = 1462;
 /** The day after 31 December 9999, the last one Excel has. */

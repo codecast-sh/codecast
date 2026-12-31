@@ -40,7 +40,7 @@ export type IngestResult = {
   messageTitles?: Array<string | null>;
   handoffParents?: Array<string | null>;
   metadata: {
-    slug?: string; parentUuid?: string; cwd?: string; cliFlags?: string | null;
+    slug?: string; parentUuid?: string; cwd?: string; /** Every folder the lines of this read name as the session's own (Claude, Codex). */ cwds?: string[]; cliFlags?: string | null;
     summaryTitle?: string; headMessages?: ParsedMessage[];
     teamInfo?: { teamName: string; agentName: string };
     planTools?: { name: string; input: Record<string, any>; occurrence: string; /** The tool call's own id: the same in every copy of the transcript. */ toolUseId?: string; /** When the call was made (ms), from the transcript entry. */ at?: number }[];
@@ -56,7 +56,9 @@ export type IngestResult = {
     forkOf?: string; forkAtUuid?: string;
     /** A cloud agent archived on the provider's site (its mirror's meta.json); absent when the provider cannot tell. */
     cloudArchived?: boolean;
-    sessionExists?: boolean; internal?: boolean; turn?: 'active' | 'idle' | 'unknown';
+    sessionExists?: boolean; internal?: boolean;
+    /** An opencode session's table set: the daemon's synced count belongs to the generation its messages came from. */
+    storeSource?: 'v1' | 'v2' | 'both'; turn?: 'active' | 'idle' | 'unknown';
     permissionPrompt?: PermissionPrompt | null;
     warnings: string[];
   };

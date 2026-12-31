@@ -48,6 +48,7 @@ const REJECTED_BEAT_MS = 5 * 60_000;
 export const LANE_COMMANDS = new Set([
   "version", "start_session", "resume_session", "fork_session", "kill_session", "send_keys", "set_permission_mode",
   "escape", "rewind", "rewind_files", "hibernate_session", "retire_on_live", "switch_claude_backend", "quiesce_session", "release_session",
+  "drop_start",
 ]);
 
 const laneConfigs = new WeakMap<object, string>();

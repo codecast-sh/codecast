@@ -62,6 +62,15 @@ describe("a version goes with its tool call and the time of the call", () => {
     for (const field of ["source_file", "tool_use_id", "called_at"]) expect(keyless).not.toHaveProperty(field);
   });
 
+  test("a secret in the plan is taken out before the text is sent, with a key and without", () => {
+    const token = ["ghp", "0123456789abcdefghijklmnopqrstuvwxyz"].join("_");
+    const p = { sessionId: "s", planContent: `# One\nuse ${token}`, sourceFile: "exitplan/c1/" };
+    for (const args of [planCreateArgs(p), planCreateArgs({ ...p, sourceFile: undefined })]) {
+      expect(args.content).toContain("# One");
+      expect(args.content).not.toContain(token);
+    }
+  });
+
   test("the answer gives the plan's short id, an update's too, and a removed plan stops the save", () => {
     const seen: string[] = [];
     expect(planAnswerOf({ id: "d1", plan_short_id: "pl-1" }, (id) => seen.push(id))).toBe("pl-1");

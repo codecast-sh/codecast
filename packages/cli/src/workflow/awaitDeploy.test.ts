@@ -105,7 +105,7 @@ describe("targetState", () => {
 });
 
 // Every policy side by side: a release pair ordered by after, a CLI release with a CI gate and its own deadline, a
-// push target, an auto one, a press one, the line's role-triggered one and one no file touches.
+// push target, an auto one, a press one, the line profile's own and one no file touches.
 const declared = parseDeployTargets({
   target: [
     { name: "mobile", run: "ota.sh $sha", policy: "release", after: "backend", when: "app/**" },
@@ -119,15 +119,15 @@ const declared = parseDeployTargets({
   ],
 }, []);
 const files = ["app/a.tsx", "api/b.ts", "cli/c.ts", "web/d.tsx", "worker/e.ts", "desktop/f.ts", "prod/g.ts"];
-const held = lineHeld({ target: "production", trigger: "role", role: "release", command: "prod.sh" });
+const held = lineHeld({ target: "production", trigger: "person", command: "prod.sh" });
 
 describe("deployDuties", () => {
-  test("sends release targets, waits on every other touched target, and never sends press or role-triggered ones", () => {
+  test("sends release targets, waits on every other touched target, and never sends press ones or the line profile's own", () => {
     const { duties, left } = deployDuties(declared, files, { held });
     expect(duties.map((d) => [d.target, d.action, d.how, d.by ?? null, d.deadlineMs / 60_000])).toEqual([
       ["backend", "send", "release", null, 60], ["mobile", "send", "release", null, 60], ["cli", "send", "release", null, 45], ["web", "wait", "push", null, 30], ["worker", "wait", "auto", null, 30],
-      // A person or a role sends these: the run waits a day for them, and Live means they carry the change too.
-      ["desktop", "wait", "others", "a person", 24 * 60], ["production", "wait", "others", "@release", 24 * 60],
+      // A person sends these: the run waits a day for them, and Live means they carry the change too.
+      ["desktop", "wait", "others", "a person", 24 * 60], ["production", "wait", "others", "a person", 24 * 60],
     ]);
     expect(duties.find((d) => d.target === "mobile")!.after).toEqual(["backend"]);
     expect(duties.filter((d) => d.ci).map((d) => d.target)).toEqual(["cli", "worker"]);
@@ -210,7 +210,7 @@ const RED: MainCi = { state: "failed", red: ["test-cli"] };
 const RUNNING: MainCi = { state: "running", red: [] };
 const GREEN: MainCi = { state: "passed", red: [] };
 
-// The release, push and auto targets; the waits on press and role targets have tests of their own.
+// The release, push and auto targets; the waits on targets a person sends have tests of their own.
 const plan = deployDuties(declared, files.filter((f) => !/^(desktop|prod)\//.test(f)), { held });
 
 describe("awaitDeploy", () => {
@@ -220,7 +220,7 @@ describe("awaitDeploy", () => {
     expect(await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["web/d.tsx"], { except: ["web"] }), intervalMs: MIN }, f.io)).toEqual({ code: 0, line: "1a2b3c4 is on main; nothing this run deploys ships its files. web is held back." });
   });
 
-  // The run only waits on what a person or a role sends: Live means every touched target carries the change.
+  // The run only waits on what a person sends: Live means every touched target carries the change.
   test("a press target and the line profile's own are waited on for a day, never sent, and live counts them", async () => {
     const f = fake((tick) => [
       { name: "desktop", history: tick >= 2 ? [dp("dp-6", "live")] : [] },
@@ -228,8 +228,8 @@ describe("awaitDeploy", () => {
     ]);
     const r = await awaitDeploy({ sha: SHA, base: "main", plan: deployDuties(declared, ["desktop/f.ts", "prod/g.ts"], { held }), intervalMs: MIN }, f.io);
     expect(f.sends).toEqual([]);
-    expect(f.lines[0]).toBe("desktop: waiting for a person to send it (0m of 24h); production: waiting for @release to send it (0m of 24h)");
-    expect(f.lines).toContain("desktop: live in dp-6; production: waiting for @release to send it (119m of 24h)");
+    expect(f.lines[0]).toBe("desktop: waiting for a person to send it (0m of 24h); production: waiting for a person to send it (0m of 24h)");
+    expect(f.lines).toContain("desktop: live in dp-6; production: waiting for a person to send it (119m of 24h)");
     expect(r).toEqual({ code: 0, line: "Live: 1a2b3c4 on desktop dp-6, production dp-7." });
   });
 

@@ -30,6 +30,18 @@
   #tab[data-role="lent"] .badge { background: #1a73e8; }
   #tab[data-role="agent"] .badge { background: var(--coral); }
   #tab .name { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; font-size: 12px; color: var(--muted); }
+  #tab .session { display: grid; gap: 4px; width: 100%; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg-alt); text-align: left; }
+  #tab .session[hidden] { display: none; }
+  #tab .session:disabled { cursor: default; opacity: 1; }
+  #tab .session:disabled:hover { border-color: var(--line); }
+  #tab .session-top { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
+  #tab .session-title { flex: 1; min-width: 0; font-size: 11.5px; font-weight: 600; line-height: 1.35; color: var(--text); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+  #tab .session-arrow { flex: none; color: var(--muted); font-size: 11px; line-height: 1.35; }
+  #tab .session:not(:disabled):hover .session-arrow { color: var(--coral); }
+  #tab .session-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 10px; color: var(--muted); }
+  #tab .session-meta[hidden] { display: none; }
+  #tab .session-role { padding: 0.5px 5px; border-radius: 4px; color: var(--text); background: color-mix(in srgb, #2aa198 14%, transparent); border: 1px solid color-mix(in srgb, #2aa198 36%, transparent); font-weight: 600; }
+  #tab .session-role[hidden], #tab .session-task[hidden], #tab .session-id[hidden], #tab .session-arrow[hidden] { display: none; }
   #tab .ask { margin: 0; font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
   #tab .ask:empty { display: none; }
   #tab .actions { display: flex; gap: 0.5rem; }
@@ -49,6 +61,10 @@
   </header>
   <section id="tab" hidden aria-live="polite">
     <div class="head"><span class="badge" data-badge></span><span class="name" data-name></span></div>
+    <button id="session" class="session" type="button" hidden>
+      <span class="session-top"><span class="session-title" data-session-title></span><span class="session-arrow" data-session-arrow>↗</span></span>
+      <span class="session-meta" data-session-meta hidden><span class="session-role" data-session-role hidden></span><span class="session-task" data-session-task hidden></span><span class="session-id" data-session-id hidden></span></span>
+    </button>
     <p class="ask" data-ask></p>
     <div class="actions">
       <button id="primary" class="primary" type="button"></button>

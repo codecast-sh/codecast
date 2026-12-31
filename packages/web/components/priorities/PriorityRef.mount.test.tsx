@@ -500,6 +500,9 @@ test("a priority its session runs: Go to orchestrator session under the goal ope
 
 test("the page's strip, with no typing yet, is its baseline: no counts, no hover cards", async () => {
   delete answers["priorities:history"];
+  // Nothing held from the pages the tests above drew.
+  useInboxStore.getState().bumpSyncLogFloorEpoch();
+  useInboxStore.setState({ queryAnswers: {} } as any);
   const page = await inRouter(<PriorityPage id="pri-60" />, "/priorities/pri-60");
   try {
     await page.waitFor(() => !!page.container.querySelector("[data-ten-days] [data-day-strip]"));

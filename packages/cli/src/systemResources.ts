@@ -1,14 +1,15 @@
 import os from "node:os";
+import { allowPushChecks } from "./pushCheck.js";
 import { resourceProbe } from "./resourceProbe.js";
 import { envSessionLookup, type EnvSession } from "./processEnv.js";
 import { annotateLocalData } from "./localData.js";
 import { applyBackground } from "./backgroundPriority.js";
-import { poolStatus } from "./sim/pool.js";
 import fs from "node:fs/promises";
 import { execFileAsync } from "./proc.js";
+import { diskSpace } from "./diskFull.js";
 import type { ProcessInfo } from "./resourceMonitor.js";
 import type { SyncService } from "./syncService.js";
-import { waitingJobs, writeRanks } from "./checkCapacity.js";
+import { waitingJobs, writeRanks } from "./checkPlaces.js";
 import { RESOURCE_PROCESS_LIMIT, type MachineResourceSnapshot, type ResourceGroup, type ResourceKind, type ResourceProcess } from "@codecast/shared/contracts";
 
 export function resourceKind(command: string): ResourceKind {
@@ -74,10 +75,11 @@ export function processesStartedOutside(snapshot: Map<number, ProcessInfo>, sess
 }
 
 /** Who holds each pool simulator, read from the pool's locks; empty where there is no pool. */
-function simulatorHolders(): (udid: string) => string | undefined {
+async function simulatorHolders(snapshot: Map<number, ProcessInfo> | undefined): Promise<(udid: string) => string | undefined> {
+  if (!snapshot || ![...snapshot.values()].some((p) => simulatorUdid(p.command))) return () => undefined;
   const held = new Map<string, string>();
   try {
-    for (const e of poolStatus()) if (e.state === "held" && e.session) held.set(e.udid.toUpperCase(), e.session);
+    for (const e of (await import("./sim/pool.js")).poolStatus()) if (e.state === "held" && e.session) held.set(e.udid.toUpperCase(), e.session);
   } catch {}
   return (udid) => held.get(udid.toUpperCase());
 }
@@ -312,14 +314,15 @@ export async function collectMachineResources(deviceId: string, snapshot: Map<nu
   const ioAt = Date.now();
   const rates = previousIo ? ioRates(previousIo.counters, counters, ioAt - previousIo.at) : {};
   previousIo = { at: ioAt, counters };
+  const disk = diskSpace(os.homedir());
   return {
     version: 1, deviceId, platform: process.platform,
     sample: {
       ...memory,
       load1: os.loadavg()[0], logicalCpus: os.cpus().length, ...(snapshot ? { processCount: snapshot.size } : {}),
-      ...(cpu === undefined ? {} : { cpuPercent: cpu }), ...rates,
+      ...(cpu === undefined ? {} : { cpuPercent: cpu }), ...rates, ...(disk ? { diskFreeBytes: disk.free } : {}),
     },
-    ...summarizeProcesses(await applyBackground(await annotateLocalData(attributeProcesses(snapshot ?? new Map(), sessions, snapshot && envSessionLookup(snapshot, sessions), simulatorHolders())))),
+    ...summarizeProcesses(await applyBackground(await annotateLocalData(attributeProcesses(snapshot ?? new Map(), sessions, snapshot && envSessionLookup(snapshot, sessions), await simulatorHolders(snapshot))))),
     collectionDurationMs: Math.round(performance.now() - startedMono),
     limitations: [...(snapshot ? [] : ["Process capture failed or timed out; process totals and session attribution are unavailable."]), "Process RSS includes shared pages and is not reclaimable memory.", "Shared and detached services may remain after a session moves.", "Network totals cover physical Ethernet/Wi-Fi interfaces; loopback and tunnels are excluded.", "Disk rates cover block devices, including disk images on Mac; they are not per-session I/O.", "Thread counts are not collected by this adapter.", "Processes with more than 32 session owners are left unattributed.", ...(process.platform === "linux" ? ["Process CPU is the ps lifetime average; machine CPU uses the interval between samples."] : [])],
   };
@@ -340,5 +343,6 @@ export async function reportMachine(sync: SyncService, machine: MachineResourceS
   try {
     if (answer?.accepted) writeRanks(answer.ranks);
   } catch {}
+  if (answer) allowPushChecks(answer.push_checks === true);
   return answer;
 }

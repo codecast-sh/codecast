@@ -1,20 +1,24 @@
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { captureError } from '@/lib/analytics';
 import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { ChangesProvider } from '@codecast/web/components/changes/ChangesContext';
 import { sessionRepository } from '@codecast/web/lib/repoNavigation';
 import { MOVE_VERBS, moveAgentOptions, sessionMoveVerbs } from '@codecast/web/lib/sessionControl';
+import type { AgentMachine } from '@codecast/web/lib/installedAgents';
 import { forkSessionAsAgent, sessionRowFor, switchSessionAgent } from '@codecast/web/lib/sessionAgentActions';
 import { usePinnedAgentIds } from '@codecast/web/hooks/usePinnedAgents';
 import { AccountRecoveryBanner } from '@/components/AccountRecoveryBanner';
+import { HideSession } from '@/components/session/HideSession';
 import { TagRequests } from '@/components/session/TagRequests';
 import { ConversationSlideOut, useConversationDrawer } from '@/components/inbox/ConversationSlideOut';
-import { StyleSheet, FlatList, ActivityIndicator, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, View as RNView, Image, Pressable, Animated, Easing, Dimensions, InteractionManager, type LayoutChangeEvent } from 'react-native';
+import { StyleSheet, FlatList, ActivityIndicator, ScrollView, TouchableOpacity, Keyboard, Platform, View as RNView, Image, Pressable, Animated, Easing, Dimensions, InteractionManager, type LayoutChangeEvent } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { CoverModal } from '@/components/CoverModal';
 import { TextInput, Text as RNText } from '@/components/Themed';
 import { useLocalSearchParams, Stack, useRouter, useFocusEffect, router } from 'expo-router';
 import { useRoute } from '@react-navigation/native';
 import { noteSessionScreen } from '@/lib/sessionScreens';
-import { useQuery, useMutation, useConvex } from 'convex/react';
+import { useMutation, useConvex } from 'convex/react';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { Id } from '@codecast/convex/convex/_generated/dataModel';
 import { memo, useState, useCallback, useContext, useEffect, useRef, useMemo, type ReactNode } from 'react';
@@ -36,7 +40,7 @@ import { MobileAgentSpeaker, MobileIdentityFace, MobileSessionIdentityLine, useS
 import { RoleFace } from '@/components/org/RoleFace';
 import { SessionFlowContext } from '@/components/flow/FlowContext';
 import { useInboxStore, isConvexId, retryPendingSend } from '@codecast/web/store/inboxStore';
-import { CODECAST_BASE_URL, sharePath } from '@codecast/shared/entities';
+import { CODECAST_BASE_URL, sharePath, splitAtEntityRefs } from '@codecast/shared/entities';
 import { sessionIdentity } from '@codecast/web/lib/sessionIdentity';
 import { teamShareState } from '@codecast/web/lib/teamFeedRows';
 import { teamVisibilityFor } from '@codecast/web/lib/teamVisibility';
@@ -66,6 +70,7 @@ import { SentFileBlock, type SentFileData } from '@/components/session/SentFileB
 import { StructuredResultBlock } from '@/components/session/StructuredResultBlock';
 import { WorkflowEventBlock, parseWorkflowEventContent } from '@/components/session/WorkflowEventBlock';
 import { MessageTickRail, MessageListButton } from '@/components/session/MessageTickRail';
+import { CloudPlacementBar } from '@/components/session/CloudPlacementBar';
 import { StickyPromptBanner, type StickyPrompt } from '@/components/session/StickyPromptBanner';
 import { ReadAloudRuntime } from '@/components/session/ReadAloudRuntime';
 import { readAloudSheetItem } from '@/lib/readAloud/sheetItem';
@@ -76,8 +81,8 @@ import { useRecapSessionRow } from '@/hooks/useRecapSessionRow';
 import { useJumpLanding } from '@/hooks/useJumpLanding';
 import { useStorageImageUrl } from '@codecast/web/hooks/useStorageImageUrl';
 import { usePendingMessageStatus, usePendingPermissions } from '@codecast/web/hooks/useSyncPendingPermissions';
-import { pendingMessageHoldReason } from '@codecast/web/lib/pendingBanner';
-import { HeldSendRow } from '@/components/HeldSendRow';
+import { seedComposer } from '@codecast/web/lib/composerPrefill';
+import { PendingMessageStatusRow } from '@/components/session/PendingMessageStatusRow';
 import { TerminalOfferBar } from '@/components/terminal/TerminalOfferBar';
 import { terminalAvailable } from '@/components/terminal/PaneTerminal';
 import { useConversationCommits, useConversationPullRequests, useSyncConversationCommits, useSyncConversationPullRequests } from '@codecast/web/hooks/useSyncTimeline';
@@ -88,7 +93,7 @@ import { useHeaderPlacement } from '@codecast/web/hooks/useDrawnInSplit';
 import { beginLocalFork } from '@codecast/web/store/beginLocalFork';
 import { useMissingSessionLookup } from '@codecast/web/hooks/useMissingSessionRow';
 import { useAckActiveSession } from '@/hooks/useAckActiveSession';
-import { useReportSessionView, sessionViewClientId } from '@/hooks/useReportSessionView';
+import { useReportSessionView } from '@/hooks/useReportSessionView';
 import { PermissionCard } from '@/components/PermissionCard';
 import { useComposerSuggestion } from '@codecast/web/hooks/useComposerSuggestion';
 import { SlashCommandPills } from '@/components/session/SlashCommandPills';
@@ -96,6 +101,7 @@ import { AssignmentChip, AssignedToYouBanner } from '@/components/AssignmentChip
 import { SessionPagesChip } from '@/components/session/SessionPagesChip';
 import { SessionPriorityChip } from '@/components/session/SessionPriorityChip';
 import { RoleFailoverBanner } from '@/components/org/RoleFailoverBanner';
+import { DeviceMoveBanner } from '@/components/session/DeviceMoveBanner';
 import { useSessionHuddle } from '@/components/calls/SessionHuddleButton';
 import { RenameSessionSheet } from '@/components/session/RenameSessionSheet';
 import { AskSessionSheet } from '@/components/session/AskSessionSheet';
@@ -111,7 +117,7 @@ import { unitCommentItem, withComments } from '@/components/comments/messageComm
 import { hasStagedComments, type CommentUnit } from '@/lib/messageComments';
 import { openSelectText } from '@/components/SelectTextSheet';
 import { readableText } from '@/lib/markdown';
-import { reviewedKill } from '@/lib/sessionVerbs';
+import { offersDone, reviewedKill } from '@/lib/sessionVerbs';
 import type { TaskRow } from '@codecast/web/components/triggerTasks';
 import { ComposeButton } from '@/components/session/ComposeButton';
 import { ScreenRecordingCard } from '@/components/ScreenRecordingCard';
@@ -124,10 +130,8 @@ import { mobileEntityRoute } from '@/lib/linkRoutes';
 import { StoppedHereRow } from '@/components/session/StoppedHereRow';
 import { RecapTile } from '@/components/session/RecapTile';
 import { promptMessageId } from '@/lib/recapTile';
-import { useStoppedHere } from '@codecast/web/hooks/useStoppedHere';
-import { useVisitKey } from '@codecast/web/hooks/useVisitKey';
-import { useScreenOnShow } from '@/hooks/useScreenOnShow';
-import { stoppedHereIndex } from '@codecast/web/lib/stoppedHere';
+import { useSessionVisit } from '@/hooks/useSessionVisit';
+import { useMessageGist } from '@codecast/web/hooks/useMessageGist';
 import { stoppedListIndex } from '@/lib/stoppedHereRow';
 import { SessionActionsSheet, type SessionRow, type SessionTile } from '@/components/session/SessionActionsSheet';
 import { ModelSwitcherChip } from '@/components/ModelSwitcherChip';
@@ -155,8 +159,8 @@ import { hostedConnectionWords } from '@codecast/web/components/conversation/Hos
 import { useLinkDown } from '@/hooks/useLinkDown';
 import { answerNote, conversationTitle } from '@codecast/web/components/simple/lane';
 import { useConversationApprovals, useConversationWorking } from '@codecast/web/components/simple/useLane';
-import { hideMarkerPoints } from '@codecast/web/lib/imageNotes';
-import { agentDisplayName, agentSupportsFork, contextWindowTokens, isHostedAgentType, parseDecisionAnswer, ACTIVE_AGENT_STATUSES, MID_TURN_AGENT_STATUSES, DECISION_ANSWER_TAG_RE, SAFETY_BLOCK_HINT, CLOUD_AGENT_ACTION_SUBTYPE, parseScheduledTask, withoutStashedRunNote, WORKER_SETTLE_WORDS, policyTeamOf, sessionEscalationCaption, stripPastedContent, stripCompactionProvenance, isPollResponsePayload, personalSettingOn, type VaultReadyMessage } from '@codecast/shared/contracts';
+import { displayMessage } from '@/lib/displayMessage';
+import { agentDisplayName, agentSupportsFork, contextWindowTokens, isHostedAgentType, parseDecisionAnswer, ACTIVE_AGENT_STATUSES, MID_TURN_AGENT_STATUSES, DECISION_ANSWER_TAG_RE, SAFETY_BLOCK_HINT, CLOUD_AGENT_ACTION_SUBTYPE, parseScheduledTask, withoutStashedRunNote, WORKER_SETTLE_WORDS, policyTeamOf, sessionEscalationCaption, stripCompactionProvenance, isPollResponsePayload, personalSettingOn, type VaultReadyMessage } from '@codecast/shared/contracts';
 import { DELIVERY_FAILED_SUBTYPE, parseDeliveryFailedNotice } from '@codecast/shared/contracts/deliveryFailed';
 import { ANSWER_TOO_LATE_SUBTYPE, parseLateAnswerNotice } from '@codecast/shared/contracts/lateAnswer';
 import { LateAnswerRail } from '@/components/session/LateAnswerRail';
@@ -171,11 +175,15 @@ import { getToolPatchInputs } from '@codecast/convex/convex/fileChanges/embedded
 import { HOSTED_INPUT_MAX_CHARS } from '@codecast/shared/contracts/assistant';
 import { BashModeBlock, FoldedPromptRow, SessionHandoffCard } from '@/components/session/UserRows';
 import { classifyUserRows, pairCommandExpansions } from '@codecast/web/lib/userRowKinds';
+import { buildCleanThread, canSetCleanChat, readAloudSourceOf, sessionCleanChat } from '@codecast/web/lib/cleanThread';
+import { cleanChatMessage } from '@/lib/cleanChatRows';
+import { LOOKING_BACK_PX, useFillCleanChat } from '@/lib/useFillCleanChat';
+import { usePassLines } from '@/components/session/PassLine';
 import { ScrollProgressTrack, useScrollProgressBar } from '@/components/session/ScrollProgressTrack';
 import { goToTab } from '@/lib/tabNavigation';
 import { parseJointMessage } from '@codecast/shared/contracts/jointMessage';
 import { goalFrameLine, goalMessageBody } from '@codecast/shared/contracts/sessionGoal';
-import { parseCommandInvocation, cleanCommandExpansion, parseCastCommand, parseApiErrorContent, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags as stripTagsShared } from '@codecast/web/components/conversation/classify';
+import { isHiddenStubMessage, parseCommandInvocation, cleanCommandExpansion, parseCastCommand, parseApiErrorContent, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags as stripTagsShared } from '@codecast/web/components/conversation/classify';
 import type { ParsedContextBlock } from '@codecast/web/components/conversation/types';
 import { sayTextOf } from '@codecast/web/components/castCommand';
 import { useRecordConversationOpen } from '@/lib/accessLogOpen';
@@ -310,11 +318,13 @@ type ForkChild = {
 };
 
 type ConversationData = {
+  owner_device_id?: string | null;
   _id: string;
   title: string;
   status: string;
   updated_at?: number;
   is_favorite?: boolean;
+  clean_chat?: boolean;
   share_token?: string | null;
   is_private?: boolean;
   team_visibility?: string | null;
@@ -968,41 +978,69 @@ function SkillBlockCard({ name, description, path }: { name?: string; descriptio
 // What a `cast send --fyi` / `--done` asks back (web SESSION_INTENT_TAG).
 const SESSION_INTENT_LABEL: Record<string, string> = { inform: 'FYI', done: 'Done' };
 
-function SessionMessageBlock({ from, name, body, timestamp, variant, intent }: { from: string; name?: string; body: string; timestamp?: number; variant?: 'agent'; intent?: string }) {
+// A machine's message as a small row (web's QuietRow): who it is from and when,
+// a summary of what was sent, and a disclosure chevron. A tap opens the whole
+// thing under it.
+function QuietRow({ icon, accent, head, gist, timestamp, testID, children }: { /** Left out when the head's pill draws its own. */ icon?: React.ComponentProps<typeof Feather>['name']; accent: string; head: React.ReactNode; gist?: string; timestamp?: number; testID?: string; children: React.ReactNode }) {
   const Theme = useTheme();
-  const intentLabel = intent ? SESSION_INTENT_LABEL[intent] : undefined;
-  const isAgentReport = variant === 'agent';
-  const accent = isAgentReport ? Theme.violet : Theme.cyan;
-  const hasRealSender = !isAgentReport && !!from && from !== 'unknown';
+  const [open, setOpen] = useState(false);
+  const hasTimestamp = timestamp != null && timestamp > 0;
   return (
-    <RNView style={[styles.sessionMessageBlock, isAgentReport && { borderLeftColor: accent + '99', backgroundColor: accent + '0d' }]}>
+    <RNView testID={testID} style={styles.quietRow}>
+      <Pressable onPress={() => setOpen(!open)} style={styles.quietRowPress} accessibilityRole="button" accessibilityState={{ expanded: open }}>
+        <RNView style={styles.quietRowHead}>
+          {icon && <Feather name={icon} size={12} color={Theme.textDim} />}
+          <RNView style={{ flexShrink: 1, minWidth: 0 }}>{head}</RNView>
+          {hasTimestamp && <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>}
+          <Feather name={open ? 'chevron-down' : 'chevron-right'} size={14} color={Theme.textDim} style={hasTimestamp ? undefined : { marginLeft: 'auto' }} />
+        </RNView>
+        {!!gist && !open && <RNText style={styles.quietRowGist}>{splitAtEntityRefs(gist).map((part, i) => (typeof part === 'string' ? part : <EntityPill key={i} shortId={part.id} />))}</RNText>}
+      </Pressable>
+      {open && <RNView style={[styles.quietRowBody, { borderLeftColor: accent + '66' }]}>{children}</RNView>}
+    </RNView>
+  );
+}
+
+// A finished call's summary: its words are the point, so they stay on the page.
+function HuddleSummaryBlock({ title, body, timestamp }: { title: string; body: string; timestamp?: number }) {
+  const Theme = useTheme();
+  return (
+    <RNView style={styles.sessionMessageBlock}>
       <RNView style={styles.sessionMessageHeader}>
-        <Feather name={isAgentReport ? 'cpu' : 'corner-down-right'} size={13} color={accent + 'b3'} />
-        <RNText style={[styles.sessionMessageLabel, isAgentReport && { color: accent + 'b3' }]}>{isAgentReport ? 'Report from' : 'Message from'}</RNText>
-        {hasRealSender ? (
-          // Resolves the sender's title server-side and taps through to the
-          // session — same as web's EntityIdPill in this header.
-          <EntityPill shortId={from} fallback={name} />
-        ) : (
-          <RNView style={[styles.sessionMessageBadge, isAgentReport && { borderColor: accent + '4d', backgroundColor: accent + '1a' }]}>
-            <RNText style={[styles.sessionMessageBadgeText, isAgentReport && { color: accent }]}>{(isAgentReport ? from : name) || 'codecast'}</RNText>
-          </RNView>
-        )}
-        {intentLabel && (
-          <RNView style={[styles.sessionMessageBadge, intent === 'done'
-            ? { borderColor: Theme.green + '4d', backgroundColor: Theme.green + '1a' }
-            : { borderColor: Theme.textDim + '4d', backgroundColor: 'transparent' }]}>
-            <RNText style={[styles.sessionMessageBadgeText, { color: intent === 'done' ? Theme.green : Theme.textDim }]}>{intentLabel}</RNText>
-          </RNView>
-        )}
-        {timestamp != null && timestamp > 0 && (
-          <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>
-        )}
+        <Feather name="corner-down-right" size={13} color={Theme.cyan + 'b3'} />
+        <RNText style={styles.sessionMessageLabel}>Message from</RNText>
+        <RNView style={styles.sessionMessageBadge}>
+          <RNText style={styles.sessionMessageBadgeText}>{`Huddle — ${title}`}</RNText>
+        </RNView>
+        {timestamp != null && timestamp > 0 && <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>}
       </RNView>
-      <CollapsibleBody fadeColor={blendOver(accent + '0d', Theme.bg)}>
+      <CollapsibleBody fadeColor={blendOver(Theme.cyan + '0d', Theme.bg)}>
         <MarkdownContent text={body} baseStyle={styles.sessionMessageBody} isUser={false} />
       </CollapsibleBody>
     </RNView>
+  );
+}
+
+function SessionMessageBlock({ from, name, body, timestamp, variant, intent, messageId, conversationId }: { from: string; name?: string; body: string; timestamp?: number; variant?: 'agent'; intent?: string; messageId?: string; conversationId?: string }) {
+  const Theme = useTheme();
+  const intentLabel = intent ? SESSION_INTENT_LABEL[intent] : undefined;
+  const isAgentReport = variant === 'agent';
+  const hasRealSender = !isAgentReport && !!from && from !== 'unknown';
+  const gist = useMessageGist(body, messageId, conversationId);
+  return (
+    <QuietRow
+      icon={isAgentReport ? 'cpu' : 'corner-down-right'}
+      accent={isAgentReport ? Theme.violet : Theme.cyan}
+      timestamp={timestamp}
+      gist={gist}
+      head={hasRealSender
+        // Resolves the sender's title server-side and taps through to the session, as web's pill does.
+        ? <RNText style={styles.quietRowName} numberOfLines={1}><EntityPill shortId={from} fallback={name} /></RNText>
+        : <RNText style={styles.quietRowName} numberOfLines={1}>{(isAgentReport ? from : name) || 'codecast'}</RNText>}
+    >
+      {intentLabel && <RNText style={[styles.triggerFrameLine, { color: Theme.textDim }]}>{intentLabel}</RNText>}
+      <MarkdownContent text={body} baseStyle={styles.sessionMessageBody} isUser={false} />
+    </QuietRow>
   );
 }
 
@@ -1071,28 +1109,23 @@ function VaultReadyLine({ vault, timestamp }: { vault: VaultReadyMessage; timest
 // The frame is read by the shared parser, so the parts it carries (the session
 // the run fired for, worker reports, the role card, an area change) draw as
 // themselves rather than as raw tags in the prompt.
-function ScheduledTaskBlock({ content: rawContent, timestamp }: { content: string; timestamp?: number }) {
+function ScheduledTaskBlock({ content: rawContent, timestamp, messageId, conversationId }: { content: string; timestamp?: number; messageId?: string; conversationId?: string }) {
   const Theme = useTheme();
-  const [showPrompt, setShowPrompt] = useState(false);
   const content = rawContent.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
   const frame = parseScheduledTask(content);
-  const title = frame?.title || 'Trigger Run';
+  const title = frame?.title || 'Trigger run';
   const prompt = frame ? withoutStashedRunNote(frame.body) : content.replace(/<[^>]+>/g, '').trim();
   const w = frame?.waiting;
   const firedAt = timestamp ?? 0;
-  const tint = Theme.violet + '0d';
+  const worker = frame?.workers?.[0];
+  // What it fired for says more than the trigger's standing prompt, which is the same every firing.
+  const about = w ? `${w.title} ${waitingWords(w, firedAt)}`
+    : worker ? [worker.title, WORKER_SETTLE_WORDS[worker.why] ?? worker.why.replace(/_/g, ' '), frame!.workers!.length > 1 ? `and ${frame!.workers!.length - 1} more` : ''].filter(Boolean).join(' ')
+    : frame?.change?.line ?? frame?.focus;
+  const written = useMessageGist(prompt, about || frame?.role ? undefined : messageId, conversationId);
   return (
-    <RNView style={[styles.sessionMessageBlock, { borderLeftColor: Theme.violet + '99', backgroundColor: tint }]}>
-      <RNView style={styles.sessionMessageHeader}>
-        <Feather name="zap" size={13} color={Theme.violet + 'b3'} />
-        <RNText style={[styles.sessionMessageLabel, { color: Theme.violet + 'b3' }]}>Trigger</RNText>
-        {frame?.trigger
-          ? <RNText style={styles.sessionMessageTitle} numberOfLines={1}><EntityPill shortId={frame.trigger} fallback={title} /></RNText>
-          : <RNText style={styles.sessionMessageTitle} numberOfLines={1}>{title}</RNText>}
-        {timestamp != null && timestamp > 0 && (
-          <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>
-        )}
-      </RNView>
+    <QuietRow icon={frame?.trigger ? undefined : 'zap'} accent={Theme.orange} timestamp={timestamp} gist={about ?? written}
+      head={<RNText style={styles.quietRowName} numberOfLines={1}>{frame?.trigger ? <EntityPill shortId={frame.trigger} fallback={title} /> : title}</RNText>}>
       {frame?.role && (
         <RNText style={[styles.triggerFrameLine, { color: Theme.textDim }]} numberOfLines={1}>
           {frame.role.name} @{frame.role.handle}{frame.role.reports_to ? `, reports to ${frame.role.reports_to}` : ''}
@@ -1120,22 +1153,8 @@ function ScheduledTaskBlock({ content: rawContent, timestamp }: { content: strin
           {!!wk.state && <RNText style={[styles.sessionMessageBody, { color: Theme.textMuted }]} selectable>{wk.state}</RNText>}
         </RNView>
       ))}
-      {/* A run that names a session leads with it; the trigger's standing
-          prompt is the same every firing, so it folds, as on web. */}
-      {!!prompt && (w || frame?.workers?.length || frame?.role ? (
-        <>
-          <Pressable onPress={() => setShowPrompt(!showPrompt)} hitSlop={6} style={styles.triggerPromptToggle}>
-            <Feather name={showPrompt ? 'chevron-down' : 'chevron-right'} size={11} color={Theme.textDim} />
-            <RNText style={{ fontSize: 11, color: Theme.textDim }}>Trigger prompt</RNText>
-          </Pressable>
-          {showPrompt && <MarkdownContent text={prompt} baseStyle={styles.sessionMessageBody} />}
-        </>
-      ) : (
-        <CollapsibleBody fadeColor={blendOver(tint, Theme.bg)}>
-          <MarkdownContent text={prompt} baseStyle={styles.sessionMessageBody} />
-        </CollapsibleBody>
-      ))}
-    </RNView>
+      {!!prompt && <MarkdownContent text={prompt} baseStyle={styles.sessionMessageBody} />}
+    </QuietRow>
   );
 }
 
@@ -1612,7 +1631,7 @@ function DeliveryFailedRail({ notice, conversationId, timestamp }: { notice: Ret
   const cause = neverReached ? 'never reached the agent' : 'may have run';
   const what = frame ? frame.title : notice.message.trim().split('\n')[0];
   const action = frame?.task_id
-    ? { label: 'Run again', doneLabel: 'Run queued', run: () => useInboxStore.getState().triggerAction(frame.task_id!, 'runNow') }
+    ? { label: 'Run again', doneLabel: 'Runs within a minute', run: () => useInboxStore.getState().triggerAction(frame.task_id!, 'runNow') }
     : notice.complete && conversationId
       ? { label: 'Send again', doneLabel: 'Sent', run: () => useInboxStore.getState().sendMessage(conversationId, notice.message) }
       : null;
@@ -1854,18 +1873,6 @@ function ToolRunRow({ run, expanded, onToggle }: { run: ToolRun; expanded: boole
   );
 }
 
-// A transcript row's message as the list shows it, cached per message so a
-// screen render hands each bubble the same object and the memo below holds.
-const displayCache = new WeakMap<Message, Message>();
-function displayMessage(item: Message): Message {
-  if (!item.content) return item;
-  let out = displayCache.get(item);
-  if (!out) {
-    out = { ...item, content: hideMarkerPoints(stripPastedContent(item.content)) };
-    displayCache.set(item, out);
-  }
-  return out;
-}
 const directCache = new WeakMap<Message, Message>();
 function directMessage(item: Message, body: string): Message {
   let out = directCache.get(item);
@@ -1900,8 +1907,10 @@ const MemoMessageBubble = memo(MessageBubble, (a, b) => {
 // Spoken and fullscreen text reads at 15/24 before the phone's text size.
 const READ_TEXT = { fontSize: 15, lineHeight: 24 };
 
-function MessageBubble({ message, agentType, model, showHeader = true, forkChildren, conversationId, onFork, taskSubjectMap, globalToolResultMap, globalImageMap, openGallery, userName, sender, showToast, collapsed: globalCollapsed, childConversationMap, bookmarkedSet, toolRun, openFullscreen }: {
+function MessageBubble({ message, storedContent, agentType, model, showHeader = true, forkChildren, conversationId, onFork, taskSubjectMap, globalToolResultMap, globalImageMap, openGallery, userName, sender, showToast, collapsed: globalCollapsed, childConversationMap, bookmarkedSet, toolRun, openFullscreen }: {
   message: Message;
+  /** What Read aloud may read (web's readAloudSourceOf): false where the row shows other words than the message holds. */
+  storedContent: string | undefined | false;
   /** Opens the screen's one full-message viewer, which outlives this row. */
   openFullscreen?: (message: Message, userName?: string) => void;
   /** Someone other than the session's owner who sent this turn, named above the bubble. */
@@ -1994,7 +2003,7 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
       },
     );
     if (messageText) items.push({ label: 'Share message', icon: 'share', onPress: () => shareText(messageText) });
-    const reading = message.role === 'assistant' ? readAloudSheetItem({ conversationId, messageId: message._id, content: message.content }) : null;
+    const reading = message.role === 'assistant' ? readAloudSheetItem({ conversationId, messageId: message._id, content: storedContent }) : null;
     if (reading) items.push(reading);
     if (canBookmark) {
       items.push({
@@ -2480,6 +2489,16 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
     return () => clearTimeout(draftTimerRef.current);
   }, [message, conversationId, sendingRef]);
 
+  const prefillReq = useInboxStore((s) => s.composerPrefill);
+  useEffect(() => {
+    if (!prefillReq || prefillReq.convId !== String(conversationId)) return;
+    useInboxStore.getState().setComposerPrefill(null);
+    const next = seedComposer(draftRef.current, selectedImages.length > 0, prefillReq);
+    if (next === null) return;
+    setMessage(next);
+    inputRef.current?.focus();
+  }, [prefillReq, conversationId, selectedImages.length, setMessage, inputRef]);
+
   // Web heals a resent-copy draft once the message window has loaded; the
   // seed-time check often runs against an empty store on a cold visit.
   useEffect(() => {
@@ -2512,8 +2531,8 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
     const staged = hasStagedComments(useInboxStore.getState().reviewComments[conversationId]);
     if (!trimmedMessage && !images.attached && !staged) return;
     if (allowanceOut) return;
-    // A file still going up holds the send, as on web.
-    if (images.filesUploading) return void showNotice('A file is still uploading');
+    // An attachment not ready to go holds the send, as on web.
+    if (images.attaching) return void showNotice('An attachment is still uploading');
     setError(null);
 
     // The comments ride along, with the pictures they are pinned on.
@@ -2608,6 +2627,7 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
       {/* The rows above the composer take room the box cannot have while the voice's Stop pill shows (fit.reserve). */}
       <RNView onLayout={(e) => setAboveHeight(e.nativeEvent.layout.height)}>
         {conversationId ? <AccountRecoveryBanner conversationId={conversationId} /> : null}
+        {conversationId ? <CloudPlacementBar conversationId={conversationId} /> : null}
         {conversationId ? <TagRequests conversationId={conversationId} /> : null}
       </RNView>
       <MessageComposer
@@ -2860,6 +2880,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     hasMoreAbove: hookHasMoreAbove,
     isLoadingOlder: hookIsLoadingOlder,
     loadOlder: hookLoadOlder,
+    olderFailed,
     hasMoreBelow,
     targetMode,
     isLoadingNewer,
@@ -2966,10 +2987,10 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // on every edit), so the side-table query subscribes on intent: from the
   // moment the actions menu opens, which is ahead of the "View Diff" tap.
   const [diffWanted, setDiffWanted] = useState(false);
-  const gitDiffData = useQuery(
+  const gitDiffData = useStoredQuery(
     api.conversations.getConversationGitDiff,
     (diffWanted || diffExpanded) && isReal ? { conversation_id: id as Id<"conversations"> } : "skip"
-  );
+  ).data;
 
   const pendingPermissions = usePendingPermissions(isReal ? (id as string) : null);
 
@@ -3051,18 +3072,18 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const userRowKinds = useMemo(() => {
     const timeline = allMessages.map((m) => ({ type: 'message' as const, data: m as any, timestamp: m.timestamp }));
     const kinds = classifyUserRows(timeline, allMessages as any, { agentType: conversation?.agent_type, parentConversationId: conversation?.parent_conversation_id, hasMoreAbove });
-    return { kinds, expansions: pairCommandExpansions(timeline, kinds) };
+    return { timeline, kinds, expansions: pairCommandExpansions(timeline, kinds) };
   }, [allMessages, conversation?.agent_type, conversation?.parent_conversation_id, hasMoreAbove]);
-  // Where this person stopped reading on any device, held for the visit.
-  const onShow = useScreenOnShow();
-  const stoppedHere = useStoppedHere(conversation?._id && isConvexId(String(conversation._id)) ? String(conversation._id) : undefined, sessionViewClientId(), useVisitKey(onShow));
-  const stoppedHereAt = useMemo(
-    () => (stoppedHere ? stoppedHereIndex(allMessages.map((m) => m.timestamp), stoppedHere.until, !!hasMoreAbove) : -1),
-    [stoppedHere, allMessages, hasMoreAbove],
-  );
+  // Clean chat (web's lib/cleanThread, so both apps keep the same rows): the
+  // person's messages, what the agent said to them, and the cards that wait on them.
+  const cleanChatOn = sessionCleanChat(conversation, !!conversation?.is_own);
+  // Clean chat leaves a passed turn out whole, so it has no line to draw (as on web).
+  const passLineFor = usePassLines(!hosted && !cleanChatOn, userRowKinds, allMessages as any);
+  // Where this person stopped reading on any device, held for the visit, and the recap's feed and ask with the screen.
+  const { stoppedHere, stoppedHereAt } = useSessionVisit(conversation?._id ? String(conversation._id) : undefined, allMessages, !!hasMoreAbove);
   // Each run of tool calls folds to one row the person opens by tapping; a
   // hosted conversation already tells its steps in its own words.
-  const toolRuns = useMemo(() => hosted ? new Map<string, ToolRun>() : foldToolRuns(allMessages, isToolResultCarrier), [allMessages, hosted]);
+  const toolRuns = useMemo(() => hosted || cleanChatOn ? new Map<string, ToolRun>() : foldToolRuns(allMessages, isToolResultCarrier), [allMessages, hosted, cleanChatOn]);
   const [openRuns, setOpenRuns] = useState<ReadonlySet<string>>(() => new Set());
   // When a run was last opened, so the calls it shows fade in then and not on a later remount.
   const runOpenedAt = useRef(new Map<string, number>());
@@ -3187,6 +3208,10 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     }
     return map;
   }, [allMessages]));
+  const cleanRows = useMemo(
+    () => (cleanChatOn ? buildCleanThread({ timeline: userRowKinds.timeline, userKindOf: (mid) => userRowKinds.kinds.get(mid)?.kind, resultOf: (toolId) => globalToolResultMap[toolId] }).rows : null),
+    [cleanChatOn, userRowKinds, globalToolResultMap],
+  );
 
   const globalImageMap = useShallowStable(useMemo(() => {
     const map: Record<string, ImageData> = {};
@@ -3209,10 +3234,10 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // The server list covers the whole thread (materialized at ingest), so the
   // gallery no longer stops at the loaded message window; the window scan
   // merges in for inline base64 images and un-swept history.
-  const serverSessionImages = useQuery(
+  const serverSessionImages = useStoredQuery(
     api.messages.getConversationImages,
     isReal ? { conversation_id: id as Id<"conversations"> } : "skip"
-  );
+  ).data;
   const allSessionImages = useMemo(() => {
     const entries = mergeSessionImages(
       serverSessionImages ?? [],
@@ -3321,7 +3346,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const toggleFavorite = useInboxStore((s) => s.toggleFavorite);
   const updateClientUI = useInboxStore((s) => s.updateClientUI);
   const tabPin = useInboxStore((s) => s.clientState?.ui?.mobile_tab_session ?? null);
-  const setPrivacy = useInboxStore((s) => s.setPrivacy);
+  const [hiding, setHiding] = useState(false);
   const setTeamVisibility = useInboxStore((s) => s.setTeamVisibility);
 
   // How loudly this session reaches the person, and the broader mutes that
@@ -3386,7 +3411,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         label: 'Private',
         icon: 'lock',
         selected: isPrivate,
-        onPress: () => { if (!isPrivate) { setPrivacy(convId, true); showToast('Made private'); } },
+        onPress: () => { if (!isPrivate) setHiding(true); },
       });
       if (hasTeam && !teamSession) {
         items.push(
@@ -3455,7 +3480,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       },
     );
     showActionSheet('Sharing', items);
-  }, [conversation, id, chatOn, publicRefusal, generateShareLink, setPrivacy, setTeamVisibility, setShareLink, showToast, messageLinksItem]);
+  }, [conversation, id, chatOn, publicRefusal, generateShareLink, setTeamVisibility, setShareLink, showToast, messageLinksItem]);
 
   const searchLower = searchQuery.toLowerCase();
   const searchMatchList = useMemo(() => {
@@ -3814,15 +3839,17 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     router.back();
   }, [id, stashSession, router]);
 
-  // Force stop: the inbox's Kill (reviewedKill, the web's review when it
+  // Done: the inbox's own (reviewedKill, the web's review when it
   // would cut something off, else straight behind the undo bar), from inside
-  // the conversation, for an agent the composer's Stop does not reach.
-  const canForceStop = !!conversation?.is_own && !hosted && !!conversation?.session_id && conversation?.status === 'active' && !!id && isConvexId(id);
-  const handleForceStop = useCallback(() => {
+  // the conversation, which also ends an agent the composer's Stop does not reach.
+  const canFinish = !!conversation?.is_own && !hosted && !!conversation?.session_id && conversation?.status === 'active' && !!id && isConvexId(id) && offersDone(conversation as any);
+  const handleDone = useCallback(() => {
     if (!id) return;
     const st = useInboxStore.getState();
     const row = st.sessions[id] ?? { ...conversation, _id: id };
     reviewedKill(row as any, Object.values(st.agentTasks ?? {}) as TaskRow[], {
+      sessions: st.sessions,
+      facts: { pending: st.pendingMessages },
       hold: (killId) => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy); holdKill(killId); router.back(); },
       ask: (review, confirm) => appAlert(review.title, review.message, [
         { text: review.keep, style: 'cancel' },
@@ -3864,8 +3891,6 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const agentStatusNow = useManagedSessionFields(conversation?._id ? String(conversation._id) : null)?.agent_status;
   // Mid-turn, or parked on a permission card that answers itself: a waiting
   // send is expected there, not stuck.
-  // A send waiting on a turn in progress: it goes in at the agent's next step,
-  // as the web bubble says (pendingBannerState "in_turn").
   const agentMidTurn = !!agentStatusNow && MID_TURN_AGENT_STATUSES.has(agentStatusNow);
   const agentBusy = agentMidTurn;
   const openTerminal = useCallback(() => {
@@ -3908,7 +3933,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const pickAgentFor = (verb: 'switch' | 'fork') => {
     if (!conversation) return;
     const agentType = conversation.agent_type;
-    const options = moveAgentOptions(agentType, conversation.message_count, pinnedAgents)[verb].filter((o) => !o.disabledReason || o.current);
+    const options = moveAgentOptions(agentType, conversation.message_count, pinnedAgents, useInboxStore.getState().machineRoster.find((d: any) => d.device_id === conversation.owner_device_id) as AgentMachine)[verb].filter((o) => !o.disabledReason || o.current);
     showActionSheet(MOVE_VERBS[verb].label, options.map((o) => ({
       label: o.label,
       selected: o.current,
@@ -3948,6 +3973,11 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const isRealConversation = !!conversation && isConvexId(conversation._id);
   const openGalleryAtNewest = () => { setGalleryIndex(Math.max(0, allSessionImages.length - 1)); setGalleryVisible(true); };
   const recapRow = useRecapSessionRow(isRealConversation ? String(conversation!._id) : undefined);
+  const toggleCleanChat = () => {
+    if (!conversation) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    useInboxStore.getState().setSessionCleanChat(String(conversation._id), !cleanChatOn);
+  };
   const actionTiles: SessionTile[] = [
     { key: 'search', label: 'Search', icon: 'search', onPress: () => setSearchVisible(v => !v) },
     ...(isRealConversation ? [{ key: 'ask', label: 'Ask', icon: 'help-circle' as const, onPress: () => setAskVisible(true) }] : []),
@@ -3962,6 +3992,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       { key: 'rename', label: 'Rename', icon: 'edit-3', onPress: () => setRenameVisible(true) },
       ...(conversation && repoKeyOfSession(conversation as { git_remote_url?: unknown }) ? [{ key: 'repoicon', label: 'Repo icon', icon: 'image' as const, onPress: () => setRepoIconVisible(true) }] : []),
       { key: 'favorite', label: 'Favorite', icon: 'star', on: !!conversation?.is_favorite, onPress: handleToggleFavorite },
+      ...(canSetCleanChat(conversation, !!conversation?.is_own) ? [{ key: 'clean-chat', label: 'Clean chat', icon: 'message-circle' as const, on: cleanChatOn, onPress: toggleCleanChat }] : []),
       ...(isRealConversation ? [{ key: 'tabpin', label: 'Pin to bottom bar', icon: 'map-pin' as const, on: tabPin === conversation!._id, onPress: () => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); updateClientUI({ mobile_tab_session: togglePinnedTab(tabPin, conversation!._id) }); } }] : []),
       ...(notify.me ? [{ key: 'notify', label: 'Notifications', icon: (notifyValue === 'Muted' ? 'bell-off' : 'bell') as 'bell', value: notifyValue, onPress: handleNotifyMenu }] : []),
       ...(moveVerbs.includes('switch') ? [{ key: 'switch', label: 'Switch agent', icon: 'repeat' as const, value: conversation ? `${agentDisplayName(conversation.agent_type)}${sessionProfile ? `, via ${sessionProfile.name}` : ''}` : undefined, onPress: () => pickAgentFor('switch') }] : []),
@@ -3974,19 +4005,15 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       ...(hasForkFamily ? [{ key: 'tree', label: 'Fork tree', icon: 'git-merge' as const, onPress: () => setTreeModalVisible(true) }] : []),
       // Folding every message to a line is a way to skim a long agent run; a
       // hosted conversation is short prose with nothing to fold.
-      ...(internals ? [{ key: 'collapse', label: 'Collapse messages', icon: 'minimize-2' as const, on: collapsed, onPress: () => setCollapsed(c => !c) }] : []),
+      ...(internals && !cleanChatOn ? [{ key: 'collapse', label: 'Collapse messages', icon: 'minimize-2' as const, on: collapsed, onPress: () => setCollapsed(c => !c) }] : []),
     ],
     [
       ...(isRealConversation && internals ? [{ key: 'restart', label: isRestarting ? 'Restarting…' : 'Restart session', icon: 'rotate-cw' as const, onPress: () => { if (!isRestarting) restartSession(); } }] : []),
-      ...(canForceStop ? [{ key: 'force-stop', label: 'Force stop', icon: 'x-octagon' as const, destructive: true, onPress: handleForceStop }] : []),
+      ...(canFinish ? [{ key: 'done', label: 'Done', icon: 'x' as const, destructive: true, onPress: handleDone }] : []),
       ...(terminalReachable && terminalMine ? [{ key: 'terminal', label: 'Terminal', icon: 'terminal' as const, onPress: openTerminal }] : []),
       ...(conversation?.session_id && internals ? [{ key: 'resume', label: 'Copy resume command', icon: 'clipboard' as const, onPress: handleCopyResume }] : []),
     ],
-    // A hosted conversation is set aside under the inbox row's own name,
-    // Stash, which is undone from the list, so it is not drawn as a delete.
-    [hosted
-      ? { key: 'dismiss', label: 'Stash', icon: 'archive', onPress: handleDismiss }
-      : { key: 'dismiss', label: 'Dismiss', icon: 'x-circle', destructive: true, onPress: handleDismiss }],
+    [{ key: 'dismiss', label: 'Hide', icon: 'archive', onPress: handleDismiss }],
   ];
 
   const handleConfirmShareSelection = useCallback(async () => {
@@ -4116,6 +4143,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     loadCooldownRef.current = true;
     setTimeout(() => { loadCooldownRef.current = false; }, 500);
   }, [loadingOlder, loadOlderMessages]);
+  const { onViewportHeight, onContentHeight } = useFillCleanChat({ on: cleanChatOn && initialScrollDone, hasMoreAbove: !!hasMoreAbove, loadingOlder: !!loadingOlder, loadingNewer: !!isLoadingNewer, olderFailed, oldestId: allMessages[0]?._id, load: handleLoadOlder });
 
   const handleJumpToEnd = useCallback(() => {
     if (!id || jumpingToEnd) return;
@@ -4192,7 +4220,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     const progress = scrollHeight > clientHeight ? 1 - (offset / (scrollHeight - clientHeight)) : 0;
     reportScrollProgress(progress);
 
-    if (offset > 400 && !userScrolled) {
+    if (offset > LOOKING_BACK_PX && !userScrolled) {
       setUserScrolled(true);
     } else if (isNearBottom && userScrolled) {
       setUserScrolled(false);
@@ -4273,8 +4301,11 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   }
 
   // One transcript row, as the list draws it; null for rows that never show.
-  const renderRow = (item: Message, index: number): ReactNode => {
+  const renderRow = (item: Message, index: number, insidePass = false): ReactNode => {
     item = displayMessage(item);
+    const passLine = insidePass ? undefined : passLineFor(item._id, highlightedMessageId, () => renderRow(item, index, true));
+    if (passLine !== undefined) return passLine;
+    if (isHiddenStubMessage(item)) return null;
     // In inverted list, index 0 = newest. Convert to original order for prev-message logic.
     const originalIndex = invertedMessages.length - 1 - index;
     let prevNonToolResult: Message | null = null;
@@ -4285,13 +4316,20 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       prevNonToolResult = prev;
       break;
     }
-    const showHeader = !prevNonToolResult || prevNonToolResult.role !== item.role;
+    const cleanRow = cleanRows?.get(item._id);
+    const showHeader = cleanRows ? cleanRow?.header ?? true : !prevNonToolResult || prevNonToolResult.role !== item.role;
 
     // Hide standalone tool result messages (they're shown inline with tool calls)
     if (isToolResultCarrier(item)) {
       return null;
     }
     if (retryFold?.hidden.has(item._id)) return null;
+    const storedContent = readAloudSourceOf(item, cleanRow);
+    if (cleanRows) {
+      const drawn = cleanChatMessage(item, cleanRows, userRowKinds.kinds.get(item._id)?.kind);
+      if (!drawn) return null;
+      item = drawn;
+    }
 
     // A hosted turn's stop notice: one calm block with its move, and
     // only the last row's notice offers one (components/hosted/Notice).
@@ -4411,15 +4449,15 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         );
       }
       case 'session_message':
-        return <SessionMessageBlock variant={kind.variant} from={kind.from} name={kind.name} body={kind.body} timestamp={item.timestamp} intent={kind.intent} />;
+        return <SessionMessageBlock variant={kind.variant} from={kind.from} name={kind.name} body={kind.body} timestamp={item.timestamp} intent={kind.intent} messageId={item._id} conversationId={conversation?._id} />;
       case 'huddle_summary':
-        return <SessionMessageBlock from="unknown" name={`Huddle — ${kind.huddle.title}`} body={kind.huddle.body} timestamp={item.timestamp} />;
+        return <HuddleSummaryBlock title={kind.huddle.title} body={kind.huddle.body} timestamp={item.timestamp} />;
       case 'chat_wake':
         return <ChatWakeBlock wake={kind.wake} timestamp={item.timestamp} />;
       case 'vault_ready':
         return <VaultReadyLine vault={kind.vault} timestamp={item.timestamp} />;
       case 'scheduled_task':
-        return <ScheduledTaskBlock content={item.content || ''} timestamp={item.timestamp} />;
+        return <ScheduledTaskBlock content={item.content || ''} timestamp={item.timestamp} messageId={item._id} conversationId={conversation?._id} />;
       case 'task_notification':
         return <TaskNotificationLine content={item.content || ''} timestamp={item.timestamp} childConversationMap={conversation.child_conversation_map} />;
       case 'compaction_summary':
@@ -4451,17 +4489,14 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     // queued/stuck after a grace; a "Sending" chip made a landed send
     // look like it was still waiting. Queued (agent busy/offline) and
     // failed stay labeled because those are the states that need a verb.
-    const isQueued = !!item._isQueued;
-    const isFailed = item._isFailed;
-    const isPending = item._isOptimistic || isQueued;
-    const holdReason = isPending ? pendingMessageHoldReason(item._clientId ?? item._id, conversationPending) : undefined;
+    const isPending = !!item._isOptimistic || !!item._isQueued;
     const run = toolRuns.get(item._id);
     return (
       <RNView style={[
         isSearchDimmed ? { opacity: 0.25 } : undefined,
         (isCurrentSearchMatch || isHighlighted) && styles.searchHighlight,
         shareSelectionMode && { paddingLeft: 28 },
-        isFailed ? { opacity: 0.55 } : isPending ? { opacity: 0.8 } : undefined,
+        item._isFailed ? { opacity: 0.55 } : isPending ? { opacity: 0.8 } : undefined,
       ]}>
         {shareSelectionMode && (
           <Pressable
@@ -4477,6 +4512,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         )}
         <MemoMessageBubble
           message={bubbleBody != null ? directMessage(item, bubbleBody) : item}
+          storedContent={storedContent}
           agentType={conversation.agent_type}
           model={conversation.model}
           showHeader={showHeader}
@@ -4491,7 +4527,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
           userName={resolveMessageSender({ fromUserId: item.from_user_id ? String(item.from_user_id) : undefined, wireFrom: sender, pending: isPending }, senderContext).name}
           sender={sender}
           showToast={showToast}
-          collapsed={collapsed}
+          collapsed={collapsed && !cleanChatOn}
           childConversationMap={childConversationMap}
           bookmarkedSet={bookmarkedSet}
           toolRun={run ? { run, expanded: openRuns.has(run.head) || (!!highlightedMessageId && run.members.includes(highlightedMessageId)), justOpened: Date.now() - (runOpenedAt.current.get(run.head) ?? 0) < RUN_FADE_WINDOW_MS, onToggle: () => toggleRun(run.head) } : undefined}
@@ -4508,29 +4544,16 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
             />
           </RNView>
         ) : null}
-        {holdReason ? <HeldSendRow reason={holdReason} /> : null}
-        {isPending && !holdReason && !hosted && agentMidTurn ? (
-          <RNView style={styles.pendingStatusRow}>
-            <RNText style={styles.pendingStatusText}>Queued · goes in at the agent's next step</RNText>
-          </RNView>
-        ) : isQueued && !holdReason && (
-          <RNView style={styles.pendingStatusRow}>
-            <RNText style={styles.pendingStatusText}>{hosted && linkDown ? hostedConnectionWords(linkDown, true) : 'Queued'}</RNText>
-          </RNView>
-        )}
-        {isFailed && (
-          <RNView style={styles.pendingStatusRow}>
-            <FontAwesome name="exclamation-circle" size={11} color={Theme.red} />
-            <RNText style={[styles.pendingStatusText, { color: Theme.red }]}>
-              Failed to send
-            </RNText>
-            {item._clientId ? (
-              <Pressable onPress={() => retryFailedSend(item._clientId!, item.content ?? '')} hitSlop={8} accessibilityRole="button">
-                <RNText style={[styles.pendingStatusText, { color: hosted ? Theme.text : Theme.cyan, fontWeight: '600' }]}>Try again</RNText>
-              </Pressable>
-            ) : null}
-          </RNView>
-        )}
+        <PendingMessageStatusRow
+          conversationId={id}
+          item={item}
+          conversationPending={conversationPending}
+          hosted={hosted}
+          agentMidTurn={agentMidTurn}
+          linkDown={linkDown}
+          retryFailedSend={retryFailedSend}
+          showToast={showToast}
+        />
       </RNView>
     );
   };
@@ -4600,6 +4623,20 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
               accessibilityLabel={`${allSessionImages.length} images, open the gallery`}
             >
               <Feather name="image" size={17} color={Theme.magenta} />
+            </TouchableOpacity>
+          )}
+          {/* Rows are hidden while clean chat is on, so the way back is on the page. */}
+          {cleanChatOn && (
+            <TouchableOpacity
+              onPress={toggleCleanChat}
+              style={styles.headerIconBtn}
+              hitSlop={{ top: 12, bottom: 12, left: 4, right: 4 }}
+              activeOpacity={0.6}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: true }}
+              accessibilityLabel="Clean chat"
+            >
+              <Feather name="message-circle" size={17} color={Theme.cyan} />
             </TouchableOpacity>
           )}
           {navigatorRows.length > 0 && (
@@ -4814,6 +4851,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
           style={{ position: 'absolute', top: insets.top + HEADER_BAR_HEIGHT + floatingHeaderHeight, left: 0, right: 0, zIndex: 55, transform: [{ translateY: stickyOffsetY }] }}
         >
           <AssignedToYouBanner conversationId={isConvexId(conversation._id) ? conversation._id : null} />
+          <DeviceMoveBanner conversationId={conversation._id} />
           <RoleFailoverBanner roleShortId={seatIdentity?.kind === 'role' ? seatIdentity.role.short_id : null} />
         </Animated.View>
         {/* The wrap carries the far jump dim (listOpacity): the overlays and
@@ -4835,9 +4873,11 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
           updateCellsBatchingPeriod={50}
           onLayout={(e) => {
             flatListLayoutHeightRef.current = e.nativeEvent.layout.height;
+            onViewportHeight(e.nativeEvent.layout.height);
           }}
           onContentSizeChange={(_w, h) => {
             lastContentHeightRef.current = h;
+            onContentHeight(h);
           }}
           // The list is inverted, so its header is the foot of the transcript:
           // what a hosted conversation waits on the person for.
@@ -5140,6 +5180,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
           onJump={jumpToMessage}
         />
       )}
+      {hiding ? <HideSession conversationId={String(conversation._id)} title={conversation.title || ''} onHidden={() => showToast('Made private')} onClose={() => setHiding(false)} /> : null}
       <RenameSessionSheet
         conversationId={String(conversation._id)}
         title={conversation.title || ''}
@@ -6238,20 +6279,6 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     fontSize: 11,
     color: Theme.textMuted0,
   },
-  pendingStatusRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    alignSelf: 'flex-end',
-    paddingHorizontal: 16,
-    paddingTop: 2,
-    paddingBottom: 4,
-  },
-  pendingStatusText: {
-    fontSize: 10,
-    color: Theme.textDim,
-    fontStyle: 'italic',
-  },
   selectionCheckbox: {
     position: 'absolute',
     left: 0,
@@ -6355,6 +6382,33 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     color: Theme.textDim,
     marginLeft: 'auto',
   },
+  quietRow: {
+    marginVertical: 2,
+  },
+  quietRowPress: {
+    paddingVertical: 6,
+    gap: 2,
+  },
+  quietRowHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  quietRowName: {
+    fontSize: 13,
+    fontWeight: '500',
+    color: Theme.text,
+  },
+  quietRowGist: {
+    fontSize: 13,
+    lineHeight: 18,
+    color: Theme.textMuted,
+  },
+  quietRowBody: {
+    marginBottom: 8,
+    paddingLeft: 10,
+    borderLeftWidth: 2,
+  },
   sessionMessageBody: {
     fontSize: 13,
     color: Theme.textSecondary,
@@ -6367,13 +6421,6 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
   triggerFrameLine: {
     fontSize: 12,
     lineHeight: 18,
-  },
-  triggerPromptToggle: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    alignSelf: 'flex-start',
-    paddingVertical: 2,
   },
   apiErrorCard: {
     borderWidth: 1,

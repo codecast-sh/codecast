@@ -21,11 +21,11 @@ const NOW = Date.now();
 const sha = (n: number) => `${n.toString(16).padStart(2, "0")}cd`.repeat(10);
 const file = (filename: string) => ({ filename, status: "modified", additions: 1, deletions: 0, changes: 1 });
 
-async function world() {
+async function world(role: "member" | "admin" = "member") {
   const t = {
     users: [{ _id: ME, name: "Ana" }, { _id: STRANGER, name: "Sam" }],
     api_tokens: [{ _id: "tok_1", user_id: ME, token_hash: await hashToken(TOKEN) }],
-    team_memberships: [{ _id: "m1", user_id: ME, team_id: TEAM, role: "member" }],
+    team_memberships: [{ _id: "m1", user_id: ME, team_id: TEAM, role }],
     teams: [{ _id: TEAM, name: "Acme" }],
     devices: [],
     github_app_installations: [],
@@ -155,7 +155,7 @@ describe("a commit's reach", () => {
 
   // What a target exempts (its `unless`, published with it) ships nothing there: the CLI's duties and this reach agree.
   test("a commit's files that a target exempts reach no deploy of it", async () => {
-    const w = await world();
+    const w = await world("admin");
     await (publish as any)._handler(w.ctx, {
       api_token: TOKEN, team_id: TEAM, repository: REPO,
       targets: [
@@ -199,6 +199,25 @@ describe("a landed run's commit, by its full sha alone", () => {
     const rows = await w.reachMany([sha(4), sha(3), sha(7), "not-a-sha"]);
     expect(rows.map((r: any) => [r._id, r.state])).toEqual([[sha(4), "waiting"], [sha(3), "waiting"]]);
   });
+});
+
+test("the last commit of a run's landing answers for all its commits, and not for the change stacked before it", async () => {
+  const { t, ctx, reach, reachMany, mark } = await world();
+  // One push: a change on api, then one whose fix is on web and whose last commit is only a test.
+  const push: Array<[number, string, string]> = [[20, "api/z.ts", "other\n\nCodecast-Run: th70"], [21, "web/fix.tsx", "the fix"], [22, "web/more.tsx", "more"], [23, "tests/fix.test.ts", "the test\n\nCodecast-Session: x\nCodecast-Run: th71"]];
+  for (const [n, name, message] of push) t.commits.push({ ...t.commits[0], _id: `commit_${n}`, sha: sha(n), message, files: [file(name)], main_at: undefined, main_push: undefined });
+  await stampMainOrder(ctx, push.map(([n]) => `commit_${n}` as any), NOW - 5_000);
+  await mark("api", 23);
+  expect((await reach(sha(23))).targets).toMatchObject([{ target: "web", state: "waiting" }]);
+  expect((await reachMany([sha(23)]))[0].state).not.toBe("live");
+  expect((await reach(sha(20))).targets.map((x: any) => x.target)).toEqual(["api"]);
+  // A commit in the middle ends no landing and answers for itself.
+  expect((await reach(sha(21))).targets.map((x: any) => x.target)).toEqual(["web"]);
+  await mark("web", 23);
+  expect((await reach(sha(23))).state).toBe("live");
+  // Files nobody recorded: it may touch any target.
+  delete t.commits.find((c: any) => c.sha === sha(22)).files;
+  expect((await reach(sha(23))).targets.map((x: any) => x.target).sort()).toEqual(["api", "web"]);
 });
 
 test("a full sha on main in two repositories reads from the one with targets", async () => {

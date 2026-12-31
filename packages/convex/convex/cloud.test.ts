@@ -4,6 +4,7 @@ import { BROWSER_SYNC_PENDING_CAP, claimSharedCheckout, commandOutcome, pickOnli
 import { requestRemoteWake, wakeDevicesFor } from "./cloudWake";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { resumeConversationSession } from "./daemonCommandUtils";
+import { enqueuePendingMessage } from "./pendingMessages";
 
 const now = 1_000_000_000;
 const online = now - 10_000;
@@ -21,6 +22,12 @@ describe("wakeDevicesFor — which sleeping hosts a local daemon should boot", (
       { device_id: "awake", last_seen: online, is_remote: true, wake_requested_at: now },
       { device_id: "laptop", last_seen: asleep, is_remote: false, wake_requested_at: now },
     ], now)).toEqual([]);
+  });
+  test("a remote that is switched off never wakes; any other reservation wakes as before", () => {
+    const listed = (reserved_for?: string) =>
+      wakeDevicesFor([{ device_id: "box", last_seen: asleep, is_remote: true, wake_requested_at: now - 1000, reserved_for }], now).map((d) => d.device_id);
+    for (const purpose of ["off", "off: x"]) expect(listed(purpose)).toEqual([]);
+    for (const purpose of [undefined, "records, until lifted", "ci: pool"]) expect(listed(purpose)).toEqual(["box"]);
   });
 });
 
@@ -55,6 +62,25 @@ describe("requestRemoteWake — stamping the device when work queues for a sleep
     const remote = await d.get("dev1");
     expect(wakeDevicesFor([remote], remote.last_seen + DEVICE_ONLINE_MS)).toEqual([{ device_id: "box", label: null }]);
     expect((await d.get("dev2")).wake_requested_at).toBeUndefined();
+  });
+  test("a remote that is switched off is never stamped", async () => {
+    const d = db([{ _id: "dev1", user_id: user, device_id: "box", is_remote: true, last_seen: asleep, reserved_for: "off" }]);
+    const before = structuredClone(await d.get("dev1"));
+    expect(await requestRemoteWake({ db: d } as any, { user_id: user, owner_device_id: "box" })).toBe(false);
+    expect(await d.get("dev1")).toEqual(before);
+    expect(d._patched).toHaveLength(0);
+  });
+  test("a message to a session on a machine that is switched off is kept pending, and the machine's row stays as it is", async () => {
+    const d = makeFakeDb({
+      devices: [{ _id: "dev1", user_id: user, device_id: "box", is_remote: true, last_seen: asleep, reserved_for: "off: x" }],
+      conversations: [{ _id: "conv1", user_id: user, short_id: "jx1", session_id: "s1", status: "active", owner_device_id: "box" }],
+      pending_messages: [], session_owners: [], managed_sessions: [],
+    });
+    const before = structuredClone(await d.get("dev1"));
+    const id = await enqueuePendingMessage({ db: d } as any, await d.get("conv1"), user, { content: "for later", human: true });
+    expect(await d.get(id as any)).toMatchObject({ status: "pending", content: "for later" });
+    expect((await d.get("conv1")).has_pending_messages).toBe(true);
+    expect(await d.get("dev1")).toEqual(before);
   });
 });
 
@@ -149,6 +175,74 @@ describe("placeConversation — fenced by the park's token", () => {
     expect(row.cloud_context_too_large).toBeUndefined();
     const spawn = db._tables.daemon_commands.find((c: any) => c.command === "cloud_spawn");
     expect(JSON.parse(spawn.args)).toMatchObject({ conversation_id: "conv_1", cloud_device_id: "box", placement_token: row.cloud_placement_token, leave_out: ["src/app/renders/c07.mp4"] });
+  });
+
+  const spare = { _id: "dev_spare", user_id: user, device_id: "spare", label: "Spare box", platform: "linux", is_remote: true, last_seen: online, display_name: "Spare box", cloud_host: { managed_by: "laptop", state: "running", at: 0 } };
+  const progress = { token: "tok", host_id: "i-1", host_device_id: "box", steps: [{ step: "host", at: 1 }], started_at: 1, lines: ["choosing"], at: 2 };
+  const noRoom = { why: "2.0 GB of memory free", need: "6 GB", rooms: [{ host_id: "i-2", host_device_id: "spare", free_gb: 12 }] };
+  const fail = (db: any) => (reportPlacementFailure as any)._handler(ctx(db), { conversation_id: "conv_1", placement_token: "tok", error: "cloud host preparation failed (exit 1): i-1 is full" });
+
+  test("a full host fails in the machines' names, and the session that spawned it is told once", async () => {
+    const db = fixture({ owner_device_id: "box", cloud_placement: "pending", cloud_placement_token: "tok", cloud_placement_progress: { ...progress, no_room: noRoom }, spawned_by_conversation_id: "conv_lead", title: "Fix the list" });
+    await db.insert("devices", spare);
+    const lead = await db.insert("conversations", { user_id: user, session_id: "lead", agent_type: "claude_code", status: "active" });
+    await db.patch("conv_1", { spawned_by_conversation_id: lead });
+    await fail(db);
+    const row = await db.get("conv_1");
+    expect(row.session_error).toMatch(/^.+ has no room for another session: 2\.0 GB of memory free, and this repository needs 6 GB\. Room now: Spare box\.$/);
+    expect(row.session_error).not.toContain("i-1");
+    expect(row.cloud_placement_progress.failed_at).toBeGreaterThan(0);
+    const told = db._tables.pending_messages.filter((m: any) => m.conversation_id === lead);
+    expect(told).toHaveLength(1);
+    expect(told[0].content).toContain(row.session_error);
+    await fail(db);
+    expect(db._tables.pending_messages.filter((m: any) => m.conversation_id === lead)).toHaveLength(1);
+  });
+
+  test("a failed start nobody spawned, or whose spawner was killed, writes to no session", async () => {
+    const db = fixture({ owner_device_id: "box", cloud_placement: "pending", cloud_placement_token: "tok" });
+    await fail(db);
+    const killed = await db.insert("conversations", { user_id: user, session_id: "lead", agent_type: "claude_code", inbox_killed_at: 5 });
+    await db.patch("conv_1", { spawned_by_conversation_id: killed });
+    await fail(db);
+    expect(db._tables.pending_messages).toEqual([]);
+  });
+
+  test("picking a machine with room starts the refused session there as named; a plain retry keeps what the row was", async () => {
+    const failed = { owner_device_id: "box", cloud_placement: "pending", cloud_placement_token: "tok", cloud_placement_failed_at: 5, cloud_machine_default: true };
+    const db = fixture(failed);
+    await db.insert("devices", spare);
+    await resumeConversationSession({ db } as any, user, "conv_1" as any, { deviceId: "spare" });
+    let row = await db.get("conv_1");
+    expect(row).toMatchObject({ owner_device_id: "spare", cloud_placement: "pending" });
+    expect(row.cloud_machine_default).toBeUndefined();
+    expect(JSON.parse(db._tables.daemon_commands.find((c: any) => c.command === "cloud_spawn").args).cloud_device_id).toBe("spare");
+
+    const again = fixture(failed);
+    await resumeConversationSession({ db: again } as any, user, "conv_1" as any);
+    row = await again.get("conv_1");
+    expect(row).toMatchObject({ owner_device_id: "box", cloud_machine_default: true });
+
+    const pooled = fixture({ ...failed, cloud_machine_default: "pool" });
+    await resumeConversationSession({ db: pooled } as any, user, "conv_1" as any);
+    expect((await pooled.get("conv_1")).cloud_machine_default).toBe("pool");
+
+    const wrong = fixture(failed);
+    await expect(resumeConversationSession({ db: wrong } as any, user, "conv_1" as any, { deviceId: "laptop" })).rejects.toThrow("Not a cloud host you own");
+  });
+
+  test("a session placed on another host than the one asked for keeps saying so; any other keeps no record", async () => {
+    const moved_from = { host_id: "i-0", host_device_id: "first", why: "swap full" };
+    const parked = { owner_device_id: "box", cloud_placement: "pending", cloud_placement_token: "tok", cloud_machine_default: true };
+    const db = fixture({ ...parked, cloud_placement_progress: { ...progress, moved_from } });
+    await place(db, { expect_token: "tok" });
+    const row = await db.get("conv_1");
+    expect(row.cloud_placement_progress).toMatchObject({ host_device_id: "box", moved_from, lines: [] });
+    expect(row.cloud_placement_progress.placed_at).toBeGreaterThan(0);
+    expect(row.cloud_machine_default).toBeUndefined();
+    const stayed = fixture({ ...parked, cloud_placement_progress: progress });
+    await place(stayed, { expect_token: "tok" });
+    expect((await stayed.get("conv_1")).cloud_placement_progress).toBeUndefined();
   });
 
   test("an owner change releases the previous owner; no expectation stays unfenced", async () => {
@@ -443,6 +537,22 @@ describe("where a cloud session starts: cloud_start_from, cloud_seed, the prepar
     expect(JSON.parse((await db.get(nobody.commandId)).args).start_from).toBe("origin_main");
   });
 
+  // The laptop picked sends its checkout, uncommitted files included, and a held one gives nothing.
+  test("a laptop kept for its records or switched off never prepares a host, and with no other laptop the start is refused", async () => {
+    const { enqueueCloudSpawn, reissueStrandedCloudSpawns } = await import("./cloudPlacement");
+    const spawn = (db: any) => enqueueCloudSpawn({ db } as any, user, { conversationId: "conv_1" as any, cloudDeviceId: "box", gitRoot: "/Users/me/app", token: "tok", preparerDeviceId: "laptop" });
+    for (const reserved_for of ["records, until lifted", "off: account blocked"]) {
+      for (const last_seen of [live, 1]) {
+        const db = fixture([parked()], [laptop({ reserved_for, last_seen }), laptop({ _id: "dev_desk", device_id: "desk", label: "desk", local_project_roots: [], last_seen: last_seen - 1 })]);
+        expect((await db.get((await spawn(db)).commandId)).target_device_id).toBe("desk");
+      }
+      const alone = fixture([parked()], [laptop({ reserved_for })]);
+      await expect(spawn(alone)).rejects.toThrow("No laptop can prepare the cloud host: ");
+      expect(await reissueStrandedCloudSpawns({ db: alone } as any, user, "laptop")).toBe(0);
+      expect(alone._tables.daemon_commands).toHaveLength(0);
+    }
+  });
+
   test("parkOnCloudHost: a start_from change re-parks (the child in flight is superseded); shared forces origin_main; the row keeps the stamp", async () => {
     const { parkOnCloudHost } = await import("./cloudPlacement");
     const db = fixture([parked()], [laptop()]);
@@ -544,6 +654,27 @@ describe("requestBrowserSync / commandOutcome — a cloud session asks its lapto
   const ask = (db: any, extra: Record<string, any> = {}, who: any = user) =>
     (requestBrowserSync as any)._handler(ctx(db, who), { device_id: "box", cdp_port: 37121, origin: "https://github.com", ...extra });
 
+  test("the host manager wins over a newer unrelated laptop, with explicit override", async () => {
+    const db = fixture([{ _id: "dev_recent", user_id: user, device_id: "recent", is_remote: false, last_seen: Date.now() + 1000 }]);
+    await db.patch("dev_host", { cloud_host: { managed_by: "mac" } });
+    expect((await ask(db)).device_id).toBe("mac");
+    expect(db._inserted[0].doc.target_device_id).toBe("mac");
+    expect((await ask(db, { via_device_id: "recent" })).device_id).toBe("recent");
+  });
+  test("an unavailable or foreign manager never falls back to another account source", async () => {
+    for (const manager of ["missing", "theirs", "box"]) {
+      const db = fixture();
+      await db.patch("dev_host", { cloud_host: { managed_by: manager } });
+      await expect(ask(db)).rejects.toThrow("is not one of your online laptops");
+      expect(db._inserted.length).toBe(0);
+    }
+  });
+  test("a sleeping manager is named, with why it matters and what to do; its raw id is not shown", async () => {
+    const db = fixture([{ _id: "dev_sleepy", user_id: user, device_id: "76e7d3d6-long", label: "macOS - MacBook-Pro-4.local", platform: "darwin", is_remote: false, last_seen: Date.now() - DEVICE_ONLINE_MS - 1000 }]);
+    await db.patch("dev_host", { cloud_host: { managed_by: "76e7d3d6-long" } });
+    await expect(ask(db)).rejects.toThrow(/^MacBook-Pro-4 manages this host and is not one of your online laptops right now\. Wake it and retry, or name another laptop with --via <device-id>$/);
+    expect(db._inserted.length).toBe(0);
+  });
   test("inserts exactly one targeted row whose args hold only the host id, port, origin and flag", async () => {
     const db = fixture();
     const r = await ask(db);

@@ -19,9 +19,8 @@ import { purgeUserTeam } from "../threadReads";
 //    was written would deliver a team's message text minutes after they lost
 //    access to it.
 //
-// Called from BOTH removal paths: `teams.removeMember` and
-// `teams.removeFromTeam` (the self-leave path). They are two mutations, so this
-// has to be wired into each one.
+// Called by endMembership (lib/teamMembershipEnd.ts), which every path that ends
+// a membership goes through.
 export async function purgeChatMembership(
   ctx: MutationCtx,
   userId: Id<"users">,

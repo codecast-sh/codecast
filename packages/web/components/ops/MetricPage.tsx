@@ -30,7 +30,7 @@ import { useOpsGroup, useOpsSources, useOpsWatches, useSyncOpsGroup, useSyncOpsG
 import { useActiveWorkspaceKey, useWorkspaceCollection } from "../../hooks/useWorkspaceCollection";
 import { useHeldSeries, useWatchSeries, useWatchSeriesLive } from "../../hooks/useSyncOpsMetrics";
 import { useInboxStore } from "../../store/inboxStore";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { relTimeShort } from "../../lib/utils";
 import { MONITOR_LIMITS } from "@codecast/shared/contracts/metricMonitor";
@@ -85,7 +85,7 @@ export function MetricPage({ id }: { id: string }) {
  * offers the switch instead of a dead end, the way issues and replays do.
  */
 function MetricNotFound({ id, feed }: { id: string; feed: ReturnType<typeof useOpsFeed> }) {
-  const one = useQueryNoThrow(api.metrics.getWatch, { watch: id });
+  const one = useStoredQuery(api.metrics.getWatch, { watch: id });
   const active = useActiveWorkspaceKey();
   const elsewhere = one.data?.watch as OpsWatch | undefined;
   const found = elsewhere?.workspace ?? null;

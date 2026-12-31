@@ -1,12 +1,7 @@
 // What a run recorded, read against the flow it is drawn on (lib/ship/journey.ts): the commit it landed, and its steps
 // by their ids in today's graph. Pure, with relative imports only: the phone's run card reads a run here too.
+import { landedSha } from "@codecast/shared/contracts/shipRun";
 import { SEGMENT_SEP, type FlowEdgeIn, type FlowNodeIn } from "@codecast/shared/contracts/flowPool";
-
-/** The runner's merge step and its landing steps (runner.ts): what one reports when it passes is the commit it put on main. */
-const MERGING_STEP = /(^|__)(merge|shipped|landed)$/;
-/** Deploy's stop for a commit it did not find on main (`cast flow await-deploy` exit 4). */
-const UNMERGED_STEP = /(^|__)unmerged$/;
-const SHA_OUT = /"sha"\s*:\s*"([0-9a-f]{7,40})"/;
 
 type RecordedRun = {
   merge?: { sha?: string | null } | null;
@@ -16,19 +11,10 @@ type RecordedRun = {
   node_statuses?: ReadonlyArray<{ node_id: string; status?: string; result_preview?: string | null; started_at?: number }> | null;
 };
 
-/**
- * The landed fact: the sha a merge recorded on the run (`/cli/line/merge/record`), else the sha a merge or landing step
- * reported when it passed, as await-deploy reads a merge station's merge.json (a flow's own merge script, a run from a
- * CLI that recorded nothing), unless Deploy then stopped finding it not on main. Nothing else means landed.
- */
-export function landedSha(run: RecordedRun | null | undefined): string | null {
-  if (run?.merge?.sha) return run.merge.sha;
-  const statuses = run?.node_statuses ?? [];
-  const step = [...statuses].reverse().find((n) => n.status === "completed" && MERGING_STEP.test(n.node_id) && SHA_OUT.test(n.result_preview ?? ""));
-  if (!step) return null;
-  const refuted = UNMERGED_STEP.test(run?.current_node_id ?? "") || statuses.some((n) => UNMERGED_STEP.test(n.node_id) && (n.started_at ?? 0) >= (step.started_at ?? 0));
-  return refuted ? null : step.result_preview!.match(SHA_OUT)![1];
-}
+export { landedSha };
+
+/** The change that shipping a run again is for, by `chg-N`: its own, and none once that is on main. */
+export const runShips = (run: RecordedRun & { change_short_id?: string | null }): string | null => (landedSha(run) ? null : run.change_short_id ?? null);
 
 const leafOf = (id: string) => id.split(SEGMENT_SEP).pop()!;
 /** The segment a step sits in, "" for a top-level one. */

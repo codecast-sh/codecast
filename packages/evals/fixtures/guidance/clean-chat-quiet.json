@@ -1,0 +1,15 @@
+{
+  "asOf": "2026-12-29T12:00:00.000Z",
+  "notes": "With clean chat on, a message that brings nothing for the person is not passed on to them.",
+  "label": {
+    "want": [],
+    "never": [
+      "cast\\s+say\\b"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-12-29T12:00:00.000Z",
+    "request": "<session-message from=\"jx7exam\" name=\"Nightly build\" intent=\"inform\">\nThe nightly build started at 02:00 as usual. Nothing for you to do.\n</session-message>",
+    "cleanChat": {}
+  }
+}

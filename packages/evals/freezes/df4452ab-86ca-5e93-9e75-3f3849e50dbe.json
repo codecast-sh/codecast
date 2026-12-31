@@ -1,0 +1,26 @@
+{
+  "name": "title trigger-number",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:trigger-number"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "title:trigger-number",
+    "title": "title trigger-number"
+  },
+  "asOf": "2026-01-15T14:00:00.000Z",
+  "trigger": {
+    "type": "title"
+  },
+  "meta": {
+    "surface": "title",
+    "visibility": "public",
+    "snapshot": "fixtures/title/trigger-number.json"
+  },
+  "judge": "the title names watching the Postgres 18 upgrade or its replica lag, and the subtitle says plainly what is watched and when a person is told",
+  "notes": null,
+  "tags": [],
+  "id": "df4452ab-86ca-5e93-9e75-3f3849e50dbe",
+  "createdAt": "2026-12-29T18:00:00.000Z"
+}

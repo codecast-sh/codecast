@@ -17,7 +17,7 @@ import { PLAN_OVERVIEW_BLOCK, PLAN_UNSENT_NOTES_MAX, planNoteTaken, planNotesFul
 import { notesForViewer, parsePlanNotes, sentAmong, unsentNotesOf, writeNotes } from "./planNotes";
 import {
   APPROVE, CHANGES, PLAN_FILE_MAX_BYTES, PLAN_OPTIONS,
-  lineOf, latestRound, mayReadRoundText, mayReadRounds, planFileSource, recordRound, reviewRows, roundOf, roundText, standingOf, type PlanStanding,
+  lineOf, latestRound, mayReadRoundText, mayReadRounds, planFileSource, recordRound, reviewRows, roundDocOpen, roundOf, roundText, standingOf, type PlanStanding,
 } from "./planReview";
 
 type Ctx = { db: any; scheduler?: any; runMutation?: any };
@@ -248,8 +248,8 @@ export async function planReviewFor(ctx: Ctx, userId: Id<"users">, planId: Id<"p
   if (!(await mayReadRounds(ctx, userId, planId))) return null;
   const visible: Doc<"session_decisions">[] = [];
   for (const r of await reviewRows(ctx, planId)) if (await userMayRead(ctx, userId, r)) visible.push(r);
-  // The viewer's own unsent notes, and the newest sent ones (they are in the session already), read by index.
-  const notes = await notesForViewer(ctx, userId, planId);
+  // The viewer's own unsent notes, and the newest sent ones (they are in the session already), read by index. A sent note quotes the document, so a limit on it leaves a viewer only their own.
+  const notes = (await roundDocOpen(ctx, userId, planId)) ? await notesForViewer(ctx, userId, planId) : await unsentNotesOf(ctx, userId, planId);
   const rows = await decisionRowsForViewer(ctx, userId, await withLiveSession(ctx, visible), (r) => inViewerQueue(ctx, r, userId));
   // A card says its session has ended before anyone presses on it, whether or not the viewer's queue holds it.
   const ended = new Map<string, boolean>();

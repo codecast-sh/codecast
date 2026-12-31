@@ -25,8 +25,8 @@ import { fmtAgo } from "./resourceModel";
 const GB = 1024 ** 3;
 
 function roomWords(room: Room): { word: string; tone: string; title: string } {
-  if (room.state === "full") return { word: room.free === null ? "full" : `full · ${(room.free / GB).toFixed(0)} GB free`, tone: "text-sol-yellow", title: "A queued session starts here once a quarter of its memory (at most 16 GB) is free, memory pressure is normal and no queued start went here in the last 2 minutes. A Mac's free figure is an estimate, so there pressure alone decides" };
-  return { word: `room · ${(room.free / GB).toFixed(0)} GB free`, tone: "text-sol-green", title: "The next queued session this machine can run starts here" };
+  if (room.state === "full") return { word: room.free === null ? "full" : `full · ${(room.free / GB).toFixed(0)} GB free`, tone: "text-sol-yellow", title: "A waiting session starts here once a quarter of its memory (at most 16 GB) is free, memory pressure is normal and no waiting session started here in the last 2 minutes. A Mac's free figure is an estimate, so there pressure alone decides" };
+  return { word: `room · ${(room.free / GB).toFixed(0)} GB free`, tone: "text-sol-green", title: "The next waiting session this machine can run starts here" };
 }
 
 /**
@@ -68,7 +68,7 @@ const waited = (at: number, now: number) => fmtAgo(at, now).replace(" ago", "");
 /** The queue section; with `machineName` set, the one-machine summary instead, and only that machine's (`machineId`) waiting asks. */
 export function WorkQueueSection({ view, now, machineName, machineId, onAll }: { view: WorkQueueView; now: number; machineName?: string; machineId?: string; onAll: () => void }) {
   const ref = React.useRef<HTMLElement>(null);
-  // A card's "Queued · Nth" links here: bring the queue into view once it draws.
+  // A card's "Waiting to start · Nth" links here: bring the queue into view once it draws.
   React.useEffect(() => {
     if (typeof window !== "undefined" && window.location.hash === "#queue") ref.current?.scrollIntoView({ block: "start" });
   }, []);

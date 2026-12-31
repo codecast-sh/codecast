@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { answerCore, ask, askCore, edit, guardClientResolution, listForSessionCore } from "./sessionDecisions";
 import { pagelessCardRefusal, readCheckApplies, rereadOnEdit } from "./lib/cardReaders";
 import { readVerdictCore, registerReadersCore } from "./decisionReaders";
+import { createStackCore } from "./decisionStacks";
 import { pendingQueueDecisions } from "./lib/decisionInbox";
 import { standingCard } from "./lib/gateChoices";
 import { gateProblems } from "./lib/workflowGraphValidators";
@@ -224,6 +225,25 @@ describe("only the readers the asker started for this version record a verdict",
 
 describe("an edit is a new version, read again", () => {
   const editAs = (ctx: any, args: Record<string, unknown>) => (edit as any)._handler(ctx, { api_token: TOKEN, session_id: "sess-plain", ...args });
+
+  test.each(["category", "stack"])("%s alone keeps the same readers and leaves a passed card in its people's queue", async (field) => {
+    const { ctx, asked, row } = await world();
+    await seat(ctx, asked.id);
+    const people = row().asked_user_ids;
+    const readers = row().readers;
+    const change = async (category: string) => {
+      const stack = field === "stack" ? await createStackCore(ctx, HOST, { title: category, session_id: "sess-plain" }) : null;
+      await editAs(ctx, { decision_id: asked.id, ...(stack ? { stack: stack.short_id } : { category }) });
+      expect(row()).toMatchObject(stack ? { stack_id: stack.id } : { category });
+    };
+    await change("production");
+    expect(row()).toMatchObject({ status: "checking", check_version: 1, readers, asked_user_ids: people });
+    await read(ctx, asked.id, "sess-cold", "pass");
+    await read(ctx, asked.id, "sess-record", "pass");
+    await change("billing");
+    expect(row()).toMatchObject({ status: "pending", check_version: 1, asked_user_ids: people });
+    expect((await pendingQueueDecisions(ctx, HOST)).map((d: any) => d._id)).toContain(asked.id);
+  });
 
   test("it clears the verdicts, hands the last round and the reply on, and the old readers no longer count", async () => {
     const { ctx, asked, row } = await world();

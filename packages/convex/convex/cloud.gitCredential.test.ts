@@ -23,7 +23,7 @@ const TOKEN = "cast-token";
 
 async function fixture(extra: Record<string, any[]> = {}) {
   return makeFakeDb({
-    users: [{ _id: USER }, { _id: OTHER }],
+    users: [{ _id: USER, github_id: "1", github_username: "ashot" }, { _id: OTHER }],
     api_tokens: [{ _id: "tok_1", user_id: USER, token_hash: await hashToken(TOKEN) }],
     devices: [
       { _id: "dev_host", user_id: USER, device_id: "box", is_remote: true, last_seen: Date.now() },
@@ -40,7 +40,7 @@ const install = (over: Record<string, any> = {}) => ({
   _id: "install_1",
   installation_id: 4242,
   account_login: "ashot",
-  account_type: "Organization",
+  account_type: "User",
   account_id: 1,
   repository_selection: "all",
   created_at: 0,
@@ -62,8 +62,9 @@ const answered = (over: Record<string, any> = {}) => ({
   repository: "ashot/codecast",
   viewer_user_id: USER,
   viewer_github_token: null,
-  viewer_github_gap: "link",
-  viewer_github_login: null,
+  viewer_github_gap: "connect",
+  viewer_github_login: "ashot",
+  viewer_github_id: "1",
   ...over,
 });
 
@@ -77,6 +78,13 @@ describe("hostGitInstallation — who may ask for a push credential", () => {
   test("the caller's own cloud host resolves their personal installation", async () => {
     const db = await fixture({ github_app_installations: [install({ scope_user_id: USER })] });
     expect(await resolve(db)).toEqual(answered({ personal: true }));
+  });
+
+  test("a personal installation on an organization, or on another user account, is not taken as the caller's own access", async () => {
+    const org = await fixture({ github_app_installations: [install({ scope_user_id: USER, account_type: "Organization" })] });
+    expect(await resolve(org)).toEqual(answered({ personal: false, own_install: true }));
+    const other = await fixture({ github_app_installations: [install({ scope_user_id: USER, account_id: 2 })] });
+    expect(await resolve(other)).toEqual(answered({ personal: false, own_install: true }));
   });
 
   test("a team installation answers for a member of that team, marked as not the caller's own", async () => {
@@ -242,7 +250,7 @@ describe("hostGitCredential — the credential the helper prints", () => {
     const seen: string[] = [];
     try {
       // No linked GitHub account: the question cannot be asked, so nothing is minted.
-      const unlinked = act(answered({ personal: false }), { token: "ghs_secret", expires_at: EXPIRES, permissions: { contents: "write" } });
+      const unlinked = act(answered({ personal: false, viewer_github_gap: "link", viewer_github_login: null, viewer_github_id: null }), { token: "ghs_secret", expires_at: EXPIRES, permissions: { contents: "write" } });
       const unlinkedReason = (await unlinked.result).reason;
       expect(unlinkedReason).toContain("could not confirm that you may push");
       expect(unlinkedReason).toContain("Connect GitHub in Settings > Accounts and retry");
@@ -278,6 +286,30 @@ describe("hostGitCredential — the credential the helper prints", () => {
       globalThis.fetch = (async () => ({ ok: true, status: 200, json: async () => ({ permissions: { push: true } }) }) as any) as any;
       const pusher = act(answered({ personal: false, viewer_github_token: "gho_x", viewer_github_login: "pusher" }), { token: "ghs_secret", expires_at: EXPIRES, permissions: { contents: "write" } });
       expect(await pusher.result).toEqual({ username: "x-access-token", password: "ghs_secret", expires_at: EXPIRES, installation_id: 4242 });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  test("a personal installation on an organization mints for a person GitHub says may push, asked with the App's token when theirs cannot ask", async () => {
+    const realFetch = globalThis.fetch;
+    const minted = { token: "ghs_secret", expires_at: EXPIRES, permissions: { contents: "write" } };
+    const asked: string[] = [];
+    const answers = (permission: string, id: number) => {
+      globalThis.fetch = (async (url: any) => { asked.push(String(url)); return Response.json({ permission, user: { id } }); }) as any;
+    };
+    const own = answered({ personal: false, own_install: true });
+    try {
+      answers("write", 1);
+      expect((await act(own, minted).result).password).toBe("ghs_secret");
+      expect(asked).toEqual(["https://api.github.com/repos/ashot/codecast/collaborators/ashot/permission"]);
+      answers("read", 1);
+      expect((await act(own, minted).result).reason).toContain("cannot push to ashot/codecast");
+      // The login now belongs to somebody else's account.
+      answers("admin", 2);
+      expect((await act(own, minted).result).password).toBeUndefined();
+      globalThis.fetch = (async () => new Response("", { status: 500 })) as any;
+      expect((await act(own, minted).result).reason).toContain("could not confirm that you may push");
     } finally {
       globalThis.fetch = realFetch;
     }

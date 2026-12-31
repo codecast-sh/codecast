@@ -35,6 +35,7 @@ function createWebUpdateCtx(
       },
     },
     db: {
+      normalizeId: () => null,
       async get(id: string) {
         return rows.get(id) ?? null;
       },

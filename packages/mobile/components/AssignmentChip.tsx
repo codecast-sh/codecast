@@ -3,7 +3,6 @@ import {
   useMemo,
   useState } from 'react';
 import { Image,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -11,6 +10,7 @@ import { Image,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { CoverModal } from '@/components/CoverModal';
 import { Text, TextInput } from '@/components/Themed';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
@@ -38,6 +38,7 @@ import { OwnerFaces, ownersSpoken } from '@/components/owners/OwnerFace';
 import { OwnersSheetBody } from '@/components/owners/OwnersSheetBody';
 import { ownersModelOnFor } from '@codecast/web/store/sessionOwnersSlice';
 import { serverImageSource } from '@/lib/serverSources';
+import { sessionMoveMachines } from '@/lib/newSessionMachine';
 
 /** The lobe's owners faces, read only for a session under the model. */
 function OwnersLobe({ conversationId }: { conversationId: string }) {
@@ -128,16 +129,8 @@ export function AssignmentChip({
 
   const d = ownerDeviceId ? byId.get(ownerDeviceId) : undefined;
 
-  const sortedDevices = useMemo(
-    () =>
-      [...devices].sort(
-        (a, b) =>
-          Number(a.is_remote) - Number(b.is_remote) ||
-          Number(b.online) - Number(a.online) ||
-          b.last_seen - a.last_seen,
-      ),
-    [devices],
-  );
+  const sessionTeam = useInboxStore((s) => (conversationId ? s.sessions[conversationId]?.team_id ?? s.conversations[conversationId]?.team_id : undefined));
+  const sortedDevices = useMemo(() => sessionMoveMachines(devices, ownerDeviceId, sessionTeam), [devices, ownerDeviceId, sessionTeam]);
 
   // The shared store's move action: it paints the move's sessionCommands row
   // (the header reads it) and dispatches it; a refusal comes back here.

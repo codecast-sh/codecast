@@ -11,6 +11,7 @@ import {
 import { isConvexId } from "../lib/entityLinks";
 import { PR_STATE_OF_KIND, SESSION_COMMIT_KINDS, SESSION_PUSH_KIND, prThreadKey } from "../lib/externalEventOutcomes";
 import { actionLocksField } from "./clientSyncRegistry";
+import { codeChangeOpen } from "../lib/changes/record";
 import { DETAIL_ROW_CAPS } from "../lib/detailRows";
 import { isRetiredSettingsKey } from "../lib/settingsData";
 
@@ -133,6 +134,9 @@ export const DETAIL_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_CACHED_PLAN_SENT_NOTES = 600;
 export const MAX_CACHED_TASK_THREADS = DETAIL_ROW_CAPS.taskComments;
 export const MAX_CACHED_PULL_REQUEST_DETAILS = DETAIL_ROW_CAPS.pullRequestDetails;
+
+/** Summaries of machine messages: a short line each, for the conversations read lately. An older one is asked for again. */
+const MAX_CACHED_MESSAGE_GISTS = 3000;
 
 const detailRetention = (maxRows: number) => (rows: any[], now: number): { keep: any[]; drop: string[] } =>
   partitionCacheRetention(rows, now, {
@@ -321,6 +325,20 @@ export function partitionExternalEventRetention(
   return { keep, drop };
 }
 
+// The changes list, applied at hydration. Every open change stays, however old: it is work waiting on somebody. One that
+// landed or ended goes a month after it last moved; the changes page reads further back a page at a time.
+export const CODE_CHANGE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const MAX_CACHED_CODE_CHANGES = 1_000;
+
+export function partitionCodeChangeRetention(rows: any[], now: number): { keep: any[]; drop: string[] } {
+  return partitionCacheRetention(rows, now, {
+    ttlMs: CODE_CHANGE_CACHE_TTL_MS,
+    maxRows: MAX_CACHED_CODE_CHANGES,
+    alwaysKeep: (row) => codeChangeOpen(row),
+    stampedAt: (row) => row.updated_at ?? 0,
+  });
+}
+
 // Hydration retention per persisted collection, applied by every cache
 // engine (idbCache, idbCache.native). Sessions take the live inbox and the
 // focused id as well, so they keep their own call.
@@ -329,6 +347,7 @@ export const COLLECTION_RETENTION: Record<string, (rows: any[], now: number) => 
   taskComments: detailRetention(MAX_CACHED_TASK_THREADS),
   pullRequestDetails: detailRetention(MAX_CACHED_PULL_REQUEST_DETAILS),
   deployReach: detailRetention(DETAIL_ROW_CAPS.deployReach),
+  queryAnswers: detailRetention(DETAIL_ROW_CAPS.queryAnswers),
   runGraphs: detailRetention(DETAIL_ROW_CAPS.runGraphs),
   deployDetails: detailRetention(DETAIL_ROW_CAPS.deployDetails),
   deployLines: detailRetention(DETAIL_ROW_CAPS.deployLines),
@@ -337,6 +356,11 @@ export const COLLECTION_RETENTION: Record<string, (rows: any[], now: number) => 
   commitCi: detailRetention(DETAIL_ROW_CAPS.commitCi),
   planRounds: detailRetention(DETAIL_ROW_CAPS.planRounds),
   planSentNotes: (rows, now) => partitionCacheRetention(rows, now, { ttlMs: DETAIL_CACHE_TTL_MS * 3, maxRows: MAX_CACHED_PLAN_SENT_NOTES, alwaysKeep: () => false, stampedAt: (row) => row.sent_at ?? 0, sortStamp: (row) => row.sent_at ?? 0 }),
+  cleanThreads: detailRetention(DETAIL_ROW_CAPS.cleanThreads),
+  trackerFields: detailRetention(DETAIL_ROW_CAPS.trackerFields),
+  messageGists: detailRetention(MAX_CACHED_MESSAGE_GISTS),
+  codeChangeDetails: detailRetention(DETAIL_ROW_CAPS.codeChangeDetails),
+  codeChanges: partitionCodeChangeRetention,
   externalEvents: partitionExternalEventRetention,
   settingsData: (rows) => {
     const keep: any[] = [];

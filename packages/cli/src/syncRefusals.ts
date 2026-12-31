@@ -62,6 +62,11 @@ export class AuthExpiredError extends Error {
   }
 }
 
+/** Did a server function answer with an error of its own? Its writes were rolled back, where a call that got no answer may have landed. The write budget speaks for the deployment, not the function. */
+export function isFunctionRefusal(message: string): boolean {
+  return /\[Request ID: [^\]]*\] Server Error/.test(message) && !isWriteBudgetRefusal(message);
+}
+
 /** The doc a plan was saved as is deleted or archived: a person removed it, so nothing more is saved to it (planMode/versions.ts). */
 export class PlanDocGoneError extends Error {
   constructor(message: string = "The plan's doc was deleted or archived") {

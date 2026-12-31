@@ -15,7 +15,8 @@ import { getAuthenticatedUserId } from "./pendingMessages";
 import { performCreateRole, performProvisionRole, performRetireRole, resolveScopeRef, standingConversationOf } from "./orgRoles";
 import { beginAreaHandoff, type AreaMove } from "./orgHandoff";
 import { EMPTY_SCOPE } from "./lib/orgScope";
-import { roleCharterOf } from "./lib/roleCharter";
+import { charterToEdit } from "./lib/roleCharter";
+import { NOBODY } from "./lib/roleDocs";
 import { carriedModel } from "./lib/startQueue";
 
 export type SplitHalf = { name: string; handle: string; avatar?: string; refs: string[] };
@@ -91,7 +92,7 @@ export async function performSplitRole(ctx: any, userId: Id<"users">, args: Spli
       team_id: role.team_id ?? undefined,
       scope: scopes[i],
       reports_to: role.reports_to,
-      charter: (await roleCharterOf(ctx, role)) || undefined,
+      charter: (await charterToEdit(ctx, role, NOBODY)) || undefined,
       review_backend: role.review_backend ?? undefined,
       avatar: h.avatar,
       host_user_id: role.host_user_id,

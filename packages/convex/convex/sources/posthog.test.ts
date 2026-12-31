@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { knowPublicHosts } from "../lib/publicDns.testkit";
+import { connectionEnc } from "../credentials.testkit";
 import { getFunctionName } from "convex/server";
 import { gzipSync, strFromU8, strToU8 } from "fflate";
 import schema from "../schema";
@@ -8,7 +10,7 @@ import { VENDOR_CONVERTER_VERSION } from "@codecast/shared/contracts/replay";
 import { fromRrweb } from "@codecast/shared/replay";
 import { createSource } from "../ingest";
 import { importedReplays } from "../replays";
-import { encryptConnectionSecret, tokenConnectionRow } from "../tokenConnectors";
+import { tokenConnectionRow } from "../tokenConnectors";
 import {
   capRows,
   decompressPostHogEvent,
@@ -32,6 +34,8 @@ import {
   SNAPSHOT_BLOBS_PER_READ,
   sourceForCaller,
 } from "./posthog";
+
+beforeEach(() => knowPublicHosts("us.posthog.com", "eu.posthog.com"));
 
 const h = (fn: any) => fn._handler;
 const conn = { token: "phx_SECRET", host: "https://us.posthog.com", project_id: "77" };
@@ -379,7 +383,7 @@ async function connected(w: ReturnType<typeof world>) {
     provider: "posthog",
     team_id: "team_1",
     connected_by: "u1",
-    access_token_enc: await encryptConnectionSecret("phx_SECRET", KEY),
+    access_token_enc: await connectionEnc("phx_SECRET", KEY),
     config: { host: "https://us.posthog.com", project_id: "77" },
     granted_scopes: [],
     created_at: 1,

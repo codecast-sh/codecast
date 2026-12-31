@@ -44,6 +44,22 @@ describe("buildResumeEnvPrefix", () => {
     expect(buildResumeEnvPrefix("gemini")).toBe(AGENT_ENV_SCRUB);
   });
 
+  test("a resume or fork of agy on a held host turns its updates off", () => {
+    const state = fs.mkdtempSync(path.join(os.tmpdir(), "resume-held-"));
+    const before = process.env.CODECAST_DIR;
+    process.env.CODECAST_DIR = state;
+    try {
+      expect(buildResumeEnvPrefix("antigravity")).not.toContain("AGY_CLI_DISABLE_AUTO_UPDATE");
+      fs.writeFileSync(path.join(state, "host-trees.json"), JSON.stringify({ hold: { host: true } }));
+      expect(buildResumeEnvPrefix("antigravity")).toContain(" AGY_CLI_DISABLE_AUTO_UPDATE=true");
+      expect(buildResumeEnvPrefix("antigravity", undefined, undefined, { effortSet: true })).toContain(" AGY_CLI_DISABLE_AUTO_UPDATE=true");
+    } finally {
+      if (before === undefined) delete process.env.CODECAST_DIR;
+      else process.env.CODECAST_DIR = before;
+      fs.rmSync(state, { recursive: true, force: true });
+    }
+  });
+
   test("carries the resume's launch token, right after the env scrub head", () => {
     const token = mintLaunchToken();
     // The resume is the launch that supersedes whatever the pane ran before, so

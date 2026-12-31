@@ -22,6 +22,8 @@ import { FOOT_PICK } from "./ModelEffortPicker";
 export type SessionModeTogglesProps = {
   /** The cloud host on the roster (offline included), or null without one. */
   cloudHost: SessionMachine | null;
+  /** The pool picked for this session: named in place of the member it was given. */
+  cloudPool?: string;
   cloudMode: boolean;
   /** False when the toggle would have nowhere to go (a cloud-only roster). */
   cloudToggleEnabled: boolean;
@@ -263,10 +265,10 @@ export type SessionPlacement = "checkout" | "worktree" | "cloud";
  * onto its transitions (onPick). On a host, the workspace and start-from
  * choices sit in the menu; a cloud agent's options follow it in the row.
  */
-export function SessionPlacementMenu({ cloudHost, cloudMode, cloudToggleEnabled, cloudRefusal, isolated, shared = false, onToggleShared, startFrom = "checkout", onSetStartFrom, cloudAgent, onPick }: SessionModeTogglesProps & { onPick: (p: SessionPlacement) => void }) {
+export function SessionPlacementMenu({ cloudHost, cloudPool, cloudMode, cloudToggleEnabled, cloudRefusal, isolated, shared = false, onToggleShared, startFrom = "checkout", onSetStartFrom, cloudAgent, onPick }: SessionModeTogglesProps & { onPick: (p: SessionPlacement) => void }) {
   const cloudOn = cloudAgent ? cloudAgent.on : cloudMode;
   const current: SessionPlacement = cloudOn ? "cloud" : isolated ? "worktree" : "checkout";
-  const cloudName = cloudAgent ? cloudAgentPlace(cloudAgent) : cloudHost ? deviceDisplayName(cloudHost) : null;
+  const cloudName = cloudAgent ? cloudAgentPlace(cloudAgent) : cloudHost ? cloudPool ?? deviceDisplayName(cloudHost) : null;
   // A cloud-only roster has nowhere local to go.
   const localLocked = !cloudAgent && cloudMode && !cloudToggleEnabled;
   const hostLocked = !cloudAgent && !cloudMode && !!cloudRefusal;

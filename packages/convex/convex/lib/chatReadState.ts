@@ -99,6 +99,54 @@ export async function touchThreadReads(
   });
 }
 
+async function threadViewRow(ctx: ReadCtx, userId: Id<"users">, rootId: Id<"chat_messages">) {
+  return await ctx.db
+    .query("chat_thread_views")
+    .withIndex("by_user_root", (q: any) => q.eq("user_id", userId).eq("root_id", rootId))
+    .first();
+}
+
+/** The person saw this thread down to `readAt`. Forward only, and it touches
+ *  neither their follow (thread_reads) nor the channel's mark. Returns the
+ *  mark that stands. */
+export async function recordThreadView(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  root: Doc<"chat_messages">,
+  teamId: Id<"teams">,
+  readAt: number,
+): Promise<number> {
+  const existing = await threadViewRow(ctx, userId, root._id);
+  if (existing && existing.last_read_at >= readAt) return existing.last_read_at;
+  const updated_at = Date.now();
+  if (existing) await ctx.db.patch(existing._id, { last_read_at: readAt, updated_at });
+  else {
+    await ctx.db.insert("chat_thread_views", {
+      user_id: userId, root_id: root._id, channel_id: root.channel_id, team_id: teamId, last_read_at: readAt, updated_at,
+    });
+  }
+  return readAt;
+}
+
+/** How far the person has read one thread: the further of what they saw in it
+ *  and their Threads inbox mark (their own reply, or marking it read there).
+ *  Null when neither exists. */
+export async function threadLastReadAt(
+  ctx: ReadCtx,
+  userId: Id<"users">,
+  rootId: Id<"chat_messages">,
+): Promise<number | null> {
+  const [view, follow] = await Promise.all([
+    threadViewRow(ctx, userId, rootId),
+    ctx.db
+      .query("thread_reads")
+      .withIndex("by_user_kind_root", (q: any) =>
+        q.eq("user_id", userId).eq("kind", "chat").eq("root_key", String(rootId)))
+      .first(),
+  ]);
+  return Math.max(view?.last_read_at ?? 0, follow?.last_read_at ?? 0) || null;
+}
+
 /** One thread's unread, by the channel badge's own counting rules. */
 export async function threadUnreadFor(
   ctx: ReadCtx,

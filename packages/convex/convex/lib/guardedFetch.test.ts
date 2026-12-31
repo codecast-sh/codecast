@@ -17,11 +17,22 @@ function recorder(answers: Record<string, () => Response>) {
 const redirect = (to: string, status = 302) => () => new Response(null, { status, headers: { location: to } });
 
 describe("guardedFetch", () => {
-  test("a public name is fetched, over plain http too", async () => {
-    const r = recorder({ "http://api.example.com/x": () => new Response("ok") });
-    const res = await guardedFetch("http://api.example.com/x", { method: "POST", body: "b" }, { fetch: r.fetch, resolve: dns({ "api.example.com": ["93.184.216.34"] }) });
+  test("a public name is fetched", async () => {
+    const r = recorder({ "https://api.example.com/x": () => new Response("ok") });
+    const res = await guardedFetch("https://api.example.com/x", { method: "POST", body: "b" }, { fetch: r.fetch, resolve: dns({ "api.example.com": ["93.184.216.34"] }) });
     expect(await res.text()).toBe("ok");
     expect(r.seen[0].init).toMatchObject({ method: "POST", body: "b", redirect: "manual" });
+  });
+
+  test("the key service's hosts are refused, on the first request and on a redirect hop", async () => {
+    for (const host of ["kms.us-east-1.amazonaws.com", "KMS.us-east-1.amazonaws.com.", "kms-fips.us-east-1.amazonaws.com", "kms.us-east-1.api.aws"]) {
+      const resolve: Resolver = async () => ["52.94.0.1"];
+      const direct = recorder({});
+      await expect(guardedFetch(`https://${host}/`, { method: "POST" }, { fetch: direct.fetch, resolve })).rejects.toThrow("is a key service");
+      const hop = recorder({ "https://api.example.com/a": redirect(`https://${host}/`, 307) });
+      await expect(guardedFetch("https://api.example.com/a", { method: "POST" }, { fetch: hop.fetch, resolve, maxRedirects: 3 })).rejects.toThrow("is a key service");
+      expect(hop.seen).toHaveLength(1);
+    }
   });
 
   test("a public name that resolves to a private or metadata address is refused before any request", async () => {
@@ -30,6 +41,14 @@ describe("guardedFetch", () => {
       await expect(guardedFetch("https://evil.example.com/", {}, { fetch: r.fetch, resolve: dns({ "evil.example.com": addrs }) })).rejects.toBeInstanceOf(RefusedHostError);
       expect(r.seen).toEqual([]);
     }
+  });
+
+  test("a name is never called over plain http, on the first request or a redirect", async () => {
+    const resolve = dns({ "api.example.com": ["93.184.216.34"] });
+    const r = recorder({ "https://api.example.com/a": redirect("http://api.example.com/b") });
+    await expect(guardedFetch("http://api.example.com/x", {}, { fetch: r.fetch, resolve })).rejects.toThrow("must be called over https");
+    await expect(guardedFetch("https://api.example.com/a", {}, { fetch: r.fetch, resolve, maxRedirects: 3 })).rejects.toThrow("must be called over https");
+    expect(r.seen.map((s) => s.url)).toEqual(["https://api.example.com/a"]);
   });
 
   test("literal internal hosts, docker names and names that do not resolve are refused", async () => {

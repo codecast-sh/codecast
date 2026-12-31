@@ -7,6 +7,7 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 import * as net from "node:net";
+import { pollUntil } from "../test-helpers/pollUntil.js";
 import { closeHostForwards, forwardSshArgs, forwardToHost, HostForwardError } from "./hostForward.js";
 
 const HOST = { address: "203.0.113.7", user: "ubuntu", keyPath: "/k.pem", remoteBaseDir: "/home/ubuntu/work", homeDir: "/home/ubuntu" };
@@ -56,12 +57,13 @@ describe("forwardToHost", () => {
     try {
       const f = await forwardToHost("dev-b", echo.port, { resolve: async () => HOST, dial: dialLocal, idleMs: 150 });
       expect(await roundTrip(f.port, "x")).toBe("x");
+      // Each look is a connection of its own and starts the idle wait again, so looks stay further apart than idleMs.
       await new Promise((r) => setTimeout(r, 500));
-      expect(await answered(f.port)).toBe(false);
+      await pollUntil(async () => !(await answered(f.port)), "the unused listener closing", { ms: 10_000, every: 500 });
     } finally {
       echo.close();
     }
-  });
+  }, 60_000);
 
   test("refuses a device that is not a host, and a port that is not a daemon's", async () => {
     const notAHost = forwardToHost("dev-c", 40000, { resolve: async () => null });

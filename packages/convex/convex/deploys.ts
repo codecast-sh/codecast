@@ -15,34 +15,35 @@
 // What happened after (DP5) is derived at read: the carried problems'
 // findings after the deploy went live, and the error groups that started or
 // came back in its window.
-
 import { v } from "convex/values";
 import { internalMutation, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { requireUserOrToken } from "./lib/auth";
-import { resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
+import { changeEntity, changesOfDeployFor, changeWords } from "./lib/changeNotice";
+import { linkReaderFor, resolveWorkspaceKey, runsForWorkspace, workspaceGrantsAccess, type LinkReader } from "./lib/access";
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
-import { deployRan, deployRunSteps, stopRunOfClosed } from "./deploySendHold";
+import { afterFailedDeploy } from "./deployFailedNext";
+import { deployRunSteps, stopRunOfClosed } from "./deploySendHold";
+import { closeCut, fileCutFailure, sendDeadline, sweepCut } from "./lib/deployFinalize";
+import { watchFromLive } from "./lib/deployWatch";
 import { exitReportArgs, reportExit } from "./lib/deployExitReport";
+import { mayReportDeploy } from "./lib/deployReporter";
+import { carriedIds, carriedTasks, holdsCarried, withTaskNames } from "./lib/carriedWork";
 import { normalizeRepository } from "./lib/gitRefs";
-import { personName, readableProjectFor } from "./lib/deployProjects";
+import { personName, projectsSharingRoot, readableProjectFor } from "./lib/deployProjects";
 import { deployIsLive } from "@codecast/shared/contracts/causeHistory";
-import { deployCannotPush, deployNoteHeadline, normalizeRoleHandle } from "@codecast/shared/contracts/lineDeploy";
+import { deployCannotPush, deployNoteHeadline } from "@codecast/shared/contracts/lineDeploy";
 import { emitNotification } from "./notificationRouter";
-import { deployAllowance, deployGrantOf, type DeployAllowance } from "./lib/deployAllowance";
-import { countersFor } from "./lib/orgCaps";
-import { tellRole } from "./pendingMessages";
-import { liveRoleByHandle } from "./lib/orgAccess";
 import { scheduleTriggerMatch } from "./lib/triggerMatch";
-import { fillDeployRange } from "./deployTargets";
+import { requestTargetDeployCore, fillDeployRange } from "./deployTargets";
 import { performRequestRepoIcon } from "./repoIcons";
 import { afterFor, shapeView } from "./deploysView";
 import { devPushedOver, targetBehind } from "./deployTargetsState";
 import { pauseOfMachineTarget } from "./deployDispatch";
 import { kickAutoDeploy } from "./deployTargetsCi";
-import { exitFromMachineLeft, machineStoppedSend, moveStoppedSend, sentThroughGithub } from "./deploySenders";
+import { reportingDevice, reportSendPhase, moveStoppedSend, staleSender } from "./deploySenders";
 import { DEPLOY_FAILED_EVENT, DEPLOY_LIVE_EVENT } from "@codecast/shared/contracts";
 import {
   carriesForMarker,
@@ -66,31 +67,17 @@ import {
   waitingMerges,
   type DeployMerge,
 } from "@codecast/shared/contracts/deploys";
-
 /** A line deploy older than this, still waiting for its marker, no longer takes one. */
 const OPEN_DEPLOY_MAX_AGE_MS = DAY;
 export const NOTE_MAX = 2000;
 /** The source a json live reader's marker carries (deployTargets.recordLiveRead): a report of what the target runs. */
 export const LIVE_READER_SOURCE = "live reader";
-/** A role asks for a deploy only once the newest waiting fix has sat this long, so a burst of merges goes out as one deploy. */
-export const DEPLOY_SETTLE_MS = 30 * 60 * 1000;
 const COMMITS_MAX = 200;
-
 /** Whether a deploy is in a project's scope: its own project, else its repository's projects, else (a workspace-wide source) every project. */
 function inScope(d: Pick<Doc<"deploys">, "project_id" | "repository">, projectId: string | null, repositories: ReadonlySet<string> | null): boolean {
   if (d.project_id) return !projectId || String(d.project_id) === projectId;
   if (d.repository && repositories) return repositories.has(d.repository);
   return true;
-}
-
-/** The project and every project in its workspace whose line profile publishes from the same checkout. */
-async function projectsSharingRoot(ctx: any, project: Doc<"projects">, workspace: string): Promise<Set<string>> {
-  const out = new Set([String(project._id)]);
-  const root = (project as any).line_profile?.root;
-  if (!root) return out;
-  const rows = await ctx.db.query("projects").withIndex("by_workspace", (q: any) => q.eq("workspace", workspace)).take(500);
-  for (const p of rows) if (p.line_profile?.root === root) out.add(String(p._id));
-  return out;
 }
 
 /** The project's waiting set: its merges no live deploy carried and no open line deploy is sending. */
@@ -99,11 +86,11 @@ async function waitingFor(ctx: any, project: Doc<"projects">, workspace: string,
   const [merges, deploys] = await Promise.all([workspaceMerges(ctx, workspace, now), workspaceDeploys(ctx, workspace)]);
   const mine = deploys.filter((d) => inScope(d, projectId, null));
   const live = mine.filter(isLiveDeploy).map(deployRowOf);
-  // What an open deploy is sending, by run and by problem (a landed fix has no run).
-  const sending = new Set(mine.filter((d) => OPEN.has(d.status)).flatMap((d) => d.carries.flatMap((c) => [String(c.task_id), ...(c.run_id ? [String(c.run_id)] : [])])));
+  // What an open deploy is sending: a landed fix has no run, so by its change or its problem too.
+  const sending = mine.filter((d) => OPEN.has(d.status)).flatMap((d) => d.carries);
   // One deploy ships one checkout: every project whose line publishes from the same root waits on it (Union's eight lines, one repo).
   const shipped = await projectsSharingRoot(ctx, project, workspace);
-  const waiting = waitingMerges(merges.filter((m) => !!m.project_id && shipped.has(m.project_id)), live).filter((m) => !sending.has(m.run_id) && !sending.has(m.task_id));
+  const waiting = waitingMerges(merges.filter((m) => !!m.project_id && shipped.has(m.project_id)), live).filter((m) => !holdsCarried(sending, m));
   const open = mine.find((d) => OPEN.has(d.status)) ?? null;
   return { waiting, open };
 }
@@ -143,7 +130,6 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
   const adds = diffRan ? capNames(m.adds) : undefined;
   const drops = diffRan ? capNames(m.drops) : undefined;
   const machine = m.machine?.slice(0, NAME_MAX);
-
   const named = m.deploy ? recent.find((d) => d.short_id === m.deploy!.toLowerCase()) ?? (await deployByRef(ctx, m.deploy)) : null;
   const ownNamed = named && named.workspace === m.workspace && named.target === target ? named : null;
   // A workflow run's marker never lands on a deploy another run carries: two runs of one sha are two deploys.
@@ -219,7 +205,6 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
     if (Object.keys(patch).length) await ctx.db.patch(failedBefore._id, { ...patch, updated_at: now });
     return failedBefore.short_id;
   }
-
   if (open) {
     if (await carriedAt(ctx, open, m.sha, sameSha)) return open.superseded_by!;
     const patch: Partial<Doc<"deploys">> = { updated_at: now };
@@ -249,6 +234,8 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
     if (adds) patch.adds = capNames(open.adds, adds);
     if (drops) patch.drops = capNames(open.drops, drops);
     if (m.changes_read_at != null) patch.changes_read_at = Math.max(open.changes_read_at ?? 0, m.changes_read_at);
+    if (open.finalize_deploy && patch.status && !OPEN.has(patch.status) &&
+        await closeCut(ctx, open, now, patch.status !== "live")) return open.short_id;
     await ctx.db.patch(open._id, patch);
     await stampEvent(ctx, m.event_id, open.short_id);
     if (patch.status && patch.status !== open.status) await onDeployStatus(ctx, open._id, m.quiet);
@@ -294,8 +281,7 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
   const id = await ctx.db.insert("deploys", base);
   const row = (await ctx.db.get(id))!;
   if (status === "live") {
-    const held = new Set(row.carries.map((c: Doc<"deploys">["carries"][number]) => String(c.task_id)));
-    const carries = (await carriesForMarker(ctx, row, now)).filter((c) => !held.has(String(c.task_id)));
+    const carries = (await carriesForMarker(ctx, row, now)).filter((c) => !holdsCarried(row.carries, c));
     if (carries.length) await ctx.db.patch(id, { carries: [...row.carries, ...carries] });
   }
   await stampEvent(ctx, m.event_id, shortId);
@@ -339,7 +325,16 @@ export const tellDroppedWork = internalMutation({
  */
 export async function onDeployStatus(ctx: any, id: Id<"deploys">, quiet?: true): Promise<void> {
   const d: Doc<"deploys"> | null = await ctx.db.get(id);
+  // The Linux job is a step of its parent. Only the CLI release carries changes or files failures.
+  // A newer commit may have waited behind the cancelled one, as behind a failed one.
+  if (d?.path_cancelled && d.repository) await kickAutoDeploy(ctx, d.repository);
   if (!d || (d.status !== "live" && d.status !== "failed")) return;
+  if (d.finalize_parent) {
+    const cut = d.status === "failed" && await ctx.db.get(d.finalize_parent);
+    if (cut && await sweepCut(ctx, cut, Date.now())) await onDeployStatus(ctx, cut._id);
+    return;
+  }
+  if (d.status === "failed" && d.finalize_deploy) await fileCutFailure(ctx, d);
   if (d.status === "live") {
     await fillDeployRange(ctx, id);
     await closeSuperseded(ctx, d);
@@ -360,13 +355,13 @@ export async function onDeployStatus(ctx: any, id: Id<"deploys">, quiet?: true):
     // happens next (autoDeployTargetsCore holds a commit a deploy tried and failed, and sends one it never tried again).
     if (d.trigger === "schedule") {
       const why = deployNoteHeadline(d.note);
-      const next = (await deployRan(ctx, d)) ? `${d.target} gets nothing new until a newer commit passes CI or someone deploys it` : `${d.no_runner ? "Nothing ran" : "It sent nothing"}, so an automatic pass sends it again within the hour`;
+      const next = await afterFailedDeploy(ctx, d);
+      // The change, when it is all the deploy carried; with several, the deploy listing them.
+      const { only, any } = await changesOfDeployFor(ctx, d.started_by.user_id, d);
       await emitNotification(ctx, {
         event_type: "auto_deploy_failed",
-        entity_type: "deploy",
-        entity_id: d.short_id,
-        link: `/deploys?deploy=${d.short_id}`,
-        message: `${d.short_id}, the automatic deploy of ${d.target}${sha}, failed${why ? `: ${why}` : ""}. ${next}.`,
+        ...(only ? changeEntity(only) : { entity_type: "deploy" as const, entity_id: d.short_id, link: `/deploys?deploy=${d.short_id}${any ? "&show=changes" : ""}` }),
+        message: `${only ? `${changeWords(only)} did not go out: ` : ""}${d.short_id}, the automatic deploy of ${d.target}${sha}, failed${why ? `: ${why}` : ""}. ${next}.`,
         recipient_ids: [d.started_by.user_id],
       });
     }
@@ -402,26 +397,23 @@ export const stage = query({
     const workspace = await resolveWorkspaceKey(ctx, project);
     const now = Date.now();
     const { waiting, open } = await waitingFor(ctx, project, workspace, now);
-    const tasks = new Map<string, any>();
-    for (const m of waiting) if (!tasks.has(m.task_id)) tasks.set(m.task_id, await ctx.db.get(m.task_id as Id<"tasks">));
+    const links = linkReaderFor(ctx, userId);
     const profile: any = project.line_profile ?? null;
     return {
       project: { _id: String(project._id), short_id: project.short_id ?? null, title: project.title ?? null },
       deploy: profile?.deploy ?? null,
       device_id: profile?.device_id ?? null,
       root: profile?.root ?? null,
-      waiting: waiting.map((m) => ({ ...m, task_short_id: tasks.get(m.task_id)?.short_id ?? null, task_title: tasks.get(m.task_id)?.title ?? null })),
-      open: open ? await shapeView(ctx, open) : null,
-      auto: await deployAutoOf(ctx, project, now),
+      waiting: await withTaskNames(links, waiting),
+      open: open ? await shapeView(ctx, open, links) : null,
+      auto: null,
       production: await targetBehind(ctx, workspace, profile?.deploy?.target),
     };
   },
 });
 
-/** Who asks for a deploy: a person (the Deploy button, the CLI) or the role the profile names (DP4). */
-type DeployAsker =
-  | { kind: "person"; userId: Id<"users">; cli: boolean }
-  | { kind: "role"; role: Doc<"org_roles"> };
+/** A person asks through the Deploy button or CLI. */
+type DeployAsker = { kind: "person"; userId: Id<"users">; cli: boolean };
 
 /**
  * Ask for one deploy that sends the project's waiting fixes together. The web
@@ -433,7 +425,7 @@ export async function requestDeployCore(
   ctx: any,
   userId: Id<"users">,
   projectRef: string,
-  opts: { teamId?: Id<"teams">; here?: boolean; cli?: boolean; clientKey?: string; requestId?: string } = {},
+  opts: { repository?: string; api_token?: string; teamId?: Id<"teams">; here?: boolean; cli?: boolean; clientKey?: string; requestId?: string } = {},
 ): Promise<{ _id: string; short_id: string; carries: number }> {
   const project = await readableProjectFor(ctx, userId, projectRef, opts.teamId);
   return await askForDeploy(ctx, project, { kind: "person", userId, cli: !!opts.cli }, opts);
@@ -443,7 +435,7 @@ async function askForDeploy(
   ctx: any,
   project: Doc<"projects">,
   asker: DeployAsker,
-  opts: { here?: boolean; clientKey?: string; requestId?: string; now?: number } = {},
+  opts: { repository?: string; api_token?: string; here?: boolean; clientKey?: string; requestId?: string; now?: number } = {},
 ): Promise<{ _id: string; short_id: string; carries: number }> {
   const profile: any = project.line_profile ?? null;
   const deploy = profile?.deploy;
@@ -454,11 +446,24 @@ async function askForDeploy(
   if (open) throw new Error(`${open.short_id} is already going out (${open.status}); wait for it to finish`);
   if (!waiting.length) throw new Error("No shipped fix is waiting to go out (cast line deploy shows how far production is behind main)");
   if (!opts.here && (!profile.device_id || !profile.root)) throw new Error("No machine publishes this flow's profile, so nothing can run its deploy path");
-
+  const carries = waiting.map((m) => ({
+    ...carriedIds(m),
+    ...(runIdOf(m.run_id) ? { run_id: runIdOf(m.run_id) } : {}),
+    ...(m.decision_id ? { decision_id: m.decision_id as Id<"session_decisions"> } : {}),
+    merge_sha: m.sha,
+    merged_at: m.at,
+    ...(m.pr_url ? { pr_url: m.pr_url } : {}),
+    how: "sent" as const,
+  }));
+  if (opts.here && opts.repository === "codecast-sh/codecast" && normalizeDeployTarget(deploy.target) === "cli" && asker.kind === "person") {
+    if (!project.team_id || workspace !== `team:${project.team_id}`) throw new Error("A CLI cut needs its team's project");
+    const cut = await requestTargetDeployCore(ctx, asker.userId, { team_id: project.team_id, repository: opts.repository,
+      target: "cli", here: true, cli: asker.cli, api_token: opts.api_token });
+    await ctx.db.patch(cut._id as Id<"deploys">, { project_id: project._id, carries });
+    return { _id: cut._id, short_id: cut.short_id, carries: carries.length };
+  }
   const shortId = await nextShortId(ctx.db, DEPLOY_SHORT_ID_PREFIX);
-  const startedBy = asker.kind === "role"
-    ? { kind: "role" as const, name: `@${asker.role.handle}`, role_id: asker.role._id }
-    : { kind: asker.cli ? "cli" as const : "person" as const, name: await personName(ctx, asker.userId), user_id: asker.userId };
+  const startedBy = { kind: asker.cli ? "cli" as const : "person" as const, name: await personName(ctx, asker.userId), user_id: asker.userId };
   const id = await ctx.db.insert("deploys", {
     short_id: shortId,
     ...(opts.clientKey ? { client_key: opts.clientKey } : {}),
@@ -471,22 +476,13 @@ async function askForDeploy(
     started_by: startedBy,
     source: "line",
     event_ids: [],
-    carries: waiting.map((m) => ({
-      task_id: m.task_id as Id<"tasks">,
-      ...(runIdOf(m.run_id) ? { run_id: runIdOf(m.run_id) } : {}),
-      ...(m.decision_id ? { decision_id: m.decision_id as Id<"session_decisions"> } : {}),
-      merge_sha: m.sha,
-      merged_at: m.at,
-      ...(m.pr_url ? { pr_url: m.pr_url } : {}),
-      how: "sent" as const,
-    })),
+    carries,
     created_at: now,
     updated_at: now,
   });
   if (!opts.here) {
-    // A person's press runs on their own machine; the role's runs on the
-    // machine of whoever published the profile, the checkout the path lives in.
-    const runner = asker.kind === "person" ? asker.userId : (profile.publisher_user_id as Id<"users">);
+    const runner = asker.userId;
+    if (!(await runsForWorkspace(ctx, runner, workspace))) throw new Error("You are not in this team, so its deploy cannot run on your machine");
     try {
       await enqueueConfigCommand(ctx, runner, "line_deploy", JSON.stringify({ deploy: shortId, root: profile.root }), profile.device_id, opts.requestId);
     } catch (err) {
@@ -495,98 +491,24 @@ async function askForDeploy(
   }
   return { _id: String(id), short_id: shortId, carries: waiting.length };
 }
-
-/** The role a profile's `[line.deploy] role` names, in the project's team (DP4). */
-async function deployRoleOf(ctx: any, project: Doc<"projects">): Promise<Doc<"org_roles"> | null> {
-  const deploy: any = (project as any).line_profile?.deploy;
-  const handle = deploy?.trigger === "role" ? normalizeRoleHandle(deploy.role) : null;
-  if (!handle) return null;
-  return await liveRoleByHandle(ctx, project.team_id ? { team_id: project.team_id } : { scope_user_id: project.user_id }, handle);
-}
-
-/** What the role trigger reads on a project's stage: the role, whether it may deploy now, and why not. */
-export type DeployAuto = { role: string; role_id: string | null; allowed: boolean; reason: string | null; used: number; limit: number | null };
-
-async function deployAutoOf(ctx: any, project: Doc<"projects">, now: number): Promise<DeployAuto | null> {
-  const deploy: any = (project as any).line_profile?.deploy;
-  if (deploy?.trigger !== "role") return null;
-  const role = await deployRoleOf(ctx, project);
-  if (!role) return { role: normalizeRoleHandle(deploy.role) ?? "", role_id: null, allowed: false, reason: `no role @${normalizeRoleHandle(deploy.role)} in this team`, used: 0, limit: null };
-  const a: DeployAllowance = deployAllowance(role, now);
-  return { role: role.handle, role_id: String(role._id), allowed: a.allowed, reason: a.reason, used: a.used, limit: a.limit };
-}
-
-export type AutoDeployResult = { asked: Array<{ project_id: string; deploy: string; role: string }>; waiting: Array<{ project_id: string; why: string }> };
-
-/**
- * The role trigger (DP4). For every project whose profile names
- * `trigger = "role"`, the role asks for a deploy when fixes wait, nothing is
- * going out, the newest waiting fix has settled (DEPLOY_SETTLE_MS) and its
- * deploy grant has room today. The ask counts against the grant's daily
- * limit and is told to the role in one line. A project the role cannot
- * deploy is reported with why and asks nobody.
- */
-export async function autoDeployCore(ctx: any, now = Date.now()): Promise<AutoDeployResult> {
-  const out: AutoDeployResult = { asked: [], waiting: [] };
-  // Only a role holding a deploy grant can deploy, so the pass starts from those few and reads their teams' projects.
-  const granted: Doc<"org_roles">[] = (await ctx.db.query("org_roles").collect()).filter((r: any) => r.status === "active" && deployGrantOf(r, now));
-  const projects: Doc<"projects">[] = [];
-  for (const team of new Set(granted.map((r) => r.team_id).filter(Boolean).map(String))) {
-    const rows = await ctx.db.query("projects").withIndex("by_team_id", (q: any) => q.eq("team_id", team)).collect();
-    projects.push(...rows.filter((p: any) => p.line_profile?.deploy?.trigger === "role" && p.line_profile?.deploy?.command));
-  }
-  for (const project of projects) {
-    const projectId = String(project._id);
-    const role = await deployRoleOf(ctx, project);
-    if (!role) { out.waiting.push({ project_id: projectId, why: "no such role" }); continue; }
-    const allowance = deployAllowance(role, now);
-    const workspace = await resolveWorkspaceKey(ctx, project);
-    const { waiting, open } = await waitingFor(ctx, project, workspace, now);
-    if (open || !waiting.length) continue;
-    if (!allowance.allowed) { out.waiting.push({ project_id: projectId, why: allowance.reason ?? "not allowed" }); continue; }
-    const newest = Math.max(...waiting.map((m) => m.at));
-    if (now - newest < DEPLOY_SETTLE_MS) { out.waiting.push({ project_id: projectId, why: "settling" }); continue; }
-    // A failed deploy came back to the line as a problem: the role sends again once a newer fix lands (or a person presses Deploy).
-    const last = (await workspaceDeploys(ctx, workspace, 20)).find((d) => inScope(d, projectId, null) && d.source === "line");
-    if (last?.status === "failed" && newest <= last.created_at) { out.waiting.push({ project_id: projectId, why: `${last.short_id} failed; waiting for a new fix` }); continue; }
-    let asked;
-    try {
-      asked = await askForDeploy(ctx, project, { kind: "role", role }, { now });
-    } catch (err) {
-      out.waiting.push({ project_id: projectId, why: err instanceof Error ? err.message : String(err) });
-      continue;
-    }
-    const counters = countersFor(role, now);
-    const used = (counters.deploys ?? 0) + 1;
-    await ctx.db.patch(role._id, { counters: { ...counters, deploys: used }, updated_at: now });
-    const target = normalizeDeployTarget((project as any).line_profile.deploy.target) ?? "deploy";
-    await tellRole(ctx, role._id, {
-      content: `[flow] I asked for ${asked.short_id}: ${asked.carries} shipped fix${asked.carries === 1 ? "" : "es"} of ${project.title ?? "the flow"} going out to ${target}, deploy ${used} of ${allowance.limit} today. Its steps run as the line's deploy stations; a step that fails comes back as a problem on the line.`,
-      client_id: `line-deploy:${asked.short_id}`,
-    });
-    out.asked.push({ project_id: projectId, deploy: asked.short_id, role: role.handle });
-  }
-  return out;
-}
-
+/** Compatibility for already scheduled calls; target-based automatic deploys own shipping. */
 export const autoDeploy = internalMutation({
   args: {},
-  handler: async (ctx) => autoDeployCore(ctx),
+  handler: async () => ({ asked: [], waiting: [] }),
 });
-
 export const request = mutation({
   args: {
     project_id: v.string(),
     team_id: v.optional(v.id("teams")),
     api_token: v.optional(v.string()),
     here: v.optional(v.boolean()),
+    repository: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserOrToken(ctx, args.api_token);
-    return await requestDeployCore(ctx, userId, args.project_id, { teamId: args.team_id, here: args.here, cli: !!args.api_token });
+    return await requestDeployCore(ctx, userId, args.project_id, { teamId: args.team_id, here: args.here, cli: !!args.api_token, repository: args.repository, api_token: args.api_token });
   },
 });
-
 /** The deploy path's report: started (running, with its run's url), done (live, with the sha it put out) or failed.
  *  With no status, the runner's exit (lib/deployExitReport.ts); every older CLI sends a status. */
 export const report = mutation({
@@ -613,6 +535,8 @@ export const report = mutation({
     device_id: v.optional(v.string()),
     // The reporting CLI waits for a rollback's waits_for before its command runs (lineDeployWait.ts).
     waits_honored: v.optional(v.boolean()),
+    claims_publication: v.optional(v.boolean()),
+    send_phase: v.optional(v.union(v.literal("preparing"), v.literal("publishing"))),
     // A machine's CLI is about to run this step's command. Under a standing pause a deploy (not a rollback) entering a
     // step is cancelled here instead, so one that was sending when the pause landed never goes on to roll out.
     entering: v.optional(v.union(v.literal("send"), v.literal("gate"), v.literal("rollout"))),
@@ -621,6 +545,7 @@ export const report = mutation({
     const userId = await requireUserOrToken(ctx, args.api_token);
     const d = await deployByRef(ctx, args.deploy);
     if (!d || !(await workspaceGrantsAccess(ctx, userId, d.workspace))) throw new Error(`No deploy ${args.deploy} you can read`);
+    if (!(await mayReportDeploy(ctx, userId, d))) throw new Error(`${d.short_id} is sent by someone else: only its sender, its machine's owner or a team admin reports on it`);
     // A CLI that does not wait for waits_for would run the rollback's command at once, and the deploy before it could
     // then go live after the rollback: its first report is refused while that deploy can still push.
     if (args.status === "running" && d.status === "requested" && d.action === "rollback" && d.waits_for && !args.waits_honored) {
@@ -629,19 +554,20 @@ export const report = mutation({
         throw new Error(`${d.short_id} waits for ${other.short_id}, which is still going out, and this machine's cast does not wait for it: update cast there (cast update), then roll back again`);
       }
     }
-    // A send gone to GitHub is not its machine's: that runner, back late, is refused and its exit changes nothing (dp-7510).
-    if (sentThroughGithub(d)) {
-      if (args.status === undefined) return { short_id: d.short_id, status: d.status };
-      throw new Error(`${d.short_id} was sent through GitHub; this machine does not run it`);
+    if (staleSender(d, args)) return { short_id: d.short_id, status: d.status };
+    const paired = !!(d.finalize_parent || d.finalize_deploy);
+    if (paired && args.status === "failed" && !OPEN.has(d.status)) return { short_id: d.short_id, status: d.status, release_handled: true };
+    if (d.finalize_deploy && args.status === "live") await closeCut(ctx, d, Date.now(), false);
+    if (d.finalize_deploy && (args.status === "failed" || args.status === "cancelled" || (!args.status && args.exited))) {
+      if (await closeCut(ctx, d, Date.now())) return { short_id: d.short_id, status: d.status, waiting_for: d.finalize_deploy };
+      if (!args.status && d.status === "running") args.status = "failed";
     }
     if (args.status === undefined) {
-      // The runner on a machine the Send moved off says nothing about the deploy now.
-      if (await exitFromMachineLeft(ctx, d, args)) return { short_id: d.short_id, status: d.status };
       return await reportExit(ctx, d, args, { onStatus: onDeployStatus, stopRun: stopRunOfClosed, noteMax: NOTE_MAX });
     }
-    // A Send its machine stopped before the command ran goes to the target's next machine, or GitHub, instead of failing.
-    const stopped = args.status === "failed" && OPEN.has(d.status) ? machineStoppedSend(args.note) : null;
-    const movedTo = stopped ? await moveStoppedSend(ctx, d, stopped) : null;
+    const phase = await reportSendPhase(ctx, d, args);
+    if (phase) return phase;
+    const movedTo = args.status === "failed" && OPEN.has(d.status) ? await moveStoppedSend(ctx, d, args.note) : null;
     if (movedTo) return { short_id: d.short_id, status: "requested" as const, moved_to: movedTo };
     const now = Date.now();
     const patch: Partial<Doc<"deploys">> = { updated_at: now };
@@ -652,7 +578,8 @@ export const report = mutation({
     if (args.sha && !d.sha) patch.sha = args.sha.toLowerCase();
     if (args.previous_sha && !d.previous_sha) patch.previous_sha = args.previous_sha.toLowerCase();
     if (args.commits?.length && !d.commits?.length) patch.commits = args.commits.slice(0, COMMITS_MAX);
-    if (args.note) patch.note = args.note.slice(-NOTE_MAX);
+    // A progress line that arrives after the deploy closed never replaces why it closed.
+    if (args.note && (args.status !== "running" || OPEN.has(d.status))) patch.note = args.note.slice(-NOTE_MAX);
     if (args.dirty && !d.dirty) patch.dirty = args.dirty;
     if (args.sent && !d.sent_at) patch.sent_at = now;
     const runId = args.run_id ? ctx.db.normalizeId("workflow_runs", args.run_id) : null;
@@ -660,8 +587,16 @@ export const report = mutation({
     // A marker may have finished it already; a report never moves a deploy backwards (reportSettles).
     Object.assign(patch, reportSettles(d, args.status, now));
     if (args.no_runner && (patch.status ?? d.status) === "failed") patch.no_runner = true;
+    if (patch.status === "cancelled" && d.sent_at) patch.path_cancelled = true;
+    // Record the actual runner's promise atomically with the first running report.
+    // A subsequent legacy Send supersedes CI's promise before it can run its command.
+    if (args.status === "running" && (d.status === "requested" || args.entering === "send") &&
+        (!d.send_phase || d.send_phase === "checkout") && !d.sent_at) {
+      patch.send_phase = args.claims_publication && d.device_id && reportingDevice(args) === d.device_id ? "checkout" : undefined;
+    }
     if (args.entering) {
       patch.entered = args.entering;
+      if (args.entering === "send" && d.repository === "codecast-sh/codecast" && d.target === "cli" && !d.send_deadline) patch.send_deadline = await sendDeadline(ctx, d, now);
       const pause = (patch.status ?? d.status) === "running" && d.action !== "rollback" ? await pauseOfMachineTarget(ctx, d) : null;
       if (pause) Object.assign(patch, { status: "cancelled", cancel: { by: pause.by.name, at: now, why: `production paused: ${pause.reason}` }, finished_at: now });
     }
@@ -672,27 +607,9 @@ export const report = mutation({
       const live = patch.live_at ?? d.live_at ?? now;
       await watchFromLive(ctx, d, live, live + args.watch_days * DAY);
     }
-    return { short_id: d.short_id, status: patch.status ?? d.status };
+    return { short_id: d.short_id, status: patch.status ?? d.status, ...(paired ? { release_handled: true } : {}) };
   },
 });
-
-/**
- * A fix is in production only once its deploy is live, so its watch (LE12)
- * runs from then: each carried problem that shipped (done, or still in its
- * watch) is watched until `until`, never shortened, and only evidence from
- * after `live` reopens it (signals.ts watchReopens).
- */
-async function watchFromLive(ctx: any, d: Doc<"deploys">, live: number, until: number, only?: ReadonlySet<string>, dry = false): Promise<Array<{ task: string; watch_from: number | null; watch_until: number | null }>> {
-  const moved: Array<{ task: string; watch_from: number | null; watch_until: number | null }> = [];
-  for (const c of d.carries) {
-    const task = await ctx.db.get(c.task_id);
-    if (!task || task.status !== "done" || (only && !only.has(task.short_id))) continue;
-    if ((task.watch_until ?? 0) >= until) continue;
-    moved.push({ task: task.short_id, watch_from: task.watch_from ?? null, watch_until: task.watch_until ?? null });
-    if (!dry) await ctx.db.patch(task._id, { watch_from: live, watch_until: until });
-  }
-  return moved;
-}
 
 /**
  * Repair (ct-86011): a fix whose line closed it Done at the merge started its watch then, before any deploy took it
@@ -744,7 +661,8 @@ export const get = query({
       ? liveDeploys(around, { repository: d.repository }).filter((x) => (x.live_at ?? x.created_at) > wentLive || ((x.live_at ?? x.created_at) === wentLive && x._creationTime > d._creationTime)).at(-1)
       : undefined;
     return {
-      ...(await shapeView(ctx, d)),
+      ...(await shapeView(ctx, d, linkReaderFor(ctx, userId))),
+      ...(d.finalize_deadline ? { finalize_deadline: d.finalize_deadline, publishing: d.send_phase === "publishing" } : {}),
       ...(d.output_tail ? { output_tail: d.output_tail } : {}),
       after: after.get(String(d._id)) ?? null,
       replaced_by: replacer ? { short_id: replacer.short_id, sha: replacer.sha ?? null, at: replacer.live_at ?? replacer.created_at, rollback: replacer.action === "rollback" } : null,
@@ -775,7 +693,7 @@ export const forTask = query({
  * it carried and what happened after: the rows the Line page, a problem's
  * timeline and the charts read (store collection lineDeploys).
  */
-export async function projectDeployViews(ctx: any, project: Doc<"projects">, repositories: ReadonlyArray<string>, since: number) {
+export async function projectDeployViews(ctx: any, project: Doc<"projects">, repositories: ReadonlyArray<string>, since: number, links: LinkReader) {
   const workspace = await resolveWorkspaceKey(ctx, project);
   const repos = repositories.length ? new Set(repositories.map((r) => normalizeRepository(r))) : null;
   const all = (await workspaceDeploys(ctx, workspace)).filter((d) => (d.live_at ?? d.created_at) >= since || OPEN.has(d.status));
@@ -784,7 +702,7 @@ export async function projectDeployViews(ctx: any, project: Doc<"projects">, rep
   const out = [];
   for (const d of mine) {
     // A list row counts the names a push added and dropped; the deploy itself (deploys.get) lists them.
-    const { adds, drops, ...view } = await shapeView(ctx, d);
+    const { adds, drops, ...view } = await shapeView(ctx, d, links);
     // One row per deploy, whichever project's feed brought it: its own project when the line sent it, none when it
     // ships the whole workspace's code. The store scopes rows by `workspace` (lineDeploys workspaceScoped).
     out.push({ ...deployRowOf(d), ...view, adds_count: adds?.length ?? 0, drops_count: drops?.length ?? 0, workspace: d.workspace, after: after.get(String(d._id)) ?? null });

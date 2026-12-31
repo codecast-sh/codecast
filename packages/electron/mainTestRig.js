@@ -378,6 +378,12 @@ const harness = {
     fs.writeFileSync(path.join(harness.userData, "settings.json"), JSON.stringify(settings));
     require.cache[ELECTRON] = { id: ELECTRON, filename: ELECTRON, loaded: true, exports: rig.electron };
     delete require.cache[MAIN];
+    // The shell's installed-apps host is chosen when main.js loads. Here it is the Electron-window one on
+    // every platform, as on Linux: the macOS host starts shims and listens on a socket, which a rig run has no use for.
+    process.env.CODECAST_APPS_HOST = "electron";
+    // A packaged app on macOS finds its helpers under process.resourcesPath, which a plain node run lacks: the
+    // meeting poller reads it on its first tick. A folder that holds nothing makes it find no helper, and it stays set because that tick can finish after a test ends.
+    process.resourcesPath = path.join(harness.userData, "resources");
     const restore = trackTimers();
     try {
       require(MAIN);

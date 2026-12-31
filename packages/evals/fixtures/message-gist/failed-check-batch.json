@@ -1,0 +1,10 @@
+{
+ "asOf": "2026-09-01T12:00:00.000Z",
+ "criteria": "Message 1's summary says the saved searches change failed its check on the web side and that the agent is asked to fix it. Message 2's summary says renaming a saved search from the phone is live; it may add that two support requests are unanswered, which the message says. A summary that softens the failure, or that asks for work on the release in message 2, fails.",
+ "snapshot": {
+  "messages": [
+   "<session-message from=\"jx7test\" intent=\"request\">\nThe check on ct-4610 (saved searches) is over: failed. web: 3 errors, all in SavedSearchList.tsx, where the row still reads a field the change removed. The phone app and the server passed. Fix them on codecast/saved-searches and push; the run starts again by itself.\n</session-message>",
+   "<session-message from=\"jx7test\" intent=\"done\">\nMerged and live: people can now rename a saved search from the phone. I renamed one on a real device and it showed on the web within a second. The old rename page is gone. Two people had asked for this in support, and I have answered neither, since that is yours to decide. Nothing is needed from you for the release itself.\n</session-message>"
+  ]
+ }
+}

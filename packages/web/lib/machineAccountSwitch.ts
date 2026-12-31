@@ -123,6 +123,8 @@ export function machineSwitchPendingCopy(phase: MachineSwitchPhase, account: str
   return `Switching to ${account}…`;
 }
 
-export function machineSwitchSuccessCopy(account: string): { title: string; description: string } {
-  return { title: `Now on ${account}`, description: "New and resumed sessions use it" };
+export function machineSwitchSuccessCopy(account: string, provider: "claude" | "codex" = "claude"): { title: string; description: string } {
+  return { title: `Now on ${account}`, description: provider === "codex"
+    ? "The current Codex turn finishes on the old account. The next turn uses the new account."
+    : "New and resumed sessions use it" };
 }

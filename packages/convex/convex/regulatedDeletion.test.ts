@@ -320,6 +320,17 @@ describe("whole-team destroy", () => {
       });
       seeded.push({ table: "conversations", id: String(conv) });
     }
+    // A token can connect before the person takes a seat. Only the destroyed team's grant should be revoked.
+    const room_key = "channel:prewarm";
+    const otherGrant = await t.run(async (ctx: any) => {
+      await ctx.db.insert("call_media_grants", { team_id: teamA, user_id: member, room_key });
+      return ctx.db.insert("call_media_grants", { team_id: teamB, user_id: admin, room_key: "channel:other" });
+    });
+    // A synced task's tracker fields go with the task, by an explicit row so a plan that forgets the table fails here.
+    await t.run(async (ctx: any) => {
+      const task = await row(ctx, "tasks", { team_id: teamA }, new Map());
+      seeded.push({ table: "tasks", id: String(task) }, { table: "task_tracker_fields", id: String(await row(ctx, "task_tracker_fields", { task_id: task }, new Map())) });
+    });
     // Another regulated team's session, which must survive.
     const other = await conversation(t, admin, teamB);
 
@@ -337,6 +348,10 @@ describe("whole-team destroy", () => {
     expect(await left(t, seeded)).toEqual([]);
     expect(await t.run((ctx: any) => ctx.db.get(teamA))).toBeNull();
     expect(d.counts.messages).toBeGreaterThanOrEqual(bulk * perConv);
+    expect(await t.run((ctx: any) => ctx.db.query("call_media_grants").collect())).toMatchObject([{ _id: otherGrant }]);
+    const jobs = await t.run((ctx: any) => ctx.db.system.query("_scheduled_functions").collect());
+    expect(jobs.filter((j: any) => j.name.endsWith("putOutMember")).map((j: any) => j.args[0]))
+      .toContainEqual({ user_id: member, room_key, tail: 0 });
     expect(await t.run((ctx: any) => ctx.db.get(other))).not.toBeNull();
     // The request was logged while the team was still live.
     const log = await t.run((ctx: any) => ctx.db.query("access_log").withIndex("by_team_at", (q: any) => q.eq("team_id", teamA)).collect());

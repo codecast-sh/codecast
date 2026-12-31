@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { buildSettlePrompt, settleRequest, shapeSettleTail } from '../../../../convex/convex/idleSummary';
+import { buildSettlePrompt, settleRequest, shapeSettleTail, withAskSource } from '../../../../convex/convex/idleSummary';
 import { toRows, type CliReadMessage } from '../../adapters/convo';
 import type { Fixture } from '../../adapters/resolver';
 import { CALL_MODEL } from '../../models';
@@ -24,7 +24,8 @@ const LEGACY_FINGERPRINTS: Record<string, string> = {
   'blocked-on-credentials': '8b788afbc353454b3ca0d7b6980b97a552c0adbba60813fa965e9d662f8b0f31',
   'options-at-end-of-long-message': '8d6ec6479b8c7f42202cb01698f8d36910c1e9cef49d64b62994eb13ef879448',
   'agent-lists-its-own-next-steps': 'c231be3cc5897a4d1478397f654937cce3207c10e475839fb3bfee3d53e00964',
-  'waiting-on-a-person': 'd81ee5df6619b58e2b445959637778ad533a8c8b5bbcdeaaa6619dff01204060',
+  // Relabelled Dec 2026: a named colleague's sign-off is not this person's to give.
+  'waiting-on-a-person': 'ad16c0e453fe56ebeefd58258b2e80a347bbd8faec9025f6e83d1419a39db527',
   'earlier-machine-wait-final-delivers': '0ba15cc614b23f52edc6b80c0c87f0a839feadca7f8ba221f99031c3901560c1',
   'halted-mid-tool-call': '220f94df8712b908b56335e8f5a96a605401258969dbe63dd2783bffa951d276',
   'findings-report-no-ask': 'd3f9364c54329d60301e6079f64c48778a7042c61224c6f4badc95e5bb72ccce',
@@ -79,11 +80,11 @@ describe('settle fixtures', () => {
 
   test('each replay sends the request prod builds over the same tail, and nothing else', async () => {
     for (const { kase, fixture } of fixtures) {
-      const tail = shapeSettleTail(fixture.snapshot.newestFirst);
+      const tail = withAskSource(shapeSettleTail(fixture.snapshot.newestFirst), fixture.snapshot.rowsThen ?? []);
       const { sent } = await replayWith(fixture.snapshot, 'VERDICT: done\nSUMMARY: Did it.');
       expect(sent, kase).toHaveLength(1);
-      expect(sent[0]!.prompt, kase).toBe(buildSettlePrompt(tail));
-      expect(sent[0], kase).toEqual(settleRequest(tail));
+      expect(sent[0]!.prompt, kase).toBe(buildSettlePrompt(tail, fixture.snapshot.context));
+      expect(sent[0], kase).toEqual(settleRequest(tail, fixture.snapshot.context));
       expect(sent[0]!.model, kase).toBe(CALL_MODEL);
     }
   });
@@ -128,6 +129,14 @@ describe('settle snapshot', () => {
     expect(captured.anchor).toEqual({ kind: 'message', id: 'm42' });
     expect(captured.name).toBe('settle sess123:42');
     expect(captured.meta).toEqual({ conversation_id: 'sess123full', line: 42 });
+  });
+
+  test('capture reads past turns the agent passed on, to its last words', () => {
+    const wake = '<session-message from="jx7bm3n" intent="inform">\nCI is green.\n</session-message>';
+    const contents = ['Ship it', 'The release is live.', ...Array.from({ length: 40 }, (_, i) => (i % 2 ? '[pass]' : wake))];
+    const rows = toRows(contents.map((content, i): CliReadMessage => ({ id: `m${i + 1}`, line: i + 1, role: i % 2 ? 'assistant' : 'user', content, timestamp: new Date(Date.UTC(2026, 8, 1, 0, i + 1)).toISOString() })));
+    const snap = settleCapture({ conversation: { id: 'sess123full', title: 'A session' }, rows, at: rows.at(-1)!, line: 42 }).snapshot as SettleSnap;
+    expect(shapeSettleTail(snap.newestFirst).find((m) => m.isFinal)?.content).toBe('The release is live.');
   });
 
   test('capture refuses a ref with no line', async () => {

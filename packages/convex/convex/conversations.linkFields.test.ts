@@ -12,6 +12,8 @@ const TOKEN = "link-token";
 const sent = new Set<string>(SHARE_LINK_CONVERSATION_FIELDS);
 const kept = Object.keys((schema.tables.conversations as any).validator.fields).filter((f) => !sent.has(f));
 const mark = (field: string) => `value of ${field};`;
+// plan_ids is read as a list for the session's own people.
+const marked = () => ({ ...Object.fromEntries(kept.map((f) => [f, mark(f)])), plan_ids: [mark("plan_ids")] });
 
 const READS = {
   getConversationWithMeta: async (ctx: any, args: any) => (getConversationWithMeta as any)._handler(ctx, args),
@@ -23,17 +25,17 @@ function world(session: Record<string, unknown> = {}) {
   const db = makeFakeDb({
     conversations: [
       {
-        ...Object.fromEntries(kept.map((f) => [f, mark(f)])),
+        ...marked(),
         _id: ID, user_id: "users_owner", share_token: TOKEN, title: "Sample session", status: "active", agent_type: "claude",
         model: "sample-model", project_path: "/w/sample", git_branch: "main", message_count: 0, started_at: 1, updated_at: 1,
         is_private: true, team_visibility: undefined, temporary_expired_at: undefined, team_id: undefined, ...session,
       },
-      { ...Object.fromEntries(kept.map((f) => [f, mark(f)])), _id: "conversations_origin", user_id: "users_owner", title: "Origin sample", share_token: "origin-token", is_private: true, team_visibility: undefined, temporary_expired_at: undefined, team_id: undefined, owner_user_id: undefined, started_at: 0, updated_at: 0 },
+      { ...marked(), _id: "conversations_origin", user_id: "users_owner", title: "Origin sample", share_token: "origin-token", is_private: true, team_visibility: undefined, temporary_expired_at: undefined, team_id: undefined, owner_user_id: undefined, started_at: 0, updated_at: 0 },
       { _id: "conversations_next", user_id: "users_owner", title: "Next sample", is_private: true, started_at: 2, updated_at: 2 },
     ],
     users: [{ _id: "users_owner", name: "Ada", email: "ada@acme.dev" }],
-    plans: [{ _id: "plans_1", short_id: "pl-1", title: "Sample plan", status: "active" }],
-    tasks: [{ _id: "tasks_1", short_id: "ct-1", title: "Sample task", status: "open" }],
+    plans: [{ _id: "plans_1", user_id: "users_owner", short_id: "pl-1", title: "Sample plan", status: "active" }],
+    tasks: [{ _id: "tasks_1", user_id: "users_owner", short_id: "ct-1", title: "Sample task", status: "open" }],
     messages: [], session_owners: [], team_memberships: [], share_redemptions: [],
   });
   return { db, auth: { getUserIdentity: async () => null } };

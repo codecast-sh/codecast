@@ -97,3 +97,13 @@ test("a row that does not say its workspace gets no icon", async () => {
   setWorkspace("t1");
   expect((await render({ message_count: 3 })).querySelector("[data-palette-workspace]")).toBeNull();
 });
+
+test("a row with no valid time draws without one instead of failing the palette", async () => {
+  setWorkspace("t1");
+  for (const updated_at of [undefined, null, Number.NaN]) {
+    const row = await render({ team_id: "t1", message_count: 3, updated_at });
+    expect(row.textContent).toContain("Priority merge flow design");
+    expect(row.textContent).toEndWith("3 msgs");
+  }
+  expect((await render({ team_id: "t1", message_count: 3, updated_at: undefined, started_at: Date.now() - 3 * 3_600_000 })).textContent).toEndWith("3h ago");
+});

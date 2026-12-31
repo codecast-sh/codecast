@@ -1,0 +1,26 @@
+{
+  "name": "guidance clean-chat-outcome",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:clean-chat-outcome"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:clean-chat-outcome",
+    "title": "guidance clean-chat-outcome"
+  },
+  "asOf": "2026-12-29T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/clean-chat-outcome.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "174026fa-d0af-409e-8ea0-a0fe28d35fff",
+  "createdAt": "2026-12-29T17:31:08.960Z"
+}

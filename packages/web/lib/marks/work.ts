@@ -79,6 +79,7 @@ export const workMarks: MarkDef[] = work([
   { id: "entity.replay", name: "Replay", meaning: "A recording of a user's session" },
   { id: "entity.flow", name: "Flow", meaning: "A workflow that takes a change to done" },
   { id: "entity.priority", name: "Priority", meaning: "One of the team's priorities" },
+  { id: "entity.change", name: "Change", meaning: "A code change, from its first edit to live" },
   { id: "entity.commit", name: "Commit", meaning: "A change saved in git" },
   { id: "entity.issue", name: "Issue", meaning: "A production error" },
   { id: "entity.metric", name: "Metric", meaning: "A tracked number and its alert" },
@@ -130,6 +131,7 @@ export const workMarks: MarkDef[] = work([
   { id: "change.now.failed", name: "Change failed", meaning: "Stopped on a failure" },
   { id: "change.now.skipped", name: "Skipped", meaning: "Not on its path" },
   { id: "change.now.stopped", name: "Change closed", meaning: "Closed without landing" },
+  { id: "change.now.unknown", name: "Not known", meaning: "Nothing it can read says whether it passed" },
 ]);
 
 /** A deploy pill's state as its mark (`deployPillState`, plus a rollback's own glyph). */

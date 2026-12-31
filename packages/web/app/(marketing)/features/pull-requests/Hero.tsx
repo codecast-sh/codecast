@@ -262,7 +262,7 @@ function SessionCard() {
       </div>
 
       <div className="flex-1 space-y-2.5 px-4 sm:px-5 py-4 text-meta leading-[1.55]" style={{ color: SOL.base02 }}>
-        <WakeBlock d={c.wake} title={`Shepherd PR #${PR_NUMBER}`}>
+        <WakeBlock d={c.wake} title={`Shepherd ${PR_TITLE}`}>
           <div>Woken because a check failed.</div>
           <div style={{ color: SOL.base00 }}>## Failing checks<br />- test (pull_request): failure</div>
         </WakeBlock>

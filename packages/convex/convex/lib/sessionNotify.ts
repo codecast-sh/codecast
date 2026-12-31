@@ -5,7 +5,9 @@
 // notices) does not import the needs-input check, which reaches agentTasks
 // and the whole function graph behind it (ct-92329).
 import { internal } from "../_generated/api";
-import { IDLE_DIGEST_WINDOW_MS, agentAnswersRow, isAssignedAwayFromOwnerSet, sessionIdleOn, waitReachedPeople } from "@codecast/shared/contracts";
+import { IDLE_DIGEST_WINDOW_MS, agentAnswersRow, isAssignedAwayFromOwnerSet, openDialogOf, sessionIdleOn, waitReachedPeople } from "@codecast/shared/contracts";
+import type { Id } from "../_generated/dataModel";
+import { HEARTBEAT_ALIVE_MS } from "../inboxFilters";
 import { enqueuePush } from "../pushRouter";
 import { listSessionPartyIds } from "../sessionOwners";
 import { inboxOwnersOf, waitAudienceOf } from "./inboxOwners";
@@ -63,7 +65,8 @@ export async function deliverSessionNotification(
   // up again.
   // `watched`: the recipient subscribed to this session, which is the whole
   // reason this row exists, so neither their mutes nor the digest hold it.
-  opts?: { bypassDigest?: boolean; watched?: boolean },
+  // `dialog`: a terminal dialog, which no other alert has already said.
+  opts?: { bypassDigest?: boolean; watched?: boolean; dialog?: boolean },
 ): Promise<boolean> {
   const user = await ctx.db.get(recipientId);
   if (!user) return false;
@@ -71,7 +74,7 @@ export async function deliverSessionNotification(
   // A session parked on a card that rang this person (lib/decisionPush.ts):
   // "waiting for you" would be the same news again, without the question.
   // Someone the card did not ring still hears the session wait.
-  if (type === "session_idle" && (await cardRangFor(ctx, conversationId, user))) return false;
+  if (type === "session_idle" && !opts?.dialog && (await cardRangFor(ctx, conversationId, user))) return false;
   // "Only my top priorities": a session outside the person's focus set still
   // writes its row, quiet: in the bell, no push and no banner.
   let quiet = false;
@@ -165,6 +168,60 @@ export async function deliverSessionNotification(
   return true;
 }
 
+// One person is rung once for the same terminal dialog on the same machine while
+// any session still shows it (dialog_alerts; lib/terminalDialog has the stamps).
+const alertsFor = (ctx: { db: any }, userId: Id<"users">, key: string) =>
+  ctx.db.query("dialog_alerts").withIndex("by_user_dialog", (q: any) => q.eq("user_id", userId).eq("dialog_key", key));
+
+/** The session is alive and still shows the dialog the row was written for. */
+async function stillShows(ctx: { db: any }, row: any): Promise<boolean> {
+  const conv = await ctx.db.get(row.conversation_id);
+  if (!conv || conv.inbox_killed_at || openDialogOf(conv)?.key !== row.dialog_key || conv.dialog_at !== row.dialog_at) return false;
+  const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
+  return !!session && Date.now() - session.last_heartbeat < HEARTBEAT_ALIVE_MS;
+}
+
+/** This person was already rung for the dialog `conv` shows, and a session
+ *  covered by that alert still shows it. Rows of sessions past it are swept. */
+async function dialogAlertStands(ctx: { db: any }, userId: Id<"users">, conv: any): Promise<boolean> {
+  const dialog = openDialogOf(conv);
+  if (!dialog) return false;
+  let stands = false;
+  for (const row of await alertsFor(ctx, userId, dialog.key).take(100)) {
+    const own = String(row.conversation_id) === String(conv._id) && row.dialog_at === conv.dialog_at;
+    if (own || (await stillShows(ctx, row))) stands = true;
+    else await ctx.db.delete(row._id);
+  }
+  return stands;
+}
+
+/** This person is covered for the dialog `conv` shows: rung, or their alert for
+ *  the same one still stands. */
+async function recordDialogAlert(ctx: { db: any }, userId: Id<"users">, conv: any): Promise<void> {
+  const dialog = openDialogOf(conv);
+  if (!dialog) return;
+  const rows = await alertsFor(ctx, userId, dialog.key).take(100);
+  if (rows.some((r: any) => String(r.conversation_id) === String(conv._id) && r.dialog_at === conv.dialog_at)) return;
+  await ctx.db.insert("dialog_alerts", { user_id: userId, dialog_key: dialog.key, conversation_id: conv._id, dialog_at: conv.dialog_at });
+}
+
+/** The alert for the terminal dialog `conv` shows, to one person: once for the
+ *  same dialog on the same machine, whichever route asks (its owners, its
+ *  subscribers). True when they are covered: rung now or before, never an agent
+ *  account. `watched` as in deliverSessionNotification. */
+export async function ringForDialog(ctx: any, userId: any, conv: any, title: string, message: string, watched = false): Promise<boolean> {
+  const user = await ctx.db.get(userId);
+  if (!user || user.is_bot) return false;
+  const ring = () => deliverSessionNotification(ctx, userId, conv._id, "session_idle", title, message, { dialog: true, watched });
+  // Focus leaves a quiet row in the bell. That is enough beside a row in the
+  // person's own inbox (the owners model lists it), and nowhere else; it
+  // covers no other session's dialog.
+  if (!watched && (await focusHolds(ctx, user, conv))) return !!(await inboxOwnersOf(ctx, conv)) && (await ring());
+  const covered = (await dialogAlertStands(ctx, userId, conv)) || (await ring());
+  if (covered) await recordDialogAlert(ctx, userId, conv);
+  return covered;
+}
+
 // The runner (user_id) plus every OWNER. An owner is a human actually waiting on
 // this session (a Mr Bot fix session parking with "ready to ship?"), so mirror
 // the notification to them — same prefs gates, their own row+push. Reads the
@@ -178,7 +235,13 @@ export async function deliverSessionNotificationToParties(
   message: string,
   // People already told about this episode as the session's subscribers.
   skip?: ReadonlySet<string>,
+  // `dialog`: the alert for the terminal dialog the session shows (ringForDialog);
+  // the answer is whether it reached a person.
+  opts: { dialog?: boolean } = {},
 ): Promise<boolean> {
+  const ring = (id: any): Promise<boolean> => opts.dialog
+    ? ringForDialog(ctx, id, conversation, title, message)
+    : deliverSessionNotification(ctx, id, conversation._id, type, title, message);
   // Under the owners model (team feature session_owners) the alert follows
   // the owners rule: the person owners hear, the implicit starter included,
   // and a wait an agent owner answers rings nobody (shared agentAnswersRow)
@@ -198,10 +261,10 @@ export async function deliverSessionNotificationToParties(
     const escalatedTo = row.wait_up_person && waitReachedPeople(row) ? String(row.wait_up_person) : null;
     const audience = await waitAudienceOf(ctx, conversation, { agentReachable: false });
     const people = escalatedTo && (!audience || audience.person) ? [escalatedTo] : audience?.people ?? [];
-    let reached = false;
+    let reached = !!opts.dialog && people.some((id) => skip?.has(String(id)));
     for (const id of new Set(people.map(String))) {
       if (skip?.has(id)) continue;
-      if (await deliverSessionNotification(ctx, id, conversation._id, type, title, message)) reached = true;
+      if (await ring(id)) reached = true;
     }
     return reached;
   }
@@ -219,20 +282,19 @@ export async function deliverSessionNotificationToParties(
   // answer. An unowned session is the runner's own and always rings them.
   const runnerSkipped = isAssignedAwayFromOwnerSet(recipients, conversation.user_id.toString())
     || !!skip?.has(conversation.user_id.toString());
+  const watching = !!opts.dialog && [conversation.user_id, ...recipients].some((id) => skip?.has(id.toString()));
   let delivered = runnerSkipped
-    ? false
-    : await deliverSessionNotification(
-      ctx, conversation.user_id, conversation._id, type, title, message,
-    );
+    ? watching
+    : await ring(conversation.user_id);
 
   const seen = new Set<string>(runnerSkipped ? [] : [conversation.user_id.toString()]); // runner: done above
   for (const ownerId of recipients) {
     const key = ownerId.toString();
     if (seen.has(key) || skip?.has(key)) continue;
     seen.add(key);
-    if (await deliverSessionNotification(ctx, ownerId, conversation._id, type, title, message)) {
+    if (await ring(ownerId)) {
       delivered = true;
     }
   }
-  return delivered;
+  return delivered || watching;
 }

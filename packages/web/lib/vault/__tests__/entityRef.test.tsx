@@ -54,6 +54,7 @@ describe("parseEntityRefHref", () => {
   test("recognizes every addressable type on the production origin", () => {
     const cases: [string, string, string][] = [
       ["https://codecast.sh/tasks/ct-40561", "task", "ct-40561"],
+      ["https://codecast.sh/changes/chg-12", "change", "chg-12"],
       ["https://codecast.sh/plans/pl-264", "plan", "pl-264"],
       ["https://codecast.sh/conversation/jx7dnj1", "session", "jx7dnj1"],
       ["https://codecast.sh/sessions/jx7dnj1", "session", "jx7dnj1"],

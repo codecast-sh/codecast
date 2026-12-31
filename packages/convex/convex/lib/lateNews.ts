@@ -15,3 +15,12 @@ export const lateMadeAt = (happened: number, heard: number): number | undefined 
 
 /** When an event's push or pull request change was made (`made_at`, kept only for late news). */
 export const eventMadeAt = (event: { made_at?: number; created_at: number }): number => event.made_at ?? event.created_at;
+
+/** GitHub's time for a text, in whole seconds and not always named, and its delivery's place in the order of arrival. */
+type TextTime = { at?: number; arrived?: number };
+
+/** Whether GitHub sent the text `said` before the one we hold: by its own times, and where those do not tell, as they arrived. */
+export const isOlderText = (held: TextTime, said: TextTime): boolean =>
+  held.at && said.at && held.at !== said.at ? said.at < held.at : (said.arrived ?? 0) < (held.arrived ?? 0);
+
+export const arrivedAt = (event: { _creationTime?: number; created_at: number }): number => event._creationTime ?? event.created_at;

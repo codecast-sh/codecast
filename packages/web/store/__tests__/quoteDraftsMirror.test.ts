@@ -101,8 +101,7 @@ describe("with the quote record on", () => {
     sent = [];
     const { quoteIds } = attachReviewForSend(CONV, "go");
     expect(quoteIds).toEqual(["a"]);
-    // A waiting plan's note is left for its card (lib/reviewActions takeBatch), not taken by the message.
-    expect((useInboxStore.getState().reviewComments[CONV] ?? []).map((c) => c.id)).toEqual(["plan"]);
+    expect(useInboxStore.getState().reviewComments[CONV]).toBeUndefined();
     // The plan quote had no record; the sent one keeps its record.
     expect(mirrorWrites()).toEqual([]);
   });

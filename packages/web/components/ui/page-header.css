@@ -52,6 +52,7 @@
  * phone-width pane: the back control before it still names where it goes. */
 @container (max-width: 480px) {
   [data-cc-page-head] [data-cc-place-crumbs],
+  [data-cc-page-head] [data-cc-back-divider="compact"],
   [data-cc-page-lead] > [data-cc-back-divider] {
     display: none;
   }

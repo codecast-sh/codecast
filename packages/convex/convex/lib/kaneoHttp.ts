@@ -9,7 +9,9 @@
 import { httpAction } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { kaneoAdapter } from "./issueProviders/kaneo";
-import { connectionSecretsKey, decryptConnectionSecret } from "../tokenConnectors";
+import { canStoreCredentials, decryptConnectionSecret } from "../tokenConnectors";
+import { webhookSecretPlace } from "./sealedPlaces";
+import { orKeyServiceError } from "./keyService";
 
 // Stands in for the secret of a source that has none, so the HMAC runs; nobody can sign with it, since the answer is refused regardless.
 const NOBODYS_SECRET = "no-source-no-secret";
@@ -21,16 +23,17 @@ export const kaneoWebhook = httpAction(async (ctx, request) => {
     (internal as any).kaneoWebhooks.webhookTarget,
     { source: (new URL(request.url).searchParams.get("source") ?? "").slice(0, 64) },
   );
-  const key = connectionSecretsKey();
   // Our own misconfiguration is told apart (a 500 asks Kaneo to retry once it is fixed), and it is the same for every target.
-  if (!key) {
+  if (!canStoreCredentials()) {
     console.error("[kaneo webhook] connection secrets key not configured; refusing webhook");
     return json(500, { error: "Webhook not configured" });
   }
   // A source that is not there, has no secret yet or has one we cannot read fails the signature as a wrong one does:
   // the same status and body, and the same HMAC runs, against a secret nobody holds. The lookups before it differ
   // (an unknown id has no row to read, a source with no secret has nothing to decrypt), so this does not claim equal timing.
-  const secret = target?.secret_enc ? await decryptConnectionSecret(target.secret_enc, key) : null;
+  const secret = target?.secret_enc ? await orKeyServiceError(() => decryptConnectionSecret(target.secret_enc!, webhookSecretPlace(target.source_id))) : null;
+  // The key service gave no answer: Kaneo asks again, rather than taking the delivery for a forged one.
+  if (secret && typeof secret === "object") return json(503, { error: "Try again" });
   const verdict = await kaneoAdapter.verifyWebhook({ rawBody, header: (name) => request.headers.get(name), secret: secret ?? NOBODYS_SECRET });
   if (!target || !secret) return json(401, { error: "Invalid signature" });
   if (!verdict.ok) return json(verdict.status, { error: verdict.error });

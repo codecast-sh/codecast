@@ -137,7 +137,7 @@ test("condensed: a waiting plan stays out of the fold, with its answers on it", 
   const enter = said("m0b", { id: "toolu_enter", name: "EnterPlanMode", input: "{}" }, 0);
   const rows = [talk, enter, planRow] as any[];
   hold(rows);
-  const turns = buildTurnAggregates({ timeline: rows.map((data) => ({ type: "message", data })) as any, messages: rows, userKindOf: () => undefined, messageAuthors: new Map(), hasMoreBelow: false });
+  const turns = buildTurnAggregates({ timeline: rows.map((data) => ({ type: "message", data })) as any, messages: rows, userKindOf: () => undefined, messageAuthors: new Map(), hasMoreBelow: false, passedHeadOf: new Map() });
   expect([...turns.absorbed]).toEqual(["m0b"]);
   expect(turns.receiptOf.get("m0")!.flatMap((e) => e.tools.map((t) => t.name))).toEqual(["Bash", "EnterPlanMode"]);
 

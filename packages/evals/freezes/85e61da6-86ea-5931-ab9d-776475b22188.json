@@ -1,0 +1,26 @@
+{
+  "name": "guidance title-task",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:title-task"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:title-task",
+    "title": "guidance title-task"
+  },
+  "asOf": "2026-12-27T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/title-task.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "85e61da6-86ea-5931-ab9d-776475b22188",
+  "createdAt": "2026-12-27T21:00:00.000Z"
+}

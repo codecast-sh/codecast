@@ -53,8 +53,9 @@ final class ClientCertState {
     private var bootIdentity: OpenedIdentity?
     private var bootLoaded = false
     private var refusals: [String: (kind: ClientCertRefusal, at: Date)] = [:]
-    /// Requests whose server asked for a certificate: whether one was sent, and when.
-    private var asked: [Int: (presented: Bool, at: Date)] = [:]
+    /// Requests whose server asked for a certificate: whether one was sent, and when. By the task itself, since
+    /// two sessions number their tasks alike.
+    private var asked: [ObjectIdentifier: (presented: Bool, at: Date)] = [:]
 
     /// Arms the server this launch is on: its origin, and the keychain key of
     /// its identity (nil: none, but a refusal is still watched for). The
@@ -80,6 +81,14 @@ final class ClientCertState {
         bootIdentity = nil
         bootLoaded = false
         refusals.removeAll()
+    }
+
+    /// The armed origin and which arming it is (bumped by every arm and disarm), or nil
+    /// when nothing is armed. The fetch hook keeps one session of its own for this pair.
+    func armed() -> (origin: String, generation: Int)? {
+        lock.lock(); defer { lock.unlock() }
+        guard let bootOrigin else { return nil }
+        return (bootOrigin, generation)
     }
 
     func isArmed(_ origin: String) -> Bool {
@@ -127,19 +136,19 @@ final class ClientCertState {
     // MARK: - why a connection failed
 
     /// The server of task `task` asked for a certificate, and one was (or was not) sent.
-    func noteChallenge(task: Int, presented: Bool) {
+    func noteChallenge(task: URLSessionTask, presented: Bool) {
         lock.lock(); defer { lock.unlock() }
         let now = Date()
         if asked.count > 64 { asked = asked.filter { now.timeIntervalSince($0.value.at) < 60 } }
-        asked[task] = (presented, now)
+        asked[ObjectIdentifier(task)] = (presented, now)
     }
 
     /// A request to `url` is over. When it failed the way a refused certificate
     /// does, that is recorded for its origin, to be read once by the request
     /// that failed (takeRefusal).
-    func taskFinished(url: URL?, task: Int, error: Error?) {
+    func taskFinished(url: URL?, task: URLSessionTask, error: Error?) {
         lock.lock()
-        let ask = asked.removeValue(forKey: task)
+        let ask = asked.removeValue(forKey: ObjectIdentifier(task))
         lock.unlock()
         guard let error, let origin = ClientCertOrigin.of(url), isArmed(origin) else { return }
         guard let kind = ClientCertState.refusalKind(error as NSError, ask: ask, now: Date()) else { return }

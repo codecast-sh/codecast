@@ -14,3 +14,8 @@ export function useQueryNoThrow(ref: unknown, args: unknown): { data: unknown; e
   if (args === "skip") return { data: undefined, error: null };
   return { data: answers[String(ref)] ?? null, error: null };
 }
+
+export function useStoredQuery(ref: unknown, args: unknown) {
+  const { data } = useQueryNoThrow(ref, args);
+  return { data, live: data !== undefined, error: undefined, retry: () => {} };
+}

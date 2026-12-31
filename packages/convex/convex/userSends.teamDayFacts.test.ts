@@ -32,7 +32,7 @@ test("a teammate's prompt names the facts the viewer may read, and none they may
     const linked = await conv("jx7lnk1", {
       git_root: "/Users/mate/code/codecast", git_branch: "fix-sync",
       priority_id: await priority("pri-4", `team:${team}`), active_task_id: await task("ct-7", `team:${team}`),
-      pr_status: { pr_id: "pull_requests_1", repository: "codecast-sh/codecast", number: 42, state: "open", at: 1 },
+      pr_status: { pr_id: "pull_requests_1", repository: "codecast-sh/codecast", number: 42, state: "open", at: 1, team_id: team },
     });
     const personal = await conv("jx7own1", { project_path: "/tmp/scratch/", priority_id: await priority("pri-9", `user:${mate}`), active_task_id: await task("ct-8", `user:${mate}`) });
     // In the team, but its title may tell of a session gone from it: only its owner reads it.

@@ -10,13 +10,16 @@
 // account's machine runs and bills as that account, the way any session placed
 // on a teammate's machine does, and the seat's person stays its owner, so its
 // cards reach who they reach on the seat's own machine (orgLine.startRoleRun).
-import { fromConvexAgentType, normalizeGitOrigin, pathUnderRoot, signedOutAgents, worktreeOfPath } from "@codecast/shared/contracts";
+import { fromConvexAgentType, isRecordsReservation, machineHoldRow, normalizeGitOrigin, pathUnderRoot, signedOutAgents, worktreeOfPath } from "@codecast/shared/contracts";
 import { claudeSignedOut, isDeviceOnline } from "../ccAccountsShared";
+import { pickOwnerDevice } from "../deviceRouting";
+import { graphOfVersion, versionToPin } from "./runGraph";
 
 type Ctx = { db: any };
 
-/** `held`: an operator holds the machine from line runs (devices.line_hold), so its `runs` is 0. */
-export type LineSlot = { device: string; user: string; root: string; runs: number; working: number; held?: true };
+/** `held`: an operator holds the machine from line runs (devices.line_hold), or it is reserved for its records, so its `runs` is 0. `no_rounds`: its owner
+ *  set it to take no check rounds, so it is 0 for a flow that has one. */
+export type LineSlot = { device: string; user: string; root: string; runs: number; working: number; held?: true; no_rounds?: true };
 /** A machine that offers the checkout and takes no runs now: `missing` is the sign-in it lacks, null when it is offline. */
 export type MachineOut = { device: any; missing: { agent: string; login: string } | null };
 export type LinePool = { origin: string; subpath: string; slots: LineSlot[]; out: MachineOut[] };
@@ -61,7 +64,7 @@ export async function runsWaitingOnAPerson(ctx: Ctx, runner: string): Promise<Se
 
 /**
  * Whether a line run uses a machine slot: a role's run (a cause's, or a judge
- * diagnosis with no task) or any run with a task, unless it is parked. A run
+ * diagnosis with no task) or any run with a task or a change, unless it is parked. A run
  * at a blocking decision is parked (`waiting`, runsWaitingOnAPerson), and so
  * is one whose task holds an open wait (a time, a PR, a decision:
  * task-graph.md TG2): its hand sleeps until the wait clears, like a run at a
@@ -70,7 +73,7 @@ export async function runsWaitingOnAPerson(ctx: Ctx, runner: string): Promise<Se
  * a slot again once it moves on.
  */
 export async function holdsSlot(ctx: Ctx, run: any, waiting: Set<string>): Promise<boolean> {
-  if (!(run.org_role_id || run.task_id) || waiting.has(String(run._id))) return false;
+  if (!(run.org_role_id || run.task_id || run.change_id) || waiting.has(String(run._id))) return false;
   if (await parkedAtStation(ctx, run)) return false;
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
   return !task?.waiting_since;
@@ -130,6 +133,38 @@ export function flowAgents(nodes: readonly { type?: string; agent?: string }[] |
   return [...new Set(agents)].sort();
 }
 
+/** The machine slot a change run's check round takes (cli machineCaps.ts ROUND_SLOT), which a machine can offer none of. */
+export const ROUND_SLOT = "change_checks";
+/** In a flow's needs: a machine that takes check rounds. */
+export const ROUND_NEED = `slot:${ROUND_SLOT}`;
+
+/** What a flow needs of the machine its run goes to: a sign-in for each of its agents (flowAgents), and a place for a check round when one of its stations takes one. */
+export function flowNeeds(nodes: readonly { type?: string; agent?: string; machine_slot?: string }[] | null | undefined): string[] {
+  return [...flowAgents(nodes), ...((nodes ?? []).some((n) => n.machine_slot === ROUND_SLOT) ? [ROUND_NEED] : [])];
+}
+
+/** Whether a run with these needs would wait on `device` for a check round it never gets: its owner set it to none. */
+export const takesNoRounds = (device: any, needs: readonly string[] | undefined): boolean =>
+  !!needs?.includes(ROUND_NEED) && device?.settings?.change_checks_per_machine === 0;
+
+/** Of what a role's own line flow needs, the place for a check round: asked of every machine its runs may go to, by whichever start (orgLine.lineLoadFor). */
+export async function lineRoundNeeds(ctx: Ctx, runner: string, slug: string): Promise<string[]> {
+  return readOnce(ctx, `line:${runner}|${slug}`, async () => {
+    const flow = await ctx.db.query("workflows").withIndex("by_user_slug", (q: any) => q.eq("user_id", runner).eq("slug", slug)).first();
+    const nodes = flow ? ((await graphOfVersion(ctx, await versionToPin(ctx, flow._id)))?.nodes ?? flow.nodes) : null;
+    return flowNeeds(nodes).filter((n) => n === ROUND_NEED);
+  });
+}
+
+/** takesNoRounds of the machine a seat's runs go to when no pool takes them: the one its runner's folder is on (workflow_runs.queueRunOnDaemon). */
+export async function seatTakesNoRounds(ctx: Ctx, seat: { runner: string; project_path: string | undefined; standing: any }, needs: readonly string[], now: number): Promise<boolean> {
+  if (!needs.includes(ROUND_NEED) || !seat.project_path) return false;
+  const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", seat.runner)).collect();
+  const gitRoot = seat.standing?.project_path === seat.project_path ? seat.standing.git_root : undefined;
+  const target = pickOwnerDevice(devices, { projectPath: seat.project_path, gitRoot, ownerDeviceId: seat.standing?.owner_device_id ?? null }, now);
+  return takesNoRounds(devices.find((d) => d.device_id === target), needs);
+}
+
 /**
  * The first of `needs` a machine reports it cannot start, and what it needs to: a run placed there would fail at that
  * agent's station. Claude counts as signed out when the machine's accounts hold none its sessions can launch on
@@ -143,7 +178,9 @@ export function missingAgentOn(device: { cloud_agent_blocks?: any[] | null; cc_a
 }
 
 /** The runs a device's line slot takes at once: none while an operator holds the device (linePool.holdLine). */
-export const slotRuns = (device: { line_hold?: unknown }, slot: { runs: number }): number => (device.line_hold ? 0 : slot.runs);
+export const slotRuns = (device: { line_hold?: unknown; reserved_for?: string | null }, slot: { runs: number }): number => (lineHeld(device) ? 0 : slot.runs);
+/** Held from line runs: by an operator (devices.line_hold), or as a machine reserved for its records, which takes no new run. */
+export const lineHeld = (device: { line_hold?: unknown; reserved_for?: string | null }): boolean => !!device.line_hold || isRecordsReservation(device);
 
 /** The runner's devices that offer any line checkout: their runs are counted by the pool, not the runner's own cap. */
 export async function poolDeviceIds(ctx: Ctx, runner: string): Promise<Set<string>> {
@@ -174,6 +211,12 @@ async function teamMemberIds(ctx: Ctx, teamId: string): Promise<string[]> {
   return [...new Set(rows.map((m) => String(m.user_id)))];
 }
 
+/** The repository a machine reports for a folder: its deepest checkout that holds it. */
+export function checkoutOriginOf(device: { git_plane?: Array<{ root: string; origin?: string }> | null } | null, folder: string | undefined): string | null {
+  const held = (device?.git_plane ?? []).filter((g) => g.origin && folder && pathUnderRoot(folder, g.root)).sort((a, b) => b.root.length - a.root.length)[0];
+  return held ? normalizeGitOrigin(held.origin!) : null;
+}
+
 /** A checkout as a session recorded it: its root and its remote. */
 export type RecordedRepo = { git_root?: string | null; git_remote_url: string };
 
@@ -181,7 +224,7 @@ export type RecordedRepo = { git_root?: string | null; git_remote_url: string };
  *  runs, or every machine that does is `out` (offline, or without the sign-in of an agent the flow needs). */
 export type PoolGap =
   | { gap: "no_repository"; folder?: string }
-  | { gap: "no_machines"; origin: string }
+  | { gap: "no_machines"; origin: string; /** The role's own folder is in that repository, so its runner's machine can take the run. */ seated?: true }
   | { gap: "all_out"; origin: string; out: MachineOut[] };
 
 type PoolAsk = {
@@ -191,6 +234,9 @@ type PoolAsk = {
   team_id?: string | null;
   needs?: readonly string[];
   known?: Map<string, LineSlot>;
+  /** The repository the run's flow belongs to (flowRoute.flowRepository): it names the pool, and the folder only a
+   *  subpath when it is in that same repository. */
+  repository?: string;
   /** What the role's sessions recorded of the folder, read only when no machine of the runner reports it. */
   recorded?: () => Promise<RecordedRepo | null>;
 };
@@ -207,27 +253,28 @@ type PoolAsk = {
  * @agent-quality, Dec 20: 14 runs started nowhere and a fix refused while the line's machines offered its repository).
  */
 export async function findLinePool(ctx: Ctx, o: PoolAsk): Promise<LinePool | PoolGap> {
-  const { project_path: folder, now, needs } = o;
-  if (!folder) return { gap: "no_repository" };
+  const { project_path: folder = "", now, needs } = o;
+  if (!folder && !o.repository) return { gap: "no_repository" };
   const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", o.runner)).collect();
   let checkout: { root: string; origin: string } | null = null;
   for (const d of devices) {
     for (const g of d.git_plane ?? []) {
-      if (!g.origin || !pathUnderRoot(folder, g.root) || (checkout && checkout.root.length >= g.root.length)) continue;
+      if (!folder || !g.origin || !pathUnderRoot(folder, g.root) || (checkout && checkout.root.length >= g.root.length)) continue;
       checkout = { root: g.root, origin: g.origin };
     }
   }
-  if (!checkout) {
+  if (!checkout && folder) {
     const seen = await o.recorded?.();
     // A session moved between machines can keep its old root: its folder is then the checkout itself.
     if (seen) checkout = { root: seen.git_root && pathUnderRoot(folder, seen.git_root) ? seen.git_root : folder, origin: seen.git_remote_url };
   }
-  const origin = checkout && normalizeGitOrigin(checkout.origin);
-  if (!checkout || !origin) return { gap: "no_repository", folder };
+  const seated = checkout && normalizeGitOrigin(checkout.origin);
+  const origin = o.repository ?? seated;
+  if (!origin) return { gap: "no_repository", folder };
   // A worktree no row names is found through its main checkout: the folder is then the one inside the worktree.
   const worktree = worktreeOfPath(folder)?.path;
-  const top = worktree && pathUnderRoot(worktree, checkout.root) ? worktree : checkout.root;
-  const subpath = folder.slice(top.length).replace(/^\/+/, "");
+  const top = checkout && worktree && pathUnderRoot(worktree, checkout.root) ? worktree : checkout?.root;
+  const subpath = top && seated === origin ? folder.slice(top.length).replace(/^\/+/, "") : "";
   const offers = (d: any) => (d.line_slots ?? []).some((s: any) => s.origin === origin);
   const outOf = (ds: any[]) => ds.filter(offers).map((device) => ({ device, missing: isDeviceOnline(device, now) ? missingAgentOn(device, needs, now) : null })).filter((d) => d.missing || !isDeviceOnline(d.device, now));
   const own = await slotsFor(ctx, devices, origin, now, needs, o.known);
@@ -240,17 +287,21 @@ export async function findLinePool(ctx: Ctx, o: PoolAsk): Promise<LinePool | Poo
   const shared = await slotsFor(ctx, team, origin, now, needs, o.known);
   const out = [...outOf(devices), ...outOf(team)];
   if (shared.length) return { origin, subpath, slots: shared, out };
-  return out.length ? { gap: "all_out", origin, out } : { gap: "no_machines", origin };
+  return out.length ? { gap: "all_out", origin, out } : { gap: "no_machines", origin, ...(seated === origin ? { seated: true as const } : {}) };
 }
 
 /** `known`: the machines a pass already read (orgLine passSlots), by device and origin; a slot taken through one pool is taken in all. */
 async function slotsFor(ctx: Ctx, devices: any[], origin: string, now: number, needs?: readonly string[], known?: Map<string, LineSlot>): Promise<LineSlot[]> {
   const waiting = new Map<string, Set<string>>();
   const slots: LineSlot[] = [];
-  for (const d of devices) {
+  for (const row of devices) {
+    // Kept for its records under any of its device ids (machineHoldRow), as the run's start asks (runMachine.queueRunOnDaemon).
+    const d = { ...row, reserved_for: machineHoldRow(row, devices).reserved_for };
     if (!isDeviceOnline(d, now) || missingAgentOn(d, needs, now)) continue;
+    // As a held machine is: in the pool with no room, for this flow alone, so what the pass knows of it stays as it is.
+    const add = (s: LineSlot) => slots.push(takesNoRounds(d, needs) ? { ...s, runs: 0, no_rounds: true } : s);
     const seen = known?.get(`${d.device_id}|${origin}`);
-    if (seen) { slots.push(seen); continue; }
+    if (seen) { add(seen); continue; }
     // A slot with no runs (a spent account, a full disk, an operator's hold) keeps its machine in the pool with no room,
     // so the run waits for a slot instead of falling back to the runner's own machine (Oct 24: 7 of 10 runs landed on
     // the laptop).
@@ -259,9 +310,9 @@ async function slotsFor(ctx: Ctx, devices: any[], origin: string, now: number, n
     const user = String(d.user_id);
     // A run's decisions are asked by its sessions, which run as the machine's account.
     if (!waiting.has(user)) waiting.set(user, await runsWaitingOnAPerson(ctx, user));
-    const read: LineSlot = { device: String(d.device_id), user, root: slot.root, runs: slotRuns(d, slot), working: await deviceWorking(ctx, String(d.device_id), waiting.get(user)!), ...(d.line_hold ? { held: true as const } : {}) };
+    const read: LineSlot = { device: String(d.device_id), user, root: slot.root, runs: slotRuns(d, slot), working: await deviceWorking(ctx, String(d.device_id), waiting.get(user)!), ...(lineHeld(d) ? { held: true as const } : {}) };
     known?.set(`${d.device_id}|${origin}`, read);
-    slots.push(read);
+    add(read);
   }
   return slots;
 }

@@ -1,0 +1,26 @@
+{
+  "name": "guidance role-slot-note",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:role-slot-note"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:role-slot-note",
+    "title": "guidance role-slot-note"
+  },
+  "asOf": "2026-12-29T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/role-slot-note.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "3c098cb1-ee12-4aaa-9dab-38e92dd5c258",
+  "createdAt": "2026-12-29T12:00:00.000Z"
+}

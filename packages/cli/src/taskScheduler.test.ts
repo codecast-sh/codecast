@@ -1,7 +1,10 @@
 import { describe, it, expect, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { TRIGGER_STARVE_MS, buildRunLaunch, buildRunScript, startableDue, triggerRunTaskId, forgetTriggerRun } from "./taskScheduler.js";
+import { INLINE_REPLY_NOTE } from "@codecast/shared/contracts";
+import { TRIGGER_STARVE_MS, startableDue, triggerRunTaskId, forgetTriggerRun } from "./taskScheduler.js";
+import { buildRunScript } from "./triggerRunFiles.js";
+import { buildRunLaunch } from "./triggerRunLaunch.js";
 import { deviceId } from "./remote/device.js";
 import { dir, installSchedulerHarness, makeScheduler, spawnTask } from "./test-helpers/taskSchedulerHarness.js";
 
@@ -184,6 +187,28 @@ describe("TaskScheduler device affinity", () => {
   });
 });
 
+describe("inject claim receipt", () => {
+  for (const outcome of ["accepted", "rejected", "unanswered"] as const) {
+    it(`carries the claim and only completes an accepted send: ${outcome}`, async () => {
+      const task = { ...spawnTask("receipt"), originating_conversation_id: "home", firing_generation: 6 };
+      const { scheduler, calls } = makeScheduler([task], { claimResult: t => ({ ...t, firing_generation: 7 }) });
+      const sent: any[][] = [], completed: any[][] = [];
+      scheduler.syncService.sendMessageToSession = async (...args: any[]) => {
+        sent.push(args);
+        if (outcome === "unanswered") throw new Error("connection lost");
+        return outcome === "accepted" ? "receipt" : null;
+      };
+      scheduler.syncService.completeTaskRun = async (...args: any[]) => { completed.push(args); return true; };
+      await scheduler.poll();
+      expect(sent).toHaveLength(1);
+      expect(sent[0][4]).toEqual({ task_id: "receipt", generation: 7, daemon_id: scheduler.daemonId });
+      expect(completed).toHaveLength(outcome === "accepted" ? 1 : 0);
+      if (outcome === "accepted") expect(completed[0][5]).toBe(7);
+      expect(calls.failed).toEqual([]);
+    });
+  }
+});
+
 describe("wake-time self-knowledge", () => {
   const injectTask = () => ({
     ...spawnTask("t1"),
@@ -256,7 +281,8 @@ describe("spawned run launch flags", () => {
       promptFile: "/tmp/p.txt", scriptFile: "/tmp/s.sh", accountPrefix: prefix,
     });
     const line = script.split("\n").find((l) => l.includes(" -p "))!;
-    expect(line.startsWith(`${prefix}claude -p "$(cat /tmp/p.txt)"`)).toBe(true);
+    expect(line.startsWith(`${prefix}claude -p "$run_prompt"`)).toBe(true);
+    expect(script).toContain('run_prompt="$(cat /tmp/p.txt)"');
   });
 
   it("leaves a codex run's launch alone", () => {
@@ -328,7 +354,10 @@ describe("trigger run lifecycle guidance", () => {
     expect(calls.failed).toEqual([]);
     const start = "Trigger lifecycle defaults";
     const spawnedPrompt = scheduler.buildPrompt(task());
-    expect(prompt.slice(prompt.indexOf(start), prompt.indexOf("</scheduled-task>")))
+    // The same rules, plus the one paragraph about replying in a conversation someone reads.
+    expect(prompt).toContain(`${INLINE_REPLY_NOTE}\n`);
+    expect(spawnedPrompt).not.toContain(INLINE_REPLY_NOTE);
+    expect(prompt.slice(prompt.indexOf(start), prompt.indexOf("</scheduled-task>")).replace(`${INLINE_REPLY_NOTE}\n`, ""))
       .toBe(spawnedPrompt.slice(spawnedPrompt.indexOf(start), spawnedPrompt.indexOf('\n- To set a follow-up trigger:')));
   });
 

@@ -113,8 +113,9 @@ describe("a take checks the claude profile before the kill", () => {
     const second = take(server);
     await expect(second.run()).rejects.toThrow(MESSAGE);
     expect(second.calls).toEqual([]);
-    // The preflight asks the server and refuses; the cached none never answers it.
-    expect(reads.length).toBe(firstReads + 1);
+    // The preflight asks the server for the profile, and once more for whose it is when it is not here (the error names no
+    // profile a trigger pinned). The cached none never answers it.
+    expect(reads.length).toBe(firstReads + 2);
   });
 
   test("the check writes no launch env file", async () => {

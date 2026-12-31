@@ -486,3 +486,20 @@ describe("formatMonitor prints the ref that reaches each row", () => {
     expect(out).toContain("jx7solo  Ship the thing");
   });
 });
+
+describe("formatMonitor says what a waiting session needs", () => {
+  const row = { work_state: "needs_input", thread_state: "Found the classes; all done", thread_state_status: "done", settle_ask: { need: "decision", text: "Choose whether to run the class search" } };
+  const out = (s: Record<string, any>) => strip(formatMonitor(result([session(s)], { needs_input: 1 }), { all: true }));
+
+  test("the classifier's ask, with its kind", () => {
+    expect(out(row)).toContain("Decision: Choose whether to run the class search");
+  });
+
+  test("the agent's own You: line over it", () => {
+    expect(out({ ...row, thread_state_status: "blocked", thread_state: "Search is ready\nYou: approve the class search" })).toContain("Decision: approve the class search");
+  });
+
+  test("a session that waits on nobody keeps its pinned line", () => {
+    expect(out({ ...row, work_state: "done", settle_ask: null })).toContain("Found the classes; all done");
+  });
+});

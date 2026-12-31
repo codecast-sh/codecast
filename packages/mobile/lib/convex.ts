@@ -1,5 +1,6 @@
 import { isVideoSrc, MEDIA_ORIGIN } from "@codecast/shared/contracts/castPlayer";
 import { ConvexReactClient } from "convex/react";
+import { installSignInRenewal } from "../../web/lib/signInRenewal";
 import { countingWebSocket } from "./socketStats";
 import { BOOT_SERVER } from "./serverConfig";
 import { installServerFetch, serverWebSocket } from "./accessHeadersConfig";
@@ -44,7 +45,7 @@ if (!STORE_SHOTS) installServerFetch();
 // renders the fixture world and no socket opens.
 export const convex: ConvexReactClient = STORE_SHOTS
   ? require("./storeShots/convexStub").storeShotsConvex
-  : new ConvexReactClient(CONVEX_URL, {
+  : installSignInRenewal(new ConvexReactClient(CONVEX_URL, {
       unsavedChangesWarning: false,
       webSocketConstructor: countingWebSocket(serverWebSocket()),
-    });
+    }));

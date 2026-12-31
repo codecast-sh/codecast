@@ -3,6 +3,7 @@
 // device badge's components.
 export type Device = {
   device_id: string;
+  routing_pool?: import("@codecast/shared/contracts").RoutingPool;
   label: string;
   /** A name set in Settings. Absent means the automatic name from the hostname. */
   display_name?: string | null;
@@ -18,6 +19,8 @@ export type Device = {
   is_remote: boolean;
   /** A cloud host running line work (convex ccSwitchAhead.hostsLineWork). */
   line_host?: boolean;
+  /** Shared machines carry their classification without their reservation notes. */
+  infrastructure?: boolean;
   local_project_roots: string[];
   /** Teams this machine is open to (Settings > Machines); teammates there may
    *  start sessions on it. Empty or absent = private. */
@@ -38,6 +41,8 @@ export type Device = {
      *  Absent from daemons that predate the setting. */
     session_trailer?: boolean;
     wip_snapshots_enabled?: boolean;
+    /** Change runs this machine checks at once; 0 = it takes none. Absent from daemons that predate it. */
+    change_checks_per_machine?: number;
   };
   /** The cast version the daemon runs, a newer release it could take, and
    *  whether it is below the fleet minimum (Settings > Daemon). */
@@ -90,6 +95,9 @@ export type Device = {
   /** A cloud host's own readiness (its heartbeat) and its managing laptop's report (Settings > Machines). */
   host_readiness?: import("@codecast/shared/contracts").HostReadiness;
   cloud_host?: import("@codecast/shared/contracts").CloudHostReport;
+  /** The logins this computer sends to the person's machines: what is about to leave them, what one refused, and the presses its daemon has not carried out yet. */
+  login_report?: import("@codecast/shared/contracts").LoginReport;
+  login_answers?: import("@codecast/shared/contracts").LoginAnswer[];
   /** Work waiting for this host since then (its next beat clears it), and the server's own start of it when it owns one (lib/hostWake). */
   wake_requested_at?: number;
   cloud_wake?: { request_at: number; status: "pending" | "starting" | "awake" | "failed"; attempt: number; last_error?: string };
@@ -97,8 +105,12 @@ export type Device = {
   cloud_autoscale?: import("@codecast/shared/contracts").CloudAutoscale;
   /** What keeps this machine from reading a cloud agent provider (its heartbeat): it is not connected to that one. */
   cloud_agent_blocks?: import("@codecast/shared/contracts").CloudAgentSetupBlock[];
+  /** An OpenCode store on this machine has neither generation's tables: its sessions cannot be read until codecast is updated. */
+  opencode_store_unreadable?: boolean;
   tailnet?: import("@codecast/shared/contracts/peerTransport").PeerTailnet;
   direct_links_off?: boolean;
+  /** The agent CLIs this machine has (AgentClientId). Unset: not known. */
+  agent_clis?: string[];
   /** Claude provider profiles this machine reports (ids and models only), and the name, icon and color a person gave each. */
   claude_profiles?: import("@codecast/shared/contracts/modelOptions").DeviceClaudeProfileInventory;
   claude_profile_looks?: import("@codecast/shared/contracts/claudeProfileLook").ClaudeProfileLooks;
@@ -112,3 +124,12 @@ export type Device = {
   peer_links?: Array<import("@codecast/shared/contracts/peerTransport").PeerLinkOutcome & { to_device_id: string; last_relay_ok_at?: number }>;
   online: boolean;
 };
+
+/** A request the daemon has not picked up in this long no longer holds the
+ *  button: an older daemon reports no run, and pressing again is the retry. */
+const UPDATE_HOLD_MS = 10 * 60 * 1000;
+
+/** Whether an update is under way on the machine, so Update waits. */
+export function deviceUpdateHeld(d: Pick<Device, "update_state" | "update_requested_at">, now: number): boolean {
+  return d.update_state === "installing" || (d.update_state === "requested" && now - (d.update_requested_at ?? 0) < UPDATE_HOLD_MS);
+}

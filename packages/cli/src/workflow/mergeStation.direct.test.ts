@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { T, setup } from "./mergeStation.testkit";
 import { landExit } from "./mergeStation";
@@ -84,6 +84,89 @@ describe("cast ship land", () => {
     } finally { s.done(); }
   }, T);
 
+  const noTree = async () => { throw new Error("a tree was made"); };
+
+  test("a change that conflicts with main is told before it takes a place in line or makes a tree", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("a.txt", "mine\n");
+      s.advanceMain("a.txt", "theirs\n", "main rewrites a");
+      const main = s.originMain();
+      const r = await s.land(head, { scratch: noTree });
+      expect(r.code).toBe(1);
+      expect(r.line).toMatch(/^change conflicts with main in a\.txt; main's commits that touched them: [0-9a-f]+ main rewrites a$/);
+      expect(s.posts.filter((p) => p.path === "/cli/repo-lease")).toEqual([]);
+      expect(s.originMain()).toBe(main);
+    } finally { s.done(); }
+  }, T);
+
+  test("one that came to conflict while it waited keeps its place for the rebased change, without making a tree", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("a.txt", "mine\n");
+      const ops: string[] = [], tokens: string[] = [];
+      s.answers["/cli/repo-lease"] = (body) => {
+        ops.push(String(body.op));
+        tokens.push(String(body.token));
+        if (body.op === "release") return { released: true };
+        if (body.op === "park") return { parked: true, until: Date.now() + 600_000 };
+        if (ops.length === 1) s.advanceMain("a.txt", "theirs\n", "main rewrites a");
+        return { held: true, expires_at: Date.now() + 600_000 };
+      };
+      const r = await s.land(head, { scratch: noTree });
+      expect(r.code).toBe(1);
+      expect(r.line).toStartWith("change conflicts with main in a.txt;");
+      expect(ops.at(-1)).toBe("park");
+      // The next visit asks as the same waiter.
+      await s.land(head, { scratch: noTree });
+      expect(new Set(tokens).size).toBe(1);
+    } finally { s.done(); }
+  }, T);
+
+  test("a change whose first commit main took on its own lands: the whole conflicts, the rest replays clean", async () => {
+    const s = setup();
+    try {
+      s.branch("a.txt", "half way\n", "half way");
+      s.git(s.work, "checkout", "-q", "change");
+      writeFileSync(join(s.work, "a.txt"), "all the way\n");
+      s.git(s.work, "commit", "-qam", "all the way");
+      const head = s.git(s.work, "rev-parse", "HEAD");
+      s.git(s.work, "push", "-q", "origin", "change");
+      s.git(s.work, "checkout", "-q", "main");
+      const theirs = s.advanceMain("a.txt", "half way\n", "main goes half way too");
+      s.answers["/cli/model/call"] = () => ({ ok: true, json: { interact: false, why: "the same first step" } });
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      s.git(s.work, "fetch", "-q", "origin");
+      expect(s.git(s.work, "rev-parse", `${r.line}^`)).toBe(theirs);
+      expect(s.git(s.work, "show", `${r.line}:a.txt`)).toBe("all the way");
+    } finally { s.done(); }
+  }, T);
+
+  test("a change whose commits do not replay one by one but merges whole lands as one commit that keeps their messages", async () => {
+    const s = setup();
+    try {
+      // The first commit rewrites a line main has rewritten since; the second goes over to main's words.
+      s.branch("a.txt", "mine\n", "first try");
+      s.git(s.work, "checkout", "-q", "change");
+      writeFileSync(join(s.work, "a.txt"), "theirs\n");
+      writeFileSync(join(s.work, "b.txt"), "new\n");
+      s.git(s.work, "add", "-A");
+      s.git(s.work, "commit", "-qm", "main's way, and b");
+      const head = s.git(s.work, "rev-parse", "HEAD");
+      s.git(s.work, "push", "-q", "origin", "change");
+      s.git(s.work, "checkout", "-q", "main");
+      const theirs = s.advanceMain("a.txt", "theirs\n", "main rewrites a");
+      const r = await s.land(head);
+      expect(r.code).toBe(0);
+      s.git(s.work, "fetch", "-q", "origin");
+      expect(s.git(s.work, "rev-parse", `${r.line}^`)).toBe(theirs);
+      expect(s.git(s.work, "show", `${r.line}:b.txt`)).toBe("new");
+      const message = s.git(s.work, "log", "-1", "--format=%B", r.line);
+      expect(message).toStartWith("main's way, and b\n\n* first try\n\n* main's way, and b");
+    } finally { s.done(); }
+  }, T);
+
   test("a before-merge step goes out from the rebased tree before main moves, and its target is recorded at the landed sha", async () => {
     const s = setup();
     try {
@@ -141,6 +224,46 @@ describe("cast ship land", () => {
       expect(s.git(s.work, "fetch", "-q", "origin")).toBe("");
       expect(s.git(s.work, "show", `${r.line}:other.txt`)).toBe("theirs");
       expect(s.git(s.work, "show", `${r.line}:feature.txt`)).toBe("new");
+    } finally { s.done(); }
+  }, T);
+
+  test("a push cut off at its time limit after GitHub took it has landed: exit 0, and nothing is sent out again", async () => {
+    // 92ed12a242, 2026-12-30: main held it, its landing said nothing merged, and the backend was deployed a second time.
+    const s = setup();
+    try {
+      const sends = join(s.root, "sends");
+      s.profile(`echo sent >> ${sends}`);
+      const head = s.branch("api/route.ts", "export {}\n");
+      const cut = (reaches: boolean): typeof s.exec => (cmd, args, cwd, env) => {
+        if (cmd !== "git" || args[0] !== "push" || !args.at(-1)?.endsWith(":refs/heads/main")) return s.exec(cmd, args, cwd, env);
+        if (reaches) s.exec(cmd, args, cwd, env);
+        return { status: 1, stdout: "", stderr: "git push was stopped at its 120s limit" };
+      };
+      const lost = await s.land(head, { exec: cut(false) });
+      expect(lost.code).toBe(2);
+      expect(lost.line).toContain("nothing merged, so backend went out again");
+      rmSync(sends);
+      const r = await s.land(head, { exec: cut(true) });
+      expect(r.code).toBe(0);
+      expect(s.originMain()).toBe(r.line);
+      expect(readFileSync(sends, "utf-8")).toBe("sent\n");
+    } finally { s.done(); }
+  }, T);
+
+  test("a push cut off after GitHub took it has landed even when another push followed it onto main", async () => {
+    const s = setup();
+    try {
+      const sends = join(s.root, "sends");
+      s.profile(`echo sent >> ${sends}`);
+      const r = await s.land(s.branch("api/route.ts", "export {}\n"), { exec: (cmd, args, cwd, env) => {
+        const ran = s.exec(cmd, args, cwd, env);
+        if (cmd !== "git" || args[0] !== "push" || !args.at(-1)?.endsWith(":refs/heads/main")) return ran;
+        s.advanceMain("other.txt", "theirs\n");
+        return { status: 1, stdout: "", stderr: "git push was stopped at its 120s limit" };
+      } });
+      expect(r.code).toBe(0);
+      expect(s.git(s.origin, "rev-parse", "main^")).toBe(r.line);
+      expect(readFileSync(sends, "utf-8")).toBe("sent\n");
     } finally { s.done(); }
   }, T);
 

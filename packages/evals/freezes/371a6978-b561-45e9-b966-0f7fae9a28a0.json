@@ -1,0 +1,26 @@
+{
+  "name": "priority-listener recap-after-a-closed-session",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:recap-after-a-closed-session"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "priority-listener:recap-after-a-closed-session",
+    "title": "priority-listener recap-after-a-closed-session"
+  },
+  "asOf": "2026-12-28T18:00:00.000Z",
+  "trigger": {
+    "type": "priority-listener"
+  },
+  "meta": {
+    "surface": "priority-listener",
+    "visibility": "public",
+    "snapshot": "fixtures/priority-listener/recap-after-a-closed-session.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "371a6978-b561-45e9-b966-0f7fae9a28a0",
+  "createdAt": "2026-12-29T21:39:09.141Z"
+}

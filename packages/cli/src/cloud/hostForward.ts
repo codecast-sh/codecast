@@ -19,6 +19,7 @@
 
 import * as net from "node:net";
 import { spawn } from "../proc.js";
+import { listenOwn } from "../portBlock.js";
 import { hostForDevice, reachableRemoteHost, sshReachable, toRemoteHost } from "../browser/cloudHost.js";
 import { sshBase, sshDestination, type RemoteHost } from "../remote/session-move.js";
 
@@ -138,12 +139,11 @@ function listen(
       child.on("exit", end);
       child.stdin!.on("error", end);
     });
-    f.server.once("error", reject);
-    f.server.listen(0, "127.0.0.1", () => {
-      f.port = (f.server.address() as net.AddressInfo).port;
+    listenOwn(f.server).then((port) => {
+      f.port = port;
       armIdle();
       resolve(f);
-    });
+    }, reject);
     f.server.unref();
   });
 }

@@ -505,10 +505,10 @@ describe("a person's edits from the web (line-map.md LX3, LX5)", () => {
     await seed(ctx);
     await run(propose, ctx, { ...scope(), conversation_id: "sess-routine", summary: "Retire", ops: [{ op: "retire", id: "ex-callers-call-1", reason: "ruled out", citations: [QUOTED] }] });
     await askAbout(ctx, "sess-routine", "xp-2");
-    const out = await resolveProposalCore(ctx, OWNER as any, "xp-2", "apply", { settled: true });
+    const out = await resolveProposalCore(ctx, OWNER as any, "xp-2", "apply", { settled: true, agentTab: true });
     expect(out).toEqual({ short_id: "xp-2", status: "applied", version: 2 });
     const card = (await ctx.db.query("session_decisions").collect()).find((d: any) => !d.short_id?.match(/^sd-9[56]$/));
-    expect(card).toMatchObject({ status: "answered", answer_index: 0 });
+    expect(card).toMatchObject({ status: "answered", answer_index: 0, answered_by: { kind: "user", id: OWNER, agent_tab: true } });
     // The queue answered first: the panel's dispatch that follows finds it settled.
     expect(await resolveProposalCore(ctx, OWNER as any, "xp-2", "apply", { settled: true })).toMatchObject({ status: "applied", version: 2 });
     await expect(resolveProposalCore(ctx, OWNER as any, "xp-2", "drop", { settled: true })).rejects.toThrow(/already applied/);
@@ -532,7 +532,7 @@ describe("the Expectations page (usage, sources, history, edits)", () => {
       { op: "add", part: "Calls", text: "A call card's facts are true.", citations: [QUOTED] },
       { op: "add", part: "Callbacks", text: "Callbacks happen only when the contact asked for one.", citations: [{ kind: "chat", ref: "#team/chat_messages_person", quote: "Callbacks only when the contact asked for one.", when: "2026-10-01" }] },
     ] });
-    await ctx.db.insert("tasks", { _id: "tasks_cause", short_id: "ct-9", title: "Card shows a wrong fact", status: "open" });
+    await ctx.db.insert("tasks", { _id: "tasks_cause", user_id: OWNER, team_id: TEAM, workspace: `team:${TEAM}`, short_id: "ct-9", title: "Card shows a wrong fact", status: "open" });
     for (const [i, sg] of [signal(1, "ex-callers-call-1", 2), signal(2, "ex-callers-call-1", 10), signal(3, "ex-callers-call-1", 40), signal(4, "comms", 1)].entries()) await ctx.db.insert("signals", { ...sg, _id: `signals_${i + 1}` });
     return ctx;
   }

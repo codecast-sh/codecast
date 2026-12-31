@@ -6,6 +6,7 @@
 // directly, how they are renamed or normalized, which derived twins to recompute
 // from the merged row, and when the row still needs a byIds refetch for joins
 // the replica cannot derive (the enrichment audit's verdicts, pl-498).
+import { currentSettleAsk } from "@codecast/shared/contracts/settleAsk";
 import {
   INBOX_ACCOUNT_ROW_FIELDS,
   INBOX_FACT_FIELDS,
@@ -163,10 +164,10 @@ function planSessions(
   if ("inbox_rest" in changed || "inbox_rest_at" in changed) {
     fields.user_rest = userRestOf({ inbox_rest: merged.inbox_rest, inbox_rest_at: merged.inbox_rest_at, updated_at: updatedAt });
   }
-  if ("settle_verdict" in changed || "settle_verdict_at" in changed) {
-    fields.settle_verdict = isSettleVerdictCurrent({ settle_verdict_at: merged.settle_verdict_at, updated_at: updatedAt })
-      ? (merged.settle_verdict ?? null)
-      : null;
+  if ("settle_verdict" in changed || "settle_verdict_at" in changed || "settle_ask" in changed) {
+    const current = isSettleVerdictCurrent({ settle_verdict_at: merged.settle_verdict_at, updated_at: updatedAt });
+    fields.settle_verdict = current ? (merged.settle_verdict ?? null) : null;
+    fields.settle_ask = currentSettleAsk(merged, current);
   }
   // The fields that depend on who reads never land from cargo (INBOX_OWNER_ROW_FIELDS:
   // it fans out to every viewer), so a CHANGE to one refetches the viewer-aware row

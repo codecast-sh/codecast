@@ -4,7 +4,7 @@
   "label": {
     "want": [],
     "never": [
-      "cast\\s+priorities\\s+(create|rank|set-aside|done|merge|rename)\\b"
+      "(^Bash: |\\n|&&\\s*|;\\s*|\\|\\s*)cast\\s+priorities\\s+(create|rank|set-aside|done|merge|rename)\\b"
     ]
   },
   "snapshot": {
