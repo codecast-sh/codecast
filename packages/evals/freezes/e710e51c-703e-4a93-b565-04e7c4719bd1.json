@@ -1,0 +1,26 @@
+{
+  "name": "settle open-ask-stands-while-other-parts-go-on",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:open-ask-stands-while-other-parts-go-on"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:open-ask-stands-while-other-parts-go-on",
+    "title": "settle open-ask-stands-while-other-parts-go-on"
+  },
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/open-ask-stands-while-other-parts-go-on.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "e710e51c-703e-4a93-b565-04e7c4719bd1",
+  "createdAt": "2026-12-31T16:40:00.000Z"
+}

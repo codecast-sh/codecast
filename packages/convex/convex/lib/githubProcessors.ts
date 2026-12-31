@@ -35,6 +35,10 @@ export const LATE_TRIES_MAX = 3;
 export async function countFailedTry(ctx: Pick<MutationCtx, "db">, event: Doc<"github_webhook_events">, error: unknown): Promise<void> {
   const late_tries = (event.late_tries ?? 0) + 1;
   const over = late_tries >= LATE_TRIES_MAX;
-  if (over) console.error(`GitHub delivery ${event.event_type} ${event.delivery_id} given up after ${late_tries} tries:`, error);
+  if (over) {
+    console.error(`GitHub delivery ${event.event_type} ${event.delivery_id} given up after ${late_tries} tries:`, error);
+    const partly = await ctx.db.query("github_push_progress").withIndex("by_event", (q) => q.eq("event_id", event._id)).first();
+    if (partly) await ctx.db.delete(partly._id);
+  }
   await ctx.db.patch(event._id, { late_tries, ...(over ? { processed: true } : {}) });
 }

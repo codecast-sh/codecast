@@ -22,8 +22,11 @@ describe("cast vault on the wire", () => {
   // This machine's real daemon must not hear the reads a test makes.
   const realConfigDir = process.env.CODECAST_DIR;
   let configDir = "";
+  // The session a Vault call names is its process's own, the first of these set.
+  const realSession = process.env.CLAUDE_CODE_SESSION_ID;
   beforeEach(() => {
     clearWorkspaceCache();
+    process.env.CLAUDE_CODE_SESSION_ID = "s1";
     // Where a session's write lands is writeWorkspace.test.ts's; these name the workspace as a person's shell does.
     h.callingSession = undefined;
     stdout = "";
@@ -32,6 +35,8 @@ describe("cast vault on the wire", () => {
     process.env.CODECAST_DIR = configDir;
   });
   afterEach(() => {
+    if (realSession === undefined) delete process.env.CLAUDE_CODE_SESSION_ID;
+    else process.env.CLAUDE_CODE_SESSION_ID = realSession;
     if (realConfigDir === undefined) delete process.env.CODECAST_DIR;
     else process.env.CODECAST_DIR = realConfigDir;
   });
@@ -393,9 +398,9 @@ describe("cast vault on the wire", () => {
   });
 
   test("show prints metadata and activity", async () => {
-    h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/events" ? [{ kind: "read", purpose: "run", at: Date.now() - 60_000, actor_name: "Ana", session_short_id: "jx7c6zk", session_title: "billing tests" }] : meta({ fingerprint: "sk_t…wxyz" }));
+    h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/events" ? [{ kind: "read", purpose: "run", at: Date.now() - 60_000, actor_name: "Ana", session_short_id: "jx7c6zk", session_title: "billing tests" }, { kind: "read", purpose: "run", at: Date.now() - 90_000, actor_name: "Ana", trigger: "tr-7", machine: "Studio", unknown_session: true }] : meta({ fingerprint: "sk_t…wxyz" }));
     await h.run("show", "stripe-test");
-    for (const part of ["sec-4", "stripe-test", "sk_t…wxyz", "read (run)", "jx7c6zk", "billing tests"]) expect(h.out()).toContain(part);
+    for (const part of ["sec-4", "stripe-test", "sk_t…wxyz", "read (run)", "jx7c6zk", "billing tests", "tr-7", "on Studio", "unknown session"]) expect(h.out()).toContain(part);
     expect(h.calls[1]).toEqual({ path: "/cli/vault/events", body: { ref: "sec-4" } });
   });
 

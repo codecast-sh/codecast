@@ -65,6 +65,7 @@ export const TEMPORARY_SCRUBBED: Record<string, string> = {
 
 /** Tables with a conversation or session id that the delete leaves alone, and why. */
 export const TEMPORARY_KEPT: Record<string, string> = {
+  github_push_progress: "how far a large push is recorded: gone with its last page, and a session it names has a commit, which keeps it",
   daemon_logs: "a device's own log lines: metadata.session_id is an id beside a line the daemon wrote, no session content",
   checkouts: "where a checkout stands, as its daemon reported it: asks[].conversation_id is an id and counts, no session content, overwritten by the next report",
   main_reds: "a red main's culprit: payload.culprit_session is a short id inside a CI record of a commit, no session content (a commit is a trace)",

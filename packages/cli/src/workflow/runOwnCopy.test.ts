@@ -194,11 +194,12 @@ describe("a second try at a copy that stayed because a process could not be read
   /** What the look at the processes says of one it cannot read (ownCopy.test.ts has the look itself). Which ones a machine has, and whether it shows them at all, differs. */
   const hidden = { ...CHECKS, nothingOpen: () => { throw new Stays("process 7 (sudo) cannot be read and is not on the list of system services", "process"); } };
   let status: string | null = "completed";
+  let stations: Array<{ node_id: string; outcome?: string }> = [];
   let said: string[] = [];
   let deaf = false;
-  beforeEach(() => { status = "completed"; said = []; deaf = false; });
+  beforeEach(() => { status = "completed"; stations = []; said = []; deaf = false; });
   const call = async (route: string, body: Record<string, unknown>) => {
-    if (route === "/cli/workflow-runs/list") return status === null ? null : { runs: [{ _id: body.run_id, status }] };
+    if (route === "/cli/workflow-runs/list") return status === null ? null : { runs: [{ _id: body.run_id, status, node_statuses: stations }] };
     if (route !== "/cli/work/comment") throw new Error(route);
     if (deaf) return null;
     said.push(`${body.short_id}: ${body.text}`);
@@ -319,6 +320,47 @@ describe("a second try at a copy that stayed because a process could not be read
     await again(5, { ...clear, reservedFor: () => { holder = liveRunnerPid("run-1"); return null; } });
     expect(holder).toBe(process.pid as never);
     expect(liveRunnerPid("run-1")).toBeNull();
+  });
+
+  const stops = () => quiet(() => releaseEndedRunTree(repo, context(), { over: false, stopped: true, about: { taskId: "ct-1" }, checks: clear }));
+
+  test("a run that stopped keeps its copy until the server completes it, and then every check decides", async () => {
+    await stops();
+    status = "failed";
+    expect(await again(2)).toContain("the run is failed, and its copy waits");
+    expect(await again(6 * 24)).toContain("the run is failed");
+    expect(fs.existsSync(tree)).toBe(true);
+    expect(said).toEqual([]);
+    status = "completed";
+    stations = [{ node_id: "land__ship", outcome: "success" }, { node_id: "direct_deploy__wait", outcome: "success" }];
+    // Its week begins only now, though it stopped nine days ago.
+    expect(await again(9 * 24, hidden)).toContain("cannot be read");
+    expect(said).toEqual([]);
+    expect(await again(9 * 24 + 5)).toContain("Removed the run's own copy");
+    expect(fs.existsSync(tree)).toBe(false);
+    expect(said).toEqual([expect.stringContaining("Removed the run's own copy")]);
+  });
+
+  test("a run the server completed keeps a copy with work in it, and says so once", async () => {
+    await stops();
+    write(tree, "note.txt");
+    await again(2);
+    expect(fs.readFileSync(path.join(tree, "note.txt"), "utf-8")).toBe("x");
+    expect(said).toEqual([expect.stringContaining("not tried again: it holds files that are not committed")]);
+  });
+
+  test("a run that stays failed or was cancelled, or whose landing failed, keeps its copy without a word", async () => {
+    for (const [as, at] of [["failed", []], ["cancelled", []], ["completed", [{ node_id: "ship", outcome: "failure" }]], ["completed", [{ node_id: "merge", outcome: "failure" }]]] as Array<[string, typeof stations]>) {
+      const before = seen();
+      await stops();
+      [status, stations] = [as, at];
+      await again(14 * 24);
+      expect(await due(1000)).toEqual(["run-1"]);
+      expect(await again(16 * 24)).toContain("never completed");
+      expect(seen()).toEqual(before);
+      expect(await due(1000)).toEqual([]);
+    }
+    expect(said).toEqual([]);
   });
 
   test("a copy the run made anew is not the one that was noted", async () => {

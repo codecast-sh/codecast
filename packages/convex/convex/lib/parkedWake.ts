@@ -22,7 +22,8 @@
 // "wait": only waits stand, a waiting wait on its active task (a failed wait
 // never clears, so it wakes nothing) or a wait it set on another task
 // (parked_on_task_ids) that still owes it a wake, or a dormant pin's wait on
-// an open task, a live session or a person's open card (waiting_on); a wait
+// an open task, a live session or a person's open card (waiting_on), or an
+// open blocking card the session itself asked, whoever answers it; a wait
 // rests on a webhook or a job that can be lost, so the classifier trusts it for 72h.
 // Priority beats blocker beats run beats worker beats spawn beats wait. The
 // priority comes first because placement treats it as the person's snooze
@@ -114,7 +115,7 @@ export async function parkedWakeOf(ctx: { db: any }, conv: Conv): Promise<{ kind
   }
   if ((await hasHeldWorker(ctx, conv._id)) || (await hasSleepingWorker(ctx, conv._id))) return { kind: "worker", repairs: held?.repairs ?? [], parkedOn };
   if (await hasArmedSpawnTrigger(ctx, conv._id)) return { kind: "spawn", repairs: held?.repairs ?? [], parkedOn };
-  return { kind: held || parkedOn.length || (await waitingOnOpen(ctx, conv)) ? "wait" : "none", repairs: held?.repairs ?? [], parkedOn };
+  return { kind: held || parkedOn.length || (await waitingOnOpen(ctx, conv)) || (await hasOpenCard(ctx, conv._id)) ? "wait" : "none", repairs: held?.repairs ?? [], parkedOn };
 }
 
 /** Whether a priority holds its own session asleep, with a wake coming that no
@@ -194,6 +195,21 @@ async function hasArmedSpawnTrigger(ctx: { db: any }, convId: Id<"conversations"
 }
 const isArmedSpawnTrigger = (t: any): boolean =>
   !!t?.created_by_conversation_id && !t.originating_conversation_id && (ARMED_TRIGGER_STATUSES as readonly string[]).includes(t.status);
+
+/** A card that holds up the session that asked it: its answer is delivered
+ *  there, so it wakes it. One its readers are still checking counts too. A
+ *  silent card delivers nothing, so it wakes nothing. */
+const CARD_OPEN_STATUSES = ["pending", "checking"] as const;
+const OPEN_CARD_SCAN = 20;
+const isOpenCard = (d: any): boolean => !!d?.blocking && !d.silent && (CARD_OPEN_STATUSES as readonly string[]).includes(d.status);
+async function hasOpenCard(ctx: { db: any }, convId: Id<"conversations">): Promise<boolean> {
+  for (const status of CARD_OPEN_STATUSES) {
+    const cards: Doc<"session_decisions">[] = await ctx.db.query("session_decisions")
+      .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", convId).eq("status", status)).take(OPEN_CARD_SCAN);
+    if (cards.some(isOpenCard)) return true;
+  }
+  return false;
+}
 
 /** A dormant pin's wait on a task still open or a session not yet settled
  *  (conversations.waiting_on, lib/waitingOn.ts): the task closing or the
@@ -306,6 +322,8 @@ const PRIORITY_FIELDS = ["status", "snoozed_until", "check_at", "session_id"] as
 const WORKER_PIN_FIELDS = ["thread_state_status", "thread_state_at", "last_turn_at", "last_turn_origin", "settle_verdict", "settle_verdict_at", "armed_trigger_kind", "inbox_killed_at", "inbox_dismissed_at"] as const;
 // A trigger's arming and links, which its creator's "spawn" stamp reads (isArmedSpawnTrigger).
 const TRIGGER_FIELDS = ["status", "created_by_conversation_id", "originating_conversation_id"] as const;
+// A card's state, which its asker's "wait" stamp reads (isOpenCard).
+const CARD_FIELDS = ["status", "blocking", "conversation_id"] as const;
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 const runMoved = (a: any, b: any) => RUN_FIELDS.some((f) => !same(a?.[f], b?.[f]));
@@ -434,6 +452,7 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
         if ((doc?.subagent_slot || workerParksLead(doc)) && doc?.parent_conversation_id) await restampIds([doc.parent_conversation_id]);
       } else if (table === "agent_tasks" && isArmedSpawnTrigger(doc)) await restampIds([doc.created_by_conversation_id]);
       else if (table === "subagent_slots") await restampIds([doc?.parent_conversation_id]);
+      else if (table === "session_decisions" && isOpenCard(doc)) await restampIds([doc.conversation_id]);
       // A new task has no bound session yet. A dependent already naming its
       // short id is not found here (no index holds blocked_by refs).
       return id;
@@ -444,7 +463,8 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
       const convField = fields && (CONV_FIELDS.some((f) => f in fields) || HOLDER_FIELDS.some((f) => f in fields) || SLOT_FIELDS.some((f) => f in fields) || WORKER_PIN_FIELDS.some((f) => f in fields)) && is("conversations", id);
       const priorityField = !runField && !taskField && !convField && fields && PRIORITY_FIELDS.some((f) => f in fields) && is("priorities", id);
       const triggerField = !runField && !taskField && !convField && !priorityField && fields && TRIGGER_FIELDS.some((f) => f in fields) && is("agent_tasks", id);
-      const before = runField || taskField || convField || priorityField || triggerField ? await rawDb.get(id) : null;
+      const cardField = !runField && !taskField && !convField && !priorityField && !triggerField && fields && CARD_FIELDS.some((f) => f in fields) && is("session_decisions", id);
+      const before = runField || taskField || convField || priorityField || triggerField || cardField ? await rawDb.get(id) : null;
       const res = await db.patch(id, fields);
       if (!before) return res;
       const after = { ...before, ...fields };
@@ -452,6 +472,8 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
       else if (taskField) await taskChanged(before, after);
       else if (priorityField) {
         if (PRIORITY_FIELDS.some((f) => !same(before[f], after[f]))) await restampIds([before.session_id, after.session_id]);
+      } else if (cardField) {
+        if (isOpenCard(before) !== isOpenCard(after) || !same(before.conversation_id, after.conversation_id)) await restampIds([before.conversation_id, after.conversation_id]);
       } else if (triggerField) {
         if (isArmedSpawnTrigger(before) !== isArmedSpawnTrigger(after) || !same(before.created_by_conversation_id, after.created_by_conversation_id)) await triggerChanged([before.created_by_conversation_id, after.created_by_conversation_id]);
       } else {
@@ -464,11 +486,12 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
       return res;
     },
     async replace(id: any, doc: any) {
-      const watched = is("workflow_runs", id) ? "run" : is("tasks", id) ? "task" : is("conversations", id) ? "conv" : is("priorities", id) ? "priority" : is("agent_tasks", id) ? "trigger" : null;
+      const watched = is("workflow_runs", id) ? "run" : is("tasks", id) ? "task" : is("conversations", id) ? "conv" : is("priorities", id) ? "priority" : is("agent_tasks", id) ? "trigger" : is("session_decisions", id) ? "card" : null;
       const before = watched ? await rawDb.get(id) : null;
       const res = await db.replace(id, doc);
       if (watched === "run") await runChanged(before, doc);
       else if (watched === "priority") await restampIds([before?.session_id, doc?.session_id]);
+      else if (watched === "card") await restampIds([before?.conversation_id, doc?.conversation_id]);
       else if (watched === "trigger") await restampIds([before?.created_by_conversation_id, doc?.created_by_conversation_id]);
       else if (watched === "task" && before) await taskChanged(before, { ...doc, _id: id });
       // A replace drops a stamp the new doc leaves out: recompute it outright.
@@ -476,10 +499,11 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
       return res;
     },
     async delete(id: any) {
-      const watched = is("workflow_runs", id) ? "run" : is("tasks", id) ? "task" : is("agent_tasks", id) ? "trigger" : is("subagent_slots", id) ? "slot" : null;
+      const watched = is("workflow_runs", id) ? "run" : is("tasks", id) ? "task" : is("agent_tasks", id) ? "trigger" : is("subagent_slots", id) ? "slot" : is("session_decisions", id) ? "card" : null;
       const before = watched ? await rawDb.get(id) : null;
       const res = await db.delete(id);
       if (before && watched === "slot") await restampIds([before.parent_conversation_id]);
+      if (before && watched === "card" && isOpenCard(before)) await restampIds([before.conversation_id]);
       if (before && watched === "run") await runChanged(before, null);
       else if (before && watched === "task") await taskChanged(before, null);
       else if (before && watched === "trigger" && isArmedSpawnTrigger(before)) await restampIds([before.created_by_conversation_id]);

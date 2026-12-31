@@ -141,7 +141,10 @@ export const sweep = internalAction({
       if (held.has(e.branch)) continue;
       const p = githubProcessorOf(e.event_type, e.action)!;
       try {
-        await (p.run === "action" ? ctx.runAction(p.fn, { event_id: e.id }) : ctx.runMutation(p.fn, { event_id: e.id }));
+        if (p.run === "action") await ctx.runAction(p.fn, { event_id: e.id });
+        // A large push says there is more of it: its pages are run here, one after the other.
+        else if (e.event_type === "push") while ((await ctx.runMutation(p.fn, { event_id: e.id, inline: true }))?.more);
+        else await ctx.runMutation(p.fn, { event_id: e.id });
         done++;
       } catch (err) {
         held.add(e.branch);

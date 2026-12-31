@@ -28,6 +28,7 @@ import { AuthErrorBadge } from "./AuthErrorBadge";
 import { BlockedBannerHeadline } from "./BlockedBannerHeadline";
 import { BlockedFixBar } from "./BlockedFixBar";
 import { BlockedLaneRow } from "./BlockedLaneRow";
+import { BlockedWaitActions } from "./BlockedWaitActions";
 import { BlockedProposalCallout } from "./BlockedProposalCallout";
 import { rosterDeviceOf } from "./DeviceBadge";
 import { SignInCta } from "./SignInCta";
@@ -638,6 +639,7 @@ export function BlockedSessionsBanner({
               </BlockedLaneRow>
             );
           })}
+          <BlockedWaitActions lanes={lanes} now={now} recoveryDevice={recoveryDevice} />
 
           {hasBlocked && hasWaits && clearableBesideWaits.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 bg-sol-bg-alt/25 px-2.5 py-1.5">

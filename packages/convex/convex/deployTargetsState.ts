@@ -13,6 +13,7 @@ import { liveDeployOf, type DeployPushSummary } from "@codecast/shared/contracts
 import type { TargetDevPush } from "@codecast/shared/contracts/deployTargets";
 import { commitBySha, targetDeploys } from "./lib/commitOnMain";
 import { parseWorkspaceKey } from "./lib/accessKeys";
+import { placeBetween, type MainCommit, type MainSlice } from "./lib/mainHistory";
 import { ownDevice } from "./lib/ownDevice";
 import { linkReaderFor, type LinkReader } from "./lib/access";
 import { sessionPriorityReader, type SessionPriority } from "./lib/sessionPriority";
@@ -429,20 +430,33 @@ export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: I
 
 
 
-export async function upsertMainCommits(ctx: any, args: { repository: string; team_id: Id<"teams">; branch: string; commits: Array<{ sha: string; message: string; author_name: string; author_email: string; author_login?: string; at: number; files?: string[] }> }) {
+/**
+ * Write commits of main in git's order (oldest first), each in its place in main's order: between the commits on record
+ * around it (placeBetween). One on record keeps its place. `prev`, `next` and `left` say what stands around the slice
+ * (lib/mainHistory.slicesOf).
+ */
+export async function upsertMainCommits(ctx: any, args: { repository: string; team_id: Id<"teams">; branch: string } & MainSlice<MainCommit>) {
   {
     const repository = normalizeRepository(args.repository);
     let inserted = 0;
     let ordered = 0;
-    // Main's order from the commit history: each commit after the one before it, at its committer time or later.
-    let at = 0;
-    for (const c of args.commits) {
-      at = Math.max(at + 1, c.at);
-      const existing = (await ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", c.sha)).take(10)).find((r: Doc<"commits">) => r.repository === repository);
+    const placed: Id<"commits">[] = [];
+    const rows: Array<Doc<"commits"> | null> = [];
+    for (const c of args.commits) rows.push(await commitBySha(ctx, repository, c.sha));
+    const placeOf = async (sha: string | undefined) => (sha ? (await commitBySha(ctx, repository, sha))?.main_at : undefined);
+    const after = await placeOf(args.next);
+    let at = (await placeOf(args.prev)) ?? 0;
+    for (const [i, c] of args.commits.entries()) {
+      const existing = rows[i];
+      if (existing?.main_at != null) at = existing.main_at;
+      else {
+        const next = rows.findIndex((r, n) => n > i && r?.main_at != null);
+        at = next < 0 ? placeBetween(at, after, rows.length - 1 - i + (args.left ?? 0), c.at) : placeBetween(at, rows[next]!.main_at, next - 1 - i, c.at);
+      }
       const files = c.files?.map((filename) => ({ filename, status: "modified", additions: 0, deletions: 0, changes: 0 }));
       if (existing) {
         const patch: Partial<Doc<"commits">> = {};
-        if (existing.main_at == null) { patch.main_at = at; ordered++; }
+        if (existing.main_at == null) { patch.main_at = at; ordered++; placed.push(existing._id); }
         if (!existing.files?.length && files && (files.length || !existing.files)) patch.files = files;
         if (!existing.conversation_id) {
           const conv = await conversationFromSessionTrailer(ctx, c.message, { teamId: args.team_id, current: undefined });
@@ -453,7 +467,7 @@ export async function upsertMainCommits(ctx: any, args: { repository: string; te
       }
       const conv = await conversationFromSessionTrailer(ctx, c.message, { teamId: args.team_id, current: undefined });
       const links = await resolveTaskLinksFromText(ctx, { teamId: args.team_id }, c.message, args.branch);
-      await ctx.db.insert("commits", {
+      placed.push(await ctx.db.insert("commits", {
         sha: c.sha,
         message: c.message,
         author_name: c.author_name,
@@ -470,11 +484,11 @@ export async function upsertMainCommits(ctx: any, args: { repository: string; te
         ...(links.task_ids.length ? { task_ids: links.task_ids } : {}),
         ...(files ? { files } : {}),
         main_at: at,
-      });
+      }));
       inserted++;
       ordered++;
     }
-    return { inserted, ordered };
+    return { inserted, ordered, placed };
   }
 }
 

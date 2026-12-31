@@ -129,7 +129,8 @@ describe("the rule for staying out of memory has a list of users", () => {
     "orgRoute.ts": "the roster the router reads holds a role's sessions by title only where an agent may be told of them",
     "priorities.ts": "the priority list, show, history and every write that answers with the priority hand the rule to the reader",
     "projectOutputs.ts": "a project's outputs leave out the sessions, and the docs they wrote",
-    "secrets.ts": "the trail of a secret names a session by its title only where an agent may be told of it",
+    "secrets.ts": "the trail of a secret hands the rule to its reader",
+    "lib/vaultTrail.ts": "the trail of a secret names a session by its title only where an agent may be told of it",
     "sessionOwnership.ts": "the owners of a session name the session it came from only where an agent may be told of it",
     "priorityRead.ts": "the priority reader takes the rule from its callers",
   };

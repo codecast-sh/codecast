@@ -17,7 +17,7 @@
 import * as fs from "node:fs";
 import os from "node:os";
 import * as path from "node:path";
-import { fetchOrigin, type Exec } from "../lineMerge.js";
+import { fetchOrigin, notHeld, type Exec } from "../lineMerge.js";
 import { within } from "../land/repoLease.js";
 import { mergeTree } from "./gitMergeTree";
 import type { CheckCi } from "./checkCi";
@@ -339,7 +339,10 @@ export async function batchMates(o: { post: (path: string, body: Record<string, 
   // One fetch for all of them. A branch gone since the look above fails it whole, and then each is fetched alone.
   const spec = (n: LandingNote) => `+refs/heads/${n.branch}:${localRef(n.run)}`;
   const fetch = (...specs: string[]) => git("fetch", "-q", "--no-write-fetch-head", "origin", ...specs).status === 0;
-  const all = fetch(...named.map(spec));
+  // A landing of this machine is here already, and fetching it can take minutes (notHeld).
+  const missing = new Set(notHeld(o.exec, o.at, named.map((n) => n.sha))), away = named.filter((n) => missing.has(n.sha));
+  for (const n of named) if (!missing.has(n.sha)) git("update-ref", localRef(n.run), n.sha);
+  const all = !away.length || fetch(...away.map(spec));
   indexPacks(o.exec, o.at, o.log);
   return named.filter((n) => {
     if ((all || fetch(spec(n))) && git("rev-parse", "-q", "--verify", localRef(n.run)).stdout.trim() === n.sha && git("merge-base", "--is-ancestor", n.sha, o.onto).status !== 0 && !carries(o.exec, o.at, o.onto, n.sha, n.run)) return true;
@@ -387,7 +390,7 @@ export const forgetMates = (exec: Exec, at: string, mates: Mate[]) => { for (con
  *  again, CI and all, most times one of its runs asks. */
 function sameChange(exec: Exec, at: string, b: StackedMate, head: string): boolean {
   const git = (...a: string[]) => exec("git", a, at);
-  if (git("fetch", "-q", "--no-write-fetch-head", "origin", head).status !== 0) return false;
+  if (notHeld(exec, at, [head]).length && git("fetch", "-q", "--no-write-fetch-head", "origin", head).status !== 0) return false;
   const below = `${b.commit}~${b.count}`, base = git("merge-base", head, below).stdout.trim();
   const adds = (onto: string, change: string, mergeBase: string) => {
     const merged = mergeTree(exec, at, onto, change, { mergeBase });

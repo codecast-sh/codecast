@@ -1,3 +1,5 @@
+import { TRIGGER_ENV } from "@codecast/shared/contracts/triggerPrecheck";
+
 // The variables that name the agent session a shell belongs to, in the order
 // they are trusted: Claude Code, Codex, Grok, Antigravity, the `cast claude` wrapper, a managed session.
 // Each is the id the daemon and the hooks key that session by, so a stamp written
@@ -19,7 +21,7 @@ export function commentSession(guess: string | null, env: NodeJS.ProcessEnv = pr
 
 /** `env` as a person's own shell would have it: nothing that ties a cast command to an agent session, a run or its task and plan bindings. What a command a person approved runs with (daemon run_cast). */
 export function personEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  const drop = new Set<string>([...SESSION_ID_KEYS, RUN_CONVERSATION_ENV, "CODECAST_TASK_ID", "CODECAST_PLAN_ID", "CODECAST_CWD"]);
+  const drop = new Set<string>([...SESSION_ID_KEYS, RUN_CONVERSATION_ENV, TRIGGER_ENV, "CODECAST_TASK_ID", "CODECAST_PLAN_ID", "CODECAST_CWD"]);
   const out: Record<string, string> = {};
   for (const [k, val] of Object.entries(env)) if (val !== undefined && !drop.has(k)) out[k] = val;
   return out;

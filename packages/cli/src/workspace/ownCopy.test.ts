@@ -199,6 +199,17 @@ describe("a run's own copy goes", () => {
     expect(fs.existsSync(c.tree)).toBe(false);
   });
 
+  for (const [what, left] of [["empty, as vite leaves it", []], ["with a config a killed vite left", ["vite.config.ts.timestamp-1798720984768-a1b2c3d4e5f6.mjs", "vite.gallery.config.ts.timestamp-1798720984768-0f.mjs"]]] as Array<[string, string[]]>) {
+    test(`vite's folder for its bundled config is no reason to stay, ${what}`, async () => {
+      const c = setup();
+      c.write("packages/web/node_modules/q/index.js");
+      markAgain(c);
+      fs.mkdirSync(path.join(c.tree, "packages/web/node_modules/.vite-temp"));
+      for (const name of left) c.write(`packages/web/node_modules/.vite-temp/${name}`);
+      expect(await remove(c)).toMatchObject({ removed: true });
+    });
+  }
+
   test("one that leaves files out by name goes", async () => {
     const c = setup();
     leaveOut(c, "old/1.json", "old/2.json");
@@ -331,6 +342,23 @@ describe("a run's own copy stays", () => {
     ["an env file in a build folder", (c: Copy) => c.write("dist/server/.env", "KEY=1"), "it holds 1 ignored file not known to be rebuildable, the first is dist/server/.env"],
   ] as Array<[string, (c: Copy) => void | Promise<void>, string]>) {
     test(what, async () => { const c = setup(); await change(c); await expectStays(c, why); });
+  }
+
+  for (const [what, at, put] of [
+    ["another file in vite's temp folder", "packages/web/node_modules/.vite-temp/results.json", null],
+    ["a file named nearly as vite names them", "packages/web/node_modules/.vite-temp/notes.timestamp-1-a.mjs", null],
+    ["a folder in vite's temp folder, moved in with its old times", "packages/web/node_modules/.vite-temp/old", "folder"],
+    ["a folder of that name anywhere else", "node_modules/.vite-temp", "empty"],
+  ] as Array<[string, string, string | null]>) {
+    test(`${what}`, async () => {
+      const c = setup();
+      c.write("packages/web/node_modules/q/index.js");
+      markAgain(c);
+      if (put === "folder") { fs.mkdirSync(path.dirname(path.join(c.tree, at))); moveOldIn(c, at); }
+      else if (put === "empty") fs.mkdirSync(path.join(c.tree, at));
+      else c.write(at);
+      await expectStays(c, `it holds 1 ignored file not known to be rebuildable, the first is ${at}`);
+    });
   }
 
   test("one in a folder that is no checkout of this repository", async () => {

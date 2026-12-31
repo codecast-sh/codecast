@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { extractSessionTrailer, splitSessionTrailer } from "@codecast/shared/blame";
-import { checksGreen, defaultExec, fetchOrigin, landedSha, mergeBranch, mergePullRequest, runMergeStep, squashBody, type Exec, type MergeCheck } from "./lineMerge";
+import { checksGreen, defaultExec, fetchOrigin, landedSha, mergeBranch, mergePullRequest, notHeld, runMergeStep, squashBody, type Exec, type MergeCheck } from "./lineMerge";
 import { gitRepo } from "./lineMerge.testkit";
 
 // The line's merge step (the-line.md L12), driven with a scripted git/gh and
@@ -498,8 +498,52 @@ describe("fetchOrigin", () => {
   test("any other fetch failure is not retried", () => {
     const { exec, calls } = scripted({ "git fetch": { status: 128, stderr: "fatal: unable to access origin" } });
     expect(fetchOrigin(exec, "/r", ["main"], () => { throw new Error("no wait expected"); }).status).toBe(128);
-    expect(calls.length).toBe(1);
+    expect(calls.filter((c) => c.args[0] === "fetch").length).toBe(1);
   });
+
+  // A commit landed from this machine sits on others' commits, whose files a partial clone (every host's) never fetched:
+  // git's check of it then reads every fetched pack through, for minutes.
+  test("in a partial clone, a tip made here is taken without the check that reads every pack; one made elsewhere is fetched", () => {
+    const root = mkdtempSync(join(tmpdir(), "fetch-held-"));
+    try {
+      const trace = join(root, "trace"), git = (cwd: string, ...a: string[]) => {
+        const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf-8" });
+        if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`);
+        return r.stdout.trim();
+      };
+      const traced: Exec = (cmd, a, cwd, env) => defaultExec(cmd, a, cwd, { ...env, GIT_TRACE: trace });
+      const checked = () => { const t = existsSync(trace) ? readFileSync(trace, "utf-8") : ""; rmSync(trace, { force: true }); return /rev-list .*--exclude-promisor-objects/.test(t); };
+      git(root, "init", "-q", "--bare", "-b", "main", "origin.git");
+      git(join(root, "origin.git"), "config", "uploadpack.allowFilter", "true");
+      git(join(root, "origin.git"), "config", "uploadpack.allowAnySHA1InWant", "true");
+      git(root, "clone", "-q", "origin.git", "other");
+      const other = join(root, "other"), local = join(root, "local");
+      const theirs = (name: string) => { writeFileSync(join(other, name), name); git(other, "add", name); git(other, "commit", "-q", "-m", name); return git(other, "rev-parse", "HEAD"); };
+      theirs("a.txt");
+      git(other, "push", "-q", "origin", "HEAD:main");
+      git(root, "clone", "-q", "--filter=blob:none", `file://${join(root, "origin.git")}`, "local");
+      const below = theirs("b.txt");
+      git(other, "push", "-q", "origin", "HEAD:refs/heads/side");
+      git(local, "fetch", "-q", "--no-write-fetch-head", "--refmap=", "origin", below);
+      const mine = git(local, "commit-tree", `${below}^{tree}`, "-p", below, "-m", "made here");
+      git(local, "push", "-q", "origin", `${mine}:refs/heads/main`);
+      git(local, "update-ref", "refs/remotes/origin/main", `${below}^`);
+
+      expect(notHeld(traced, local, [mine, "dead".repeat(10)])).toEqual(["dead".repeat(10)]);
+      expect(fetchOrigin(traced, local, ["main"]).status).toBe(0);
+      expect(git(local, "rev-parse", "origin/main")).toBe(mine);
+      expect(checked()).toBe(false);
+
+      git(other, "fetch", "-q", "origin");
+      git(other, "reset", "-q", "--hard", "origin/main");
+      const next = theirs("c.txt");
+      git(other, "push", "-q", "origin", "HEAD:main");
+      expect(notHeld(traced, local, [next])).toEqual([next]);
+      expect(fetchOrigin(traced, local, ["main"]).status).toBe(0);
+      expect(git(local, "rev-parse", "origin/main")).toBe(next);
+      expect(checked()).toBe(false);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 30_000);
 });
 
 describe("squashBody", () => {

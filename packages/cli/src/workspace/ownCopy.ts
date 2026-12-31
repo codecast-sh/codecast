@@ -53,6 +53,9 @@ const BUILT_DIRS = new Set(["node_modules", "dist", "dist-ssr", ".turbo"]);
 const BUILT_FILES = /\.(bun-build|tsbuildinfo)$/;
 /** What a build writes into its folder. A person's report or result can be JSON, a page or a picture, so those are not here. */
 const BUILT_IN_DIR = /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|map|css|wasm|ico|woff2?|ttf|tsbuildinfo)$|^(package|manifest)\.json$/;
+/** Where vite writes its bundled config for the moment it loads it, and the name it gives that; the folder stays, empty. */
+const VITE_TEMP = "packages/web/node_modules/.vite-temp";
+const VITE_TEMP_FILE = /^vite\.([\w-]+\.)*config\.ts\.timestamp-\d+-[0-9a-f]+\.mjs$/;
 const SETUP_LOGS = ".codecast/logs/";
 const SETUP_LOG = /^setup-(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-(\d{3})Z\.log$/;
 
@@ -193,6 +196,7 @@ function setupTimes(tree: string, noted: CopyMarker["setups"] = {}): Array<[numb
  * itself keeps the copy explains one: a file that `main` or a commit in `stood` also holds may lie beside older ones.
  * A setup can run again, after a rebase for one: what changed while it ran is its own, as a patch it puts on a package.
  * It may also have touched what lay there before, which only the note from before it tells (noteBeforeSetup).
+ * Vite's folder for its bundled config is passed over while it holds nothing else.
  */
 function writtenLater(tree: string, main: string, { at: since, setups: noted }: CopyMarker, stood: Set<string>): string[] {
   if (!Number.isFinite(Date.parse(since))) stays("its marker says no time");
@@ -201,8 +205,12 @@ function writtenLater(tree: string, main: string, { at: since, setups: noted }: 
   const here = new Map<number, number>();
   for (const { st } of all) here.set(st.ino, (here.get(st.ino) ?? 0) + 1);
   const setups = setupTimes(tree, noted);
+  const temp = path.join(tree, VITE_TEMP);
+  const vites = (at: string, st: fs.Stats) => (at === temp
+    ? fs.readdirSync(at, { withFileTypes: true }).every((e) => e.isFile() && VITE_TEMP_FILE.test(e.name))
+    : path.dirname(at) === temp && st.isFile() && VITE_TEMP_FILE.test(path.basename(at)));
   // Among packages only: elsewhere git tells what is new.
-  const own = all.filter(({ at, st }) => at.includes("/node_modules/", tree.length) && !setups.some(([from, to]) => st.ctimeMs >= from && st.ctimeMs <= to));
+  const own = all.filter(({ at, st }) => at.includes("/node_modules/", tree.length) && !setups.some(([from, to]) => st.ctimeMs >= from && st.ctimeMs <= to) && !vites(at, st));
   const named = (some: typeof all) => some.map(({ at }) => path.relative(tree, at));
   const files = notCommitted(tree, named(own.filter(({ st }) => st.isFile() && here.get(st.ino)! >= st.nlink)).filter((rel) => !alsoInMain(tree, main, rel)), stood);
   const folders = named(own.filter(({ st }) => st.isDirectory()));

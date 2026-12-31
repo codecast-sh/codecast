@@ -146,6 +146,14 @@ describe("each reader's brief", () => {
     expect(readerBrief("record", card, null)).toContain("stop any command of yours\nthat is still running");
   });
 
+  test("a run ruled out on the record is a stated gap to the cold reader, and the record reader tests the ruling", () => {
+    const cold = readerBrief("cold", card, null);
+    expect(cold).toContain("an after nobody ran, fails.\n   Two gaps do not fail.");
+    expect(cold).toContain("someone other than the writer ruled out a\n   run");
+    expect(cold).toContain("or a gap item 5 allows");
+    expect(readerBrief("record", card, null)).toContain("ruled out on the record, by someone\n  other than the writer");
+  });
+
   test("words a rule requires are noted by the cold reader and their rule is tested by the record reader", () => {
     const addendum = "The publishing step needs the second answer to be called Keep.";
     const cold = readerBrief("cold", card, addendum);

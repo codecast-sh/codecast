@@ -48,10 +48,10 @@ transcript, sent to a model provider. That changes what "best" means.
    / Deny), and the approval is the audit record. A few crown jewels are
    also restricted to the groups and people who may use them (Access); the
    rest stay open to the team, which is the default.
-4. **Every read is attributable.** Each read names the session, so "which
-   agent used the prod key last Tuesday" is one click, and an agent's use of
-   a secret shows up in its transcript as a card with the name, never the
-   value.
+4. **Every read is attributable.** Each read names its machine and the
+   session or trigger it came from, when there is one, so "which agent used
+   the prod key last Tuesday" is one click, and an agent's use of a secret
+   shows up in its transcript as a card with the name, never the value.
 5. **Nothing silently rots.** Rotation keeps the previous value for 7 days
    with one-click restore (a rotation that breaks prod is undone in seconds).
    The list carries health in structure, the way Watchtower does: never
@@ -127,6 +127,19 @@ and redaction_sync (a value's first copy to a user through the redaction
 feed, once per secret, user and value; a refetch of a value already sent
 records nothing, so the activity window keeps the approvals and reads). Events carry the secret's short id, so `events` still answers after a
 delete. The detail panel and `cast vault show` read it.
+
+A read's event says where it came from (`lib/vaultTrail.ts`). The CLI names the
+session of its own process, from its environment or the command line of the
+agent above it, and none when neither has one (`secrets/vaultSession.ts`). It
+sends its machine and, under a trigger's precheck, the trigger (`tr-N`) as
+headers; a token bound to a machine names that machine whatever the header says,
+and a trigger counts only when it is the caller's own. A read naming a session
+the server does not know is marked `unknown_session`. The staff setting
+`systemConfig.setVaultUnknownSession` decides what else happens to it: `mark`,
+the default, lets it through; `refuse`, followed by any triggers and device ids
+to spare, returns nothing. The spared list goes by what the caller says, so it
+is a convenience and no lock, and a read that names no session is not refused by
+this rule. `cast vault show` prints all of it; the web panel shows no machine yet.
 
 Four more tables hang off a secret, and a delete removes all four:
 

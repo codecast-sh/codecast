@@ -9,6 +9,7 @@ import { RUN_CONVERSATION_ENV, SESSION_ID_KEYS } from "./sessionIdentity.js";
 import { NO_MEMORY_ENV, NO_MEMORY_VARS, noMemorySwitches } from "@codecast/shared/contracts/noMemoryLaunch";
 import type { AgentClientId } from "@codecast/shared/contracts";
 import { agyEnvWords } from "./agyUpdates.js";
+import { TRIGGER_ENV } from "@codecast/shared/contracts/triggerPrecheck";
 
 // Env a daemon-launched agent must NOT inherit from whatever started it.
 //
@@ -49,8 +50,9 @@ export const SDK_SESSION_ENV = "CODECAST_SDK_SESSION";
 // caps every MCP tool call, which fails cast's long running tools and a
 // permission prompt that waits on a person. The selector would otherwise
 // reach a daemon a session's command starts; the session marker would
-// silence the status hook of a pane that inherited it.
-export const AGENT_LAUNCH_UNSET_ENV = ["MCP_TOOL_TIMEOUT", SDK_BACKEND_ENV, SDK_SESSION_ENV] as const;
+// silence the status hook of a pane that inherited it. A trigger's precheck
+// names its trigger to its own commands only, and may be what starts tmux.
+export const AGENT_LAUNCH_UNSET_ENV = ["MCP_TOOL_TIMEOUT", SDK_BACKEND_ENV, SDK_SESSION_ENV, TRIGGER_ENV] as const;
 
 // A shell-level effort override beats `--effort`, so it is dropped whenever
 // codecast picks the effort.
@@ -119,6 +121,7 @@ export function scrubAgentEnv<T extends Record<string, string | undefined>>(env:
   delete env[SDK_SESSION_ENV];
   delete env.PASEO_AGENT_ID;
   delete env.CODECAST_SERVER;
+  delete env[TRIGGER_ENV];
   for (const v of Object.keys(env)) if (v.startsWith("HERDR_")) delete env[v];
   return env;
 }
@@ -292,13 +295,13 @@ export function quietLeakVars(showEnvironmentOutput: string): readonly string[] 
 
 /**
  * The global environment of a tmux server that is already running, which every new pane starts from: drop the markers a
- * Claude session left there, and the flag of a session without memory with the switches that came with it, and name the
+ * Claude session or a trigger's precheck left there, and the flag of a session without memory with the switches that came with it, and name the
  * user, since a server first started from cron has no USER to give. `tmux` must answer with the command's text.
  */
 export function cleanTmuxGlobalEnv(tmux: (args: string[]) => unknown, user = osUserName()): void {
   let shown = "";
   try { shown = String(tmux(["show-environment", "-g"]) ?? ""); } catch { /* no server */ }
-  for (const args of [...[...AGENT_SCRUBBED_ENV_VARS, ...new Set([NO_MEMORY_ENV, ...quietLeakVars(shown)])].map((v) => ["set-environment", "-gu", v]), ["set-environment", "-g", "USER", user]]) {
+  for (const args of [...[...AGENT_SCRUBBED_ENV_VARS, ...new Set([NO_MEMORY_ENV, ...quietLeakVars(shown)]), TRIGGER_ENV].map((v) => ["set-environment", "-gu", v]), ["set-environment", "-g", "USER", user]]) {
     try { tmux(args); } catch { /* no server, or the marker is not set */ }
   }
 }
