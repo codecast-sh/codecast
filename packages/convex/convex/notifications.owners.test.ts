@@ -56,7 +56,7 @@ describe("agent owners answer a session's waits", () => {
     expect([answered.conv.wait_up_at, plain.conv.wait_up_at, answered.booked.length + plain.booked.length]).toEqual([undefined, undefined, 0]);
   });
 
-  test("a held ask goes to its people though an account stop cut off the turn after its pin; the catch-up look books no other", async () => {
+  test("a held ask goes to its people though a machine's turn came after its pin; the catch-up look books no other", async () => {
     const asked = async (patch: Rec) => {
       const { ctx, tables } = roleWorld(true);
       await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
@@ -67,8 +67,10 @@ describe("agent owners answer a session's waits", () => {
       return [await performRaiseHeldAsk(ctx as any, { conversation_id: "conv1" as any, episode: conv.hand_wake_notified_key, once: true }), booked];
     };
     expect(await asked({})).toEqual(["raised", [0]]);
-    // The agent took the later turn, or a person opened it, or nothing is asked: the pin is not a standing ask.
-    expect(await asked({ pending_api_error: false })).toEqual(["later", []]);
+    // So does one the agent worked on past, still pinned blocked.
+    expect(await asked({ pending_api_error: false })).toEqual(["raised", [0]]);
+    // The agent has said since that it waits on something else, a person opened the turn, or nothing is asked.
+    expect(await asked({ pending_api_error: false, thread_state_status: "dormant" })).toEqual(["over", []]);
     expect(await asked({ last_turn_origin: "person" })).toEqual(["later", []]);
     expect(await asked({ thread_state: "Website chat wording" })).toEqual(["later", []]);
   });
