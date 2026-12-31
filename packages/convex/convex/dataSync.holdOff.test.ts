@@ -10,7 +10,7 @@ import { FOLDER, LABEL, level, REFUSED, removeHomes, sha } from "./dataSync.hold
 afterEach(removeHomes);
 
 describe("after the hold is switched off", () => {
-  test("11. a machine with an old position gets the new files from the hold and everything after the off, nothing else", async () => {
+  test("11. a machine with an old position gets what it moved past, the new files from the hold and everything after the off, but no deletion from before it and nothing from the list", async () => {
     const start = { "c0": "one", "d0": "one", "c1": "one", "d1": "one", "c2": "one", "d2": "one", "still": "one" };
     const { a, b, ana, machine } = await level(start, null);
     // b was away since before the hold; kept is refused during it.
@@ -29,45 +29,54 @@ describe("after the hold is switched off", () => {
     await expect(kept.sync()).rejects.toThrow(REFUSED);
     await ana.reserve("kept", undefined);
     await ana.hold(false);
+    await a.sync();
     for (let i = 0; i < 8; i++) a.write(`after/n${i}`, `after ${i}`);
     a.write("c2", "after");
     a.rm("d2");
     await a.sync();
     for (const m of [b, kept]) {
       const report = await m.sync();
-      expect(report).toMatchObject({ pulled: 17, deletedHere: 1, pushed: 0, conflicts: [] });
-      expect(["n0", "c0", "d0", "c1", "d1", "c2", "d2", "still"].map(m.read)).toEqual([null, "one", "one", "one", "one", "after", null, "one"]);
+      expect(report).toMatchObject({ pulled: 19, deletedHere: 1, pushed: 0 });
+      expect(["n0", "c0", "d0", "c1", "d1", "c2", "d2", "still"].map(m.read)).toEqual(["before", "before", "one", "one", "one", "after", null, "one"]);
+      // What it lost or had replaced in one go is set aside: c0, c2 and d2.
+      expect([report.conflicts.length, m.conflicts()]).toEqual([3, ["one", "one", "one"]]);
       for (let i = 0; i < 8; i++) expect([m.read(`held/n${i}`), m.read(`after/n${i}`)]).toEqual([`hold ${i}`, `after ${i}`]);
       expect(m.calls.filter((c) => c === "changes")).toHaveLength(6);
-      expect((await m.sync()).pulled).toBe(0);
+      for (let i = 0; i < 2; i++) expect(await m.sync()).toMatchObject({ pulled: 0, deletedHere: 0, pushed: 0, conflicts: [] });
     }
+    expect((await ana.held()).filter((h) => h.lapsed_at === undefined).map((h) => `${h.kind} ${h.rel}`).sort()).toEqual(["changed c1", "deleted d1", "replaced c2", "replaced d2"]);
   });
 
   test("11. more than two full pages, live rows and deletions mixed: every row that is due once, in order, and no empty page that says there is more", async () => {
     const { t, ana } = await level({ "x.txt": "one" });
     await ana.hold(false);
     const offSeq = (await ana.folders())[0].hold_off_seq;
+    const offAt = (await ana.folders())[0].hold_off_at;
     const due: number[] = [];
+    const fresh: number[] = [];
     await t.run(async (ctx) => {
       const row = (seq: number, more: object) => ctx.db.insert("data_files", { user_id: ana.user, folder: FOLDER, rel: `r/${seq}`, sha256: sha(`${seq}`), size: 1, mtime: 1, deleted: false, seq, ...more });
       for (let i = 1; i <= DATA_SYNC_PAGE * 3; i++) {
         const isNew = i % 2 === 0;
         await row(offSeq - i, isNew ? { new_seq: offSeq - i } : { deleted: i % 3 === 0 });
         await row(offSeq + i, { deleted: i % 3 === 0 });
-        if (isNew) due.push(offSeq - i);
+        if (isNew) fresh.push(offSeq - i);
         due.push(offSeq + i);
       }
     });
-    const got: number[] = [];
-    for (let since = 0, more = true, pages = 0; more; pages++) {
-      expect(pages).toBeLessThan(10);
-      const page = await t.query(api.dataSync.changes, { api_token: ana.plain, since });
-      expect(page.rows.length).toBeGreaterThan(0);
-      got.push(...page.rows.map((r) => r.seq));
-      since = page.rows.at(-1)!.seq;
-      more = page.more;
+    // A level machine is sent every row from after the switch; one that is not, or names another switch, the new files alone.
+    for (const [as, want] of [[{ level: offAt }, due], [{}, fresh], [{ level: offAt - 1 }, fresh]] as const) {
+      const got: number[] = [];
+      for (let since = 0, more = true, pages = 0; more; pages++) {
+        expect(pages).toBeLessThan(10);
+        const page = await t.query(api.dataSync.changes, { api_token: ana.plain, since, ...as });
+        expect(page.rows.length).toBeGreaterThan(0);
+        got.push(...page.rows.map((r) => r.seq));
+        since = page.rows.at(-1)!.seq;
+        more = page.more;
+      }
+      expect(got).toEqual([...want].sort((x, y) => x - y));
     }
-    expect(got).toEqual(due.sort((x, y) => x - y));
   });
 
   test("12. a new deletion and a new change travel as usual, and held bytes outlive the row they were held against", async () => {
@@ -76,17 +85,22 @@ describe("after the hold is switched off", () => {
     await a.sync();
     await ana.reserve("kept", undefined);
     await ana.hold(false);
-    a.write("x.txt", "after");
+    for (const m of [a, b]) await m.sync();
+    a.write("z.txt", "after");
     a.rm("y.txt");
     await a.sync();
     await b.sync();
-    expect(["x.txt", "y.txt", "z.txt"].map(b.read)).toEqual(["after", null, "three"]);
+    expect(["x.txt", "y.txt", "z.txt"].map(b.read)).toEqual(["one", null, "after"]);
     const held = (await ana.held()).find((h) => h.sha256 === sha("held"));
     expect(await text(held.storage_id)).toBe("held");
-    // Replaced once more, by a version after the off: that one is not kept, the held one still is.
+    // Somebody changes x.txt: the machine with the held version takes that one and sets its own aside.
     b.write("x.txt", "again");
+    b.write("z.txt", "more");
     await b.sync();
+    await a.sync();
+    expect([a.read("x.txt"), a.conflicts()]).toEqual(["again", ["held"]]);
     expect(await text(held.storage_id)).toBe("held");
+    // A version from after the off that is replaced is not kept.
     expect((await ana.held()).filter((h) => h.sha256 === sha("after"))).toEqual([]);
   });
 
@@ -118,6 +132,7 @@ describe("after the hold is switched off", () => {
 
       // The label still stands.
       await ana.declare();
+      for (const m of [a, b]) await m.sync();
       a.rm("x.txt");
       await a.sync();
       await b.sync();
@@ -160,18 +175,20 @@ describe("after the hold is switched off", () => {
     a.write("m.txt", "stays new");
     await a.sync();
     await ana.hold(false);
+    await a.sync();
     a.write("n.txt", "changed");
     a.write("off.txt", "written while off");
     await a.sync();
     await ana.hold(true);
     await b.sync();
     expect(["n.txt", "m.txt", "off.txt"].map(b.read)).toEqual([null, "stays new", "written while off"]);
+    // It is sent once the second hold is off as well.
     await ana.hold(false);
     await b.sync();
-    expect(b.read("n.txt")).toBeNull();
+    expect(b.read("n.txt")).toBe("changed");
   });
 
-  test.each(["edit", "deletion"] as const)("25. a machine that was never sent a version replaces it with its %s: the version is kept on the list", async (how) => {
+  test.each(["edit", "deletion"] as const)("25. a machine that was never sent a version is sent it before its own %s goes out, and the version is kept on the list then", async (how) => {
     const { a, b, ana, text } = await level({ "x.txt": "v1" }, null);
     b.write("x.txt", "v2");
     await b.sync();
@@ -183,13 +200,14 @@ describe("after the hold is switched off", () => {
     await ana.reserve("kept", undefined);
     await ana.hold(false);
     await a.sync();
-    expect(a.read("x.txt")).toBe("v1");
-    if (how === "edit") a.write("x.txt", "from v1");
+    expect([a.read("x.txt"), a.conflicts()]).toEqual(["v2", ["v1"]]);
+    await b.sync();
+    if (how === "edit") a.write("x.txt", "from v2");
     else a.rm("x.txt");
     await a.sync();
     // b's file equals its base, so the client replaces it without a conflict copy.
     await b.sync();
-    expect([b.read("x.txt"), b.conflicts()]).toEqual([how === "edit" ? "from v1" : null, []]);
+    expect([b.read("x.txt"), b.conflicts()]).toEqual([how === "edit" ? "from v2" : null, []]);
     expect(await ana.list()).toMatchObject([{ rel: "x.txt", kind: "replaced", device_id: "b", sha256: sha("v2"), size: 2, lapsed_at: null }]);
     const lost = (await ana.held()).find((h) => h.sha256 === sha("v2"));
     expect(await text(lost.storage_id)).toBe("v2");
@@ -205,6 +223,7 @@ describe("after the hold is switched off", () => {
     a.rm("x.txt");
     await a.sync();
     await ana.hold(false);
+    for (const m of [a, b]) await m.sync();
     b.rm("x.txt");
     await b.sync();
     expect(await ana.file("x.txt")).toMatchObject({ deleted: true, on_hold: true });
