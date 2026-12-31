@@ -31,29 +31,32 @@ export function refusedCreateBody(error: unknown): string {
   return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
 }
 
-export function watchSessionCreate(stubId: string, ready: Promise<string>, create: (stubId: string) => Promise<string>) {
+// `withMemory` is the person's own press of "Start with memory", kept for every later retry of that start: the create goes out without
+// the flag from then on. It is passed to `create` explicitly and never read back off the stub, so a retry whose stub row is gone or
+// rekeyed still asks for what the person launched with (no memory); the flag only ever fails toward no memory.
+export function watchSessionCreate(stubId: string, ready: Promise<string>, create: (stubId: string, withMemory?: boolean) => Promise<string>, withMemory = false) {
   ready.catch((error) => {
     const store = useInboxStore.getState();
     if (store.getConvexId(stubId) || mobileCreateFailureDisposition(error) === "accepted-pending") return;
     console.warn("[session] create refused", error);
     // The dialog holds the Retry, so it speaks and the root line does not.
     callerTells(error);
-    const sendAgain = () => {
-      const retry = create(stubId).then((convexId) => {
+    const sendAgain = (memory: boolean) => {
+      const retry = create(stubId, memory).then((convexId) => {
         if (convexId) store.resolveSessionId(stubId, convexId);
         return convexId;
       });
       store.trackSessionCreate(stubId, retry);
-      watchSessionCreate(stubId, retry, create);
+      watchSessionCreate(stubId, retry, create, memory);
     };
     // A start refused only because the machine cannot start a session without memory is not a dead end: the person may start it
-    // with memory instead, by their own press and never on their behalf. The stub drops its mark and the create (which reads the
-    // stub) goes out without the flag; the typed message is still on the stub.
-    const refusedForMemory = isNoMemoryRefusal(String((error as { message?: unknown })?.message ?? error ?? ''));
+    // with memory instead, by their own press and never on their behalf. The stub drops its mark and the re-send goes out without
+    // the flag (and so does every later Retry of it); the typed message is still on the stub.
+    const refusedForMemory = !withMemory && isNoMemoryRefusal(String((error as { message?: unknown })?.message ?? error ?? ''));
     appAlert("Session didn't start", refusedCreateBody(error), [
       { text: "Not now", style: "cancel" },
-      { text: "Retry", onPress: sendAgain },
-      ...(refusedForMemory ? [{ text: "Start with memory", onPress: () => { store.setStubNoMemory(stubId, false); sendAgain(); } }] : []),
+      { text: "Retry", onPress: () => sendAgain(withMemory) },
+      ...(refusedForMemory ? [{ text: "Start with memory", onPress: () => { store.setStubNoMemory(stubId, false); sendAgain(true); } }] : []),
     ]);
   });
 }

@@ -45,6 +45,7 @@ let NewSessionSwitchRows: typeof import('./NewSessionSwitchRows').NewSessionSwit
 let NoMemoryChip: typeof import('./NoMemoryChip').NoMemoryChip;
 let NoMemoryRowMark: typeof import('../inbox/RowStatusMark').NoMemoryRowMark;
 let launchSwitchArgs: typeof import('./launchSwitches').launchSwitchArgs;
+let ContextRowSlot: typeof import('./NewSessionSwitchRows').ContextRowSlot;
 
 beforeAll(async () => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -52,7 +53,7 @@ beforeAll(async () => {
   console.error = (...args: unknown[]) => { if (!String(args[0]).includes('react-test-renderer is deprecated')) error(...args); };
   TestRenderer = await import('react-test-renderer');
   ({ NewSessionNoMemoryRow } = await import('./NewSessionNoMemoryRow'));
-  ({ NewSessionSwitchRows } = await import('./NewSessionSwitchRows'));
+  ({ NewSessionSwitchRows, ContextRowSlot } = await import('./NewSessionSwitchRows'));
   ({ NoMemoryChip } = await import('./NoMemoryChip'));
   ({ NoMemoryRowMark } = await import('../inbox/RowStatusMark'));
   ({ launchSwitchArgs } = await import('./launchSwitches'));
@@ -60,6 +61,7 @@ beforeAll(async () => {
 beforeEach(() => { alerts.length = 0; LOCALE = 'en'; state = { sessions: {}, conversations: {}, temporarySessions: {}, temporarySettings: null, machineRoster: [], machineRosterLive: false }; });
 
 type Inst = import('react-test-renderer').ReactTestInstance;
+const RNTextProbe = () => React.createElement('View', { testID: 'context-row' });
 const textOf = (n: Inst): string => n.children.map((c) => (typeof c === 'string' ? c : textOf(c))).join('');
 const byId = (root: Inst, id: string) => root.findAll((n) => n.props.testID === id && typeof n.type === 'string');
 function render(el: React.ReactElement) {
@@ -139,36 +141,47 @@ describe('the sheet\'s No memory switch', () => {
 });
 
 describe('what the create carries', () => {
-  // No memory is read off the stub as well as the switch, so a press of "Start with memory" (which drops the stub's mark) re-sends without it.
-  const STUB = 'stub-no-memory';
-  const marked = () => { state.sessions = { [STUB]: { _id: STUB, no_memory: true } }; };
+  // The create reads no store: it is bound to what the person launched with, so it carries the flag whatever the stub row is at a retry,
+  // and only an explicit withMemory (the press of "Start with memory") leaves it off.
   test('neither, either or both: the two are independent', () => {
-    marked();
-    expect(launchSwitchArgs({ temporary: false, noMemory: false }, false, STUB)).toEqual({});
-    expect(launchSwitchArgs({ temporary: true, noMemory: false }, false, STUB)).toEqual({ private: true });
-    expect(launchSwitchArgs({ temporary: false, noMemory: true }, false, STUB)).toEqual({ no_memory: true });
-    expect(launchSwitchArgs({ temporary: true, noMemory: true }, false, STUB)).toEqual({ private: true, no_memory: true });
+    expect(launchSwitchArgs({ temporary: false, noMemory: false }, false)).toEqual({});
+    expect(launchSwitchArgs({ temporary: true, noMemory: false }, false)).toEqual({ private: true });
+    expect(launchSwitchArgs({ temporary: false, noMemory: true }, false)).toEqual({ no_memory: true });
+    expect(launchSwitchArgs({ temporary: true, noMemory: true }, false)).toEqual({ private: true, no_memory: true });
   });
   test('No memory changes nothing about who sees the session', () => {
-    marked();
-    expect(launchSwitchArgs({ temporary: false, noMemory: true }, true, STUB)).toEqual({ team_visibility: 'summary', no_memory: true });
-    expect(launchSwitchArgs({ temporary: false, noMemory: false }, true, STUB)).toEqual({ team_visibility: 'summary' });
+    expect(launchSwitchArgs({ temporary: false, noMemory: true }, true)).toEqual({ team_visibility: 'summary', no_memory: true });
+    expect(launchSwitchArgs({ temporary: false, noMemory: false }, true)).toEqual({ team_visibility: 'summary' });
   });
-  test('a stub that lost its mark sends no flag, whatever the switch held when the sheet closed', () => {
-    state.sessions = { [STUB]: { _id: STUB } };
-    expect(launchSwitchArgs({ temporary: false, noMemory: true }, false, STUB)).toEqual({});
-    state.sessions = {};
-    expect(launchSwitchArgs({ temporary: false, noMemory: true }, false, STUB)).toEqual({});
+  test('it asks for no memory whatever the store holds, and only withMemory takes it off', () => {
+    for (const rows of [{}, { 'stub-no-memory': { _id: 'stub-no-memory' } }, { 'stub-no-memory': { _id: 'stub-no-memory', no_memory: true } }]) {
+      state.sessions = rows;
+      expect(launchSwitchArgs({ temporary: false, noMemory: true }, false)).toEqual({ no_memory: true });
+    }
+    expect(launchSwitchArgs({ temporary: false, noMemory: true }, false, true)).toEqual({});
+    expect(launchSwitchArgs({ temporary: true, noMemory: true }, true, true)).toEqual({ private: true });
   });
   // A source-text check, on purpose: NewSessionSheet is an 850-line screen over a dozen hooks and native pickers, and a mount costs more
   // than it proves. What it stands for is covered by behavior above and in refusedCreate.test.ts (the create's arguments read from the
   // stub, and the press that drops the mark, through the real store). This pins only that the sheet calls them, and in this order.
   test('the sheet builds its create from them, and flags the stub so the mark and a heal carry it', () => {
     const sheet = readFileSync(`${import.meta.dir}/NewSessionSheet.tsx`, 'utf8');
-    expect(sheet).toContain('...launchSwitchArgs(launch, shareSummary, stubId),');
+    expect(sheet).toContain('...launchSwitchArgs(launch, shareSummary, withMemory),');
+    expect(sheet).toContain('<ContextRowSlot launch={launch}><SettingRow label="Context"');
     expect(sheet).toContain('if (launch.noMemory) store.setStubNoMemory(stubId, true);');
     expect(sheet.indexOf('store.setStubNoMemory(stubId, true)')).toBeLessThan(sheet.indexOf('started.materialize()'));
     expect(sheet).toContain('<NewSessionSwitchRows launch={launch}');
+  });
+});
+
+describe("the sheet's Context row", () => {
+  // The daemon gives a session without memory no recent sessions (no-memory.md NM5), so the row is absent while the switch is on, and back
+  // (the pick is in the sheet's own state, untouched here) when it goes off.
+  test('is drawn with the switch off, absent with it on, and back when it goes off again', () => {
+    const row = (noMemory: boolean) => render(<ContextRowSlot launch={{ noMemory }}><RNTextProbe /></ContextRowSlot>);
+    expect(byId(row(false).root, 'context-row')).toHaveLength(1);
+    expect(byId(row(true).root, 'context-row')).toHaveLength(0);
+    expect(byId(row(false).root, 'context-row')).toHaveLength(1);
   });
 });
 

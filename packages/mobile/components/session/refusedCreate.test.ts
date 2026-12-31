@@ -123,20 +123,26 @@ test('a refused start for a machine without support says so in the dialog, throu
 });
 
 // The no-memory refusal is not a dead end: the dialog offers a third button, and only that refusal does. The press is the person's.
-// Through the real store: the first create is refused, the press drops the stub's mark, and the create goes out again without the
-// flag (launchSwitchArgs reads the stub, as the sheet's own create does), with the typed message still on the stub.
+// Through the real store: the first create is refused; the press drops the stub's mark and the re-send goes out without the flag, with the
+// typed message still on the stub. The create the sheet builds reads no store (launchSwitchArgs), as here.
+const sheetCreate = (creates: Record<string, unknown>[], reasonFor: (n: number) => Error | null) => {
+  const dispatch = async (action: string, args: Record<string, unknown>[]) => {
+    if (action !== 'createSession') return undefined;
+    creates.push(args[0]);
+    const refusal = reasonFor(creates.length);
+    if (refusal) throw refusal;
+    return args[0].session_id;
+  };
+  store()._setDispatch(dispatch as never);
+  return async (launchSwitchArgs: (l: { temporary: boolean; noMemory: boolean }, share: boolean, withMemory?: boolean) => object) =>
+    (stubId: string, withMemory = false) => store().createSession({ agent_type: 'claude_code', session_id: stubId, ...launchSwitchArgs({ temporary: false, noMemory: true }, false, withMemory) });
+};
+
 test('Start with memory re-sends the create without the flag, drops the mark and keeps the typed message', async () => {
   const { launchSwitchArgs } = await import('./launchSwitches');
   const reason = await noMemoryReason();
   const creates: Record<string, unknown>[] = [];
-  store()._setDispatch(async (action: string, args: Record<string, unknown>[]) => {
-    if (action !== 'createSession') return undefined;
-    creates.push(args[0]);
-    if (creates.length === 1) throw refusedWith(reason);
-    return args[0].session_id;
-  });
-  const launch = { temporary: false, noMemory: true };
-  const create = (stubId: string) => store().createSession({ agent_type: 'claude_code', session_id: stubId, ...launchSwitchArgs(launch, false, stubId) });
+  const create = (await sheetCreate(creates, (n) => (n === 1 ? refusedWith(reason) : null))(launchSwitchArgs));
   const started = store().beginOptimisticSession({ agentType: 'claude_code', deferCreate: true, create });
   const stubId = started.stubId;
   store().setStubNoMemory(stubId, true);
@@ -164,17 +170,42 @@ test('Start with memory re-sends the create without the flag, drops the mark and
   expect(typed()[0]._isFailed).toBeFalsy();
 });
 
+// The flag fails toward no memory: a Retry re-sends what the person launched with whatever the stub row is by then, and only the press
+// takes it off, for that re-send and for every later Retry of it.
+test('a Retry still asks for no memory with the stub row gone, and after Start with memory both the re-send and a second Retry go without', async () => {
+  const { launchSwitchArgs } = await import('./launchSwitches');
+  const reason = await noMemoryReason();
+  const creates: Record<string, unknown>[] = [];
+  const create = await sheetCreate(creates, (n) => (n <= 2 ? refusedWith(reason) : n === 3 ? refusedWith('Pick a folder first') : null))(launchSwitchArgs);
+  const started = store().beginOptimisticSession({ agentType: 'claude_code', deferCreate: true, create });
+  const stubId = started.stubId;
+  store().setStubNoMemory(stubId, true);
+  watchSessionCreate(stubId, started.materialize(), create);
+  await lineOver();
+  // The stub's rows are gone (a rekey, a cleanup) when the person presses Retry.
+  useInboxStore.setState({ sessions: {}, conversations: {} } as any);
+  buttons[0][1].onPress!();
+  await lineOver();
+  expect(creates.map((c) => c.no_memory)).toEqual([true, true]);
+  expect(buttons[1].map((b) => b.text)).toEqual(['Not now', 'Retry', 'Start with memory']);
+
+  buttons[1][2].onPress!();
+  await lineOver();
+  expect(creates).toHaveLength(3);
+  expect('no_memory' in creates[2]).toBe(false);
+  // That re-send is refused for another reason: its dialog has no third button, and its Retry stays with memory.
+  expect(buttons[2].map((b) => b.text)).toEqual(['Not now', 'Retry']);
+  buttons[2][1].onPress!();
+  await lineOver();
+  expect(creates).toHaveLength(4);
+  expect('no_memory' in creates[3]).toBe(false);
+});
+
 test('Retry re-sends the same create with the flag, and other refusals offer no third button', async () => {
   const { launchSwitchArgs } = await import('./launchSwitches');
   const reason = await noMemoryReason();
   const creates: Record<string, unknown>[] = [];
-  store()._setDispatch(async (action: string, args: Record<string, unknown>[]) => {
-    if (action !== 'createSession') return undefined;
-    creates.push(args[0]);
-    if (creates.length === 1) throw refusedWith(reason);
-    return args[0].session_id;
-  });
-  const create = (stubId: string) => store().createSession({ agent_type: 'claude_code', session_id: stubId, ...launchSwitchArgs({ temporary: false, noMemory: true }, false, stubId) });
+  const create = await sheetCreate(creates, (n) => (n === 1 ? refusedWith(reason) : null))(launchSwitchArgs);
   const started = store().beginOptimisticSession({ agentType: 'claude_code', deferCreate: true, create });
   store().setStubNoMemory(started.stubId, true);
   watchSessionCreate(started.stubId, started.materialize(), create);
@@ -184,7 +215,7 @@ test('Retry re-sends the same create with the flag, and other refusals offer no 
   expect(creates.map((c) => c.no_memory)).toEqual([true, true]);
 
   buttons.length = 0;
-  store()._setDispatch(async () => { throw refusedWith('Pick a folder first'); });
+  store()._setDispatch((async () => { throw refusedWith('Pick a folder first'); }) as never);
   const other = (stubId: string) => store().createSession({ agent_type: 'claude_code', session_id: stubId });
   const second = store().beginOptimisticSession({ agentType: 'claude_code', deferCreate: true, create: other });
   watchSessionCreate(second.stubId, second.materialize(), other);

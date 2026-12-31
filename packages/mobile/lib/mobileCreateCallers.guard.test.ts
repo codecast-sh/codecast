@@ -70,7 +70,7 @@ describe("mobile result-dependent create callers", () => {
   // (lib/startLinkShare).
   test("the start-link notice's Share summary, for the folder and machine picked now, is what shares the create", () => {
     const submit = sourceBetween("const handleSubmit", "\n  return (");
-    expect(submit).toContain("...launchSwitchArgs(launch, shareSummary, stubId)");
+    expect(submit).toContain("...launchSwitchArgs(launch, shareSummary, withMemory)");
     expect(readFileSync(`${import.meta.dir}/../components/session/temporaryStart.ts`, "utf8")).toContain("shareSummary ? { team_visibility: 'summary' }");
     expect(sheetSource).toMatch(/const \[sharePressedFor, setSharePressedFor\] = useState<string \| null>\(null\)/);
     expect(sheetSource).toContain("const shareSummary = sharesSummary(sharePressedFor, projectPath, deviceId);");
@@ -94,7 +94,7 @@ describe("mobile result-dependent create callers", () => {
     const watchSource = readFileSync(`${import.meta.dir}/../components/session/watchSessionCreate.ts`, "utf8");
     const watch = sourceBetween("export function watchSessionCreate", "\n}\n", watchSource);
     expect(watch).toContain("mobileCreateFailureDisposition(error)");
-    expect(watch).toContain("create(stubId)");
+    expect(watch).toContain("create(stubId, memory)");
     expect(watch).toContain("trackSessionCreate(stubId, retry)");
     expect(watch).toContain("resolveSessionId(stubId, convexId)");
   });

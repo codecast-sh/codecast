@@ -41,7 +41,7 @@ import { useAgentsByUse, useDefaultAgentType, useOnlyHostedAgent, usePinnedPicke
 import { startHostedConversation } from '@codecast/web/lib/startHostedConversation';
 import { sayIfStartUnlinked } from '@codecast/web/lib/priorityStartLink';
 import { StartLinkNotice } from './StartLinkNotice';
-import { NewSessionSwitchRows } from './NewSessionSwitchRows';
+import { ContextRowSlot, NewSessionSwitchRows } from './NewSessionSwitchRows';
 import { launchSwitchArgs, markedWhenCreated, useLaunchSwitches } from './launchSwitches';
 import { LabelPill } from './LabelPill';
 import { useProjectLookup } from '@codecast/web/hooks/useProjectLookup';
@@ -383,7 +383,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     // Bound to this render's picks, so a retry after the sheet has reset still
     // re-sends exactly what the user launched with.
     // A create linked to a priority says so when the server could not put the session on it (web's toast, an alert here).
-    const create = (stubId: string) => {
+    const create = (stubId: string, withMemory = false) => {
       const now = useInboxStore.getState();
       const projectId = inheritedProjectOf(now, now.sessions[stubId]);
       const made = sayIfStartUnlinked(store.createSession({
@@ -395,7 +395,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
         ...launchStampsForCreate(),
         // Linked at creation (lib/compose) to its priority, plan and task, as on web.
         ...linkedCreateArgs(start ?? null, task ?? null),
-        ...launchSwitchArgs(launch, shareSummary, stubId),
+        ...launchSwitchArgs(launch, shareSummary, withMemory),
       }), start, (message) => appAlert("Not on the priority", message));
       return markedWhenCreated(launch, store, stubId, made);
     };
@@ -675,7 +675,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
                 onPress={() => setModelSheetVisible(true)}
               />
             )}
-            <SettingRow label="Context" value={stableModeItem.label} onPress={() => setOpenSheet("context")} />
+            <ContextRowSlot launch={launch}><SettingRow label="Context" value={stableModeItem.label} onPress={() => setOpenSheet("context")} /></ContextRowSlot>
             <RNView style={modalStyles.settingRow}>
               <RNText style={modalStyles.settingLabel}>Isolated worktree</RNText>
               <RNView style={modalStyles.switchSlot}>
