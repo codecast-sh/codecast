@@ -58,7 +58,7 @@ export async function syncRoleAgenda(ctx: Ctx, role: any, standing: { _id: any; 
     return await applyResume(ctx as any, found) ? "resumed" : "kept";
   }
   if (!wanted && found.status !== "paused") {
-    if (await applyPause(ctx as any, found)) await ctx.db.patch(found._id, { paused_by_role_id: role._id });
+    if (await applyPause(ctx as any, found)) await ctx.db.patch(found._id, { paused_by_role_id: role._id, touched_at: Date.now() });
     return "paused";
   }
   return "kept";

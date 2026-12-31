@@ -191,6 +191,7 @@ export const BOOKKEEPING: ReadonlySet<string> = new Set([
   "call_media_grants", // Expiring media seats, indexed by user for revocation.
   // What sessions leave behind; the session itself is held.
   "session_metrics", "session_recaps", "thread_state_events", "path_session_stats", "subagent_slots", "stable_context_spool",
+  "agent_task_departures", // That a trigger was deleted or handed over; the triggers themselves are held.
   "run_failed_tells", "left_session_ids", "conversation_execution_heads", "terminal_frames", "terminal_clipboards", "browser_frames", "session_browser_tabs",
   // Counts and digests.
   "user_sends", "user_send_daily", "session_send_daily", "user_usage_daily", "user_activity_daily", "weekly_cards", "digests",
