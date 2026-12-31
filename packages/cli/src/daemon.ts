@@ -16390,7 +16390,6 @@ async function checkForInteractivePrompt(
         // still re-emits instead of being swallowed by the re-emit guard.
         const bannerUuid = `limit-dialog-${sessionId}-${digest}-${Math.floor(now / 3_600_000)}`;
         if (lastEmittedSyntheticPrompt.get(sessionId) === bannerUuid) return "other";
-        pendingInteractivePrompts.set(sessionId, { timestamp: now, options: prompt.options, isConfirmation: !!prompt.isConfirmation, misnumbered: prompt.misnumbered });
         // If the CLI already wrote its own limit banner for this park (it does
         // when the limit cuts a turn mid-flight), that banner syncs via the
         // watcher and is the park signal — suppressing the card is the whole
@@ -16408,12 +16407,14 @@ async function checkForInteractivePrompt(
         // only move the whole machine to another account, again every hour
         // (jx728q3w moved Worker 7 four times, 2026-12-31).
         if (turnFinished) {
-          // Its own mark: a turn opened later in the hour can still park.
+          // Its own mark, and no pending entry: each heartbeat reads the
+          // transcript again, so a turn opened under the dialog still parks.
           const seen = `${bannerUuid}-finished`;
           if (lastEmittedSyntheticPrompt.get(sessionId) !== seen) log(`Limit dialog on ${sessionId.slice(0, 8)} (${prompt.isConfirmation ? "spend" : "usage"}): its turn is finished, so it is not a limit park`);
           lastEmittedSyntheticPrompt.set(sessionId, seen);
           return "other";
         }
+        pendingInteractivePrompts.set(sessionId, { timestamp: now, options: prompt.options, isConfirmation: !!prompt.isConfirmation, misnumbered: prompt.misnumbered });
         if (cliBannerSynced) {
           lastEmittedSyntheticPrompt.set(sessionId, bannerUuid);
           log(`Limit dialog parked ${sessionId.slice(0, 8)} (${prompt.isConfirmation ? "spend" : "usage"}) — CLI banner already in JSONL, suppressed scraped card`);
@@ -25512,9 +25513,10 @@ let resourceCollectionInFlight = false;
 let machineStrain: MachineStrain | null = null;
 
 // What a switched session's transcript says it is owed. A turn it finished
-// (tailTurnFinished) is owed nothing. A limit banner, a TUI-only limit dialog (which leaves the turn
-// open in the transcript) or a turn cut off mid-way is owed a continue. The
-// mark is the transcript's length: until it moves, it is the same park.
+// (tailTurnFinished) is owed nothing. A limit banner, a TUI-only limit dialog
+// (which leaves the turn open in the transcript) or a turn cut off mid-way is
+// owed a continue. The mark is the transcript's length: until it moves, it is
+// the same park.
 function switchParkOf(conversationId: string, sessionIdHint?: string): SwitchPark {
   const sessionId = sessionIdHint ?? buildReverseConversationCache(readConversationCache())[conversationId];
   if (!sessionId) return { owed: false, why: "no session on this machine" };

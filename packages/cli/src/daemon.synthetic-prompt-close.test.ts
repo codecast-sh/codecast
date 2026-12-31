@@ -177,7 +177,7 @@ describe("a card its daemon did not live to close", () => {
 
   // jx728q3w, 2026-12-31: a session finished three days earlier showed Claude Code's limit dialog over a background
   // compaction. Its hourly banner moved the whole machine to another account four times.
-  test("a limit dialog is reported as a park only while the session's turn is open", async () => {
+  test.each([["after the dialog cleared", true], ["with the dialog never seen to clear", false]])("a limit dialog is reported as a park only while the session's turn is open, %s", async (_name, clears) => {
     const LIMIT = "What do you want to do?\n❯ 1. Stop and wait for limit to reset\n  2. Wait here, then continue automatically shortly\n  3. Switch to usage credits\nenter to confirm · esc to cancel";
     const prompt = JSON.stringify({ type: "user", message: { role: "user", content: "run the paid test" } });
     const answer = JSON.stringify({ type: "assistant", message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "The paid test passed." }] } });
@@ -189,8 +189,8 @@ describe("a card its daemon did not live to close", () => {
     });
     for (const seconds of [0, 60, 3600]) await d.beat(LIMIT, seconds);
     expect(d.calls).toEqual([]);
-    // A message clears the dialog and opens a turn, which the limit stops within the same hour.
-    await d.beat(IDLE, 91);
+    // A message clears the dialog and opens a turn, which the limit stops within the same hour, maybe between two beats.
+    if (clears) await d.beat(IDLE, 91);
     transcript += `${prompt}\n`;
     for (const seconds of [60, 60]) await d.beat(LIMIT, seconds);
     expect(d.calls.flatMap((c) => c.messages.map((m) => m.content))).toEqual(["You've hit your usage limit · parked at the usage limit dialog"]);
