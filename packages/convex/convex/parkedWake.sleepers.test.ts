@@ -3,7 +3,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { internal } from "./_generated/api";
-import { makeParkedWakeDb } from "./lib/parkedWake";
+import { makeParkedWakeDb, priorityHoldsAsleep } from "./lib/parkedWake";
 import { placeProjectableRow } from "@codecast/shared/contracts/inboxPlacement";
 
 setDefaultTimeout(30_000);
@@ -157,6 +157,17 @@ describe("parked_wake_kind: a priority's sleep comes first", () => {
       }),
     );
     expect(await s.kind()).toBe("priority");
+  });
+
+  // jx7975r (2026-12-31): the pass marked pri-178 quiet, and the first change its
+  // session asked Ashot to pick stayed under Sleeping, as if the person had snoozed it.
+  test("only the person's own set aside or snooze is their sleep; a quiet or evaluating priority rests", () => {
+    const at = (p: Record<string, unknown>) => priorityHoldsAsleep(p as any, NOW);
+    expect(at({ status: "set_aside" })).toBe("priority");
+    expect(at({ status: "active", snoozed_until: NOW + 1 })).toBe("priority");
+    expect(at({ status: "quiet" })).toBe("priority_rest");
+    expect(at({ status: "evaluating", check_at: NOW + 1 })).toBe("priority_rest");
+    for (const p of [{ status: "active", snoozed_until: NOW }, { status: "evaluating", check_at: NOW }, { status: "done" }]) expect(at(p)).toBeNull();
   });
 });
 
