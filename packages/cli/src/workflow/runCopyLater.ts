@@ -179,11 +179,22 @@ export async function dueCopies(now = Date.now()): Promise<string[]> {
 
 let trying = false;
 /** The daemon's part: each due copy in turn, in a process that outlives the daemon and gives way to everything else. */
-export async function tryDueCopies(log: (line: string) => void, start: (run: string) => Promise<string> = tryInChild): Promise<void> {
+export async function tryDueCopies(log: (line: string) => void, start: (run: string) => Promise<string> = tryInChild, now = Date.now()): Promise<void> {
   if (trying) return;
   trying = true;
   try {
-    for (const run of await dueCopies()) log(`[COPY] ${await start(run).catch((err) => `${run}: ${(err as Error).message}`)}`);
+    for (const run of await dueCopies(now)) {
+      // Put off here too: a process that dies before its own first word would be started again at every tick.
+      const due = read(run);
+      if (due) save({ ...due, next: nextTry(due.since, now) });
+      log(`[COPY] ${await start(run).catch((err) => `${run}: ${(err as Error).message}`)}`);
+      // Every try that works settles a note before this.
+      const left = read(run);
+      if (left && now - left.since >= (WAIT_DAYS + 1) * DAY) {
+        dropLaterCopy(run);
+        log(`[COPY] ${run}: no try could settle it in ${WAIT_DAYS + 1} days, so its copy stays`);
+      }
+    }
   } finally {
     trying = false;
   }
