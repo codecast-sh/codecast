@@ -28,7 +28,7 @@ import { credentialHealth, readFleetCredential, readFleetCredentialAsync, readFl
 import { collectCopyFiles, containedRemotePath, InvalidWorkspaceManifest, manifestCopyEntries, SETUP_COPY_FALLBACK } from "../workspace/copyFiles.js";
 import { laptopHome, trustOnlyBundle, type AgentAuthBundle } from "./agentAuth.js";
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py.js";
-import { copiesTo, hasKeys, homeRefused, KEYS_HELD, KEYS_STAY, leftOut, renewalOutcome, withReservation, type RenewalKind } from "./recordsHost.js";
+import { agentsFor, copiesTo, hasKeys, homeRefused, KEYS_HELD, KEYS_STAY, keysFor, leftOut, renewalOutcome, withReservation, type RenewalKind } from "./recordsHost.js";
 import { CLEAR_KEYS } from "./keysClear.py.js";
 import { RENEW_RECEIVER } from "./renewOnly.py.js";
 import { deviceId as localDeviceId, deviceLabel } from "./device.js";
@@ -782,7 +782,7 @@ export interface ProviderKeysPushOutcome {
  * holds it. Async (mirrors the credential push) with a hard 60s kill so a wedged ssh can't leak.
  */
 export async function copyProviderKeysToRemoteAsync(host: RemoteHost, blob: string | null): Promise<ProviderKeysPushOutcome> {
-  if (renewsAtMost(host)) return blob === null ? leftOut(host, KEYS_STAY) : renewed(await renewAsync(host, "keys", blob));
+  if (renewsAtMost(host)) return blob === null ? leftOut(host, KEYS_STAY) : renewed(await renewAsync(host, "keys", keysFor(host, blob)));
   const clears = !hasKeys(blob);
   const argv = clears ? [...sshBase(host), sshDestination(host), `${SHARED_HOST_PUSH_GUARD}${CLEAR_KEYS}`] : providerKeysPushArgs(host);
   let stdout = "";
@@ -811,9 +811,9 @@ export async function copyProviderKeysToRemoteAsync(host: RemoteHost, blob: stri
 // the credential push: ssh stdin only, umask 077, hard 60s kill.
 // --------------------------------------------------------------------------
 
-/** ssh argv that runs a receiver with its JSON on stdin. */
+/** ssh argv that runs a receiver with its JSON on stdin. -B: a Mac's python3 would leave its cache in the home there. */
 function receiverArgs(host: RemoteHost, program: string): string[] {
-  return [...sshBase(host), sshDestination(host), `${SHARED_HOST_PUSH_GUARD}umask 077; python3 -c ${shq(program)}`];
+  return [...sshBase(host), sshDestination(host), `${SHARED_HOST_PUSH_GUARD}umask 077; python3 -B -c ${shq(program)}`];
 }
 
 /**
@@ -822,7 +822,7 @@ function receiverArgs(host: RemoteHost, program: string): string[] {
  * a host with the Claude login alone is still useful.
  */
 export function copyAgentAuthToRemote(host: RemoteHost, bundle: AgentAuthBundle): AgentAuthPushOutcome {
-  return renewsAtMost(host) ? renew(host, "agents", bundle) : runReceiver(host, AGENT_AUTH_RECEIVER, bundle);
+  return renewsAtMost(host) ? renew(host, "agents", agentsFor(host, bundle)) : runReceiver(host, AGENT_AUTH_RECEIVER, bundle);
 }
 
 function runReceiver(host: RemoteHost, program: string, input: unknown): AgentAuthPushOutcome {
@@ -835,7 +835,7 @@ function runReceiver(host: RemoteHost, program: string, input: unknown): AgentAu
 
 /** Async twin for the daemon's timers: a sync ssh would block the event loop. Hard 60s SIGKILL. */
 export async function copyAgentAuthToRemoteAsync(host: RemoteHost, bundle: AgentAuthBundle): Promise<AgentAuthPushOutcome> {
-  return renewsAtMost(host) ? renewAsync(host, "agents", bundle) : runReceiverAsync(host, AGENT_AUTH_RECEIVER, bundle);
+  return renewsAtMost(host) ? renewAsync(host, "agents", agentsFor(host, bundle)) : runReceiverAsync(host, AGENT_AUTH_RECEIVER, bundle);
 }
 
 /** A machine whose home stays as it is (copiesTo) gets its sign-ins renewed at most, never written whole. */
@@ -843,8 +843,8 @@ const renewsAtMost = (host: RemoteHost): boolean => !copiesTo(host).home;
 /** What such a machine gets when it takes no sign-ins either: nothing, and it is not dialed. */
 const nothingSent = (host: RemoteHost): AgentAuthPushOutcome | undefined => (copiesTo(host).signIns === "none" ? { ...leftOut(host, "no sign-ins sent there"), kept: [] } : undefined);
 /** The renew-only push (renewOnly.py.ts), for a machine that renews at most. */
-const renew = (host: RemoteHost, kind: RenewalKind, body: unknown) => nothingSent(host) ?? renewalOutcome(host, kind, runReceiver(host, RENEW_RECEIVER, { kind, body }));
-const renewAsync = async (host: RemoteHost, kind: RenewalKind, body: unknown) => nothingSent(host) ?? renewalOutcome(host, kind, await runReceiverAsync(host, RENEW_RECEIVER, { kind, body }));
+const renew = (host: RemoteHost, kind: RenewalKind, body: unknown) => nothingSent(host) ?? renewalOutcome(host, kind, runReceiver(host, RENEW_RECEIVER, { kind, body, from: localDeviceId() }));
+const renewAsync = async (host: RemoteHost, kind: RenewalKind, body: unknown) => nothingSent(host) ?? renewalOutcome(host, kind, await runReceiverAsync(host, RENEW_RECEIVER, { kind, body, from: localDeviceId() }));
 
 /** A failed renewal throws like any other failed push of a login. */
 function renewed(r: AgentAuthPushOutcome, cred?: string): CredentialPushOutcome {

@@ -52,7 +52,7 @@ if (command.includes("cast remote hosts")) { if (process.env.CLOUD_TEST_NO_IDENT
 // script runs for real against the redirected HOME below.
 if (command === 'bash -c "$(cat)"' && process.env.CLOUD_TEST_FAIL_HOSTGIT) { fs.readFileSync(0); process.stderr.write("ssh: connect to host: Connection refused\\n"); process.exit(255); }
 // The agent-auth python receiver (remote/agentAuthReceiver.py.ts): drain stdin, answer as applied.
-if (command.includes("python3 -c")) { fs.readFileSync(0); process.stdout.write("applied files=0 kept= deleted=0 env= trust=0\\n"); process.exit(0); }
+if (command.includes("python3 -B -c")) { fs.readFileSync(0); process.stdout.write("applied files=0 kept= deleted=0 env= trust=0\\n"); process.exit(0); }
 // The host tools script (cloud/hostTools.ts) downloads tarballs: never run it here; answer as all present.
 if (command.includes("cast-host-tools")) { fs.readFileSync(0); process.stdout.write('{"ok":[],"installed":[],"missing":[],"unsupported":[],"install":1}\\n'); process.exit(0); }
 // The host's own cast: a "cast cloud mirror-apply" command runs this checkout's CLI (like cast ws acquire).

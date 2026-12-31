@@ -13,6 +13,7 @@ import { copiesFor, hostForDevice, hostReservations, readHosts, reservationOf, r
 import type { AgentAuthPushOutcome } from "./agentAuthOutcome.js";
 import { hostLoginTravels, OPT_IN_LOGINS, OPT_IN_PATHS, withoutOptInLogins, type AgentAuthBundle } from "./agentAuth.js";
 import { countCopy } from "./recordsCounts.js";
+import { keysForRecords, loginsForRecords } from "./recordsLogins.js";
 import type { RemoteHost } from "./session-move.js";
 
 /** The registry entries at this host's address: a Scaleway Mac's RemoteHost, or one built by hand, carries no reservation of its own. */
@@ -21,7 +22,7 @@ const registered = (host: RemoteHost): CloudHost[] => readHosts().filter((h) => 
 /** The registry's id for this host, which outlives its address. */
 export const registeredId = (host: RemoteHost): string | undefined => registered(host)[0]?.id;
 
-const RENEWED_ONLY = "only the sign-ins it already has are renewed there";
+const RENEWED_ONLY = "only the Claude and Codex logins it already has are renewed there";
 
 type Reservation = Pick<RemoteHost, "reservedFor" | "alsoForCi" | "reservationKnown">;
 const labelsThatCount = (known: Reservation[]) => reservationsThatCount(known.flatMap((k) => [k.reservedFor, k.alsoForCi]));
@@ -88,6 +89,23 @@ export function homeRefused(host: RemoteHost): string | undefined {
 export function leftOut(host: RemoteHost, said: string): { pushed: true; said: string } {
   countRefused(copiesTo(host));
   return { pushed: true, said };
+}
+
+/** A machine that takes no sign-ins at all is counted once, where the push is refused (leftOut). */
+const countNarrowed = (host: RemoteHost): void => { const to = copiesTo(host); if (to.signIns === "renewals") countRefused(to); };
+
+/** `bundle` narrowed for a machine that only gets renewals (recordsLogins.ts); logins left out of it count as one copy refused. */
+export function agentsFor(host: RemoteHost, bundle: AgentAuthBundle): AgentAuthBundle {
+  const sent = loginsForRecords(bundle);
+  if (sent.leftOut) countNarrowed(host);
+  return sent.bundle;
+}
+
+/** The same for the provider key store. */
+export function keysFor(host: RemoteHost, blob: string): string {
+  const sent = keysForRecords(blob);
+  if (sent.leftOut) countNarrowed(host);
+  return sent.blob;
 }
 
 /** `host` with its reservation as the server has it now, or the last known one while the server is out of reach, and its opt-in logins decided again from the same read, which must have been answered. */

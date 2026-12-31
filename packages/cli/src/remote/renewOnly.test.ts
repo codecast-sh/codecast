@@ -43,19 +43,24 @@ function age(root = home): void {
 }
 
 function push(kind: string, body: unknown) {
-  return raw(JSON.stringify({ kind, body }));
+  return raw(JSON.stringify({ kind, body, from: "D" }));
 }
 function raw(input: string) {
-  const r = spawnSync("/bin/sh", ["-c", "umask 077; python3 -c \"$0\"", RENEW_RECEIVER], { input, encoding: "utf-8", env: { ...process.env, HOME: home, CAST_MIRROR_LOCK_WAIT: "1" }, timeout: 30_000 });
+  const r = spawnSync("/bin/sh", ["-c", "umask 077; python3 -B -c \"$0\"", RENEW_RECEIVER], { input, encoding: "utf-8", env: { ...process.env, HOME: home, CAST_MIRROR_LOCK_WAIT: "1" }, timeout: 30_000 });
   expect(r.stderr).toBe("");
   return { status: r.status, stdout: r.stdout, ...parseAgentAuthReceiverOutput(r.stdout, r.status, r.stderr) };
 }
+/** The machine's own note of what was renewed, which every renewal writes. */
+const NOTES = ".codecast/login-renewals.jsonl";
+const notes = () => read(NOTES).trim().split("\n").map((l) => JSON.parse(l));
 /** Which paths a push changed, added or removed. Folders holding a replaced file, and ~/.codecast for its lock, get a new time. */
 function changes(run: () => void): string[] {
   age();
   const before = look();
   run();
   const after = look();
+  delete before[NOTES];
+  delete after[NOTES];
   expect(Object.keys(after)).toEqual(Object.keys(before));
   return Object.keys(before).filter((k) => before[k] !== after[k] && !before[k].endsWith(" dir"));
 }
@@ -226,13 +231,37 @@ d("a sign-in push to a machine kept for its records", () => {
     nothingWritten(() => expect(push("agents", bundle({ files, awsPin: { profiles: null, set_at: 9 } })).kept).toEqual(["~/.aws other-profiles"]));
   });
 
+  test("each file replaced is noted with its time and the device that sent it, and no value; nothing replaced, nothing noted", () => {
+    machine();
+    nothingWritten(() => push("agents", inStep()));
+    push("claude", '{"claude":"secret-1"}');
+    raw(JSON.stringify({ kind: "agents", from: "E", body: { ...bundle({ files: [file("~/.codex/auth.json", codex("2026-12-20T00:00:00Z", "secret-2"), { last_refresh: Date.parse("2026-12-20T00:00:00Z") })] }) } }));
+    expect(notes()).toEqual([
+      { at: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/), login: "~/.claude/.credentials.json", from: "D" },
+      { at: expect.any(String), login: "~/.codex/auth.json", from: "E" },
+    ]);
+    expect(read(NOTES)).not.toContain("secret");
+    expect(fs.statSync(at(NOTES)).mode & 0o777).toBe(0o600);
+  });
+
+  test("a note that cannot be written says so, is not written through a link, and the login is renewed all the same", () => {
+    machine();
+    fs.writeFileSync(path.join(dir, "away"), "behind");
+    fs.symlinkSync(path.join(dir, "away"), at(NOTES));
+    const r = push("claude", '{"claude":"new"}');
+    expect(r).toMatchObject({ status: 0, files: 1 });
+    expect(r.errors).toHaveLength(1);
+    expect(r.errors![0]).toStartWith("login-renewals:");
+    expect(fs.readFileSync(path.join(dir, "away"), "utf-8")).toBe("behind");
+  });
+
   test("a failed second file puts the first of the pair back", () => {
     machine();
     // os.replace onto a folder fails after the first rename; the folder appears between the check and the rename.
     const script = RENEW_RECEIVER.replace("os.replace(tmp, dest)\n                done", "(os.replace(tmp, dest) if not done else 1 / 0)\n                done");
     expect(script).not.toBe(RENEW_RECEIVER);
     const names = Object.keys(look());
-    const r = spawnSync("python3", ["-c", script], { input: JSON.stringify({ kind: "agents", body: bundle({ files: [file("~/.aws/credentials", "n"), file("~/.aws/config", "n")] }) }), encoding: "utf-8", env: { ...process.env, HOME: home } });
+    const r = spawnSync("python3", ["-B", "-c", script], { input: JSON.stringify({ kind: "agents", body: bundle({ files: [file("~/.aws/credentials", "n"), file("~/.aws/config", "n")] }) }), encoding: "utf-8", env: { ...process.env, HOME: home } });
     expect(r.stdout).toContain("error:~/.aws/credentials+~/.aws/config:");
     expect([read(".aws/credentials"), read(".aws/config")]).toEqual(["[default]\nk = old\n", "[default]\nregion = old\n"]);
     expect(Object.keys(look())).toEqual(names);

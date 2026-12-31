@@ -1,13 +1,19 @@
 /**
  * The host side of a sign-in push to a machine kept for its records
  * (contracts/machineCopies "renewals"): a python3 program run
- * as `umask 077; python3 -c <script>` with { kind, body } as JSON on stdin.
+ * as `umask 077; python3 -B -c <script>` with { kind, body } as JSON on stdin.
  * It shares the agent auth receiver's helpers and lock, and has its own main:
  * the receiver's steps that add or delete are never reached from here.
  *
  *   kind "claude": body is the Claude login, for ~/.claude/.credentials.json
  *   kind "keys":   body is the provider key store, for ~/.codecast/provider-keys.json
  *   kind "agents": body is the AgentAuthBundle
+ *
+ * What a laptop sends here is already narrowed to the logins Claude and Codex
+ * run on (recordsLogins.ts).
+ *
+ * Every file replaced is noted in ~/.codecast/login-renewals.jsonl: the time,
+ * the file and the device that sent it (`from`), never a value.
  *
  * The rule: a sign-in that is there and differs gets its new value. A missing
  * one is not created, one the laptop no longer has stays, and a path that is
@@ -57,6 +63,16 @@ def there(rel):
     dest = home_path(rel)
     check_components(dest)
     return dest, read_bytes(dest)
+
+def note_renewals(dests, sender):
+    # One line per file replaced. A log that is a link or no plain file is not written through.
+    dest = os.path.join(CODECAST, "login-renewals.jsonl")
+    check_components(dest)
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    lines = "".join(json.dumps({"at": at, "login": "~/" + os.path.relpath(d, HOME), "from": sender}) + "\\n" for d in dests)
+    fd = os.open(dest, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(lines)
 
 def plan_claude(plan, body):
     def step():
@@ -235,10 +251,12 @@ def renew_main():
     try:
         payload = json.loads(sys.stdin.read())
         kind, body = payload["kind"], payload["body"]
+        sender = payload.get("from") if isinstance(payload.get("from"), str) else None
     except Exception:
         out("error:payload:invalid json")
         return 1
     written = 0
+    done = []
     token = None
     try:
         plan = compare(kind, body)
@@ -251,8 +269,14 @@ def renew_main():
                 try:
                     replace_group(group)
                     written += len(group)
+                    done.extend(dest for dest, _ in group)
                 except Exception as e:
                     plan.errors.append("%s:%s" % ("+".join("~/" + os.path.relpath(dest, HOME) for dest, _ in group), e))
+            if done:
+                try:
+                    note_renewals(done, sender)
+                except Exception as e:
+                    plan.errors.append("login-renewals:%s" % e)
     except Refused:
         out("refused:other-user")
         return 3
