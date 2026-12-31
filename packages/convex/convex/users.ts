@@ -3612,8 +3612,10 @@ export const getMyPendingCommands = query({
         q.eq("user_id", auth.userId).eq("executed_at", undefined)
       )
       .collect();
-    // A reserved machine takes work only by name: untargeted starts are for the rest.
-    const self = args.device_id === undefined ? null : await ctx.db
+    // A reserved machine takes work only by name: untargeted starts are for the rest. Asked only when one is pending:
+    // the machine's row moves with every beat, and reading it re-ran this for each of them.
+    const untargetedStart = (c: Doc<"daemon_commands">) => c.target_device_id === undefined && WORK_STARTING_DAEMON_COMMANDS.has(c.command);
+    const self = args.device_id === undefined || !commands.some(untargetedStart) ? null : await ctx.db
       .query("devices")
       .withIndex("by_user_device", (q: any) => q.eq("user_id", auth.userId).eq("device_id", args.device_id))
       .first();
@@ -3639,7 +3641,7 @@ export const getMyPendingCommands = query({
           c.target_device_id === undefined ||
           c.target_device_id === args.device_id,
       )
-      .filter((c) => !(reserved && c.target_device_id === undefined && WORK_STARTING_DAEMON_COMMANDS.has(c.command)))
+      .filter((c) => !(reserved && untargetedStart(c)))
       .filter((c) => commandVisibleToClaimer(c, args.boot_id, args.device_id, now))
       .map((c) => ({
         id: c._id,
