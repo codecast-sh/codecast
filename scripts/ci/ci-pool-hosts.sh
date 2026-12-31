@@ -413,6 +413,17 @@ EOF
   } | on "$n"
 }
 
+# What people see a pool host called: "Codecast CI 4" for codecast-ci-4, else the first number no machine has (an
+# on-demand host's "od-2" is its market, not a number of its own). Reads `cast devices --json`; prints nothing for a
+# device that already has a name, so registering again never renames it.
+shown_name() {
+  jq -r --arg dev "$1" --arg host "$2" '(if type=="array" then . else .devices end) as $all
+    | if any($all[]; .device_id==$dev and (.display_name // "")!="") then empty else
+        [$all[] | .display_name // empty | ascii_downcase] as $taken
+        | [($host | capture("-ci-(?<n>[0-9]+)$").n | tonumber), range(1; 1000)]
+        | map("Codecast CI \(.)") | map(select(ascii_downcase | IN($taken[]) | not)) | first end'
+}
+
 register() {
   local n=$1 id; id=$(field_of "$n" id)
   [ -n "$id" ] || { echo "no pool host $n" >&2; exit 1; }
@@ -428,6 +439,9 @@ register() {
   # from it (isCiReservation), so the clean below stays clean.
   local dev; dev=$(jq -r --arg id "$id" '(if type=="array" then . else .hosts end)[] | select(.id==$id) | .deviceId // empty' "$HOME/.codecast/browser/hosts.json")
   if [ -n "$dev" ]; then cast devices reserve "$dev" "ci: $REPO pool"; else echo "no device id for $id yet: reserve it with cast devices reserve <device> \"ci: $REPO pool\"" >&2; fi
+  # Once the registry entry goes (below), nothing reports the instance's AWS name, and the app would call it "Cloud Linux".
+  local shown; shown=$([ -z "$dev" ] || cast devices --json | shown_name "$dev" "$n" || true)
+  [ -z "$shown" ] || cast devices rename "$dev" "$shown" || echo "could not name $n: cast devices rename $dev \"$shown\"" >&2
   clean "$n"
   # Left in this machine's host registry, the pool host is one `cast run` and `cast check --elsewhere` pick on their
   # own, and the pool stops it when idle, so every check here waits on it (ci-4, Dec 19). The instance is untouched.

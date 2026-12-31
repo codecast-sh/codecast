@@ -288,6 +288,16 @@ export function registerDevicesCommand(program: Command): void {
     });
 
   devices
+    .command("rename <device> [name...]")
+    .description("Name one of your machines, as every screen shows it; with no name it goes back to its automatic one")
+    .action(async (needle: string, words: string[]) => {
+      const b = await backend();
+      const d = await ownDevice(b, needle);
+      const { display_name } = await b.client.mutation(b.api.deviceAppearance.renameDevice, { api_token: b.token, device_id: d.device_id, name: words.join(" ") });
+      console.log(`${fmt.success("ok")} ${deviceDisplayName(d)} is now called ${deviceDisplayName({ ...d, display_name })}`);
+    });
+
+  devices
     .command("reserve <device> <purpose...>")
     .description("Keep one of your machines for one job: automatic placement skips it, so work lands there only by name (--device, a move, a line slot)")
     .action(async (needle: string, words: string[]) => {
