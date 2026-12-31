@@ -35,6 +35,7 @@ import { shippedByOutsider } from "./lib/decisionAccess";
 import { personVerdict, cardRef, cardsOfChange, isShipAnswer, shipCards, verdictLabel } from "./lib/taskVerdicts";
 import { changeEnforced } from "./lib/changeLock";
 import { LANDING_MARK_MS, mayLand } from "./lib/changeGate";
+import { pressedSince } from "./lib/pressedChange";
 import { headOfRun, rebasePath, reviewPassed, shipCovers, showed, type RebaseLink, type Shown } from "./lib/shipCover";
 import { pullOfRun } from "./lib/codeChangePull";
 import { mints } from "./lib/codeChangeWrite";
@@ -250,7 +251,7 @@ export async function shipAsked(ctx: any, run: any, head?: string, { pull = fals
   }
   if (!asked) {
     const landing = head || headOfRun(run);
-    if (!newest) return { refused: null, shown: null };
+    if (!newest || (await pressedSince(ctx, run, newest))) return { refused: null, shown: null };
     if (!isShipAnswer(newest) && (await showed(ctx, run, newest, landing))) return { refused: `a person ${verdictWords(newest)}, which showed this commit`, shown: null };
     if (!pull) return { refused: null, shown: null };
     const passed = (landing ? reviewPassed(run, landing) : null) ?? (isShipAnswer(newest) ? await shipCovers(ctx, run, newest, false, landing) : null);
@@ -581,9 +582,10 @@ async function carriesRun(ctx: any, userId: Id<"users">, run: Doc<"workflow_runs
 
 /**
  * The last question, straight before a push (changes.md CH10, rules 8 and 9): may this commit of the run still land? A
- * yes marks the run as landing, which holds off a Drop until the station ends or the caller takes back the `mark` it was
- * given (`going` false, after a push that did not go through). A second yes while a mark stands moves it and is given
- * none: neither caller can then end the other's landing, and the mark goes with the station. Whoever may merge the run
+ * yes marks the run as landing, which holds off a Drop until the caller takes back the `mark` it was given (`going`
+ * false, after a push that did not go through), the station ends, or ten minutes pass. A mark asked for by anyone but the
+ * run's own station (`landing_carried`) outlives that station and only lapses. A second yes while a mark stands moves it
+ * and is given none: neither caller can then end the other's landing. Whoever may merge the run
  * asks it (`cast line merge`, from a ship session on whoever's account), and a batch's holder asks it for every run it
  * carries. `shown`: the rebases a yes rests on, for the caller to confirm in git before it pushes. A holder who may not
  * merge the run is told none: the run it carries confirmed them in its own checkout before it joined the line.
