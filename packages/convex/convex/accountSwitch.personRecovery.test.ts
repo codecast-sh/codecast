@@ -42,6 +42,20 @@ test("a person's recovery mode applies to every machine they run", async () => {
   ]);
 });
 
+test("each machine goes by its name on the Devices page", async () => {
+  const t = convexTest(schema, allModules);
+  const userId = await t.run(async (ctx) => {
+    const id = await ctx.db.insert("users", { name: "Ada", email: "ada@example.com" } as any);
+    const add = (device_id: string, row: object) => ctx.db.insert("devices", { user_id: id, device_id, last_seen: Date.now(), cc_accounts: { profiles: [] }, ...row } as any);
+    await add("named", { label: "macOS - MacBook-Pro-9", platform: "darwin", display_name: "Main Mac" });
+    await add("plain", { label: "macOS - MacBook-Pro-9.local", platform: "darwin" });
+    await add("cloud", { label: "Linux - ip-10-0-0-1", platform: "linux", is_remote: true, cloud_host: { managed_by: "named", instance_id: "i-1", provider: "aws", state: "running", at: 1, name: "codecast-worker-9" } });
+    return id;
+  });
+  const roster = await t.withIdentity({ subject: `${userId}|session` }).query(api.accountSwitch.listAccountProfiles, {});
+  expect(Object.fromEntries(roster!.devices.map((d) => [d.device_id, d.label]))).toEqual({ named: "Main Mac", plain: "MacBook-Pro-9", cloud: "Codecast Worker 9" });
+});
+
 test("the inbox sees a machine's waiting sessions until the queue drains", async () => {
   const t = convexTest(schema, allModules);
   const { userId, device } = await t.run(async ctx => {
