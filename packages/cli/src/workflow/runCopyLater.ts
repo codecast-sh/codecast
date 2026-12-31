@@ -1,0 +1,180 @@
+/**
+ * The second try at a run's own copy (workspace/ownCopy.ts). At a run's end one process whose open files are hidden, a
+ * test under sudo for one, keeps every copy on the machine, and such a test runs for hours (16 of 35 copies on one
+ * machine, Dec 31, ct-122920). So the run leaves a note, and the daemon's health tick tries the copy again until it
+ * goes, something found in it keeps it, or TRY_DAYS are over.
+ *
+ *   - only a run that ends writes a note, right there. A copy whose run ended before this code has none, and nothing
+ *     here looks for copies or markers: a pass reads the folder of notes alone
+ *   - a try is every check of ownCopy.ts from the start, after the server says the run is still completed
+ *   - it holds the run's own claim (runResume.ts claimRun), so no runner takes the run up meanwhile, and a second try of
+ *     another process finds it held. An acquire, a heal and a destroy meet it at the workspace's operation lock
+ *   - it runs in a process of its own: the checks take minutes, and a daemon that restarts must not cut a removal short
+ *   - the work hears one line, when the copy went or when trying ends
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { codecastPath } from "../codecastDir.js";
+import { writeFileAtomic } from "../fsAtomic.js";
+import type { CopyMarker } from "../workspace/ownCopy.js";
+import type { RunCall } from "./runChange.js";
+import { claimRun } from "./runResume.js";
+
+export const TRY_DAYS = 7;
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+
+/** The work that hears how it ended (runChange.ts sayOnRun). */
+export interface CopyAbout { changeId?: string; taskId?: string; from?: string }
+
+export interface LaterCopy {
+  run: string;
+  tree: string;
+  repo: string;
+  /** Of the marker the run's copy had then: a copy made since is another. */
+  id: string;
+  at: string;
+  about: CopyAbout;
+  /** Since when it is tried. */
+  since: number;
+  /** Not before this. */
+  next: number;
+  /** A removal began. Still set at the next try, it was cut short. */
+  began?: boolean;
+  /** All is over but this line, which the server did not take. */
+  say?: string;
+}
+
+const notesDir = () => codecastPath("run-copies-later");
+const noteFile = (run: string) => path.join(notesDir(), `${run.replace(/[^\w-]/g, "")}.json`);
+function save(note: LaterCopy): void {
+  fs.mkdirSync(notesDir(), { recursive: true, mode: 0o700 });
+  writeFileAtomic(noteFile(note.run), JSON.stringify(note), { mode: 0o600 });
+}
+function parse(text: string): LaterCopy | null {
+  try {
+    const n = JSON.parse(text) as LaterCopy;
+    return [n.run, n.tree, n.repo, n.id, n.at].every((v) => typeof v === "string" && v) && Number.isFinite(n.since) && Number.isFinite(n.next) ? n : null;
+  } catch {
+    return null;
+  }
+}
+function read(run: string): LaterCopy | null {
+  try { return parse(fs.readFileSync(noteFile(run), "utf-8")); } catch { return null; }
+}
+
+/** An hour at first, then a quarter of the time it has waited, up to six hours. */
+const nextTry = (since: number, now: number) => now + Math.min(6 * HOUR, Math.max(HOUR, (now - since) / 4));
+
+/**
+ * The run ends now and its copy is about to be tried: whatever becomes of that, the note finds it again. Returns what to
+ * call as git begins to remove. A run ends without its note as well; its copy then stays.
+ */
+export function noteLaterCopy(record: string, about: CopyAbout = {}, now = Date.now()): () => void {
+  try {
+    const { run, tree, repo, id, at } = JSON.parse(fs.readFileSync(record, "utf-8")) as CopyMarker;
+    const note: LaterCopy = { run, tree, repo, id, at, about, since: now, next: nextTry(now, now) };
+    save(note);
+    return () => save({ ...note, began: true });
+  } catch {
+    return () => {};
+  }
+}
+
+export function dropLaterCopy(run: string): void {
+  fs.rmSync(noteFile(run), { force: true });
+}
+
+type Checks = Parameters<typeof import("./runOwnCopy.js").removeRunCopy>[3];
+
+/** One try at the copy `run` left, by its note. Returns what came of it, for the daemon's log. */
+export async function tryLaterCopy(run: string, call: RunCall, opts: { now?: number; checks?: Checks } = {}): Promise<string> {
+  const now = opts.now ?? Date.now();
+  const claim = claimRun(run);
+  if ("heldBy" in claim) return `${run}: pid ${claim.heldBy} holds the run`;
+  // A resume ends a process left over from an earlier attempt (runResume.ts stopRunner), which must not cut a removal
+  // short: it finds the run held and comes again.
+  const hold = () => {};
+  process.on("SIGTERM", hold);
+  try {
+    const note = read(run);
+    if (!note) return `${run}: nothing noted`;
+    const wait = (why: string, more: Partial<LaterCopy> = {}) => {
+      save({ ...note, ...more, next: nextTry(note.since, now) });
+      return `${run}: ${why}`;
+    };
+    // First of all, so a try that dies is not made again at once.
+    wait("begun");
+    const over = now - note.since >= TRY_DAYS * DAY;
+    const end = async (text: string): Promise<string> => {
+      const { sayOnRun } = await import("./runChange.js");
+      const { changeId, taskId, from } = note.about;
+      const said = !(changeId || taskId) || (await sayOnRun(call, { runId: run, changeId, taskId }, { kind: "note", text, from }));
+      if (!said && now - note.since < 2 * TRY_DAYS * DAY) return wait(`not said yet: ${text}`, { say: text });
+      dropLaterCopy(run);
+      return `${run}: ${text}`;
+    };
+    if (note.say) return await end(note.say);
+    const stop = (why: string) => end(`The run's own copy ${note.tree} stays and is not tried again: ${why}.`);
+
+    const listed = await call("/cli/workflow-runs/list", { run_id: run, limit: 1, slim: true });
+    const status = Array.isArray(listed?.runs) ? String(listed.runs[0]?.status ?? "gone") : null;
+    if (status !== "completed") {
+      const why = status ? `the run is ${status}` : "the server did not say how the run stands";
+      return over ? await stop(why) : wait(why);
+    }
+    if (!fs.existsSync(note.tree)) {
+      if (note.began) return await end(`The run's own copy ${note.tree} is gone: its removal was cut short before it could say so.`);
+      dropLaterCopy(run);
+      return `${run}: its copy is gone already`;
+    }
+    const { removeRunCopy, runCopyRecord } = await import("./runOwnCopy.js");
+    // Asked of the main checkout: the folder the run started in may be gone.
+    const root = path.dirname(note.repo);
+    const record = runCopyRecord(root, run);
+    const marker = fs.existsSync(record) ? JSON.parse(fs.readFileSync(record, "utf-8")) as CopyMarker : null;
+    if (marker && (marker.id !== note.id || marker.at !== note.at)) {
+      dropLaterCopy(run);
+      return `${run}: its copy was made again since`;
+    }
+    const begins = () => save({ ...note, began: true, next: nextTry(note.since, now) });
+    const done = await removeRunCopy(root, run, note.tree, { secondTry: true, begins, ...opts.checks });
+    if (done?.removed) return await end(done.line);
+    if (done?.partly) return await end(done.why);
+    const why = `${done?.why ?? "its marker is gone"}${note.began ? ", and an earlier removal of it began and did not finish" : ""}`;
+    return done?.again && !over ? wait(why) : await stop(why);
+  } finally {
+    process.removeListener("SIGTERM", hold);
+    claim.release();
+  }
+}
+
+/** The runs whose note is due, longest due first. */
+export async function dueCopies(now = Date.now()): Promise<string[]> {
+  const names = await fs.promises.readdir(notesDir()).catch(() => [] as string[]);
+  const notes = await Promise.all(names.filter((n) => n.endsWith(".json")).map(async (n) => parse(await fs.promises.readFile(path.join(notesDir(), n), "utf-8").catch(() => ""))));
+  return notes.filter((n): n is LaterCopy => !!n && n.next <= now).sort((a, b) => a.next - b.next).map((n) => n.run);
+}
+
+let trying = false;
+/** The daemon's part: each due copy in turn, in a process that outlives the daemon and gives way to everything else. */
+export async function tryDueCopies(log: (line: string) => void, start: (run: string) => Promise<string> = tryInChild): Promise<void> {
+  if (trying) return;
+  trying = true;
+  try {
+    for (const run of await dueCopies()) log(`[COPY] ${await start(run).catch((err) => `${run}: ${(err as Error).message}`)}`);
+  } finally {
+    trying = false;
+  }
+}
+
+async function tryInChild(run: string): Promise<string> {
+  const [{ spawn }, { selfExecArgv }] = await Promise.all([import("../proc.js"), import("../selfExec.js")]);
+  const child = spawn("nice", ["-n", "19", ...selfExecArgv("workflow", "run-daemon", run, "--own-copy")], { detached: true, cwd: "/", stdio: ["ignore", "pipe", "ignore"], env: process.env });
+  let out = "";
+  child.stdout?.on("data", (d) => { out = (out + d).slice(-2000); });
+  return new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", (code) => resolve(out.trim().split("\n").pop() || `${run}: the try ended with ${code} and said nothing`));
+  });
+}

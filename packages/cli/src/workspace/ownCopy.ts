@@ -20,6 +20,8 @@
  *
  * Then a plain `git worktree remove`. Its branch stays. All of it, from the first look to cast's record moved aside, runs
  * under the workspace's operation lock, which an acquire, a heal and a destroy of the same name take too.
+ *
+ * A refusal says whether a later look could find otherwise (`again`), for the second try (workflow/runCopyLater.ts).
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -63,14 +65,16 @@ export interface CopyMarker extends MadeTree {
 /** Where markers lie in a repository's git folder, outside every worktree, one per run. */
 export const RUN_COPIES = path.join("codecast", "run-copies");
 
-class Stays extends Error {}
-const stays = (why: string): never => { throw new Stays(why); };
+/** Why a later look could find otherwise: a `process` hid its open files, or something `else` of the moment. Not set for what was found in the copy itself. */
+export type Again = "process" | "else";
+class Stays extends Error { constructor(why: string, readonly again?: Again) { super(why); } }
+const stays = (why: string, again?: Again): never => { throw new Stays(why, again); };
 
 function run(cmd: string, args: string[], opts: { input?: string; ok?: number[]; timeout?: number } = {}): { status: number; stdout: string; stderr: string } {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|NAMESPACE)$/.test(k)));
   const r = spawnSync(cmd, args, { cwd: "/", encoding: "utf-8", input: opts.input, timeout: opts.timeout ?? 120_000, maxBuffer: 1 << 28, env: { ...env, LC_ALL: "C", CODECAST_NO_AUTO_UPDATE: "1", GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" } });
-  if (r.error || r.status === null) return stays(`${cmd} ${args.find((a) => /^[a-z]/.test(a)) ?? ""} gave no answer`);
-  if (!(opts.ok ?? [0]).includes(r.status)) return stays(`${cmd} failed: ${r.stderr.trim().split("\n").pop()}`);
+  if (r.error || r.status === null) return stays(`${cmd} ${args.find((a) => /^[a-z]/.test(a)) ?? ""} gave no answer`, "else");
+  if (!(opts.ok ?? [0]).includes(r.status)) return stays(`${cmd} failed: ${r.stderr.trim().split("\n").pop()}`, "else");
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 const git = (at: string, ...args: string[]) => run("git", ["-C", at, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args]).stdout;
@@ -371,11 +375,11 @@ function requireNothingOpen(tree: string, passOver: (p: HiddenProcess) => boolea
       }
     };
     const links = ["cwd", "root", "exe", ...(read(() => fs.readdirSync(`${at}/fd`)) ?? []).map((fd) => `fd/${fd}`)];
-    if (links.some((l) => inside(read(() => fs.readlinkSync(`${at}/${l}`)) ?? "")) || read(() => fs.readFileSync(`${at}/maps`, "utf-8"))?.includes(`${tree}/`)) stays("a process has it open");
+    if (links.some((l) => inside(read(() => fs.readlinkSync(`${at}/${l}`)) ?? "")) || read(() => fs.readFileSync(`${at}/maps`, "utf-8"))?.includes(`${tree}/`)) stays("a process has it open", "else");
     if (!hidden) continue;
     // Everybody may read this file: "pid (name) state parent ...". Kernel threads are children of process 2.
     const stat = read(() => fs.readFileSync(`${at}/stat`, "utf-8"));
-    if (stat === null) { if (fs.existsSync(at)) stays(`process ${pid} cannot be read`); continue; }
+    if (stat === null) { if (fs.existsSync(at)) stays(`process ${pid} cannot be read`, "process"); continue; }
     const [state, parent, ...more] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
     // One that ended and waits for its parent hides its files as well, and has none. The count is of its threads, which
     // can outlive the first one.
@@ -384,16 +388,16 @@ function requireNothingOpen(tree: string, passOver: (p: HiddenProcess) => boolea
     const uid = /^Uid:\s+(\d+)/m.exec(read(() => fs.readFileSync(`${at}/status`, "utf-8")) ?? "")?.[1];
     const p = { name, parent, uid: uid ? Number(uid) : null, cgroup: read(() => fs.readFileSync(`${at}/cgroup`, "utf-8")) };
     // One that ended while it was read has nothing open.
-    if (!passOver(p) && fs.existsSync(at)) stays(`process ${pid} (${name.replace(/[^\x20-\x7e]/g, "?")}) cannot be read and is not on the list of system services`);
+    if (!passOver(p) && fs.existsSync(at)) stays(`process ${pid} (${name.replace(/[^\x20-\x7e]/g, "?")}) cannot be read and is not on the list of system services`, "process");
   }
   // A machine can hide other users' processes altogether; then the first one is missing, and what was seen is not all.
   if (!pids.includes(String(process.pid)) || !pids.includes("1")) stays("the processes of this machine cannot be read");
 }
 
-export type OwnCopyResult = { removed: true; line: string } | { removed: false; why: string; partly?: true };
+export type OwnCopyResult = { removed: true; line: string } | { removed: false; why: string; partly?: true; again?: Again };
 
 /** Removes the copy `record` marks, for the run that made it, on one of `machines`. See the top of this file for when it stays. */
-export async function removeOwnCopy(record: string, runId: string, machines: readonly string[], deps: { machine?: () => string | null; reservedFor?: (machine: string) => string | null; nothingOpen?: (tree: string) => void; passOver?: (p: HiddenProcess) => boolean } = {}): Promise<OwnCopyResult> {
+export async function removeOwnCopy(record: string, runId: string, machines: readonly string[], deps: { machine?: () => string | null; reservedFor?: (machine: string) => string | null; nothingOpen?: (tree: string) => void; passOver?: (p: HiddenProcess) => boolean; /** A second try: look at the processes before the slow look at the files as well. */ secondTry?: boolean; /** Called right before git starts to remove. */ begins?: () => void } = {}): Promise<OwnCopyResult> {
   let done: OwnCopyResult | undefined;
   try {
     const machine = (deps.machine ?? thisMachine)();
@@ -427,6 +431,8 @@ export async function removeOwnCopy(record: string, runId: string, machines: rea
         if (fs.readFileSync(record, "utf-8") !== JSON.stringify(marker)) stays("its marker changed meanwhile");
         return { admin, logs, head, stood: fs.readFileSync(path.join(admin, "logs", "HEAD"), "utf-8") };
       };
+      const nothingOpen = deps.nothingOpen ?? ((at: string) => requireNothingOpen(at, deps.passOver ?? ((p) => mayPassOver(p, os.userInfo().uid))));
+      if (deps.secondTry) nothingOpen(tree);
       const first = look();
       const { head } = first;
       requireCommitsOnGithub(marker, first.admin, head);
@@ -437,7 +443,6 @@ export async function removeOwnCopy(record: string, runId: string, machines: rea
       fs.mkdirSync(beside, { recursive: true });
       for (const log of first.logs) fs.copyFileSync(path.join(tree, log), path.join(beside, path.basename(log)));
 
-      const nothingOpen = deps.nothingOpen ?? ((at: string) => requireNothingOpen(at, deps.passOver ?? ((p) => mayPassOver(p, os.userInfo().uid))));
       nothingOpen(tree);
       requireNotReserved();
       // Again, since something that ended meanwhile may have written there: git refuses for a changed or untracked file,
@@ -449,6 +454,7 @@ export async function removeOwnCopy(record: string, runId: string, machines: rea
       nothingOpen(tree);
       // Nothing cuts this short: half a copy is worse than a slow one. git refuses with 128 before it removes anything;
       // whatever else it ends with, it had begun.
+      deps.begins?.();
       let how: string;
       try {
         const r = run("git", ["-C", repo, "-c", "core.hooksPath=/dev/null", "worktree", "remove", tree], { timeout: 0, ok: Array.from({ length: 256 }, (_, n) => n) });
@@ -469,6 +475,9 @@ export async function removeOwnCopy(record: string, runId: string, machines: rea
     }
   } catch (err) {
     // What was done stands, even where giving the lock back failed.
-    return done ?? { removed: false, why: (err as Error).message };
+    if (done) return done;
+    // What threw without being a refusal, as the lock another operation holds, is no finding about the copy.
+    const again = err instanceof Stays ? err.again : "else";
+    return { removed: false, why: (err as Error).message, ...(again ? { again } : {}) };
   }
 }

@@ -31782,6 +31782,7 @@ async function main(): Promise<void> {
     checkDiskVersionMismatch().catch(() => {});
     checkSourceChanged().catch(() => {});
     sweepHostDiskIfDue().catch(() => {});
+    import("./workflow/runCopyLater.js").then((m) => m.tryDueCopies(log)).catch(() => {});
     import("./workspace/heldRoom.js").then((m) => m.reportHeldRoom((line) => log(line, "warn"))).catch(() => {});
     ensureWatchdogSupervised().catch(() => {});
     ensureCastAlias(); // a `cast` link broken by an update cannot run the command that would repair it

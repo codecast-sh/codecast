@@ -22434,11 +22434,16 @@ workflow
   .command("run-daemon <run_id>")
   .description("Execute a workflow run from the daemon (internal)")
   .option("--automatic", "The daemon's resume of a runner that died, which nobody asked for")
-  .action(async (runId: string, cmdOpts: { automatic?: boolean }) => {
+  .option("--own-copy", "Only try again to remove the copy of the code this ended run left (runCopyLater.ts)")
+  .action(async (runId: string, cmdOpts: { automatic?: boolean; ownCopy?: boolean }) => {
     const config = readConfig();
     if (!config?.auth_token || !config?.convex_url) {
       console.error("Not authenticated. Run: cast login");
       process.exit(1);
+    }
+    if (cmdOpts.ownCopy) {
+      console.log(await (await import("./workflow/runCopyLater.js")).tryLaterCopy(runId, (route, body) => cliPost(route, body, { throwOnError: true }).catch(() => null)));
+      return;
     }
     const siteUrl = config.convex_url.replace(".cloud", ".site");
     const resp = await cliFetchRead(`${siteUrl}/cli/workflow-runs/get`, {

@@ -9,6 +9,8 @@ import { fakeGithub } from "../test-helpers/fakeGithub";
 import { acquireWorkspace } from "../workspace/lifecycle";
 import { madeTree } from "../workspace/madeTree";
 import { madeCopy, markRunCopy, mayPassOverForRun, removeRunCopy, RUN_COPY_MACHINES, runCopyRecord } from "./runOwnCopy";
+import { dueCopies, tryDueCopies, tryLaterCopy } from "./runCopyLater";
+import { liveRunnerPid } from "./runResume";
 import { releaseEndedRunTree, restoreRunTree, runOver } from "./runWorktree";
 
 setDefaultTimeout(60_000);
@@ -181,6 +183,182 @@ describe("a run's end on a held machine", () => {
     expect(fs.existsSync(runCopyRecord(repo, "run-1"))).toBe(false);
     expect(await quiet(() => restoreRunTree(repo, context()))).toBeNull();
     expect(JSON.parse(fs.readFileSync(runCopyRecord(repo, "run-1"), "utf-8"))).toMatchObject({ run: "run-1", tree });
+  });
+});
+
+/** A user that is not root sees that root's processes run, never what they have open. */
+const seesHidden = process.platform === "linux" && process.getuid?.() !== 0;
+describe.skipIf(!seesHidden)("a second try at a copy that stayed because a process could not be read", () => {
+  const HOUR = 3_600_000;
+  const context = () => ({ worktree: NAME, branch: BRANCH, run_id: "run-1" });
+  const { nothingOpen: _, ...real } = CHECKS;
+  /** This machine's own processes, with root's keeping the copy, and with them passed over. */
+  const [hidden, clear] = [{ ...real, passOver: () => false }, { ...real, passOver: () => true }];
+  let status: string | null = "completed";
+  let said: string[] = [];
+  let deaf = false;
+  beforeEach(() => { status = "completed"; said = []; deaf = false; });
+  const call = async (route: string, body: Record<string, unknown>) => {
+    if (route === "/cli/workflow-runs/list") return status === null ? null : { runs: [{ _id: body.run_id, status }] };
+    if (route !== "/cli/work/comment") throw new Error(route);
+    if (deaf) return null;
+    said.push(`${body.short_id}: ${body.text}`);
+    return {};
+  };
+  const ends = async (checks: object, over = true) => {
+    const told: string[] = [];
+    await quiet(() => releaseEndedRunTree(repo, context(), { over, tell: async (t) => void told.push(t), about: { taskId: "ct-1" }, checks }));
+    return told;
+  };
+  const again = (hours: number, checks: object = clear) => tryLaterCopy("run-1", call, { now: Date.now() + hours * HOUR, checks });
+  const due = (hours: number) => dueCopies(Date.now() + hours * HOUR);
+  const note = () => path.join(root, "home/.codecast/run-copies-later/run-1.json");
+
+  test("it goes once the process is gone, long after the run's end, and the task hears that once", async () => {
+    expect((await ends(hidden))[0]).toMatch(/cannot be read and is not on the list of system services.* It is tried again later, for 7 days\.$/);
+    expect(await due(0.5)).toEqual([]);
+    expect(await due(1.1)).toEqual(["run-1"]);
+    expect(await again(1.1, hidden)).toContain("cannot be read");
+    expect(await due(1.2)).toEqual([]);
+    expect(said).toEqual([]);
+    expect(fs.existsSync(tree)).toBe(true);
+    const head = git(tree, "rev-parse", "HEAD");
+    expect(await again(5)).toContain("Removed the run's own copy");
+    expect(fs.existsSync(tree)).toBe(false);
+    expect(git(repo, "rev-parse", BRANCH)).toBe(head);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toStartWith(`ct-1: Removed the run's own copy ${tree} at ${head}`);
+    expect(await due(1000)).toEqual([]);
+  });
+
+  test("a copy whose run ended before notes were written is never tried, though its marker is there", async () => {
+    const before = seen();
+    expect(await due(1000)).toEqual([]);
+    const started: string[] = [];
+    await tryDueCopies(() => {}, async (run) => (started.push(run), run));
+    expect(started).toEqual([]);
+    expect(await again(5)).toBe("run-1: nothing noted");
+    expect(seen()).toEqual(before);
+  });
+
+  test("a run that failed leaves no note, nor does a copy something else keeps", async () => {
+    await ends(hidden, false);
+    write(tree, "note.txt");
+    await ends(clear);
+    expect(await due(1000)).toEqual([]);
+  });
+
+  for (const [what, act, why] of [
+    ["an ignored file nobody can rebuild", () => write(tree, "recordings/a.webm"), "the first is recordings/a.webm"],
+    ["a file that is not committed", () => write(tree, "note.txt"), "it holds files that are not committed"],
+    ["a commit GitHub lacks", () => git(tree, "commit", "-q", "--allow-empty", "-m", "own"), "is not on GitHub"],
+    ["a session that worked in it", () => write(repo, `.codecast/workspaces/${NAME}/state.json`, JSON.stringify({ sessions: ["s1"] })), "a session worked in it"],
+    ["a hold on the copy", () => holds({ host: "records are kept", paths: [{ path: tree, reason: "look at it" }] }), "look at it"],
+    ["a hold on the folder above it", () => holds({ host: "records are kept", paths: [{ path: path.dirname(tree), reason: "all of them" }] }), "all of them"],
+  ] as Array<[string, () => void, string]>) {
+    test(`every check is made again: ${what} since then keeps it, and trying ends with one line`, async () => {
+      await ends(hidden);
+      act();
+      const before = seen();
+      await again(5);
+      expect(seen()).toEqual(before);
+      expect(said).toEqual([expect.stringMatching(new RegExp(`^ct-1: The run's own copy ${tree} stays and is not tried again: .*${why}`))]);
+      expect(await due(1000)).toEqual([]);
+    });
+  }
+
+  test("a machine reserved for records since then keeps it", async () => {
+    await ends(hidden);
+    await again(5, { ...clear, reservedFor: () => "records, until lifted" });
+    expect(fs.existsSync(tree)).toBe(true);
+    expect(said[0]).toContain("this machine is reserved");
+  });
+
+  test("trying ends after a week", async () => {
+    await ends(hidden);
+    await again(6 * 24, hidden);
+    expect(said).toEqual([]);
+    await again(7 * 24 + 1, hidden);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain("stays and is not tried again: process");
+    expect(await due(1000)).toEqual([]);
+    expect(fs.existsSync(tree)).toBe(true);
+  });
+
+  test("what cannot be told now is asked again: GitHub, the server, another operation on the workspace", async () => {
+    await ends(hidden);
+    const ssh = process.env.GIT_SSH_COMMAND;
+    process.env.GIT_SSH_COMMAND = "false";
+    expect(await again(2)).toContain("git failed");
+    process.env.GIT_SSH_COMMAND = ssh;
+    status = null;
+    expect(await again(9)).toContain("did not say");
+    status = "completed";
+    const { withWorkspaceOperation } = await import("../workspace/portReservations");
+    await withWorkspaceOperation(repo, NAME, async () => { expect(await again(16)).toContain("operation in progress"); });
+    expect(fs.existsSync(tree)).toBe(true);
+    expect(said).toEqual([]);
+    expect(await again(23)).toContain("Removed");
+  });
+
+  test("a run that was taken up again keeps its copy, and one a runner holds is not touched", async () => {
+    await ends(hidden);
+    status = "running";
+    expect(await again(5)).toContain("the run is running");
+    status = "completed";
+    const runner = spawn("sleep", ["60"], { stdio: "ignore" });
+    try {
+      write(path.join(root, "home/.codecast"), "workflow-runs/run-1.pid", JSON.stringify({ pid: runner.pid, at: Date.now() }));
+      expect(await again(12)).toBe(`run-1: pid ${runner.pid} holds the run`);
+    } finally { runner.kill("SIGKILL"); }
+    expect(fs.existsSync(tree)).toBe(true);
+  });
+
+  test("while it is tried the run is held, so no runner takes it up", async () => {
+    await ends(hidden);
+    let holder: number | null = null;
+    await again(5, { ...clear, reservedFor: () => { holder = liveRunnerPid("run-1"); return null; } });
+    expect(holder).toBe(process.pid as never);
+    expect(liveRunnerPid("run-1")).toBeNull();
+  });
+
+  test("a copy the run made anew is not the one that was noted", async () => {
+    await ends(hidden);
+    markRunCopy(repo, "run-1", { tree, made: { ...madeTree(tree), at: "2026-01-02T03:04:05.678Z" } });
+    expect(await again(5)).toContain("made again since");
+    expect(fs.existsSync(tree)).toBe(true);
+    expect(await due(1000)).toEqual([]);
+  });
+
+  test("a try that was cut short is met again: before the removal, in the middle of it, and after it", async () => {
+    const cut = () => { throw new Error("killed"); };
+    // Killed while its files are judged: the note was there first.
+    await quiet(() => releaseEndedRunTree(repo, context(), { over: true, about: { taskId: "ct-1" }, checks: { ...clear, reservedFor: () => { expect(fs.existsSync(note())).toBe(true); return null; }, begins: cut } }));
+    const left = { run: "run-1", tree, repo: path.join(repo, ".git"), ...madeTree(tree), at: JSON.parse(fs.readFileSync(runCopyRecord(repo, "run-1"), "utf-8")).at, about: { taskId: "ct-1" }, since: Date.now(), next: 0 };
+    fs.mkdirSync(path.dirname(note()), { recursive: true });
+    // Half of it is gone: that is no copy to judge, and it stays with why.
+    fs.writeFileSync(note(), JSON.stringify({ ...left, began: true }));
+    fs.rmSync(path.join(tree, "a.txt"));
+    await again(5);
+    expect(fs.existsSync(tree)).toBe(true);
+    expect(said).toEqual([expect.stringMatching(/not tried again: .*, and an earlier removal of it began and did not finish\.$/)]);
+    // All of it is gone, and only the line was missing.
+    said = [];
+    fs.writeFileSync(note(), JSON.stringify({ ...left, began: true }));
+    git(repo, "worktree", "remove", "--force", tree);
+    await again(5);
+    expect(said).toEqual([expect.stringMatching(/is gone: its removal was cut short/)]);
+  });
+
+  test("a line the server did not take is said later, and the copy is not judged again", async () => {
+    await ends(hidden);
+    deaf = true;
+    expect(await again(5)).toContain("not said yet");
+    expect(fs.existsSync(tree)).toBe(false);
+    deaf = false;
+    await again(12);
+    expect(said).toEqual([expect.stringContaining("Removed the run's own copy")]);
+    expect(await due(1000)).toEqual([]);
   });
 });
 

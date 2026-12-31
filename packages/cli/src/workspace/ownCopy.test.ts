@@ -131,7 +131,8 @@ async function expectStays(c: Copy, why: string | RegExp, act: () => ReturnType<
   const before = [files(c.tree), git(c.repo, "worktree", "list"), git(c.repo, "rev-parse", c.branch), fs.readFileSync(c.record, "utf-8")];
   const r = await act();
   expect(r.removed).toBe(false);
-  if (typeof why === "string") expect(r).toEqual({ removed: false, why });
+  const { again: _, ...said } = r as { again?: string };
+  if (typeof why === "string") expect(said).toEqual({ removed: false, why });
   else expect((r as { why: string }).why).toMatch(why);
   expect([files(c.tree), git(c.repo, "worktree", "list"), git(c.repo, "rev-parse", c.branch), fs.readFileSync(c.record, "utf-8")]).toEqual(before);
 }
@@ -548,6 +549,17 @@ describe.skipIf(process.platform !== "linux")("a process keeps the copy", () => 
     if (hidden) await expectStays(c, /^process \d+ \(.+\) cannot be read and is not on the list of system services$/, none);
     else expect(await none()).toMatchObject({ removed: true });
     expect(asked.length > 0).toBe(hidden);
+  });
+
+  test.skipIf(!seesAll)("only what a later look could find otherwise says so", async () => {
+    const c = setup();
+    const again = async (act: () => Promise<unknown>) => ((await act()) as { again?: string }).again;
+    const p = spawn("sleep", ["60"], { cwd: c.tree, stdio: "ignore" });
+    try { await new Promise((done) => p.once("spawn", done)); expect(await again(() => act(c))).toBe("else"); } finally { p.kill("SIGKILL"); }
+    await new Promise((done) => (p.exitCode !== null || p.signalCode ? done(0) : p.once("exit", done)));
+    if (process.getuid?.() !== 0) expect(await again(() => act(c, () => false))).toBe("process");
+    c.write("mine.txt");
+    expect(await act(c)).toEqual({ removed: false, why: "it holds files that are not committed" });
   });
 });
 

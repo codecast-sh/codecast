@@ -60,6 +60,7 @@ import { checkoutChangeOf, completeBanner, failureExcerpt, findingRoots, gateAns
 import { HAND_LIMIT_MS, HandRelay, LimitWatch, pinAnswers, SUBJECT_LIMIT_MS, takeOverIfLimited } from "./subjectLimit.js";
 import { briefLeft, keepBrief, recordBriefTree } from "./subjectBrief.js";
 import { notLiveYet, startSubjectParker, subjectOtherWork, subjectRow, subjectSettled, subjectTakenOver, SubjectTurn, type SubjectParker } from "./subjectPark.js";
+import { dropLaterCopy } from "./runCopyLater.js";
 import { freeRunPreview, releaseEndedRunTree, restoreRunTree, runOver, stopRunBrowser, usesRunTree } from "./runWorktree.js";
 
 // ─── Node handlers ────────────────────────────────────────
@@ -2350,6 +2351,8 @@ export async function runWorkflow(graph: WorkflowGraph, options: RunOptions = {}
     console.error(`${c.yellow}Run ${options.runId} is already driven by pid ${claim.heldBy} on this machine${c.reset}`);
     return "invalid";
   }
+  // The run goes on, so a try to remove its copy that its last end left for later is off (runCopyLater.ts).
+  if (claim) dropLaterCopy(options.runId!);
   // The session the change came from is parked while the run goes on without it (subjectPark.ts).
   // A checkout's change parks nobody: its subject is the session that ran it, and its writers are others' sessions.
   const subject = options.dryRun || checkoutChangeOf(initialContext["run_dir"]) ? null : subjectOf(initialContext);
@@ -2373,7 +2376,7 @@ export async function runWorkflow(graph: WorkflowGraph, options: RunOptions = {}
     claim?.release();
     // Whatever ended the run (it completed, failed, or was cancelled on the server), its
     // worktree goes once main holds all of it; its branch stays (runWorktree.ts).
-    if (ran.state && !options.dryRun) await releaseEndedRunTree(cwd, ran.state.context, { over: runOver(ran.outcome, ran.outcomes ?? {}), tell: async (text) => { if (options.taskId) await runComment(options, "note", text); } });
+    if (ran.state && !options.dryRun) await releaseEndedRunTree(cwd, ran.state.context, { over: runOver(ran.outcome, ran.outcomes ?? {}), tell: async (text) => { if (options.taskId) await runComment(options, "note", text); }, about: { changeId: options.changeId, taskId: options.taskId, from: options.runSession } });
   }
 }
 
