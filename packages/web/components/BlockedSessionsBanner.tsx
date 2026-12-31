@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useMutation } from "convex/react";
-import { AlertTriangle, ChevronRight, ShieldAlert, X } from "lucide-react";
+import { ChevronRight, ShieldAlert, X } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { actedBlockedConversations, blockedHeadlineCause, skippedBlockedWorkers } from "@codecast/convex/convex/ccAccountsShared";
 import { contextShareOf, formatShare, formatTokens, restartPlan, restartReloadsContext } from "@codecast/convex/convex/wakeCost";
@@ -14,19 +14,22 @@ import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
 import { useStoredQuery } from "../hooks/useStoredQuery";
 import { useAccountPool, useSyncAccountPool } from "../hooks/useSyncAccountPool";
 import { blockedLanes, laneTarget, loginMachine, restartBatches, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
+import { claudeMoves } from "../lib/blockedFix";
 import { reviveBlockedSessions, unlanedGroupLabel } from "../lib/blockedRevive";
 import { cleanTitle } from "../lib/conversationProcessor";
 import type { Device } from "../lib/deviceRow";
-import { freshMachineWaits, machineWaitCause, machineWaitReason } from "../lib/machineWait";
+import { freshMachineWaits, machineWaitReason } from "../lib/machineWait";
 import { accountProfilesOf } from "../lib/accountProfiles";
 import { bannerProposal, fullContexts, laneExecutor } from "../lib/needsPerson";
 import { latestSessionCommand, switchPending } from "../lib/sessionCommands";
 import { compactAge } from "../lib/threadState";
 import { getProjectName, useInboxStore, type InboxSession } from "../store/inboxStore";
 import { AuthErrorBadge } from "./AuthErrorBadge";
+import { BlockedBannerHeadline } from "./BlockedBannerHeadline";
+import { BlockedFixBar } from "./BlockedFixBar";
 import { BlockedLaneRow } from "./BlockedLaneRow";
 import { BlockedProposalCallout } from "./BlockedProposalCallout";
-import { DeviceIcon, deviceDisplayName, rosterDeviceOf } from "./DeviceBadge";
+import { rosterDeviceOf } from "./DeviceBadge";
 import { SignInCta } from "./SignInCta";
 import { CalmCheckbox, StuckMachineLaneRow } from "./StuckMachineLaneRow";
 import { Button } from "./ui/button";
@@ -46,15 +49,13 @@ export function AccountPoolFeeder() {
   return null;
 }
 
-const FALLBACK_WAIT_DEVICE: Pick<Device, "platform" | "is_remote"> = { platform: "darwin", is_remote: false };
-
 /** Unified inbox banner for sessions blocked on account limits/login/errors AND
  *  sessions waiting on a machine that is offline. What it lists by itself is
  *  only what a press ends (lib/needsPerson.ts). Snoozes for
  *  24h cross-device via separate keys (`blocked_sessions_banner` for account
  *  blocks, `machine_waits_banner` for stuck machines) so snoozing a stuck
- *  machine never hides a fresh account outage; the rail header pill brings the
- *  banner back anytime. */
+ *  machine never hides a fresh account outage. Dismiss (`blocked_banner_off`)
+ *  is for good: from then on only the rail header pill opens the banner. */
 export function BlockedSessionsBanner({
   blocked,
   waits: allWaits = [],
@@ -118,6 +119,7 @@ export function BlockedSessionsBanner({
   const clientStateInitialized = useInboxStore((st) => st.clientStateInitialized);
   const accountSnoozedTs = useInboxStore((st) => st.clientState.dismissed?.blocked_sessions_banner ?? 0);
   const waitSnoozedTs = useInboxStore((st) => st.clientState.dismissed?.machine_waits_banner ?? 0);
+  const bannerOff = useInboxStore((st) => !!st.clientState.dismissed?.blocked_banner_off);
   const updateDismissed = useInboxStore((st) => st.updateClientDismissed);
   // Which of your accounts are narrowed off which machines: a lane that waits
   // names the one that would end the wait (AccountPoolFeeder feeds it).
@@ -146,6 +148,7 @@ export function BlockedSessionsBanner({
   const proposal = hasBlocked ? bannerProposal(actedBlockedConversations(blocked, true), accountData?.devices ?? [], now) : null;
   const askPending = !!proposal && proposal.at > accountSnoozedTs;
   if (!clientStateInitialized || (!hasBlocked && !hasWaits)) return null;
+  if (bannerOff && !forced) return null;
   const accountAutoOpen = hasBlocked && (askPending || (blocked.length >= 2 && !accountSnoozed));
   const waitAutoOpen = freshWaits.length > 0;
   if (!forced && !accountAutoOpen && !waitAutoOpen) return null;
@@ -343,6 +346,11 @@ export function BlockedSessionsBanner({
     onClearForced?.();
   };
 
+  const dismissBanner = () => {
+    updateDismissed("blocked_banner_off", Date.now());
+    onClearForced?.();
+  };
+
   const handleContinue = () => {
     const store = useInboxStore.getState();
     if (chosenCompact.length) {
@@ -473,21 +481,23 @@ export function BlockedSessionsBanner({
     );
   };
 
-  const singleWait = singleMachineOnly ? waits[0] : null;
-  const singleWaitDevice = singleWait ? rosterDeviceOf(machineRoster, singleWait.deviceId) : undefined;
-  const singleWaitReason = singleWait ? machineWaitReason(singleWaitDevice) : null;
-  const singleWaitCause = singleWait && singleWaitReason ? machineWaitCause(singleWait.rows, singleWaitReason) : null;
-  const singleWaitIsLocal = !!singleWait && !!localDeviceId && singleWait.deviceId === localDeviceId;
-  const singleWaitName = singleWaitDevice ? deviceDisplayName(singleWaitDevice) : t("Machine");
-  const oldestWaitSince = hasWaits ? Math.min(...waits.map((w) => w.since)) : 0;
   const stuckReasons = new Map(
     waits.map((w) => [w.deviceId, machineWaitReason(rosterDeviceOf(machineRoster, w.deviceId))] as const),
+  );
+
+  // A spent Codex login has nothing to switch to on its machine, while Claude
+  // there may have room: Fix everything carries those sessions on with it.
+  const toClaude = claudeMoves(
+    lanes.filter((lane) => lane.state === "wait").flatMap((lane) => blocked.filter((sess) => laneOf.get(sess._id) === lane)),
+    devices,
+    (id) => rosterDeviceOf(machineRoster, id),
+    now,
   );
 
   const accountActionBar = hasBlocked && (actionLanes.length > 0 || chosenCompact.length > 0 || (safetyCount > 0 && !hasWaits)) ? (
     <div className="flex flex-wrap items-center gap-2">
       {(actionLanes.length > 0 || chosenCompact.length > 0) && (
-        <Button variant="amber" size="xs" className="shrink-0 tabular-nums" onClick={handleContinue} disabled={busy || !chosen.length} title={continueTitle}>
+        <Button variant="outline" size="xs" className="shrink-0 tabular-nums" onClick={handleContinue} disabled={busy || !chosen.length} title={continueTitle}>
           {busy
             ? (switchRow?.profile || switchRow?.email ? t("Switching…") : t("Continuing…"))
             : chosenCompact.length > 0 && !chosenContinue.length
@@ -532,59 +542,17 @@ export function BlockedSessionsBanner({
       {lanes.some((lane) => lane.state === "wait") && <AccountPoolFeeder />}
 
       <div className="flex items-start gap-1.5 bg-sol-amber/[0.06] px-2.5 py-2 dark:bg-sol-amber/[0.08]">
-        {singleWait && singleWaitReason ? (
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <DeviceIcon d={singleWaitDevice ?? FALLBACK_WAIT_DEVICE} className="h-3.5 w-3.5 shrink-0 text-sol-amber" />
-              <span className="min-w-0 truncate text-meta font-semibold text-sol-text">
-                {singleWaitName}
-                {singleWaitIsLocal && <span className="ml-1 font-normal text-mark text-sol-text-dim">{t("(here)")}</span>}
-              </span>
-            </div>
-            <div className="mt-0.5 flex items-center gap-1 pl-5 text-mark tabular-nums">
-              <span className={`font-medium ${singleWaitReason === "offline" || singleWaitReason === "unreachable" ? "text-sol-orange" : singleWaitReason === "overloaded" ? "text-sol-amber" : "text-sol-text-muted"}`}>
-                {singleWaitCause!.label}
-              </span>
-              <span className="text-sol-text-dim">·</span>
-              <span className="text-sol-text-dim">{compactAge(now - singleWait.since)}</span>
-              {singleWaitCause!.shared && <>
-                <span className="text-sol-text-dim">·</span>
-                <span className="text-sol-text-dim">
-                  {t("{count, plural, one {# waiting} other {# waiting}}", { count: singleWait.rows.length })}
-                </span>
-              </>}
-            </div>
-          </div>
-        ) : (
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-sol-amber" />
-            <span className="min-w-0 flex-1 truncate text-meta font-semibold text-sol-text">
-              {hasBlocked && hasWaits
-                ? t("{blocked} blocked · {waiting} waiting", { blocked: blocked.length, waiting: stuckTotal })
-                : hasWaits
-                  ? t("{count, plural, one {# session} other {# sessions}} waiting on {machines} machines", { count: stuckTotal, machines: waits.length })
-                  : singleUnlanedOnly
-                    ? t("1 session · {cause}", { cause: headlineOn })
-                    : t("{count} blocked on {cause}", { count: countLabelOf(blocked), cause: headlineOn })}
-            </span>
-            {!hasWaits && latestBlockAt > 0 && (
-              <span
-                className="ml-auto shrink-0 text-mark tabular-nums text-sol-text-dim whitespace-nowrap"
-                title={`${blocked.length > 1 ? t("Most recent block: ") : t("Blocked ")}${new Date(latestBlockAt).toLocaleString()}`}
-              >
-                {compactAge(Math.max(0, now - latestBlockAt))}
-              </span>
-            )}
-            {!hasBlocked && hasWaits && oldestWaitSince > 0 && (
-              <span
-                className="ml-auto shrink-0 text-mark tabular-nums text-sol-text-dim whitespace-nowrap"
-                title={t("Oldest waiting session: {time}", { time: new Date(oldestWaitSince).toLocaleString() })}
-              >
-                {compactAge(Math.max(0, now - oldestWaitSince))}
-              </span>
-            )}
-          </div>
-        )}
+        <BlockedBannerHeadline
+          blocked={blocked}
+          waits={waits}
+          now={now}
+          localDeviceId={localDeviceId}
+          singleWait={singleMachineOnly ? waits[0] : null}
+          singleUnlanedOnly={singleUnlanedOnly}
+          countLabel={countLabelOf(blocked)}
+          cause={headlineOn}
+          latestBlockAt={latestBlockAt}
+        />
         <button
           type="button"
           onClick={closeBanner}
@@ -595,6 +563,21 @@ export function BlockedSessionsBanner({
           {t("Snooze")}
         </button>
       </div>
+
+      <BlockedFixBar
+        continues={chosenContinue.length}
+        compacts={chosenCompact.length}
+        accounts={batches.flatMap(({ target }) => (target ? [target.email ?? target.name] : []))}
+        onContinue={handleContinue}
+        toClaude={toClaude}
+        waits={waits}
+        stuckReasons={stuckReasons}
+        total={blocked.length + stuckTotal}
+        busy={busy}
+        off={bannerOff}
+        onDismiss={dismissBanner}
+        onShowAgain={() => updateDismissed("blocked_banner_off", 0)}
+      />
 
       {proposal && (
         <BlockedProposalCallout
