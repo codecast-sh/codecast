@@ -109,6 +109,7 @@ import { UNREADABLE_SCREEN_HOLD_REASON } from "@codecast/shared/contracts/delive
 import { deviceId, deviceLabel, isRemoteDevice, recordRemoteLaunch, stableHostnameAsync } from "./remote/device.js";
 import { markOwnClone, unvouchedClone } from "./ownFolder.js";
 import { UNSAFE_PATH_RE, cloneDestination, creatableStartFolder, excludedFolderStartError, missingFolderError, missingResumeFolderError, noLocalCheckoutBannerActionable, noLocalCheckoutError, placeFreshDeliverySession, type ConversationProjectInfo } from "./resumePlacement.js";
+import { ResumeAttempts } from "./workflow/resumeAttempts.js";
 import { clearWayForAttempt, closeDeadRunPanes, currentRunnerPid, findRunWindow, paneReplaceable, readRunnerExit, restartsForNewerFlow, runAttempt, runPaneName, startRunPane } from "./workflow/runResume.js";
 import { liveRunIdsOf, type LiveRunsOnDevice } from "./workflow/liveRuns.js";
 import {
@@ -2012,9 +2013,9 @@ async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: strin
 // A run outlives its runner (workflow/runResume.ts): the live runs this
 // machine drove whose runner is gone (a reboot, a crash, a closed pane) or
 // left over from an attempt that ended continue where they stand. At most three
-// resumes a run in six hours, so a runner that dies on start is not restarted forever.
+// resumes a run in six hours (workflow/resumeAttempts.ts), so a runner that dies on start is not restarted forever.
 const WORKFLOW_RESUME_TICK_MS = 2 * 60_000;
-const workflowResumes = new Map<string, number[]>();
+const workflowResumes = new ResumeAttempts(log);
 const runnerRestarts = new Map<string, number>();
 async function fetchLiveRunsOnDevice(): Promise<LiveRunsOnDevice | null> {
   const siteUrl = getSiteUrl();
@@ -2049,8 +2050,8 @@ async function resumeOrphanedWorkflowRuns(): Promise<void> {
   const now = Date.now();
   for (const run of data?.runs ?? []) {
     const pid = currentRunnerPid(run.run_id, run.attempt);
-    const resumes = (workflowResumes.get(run.run_id) ?? []).filter((t) => now - t < 6 * 60 * 60_000);
-    if (pid && restartsForNewerFlow(run, runnerRestarts.get(run.run_id), resumes.length < 3)) {
+    const mayResume = workflowResumes.allowed(run.run_id, now);
+    if (pid && restartsForNewerFlow(run, runnerRestarts.get(run.run_id), mayResume)) {
       // SIGTERM is the machine going away under the runner: the run stays live, and the next pass resumes it here.
       runnerRestarts.set(run.run_id, run.restart_at!);
       log(`[WORKFLOW] ${run.run_id} moved onto newer flow versions while waiting at ${run.current_node_id ?? "a gate"}; restarting its runner on them`);
@@ -2063,8 +2064,8 @@ async function resumeOrphanedWorkflowRuns(): Promise<void> {
     }
     // A runner launched a moment ago has not claimed the run yet.
     if (now - run.updated_at < WORKFLOW_RESUME_TICK_MS) continue;
-    if (resumes.length >= 3) continue;
-    workflowResumes.set(run.run_id, [...resumes, now]);
+    if (!mayResume) continue;
+    await workflowResumes.count(run.run_id, now);
     log(`[WORKFLOW] ${run.run_id} has no runner here; resuming it at ${run.current_node_id ?? "its start"}`);
     const started = await launchWorkflowRun(siteUrl, token, run.run_id, { automatic: true });
     if ("error" in started) log(`[WORKFLOW] resume of ${run.run_id} failed: ${started.error}`);

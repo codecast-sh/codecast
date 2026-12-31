@@ -8,7 +8,7 @@
  *
  * `hold` is the never-touch list. A path covers the tree or folder it names, everything under it, and every folder it
  * stands in (removing that would remove it too); `host` covers the machine, its logs, run folders and session files
- * included (recordHold.ts). It wins over every way codecast removes a worktree, a clean one and a forced
+ * included (recordHold.ts), and the program file an update replaces (updateKeep.ts). It wins over every way codecast removes a worktree, a clean one and a forced
  * `cast ws destroy` included: each asks here before it changes anything, and the rename into the trash and the trash's
  * delete ask again (trash.ts).
  *
