@@ -8,6 +8,7 @@
 // PURE isomorphic code, like inboxProjection.ts.
 import { ACTIVE_AGENT_STATUSES, DORMANT_CLAIM_TTL_MS } from "./agentStatus";
 import { isHostedAgentType } from "./agentClients";
+import { isTerminalHold } from "./deliveryHoldWords";
 
 /** A session waiting on something nothing serves: active, no live daemon,
  *  and a trailing user turn or queued input gone quiet. A hosted conversation
@@ -121,6 +122,15 @@ export function queueWaitSince(row: QueueWaitRow): number | null {
 const closedItsTurn = (row: MachineWaitRow): boolean =>
   row.thread_state_status != null && row.thread_state_status !== "working" &&
   row.last_turn_at != null && (row.thread_state_at ?? 0) >= row.last_turn_at;
+
+/** When a message the terminal has not taken stops being on its way: the hold
+ *  has lasted MACHINE_WAIT_SHOWN_MS since the session was last served. Null for
+ *  any other hold, or none. Two sessions sat a night under Working behind one,
+ *  until someone restarted them (jx78kyqv, jx794f6w, 2026-12-30). */
+export function terminalHoldStallsAt(row: MachineWaitRow): number | null {
+  if (!row.has_pending_messages || row.pending_since == null || !isTerminalHold(row.pending_hold_reason)) return null;
+  return Math.max(row.pending_since, row.thread_state_at ?? 0, row.last_turn_at ?? 0) + MACHINE_WAIT_SHOWN_MS;
+}
 
 export type MachineWait<Row> = {
   deviceId: string;

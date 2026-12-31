@@ -9,6 +9,8 @@ import { deviceDisplayName, describeHold } from '@codecast/shared/contracts';
 import { holdAction } from '@codecast/web/lib/holdFix';
 import { compactAge } from '@codecast/web/lib/threadState';
 import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
+import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
+import { sendIsHeld } from '@codecast/web/store/inboxOverlays';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import type { Device } from '@/components/DevicesSection';
 
@@ -31,7 +33,9 @@ export function HeldSendRow({ conversationId, reason, showToast }: { conversatio
   const agentType = useInboxStore((s) => (s.sessions[conversationId] ?? s.conversations[conversationId])?.agent_type);
   // A machine that has since gone offline is the nearer cause.
   const offline = machineOfflineLine(device);
-  const hold = describeHold(reason);
+  const now = useCoarseNow(30_000);
+  const stalled = useInboxStore((s) => sendIsHeld(s.sessions[conversationId], now));
+  const hold = describeHold(reason, stalled);
   // Machine settings are the web's; the phone names the cause and leaves that fix to the computer.
   const action = offline || hold.fix === 'machine' ? null : holdAction(hold.fix, { _id: conversationId, agent_type: agentType }, device);
   const label = offline ?? (hold.onMachine && device ? `${hold.label} on ${deviceDisplayName(device)}` : hold.label);

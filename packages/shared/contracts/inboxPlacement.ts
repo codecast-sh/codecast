@@ -18,7 +18,7 @@ import { isLoopFresh, LOOP_OVERDUE_GRACE_MS } from "./loopState";
 import { openTasksVouchForWaiting } from "./openTasks";
 import { isHostedAgentType } from "./agentClients";
 import { isClosedRow, isFireAndForgetHidden, type FireAndForgetRow } from "./closedSession";
-import { machineWaitEnds, RECORDS_KEPT_NOTE, rowMachineWaitHeld, type MachineWaitRow } from "./machineWait";
+import { machineWaitEnds, RECORDS_KEPT_NOTE, rowMachineWaitHeld, terminalHoldStallsAt, type MachineWaitRow } from "./machineWait";
 import {
   agentAnswersRow,
   childProducingAt,
@@ -78,6 +78,8 @@ export function rowLiveDeadlines(row: LiveFactsRow): Array<number | null> {
     u + PARKED_WAKE_TTL_MS,
     // A pin outliving its hold over a machine that does not serve it (rowMachineWaitHeld).
     machineWaitEnds(row),
+    // A message its terminal has not taken becoming the person's (sendHeldReason).
+    terminalHoldStallsAt(row),
     // A stop no recovery pass came back to (rowRecoveryWaits).
     row.recovery_until ?? null,
   ];
@@ -233,10 +235,16 @@ export function rowRecoveryWaits(row: StoppedRow, epoch: number): boolean {
 // (convex/workQueue.ts). Only the wake inputs read it.
 export type QueueRow = { start_queue_key?: number | null };
 
-/** Why the row's queued message waits on a screen only the person can clear, or
- *  null. A running turn outranks it: the screen the hold read has moved on. */
-export function sendHeldReason(row: Pick<MachineWaitRow, "has_pending_messages" | "send_held">, trustedStatus: string | null | undefined): string | null {
-  if (!row.has_pending_messages || !row.send_held) return null;
+/** Why the row's queued message waits on the person, or null: a screen only
+ *  they can clear, or a settled agent whose terminal has not taken it for so
+ *  long that only a restart will (terminalHoldStallsAt). A running turn outranks
+ *  both: the screen the hold read has moved on. */
+export function sendHeldReason(row: MachineWaitRow, trustedStatus: string | null | undefined, epoch: number): string | null {
+  if (!row.has_pending_messages) return null;
+  if (!row.send_held) {
+    const settled = trustedStatus === "idle" || trustedStatus === "done" || trustedStatus === "dormant";
+    return settled && epoch >= (terminalHoldStallsAt(row) ?? Infinity) ? row.pending_hold_reason! : null;
+  }
   return trustedStatus === "working" || trustedStatus === "thinking" || trustedStatus === "compacting" ? null : row.send_held;
 }
 
@@ -313,7 +321,7 @@ export function rowWakeInputs(
     // Waiting in the work queue: no process yet, and the queue's drain starts it.
     startQueued: row.start_queue_key != null,
     machineWaitHeld: rowMachineWaitHeld(row, pinPredatesTurn, epoch),
-    sendHeld: sendHeldReason(row, status.trusted) !== null,
+    sendHeld: sendHeldReason(row, status.trusted, epoch) !== null,
   };
 }
 

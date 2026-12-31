@@ -10715,7 +10715,7 @@ export const PLACEMENT_LIVENESS_FIELDS = [
 // places from the doc and the web from the row, so a field one projection
 // leaves out files the same session two ways.
 export const PLACEMENT_ROW_FIELDS = [
-  "thread_state_status", "thread_state_at", "last_turn_at", "pin_predates_user_message", "parked_wake_kind", "armed_trigger_kind", "pending_since", "person_waiting_since", "send_held",
+  "thread_state_status", "thread_state_at", "last_turn_at", "pin_predates_user_message", "parked_wake_kind", "armed_trigger_kind", "pending_since", "person_waiting_since", "send_held", "pending_hold_reason",
   "loop_state", "settle_verdict", "owner_told", "last_turn_origin", "pending_api_error", "recovery_until", "session_error", "agent_type",
   "inbox_killed_at", "inbox_snoozed_until", "inbox_dismissed_at", "inbox_stashed_at", "inbox_pinned_at", "inbox_rest", "inbox_rest_at", "inbox_closed_at", "inbox_stash_hidden",
 ] as const;
