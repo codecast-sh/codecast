@@ -3,10 +3,12 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
-import { canAccessConversation, canAccessTask } from "./access";
+import { repositoryKeyOfRemote } from "@codecast/shared/contracts";
+import { canAccessTask } from "./access";
 import { carrierFor } from "./changeCarrier";
 import { changeEntity, changeWords } from "./changeNotice";
 import { canReadChange, changeOpen, type CodeChange } from "./codeChangeRead";
+import { normalizeRepository } from "./gitRefs";
 import { runWorkflowOf } from "./runGraph";
 
 type Ctx = { db: any };
@@ -77,9 +79,28 @@ export async function recordsBefore(ctx: Ctx, run: Run): Promise<Run[]> {
   return (await runsOfWork(ctx, { task_id: run.task_id })).filter((r) => r.owed && !r.change_id && r.created_at < run.created_at);
 }
 
+type Place = { created_from_conversation?: Id<"conversations">; project_path?: string; git_remote_url?: string };
+/**
+ * Where a session of this person's works on the change: where its writer did, when that was their own session in its
+ * repository, else the checkout of it on the machine of theirs seen last. Without either the session would open in
+ * whatever folder its team has first, which can be another repository.
+ */
+async function placeFor(ctx: Ctx, userId: Id<"users">, change: CodeChange): Promise<Place> {
+  const holds = (remote: string | null | undefined): boolean => {
+    const key = repositoryKeyOfRemote(remote);
+    return !!key && normalizeRepository(key) === change.repository;
+  };
+  const writer: Doc<"conversations"> | null = change.writer_conversation_id ? await ctx.db.get(change.writer_conversation_id) : null;
+  if (writer?.project_path && writer.user_id === userId && (!change.repository || holds(writer.git_remote_url))) return { created_from_conversation: writer._id, project_path: writer.project_path };
+  if (!change.repository) return {};
+  const devices: Doc<"devices">[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  const [at] = devices.sort((a, b) => b.last_seen - a.last_seen).flatMap((d) => (d.git_plane ?? []).filter((g) => holds(g.origin)));
+  return at ? { project_path: at.root, git_remote_url: at.origin } : {};
+}
+
 /**
  * The task a session that takes the work over is started on, or null when this person may not work on it. A change with
- * no open task they may work on rides on a carrier, which opens where its writer worked.
+ * no open task they may work on rides on a carrier, which opens in a checkout of the change's repository.
  */
 export async function takeoverTask(ctx: Ctx, userId: Id<"users">, work: OwedWork, mayLaunch: (task: Task) => Promise<boolean>, now: number): Promise<(() => Promise<Task>) | null> {
   const { change, task } = work;
@@ -87,7 +108,6 @@ export async function takeoverTask(ctx: Ctx, userId: Id<"users">, work: OwedWork
   if (!change || !(await canReadChange(ctx, userId, change))) return null;
   return async () => {
     const carrier = await carrierFor(ctx, change, now);
-    const from: Doc<"conversations"> | null = change.writer_conversation_id ? await ctx.db.get(change.writer_conversation_id) : null;
-    return { ...carrier, title: change.title, ...(from && (await canAccessConversation(ctx, userId, from as any)) ? { created_from_conversation: from._id, project_path: from.project_path } : {}) };
+    return { ...carrier, title: change.title, ...(await placeFor(ctx, userId, change)) };
   };
 }
