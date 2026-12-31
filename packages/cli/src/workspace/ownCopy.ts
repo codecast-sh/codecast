@@ -7,8 +7,9 @@
  *     itself: this is an exception to a hold on the whole machine only
  *   - the marker written when the copy was made names this run, this folder and this very checkout
  *   - git has no change and no untracked file there, and every file it ignores is known to be rebuildable (packages as
- *     the setup left them, and what a build writes) or is the same in the main checkout itself, as the env files cast
- *     copied in are. Whatever was written among the packages later is not. Recordings, results, dumps and whatever kind
+ *     a setup of cast's left them, and what a build writes), is the same in the main checkout itself, as the env files
+ *     cast copied in are, or is the same as a file in a commit the copy stood on. Whatever else was written among the
+ *     packages later is not. Recordings, results, dumps and whatever kind
  *     of file comes next are not either. The setup log cast wrote there is copied beside the marker first
  *   - git hides nothing there but files its sparse-checkout leaves out one by one, and those are not on disk
  *   - each commit the copy ever stood on is on GitHub, asked now; a local branch is not enough. No stash was made there
@@ -47,6 +48,7 @@ const BUILT_FILES = /\.(bun-build|tsbuildinfo)$/;
 /** What a build writes into its folder. A person's report or result can be JSON, a page or a picture, so those are not here. */
 const BUILT_IN_DIR = /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|map|css|wasm|ico|woff2?|ttf|tsbuildinfo)$|^(package|manifest)\.json$/;
 const SETUP_LOGS = ".codecast/logs/";
+const SETUP_LOG = /^setup-(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-(\d{3})Z\.log$/;
 
 export interface CopyMarker extends MadeTree {
   run: string;
@@ -133,11 +135,24 @@ function alsoInMain(tree: string, main: string, rel: string): boolean {
   return fs.readFileSync(a).equals(fs.readFileSync(b));
 }
 
+/** When cast set the copy up, first and again (setup.ts): from the time in a log's name to its last line. One that failed or was cut short says no end. */
+function setupTimes(tree: string): Array<[number, number]> {
+  const dir = path.join(tree, SETUP_LOGS);
+  return (fs.existsSync(dir) ? fs.readdirSync(dir) : []).flatMap((name): Array<[number, number]> => {
+    const at = SETUP_LOG.exec(name);
+    if (!at || !fs.lstatSync(path.join(dir, name)).isFile()) return [];
+    const text = fs.readFileSync(path.join(dir, name), "utf-8");
+    if (!text.startsWith("=== workspace setup @ ") || !text.endsWith("\n=== setup complete ===\n")) return [];
+    return [[Date.parse(`${at[1]}:${at[2]}:${at[3]}.${at[4]}Z`), fs.statSync(path.join(dir, name)).mtimeMs]];
+  });
+}
+
 /**
  * What came or changed after `since`, when the copy's setup was done. The inode's own time tells, which nobody can set
  * back. An install links its files out of its cache, and another install doing the same moves that time too, so a file
  * with a link outside the copy is passed over: its bytes are there as well. A folder moved in keeps the old time on
  * every file in it and has a new one itself, so a folder counts where nothing in it explains its own change.
+ * A setup can run again, after a rebase for one: what changed while it ran is its own, as a patch it puts on a package.
  */
 function writtenLater(tree: string, since: string): string[] {
   if (!Number.isFinite(Date.parse(since))) stays("its marker says no time");
@@ -148,7 +163,32 @@ function writtenLater(tree: string, since: string): string[] {
   const files = all.filter(({ st }) => st.isFile() && here.get(st.ino)! >= st.nlink).map(({ at }) => at);
   const folders = all.filter(({ st }) => st.isDirectory()).map(({ at }) => at);
   const explained = new Set([...files, ...folders].map((at) => path.dirname(at)));
-  return [...files, ...folders.filter((at) => !explained.has(at))].sort().map((at) => path.relative(tree, at));
+  const setups = setupTimes(tree);
+  const times = new Map(all.map(({ at, st }) => [at, st.ctimeMs]));
+  const bySetup = (at: string) => setups.some(([from, to]) => times.get(at)! >= from && times.get(at)! <= to);
+  return [...files, ...folders.filter((at) => !explained.has(at))].filter((at) => !bySetup(at)).sort().map((at) => path.relative(tree, at));
+}
+
+/** Every commit the copy ever stood on, by its own HEAD log. */
+function stoodOn(admin: string, head: string): Set<string> {
+  const log = lines(fs.readFileSync(path.join(admin, "logs", "HEAD"), "utf-8")).flatMap((l) => l.split(" ", 2));
+  const stood = new Set([head, ...log].filter((c) => !/^0+$/.test(c)));
+  if ([...stood].some((c) => !SHA.test(c))) stays("git's record of its commits cannot be read");
+  return stood;
+}
+
+/**
+ * Those of `rels` whose bytes no commit in `stood` has. An install links the repository's own packages from its source,
+ * and a rebase or an edit there moves the time of the file both names share.
+ */
+function notCommitted(tree: string, rels: string[], stood: Set<string>): string[] {
+  const files = rels.filter((rel) => !rel.includes("\n") && fs.lstatSync(path.join(tree, rel)).isFile());
+  if (!files.length) return rels;
+  const ids = lines(run("git", ["-C", tree, "hash-object", "--no-filters", "--stdin-paths"], { input: `${files.map((rel) => path.join(tree, rel)).join("\n")}\n` }).stdout);
+  if (ids.length !== files.length) return rels;
+  const blobs = new Set([...stood].flatMap((c) => git(tree, "ls-tree", "-r", "-z", c).split("\0").map((l) => l.split(/[ \t]/, 3)[2])));
+  const known = new Set(files.filter((_, n) => blobs.has(ids[n])));
+  return rels.filter((rel) => !known.has(rel));
 }
 
 /**
@@ -170,8 +210,8 @@ function requireNothingHidden(tree: string, admin: string): void {
   if (left.some((rel) => fs.lstatSync(path.join(tree, rel), { throwIfNoEntry: false }))) stays("a file git leaves out is there all the same");
 }
 
-/** Returns the setup logs, the one thing besides packages and build output that may be there; `main` holds what may be there as a copy. */
-function requireNothingWritten(tree: string, main: string, since: string): string[] {
+/** Returns the setup logs, the one thing besides packages and build output that may be there; `main` and the commits it `stood` on hold what may be there as a copy. */
+function requireNothingWritten(tree: string, main: string, since: string, stood: Set<string>): string[] {
   // git says no more than the folder's name for a repository that somebody made in an ignored one.
   if (run("find", [tree, "-mindepth", "2", "-name", ".git", "-print", "-quit"]).stdout) stays("another repository lies in it");
   const logs: string[] = [];
@@ -204,16 +244,14 @@ function requireNothingWritten(tree: string, main: string, since: string): strin
     else if (isDir) unknown.push(...all(rel));
     else if (!BUILT_FILES.test(name)) unknown.push(rel);
   }
-  const only = unknown.filter((rel) => !alsoInMain(tree, main, rel));
+  const only = notCommitted(tree, unknown.filter((rel) => !alsoInMain(tree, main, rel)), stood);
   if (only.length) stays(`it holds ${only.length} ignored ${only.length === 1 ? "file" : "files"} not known to be rebuildable, the first is ${only[0]}`);
   return logs;
 }
 
 /** Every commit the copy ever stood on is on GitHub, and no stash was made on one. */
 function requireCommitsOnGithub(marker: CopyMarker, admin: string, head: string): void {
-  const reflog = (file: string) => lines(fs.readFileSync(file, "utf-8")).flatMap((l) => l.split(" ", 2));
-  const stood = new Set([head, ...reflog(path.join(admin, "logs", "HEAD"))].filter((c) => !/^0+$/.test(c)));
-  if ([...stood].some((c) => !SHA.test(c))) stays("git's record of its commits cannot be read");
+  const stood = stoodOn(admin, head);
   // A stash's first parent is the commit it was made on.
   if (run("git", ["-C", marker.repo, "rev-parse", "--verify", "-q", "refs/stash"], { ok: [0, 1] }).stdout.trim()) {
     if (lines(git(marker.repo, "log", "-g", "--format=%P", "refs/stash", "--")).some((parents) => stood.has(parents.split(" ")[0]))) stays("a stash was made on a commit it stood on");
@@ -303,9 +341,12 @@ export async function removeOwnCopy(record: string, runId: string, machines: rea
     const marker = readMarker(record);
     const { tree, repo } = marker;
     const [root, name] = [path.dirname(repo), path.basename(tree)];
-    if (tree !== path.join(root, WORKTREES_DIR, name)) stays("it is not where cast keeps its worktrees");
+    // A run started from a worktree keeps its copy under that one.
+    const under = path.dirname(path.dirname(path.dirname(tree)));
+    if (tree !== path.join(under, WORKTREES_DIR, name)) stays("it is not where cast keeps its worktrees");
+    if (under !== root && (line(under, "rev-parse", "--show-toplevel") !== under || line(under, "rev-parse", "--path-format=absolute", "--git-common-dir") !== repo)) stays("it is not where cast keeps its worktrees");
     // Refused while another operation on this workspace runs; then the copy stays.
-    return await withWorkspaceOperation(root, name, async () => (done = remove()));
+    return await withWorkspaceOperation(under, name, async () => (done = remove()));
 
     function remove(): OwnCopyResult {
       // Everything but the open files, and what of it must be the same at the end.
@@ -315,9 +356,10 @@ export async function removeOwnCopy(record: string, runId: string, machines: rea
         if (held) stays(held);
         requireNoSession(tree);
         requireNothingHidden(tree, admin);
-        const logs = requireNothingWritten(tree, root, marker.at);
+        const head = line(tree, "rev-parse", "--verify", "HEAD^{commit}");
+        const logs = requireNothingWritten(tree, root, marker.at, stoodOn(admin, head));
         if (fs.readFileSync(record, "utf-8") !== JSON.stringify(marker)) stays("its marker changed meanwhile");
-        return { admin, logs, head: line(tree, "rev-parse", "--verify", "HEAD^{commit}"), stood: fs.readFileSync(path.join(admin, "logs", "HEAD"), "utf-8") };
+        return { admin, logs, head, stood: fs.readFileSync(path.join(admin, "logs", "HEAD"), "utf-8") };
       };
       const first = look();
       const { head } = first;
