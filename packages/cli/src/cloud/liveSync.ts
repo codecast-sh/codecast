@@ -27,6 +27,7 @@
  * stops the sync and says where it is, instead of travelling.
  */
 
+import { hooklessAdd, writeNewTreeStarters } from "../workspace/starter.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -296,7 +297,10 @@ export async function resolveConflicts(dir: string, state: SyncState, host: Host
 export async function ensureSyncCopy(repoRoot: string, name: string): Promise<{ dir: string; made: boolean }> {
   const dir = path.join(repoRoot, ".codecast", "worktrees", name);
   const made = !fs.existsSync(path.join(dir, ".git"));
-  if (made) await git(repoRoot, ["worktree", "add", "--detach", dir, "HEAD"]);
+  if (made) {
+    await git(repoRoot, [...hooklessAdd(repoRoot), "worktree", "add", "--detach", dir, "HEAD"]);
+    writeNewTreeStarters(dir, repoRoot);
+  }
   return { dir, made };
 }
 

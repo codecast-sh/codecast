@@ -34,6 +34,7 @@ const WAYS: Record<string, { uses?: string; why: string }> = {
   "workspace/agentFiles.ts": { why: "lists the agent files of a worktree, copies none" },
   "workspace/repairCopyList.ts": { why: "reads the list for a repair, which copies through copy.ts" },
   "workspace/resolver.ts": { why: "merges the list" },
+  "workspace/starter.ts": { why: "takes the starter paths out of the list; what it writes is a tracked file" },
   "cloud/cli.ts": { why: "cast cloud seed prints what a start would carry" },
   "cloud/env/inventory.ts": { why: "counts what a start would carry" },
   "cloud/mirror/discovery.ts": { why: "reads the files the mirror and a cloud start then trim" },

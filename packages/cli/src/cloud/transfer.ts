@@ -6,6 +6,7 @@ import { gitSshUrl, HOST_EXCLUDES, remoteHome, shq, sshBase, sshDestination, ssh
 import { hostProbeOrigin } from "./hostGit.js";
 import { MANIFEST_REL_PATH } from "../workspace/resolver.js";
 import { collectCopyFiles, manifestCopyEntries, namedCopyEntries, sourceStat, validateRelativePath } from "../workspace/copyFiles.js";
+import { STARTER_SOURCE_REF_PREFIX, starterSourceCommit, startersAtHand } from "../workspace/starter.js";
 import { buildMirrorBundle } from "./mirror/bundle.js";
 import { kindForPath, transformForHost } from "./mirror/transform.js";
 import { collectProjectContext } from "./mirror/discovery.js";
@@ -332,7 +333,10 @@ export function pushLaptopSeed(host: RemoteHost, seedCwd: string, repoPath: stri
   absoluteRemotePath(repoPath);
   const ref = cloudSeedRef(name);
   if (!seed.snapshot || !SHA_RE.test(seed.snapshot)) throw new Error("seed has no snapshot to push");
-  checked(spawnSync("git", ["-C", seedCwd, ...GIT_PUSH, "-q", "--force", "--", gitSshUrl(host, repoPath), `${seed.snapshot}:${ref}`], {
+  // The laptop's [setup.starter] sources travel beside the seed as objects: the host's own checkout may be older.
+  const starterCommit = starterSourceCommit(seedCwd, startersAtHand([seedCwd]));
+  const starterRef = starterCommit ? [`${starterCommit}:${STARTER_SOURCE_REF_PREFIX}/${name}`] : [];
+  checked(spawnSync("git", ["-C", seedCwd, ...GIT_PUSH, "-q", "--force", "--", gitSshUrl(host, repoPath), `${seed.snapshot}:${ref}`, ...starterRef], {
     encoding: "utf-8", stdio: "pipe", timeout: 300_000,
     env: { ...process.env, GIT_SSH_COMMAND: sshShell(sshBase(host)) },
   }), `push laptop seed for ${name} to cloud checkout`);
@@ -343,7 +347,7 @@ export function pushLaptopSeed(host: RemoteHost, seedCwd: string, repoPath: stri
 export function dropLaptopSeed(host: RemoteHost, repoPath: string, name: string): void {
   try {
     const ref = cloudSeedRef(name);
-    remote(host, `cd ${shq(repoPath)} && git update-ref -d ${shq(ref)}`);
+    remote(host, `cd ${shq(repoPath)} && git update-ref -d ${shq(ref)}; git update-ref -d ${shq(`${STARTER_SOURCE_REF_PREFIX}/${name}`)} 2>/dev/null || true`);
   } catch { /* best effort */ }
 }
 
@@ -485,6 +489,16 @@ process.stdout.write("reserved");
 }
 `;
 
+/** Names what a cloud start leaves here, and, when some of it only stays for want of a copy line, how to send it. */
+export function reportCloudLeft(root: string, left: string[], warn?: (m: string) => void): void {
+  reportLeft(left, warn);
+  // With the root, the repository's [setup.starter] paths count as files that stay: a copy line would never send them.
+  const names = leaveBehindNames(undefined, root);
+  if (left.some((f) => !isLeftBehind(root, path.relative(root, f), names))) {
+    (warn ?? ((m: string) => console.error(`  ${m}`)))("credential files stay unless the project names them: add one to copy under [setup] in .codecast/workspace.toml to send it");
+  }
+}
+
 export function stageCloudInputs(
   host: RemoteHost,
   localGitRoot: string,
@@ -500,11 +514,7 @@ export function stageCloudInputs(
   // A start that moved to another machine than the one asked for takes only the credential files the project names.
   const { files, stays } = cloudCopyPlan(root, opts.seed?.skipped, { namedOnly: opts.moved });
   const left = stays.filter((s) => s.reason === "credential").map((s) => path.join(root, s.path));
-  reportLeft(left, opts.warn);
-  const names = leaveBehindNames();
-  if (left.some((f) => !isLeftBehind(root, path.relative(root, f), names))) {
-    (opts.warn ?? ((m: string) => console.error(`  ${m}`)))("credential files stay unless the project names them: add one to copy under [setup] in .codecast/workspace.toml to send it");
-  }
+  reportCloudLeft(root, left, opts.warn);
   const inputRoot = path.posix.join(repoPath, ".codecast/workspaces", name, "inputs");
   // `reuse`: an existing state dir of that name keeps its record and only
   // has its inputs snapshot recreated (the shared-checkout record); a

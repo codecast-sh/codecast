@@ -24,6 +24,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { HeldBack, leftOutNames, trimmedCopy } from "./leftOut.js";
+import { starterFilter, startersAtHand } from "./starter.js";
 import type { WorkspaceManifest } from "./types.js";
 
 export interface CopyOptions {
@@ -52,6 +53,8 @@ export interface CopyResult {
   skippedExisting: string[];
   /** Files not copied for the project's leave-out list, each with why. */
   held: HeldBack[];
+  /** Starter paths, or links leading to one: never copied ([setup.starter], starter.ts). */
+  skippedStarter: string[];
 }
 
 /** Copy files declared in manifest.setup.copy from one worktree to another. */
@@ -67,12 +70,27 @@ export function copyFiles(
     skippedMissing: [],
     skippedExisting: [],
     held: [],
+    skippedStarter: [],
   };
+  if (!manifest.setup.copy.length) return result;
+  // Applied again here, whatever list the manifest carries (a record saved before the table existed included):
+  // a starter path any manifest at hand names is never copied, nor a link that leads to one's file.
+  const isStarter = starterFilter(fromRoot, startersAtHand([fromRoot, toWorktree], [manifest]));
+  const keep = isStarter && ((abs: string): boolean => {
+    if (!isStarter(abs)) return true;
+    result.skippedStarter.push(path.relative(fromRoot, abs));
+    return false;
+  });
 
   const names = leftOutNames(fromRoot);
   for (const pattern of manifest.setup.copy) {
     const src = path.join(fromRoot, pattern);
     const dest = path.join(toWorktree, pattern);
+
+    if (isStarter?.(src)) {
+      result.skippedStarter.push(pattern);
+      continue;
+    }
 
     if (!fs.existsSync(src)) {
       result.skippedMissing.push(pattern);
@@ -87,7 +105,7 @@ export function copyFiles(
 
     try {
       fs.mkdirSync(path.dirname(dest), { recursive: true });
-      copySetupEntry(src, dest, pattern, names, copyFileMode(opts.platform), (held) => { result.held.push(held); log(held.message); });
+      copySetupEntry(src, dest, pattern, names, copyFileMode(opts.platform), (held) => { result.held.push(held); log(held.message); }, keep);
       result.copied.push(pattern);
     } catch (err) {
       // Don't fail the whole copy on one bad file — log and continue. The
@@ -100,8 +118,8 @@ export function copyFiles(
   return result;
 }
 
-/** Copy one setup file or folder without the settings in `names`. A file they cannot be taken out of goes to `hold` and is not copied. */
-export function copySetupEntry(src: string, dest: string, rel: string, names: readonly string[], mode: number, hold: (held: HeldBack) => void): void {
+/** Copy one setup file or folder without the settings in `names`. A file they cannot be taken out of goes to `hold` and is not copied; one in a folder that `keep` refuses stays out. */
+export function copySetupEntry(src: string, dest: string, rel: string, names: readonly string[], mode: number, hold: (held: HeldBack) => void, keep?: (src: string) => boolean): void {
   const stat = fs.statSync(src);
   if (!stat.isDirectory()) {
     let trimmed: Buffer | null;
@@ -114,16 +132,17 @@ export function copySetupEntry(src: string, dest: string, rel: string, names: re
     else copyFileCloning(src, dest, mode);
     return;
   }
-  if (!names.length) return copyDirRecursive(src, dest, mode);
+  if (!names.length) return copyDirRecursive(src, dest, mode, keep);
   // File by file, so a listed setting never lands even for a moment. A link is followed: kept as one it would lead back to the whole file.
   const real = fs.realpathSync(src);
   fs.mkdirSync(dest, { recursive: true });
   for (const name of fs.readdirSync(src)) {
     const from = path.join(src, name);
+    if (keep && !keep(from)) continue;
     const target = fs.statSync(from, { throwIfNoEntry: false });
     if (!target || (!target.isDirectory() && !target.isFile())) continue;
     if (target.isDirectory() && `${real}${path.sep}`.startsWith(`${fs.realpathSync(from)}${path.sep}`)) continue;
-    copySetupEntry(from, path.join(dest, name), `${rel}/${name}`, names, mode, hold);
+    copySetupEntry(from, path.join(dest, name), `${rel}/${name}`, names, mode, hold, keep);
   }
 }
 
@@ -159,8 +178,8 @@ function copyFileCloning(src: string, dest: string, mode: number): void {
 /**
  * Recursive directory copy, links kept as links.
  */
-function copyDirRecursive(src: string, dest: string, mode = 0): void {
-  const opts = { recursive: true, dereference: false, mode };
+function copyDirRecursive(src: string, dest: string, mode = 0, keep?: (src: string) => boolean): void {
+  const opts = { recursive: true, dereference: false, mode, ...(keep ? { filter: keep } : {}) };
   try {
     fs.cpSync(src, dest, opts);
   } catch (err) {

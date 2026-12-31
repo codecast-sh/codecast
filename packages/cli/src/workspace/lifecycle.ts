@@ -52,6 +52,7 @@ import { repairCopyList } from "./repairCopyList.js";
 import { linkSharedDirectories, unlinkSharedDirectories } from "./share.js";
 import { ROOT_WORKSPACE_NAME, currentBranchOf, isRootState, refreshRootBranch } from "./rootRecord.js";
 import { runSetup } from "./setup.js";
+import { describeStarters, healStarters, startersAtHand, treeStarters, withStartersAtHand } from "./starter.js";
 import { moveToTrash, sweepTrashDetached, trashWhile, worktreeRoots, WORKTREES_DIR, type TrashHooks } from "./trash.js";
 import { heldReason, refuseHeld } from "./treePolicy.js";
 import { freePort, ownPortBlock } from "../portBlock.js";
@@ -104,7 +105,9 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
   const previous = readState(repoRoot, name);
   const savedInputRoot = previous?.env.CODECAST_WORKSPACE_INPUT_ROOT;
   const inputRoot = savedInputRoot ?? (opts.inputRoot ? fs.realpathSync(opts.inputRoot) : undefined);
-  const manifest = savedInputRoot ? previous!.manifest : resolveManifest(repoRoot, inputRoot);
+  // A saved record's list predates whatever starter table a manifest at hand has now: those paths come out of it too.
+  const base = savedInputRoot ? previous!.manifest : resolveManifest(repoRoot, inputRoot);
+  const manifest = withStartersAtHand(base, startersAtHand([inputRoot, repoRoot], [base, previous?.manifest]));
   const cloudWorkspace = process.env.CODECAST_CLOUD_WORKSPACE === "1" || previous?.env.CODECAST_CLOUD_WORKSPACE === "1";
   if (cloudWorkspace) manifest.backend = "local";
   const noPorts = opts.noPorts ?? previous?.noPorts === true;
@@ -156,15 +159,17 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
     const contract = await validateContract(ws);
     if (contract.ok) {
       ws.contract = contract;
+      // Attaching writes a starter that is missing and leaves a link a hook made in this ready tree, naming it.
+      const said = describeStarters(treeStarters(manifest, repoRoot, existingBefore.path, name, "leave"), { fresh: false });
       // Asked for no ports, a ready workspace that holds some gives them up as it stands: nothing in it is rebuilt.
       if (noPorts && !existingBefore.noPorts) {
         const kept = withoutPorts(existingBefore);
         await withPortReservations(repoRoot, async () => writeState(repoRoot, { ...kept, contract }));
         const shown = stateToWorkspace(kept);
         shown.contract = contract;
-        return { workspace: shown, created: false };
+        return { workspace: shown, created: false, ...(said ? { notices: [said] } : {}) };
       }
-      return { workspace: ws, created: false };
+      return { workspace: ws, created: false, ...(said ? { notices: [said] } : {}) };
     }
   }
 
@@ -194,7 +199,7 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
     await recordWorkspaceCreate(repoRoot).catch(() => {});
     const { claimFromPool } = await import("./pool/manager.js");
     const claimed = await claimFromPool(repoRoot, name);
-    if (claimed) return { workspace: claimed.workspace, created: true };
+    if (claimed) return { workspace: claimed.workspace, created: true, ...(claimed.notices ? { notices: claimed.notices } : {}) };
   }
 
   // A rebuild starts without a browser: one the old record still ran would
@@ -295,6 +300,9 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
 
       // Copy gitignored files from main worktree.
       if (!opts.skipCopy) copyWorkspaceFiles(manifest, repoRoot, made.path, inputRoot, freshWorktree);
+      // The starters, whatever --skip-setup says. A link a checkout hook made is replaced unless the tree was ready once.
+      const starterLine = opts.skipCopy ? null : describeStarters(treeStarters(manifest, repoRoot, made.path, name, existing && existing.state !== "creating" ? "leave" : false), { fresh: !existing || existing.state === "creating" });
+      if (starterLine) notices.push(starterLine);
 
       // Borrow the shared dependency directories (ct-49541): the ones the
       // project asks for, and detected ones its setup leaves alone.
@@ -549,13 +557,16 @@ async function healWorkspaceUnlocked(repoRoot: string, name: string, opts: HealO
   const savedInput = state.env.CODECAST_WORKSPACE_INPUT_ROOT;
   const notice = opts.onNotice ?? ((line: string) => console.error(`  ${line}`));
   // The main checkout's record copies only from a saved input; with none there is no list to read.
-  const copyNow = name === ROOT_WORKSPACE_NAME && !savedInput ? [] : repairCopyList(repoRoot, savedInput, notice);
+  let copyNow = name === ROOT_WORKSPACE_NAME && !savedInput ? [] : repairCopyList(repoRoot, savedInput, notice);
+  // Also before the record changes: a link at a starter path in a tree that was ready refuses the heal.
+  if (name !== ROOT_WORKSPACE_NAME && !healStarters(repoRoot, state, notice)) copyNow = [];
   setState(repoRoot, name, "creating");
   const healing = state;
   const forCopy: WorkspaceManifest = { ...healing.manifest, setup: { ...healing.manifest.setup, copy: copyNow } };
   await materializing(name === ROOT_WORKSPACE_NAME ? `the setup of ${state.path}` : `worktree ${name}`, async () => {
     if (!fs.existsSync(healing.path) && healing.startPoint && healing.seedBase && name !== ROOT_WORKSPACE_NAME) {
       await recreateSeededWorktree(repoRoot, name, healing.branch, healing.startPoint, healing.seedBase);
+      treeStarters(healing.manifest, repoRoot, healing.path, name, false, healing.env.CODECAST_WORKSPACE_INPUT_ROOT);
     }
     // Re-copy gitignored files (idempotent) then re-run setup. The root record
     // copies only from a recorded input snapshot (overwriting), never from

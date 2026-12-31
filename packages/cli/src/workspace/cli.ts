@@ -23,6 +23,7 @@ import {
   validateWorkspace,
   type AcquireResult,
 } from "./lifecycle.js";
+import { replaceStarterLinks } from "./starterLinks.js";
 import { detectProject } from "./detect.js";
 import { MANIFEST_REL_PATH, mergeManifests } from "./resolver.js";
 import { readVerifyCommand, runVerifyCommand } from "./verify.js";
@@ -360,6 +361,26 @@ export function registerWorkspaceCommand(program: Command): void {
         if (ws.state !== "ready") process.exit(2);
       } catch (err) {
         console.error(`heal failed: ${(err as Error).message}`);
+        process.exit(1);
+      }
+    });
+
+  // -----------------------------------------------------------------------
+  // cast workspace starter <name>
+  // -----------------------------------------------------------------------
+  ws.command("starter <name>")
+    .description("Write the [setup.starter] files into an existing workspace, replacing a link a checkout hook left at one (a regular file there stays)")
+    .action(async (name: string) => {
+      const repoRoot = findRepoRoot();
+      try {
+        const r = await replaceStarterLinks(repoRoot, name);
+        const made = [...r.written, ...r.replaced];
+        console.log(made.length ? `starter files written: ${made.join(", ")}` : "no starter file to write");
+        if (r.replaced.length) console.log(`  a link replaced at ${r.replaced.join(", ")}`);
+        if (r.kept.length) console.log(`  kept the file already at ${r.kept.join(", ")}`);
+        if (r.skipped.length) console.log(`  no folder for ${r.skipped.join(", ")} in this tree`);
+      } catch (err) {
+        console.error(`starter failed: ${(err as Error).message}`);
         process.exit(1);
       }
     });

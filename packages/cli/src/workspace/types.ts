@@ -60,6 +60,12 @@ export interface SetupSpec {
    * and every record saved from one, has the same shape as before it existed.
    */
   copyWritten?: true;
+  /**
+   * [setup.starter]: private path -> the tracked path a new worktree's copy is
+   * written from ("" = a file with one comment line). These paths are never
+   * copied from the main checkout (workspace/starter.ts).
+   */
+  starter?: Record<string, string>;
 }
 
 /** Commands to run when workspace is destroyed. */
@@ -392,7 +398,7 @@ export interface AcquireOptions {
   resourceIndex?: number;
   /** Skip install/generate/migrate (assume already done). */
   skipSetup?: boolean;
-  /** Copy no env files in: the caller puts them there itself (a land place, workflow/landCopies.ts). */
+  /** Copy no env files in and write no starters ([setup.starter]): the caller puts them there itself (a land place, workflow/landCopies.ts). */
   skipCopy?: boolean;
   /** Skip running hooks. */
   skipHooks?: boolean;

@@ -5,6 +5,7 @@
  * order.
  */
 
+import { hooklessAdd, writeNewTreeStarters } from "../workspace/starter.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -370,12 +371,16 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
         execFileSync("git", ["-C", dest.createIn, "fetch", "--force", gitSshUrl(host, remoteRoot ?? remoteCwd), `+refs/heads/${remoteBranch}:${ref}`], { env: gitEnv(host), stdio: "pipe" });
         const worktree = dest.worktree ?? dest.localCwd;
         makeWorktreesDir(dest.createIn);
+        const noHooks = hooklessAdd(dest.createIn, ref);
         try {
-          execFileSync("git", ["-C", dest.createIn, "worktree", "add", "-B", remoteBranch, worktree, ref], { stdio: "pipe" });
+          execFileSync("git", ["-C", dest.createIn, ...noHooks, "worktree", "add", "-B", remoteBranch, worktree, ref], { stdio: "pipe" });
         } catch {
           // The branch is checked out elsewhere locally: detach at the same commit.
-          execFileSync("git", ["-C", dest.createIn, "worktree", "add", "--detach", worktree, ref], { stdio: "pipe" });
+          execFileSync("git", ["-C", dest.createIn, ...noHooks, "worktree", "add", "--detach", worktree, ref], { stdio: "pipe" });
         }
+        const report = writeNewTreeStarters(worktree, dest.createIn);
+        const made = [...report.written, ...report.replaced];
+        if (made.length) log(`  starter files written: ${made.join(", ")}`);
       }
       const move = moveHome({ sessionId: facts.session_id, localCwd: dest.localCwd, remoteCwd, remoteRoot, remoteProjectDir }, readMoves()[facts.session_id]);
       const { checkoutAloneProbe } = await import("../cloud/prepare.js");
