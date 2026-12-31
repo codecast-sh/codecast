@@ -166,7 +166,8 @@ export type DiskDir = { name: string; path: string; repo: boolean; checkout?: st
 // What the picker knows about one directory on the machine's disk: the folders
 // directly inside it, or that it doesn't exist. `home` is the daemon's real
 // home, which replaces the inferred one the moment it's known.
-export type DiskListing = { home: string; path: string; exists: boolean; dirs: DiskDir[] };
+// `readOnly` marks another machine's listing: no folder can be created there from here.
+export type DiskListing = { home: string; path: string; exists: boolean; dirs: DiskDir[]; readOnly?: true };
 
 // Split a picker query into the directory to LIST and the name prefix to match
 // inside it, shell-completion style: "~/src/co" lists ~/src and matches "co";
@@ -218,7 +219,9 @@ export type ProjectPathOption = {
 // any path stays reachable — not just previously-used ones. An explicit path
 // (absolute or ~/…) always offers it; a bare name resolves against `base` and
 // offers it only when nothing else matches (plain filtering stays clean). When
-// the listing proves the named folder is absent, that row becomes "create".
+// the listing proves the named folder is absent, that row becomes "create",
+// except on another machine, where nothing here can create it and its listing
+// can leave folders out: there the row stays "open".
 // With no query: the first `defaultLimit` recents.
 export function buildProjectPathOptions(opts: {
   query: string;
@@ -300,7 +303,7 @@ export function buildProjectPathOptions(opts: {
   // Absent from a directory we listed (or under a directory that doesn't
   // exist) → the folder isn't there; picking it creates it.
   const absent =
-    listed && !!split!.prefix && (!listing!.exists || !listing!.dirs.some((d) => d.path === custom));
+    listed && !listing!.readOnly && !!split!.prefix && (!listing!.exists || !listing!.dirs.some((d) => d.path === custom));
   return [...matches, ...disk, ...elsewhere, { path: custom!, custom: true, ...(absent ? { create: true } : {}) }];
 }
 

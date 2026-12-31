@@ -128,17 +128,22 @@ export function declineLedger(row: SecretMeta): SwitchLedger {
   };
 }
 
+/** How many people's agents a shared sign-in reaches; null while the team's roster is not held, which the review says rather than count another team's. */
+const signsInAsYou = (people: number | null): SwitchLedger["figures"][number] => ({ value: people === null ? "?" : String(people), label: people === 1 ? "person's agents sign in as you" : "people's agents sign in as you", tone: "warn" });
+const notCounted = (people: number | null, team: string | null): SwitchLedger["rows"] => (people === null && team ? [{ k: "How many people", v: `Not known here: ${team} isn't the open workspace, or hasn't loaded`, tone: "warn" }] : []);
+
 /** Sharing a sign-in with a team gives every agent there the person's own session, so it is reviewed first, with what the check found. */
-export function shareSigninLedger(r: { host: string; team: string; people: number; laptop: string; cookies: number; account_hint?: string; only?: string[] }): SwitchLedger {
+export function shareSigninLedger(r: { host: string; team: string; people: number | null; laptop: string; cookies: number; account_hint?: string; only?: string[] }): SwitchLedger {
   return {
     name: `Share your ${r.host} sign-in`,
     subject: r.only?.length ? `${r.team} · Only ${r.only.join(", ")}` : `Team · ${r.team}`,
     shift: null,
     figures: [
-      { value: String(r.people), label: r.people === 1 ? "person's agents sign in as you" : "people's agents sign in as you", tone: "warn" },
+      signsInAsYou(r.people),
       { value: String(r.cookies), label: r.cookies === 1 ? "cookie" : "cookies" },
     ],
     rows: [
+      ...notCounted(r.people, r.team),
       { k: "Site", v: r.host },
       { k: "Account", v: r.account_hint ? `${r.account_hint}, from Chrome on ${r.laptop}` : `Yours, from Chrome on ${r.laptop}`, tone: "warn" },
       { k: "Stays alive", v: "Agents write newer cookies back" },
@@ -150,17 +155,18 @@ export function shareSigninLedger(r: { host: string; team: string; people: numbe
 }
 
 /** Filling every sign-in request from the person's Chrome with no press: who signs in as them, from which laptop, and on what. */
-export function signinAutofillLedger(r: { team: string | null; people: number; laptop: string; laptops: string[]; asked: number }): SwitchLedger {
+export function signinAutofillLedger(r: { team: string | null; people: number | null; laptop: string; laptops: string[]; asked: number }): SwitchLedger {
   return {
     name: "Sign-ins from Chrome",
     subject: r.team ? `Team · ${r.team}` : "Only me",
     figures: [
       r.team
-        ? { value: String(r.people), label: r.people === 1 ? "person's agents sign in as you" : "people's agents sign in as you", tone: "warn" }
+        ? signsInAsYou(r.people)
         : { value: "You", label: "your agents sign in as you", tone: "warn" },
       { value: String(r.asked), label: r.asked === 1 ? "sign-in asked for now" : "sign-ins asked for now" },
     ],
     rows: [
+      ...notCounted(r.people, r.team),
       { k: "Sites", v: "Any an agent asks for", tone: "warn" },
       { k: "Each ask", v: "Saved at once, no press" },
       { k: "Signed out", v: "Stays asked for, tried every 6h" },

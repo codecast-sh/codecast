@@ -496,6 +496,15 @@ describe("chat store slice", () => {
 
   // ── Read state ────────────────────────────────────────────────────────────
 
+  it("markChatThreadViewed sends the reply that was on screen and changes nothing locally", () => {
+    const [root, reply] = [serverId("root1"), serverId("reply1")];
+    const before = useInboxStore.getState().threadInbox;
+    calls.length = 0;
+    useInboxStore.getState().markChatThreadViewed(root, reply);
+    expect(calls.map((c) => [c.action, c.args])).toEqual([["markChatThreadViewed", [root, reply]]]);
+    expect(useInboxStore.getState().threadInbox).toBe(before);
+  });
+
   describe("markChannelRead", () => {
     it("stamps exactly what the server will write, so the badge cannot flicker back", () => {
       const realId = serverId("msg1");

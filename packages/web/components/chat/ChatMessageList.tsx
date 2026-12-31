@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
-import { memo, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, Loader2 } from "lucide-react";
 import { useBottomAnchoredList, prefersReducedMotion } from "../../hooks/useBottomAnchoredList";
 import { lineGroupKey, buildChatTimeline, type TimelineRow } from "../../lib/chatTimeline";
 import { isModernStyle } from "../../lib/visualStyle";
 import { ChatMessage, ChatDayDivider, ChatNewDivider } from "./ChatMessage";
 import type { ChatMessageView } from "./chatTypes";
+import { isWritingAnswer } from "../../lib/chatViews";
 import { shouldHoldChatLanding } from "./chatLanding";
 import { useChatSelection } from "../../hooks/useChatSelection";
 import "./chat.css";
@@ -71,6 +72,13 @@ const estimateRow = (row: ListRow | undefined): number => {
   return (row.grouped ? 4 : 22) + lines * 21 + (m.reactions?.length ? 24 : 0) + (m.replyCount ? 26 : 0);
 };
 
+/** How long a scroll to a linked message gets to settle on measured rows. */
+const TARGET_SETTLE_MS = 500;
+
+/** How long the list must stay at the newest message for it to count as read. A
+ *  jump there lands on estimated heights, and the rows then measure taller. */
+const READ_SETTLE_MS = 250;
+
 export type ChatMessageListProps = {
   messages: ChatMessageView[];
   /** Frozen at channel entry. See the note above about why this must not be the
@@ -90,8 +98,8 @@ export type ChatMessageListProps = {
   isLoadingOlder?: boolean;
   onLoadOlder?: () => void;
   /** Fires when the newest message is on screen, so the caller can advance the
-   *  read mark. */
-  onReachedBottom?: () => void;
+   *  read mark. Hands over the messages that were showing. */
+  onReachedBottom?: (shown: ChatMessageView[]) => void;
   /** Is the reader actually looking at this list — tab visible, window focused?
    *  The report is WITHHELD rather than consumed while this is false, so it
    *  fires the moment they come back. Latching it under an unfocused window is
@@ -112,6 +120,10 @@ export type ChatMessageListProps = {
   /** A permalink landing (/chat/<channel>?m=<id>): scroll that row into view and
    *  flash it once. This is the only case that does not pin to the bottom. */
   targetMessageId?: string;
+  /** The page that should hold the target is not in `messages` yet. The target
+   *  can be cached alone, so until this clears the rest arriving is the page
+   *  landing, not news, and what sits at the tail was not read. */
+  loading?: boolean;
   /** Rendered above the first message, inside the scroll region. */
   header?: ReactNode;
   /** The session this list sits beside: lines written from it need not say so. */
@@ -143,6 +155,7 @@ export const ChatMessageList = memo(function ChatMessageList({
   onShareToSlack,
   inThread,
   targetMessageId,
+  loading,
   header,
   hereSessionId,
 }: ChatMessageListProps) {
@@ -204,7 +217,19 @@ export const ChatMessageList = memo(function ChatMessageList({
     onLoadOlder,
   });
 
-  const { atBottom, nearBottom, userScrolled, lastVisibleIndex } = list;
+  const { atBottom, measureAtBottom, nearBottom, userScrolled, lastVisibleIndex } = list;
+
+  // A linked message is being placed until its page is in and the scroll to it
+  // has had time to settle on measured rows. Until then where the list sits is
+  // not where the reader is: nothing counts as read, and nothing scrolls away.
+  const targetKey = targetMessageId ? `${channelId}|${targetMessageId}` : null;
+  const [placedKey, setPlacedKey] = useState<string | null>(null);
+  const placing = targetKey !== null && placedKey !== targetKey;
+  useWatchEffect(() => {
+    if (!placing || loading) return;
+    const timer = setTimeout(() => setPlacedKey(targetKey), TARGET_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [placing, loading, targetKey, targetIndex >= 0]);
 
   // Report "the newest message is on screen" once per arrival at the bottom,
   // never on every scroll tick — the caller turns this into a read mark write.
@@ -212,9 +237,20 @@ export const ChatMessageList = memo(function ChatMessageList({
   // In an effect, not in the render body. The callback dispatches a store write,
   // and doing that during render makes React flush inside its own lifecycle.
   const reportedRef = useRef<string | null>(null);
-  const newestKey = rows.length ? rows[rows.length - 1].key : "";
+  // An answer that finishes in place is new text under the same row, so the
+  // number still being written is part of what was reported. The list too: two
+  // threads with no replies end on the same row.
+  const newestKey = rows.length
+    ? `${channelId}|${rows[rows.length - 1].key}|${messages.filter(isWritingAnswer).length}`
+    : "";
+  // Read when the timer fires: a caller's new callback must not restart it.
+  const reachedRef = useRef(onReachedBottom);
+  reachedRef.current = onReachedBottom;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   useWatchEffect(() => {
-    if (!atBottom) {
+    if (placing) return;
+    if (!atBottom || !measureAtBottom()) {
       if (reportedRef.current !== null) reportedRef.current = null;
       return;
     }
@@ -223,9 +259,13 @@ export const ChatMessageList = memo(function ChatMessageList({
     // stay unread after they came back to it.
     if (!canReportRead) return;
     if (!newestKey || reportedRef.current === newestKey) return;
-    reportedRef.current = newestKey;
-    onReachedBottom?.();
-  }, [atBottom, canReportRead, newestKey, onReachedBottom]);
+    const timer = setTimeout(() => {
+      if (!measureAtBottom()) return;
+      reportedRef.current = newestKey;
+      reachedRef.current?.(messagesRef.current);
+    }, READ_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [atBottom, measureAtBottom, placing, canReportRead, newestKey]);
 
   // How many messages sit below the fold. This is the number on the pill, and it
   // is what makes "jump to latest" a decision rather than a leap of faith.
@@ -285,8 +325,8 @@ export const ChatMessageList = memo(function ChatMessageList({
       && message.createdAt >= previousTail.createdAt
       && !previousIds.has(message.id),
     );
-    if (arrived) scrollToBottom();
-  }, [channelId, messages, viewerId, scrollToBottom]);
+    if (arrived && !placing) scrollToBottom();
+  }, [channelId, messages, viewerId, placing, scrollToBottom]);
 
   // Land on a permalinked message. Two steps, because the row may be virtualized
   // out of the DOM: scroll the virtualizer to its index first, then flash the
@@ -302,21 +342,34 @@ export const ChatMessageList = memo(function ChatMessageList({
   const targetFound = targetIndex >= 0;
   const targetIndexRef = useRef(targetIndex);
   targetIndexRef.current = targetIndex;
+  const rowCountRef = useRef(rows.length);
+  rowCountRef.current = rows.length;
   const listRef = useRef(list);
   listRef.current = list;
-  // Fired once per target: re-flashing would make the message strobe while it is
-  // being read.
-  const flashedRef = useRef<string | null>(null);
+  // Placed when it is first held, and again once its page is in if that moved it.
+  const placedAtRef = useRef<{ key: string; at: string } | null>(null);
   useLayoutEffect(() => {
-    if (!targetMessageId || !targetFound || flashedRef.current === targetMessageId) return;
-    flashedRef.current = targetMessageId;
+    if (!targetKey || !targetFound) return;
+    const at = `${targetIndexRef.current}/${rowCountRef.current}`;
+    if (placedAtRef.current?.key === targetKey && (!placing || placedAtRef.current.at === at)) return;
+    placedAtRef.current = { key: targetKey, at };
+    // Found only after the list gave up waiting for it: this is its landing.
+    if (!placing) setPlacedKey(null);
     if (holdTarget) {
       listRef.current.scrollToIndex(targetIndexRef.current, { align: "center" });
-    } else if (!listRef.current.atBottom) {
+    } else if (!listRef.current.measureAtBottom()) {
       // The pin resets only on a channel change: a notification for the room
       // already open, read from higher up, would otherwise flash off screen.
       listRef.current.scrollToBottom();
     }
+  }, [targetKey, targetFound, holdTarget, placing, loading]);
+
+  // Fired once per target: re-flashing would make the message strobe while it is
+  // being read.
+  const flashedRef = useRef<string | null>(null);
+  useWatchEffect(() => {
+    if (!targetMessageId || !targetFound || flashedRef.current === targetMessageId) return;
+    flashedRef.current = targetMessageId;
     const timer = setTimeout(() => {
       const el = document.getElementById(`chatmsg-${targetMessageId}`);
       if (!el) return;
@@ -324,7 +377,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       setTimeout(() => el.classList.remove("ch-msg-flash"), 1600);
     }, 60);
     return () => clearTimeout(timer);
-  }, [targetMessageId, targetFound, holdTarget]);
+  }, [targetMessageId, targetFound]);
 
   const items = list.virtualizer.getVirtualItems();
   const selectionButton = useChatSelection(list.containerRef, messages, permalinkChannelId);

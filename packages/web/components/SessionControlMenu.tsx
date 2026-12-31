@@ -17,6 +17,7 @@ import { startHandoff, HANDOFF_EXPLAINER } from "../lib/handoffWeb";
 import { agentAccent } from "../lib/agentColors";
 import { AgentTypeIcon, formatAgentType } from "./AgentTypeIcon";
 import { SessionAgentIcon } from "./SessionAgentIcon";
+import { useRosterDevice } from "./DeviceBadge";
 import { profileModelTitle, profileRowOfLive, useSessionProfile } from "../hooks/useSessionProfile";
 import { EffortMeter, ModelEffortRows, useDefaultModelPin } from "./ModelEffortPicker";
 import { effortLevelsFor, stepEffort } from "../lib/effortStep";
@@ -292,7 +293,8 @@ export function SessionControlPanel({
   const agentLabel = cloud?.label ?? formatAgentType(agentType);
   const modelText = model ? modelLabel(agentType, model) : "";
   const pinnedAgents = usePinnedAgentIds();
-  const options = moveAgentOptions(agentType, messageCount, pinnedAgents);
+  const device = useRosterDevice(ownerDeviceId);
+  const options = moveAgentOptions(agentType, messageCount, pinnedAgents, device);
   const verbs = sessionMoveVerbs(agentType, sessionId, model);
   // One of a cloud agent's attempts (a best-of-N launch, or a branch of one): switched in the branch map.
   const attempts = (model ? cloudAgentLaunch(agentType, model)?.attempts ?? 0 : 0) > 1 || isCloudAgentBranch(agentType, sessionId);

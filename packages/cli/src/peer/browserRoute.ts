@@ -432,7 +432,7 @@ export async function resolveCloudBrowserRoute(
       if (PAGE_OR_PROFILE_UNSAFE_VERBS.has(opts.verb)) {
         return {
           action: "error",
-          message: `this session is driving ${priorSticky.laptop}'s Chrome via peer relay, and '${opts.verb}' cannot run over peer relay — run it on ${priorSticky.laptop} directly, or pass --on host open <url> to switch to this host's own Chrome`,
+          message: `this session is driving ${priorSticky.laptop}'s Chrome via peer relay, and '${opts.verb}' cannot run over peer relay — run it on ${priorSticky.laptop} directly. ${HOST_BROWSER_NEEDS_YES}`,
         };
       }
       return { action: "continue", choice: null, destination: undefined };
@@ -440,14 +440,14 @@ export async function resolveCloudBrowserRoute(
     if (!deps.peerEnabled()) {
       return {
         action: "error",
-        message: `this session was driving ${priorSticky.laptop}'s Chrome via peer relay, which is unavailable now — pass --on host open <url> to switch to this host's own Chrome`,
+        message: `this session was driving ${priorSticky.laptop}'s Chrome via peer relay, which is unavailable now. ${HOST_BROWSER_NEEDS_YES}`,
       };
     }
     const valid = validatePeerBrowserArgv(relayedArgv);
     if (!valid.ok) {
       return {
         action: "error",
-        message: `this session is driving ${priorSticky.laptop}'s Chrome via peer relay, and ${valid.reason} — pass --on host open <url> to switch to this host's own Chrome`,
+        message: `this session is driving ${priorSticky.laptop}'s Chrome via peer relay, and ${valid.reason}. ${HOST_BROWSER_NEEDS_YES}`,
       };
     }
     const execAttempt = await deps.tryPeerExec({
@@ -461,19 +461,19 @@ export async function resolveCloudBrowserRoute(
         if (isClosingVerb && execAttempt.code === 0) sticky.clear(slotKey);
         else sticky.write(slotKey, { mode: "relay", laptop: execAttempt.laptop, device: execAttempt.device, at: Date.now() });
       }
-      return { action: "relayed", code: execAttempt.code, stdout: execAttempt.stdout, stderr: execAttempt.stderr, laptop: execAttempt.laptop };
+      return relayedOutcome(relayedArgv, execAttempt);
     }
     if (execAttempt.mode === "queued_failed") return { action: "error", message: execAttempt.reason };
     if (execAttempt.needsApproval) {
       const hint = sharedHostPeerApprovalHint(execAttempt.needsApproval.label, deps.selfDeviceId?.());
       return {
         action: "error",
-        message: `this session was driving ${priorSticky.laptop}'s Chrome via peer relay, which is no longer opted in (${hint}) — pass --on host open <url> to switch to this host's own Chrome`,
+        message: `this session was driving ${priorSticky.laptop}'s Chrome via peer relay, which is no longer opted in (${hint}). ${HOST_BROWSER_NEEDS_YES}`,
       };
     }
     return {
       action: "error",
-      message: `this session was driving ${priorSticky.laptop}'s Chrome via peer relay, which is now unavailable (${execAttempt.reason}) — reconnect ${priorSticky.laptop}, or pass --on host open <url> to switch to this host's own Chrome`,
+      message: `this session was driving ${priorSticky.laptop}'s Chrome via peer relay, which is now unavailable (${execAttempt.reason}) — reconnect ${priorSticky.laptop}. ${HOST_BROWSER_NEEDS_YES}`,
     };
   }
 
@@ -577,7 +577,7 @@ export async function resolveCloudBrowserRoute(
             if (isClosingVerb && execAttempt.code === 0 && (!priorSticky || priorSticky.mode === "relay")) sticky.clear(slotKey);
             else if (opened) sticky.write(slotKey, { mode: "relay", laptop: execAttempt.laptop, device: execAttempt.device, at: Date.now() });
           }
-          return { action: "relayed", code: execAttempt.code, stdout: execAttempt.stdout, stderr: execAttempt.stderr, laptop: execAttempt.laptop };
+          return relayedOutcome(relayedArgv, execAttempt);
         }
         if (execAttempt.mode === "queued_failed") return { action: "error", message: execAttempt.reason };
         if (execAttempt.needsApproval) {
@@ -603,6 +603,35 @@ export async function resolveCloudBrowserRoute(
     choice,
     destination: explicitDestination(opts.on, choice),
   };
+}
+
+/** Said wherever an agent on a host might reach for that host's browser: cast never offers it as the way round a page that will not load. */
+export const HOST_BROWSER_NEEDS_YES = "This host's own browser (--on host) is a separate one: use it only once your person has said yes to that.";
+
+/**
+ * A page this host serves on its own loopback, opened in a desktop's Chrome
+ * from here: there 127.0.0.1 is the desktop, so Chrome reports a refused
+ * connection and nothing says why. Null when that is not what failed.
+ */
+export function relayedLoopbackNote(argv: readonly string[], output: string, laptop: string): string | null {
+  if (!output.includes("ERR_CONNECTION_REFUSED")) return null;
+  const local = argv.join(" ").match(/(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\]):\d+[^\s"']*/i)?.[0];
+  if (!local) return null;
+  return `this page ran in ${laptop}'s Chrome, where ${new URL(/^http/i.test(local) ? local : `http://${local}`).hostname} is ${laptop} and not this host, so it cannot load there. ${HOST_BROWSER_NEEDS_YES} Without it, check the page another way: run the tests that cover it, or read what it answers with curl (cast dev --fixture serves a test copy with no account, where the project has one).`;
+}
+
+/** The desktop whose Chrome this command drives over the direct link, set by the pre-action. */
+let linkedDesktop: string | null = null;
+
+/** The same note for a page the direct link opened: that Chrome is on the desktop too. */
+export function linkedLoopbackNote(argv: readonly string[], output: string): string | null {
+  return linkedDesktop ? relayedLoopbackNote(argv, output, linkedDesktop) : null;
+}
+
+/** What the desktop answered, with the note above when it explains the failure. */
+function relayedOutcome(argv: readonly string[], ran: { code: number; stdout: string; stderr: string; laptop: string }): CloudBrowserRouteOutcome {
+  const note = ran.code === 0 ? null : relayedLoopbackNote(argv, `${ran.stdout}\n${ran.stderr}`, ran.laptop);
+  return { action: "relayed", code: ran.code, stdout: ran.stdout, stderr: note ? `${ran.stderr}  ${note}\n` : ran.stderr, laptop: ran.laptop };
 }
 
 /** Pre-action driver called from `packages/cli/src/browser/cli.ts`. */
@@ -644,5 +673,6 @@ export async function runCloudBrowserPreAction(opts: {
     process.exit(route.code);
   }
   if (route.notice) console.error(fmt.muted(route.notice));
+  linkedDesktop = route.choice?.mode === "laptop" ? route.choice.laptop : null;
   return { choice: route.choice, destination: route.destination };
 }

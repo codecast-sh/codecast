@@ -84,7 +84,7 @@ describe("cliRetireSession", () => {
     await s.t.run(async (ctx) => {
       await ctx.db.insert("pending_messages", { conversation_id: s.ids.conv, from_user_id: s.ids.user, content: "one more thing", status: "pending", created_at: Date.now(), retry_count: 0 } as any);
     });
-    await refuses(s, /a message is queued/);
+    await refuses(s, /a message delivery is outstanding for it/);
   });
 
   test("refuses while a trigger is armed on it", async () => {
@@ -156,7 +156,7 @@ describe("cliRetireSession", () => {
     await queued.t.run(async (ctx) => {
       await ctx.db.insert("pending_messages", { conversation_id: q, from_user_id: queued.ids.user, content: "later", status: "pending", created_at: Date.now(), retry_count: 0 } as any);
     });
-    await refuses(queued, /a message is queued for its nested session jx7chlq/);
+    await refuses(queued, /a message delivery is outstanding for its nested session jx7chlq/);
     const armed = await setup();
     const a = await child(armed, "jx7chla");
     await armed.t.run(async (ctx) => {

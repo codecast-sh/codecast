@@ -7,7 +7,7 @@
 import { mutation, query } from "./functions";
 import { memberHandle } from "@codecast/shared/chat";
 import { cleanProfilePatch, personShortLine, type PersonProfile, type ReportWaits } from "@codecast/shared/contracts/personProfile";
-import { personName } from "./lib/sessionTell";
+import { namerFor } from "./lib/personNaming";
 import { coverDepth, roleManagers } from "@codecast/shared/contracts/orgLead";
 import { isActiveTask } from "@codecast/shared/tasks";
 import { canAccessConversation, canAccessTask } from "./lib/access";
@@ -19,10 +19,10 @@ import { internal } from "./_generated/api";
 import { requireWorkspaceFeature } from "./lib/teamFeatureGuard";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 
-type Ctx = { db: any };
+import { partyKey, managersOf, managersMap, rolePeopleIds, rolePeopleIdsOf, teamRolesOf, type OrgParty } from "./lib/orgOwnership";
+export { partyKey, managersOf, managersMap, rolePeopleIds, rolePeopleIdsOf, type OrgParty } from "./lib/orgOwnership";
 
-/** A manager: a person or a role, the shape `org_roles.reports_to` uses. */
-export type OrgParty = { kind: "user"; user_id: Id<"users"> } | { kind: "role"; role_id: Id<"org_roles"> };
+type Ctx = { db: any };
 
 // Long enough for any real chart; a corrupt one cannot spin.
 const MAX_CHAIN_STEPS = 256;
@@ -33,22 +33,6 @@ async function membershipOf(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams">):
     .query("team_memberships")
     .withIndex("by_user_team", (q: any) => q.eq("user_id", userId).eq("team_id", teamId))
     .first();
-}
-
-export const partyKey = (p: OrgParty) => (p.kind === "user" ? `user:${p.user_id}` : `role:${p.role_id}`);
-
-/** Everyone a member reports to, as stored: `managers`, else the one person
- *  a row from before it named. Keeps only managers still there: a person who
- *  left or a retired role reads as gone, so nothing chases deletes. */
-export function managersOf(m: any, members: Set<string>, liveRoleIds: Set<string>): OrgParty[] {
-  const raw: OrgParty[] = m?.managers ?? (m?.reports_to_user_id ? [{ kind: "user", user_id: m.reports_to_user_id }] : []);
-  const seen = new Set<string>();
-  return raw.filter((p) => {
-    const k = partyKey(p);
-    if (seen.has(k)) return false;
-    seen.add(k);
-    return p.kind === "role" ? liveRoleIds.has(String(p.role_id)) : String(p.user_id) !== String(m.user_id) && members.has(String(p.user_id));
-  });
 }
 
 /** Whether a role's lines, followed up through roles and people (`up`, the
@@ -94,43 +78,6 @@ export function legacyLines(memberships: any[], liveRoleIds: Set<string>, roles:
     }
   }
   return out;
-}
-
-/** Every member of a team mapped to their managers (managersOf). A role's
- *  own list is not read here: it holds only the people whose goals the role
- *  keeps without them reporting to it (rolePeopleIds reads it). */
-export function managersMap(memberships: any[], liveRoleIds: Set<string>, _roles?: any[]): Map<string, OrgParty[]> {
-  const members = new Set(memberships.map((m) => String(m.user_id)));
-  return new Map(memberships.map((m) => [String(m.user_id), managersOf(m, members, liveRoleIds)]));
-}
-
-/** The people a role keeps: everyone who reports to it (their managers name
- *  it), then everyone its own list names, whose goals it keeps without them
- *  reporting to it. */
-export function rolePeopleIds(role: any, memberships: any[], roles: any[]): string[] {
-  const live = new Set(roles.filter((r) => r.status !== "retired").map((r) => String(r._id)));
-  const members = new Set(memberships.map((m) => String(m.user_id)));
-  const out: string[] = [];
-  for (const [uid, list] of managersMap(memberships, live, roles)) {
-    if (list.some((p) => p.kind === "role" && String(p.role_id) === String(role._id))) out.push(uid);
-  }
-  if (live.has(String(role._id))) for (const u of role.reports_user_ids ?? []) if (members.has(String(u)) && !out.includes(String(u))) out.push(String(u));
-  return out;
-}
-
-/** rolePeopleIds, read from the database: a team role's people from the
- *  memberships, a personal role's from its own list. */
-export async function rolePeopleIdsOf(ctx: Ctx, role: any): Promise<string[]> {
-  if (!role?.team_id) return (role?.reports_user_ids ?? []).map(String);
-  const [memberships, roles] = await Promise.all([
-    ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", role.team_id)).collect(),
-    teamRolesOf(ctx, role.team_id),
-  ]);
-  return rolePeopleIds(role, memberships, roles);
-}
-
-async function teamRolesOf(ctx: Ctx, teamId: Id<"teams">): Promise<any[]> {
-  return ctx.db.query("org_roles").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).collect();
 }
 
 /** The member ids mapped to the people (not roles) each reports to. */
@@ -405,7 +352,7 @@ export async function computePersonDetail(ctx: Ctx, callerId: Id<"users">, teamI
   if (!m) return null;
   const user: any = await ctx.db.get(userId);
   if (!user || user.is_bot) return null;
-  const nameOf = async (id: string) => personName(await ctx.db.get(id as Id<"users">));
+  const nameOf = async (id: string) => namerFor(ctx, callerId).name(await ctx.db.get(id as Id<"users">));
   const roles: any[] = await ctx.db.query("org_roles").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).collect();
   const live = roles.filter((r) => r.status !== "retired");
   const up = managersMap(all, new Set(live.map((r) => String(r._id))), roles);
@@ -415,7 +362,7 @@ export async function computePersonDetail(ctx: Ctx, callerId: Id<"users">, teamI
   const updater = m.profile_updated ? await nameOf(String(m.profile_updated.by)) : "";
   return {
     user_id: userId,
-    name: personName(user),
+    name: await namerFor(ctx, callerId).name(user),
     handle: memberHandle(user) ?? undefined,
     role: m.role ?? "member",
     is_me: String(userId) === String(callerId),
@@ -516,7 +463,7 @@ export async function roleReportsOf(
     }
     tasks.sort((a, b) => a.updated_at - b.updated_at);
 
-    const name = personName(user);
+    const name = await namerFor(ctx, viewerId).name(user);
     out.push({
       user_id: uid,
       name,

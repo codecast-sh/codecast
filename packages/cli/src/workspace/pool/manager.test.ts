@@ -11,6 +11,7 @@ import {
 } from "./manager.js";
 import { readPoolState, writePoolState } from "./state.js";
 import { listWorkspaces, releaseWorkspace } from "../lifecycle.js";
+import { treePolicyFile } from "../treePolicy.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "../../test-helpers/codecastDir.js";
 
 let repoRoot: string;
@@ -32,6 +33,17 @@ afterEach(() => {
   fs.rmSync(repoRoot, { recursive: true, force: true });
   home.restore();
 });
+
+test("idle maintenance leaves absent and drained pools untouched", async () => {
+  const empty = await maintainPool(repoRoot, 0);
+  expect(empty.slots).toEqual([]);
+  expect(readPoolState(repoRoot)).toBeNull();
+  writePoolState(repoRoot, empty);
+  for (let i = 0; i < 100; i++) {
+    expect(await maintainPool(repoRoot, 0)).toEqual(empty);
+  }
+  expect(readPoolState(repoRoot)).toEqual(empty);
+}, 120000);
 
 describe("currentRepoFingerprint", () => {
   test("returns head sha + empty lock for repo without lockfile", async () => {
@@ -293,6 +305,61 @@ describe("drainPool", () => {
     const { drainPool } = await import("./manager.js");
     expect(await drainPool(repoRoot)).toBe(0);
   });
+});
+
+describe("slots on the host's never-touch list", () => {
+  const hold = (hold: unknown) => {
+    fs.mkdirSync(path.dirname(treePolicyFile()), { recursive: true });
+    fs.writeFileSync(treePolicyFile(), JSON.stringify({ hold }));
+  };
+  const warm = async () => {
+    await maintainPool(repoRoot, 1);
+    const slot = await waitForReadySlot(repoRoot, { timeoutMs: 15000, pollMs: 50 });
+    return path.join(repoRoot, ".codecast/worktrees", slot!.workspaceName!);
+  };
+  const moveMain = () => {
+    fs.writeFileSync(path.join(repoRoot, "new.txt"), "new\n");
+    execSync("git add . && git commit -q -m new", { cwd: repoRoot });
+  };
+  const headOf = (tree: string) => execSync("git rev-parse HEAD", { cwd: tree, encoding: "utf-8" }).trim();
+
+  for (const [what, held] of [["the whole host", () => ({ host: "keep all" })], ["the worktrees folder", () => ({ paths: [path.join(repoRoot, ".codecast/worktrees")] })]] as const) test(`${what}: a slot main moved past is neither warmed again nor handed out, until the hold goes`, async () => {
+    const tree = await warm();
+    const old = headOf(tree);
+    hold(held());
+    moveMain();
+    for (let pass = 0; pass < 2; pass++) {
+      await maintainPool(repoRoot, 1);
+      expect(readPoolState(repoRoot)!.slots).toMatchObject([{ slotId: "pool-0", state: "stale", headSha: old, workspaceName: "pool-0" }]);
+    }
+    expect(await claimFromPool(repoRoot, "feat")).toBeNull();
+    expect(headOf(tree)).toBe(old);
+
+    hold({ host: false });
+    await warm();
+    const claim = await claimFromPool(repoRoot, "feat");
+    expect(fs.existsSync(path.join(claim!.workspace.path, "new.txt"))).toBe(true);
+  }, 40000);
+
+  test("a held slot that is still current is not moved out from under the hold", async () => {
+    const tree = await warm();
+    hold({ paths: [tree] });
+    expect(await claimFromPool(repoRoot, "feat")).toBeNull();
+    expect(fs.existsSync(tree)).toBe(true);
+  }, 30000);
+
+  test("a drain leaves it, does not count it, and the pool still knows it", async () => {
+    const { drainPool } = await import("./manager.js");
+    const tree = await warm();
+    hold({ paths: [tree] });
+    expect(await drainPool(repoRoot)).toBe(0);
+    expect(fs.existsSync(tree)).toBe(true);
+    expect(readPoolState(repoRoot)!.slots).toMatchObject([{ slotId: "pool-0", state: "stale" }]);
+    hold({ paths: [] });
+    expect(await drainPool(repoRoot)).toBe(1);
+    expect(fs.existsSync(tree)).toBe(false);
+    expect(readPoolState(repoRoot)).toBeNull();
+  }, 30000);
 });
 
 describe("acquireWorkspace — records demand so the pool can re-arm", () => {

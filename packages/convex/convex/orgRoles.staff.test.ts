@@ -665,6 +665,20 @@ describe("project and plan charters", () => {
     expect(charterLine("- project Ops", facts.scope.projects.find((p) => p.id === "p2"))).toBeNull();
   });
 
+  test("the brief names a hand's task only to a reader who may open it", async () => {
+    const MATE = "u".repeat(31) + "t";
+    const { ctx, tables } = world({
+      users: [{ _id: ME, name: "Me" }, { _id: MATE, name: "Mate" }],
+      team_memberships: [ME, MATE].map((u, i) => ({ _id: `m${i}`, user_id: u, team_id: TEAM, role: "member", joined_at: 1 })),
+      tasks: [{ _id: "t1", user_id: ME, team_id: TEAM, workspace: `user:${ME}`, short_id: "ct-5", title: "Mine alone", status: "in_progress", created_at: 1, updated_at: 1 }],
+    });
+    tables.org_roles.push({ _id: "r1", short_id: "or-1", scope_type: "team", team_id: TEAM, host_user_id: ME, handle: "growth", name: "Growth lead", status: "active", scope: { project_ids: [], plan_ids: [] }, reports_to: { kind: "user", user_id: ME }, created_by: ME, created_at: 1, updated_at: 1 });
+    await ctx.db.patch("hand1" as any, { org_role_id: "r1", active_task_id: "t1", is_private: false });
+    const handsFor = async (who: string) => (await computeBriefFacts(ctx, who as any, tables.org_roles[0], NOW)).hands.map((h) => [h.short_id, h.task?.title ?? null]);
+    expect(await handsFor(ME)).toEqual([["jxhand1", "Mine alone"]]);
+    expect(await handsFor(MATE)).toEqual([["jxhand1", null]]);
+  });
+
   test("the brief carries the initiatives the role serves with their health as last said, and its own standing state", async () => {
     const { ctx, tables } = world({
       projects: [project],

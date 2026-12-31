@@ -17,9 +17,10 @@ const stops = (s: DiagramStep): boolean => s.side.some((r) => r.tone === "stop")
 /**
  * `count`: how many sessions ship at once (a checkout's finished work), each through its own run. `drawn`: the confirm
  * draws the stations as a lane; `labelOf` names a station as that lane does. `from`: the checkout it ships from, when that is a risk ("ip-172-31-42-177, 364
- * behind main, conflicts in 10 files").
+ * behind main, conflicts in 10 files"). `change`: the one it ships, once known; `waits`: what a press still waits for.
+ * `each`: what every session ships, a line apiece, when several do.
  */
-export function shipLedgerFor(flow: ShippedFlow, session: string, count = 1, opts: { drawn?: boolean; from?: string | null; labelOf?: (id: string) => string | undefined; approves?: ReadonlyArray<string> | null } = {}) {
+export function shipLedgerFor(flow: ShippedFlow, session: string, count = 1, opts: { drawn?: boolean; from?: string | null; labelOf?: (id: string) => string | undefined; approves?: ReadonlyArray<string> | null; change?: { short_id: string; title?: string } | null; waits?: "reading" | "pick" | null; each?: ReadonlyArray<string> | null } = {}) {
   // Where a drawn lane names a station its own way ("Wait for release"), the rows say what the lane says.
   const stations = flowStations(flow).map((s) => ({ ...s, label: opts.labelOf?.(s.id) ?? s.label }));
   const d = flowDiagram(flow);
@@ -37,7 +38,7 @@ export function shipLedgerFor(flow: ShippedFlow, session: string, count = 1, opt
     ...(opts.drawn
       ? { stations: stations.map((s) => s.label), stops: [...new Set(stations.filter(stops).map((s) => s.label))] }
       : { stops: stagesHolding(flow, stations.filter(stops).map((s) => s.id)) }),
-    drawn: opts.drawn, from: opts.from ?? null, approves: opts.approves ?? null,
+    drawn: opts.drawn, from: opts.from ?? null, approves: opts.approves ?? null, change: opts.change ?? null, waits: opts.waits ?? null, each: opts.each ?? null,
   });
 }
 
@@ -53,7 +54,7 @@ export function shipLedgerFor(flow: ShippedFlow, session: string, count = 1, opt
  * or "" when that route has none. `unread`: the flow's steps are not held here, so what they do reads as not known, never
  * as none.
  */
-export function flowRunLedger(r: { unread?: boolean; flow: string; session: string; count?: number; stages: ReadonlyArray<{ label: string; who: string; loops: ReadonlyArray<{ label: string }> }>; asks: ReadonlyArray<string>; asksIf?: string | null; ends: ReadonlyArray<string>; stations?: ReadonlyArray<string>; stops?: ReadonlyArray<string>; drawn?: boolean; from?: string | null; approves?: ReadonlyArray<string> | null }): SwitchLedger {
+export function flowRunLedger(r: { unread?: boolean; flow: string; session: string; count?: number; stages: ReadonlyArray<{ label: string; who: string; loops: ReadonlyArray<{ label: string }> }>; asks: ReadonlyArray<string>; asksIf?: string | null; ends: ReadonlyArray<string>; stations?: ReadonlyArray<string>; stops?: ReadonlyArray<string>; drawn?: boolean; from?: string | null; approves?: ReadonlyArray<string> | null; change?: { short_id: string; title?: string } | null; waits?: "reading" | "pick" | null; each?: ReadonlyArray<string> | null }): SwitchLedger {
   const by = (who: string) => r.stages.filter((s) => s.who === who).map((s) => s.label);
   const agents = by("agent");
   const backs = r.stages.filter((s) => s.loops.length).map((s) => s.label);
@@ -77,7 +78,7 @@ export function flowRunLedger(r: { unread?: boolean; flow: string; session: stri
     ],
     rows: [
       ...(r.from ? [{ k: "From", v: r.from, tone: "bad" as const }] : []),
-      { k: "Ships", v: n > 1 ? `Each session's change, one run apiece` : "This session's change" },
+      { k: "Ships", v: n > 1 ? `Each session's change, one run apiece` : r.change ? [r.change.short_id, r.change.title].filter(Boolean).join(" ") : "This session's change", ...(n > 1 && r.each?.length ? { list: [...r.each] } : {}) },
       // A press approves the judged files it lists here, and only those (convex changeApprovals.ts).
       ...(r.approves?.length ? [{ k: "Approves", v: r.approves.length === 1 ? r.approves[0] : `${r.approves.length} judged files`, tone: "warn" as const, ...(r.approves.length > 1 ? { list: [...r.approves] } : {}) }] : []),
       ...(r.unread ? [{ k: "Stages", v: "Not known here" }, { k: "You", v: "May be asked", tone: "warn" as const }] : r.drawn ? [] : [{ k: r.stations ? "Stations" : "Stages", v: path.join(" → ") }]),
@@ -91,5 +92,6 @@ export function flowRunLedger(r: { unread?: boolean; flow: string; session: stri
     stop: "Stop on its card",
     confirm: "Ship",
     keep: "Not now",
+    ...(r.waits ? { blocked: r.waits === "pick" ? "Pick a change" : "Reading its changes" } : {}),
   };
 }

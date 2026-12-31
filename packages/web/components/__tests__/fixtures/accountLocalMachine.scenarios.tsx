@@ -173,3 +173,20 @@ test("an unavailable local daemon is discovered by the scheduled retry without a
     globalThis.setTimeout = schedule;
   }
 });
+
+test("a Codex proposal reviews the target before sending a switch", async () => {
+  const from = "first@example.org", to = "next@example.org";
+  const device = { ...localDevice, codex_switchable: true,
+    codex_proposal: { profile: "next", from, to, count: 2 },
+    codex_accounts: { active_email: from, profiles: [{ name: "first", email: from }, { name: "next", email: to }] } };
+  cache();
+  await act(() => seedAccounts([device]));
+  await mount();
+  await settle();
+  await hover();
+  await act(() => button("Review switch")!.click());
+  expect(document.body.textContent).toContain("Parked sessions");
+  expect(document.body.textContent).toContain(to);
+  await act(() => document.querySelector<HTMLButtonElement>("[data-switch-cancel]")!.click());
+  expect(account.mutations.some(m => m.name === "accountSwitch:requestAccountSwitch")).toBe(false);
+});

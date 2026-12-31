@@ -249,8 +249,9 @@ change's lines).
   cast land diff <tree> --only       the files only that tree changed, as a patch
   cast land prune --yes              archive and release stale, landed and empty trees
 
-Pruned work stays recoverable: ${archiveDir()}/<date>-<repo>-<tree>.patch, and the
-branch as refs/codecast/land-archive/<branch>.`);
+Pruned work stays recoverable: ${archiveDir()}/<date>-<repo>-<tree>.patch, its
+commits as refs/codecast/land-archive/<the same name>, and the branch's last head
+as refs/codecast/land-archive/<branch>. A name already taken gets -2, -3 and on.`);
 
   addScanOptions(land.command("scan").description("Classify every worktree's own work against main"))
     .option("-v, --verbose", "list every tree, not just ready, review and held")

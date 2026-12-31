@@ -3,7 +3,7 @@
 // at most once per culprit commit. convex/mainRed.ts judges and places reds;
 // this tells them.
 import type { Doc, Id } from "../_generated/dataModel";
-import { parseWorkspaceKey, workspaceGrantsAccess } from "./accessKeys";
+import { computeWorkspaceKey, parseWorkspaceKey, workspaceGrantsAccess } from "./accessKeys";
 import { commitRecordedBy, conversationFromSessionTrailer } from "./gitRefs";
 import { scheduleTriggerMatch } from "./triggerMatch";
 import { recordExternalEventOnce } from "../externalEvents";
@@ -29,6 +29,20 @@ export async function runThatMerged(ctx: any, workspace: string, sha: string, ar
 export function linkScope(row: Pick<Doc<"main_ci_runs">, "workspace" | "team_id">) {
   const ws = parseWorkspaceKey(row.workspace);
   return row.team_id ? { teamId: row.team_id, current: undefined } : { userId: ws?.type === "personal" ? ws.userId : undefined, current: undefined };
+}
+
+/** What a red's culprit commit came from: the run that merged it, its change and task, and the session to tell. */
+export async function culpritWork(ctx: any, h: Doc<"main_ci_runs">, sha: string, commit: Awaited<ReturnType<typeof commitBySha>>) {
+  const session = commit ? await conversationFromSessionTrailer(ctx, commit.message, linkScope(h)) : undefined;
+  const run = await runThatMerged(ctx, h.workspace, sha, commit?.main_at ?? commit?.timestamp ?? h.at);
+  // The change that merge landed, where its workspace is the one the red is told in; its writer hears when the commit names no session.
+  const merged: Doc<"code_changes"> | null = run?.change_id ? await ctx.db.get(run.change_id) : null;
+  const change = merged?.workspace === h.workspace ? merged : null;
+  const writer: Doc<"conversations"> | null = !session && change?.writer_conversation_id ? await ctx.db.get(change.writer_conversation_id) : null;
+  const told = session ?? (writer && computeWorkspaceKey({ user_id: writer.user_id }, writer) === h.workspace ? writer._id : undefined);
+  const taskId = run?.task_id ?? change?.task_id ?? commit?.task_ids?.[0];
+  const task: Doc<"tasks"> | null = taskId ? await ctx.db.get(taskId) : null;
+  return { run, change, told, task };
 }
 
 /** The event's row (cast events ls) and its triggers, in the workspace it belongs to. */
@@ -74,7 +88,7 @@ async function tellSession(ctx: any, conv: Doc<"conversations">, text: string, c
 }
 
 /** The codecast user a GitHub login names, when the workspace admits them. */
-async function memberByLogin(ctx: any, login: string | undefined, workspace: string): Promise<Id<"users"> | null> {
+export async function memberByLogin(ctx: any, login: string | undefined, workspace: string): Promise<Id<"users"> | null> {
   if (!login) return null;
   const user = await ctx.db.query("users").withIndex("by_github_username", (q: any) => q.eq("github_username", login)).first();
   return user && (await workspaceGrantsAccess(ctx, user._id, workspace)) ? user._id : null;
@@ -86,7 +100,7 @@ async function memberByLogin(ctx: any, login: string | undefined, workspace: str
  * recorded the sha. A trailer alone only links and an author is only an email: anyone with push access may write
  * both to name a teammate's session, and a brief starts a turn in it.
  */
-async function sessionToTell(ctx: any, commit: Doc<"commits"> | null, h: Doc<"main_ci_runs">): Promise<Doc<"conversations"> | null> {
+export async function sessionToTell(ctx: any, commit: Doc<"commits"> | null, h: Pick<Doc<"main_ci_runs">, "workspace" | "team_id">): Promise<Doc<"conversations"> | null> {
   if (!commit) return null;
   const id = await conversationFromSessionTrailer(ctx, commit.message, linkScope(h));
   const conv: Doc<"conversations"> | null = id ? await ctx.db.get(id) : null;
@@ -145,7 +159,7 @@ export async function brief(ctx: any, h: Doc<"main_ci_runs">, p: MainRedPayload,
     const commit = await commitBySha(ctx, p.repo, p.culprit_sha);
     const conv = await sessionToTell(ctx, commit, h);
     if (conv) await tell(conv);
-    else await task(await memberByLogin(ctx, commit?.author_login, h.workspace), `Fix red ${p.branch}: ${p.culprit_sha.slice(0, 7)} broke CI`);
+    else await task(await memberByLogin(ctx, commit?.author_login, h.workspace), `Fix red ${p.branch}: one commit broke CI`);
   } else if (p.candidates.length <= MAX_BRIEFED_CANDIDATES) {
     for (const sha of p.candidates) {
       const conv = await sessionToTell(ctx, await commitBySha(ctx, p.repo, sha), h);
@@ -153,8 +167,7 @@ export async function brief(ctx: any, h: Doc<"main_ci_runs">, p: MainRedPayload,
     }
   } else {
     const newest = await commitBySha(ctx, p.repo, p.candidates[p.candidates.length - 1]!);
-    const first = p.candidates[0]!.slice(0, 7);
-    await task(await memberByLogin(ctx, newest?.pushed_by, h.workspace), `Find which of ${p.candidates.length} commits broke ${p.branch}: ${first}..${p.culprit_sha.slice(0, 7)}`);
+    await task(await memberByLogin(ctx, newest?.pushed_by, h.workspace), `Find which of ${p.candidates.length} commits broke ${p.branch}`);
   }
   if (now.length) {
     const row = await ctx.db.get(redId);

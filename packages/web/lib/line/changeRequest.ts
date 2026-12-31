@@ -1,6 +1,6 @@
 // A change request a person asked for, read out of the finding its filer wrote
 // (kind "request"). The filer is an agent writing prose, so every part is
-// optional: a "cr-418, asked by cameron@union.app." line, then the request
+// optional: a "cr-418, asked by asker@example.com." line, then the request
 // quoted, with labelled sections ("WHY:", "WHERE IT CHANGES:") inside it.
 
 export type RequestSection = { label: string; text: string };

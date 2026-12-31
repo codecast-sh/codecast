@@ -8,6 +8,8 @@
 // open pull request, it is mirrored there so the reviewer sees it where they
 // already work.
 
+import { githubHeaders as restHeaders } from "./lib/githubRest";
+import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { mutation, query, internalMutation, internalQuery, internalAction } from "./functions";
 import { internal } from "./_generated/api";
@@ -27,7 +29,8 @@ import { commitUrl, normalizeRepository, shortSha } from "./lib/gitRefs";
 import { isRevokedGithubToken } from "./lib/githubRest";
 import { withPrParts } from "./lib/prParts";
 import { resolveMentions, resolveSessionMentions } from "./lib/mentionResolve";
-import { canSendProductMessage, enqueuePendingMessage } from "./pendingMessages";
+import { canSendProductMessage, enqueuePendingMessage, refusedAsDone } from "./pendingMessages";
+import { personWords } from "./teamSuggestions";
 import { webBaseUrl } from "./lib/slackOAuth";
 import { touchThread } from "./threadReads";
 import type { MutationCtx } from "./_generated/server";
@@ -36,6 +39,7 @@ import { codeAnchorValidator } from "./lib/codeAnchorValidator";
 import { isQuoteRow } from "./lib/quoteRows";
 import { isConversationComment, withoutBorrowedRows } from "./lib/conversationCommentRows";
 import { forgetRevokedMirrorToken, mirrorTokenFor, tokenForPR } from "./lib/prAppAccess";
+import { isAnchored, isThreaded } from "./lib/prPageComments";
 
 const GITHUB_API_BASE = "https://api.github.com";
 // The feed row clips a long summary and expands it on click, so keep the whole
@@ -241,14 +245,13 @@ async function fanOutCodeComment(
   opts: { teamId: Id<"teams">; actorId: Id<"users">; parent?: Doc<"review_comments"> | null },
 ): Promise<void> {
   const actor = await ctx.db.get(opts.actorId);
-  const actorName = actor?.name || actor?.github_username || actor?.email || "Someone";
+  const actorName = personNameFor(actor, null);
   const repository = comment.repository ?? "";
   const place = codeCommentPlace(comment);
   const entityId = await codeCommentEntityId(ctx, comment);
   const path = await codeCommentPath(ctx, comment);
   const url = path ? `${webBaseUrl()}${path}` : null;
   const notified = new Set<string>([String(opts.actorId)]);
-
   const emit = async (userId: Id<"users">, eventType: "mention" | "comment_reply" | "conversation_comment", message: string) => {
     if (notified.has(String(userId)) || !entityId) return;
     notified.add(String(userId));
@@ -272,8 +275,9 @@ async function fanOutCodeComment(
   const sessions = await resolveSessionMentions(ctx, comment.content, (conversation) =>
     canSendProductMessage(ctx, opts.actorId, conversation), opts.actorId);
   for (const conversation of sessions) {
+    if (await refusedAsDone(ctx, opts.actorId, conversation)) continue;
     await enqueuePendingMessage(ctx, conversation, opts.actorId, {
-      content: buildCodeCommentPrompt({
+      content: await personWords(ctx, conversation, opts.actorId, buildCodeCommentPrompt({
         actorName,
         repository,
         ref: comment.ref,
@@ -283,7 +287,7 @@ async function fanOutCodeComment(
         content: comment.content,
         url,
         isReply: !!opts.parent,
-      }),
+      })),
       client_id: `code-comment:${comment._id}:${conversation._id}`,
       human: true,
     });
@@ -516,19 +520,17 @@ export const mirrorToGitHub = internalAction({
       });
       return { ok: false, reason: "parent_pending" };
     }
-
     const auth = await mirrorTokenFor(ctx, args.pr_id, comment.author_user_id);
     if (!auth) return { ok: false, reason: "no_token" };
-
     const [owner, repo] = pr.repository.split("/");
-    const headers = githubHeaders(auth.token);
+    const headers = await githubHeaders(auth.token);
 
     // A line comment needs a commit to anchor to; without a line there is
     // nothing to anchor and the comment goes on the conversation instead.
-    const anchored = !!(comment.file_path && comment.line_number && pr.head_sha);
+    const anchored = isAnchored(comment, pr.head_sha);
     // GitHub threads review comments only; a reply on the conversation is
     // another conversation comment.
-    const threaded = !!(parent?.github_comment_id && parent.file_path);
+    const threaded = isThreaded(parent);
     const url = threaded
       ? `${GITHUB_API_BASE}/repos/${owner}/${repo}/pulls/${pr.number}/comments/${parent!.github_comment_id}/replies`
       : anchored
@@ -559,7 +561,6 @@ export const mirrorToGitHub = internalAction({
       await forgetRevokedMirrorToken(ctx, auth, response.status, text);
       return { ok: false, reason: `github ${response.status}` };
     }
-
     const data = await response.json();
     await ctx.runMutation(internal.codeComments.recordMirror, {
       comment_id: args.comment_id,
@@ -577,14 +578,7 @@ export const mirrorToGitHub = internalAction({
 const REPLY_MIRROR_ATTEMPTS = 5;
 const REPLY_MIRROR_WAIT_MS = 2000;
 
-function githubHeaders(token: string) {
-  return {
-    Authorization: `Bearer ${token}`,
-    Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-    "Content-Type": "application/json",
-  };
-}
+const githubHeaders = async (token: string) => ({ ...(await restHeaders(token)), "Content-Type": "application/json" });
 
 /**
  * Where GitHub keeps one mirrored comment. A comment on a line is a review
@@ -608,10 +602,9 @@ export const mirrorEditToGitHub = internalAction({
     if (!pr) return { ok: false, reason: "not_found" };
     const auth = await mirrorTokenFor(ctx, pr._id, comment.author_user_id);
     if (!auth) return { ok: false, reason: "no_token" };
-
     const response = await fetch(githubCommentUrl(pr.repository, comment as any), {
       method: "PATCH",
-      headers: githubHeaders(auth.token),
+      headers: await githubHeaders(auth.token),
       body: JSON.stringify({ body: comment.content }),
     });
     if (!response.ok) {
@@ -641,10 +634,9 @@ export const mirrorDeleteToGitHub = internalAction({
     if (!pr) return { ok: false, reason: "not_found" };
     const auth = await mirrorTokenFor(ctx, pr._id, args.user_id);
     if (!auth) return { ok: false, reason: "no_token" };
-
     const response = await fetch(githubCommentUrl(pr.repository, args), {
       method: "DELETE",
-      headers: githubHeaders(auth.token),
+      headers: await githubHeaders(auth.token),
     });
     // Already gone on GitHub is the outcome we wanted.
     if (!response.ok && response.status !== 404) {

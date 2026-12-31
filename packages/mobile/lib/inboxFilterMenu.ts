@@ -12,7 +12,7 @@ import {
 } from '@codecast/web/store/inboxStore';
 import { pickFilterCount, type FilterTermRef, type NestedRows } from '@codecast/web/store/filterPreview';
 import { priorityMenuRows, type PriorityRankOf } from '@codecast/web/store/priorityChips';
-import { machineIdOfChipKey, projectAxisNoun, workProjectIdOfChipKey, workspaceRefOfChipKey } from '@codecast/web/store/workProjects';
+import { machineIdOfChipKey, projectAxisNoun, workProjectIdOfChipKey, workspaceMenuKeys } from '@codecast/web/store/workProjects';
 import { folderShortList } from '@codecast/web/lib/railFolderFilter';
 
 type FilterState = Parameters<typeof pickFilterCount>[1];
@@ -52,14 +52,14 @@ export function filterSig(state: FilterState): string {
 }
 
 /**
- * The menu's sections in the desktop's order: Workspaces (once sessions span
- * more than one), Projects, Folders (the short list, or all of them),
+ * The menu's sections in the desktop's order: Workspaces (every one the
+ * viewer is in, once there are two), Projects, Folders (the short list, or all of them),
  * Machines (the viewer's named ones, once there are two), Priorities (Top
  * 3/5/10 while any workspace has them on and something ranks there), Labels
  * (empty ones folded). A term in the filter always shows in its section.
  */
 export function filterMenuSections(input: {
-  state: FilterState & { buckets?: Record<string, BucketItem> };
+  state: FilterState & { buckets?: Record<string, BucketItem>; teams?: ReadonlyArray<{ _id?: unknown }> | null; currentUser?: { _id?: unknown } | null };
   /** The cards the list counts: placed questions and active sessions. */
   countRows: readonly InboxSession[];
   bucketByConv: Record<string, string | undefined>;
@@ -86,8 +86,7 @@ export function filterMenuSections(input: {
     return { term, count: pickFilterCount(countRows, state, bucketByConv, subsByParent, term), selected: inFilter.has(id) };
   };
 
-  const workspaces = counts.workspaceCounts.length > 1 || projectTerms.some((t) => workspaceRefOfChipKey(t.id))
-    ? keep(counts.workspaceCounts.map(([k]) => k), 'workspace') : [];
+  const workspaces = workspaceMenuKeys(counts.workspaceCounts, state.teams, state.currentUser?._id ? String(state.currentUser._id) : null, projectTerms);
   const projects = keep(counts.projectCounts.filter(([k]) => workProjectIdOfChipKey(k)).map(([k]) => k), 'project');
   const folders = counts.projectCounts.filter(([k]) => !workProjectIdOfChipKey(k));
   const shortFolders = keep(folderShortList(folders, counts.projectActivity), 'folder');

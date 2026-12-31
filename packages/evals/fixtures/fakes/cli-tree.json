@@ -784,7 +784,7 @@
     },
     {
      "flags": "--human",
-     "description": "Put the task on the human's board \u2014 for work the human must see and manage (rare)",
+     "description": "Put the task on the human's board — for work the human must see and manage (rare)",
      "type": "boolean",
      "long": "--human"
     },
@@ -1389,6 +1389,197 @@
    ],
    "hidden": false,
    "destructive": false,
+   "runsBare": true
+  },
+  {
+   "command": "usage",
+   "path": [
+    "usage"
+   ],
+   "aliases": [],
+   "summary": "Show the active Claude account's usage-limit windows (5h session, 7d) and what a limit hit means for sessions here",
+   "usage": "cast usage [options]",
+   "flags": [
+    {
+     "flags": "--all",
+     "description": "every saved account, every provider, one list",
+     "type": "boolean",
+     "long": "--all"
+    },
+    {
+     "flags": "--json",
+     "description": "machine-readable report",
+     "type": "boolean",
+     "long": "--json"
+    },
+    {
+     "flags": "-V, --version",
+     "description": "output the version number",
+     "type": "boolean",
+     "long": "--version",
+     "short": "-V",
+     "global": true
+    },
+    {
+     "flags": "-h, --help",
+     "description": "display help for command",
+     "type": "boolean",
+     "long": "--help",
+     "short": "-h",
+     "global": true
+    }
+   ],
+   "args": [],
+   "hidden": false,
+   "destructive": false,
+   "subcommands": [],
+   "runsBare": true
+  },
+  {
+   "command": "accounts",
+   "path": [
+    "accounts"
+   ],
+   "aliases": [],
+   "summary": "Manage Claude Code account profiles\n\nLog into each account ONCE (claude /login), save it as a profile, then\nswitch between them instantly — no browser. Switching swaps the machine's\nglobal CC credential; running sessions keep their old account until\nrestarted (use --continue to restart the limit-blocked ones).",
+   "usage": "cast accounts [options] [command]",
+   "flags": [
+    {
+     "flags": "-V, --version",
+     "description": "output the version number",
+     "type": "boolean",
+     "long": "--version",
+     "short": "-V",
+     "global": true
+    },
+    {
+     "flags": "-h, --help",
+     "description": "display help for command",
+     "type": "boolean",
+     "long": "--help",
+     "short": "-h",
+     "global": true
+    }
+   ],
+   "args": [],
+   "hidden": false,
+   "destructive": false,
+   "subcommands": [
+    "accounts codex",
+    "accounts continue",
+    "accounts ls",
+    "accounts rm",
+    "accounts save",
+    "accounts signin",
+    "accounts token",
+    "accounts usage",
+    "accounts use",
+    "accounts verify"
+   ],
+   "runsBare": false
+  },
+  {
+   "command": "accounts ls",
+   "path": [
+    "accounts",
+    "ls"
+   ],
+   "aliases": [
+    "list"
+   ],
+   "summary": "List saved account profiles",
+   "usage": "cast accounts ls [options]",
+   "flags": [
+    {
+     "flags": "--json",
+     "description": "The profiles as JSON",
+     "type": "boolean",
+     "long": "--json"
+    },
+    {
+     "flags": "-V, --version",
+     "description": "output the version number",
+     "type": "boolean",
+     "long": "--version",
+     "short": "-V",
+     "global": true
+    },
+    {
+     "flags": "-h, --help",
+     "description": "display help for command",
+     "type": "boolean",
+     "long": "--help",
+     "short": "-h",
+     "global": true
+    }
+   ],
+   "args": [],
+   "hidden": false,
+   "destructive": false,
+   "subcommands": [],
+   "runsBare": true
+  },
+  {
+   "command": "accounts use",
+   "path": [
+    "accounts",
+    "use"
+   ],
+   "aliases": [],
+   "summary": "Switch the active Claude Code account to a saved profile",
+   "usage": "cast accounts use [options] <name>",
+   "flags": [
+    {
+     "flags": "--continue",
+     "description": "also restart every limit/auth-blocked session (last 48h) on the new account and send it a 'continue' (runs via the daemon)",
+     "type": "boolean",
+     "long": "--continue"
+    },
+    {
+     "flags": "--yes",
+     "description": "skip the confirmation when many sessions would be revived",
+     "type": "boolean",
+     "long": "--yes"
+    },
+    {
+     "flags": "--include-subagents",
+     "description": "also revive blocked subagent workers (by default they are dismissed from the blocked set instead — their parent has usually moved on)",
+     "type": "boolean",
+     "long": "--include-subagents"
+    },
+    {
+     "flags": "--force",
+     "description": "with --continue: switch even onto an account with no room",
+     "type": "boolean",
+     "long": "--force"
+    },
+    {
+     "flags": "-V, --version",
+     "description": "output the version number",
+     "type": "boolean",
+     "long": "--version",
+     "short": "-V",
+     "global": true
+    },
+    {
+     "flags": "-h, --help",
+     "description": "display help for command",
+     "type": "boolean",
+     "long": "--help",
+     "short": "-h",
+     "global": true
+    }
+   ],
+   "args": [
+    {
+     "name": "name",
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "hidden": false,
+   "destructive": false,
+   "subcommands": [],
    "runsBare": true
   }
  ]

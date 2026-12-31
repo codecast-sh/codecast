@@ -70,7 +70,7 @@ describe("daemon call sites", () => {
   });
 
   test("a daemon that booted with one server restarts when servers.json appears", () => {
-    expect(source).toContain(`conversationCache: readConversationCache, restart: () => restartDaemonProcess("servers.json appeared") });`);
+    expect(source).toContain(`conversationCache: readConversationCache, restart: () => void plannedRestart("servers.json appeared") });`);
   });
 
   test("a lease taken from a lane is recorded for that lane, and every lane's is handed back on a graceful stop", () => {

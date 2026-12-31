@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { parseCiConfig } from "../../packages/shared/contracts/ciConfig";
 import { planCommit } from "../../packages/shared/contracts/ciPlan";
 import type { Workflow } from "../../packages/shared/contracts/ciWorkflow";
-import { classifyChangedPaths, computerScope, injectionScope } from "./changed-path-scope";
+import { classifyChangedPaths, injectionScope } from "./changed-path-scope";
 
 const REPO = "codecast-sh/codecast";
 const ROOT = join(import.meta.dir, "..", "..");
@@ -36,7 +36,7 @@ function workflowAt(sha: string): Workflow | null {
 }
 
 function outputs(changed: string[]): Record<string, string> {
-  const flags = { ...classifyChangedPaths(changed).flags, run_test_computer: computerScope(changed), run_test_injection: injectionScope(changed) };
+  const flags = { ...classifyChangedPaths(changed).flags, run_test_injection: injectionScope(changed) };
   return Object.fromEntries(Object.entries(flags).map(([k, v]) => [k, v ? "true" : "false"]));
 }
 

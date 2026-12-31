@@ -7,7 +7,7 @@ import { notFoundLine } from "./argChecks.js";
 import { retiredFlowLine, shipFlowSlug, workspacePool } from "@codecast/shared/contracts/flowPool";
 import { describeFlow, poolFlows, unretired, workspaceDefaultFlow, type PoolFlow, type PushedPoolRow } from "./workflow/flowPool.js";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./workflow/templates.js";
-import { flowAtDefaultWords, repoFlowAtDefault } from "./workflow/repoFlowAtDefault.js";
+import { fetchDefaultBranch, flowAtDefaultWords, repoFlowAtDefault } from "./workflow/repoFlowAtDefault.js";
 import type { Workspace } from "./resolveWorkspace.js";
 import type { DirectoryWorkspace } from "./directoryTeam.js";
 import type { FlowDeps } from "./flowCommand.js";
@@ -35,6 +35,15 @@ export type PoolAt = Promise<DirectoryWorkspace>;
 export async function poolWorkspace(deps: FlowDeps, team?: string, subjects?: () => Promise<ReadonlyArray<string>>): PoolAt {
   if (team) return { ws: await deps.readWorkspace(team), ownsDefault: true, personal: false };
   return deps.directoryWorkspace(subjects);
+}
+
+/** The workspace whose library a command changes: the team named, else the one this directory's flows are read from. A
+ *  directory no team maps has none of its own, and there a write goes to the calling session's workspace, or stops when
+ *  that cannot be read, where a read takes the active team. */
+export async function libraryForWrite(deps: Pick<FlowDeps, "directoryWorkspace" | "writeWorkspace">, team?: string, opts?: { teamRequired?: boolean }): PoolAt {
+  if (team) return { ws: await deps.writeWorkspace(team, opts), ownsDefault: true, personal: false };
+  const at = await deps.directoryWorkspace();
+  return at.ownsDefault ? at : { ...at, ws: await deps.writeWorkspace(undefined, opts) };
 }
 
 /** The flows published to the workspace's pool (/cli/workflows/pool, flows.md FL2), and the default flow this directory takes from it. */
@@ -97,10 +106,11 @@ export async function findFlow(slug: string, deps: FlowDeps, pool?: PoolFlow[], 
  * checkout's copy only when it is the default branch's or holds edits of its own. A path or a graph on stdin runs as
  * given. Says on stderr when the copy that runs is not the checkout's file as it stands.
  */
-export function flowAsDefaultHasIt(ref: string, found: FoundFlow, cwd: string, opts: { fetch?: boolean; reading?: boolean } = {}): FoundFlow {
+export async function flowAsDefaultHasIt(ref: string, found: FoundFlow, cwd: string, opts: { fetch?: boolean; reading?: boolean } = {}): Promise<FoundFlow> {
   const abs = path.resolve(cwd, ref);
   if (ref === "-" || (fs.existsSync(abs) && fs.statSync(abs).isFile())) return found;
-  const at = repoFlowAtDefault(found.slug, cwd, found.where === "repo" ? found.file : null, opts);
+  if (opts.fetch !== false) await fetchDefaultBranch(cwd);
+  const at = repoFlowAtDefault(found.slug, cwd, found.where === "repo" ? found.file : null);
   const said = flowAtDefaultWords(found.slug, at);
   // A run never falls back to a copy the default branch has replaced; a read shows it, marked.
   if (at.use === "unparsed" && !opts.reading) { console.error(`✗ ${said}`); process.exit(1); }

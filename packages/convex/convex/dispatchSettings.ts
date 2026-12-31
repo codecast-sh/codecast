@@ -5,6 +5,7 @@
 // can import it without a cycle.
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { performSetSessionCleanChat } from "./lib/cleanChat";
 import { setClearSessionsOnPrFor } from "./prSessionClear";
 
 type Ctx = { db: any; runMutation?: (fn: any, args: any) => Promise<any> };
@@ -17,11 +18,16 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
   deleteMyVoiceprints: async (ctx) => ctx.runMutation!(api.voiceprints.deleteMyVoiceprints, {}),
   // The dictation switch (store setDictationEnabled).
   setDictationEnabled: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.dictation.setDictationEnabled, { enabled: !!enabled }),
+  // The Read aloud switch (store setReadAloud).
+  setReadAloud: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.dictation.setReadAloud, { enabled: !!enabled }),
+  // Read new replies (store setReadAloudReplies).
+  setReadAloudReplies: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.dictation.setReadAloudReplies, { enabled: !!enabled }),
   // Older tabs may still send these actions.
   setAskObserverEnabled: async () => undefined,
   dismissObserverSuggestion: async () => ({ ok: false }),
-  // Settings › Phone (store phoneSettingsSlice). Pairing returns the 6-digit
-  // code to the pressing window and nowhere else.
+  // Only the requesting window gets the token or legacy code.
+  startPhoneTokenPairing: async (ctx) => ctx.runMutation!(api.channels.linqInbound.startTokenPairing, {}),
+  cancelPhoneTokenPairing: async (ctx, _userId, [pairing_id]: [string]) => ctx.runMutation!(api.channels.linqInbound.cancelTokenPairing, { pairing_id }),
   startPhonePairing: async (ctx, _userId, [handle]: [string]) => ctx.runMutation!(api.channels.linqInbound.startPairing, { handle }),
   unpairPhone: async (ctx) => ctx.runMutation!(api.channels.linqInbound.unpair, {}),
   setPhoneTextKinds: async (ctx, _userId, [kinds]: [PhoneKinds]) =>
@@ -35,6 +41,19 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
   setClearSessionsOnPr: async (ctx, userId, [mode]: [string | null]) => setClearSessionsOnPrFor(ctx, userId as Id<"users">, mode as any),
   // The telemetry opt-out (store setTelemetryOptOut), on the users row.
   setTelemetryOptOut: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.users.setTelemetryOptOut, { enabled: !!enabled }),
+  // The trigger form's edit when only the server can judge it (store editTriggerChecked): the form waits for this answer.
+  // Same write and same undo as dispatch's editTrigger.
+  editTriggerChecked: async (ctx, _userId, [taskId, fields]: [string, Record<string, unknown>]) => {
+    const ok = await ctx.runMutation!(api.agentTasks.webUpdate, { ...fields, task_id: taskId });
+    if (ok === false) throw new Error("This trigger can no longer be edited: it is running or finished");
+    return ok;
+  },
+  // One operation on a client's starred, hidden and ordered models (store
+  // setModelPreference paints currentUser.model_preferences first). A refusal
+  // throws and the client's write rolls back.
+  setModelPreference: async (ctx, _userId, [agent, op]: [string, any]) => ctx.runMutation!(api.users.updateModelPreference, { agent, op }),
   // Handoff to Device (store handOffToPhone): the person's phone opens this session the next time it comes to the front.
   handOffToPhone: async (ctx, _userId, [conversationId]: [string]) => ctx.runMutation!(api.phoneHandoff.handOff, { conversation_id: String(conversationId) }),
+  // A session's clean chat (store setSessionCleanChat): its thread, and a note that tells its agent.
+  setSessionCleanChat: async (ctx, userId, [conversationId, on]: [string, boolean]) => performSetSessionCleanChat(ctx, userId as Id<"users">, conversationId as Id<"conversations">, on),
 };

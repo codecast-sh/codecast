@@ -162,10 +162,10 @@ describe("cast workflow runs", () => {
     expect(formatRunsTable([failed], now)).not.toContain("work_state");
   });
 
-  test("one table: age, status, workflow, task, node, gate", () => {
+  test("one table: age, status, workflow, its change or task, node, gate", () => {
     const out = formatRunsTable([run(), run({ _id: "r2", status: "running", task_short_id: undefined, plan_short_id: "pl-682", current_node_label: "Implement", gate_decision_short_id: undefined, updated_at: now - 60_000 })], now);
     const lines = out.split("\n");
-    expect(lines[0]).toBe("age     status   workflow  task      node       gate");
+    expect(lines[0]).toBe("age     status   workflow  work      node       gate");
     expect(lines[1]).toBe("2m ago  paused   line      ct-51468  Review     sd-211");
     expect(lines[2]).toBe("1m ago  running  line      pl-682    Implement  -");
     expect(formatRunsTable([], now)).toBe("No runs.");

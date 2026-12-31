@@ -36,6 +36,9 @@ import { AssigneeFace } from "../components/identity/AssigneeFace";
 import { ProjectLeadChip } from "../components/charter/ProjectLeadChip";
 import { Mark } from "../components/Mark";
 import { taskStatusMarkId } from "./marks/work";
+import { TrackerIcon } from "../components/tasks/TrackerIcon";
+import { compareTrackers, trackerOf } from "./taskTracker";
+import { trackerName } from "./trackerLook";
 
 /** What an axis needs from the page to draw a header (projects aren't on the
  *  task row, and the label header offers a one-click filter). */
@@ -59,6 +62,9 @@ export type TaskGroupContext = {
   /** The calls tasks were pulled from (tasks.from_call), by id: what the
    *  Call axis names and dates its groups by. */
   calls?: Record<string, TaskCallRef>;
+  /** The provider order the Tracker axis lists its groups in (lib/trackerLook
+   *  TRACKER_ORDER); codecast's own tasks come first whatever it holds. */
+  trackerOrder?: readonly string[];
 };
 
 /** What a Call group header shows about its call. */
@@ -246,6 +252,18 @@ export const TASK_AXES: Record<string, TaskAxis> = {
     noneLabel: "Unplanned",
   },
 
+  // The tracker a task lives in (lib/taskTracker): what the task already
+  // records, so there is nothing to keep in step. A drop cannot move a task
+  // between trackers, so these groups refuse drops, as Plan and Goal do. Every
+  // task has a tracker (codecast's own included), so the none bucket never fills.
+  tracker: {
+    label: "Tracker",
+    keyOf: (t) => trackerOf(t),
+    compare: (a, b, ctx) => compareTrackers(ctx.trackerOrder ?? [], a.key, b.key),
+    header: (b) => ({ label: trackerName(b.key), icon: <TrackerIcon id={b.key} className="w-3.5 h-3.5" /> }),
+    noneLabel: "No tracker",
+  },
+
   assignee: assigneeAxis,
 
   // The same buckets as Assignee, drawn as a tree: a person's group, then one
@@ -376,7 +394,7 @@ export const TASK_AXES: Record<string, TaskAxis> = {
 };
 
 /** Axis order for the group menus. */
-export const TASK_AXIS_KEYS = ["status", "initiative", "project", "plan", "assignee", "chain", "label", "session", "call"] as const;
+export const TASK_AXIS_KEYS = ["status", "tracker", "initiative", "project", "plan", "assignee", "chain", "label", "session", "call"] as const;
 
 /** Split a group value into its axes, dropping anything unknown. "none" (or an
  *  unrecognised value) yields an empty list, meaning a flat list. */

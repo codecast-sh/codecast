@@ -1,9 +1,9 @@
 // Shared MCP servers, the key: it lives in an Ask first Vault entry, only the
 // backend reads it to call the server, and it is in no return value, row, log
 // line or error message anywhere.
+import { vaultDec } from "./credentials.testkit";
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import schema from "./schema";
-import { decryptSecret } from "./lib/secretCrypto";
 import { ADMIN_TOKEN, KEY, MEMBER_TOKEN, OTHER_KEY, URL_, api, installFakeInternet, seed, useMcpTestEnv } from "./mcpServers.testkit";
 
 setDefaultTimeout(60_000);
@@ -40,7 +40,7 @@ test("setting the key creates a Vault entry the registry owns, and the key is in
   const [entry] = await t.run((ctx: any) => ctx.db.query("secrets").collect());
   expect(entry).toMatchObject({ name: expect.stringMatching(/^mcp-\d+-key$/), kind: "key", status: "ready", ask_first: true, managed_by: "mcp_server", workspace: `team:${acme}` });
   expect(entry.fingerprint).toBeUndefined();
-  expect(await decryptSecret((await t.run((ctx: any) => ctx.db.get(entry.value_id))).value_enc, `team:${acme}`)).toEqual({ value: KEY });
+  expect(await vaultDec((await t.run((ctx: any) => ctx.db.get(entry.value_id))).value_enc, `team:${acme}`)).toEqual({ value: KEY });
 
   const outputs = [
     res,

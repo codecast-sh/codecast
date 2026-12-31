@@ -52,11 +52,17 @@ describe("conversation field manifest", () => {
   // it expires when activity moves updated_at, which is an event, not a time.
   // Both projections spread identityFieldsOf into their row (the character and
   // role identity, session-characters.md S6), so its body counts as part of
-  // each: a field it emits is a field the row carries.
+  // each: a field it emits is a field the row carries. The put-away stamps come
+  // from putAwayRowFields the same way, counted only for a row that spreads it.
   const identity = functionBody(source("lib/sessionIdentityFields.ts"), "async function identityFieldsOf");
+  const putAway = functionBody(source("lib/viewerTriage.ts"), "export function putAwayRowFields");
+  const projection = (declaration: string) => {
+    const body = functionBody(source("conversations.ts"), declaration);
+    return body + identity + (/\.\.\.putAwayRowFields\(/.test(body) ? putAway : "");
+  };
   const rowProjections = [
-    ["enrichInboxSessionRow", functionBody(source("conversations.ts"), "async function enrichInboxSessionRow") + identity],
-    ["buildSubagentChildRow", functionBody(source("conversations.ts"), "async function buildSubagentChildRow") + identity],
+    ["enrichInboxSessionRow", projection("async function enrichInboxSessionRow")],
+    ["buildSubagentChildRow", projection("async function buildSubagentChildRow")],
   ] as const;
 
   // Favorite membership belongs to the conversation's runner principal, not to

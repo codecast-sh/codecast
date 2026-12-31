@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useStoredQuery } from "./useStoredQuery";
 import { api as _typedApi } from "@codecast/convex/convex/_generated/api";
 import { isConvexId } from "../store/inboxStore";
 import type { Message, TaskRecord } from "../components/conversation/types";
@@ -60,7 +60,7 @@ export function useConversationTaskMaps({ conversation, deferredQueriesEnabled }
     return next;
   }, [conversation?.messages, subjectMemo]);
 
-  const conversationTasks = useQueryNoThrow(
+  const conversationTasks = useStoredQuery(
     api.tasks.webListByConversation,
     deferredQueriesEnabled && conversation?._id && isConvexId(conversation._id) ? { conversationId: conversation._id } : "skip"
   ).data;

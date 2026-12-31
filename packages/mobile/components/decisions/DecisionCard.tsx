@@ -8,7 +8,7 @@
 import { RUN_OPTION, SKIP_OPTION, approveNeedsPresence, fallbackLine } from '@codecast/shared/contracts/commandRun';
 import { approvalButtonLabel } from '@codecast/shared/contracts/assistant';
 import { useCallback, useRef } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import Feather from '@expo/vector-icons/Feather';
@@ -28,15 +28,18 @@ import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/us
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { heldForWords, isOwnWordsTalk, leadingBox, reviseAnswer, takesReviseNote, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { useOpenSessionAfterTalk } from '@/hooks/useOpenSessionAfterTalk';
-import { decisionAnswerLabel } from '@codecast/shared/contracts';
+import { answerWords, unconfirmedWords } from '@codecast/shared/contracts/decisionForm';
 import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, takesAnswerFrom, UNPASSED_LABEL, unpassedNote } from '@codecast/shared/contracts/decisionChecking';
 import { appAlert } from '@/lib/popups';
 
 
+/** An answered decision in words, with the fields nobody is known to have chosen named under it. */
+export const answeredWords = (row: SessionDecisionItem): string => [`Answered: ${answerWords(row) ?? ''}`, unconfirmedWords(row)].filter(Boolean).join('\n');
+
 /** How a decision that is not open for an answer reads (settled, or still with its readers), or null while it waits.
  *  `forMe`: the viewer is one of the people it asks, who answer it while its readers hold it (takesAnswerFrom). */
 function settledOf(row: SessionDecisionItem, forMe = false): string | null {
-  return row.status === 'answered' ? `Answered: ${decisionAnswerLabel(row, row) ?? ''}`
+  return row.status === 'answered' ? answeredWords(row)
     : row.status === 'withdrawn' ? 'Withdrawn by the agent'
     : row.status === 'dismissed' ? 'Dismissed'
     : isCheckingDecision(row) && !forMe ? `${CHECKING_LABEL}. ${CHECKING_NEXT}`
@@ -90,7 +93,8 @@ function useDecisionRow(ref: string): { row: SessionDecisionItem | undefined; wo
   return { row, words: decisionWords(row?.context_md, detail?.doc?.content), forMe: openToViewer(row, askedIds, meId) };
 }
 
-export function DecisionCard({ decisionRef, docked = false }: { decisionRef: string; docked?: boolean }) {
+/** `question`: what the screen that shows it already knows it asks, drawn until the card itself is read. */
+export function DecisionCard({ decisionRef, docked = false, question }: { decisionRef: string; docked?: boolean; question?: string | null }) {
   const Theme = useTheme();
   const router = useRouter();
   const now = useCoarseNow(60_000);
@@ -109,7 +113,8 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
   if (!row) {
     return (
       <View style={styles.card}>
-        <Text style={styles.muted}>{`Loading ${decisionRef}…`}</Text>
+        {question ? <Text style={styles.question}>{question}</Text> : null}
+        <ActivityIndicator size="small" color={Theme.textMuted} style={{ alignSelf: 'flex-start' }} accessibilityLabel={question ? 'Loading' : 'Loading a decision'} testID="decision-loading" />
       </View>
     );
   }
@@ -233,12 +238,12 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
         <>
           {isCheckingDecision(row) ? <Text style={styles.muted}>{`${CHECKING_LABEL}. ${CHECKING_YOURS}`}</Text> : null}
           {row.unpassed ? <Text style={[styles.muted, { color: Theme.yellow }]}>{`${UNPASSED_LABEL}. ${unpassedNote(row.unpassed)}`}</Text> : null}
-          {words ? (
+          {words && !row.report_slug ? (
             <CollapsibleBody fadeColor={fade} height={docked ? 72 : 110} labels={['Read the whole decision', 'Show less']} toggleColor={Theme.blue}>
               <MarkdownContent text={words} baseStyle={styles.context} />
             </CollapsibleBody>
           ) : null}
-          {row.report_slug ? <PageEmbed slug={row.report_slug} decision={row._id} kicker="Report" height={220} /> : null}
+          {row.report_slug ? <PageEmbed slug={row.report_slug} decision={row._id} whole words={words ? <MarkdownContent text={words} baseStyle={styles.context} /> : null} /> : null}
           {/* The person's own words lead; the options are shortcuts under them (CC-design-5). */}
           <AnswerControls
             decisionId={decisionId}

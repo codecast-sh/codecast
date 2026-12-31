@@ -12,7 +12,7 @@ import {
   resolveInboxHome,
   type InboxSession,
 } from "../store/inboxStore";
-import { useCoarseNow } from "../hooks/useCoarseNow";
+import { INBOX_CLOCK_MS, useCoarseNow } from "../hooks/useCoarseNow";
 import { rowSigExcluding } from "../store/wakeSig";
 import { LivenessDot } from "./LivenessDot";
 import { SessionGlyph } from "./identity";
@@ -402,7 +402,7 @@ export function FleetBoard() {
   // Time-driven freshness (elapsed clocks, liveness TTL, blocked-state aging)
   // gets its own low-frequency ticker; the data subscription above only wakes
   // on structural change. 15s is well under every TTL in play.
-  const coarseNow = useCoarseNow(15_000);
+  const coarseNow = useCoarseNow(INBOX_CLOCK_MS);
 
   const showOld = resolveShowOld(s.clientState.ui);
   const inboxScope = s.clientState.ui?.inbox_scope ?? "mine";
@@ -413,15 +413,15 @@ export function FleetBoard() {
   // shared working-set selection → fold → placed sections — the same set the
   // panel renders, one call for the whole board.
   const categorized = useMemo(
-    () => placeInboxRows(s, { focusedId, now: coarseNow }),
+    () => placeInboxRows(s, { focusedId, now: Math.max(coarseNow, Date.now()) }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [sessionsWakeSig(s.sessions), inboxScope, meId, teamInboxIdsOf(s), showOld, focusedId, s.sessionsWithQueuedMessages, pendingSendWakeSig(s.pendingMessages), s.pendingSessionCreates, reviveStampsOf(s), coarseNow],
   );
   // The rows' has_pending is read at each coarse tick, not on every heartbeat's new sessions ref.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const pendingSendIds = useMemo(() => sessionsWithPendingSend(s.pendingMessages, coarseNow, s.sessions), [s.pendingMessages, coarseNow]);
+  const pendingSendIds = useMemo(() => sessionsWithPendingSend(s.pendingMessages, Math.max(coarseNow, Date.now()), s.sessions), [s.pendingMessages, coarseNow]);
   const bands: FleetBands = useMemo(
-    () => splitFleetBands(categorized, { queued: s.sessionsWithQueuedMessages, pendingSendIds, now: coarseNow }),
+    () => splitFleetBands(categorized, { queued: s.sessionsWithQueuedMessages, pendingSendIds, now: Math.max(coarseNow, Date.now()) }),
     [categorized, s.sessionsWithQueuedMessages, pendingSendIds, coarseNow],
   );
 

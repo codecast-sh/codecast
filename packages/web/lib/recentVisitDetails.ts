@@ -54,6 +54,8 @@ export function visitDetailParts(item: ResolvedVisit, teams: any[]): string[] {
       if (e?.topic) parts.push(e.topic);
       return parts;
     }
+    case "change":
+      return [e?.short_id ?? kind, ...(e?.branch ? [e.branch] : []), ...(e?.pr_number ? [`#${e.pr_number}`] : [])];
     case "label":
       return [kind, sessionsWord(item.sessionCount ?? 0)];
     case "project": {

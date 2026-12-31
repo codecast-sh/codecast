@@ -13,6 +13,7 @@ import { Text } from '@/components/Themed';
 import { CONVEX_URL, IS_CUSTOM_SERVER } from '@/lib/convex';
 import { setPendingServerLink, usePendingServerLink } from '@/lib/pendingServerLink';
 import { storedAccessHeaders } from '@/lib/accessHeadersConfig';
+import { storedCertDraft } from '@/lib/clientCertConfig';
 import { ServerForm, type ServerFormStart } from '@/components/auth/ServerForm';
 import { ServerList, useServerRows } from '@/components/auth/ServerList';
 import { styles } from './serverStyles';
@@ -34,6 +35,7 @@ export function ServerSwitch() {
     input: CONVEX_URL,
     rows: storedAccessHeaders(CONVEX_URL).map((h) => ({ name: h.name, value: '', saved: h.value })),
     savedFor: CONVEX_URL,
+    cert: storedCertDraft(CONVEX_URL),
   });
 
   if (form) return <ServerForm start={form} onClose={() => setForm(null)} />;

@@ -41,7 +41,7 @@ const { resetBootstrapFloors } = await import("../useBootstrapCollection");
 const { useRecentProjectsOnce } = await import("../useRecentProjectsFeed");
 
 const CACHED = [{ path: "/u/a/code/codecast", count: 3, lastActive: 1, team_id: "tCC" }];
-const FRESH = [{ path: "/u/a/GitHub/littlebird", count: 9, lastActive: 2, team_id: "tLB" }];
+const FRESH = [{ path: "/u/a/GitHub/meadowlark", count: 9, lastActive: 2, team_id: "tML" }];
 
 function Rail({ enabled }: { enabled: boolean }) {
   useRecentProjectsOnce(enabled);

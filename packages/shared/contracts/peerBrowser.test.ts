@@ -22,6 +22,20 @@ describe("validatePeerBrowserArgv", () => {
     expect(validatePeerBrowserArgv(["stop"])).toEqual({ ok: true, verb: "stop" });
   });
 
+  test("a refused stdin on a field never tells anyone to put a secret into an argument", () => {
+    const refusals = [["fill", "#e1", "--stdin"], ["type", "#e1", "--stdin"], ["fill", "#e1", "-"], ["type", "#e1", "-"], ["fill", "#e1", "x", "--file=/a"], ["do", "fill #e1 --stdin"]].map(validatePeerBrowserArgv);
+    for (const r of refusals) {
+      expect(r.ok).toBe(false);
+      if (r.ok) continue;
+      expect(r.reason).toContain("--vault <name>");
+      expect(r.reason).toContain("cast browser handoff");
+      expect(r.reason).toContain("only text that is no secret goes in as an argument");
+    }
+    for (const argv of [["eval", "--stdin"], ["do", "-"]]) expect(validatePeerBrowserArgv(argv)).toMatchObject({ ok: false, reason: expect.stringContaining("unless it holds a secret") });
+    // The way it names runs over the relay.
+    expect(validatePeerBrowserArgv(["fill", "#e1", "--vault", "shop-login"]).ok).toBe(true);
+  });
+
   test("rejects every file-read, file-write, stdin, apostrophe, flag-as-value, and do-step bypass", () => {
     // shot file-write bypasses (including apostrophe-in-word tokenizer trick)
     expect(validatePeerBrowserArgv(["shot", "--out", "/tmp/evil.png"])).toMatchObject({ ok: false });

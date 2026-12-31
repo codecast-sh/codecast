@@ -14,7 +14,8 @@ import { repoObjectGitHubUrl } from '@codecast/shared/entities';
 import { checkLabel } from '@codecast/shared/contracts';
 import { useSyncPullRequest, usePullRequest } from '@codecast/web/hooks/useSyncTimeline';
 import { usePRDetails } from '@codecast/web/hooks/usePRDetails';
-import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
+import { usePullChange } from '@codecast/web/hooks/useChangeOfCode';
 import { accentVar, type ExternalEventAccent } from '@codecast/web/lib/externalEvents';
 import {
   CHECK_OUTCOME_ACCENT, PR_STATE_META, appAccessMeta, REVIEW_STATE_ACCENT,
@@ -23,6 +24,9 @@ import {
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { Text as RNText } from '@/components/Themed';
+import { MergePress, ReviewPress, useCanReview } from '@/components/pr/PullActs';
+import type { MergePull } from '@codecast/web/lib/prMerge';
+import { LinkedChanges } from '@/components/changes/ChangeObjectRow';
 import { Spacing, themedStyles, useTheme, type Palette } from '@/constants/Theme';
 import { solColor } from '@/lib/solColor';
 import { formatRelativeTime } from '@/components/SessionItem';
@@ -54,6 +58,8 @@ function useProductionRows(pr: any, repository: string) {
   return { ...model, headline: prReachHeadline(reach?.state, model.rows), now, mergedAt: (pr?.merged_at as number | undefined) ?? null };
 }
 
+const NO_PULL = { state: 'closed' } as MergePull;
+
 export default function PullRequestScreen() {
   const Theme = useTheme();
   const router = useRouter();
@@ -64,7 +70,7 @@ export default function PullRequestScreen() {
   const pr = usePullRequest(repository, number);
   const prId = pr?._id as string | undefined;
   const details = usePRDetails(prId, pr?.head_sha, prId ? 'checks' : null);
-  const { data: reviews } = useQueryNoThrow(api.reviews.getReviewsForPR, prId ? { pull_request_id: prId as any } : 'skip');
+  const { data: reviews } = useStoredQuery(api.reviews.getReviewsForPR, prId ? { pull_request_id: prId as any } : 'skip');
   const sessions = useInboxStore((s) => s.sessions);
   const linked = useMemo(
     () => ((pr?.linked_session_ids ?? []) as string[]).map((id) => sessions[id]).filter(Boolean),
@@ -73,6 +79,8 @@ export default function PullRequestScreen() {
   const githubUrl = repoObjectGitHubUrl({ type: 'pr', repository, number } as any);
   const [showPassed, setShowPassed] = useState(false);
   const production = useProductionRows(pr, repository);
+  const change = usePullChange(repository, number);
+  const canReview = useCanReview((pr as MergePull | undefined) ?? NO_PULL);
 
   if (!pr) {
     return (
@@ -121,6 +129,13 @@ export default function PullRequestScreen() {
           {pr.author_github_username ? `${pr.author_github_username} · ` : ''}{pr.head_ref} → {pr.base_ref}
           {pr.additions != null ? `  +${pr.additions} −${pr.deletions ?? 0}` : ''}
         </RNText>
+        {prStateKey(pr) === 'open' ? (
+          <RNView style={styles.acts} testID="pr-acts">
+            {canReview ? <ReviewPress key={`review-${prId}`} pr={pr as MergePull} /> : null}
+            <MergePress key={`merge-${prId}`} pr={pr as MergePull} />
+          </RNView>
+        ) : null}
+        {change ? <RNView style={styles.change}><LinkedChanges changes={[{ short_id: change }]} /></RNView> : null}
 
         {production.rows.length + production.dormant.length > 0 && (
           <Section title="Production">
@@ -260,6 +275,8 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   chipText: { fontSize: 12, fontWeight: '600' },
   meta: { fontSize: 12, color: Theme.textMuted, marginTop: Spacing.sm },
   section: { marginTop: Spacing.xl, gap: 2 },
+  acts: { marginTop: Spacing.lg, marginBottom: -Spacing.lg },
+  change: { marginTop: Spacing.lg, marginBottom: -Spacing.xl },
   sectionTitle: { fontSize: 11, fontWeight: '600', color: Theme.textMuted0, marginBottom: Spacing.xs },
   row: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm, paddingVertical: 9 },
   rowTitle: { flex: 1, fontSize: 14, color: Theme.text },

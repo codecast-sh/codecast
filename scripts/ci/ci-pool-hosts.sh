@@ -42,10 +42,15 @@ SG=sg-0bf30f2b739021774
 CACHE_BUCKET=codecast-ci-cache-045275879943
 GIT_VERSION=2.56.1
 BUN_VERSION=1.4.4
+# What each download must hash to, as its publisher lists it (git: sha256sums.asc, bun and node: SHASUMS256.txt).
+# A version and its sum move together.
+GIT_SHA256=f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f
+BUN_SHA256=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c
 # test-mobile and test-electron run on setup-node 22: the runner puts /opt/ownci/node/22/bin first on their PATH.
 # Every other job gets /opt/ownci/node/default (22 too), as GitHub's image puts a current node on every job: a slot
 # user cannot follow /usr/local/bin/node into ubuntu's home, and Ubuntu's own /usr/bin/node 18 has no global crypto.
 NODE_VERSION=22.12.0
+NODE_SHA256=22982235e1b71fa8850f82edd09cdae7e3f32df1764a9ec298c72d25ef2c164f
 # A run's memory ceiling, all CI units together; auto leaves 6 GB of the host to the daemon and the OS.
 CI_MEMORY_MAX="${CI_MEMORY_MAX:-auto}"
 export AWS_PAGER=""
@@ -111,10 +116,15 @@ launch() {
 setup_one() {
   local n=$1
   echo "== $n setup"
-  { printf 'HOST_NAME=%s\nREPO=%s\nGIT_VERSION=%s\nBUN_VERSION=%s\nNODE_VERSION=%s\nCI_MEMORY_MAX=%s\nCACHE_BUCKET=%s\n' "$n" "$REPO" "$GIT_VERSION" "$BUN_VERSION" "$NODE_VERSION" "$CI_MEMORY_MAX" "$CACHE_BUCKET"; cat <<'EOF'
+  { printf 'HOST_NAME=%s\nREPO=%s\nGIT_VERSION=%s\nBUN_VERSION=%s\nNODE_VERSION=%s\nGIT_SHA256=%s\nBUN_SHA256=%s\nNODE_SHA256=%s\nCI_MEMORY_MAX=%s\nCACHE_BUCKET=%s\n' "$n" "$REPO" "$GIT_VERSION" "$BUN_VERSION" "$NODE_VERSION" "$GIT_SHA256" "$BUN_SHA256" "$NODE_SHA256" "$CI_MEMORY_MAX" "$CACHE_BUCKET"; cat <<'EOF'
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
 apt_get() { sudo -E apt-get -o Dpkg::Options::=--force-confold "$@" >/dev/null; }
+# A download kept only when it hashes to the sum named here: fetch_checked <url> <sha256> <file>.
+fetch_checked() {
+  curl -fsSL --proto '=https' --proto-redir '=https' -o "$3" "$1"
+  echo "$2  $3" | sha256sum -c --quiet - || { rm -f "$3"; echo "$1 does not hash to $2" >&2; return 1; }
+}
 # One run at a time per 24 GB, as on Union's hosts (checkSlot.ts); a 32 GB host has one slot.
 SLOTS=$(( $(awk '/MemTotal/{print $2}' /proc/meminfo) / (24*1024*1024) )); [ "$SLOTS" -lt 1 ] && SLOTS=1
 SLOT_IDS=$(seq 0 $((SLOTS - 1)))
@@ -153,22 +163,30 @@ chmod -R a+rX /srv/ownci/mirror.git
 # git as GitHub's ubuntu-24.04 image has it (the host's own git stays Ubuntu's), and bun as the repo pins it.
 if [ "$(/opt/ownci/git/bin/git version 2>/dev/null)" != "git version $GIT_VERSION" ]; then
   tmp=$(mktemp -d)
-  curl -fsSL "https://mirrors.edge.kernel.org/pub/software/scm/git/git-$GIT_VERSION.tar.xz" | tar -xJ -C "$tmp"
+  fetch_checked "https://mirrors.edge.kernel.org/pub/software/scm/git/git-$GIT_VERSION.tar.xz" "$GIT_SHA256" "$tmp/git.tar.xz"
+  tar -xJ -C "$tmp" -f "$tmp/git.tar.xz"
   (cd "$tmp/git-$GIT_VERSION" && make -s -j"$(nproc)" prefix=/opt/ownci/git NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_RUST=1 all >/dev/null \
     && sudo make -s prefix=/opt/ownci/git NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_RUST=1 install >/dev/null)
   rm -rf "$tmp"
 fi
-if [ "$(/opt/ownci/bun/$BUN_VERSION/bin/bun --version 2>/dev/null)" != "$BUN_VERSION" ]; then
+# Re-provision even an existing version: older runners populated this directory
+# from the network without checking the archive.
+install_bun() {
+  local BUN_VERSION=$1 BUN_SHA256=$2 tmp bin="/opt/ownci/bun/$1/bin"
   tmp=$(mktemp -d)
-  curl -fsSL -o "$tmp/bun.zip" "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip"
+  fetch_checked "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip" "$BUN_SHA256" "$tmp/bun.zip"
   unzip -q "$tmp/bun.zip" -d "$tmp"
-  sudo install -D -m 755 "$tmp/bun-linux-x64/bun" "/opt/ownci/bun/$BUN_VERSION/bin/bun"
+  sudo install -D -m 755 "$tmp/bun-linux-x64/bun" "$bin/bun"
+  sudo ln -sfn bun "$bin/bunx"
   rm -rf "$tmp"
-fi
+}
+install_bun "$BUN_VERSION" "$BUN_SHA256"
+install_bun 1.5.0 a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e
 sudo ln -sf "/opt/ownci/bun/$BUN_VERSION/bin/bun" /usr/local/bin/bun
 if [ "$(/opt/ownci/node/22/bin/node --version 2>/dev/null)" != "v$NODE_VERSION" ]; then
   tmp=$(mktemp -d)
-  curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz" | tar -xJ -C "$tmp"
+  fetch_checked "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz" "$NODE_SHA256" "$tmp/node.tar.xz"
+  tar -xJ -C "$tmp" -f "$tmp/node.tar.xz"
   sudo rm -rf /opt/ownci/node/22 && sudo mkdir -p /opt/ownci/node && sudo mv "$tmp/node-v$NODE_VERSION-linux-x64" /opt/ownci/node/22
   sudo chown -R root:root /opt/ownci/node/22 && rm -rf "$tmp"
 fi
@@ -383,7 +401,7 @@ fi
 
 # The daemon updates its own cast binary, and the CLI reads a root-owned one as an MDM install it never updates
 # (isManagedInstall): codecast-ci-od-1's was root's, so it stayed on the version it was imaged with, fell below the
-# floor and stalled the pool (2026-12-15; what made it root's is not known). Here, so every host and the next image
+# floor and stalled the pool (2026-12-15). The root half of a CI run updated it (ciRun/command.ts innerUnit). Here, so every host and the next image
 # are repaired; only a binary under ubuntu's home is ubuntu's (a checkout's wrapper in /usr/local/bin stays root's).
 cast_bin=$(readlink -f /home/ubuntu/.local/bin/cast 2>/dev/null || true)
 case "$cast_bin" in
@@ -393,6 +411,17 @@ esac
 echo "git $(/opt/ownci/git/bin/git version | cut -d' ' -f3); bun $(/opt/ownci/bun/$BUN_VERSION/bin/bun --version); node $(/opt/ownci/node/22/bin/node --version); userns $(sysctl -n kernel.apparmor_restrict_unprivileged_userns); sudo -n $(sudo -n true && echo ok); slots $SLOTS; pg $(sudo -u owncipg psql -h /run/ownci-pg -p 5440 -d postgres -Atc 'show server_version' 2>&1); vector $(awk -F"'" '/default_version/{print $2}' /usr/share/postgresql/16/extension/vector.control); netns $(ip netns list | grep -c ownci-s); slice $(systemctl show -p MemoryMax --value ownci.slice) cpuweight $(systemctl show -p CPUWeight --value ownci.slice); mirror $(git -C /srv/ownci/mirror.git rev-parse --short main); nvme $(findmnt -no SOURCE /home | grep -q nvme && findmnt -no SIZE /mnt/ownci || echo none)"
 EOF
   } | on "$n"
+}
+
+# What people see a pool host called: "Codecast CI 4" for codecast-ci-4, else the first number no machine has (an
+# on-demand host's "od-2" is its market, not a number of its own). Reads `cast devices --json`; prints nothing for a
+# device that already has a name, so registering again never renames it.
+shown_name() {
+  jq -r --arg dev "$1" --arg host "$2" '(if type=="array" then . else .devices end) as $all
+    | if any($all[]; .device_id==$dev and (.display_name // "")!="") then empty else
+        [$all[] | .display_name // empty | ascii_downcase] as $taken
+        | [($host | capture("-ci-(?<n>[0-9]+)$").n | tonumber), range(1; 1000)]
+        | map("Codecast CI \(.)") | map(select(ascii_downcase | IN($taken[]) | not)) | first end'
 }
 
 register() {
@@ -410,6 +439,9 @@ register() {
   # from it (isCiReservation), so the clean below stays clean.
   local dev; dev=$(jq -r --arg id "$id" '(if type=="array" then . else .hosts end)[] | select(.id==$id) | .deviceId // empty' "$HOME/.codecast/browser/hosts.json")
   if [ -n "$dev" ]; then cast devices reserve "$dev" "ci: $REPO pool"; else echo "no device id for $id yet: reserve it with cast devices reserve <device> \"ci: $REPO pool\"" >&2; fi
+  # Once the registry entry goes (below), nothing reports the instance's AWS name, and the app would call it "Cloud Linux".
+  local shown; shown=$([ -z "$dev" ] || cast devices --json | shown_name "$dev" "$n" || true)
+  [ -z "$shown" ] || cast devices rename "$dev" "$shown" || echo "could not name $n: cast devices rename $dev \"$shown\"" >&2
   clean "$n"
   # Left in this machine's host registry, the pool host is one `cast run` and `cast check --elsewhere` pick on their
   # own, and the pool stops it when idle, so every check here waits on it (ci-4, Dec 19). The instance is untouched.

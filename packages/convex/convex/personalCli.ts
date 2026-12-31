@@ -114,7 +114,7 @@ export const askApproval = internalMutation({
     const same = open.find((d: any) => !isPriorityCard(d) && d.question === args.question && d.context_md === args.context_md);
     if (same?.short_id) return { short_id: same.short_id };
     const asked = await askCore(ctx as any, { userId: args.user_id }, {
-      session_id: conversation.session_id,
+      session_id: String(conversation._id),
       question: args.question,
       options: [{ label: SEND_OPTION }, { label: DONT_SEND_OPTION }],
       context_md: args.context_md,

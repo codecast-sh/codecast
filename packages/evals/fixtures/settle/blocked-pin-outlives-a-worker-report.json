@@ -1,0 +1,32 @@
+{
+  "asOf": "2026-12-30T12:00:00.000Z",
+  "notes": "a worker reported after the block was pinned; the pinned question is still open",
+  "label": {
+    "verdict": "needs_input",
+    "need": "decision"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The worker finished the photo pages. I still have the menu text and the opening hours to do, and I go on with those next."
+      },
+      {
+        "role": "user",
+        "content": "<scheduled-task title=\"Worker jx7cccc ended its turn\"><worker-report id=\"jx7cccc\" title=\"Photo pages\" why=\"ended\">Photo pages are done.</worker-report></scheduled-task>"
+      }
+    ],
+    "context": {
+      "requests": [
+        "build the cafe site"
+      ],
+      "people": [
+        "Mara Lind"
+      ],
+      "pin": {
+        "status": "blocked",
+        "text": "Cafe site is half built\nYou: pick the domain, cafe-lind.com ($12) or lindscafe.com ($9)"
+      }
+    }
+  }
+}

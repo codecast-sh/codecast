@@ -1,14 +1,19 @@
 import { teamMembersOf } from "../../../lib/activeTeam";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { useInboxStore } from "../../../store/inboxStore";
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { AvatarImg } from "../../../lib/avatarCache";
+import { memberDisplayName } from "../../../lib/liveEntities";
 import { Switch } from "../../../components/ui/switch";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import {
   Bell, BellOff, Users, MessageSquare, Laptop, CheckCircle, Terminal, Mail, MessagesSquare,
 } from "lucide-react";
-import { SettingsOptionGroup, SettingsPanel, SettingsRow, SettingsSection } from "../../../components/settings/ui";
+import { PhoneDialog } from "../../../components/settings/PhoneSettings";
+import { useMyPhone } from "../../../hooks/useMyPhone";
+import { useT } from "../../../hooks/useI18n";
+import { phoneDeliveryLabel } from "../../../lib/phoneSettings";
+import { SettingsLinkRow, SettingsOptionGroup, SettingsPanel, SettingsRow, SettingsSection } from "../../../components/settings/ui";
 import { useOsPermission } from "../../../hooks/useOsPermissions";
 import { PermissionRow } from "../../../components/permissions/PermissionRow";
 import { peopleOf } from "@codecast/shared/team/memberKind";
@@ -22,6 +27,18 @@ import { PriorityFocusRows } from "../../../components/settings/PriorityFocusRow
 function DevicePermissionRow() {
   const { readiness, refresh } = useOsPermission("notifications");
   return <PermissionRow kind="notifications" readiness={readiness} onChange={refresh} />;
+}
+
+function TextDeliveryRow() {
+  const phone = useMyPhone();
+  const [open, setOpen] = useState(false);
+  const t = useT();
+  return (
+    <>
+      <SettingsLinkRow icon={MessageSquare} label={t("Text messages")} value={t(phoneDeliveryLabel(phone))} onClick={() => setOpen(true)} />
+      <PhoneDialog source="notifications" open={open} onOpenChange={setOpen} />
+    </>
+  );
 }
 
 type NotifType = "team_session_start" | "mention" | "permission_request" | "session_idle" | "session_idle_digest" | "session_error" | "task_activity" | "doc_activity" | "plan_activity" | "artifact_activity" | "chat_activity" | "email_notifications" | "task_status_changes" | "machine_alerts" | "decision" | "decision_areas" | "agent_notice";
@@ -139,7 +156,7 @@ export default function NotificationsSettingsPage() {
 
   if (!user) return null;
 
-  type TeamMember = { _id: Id<"users">; name?: string | null; email?: string | null; github_avatar_url?: string | null; title?: string | null };
+  type TeamMember = { _id: Id<"users">; name?: string | null; display_name?: string | null; github_username?: string | null; email?: string | null; github_avatar_url?: string | null; title?: string | null };
   const otherMembers = peopleOf(teamMembers as any[]).filter((m) => m._id !== user._id) as TeamMember[];
 
   return (
@@ -151,6 +168,7 @@ export default function NotificationsSettingsPage() {
         actions={<Switch checked={enabled} onCheckedChange={handleGlobalToggle} aria-label="Push notifications" />}
       >
         <DevicePermissionRow />
+        <TextDeliveryRow />
         {/* Email digest — its own channel, deliberately not gated behind the
             push toggle: the unsubscribe link in every digest lands here. */}
         <SettingsRow
@@ -239,13 +257,13 @@ export default function NotificationsSettingsPage() {
                           fallback={
                             <span className="flex h-7 w-7 items-center justify-center rounded-full bg-sol-bg-highlight">
                               <span className="text-xs font-medium text-sol-text">
-                                {member.name?.[0]?.toUpperCase() || "?"}
+                                {memberDisplayName(member, "?")[0].toUpperCase()}
                               </span>
                             </span>
                           }
                         />
                         <span className="min-w-0">
-                          <span className="block truncate">{member.name || member.email}</span>
+                          <span className="block truncate">{memberDisplayName(member, "")}</span>
                           {member.title && <span className="block text-xs text-sol-text-muted">{member.title}</span>}
                         </span>
                       </span>
@@ -255,7 +273,7 @@ export default function NotificationsSettingsPage() {
                     <Switch
                       checked={!isMuted}
                       onCheckedChange={() => handleToggleMute(member._id)}
-                      aria-label={`Notifications from ${member.name || member.email}`}
+                      aria-label={`Notifications from ${memberDisplayName(member, "")}`}
                     />
                   </SettingsRow>
                 );

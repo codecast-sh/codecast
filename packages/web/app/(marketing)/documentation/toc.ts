@@ -17,7 +17,7 @@ export const TOC: { id: string; label: string; group?: string; children: { id: s
     { id: "diff-panel", label: "Diff & branch map" },
   ]},
   { id: "command-palette", label: "Command palette", children: [] },
-  { id: "changes", label: "Changes", children: [] },
+  { id: "changes", label: "Daily edition", children: [] },
   { id: "tasks-plans", label: "Tasks & plans", children: [
     { id: "tasks", label: "Tasks" },
     { id: "plans", label: "Plans" },

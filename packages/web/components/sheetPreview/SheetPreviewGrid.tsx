@@ -170,7 +170,7 @@ export const SheetPreviewGrid = memo(function SheetPreviewGrid({ tab, height }: 
     const page = window.getSelection();
     if (!range || (page && !page.isCollapsed && page.toString() && scroller.current?.contains(page.anchorNode))) return;
     e.preventDefault();
-    e.clipboardData.setData("text/plain", rangeText(rows, range, tab.days));
+    e.clipboardData.setData("text/plain", rangeText(rows, range, tab.copies));
   };
   /** Scrolls so a cell is in view and not under the frozen lines or the row numbers. */
   const reveal = (p: Pos) => {

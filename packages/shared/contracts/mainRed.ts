@@ -2,7 +2,7 @@
 // judges every CI run on a repository's default branch (convex/mainRed.ts):
 // a red run is rerun once, failed jobs only; one still red names the culprit
 // and raises `main_red`, and the first green run after it raises `main_green`.
-// The payload is a contract: the Release Captain acts on it as it stands.
+// The payload names the responsible change and session so they can repair main.
 import type { CiFailure } from "./ciFailures";
 
 export interface MainRedPayload {
@@ -15,7 +15,7 @@ export interface MainRedPayload {
   candidates: string[];
   culprit_subject: string | null;
   culprit_author: string | null;
-  /** The Codecast-Session trailer's session as its 7-character short id (`jx…`, what `cast read` and `cast send` take), or null. */
+  /** The Codecast-Session trailer's session, else the one that wrote the culprit's change, as its 7-character short id (`jx…`, what `cast read` and `cast send` take), or null. */
   culprit_session: string | null;
   /**
    * The change run whose merge put the culprit on the branch, as its full run id, or null. Runs have no short id:
@@ -24,6 +24,8 @@ export interface MainRedPayload {
   culprit_run: string | null;
   /** The culprit's task as its short id (ct-N), or null. */
   culprit_task: string | null;
+  /** The change the culprit landed, as its short id (chg-N), when the merging run carried one. */
+  culprit_change?: string;
   red_shas: string[];
   first_red_at: number;
   ci_run_url: string | null;
@@ -233,6 +235,16 @@ export function aggregateJobs(failed: readonly TimedJob[], all: readonly TimedJo
   if (!file || declared.some((d) => !d.job)) return aggregateJobsByTiming(failed, all);
   const failedIds = new Set(declared.map((d) => d.job!.id));
   return new Set(declared.filter((d) => d.job!.needs.some((id) => id !== d.job!.id && failedIds.has(id))).map((d) => d.name));
+}
+
+/**
+ * Whether GitHub never gave a job a runner: none assigned and no step run. That is how its jobs API reports a job
+ * that waited out GitHub's queue and ended cancelled, or failed "not acquired by Runner" (codecast's macOS lane on
+ * both attempts of run 49322561193). It ran nothing, so like a skipped job it says nothing about the commit, and a
+ * job that hit its timeout-minutes is never one. A record without these fields counts as a job that ran.
+ */
+export function neverStarted(job: { runner_id?: unknown; steps?: unknown }): boolean {
+  return (job.runner_id === 0 || job.runner_id === null) && Array.isArray(job.steps) && job.steps.length === 0;
 }
 
 const BRIEF_FAILURES = 5;

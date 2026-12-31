@@ -1,6 +1,6 @@
 // How a value reads in a cell: the cell's number format (number, percent,
 // currency, date, ...) with its decimals and sign, or a TEXT() format code.
-import { isError, serialToDate, numberToText, type NumberFormatKind, type Scalar, type ImpliedFormat } from "./values";
+import { isError, parseDateText, serialToDate, numberToText, type NumberFormatKind, type Scalar, type ImpliedFormat } from "./values";
 
 export type CellNumberFormat = {
   nf?: NumberFormatKind;
@@ -213,18 +213,24 @@ export function formatWithCode(v: number, code: string): string {
   return formatCoded(v, code).trim();
 }
 
+/** Whether a code is one this reads at all (not a condition, a fraction, General, a text section or a code past Excel's limit); `bare` is the section with its quoted text out. */
+const isReadable = (code: string, bare: string) => !(code.length > MAX_CODE || splitSections(code).some(hasCondition) || /general|@|[0#?]\s*\/\s*[0#?\d]/i.test(bare));
+
+/** Whether a section is a date or time code: letters for a date part, and no digit placeholder beyond the zeros of a part of a second (mm:ss.0). */
+const isDateSection = (bare: string) => /[ymdhs]/i.test(bare) && !/[0#]/.test(bare.replace(SECOND_PARTS, "s"));
+
 function formatCoded(v: number, code: string): string {
   const { section: shown } = codeSection(v, code);
   // What is left of a section once quoted text and escaped characters are out: the code proper.
   const bare = shown.replace(/"[^"]*"|\\./g, "");
-  if (code.length > MAX_CODE || splitSections(code).some(hasCondition) || /general|@|[0#?]\s*\/\s*[0#?\d]/i.test(bare)) return plainNumber(v);
+  if (!isReadable(code, bare)) return plainNumber(v);
   let section = shown;
   const useAbs = v < 0 && splitSections(code).length > 1;
   const n = useAbs ? Math.abs(v) : v;
   // A section with no digit placeholder is plain text: it shows as written.
   if (!/[0#?]/.test(bare) && !/[ymdhs]/i.test(bare)) return strip(section);
   // Zeros after seconds are parts of a second (mm:ss.0), not a number.
-  if (/[ymdhs]/i.test(bare) && !/[0#]/.test(bare.replace(SECOND_PARTS, "s"))) return formatDateCode(n, section);
+  if (isDateSection(bare)) return formatDateCode(n, section);
   // A ? holds a digit's place when there is none to show, as # does.
   section = section.replace(/"[^"]*"|\\.|\?/g, (m) => (m === "?" ? "#" : m));
   const literalPrefix = section.match(/^(?:"[^"]*"|\\.|[^0#.,%"\\])*/)?.[0] ?? "";
@@ -310,10 +316,15 @@ function minuteTokens(tokens: string[]): boolean[] {
   return isMinute;
 }
 
+/** The decimals a date code shows on its seconds: 1 for ss.0. */
+const secondPlaces = (code: string) => clampDp((code.replace(/"[^"]*"|\\./g, "").match(SECOND_PARTS)?.[0].split(".")[1] ?? "").length);
+
+/** A date code's tokens. [h], [mm], [ss] are elapsed time that keeps counting past a day (a 29:45 timesheet total). */
+const dateTokens = (code: string) => code.match(/"[^"]*"|\\.|_.|\*.|\[h+\]|\[m+\]|\[s+\]|yyyy|yy|mmmm|mmm|mm|m|dddd|ddd|dd|d|hh|h|ss|s|\.0+|AM\/PM|./gi) ?? [];
+
 function formatDateCode(serial: number, code: string): string {
-  const parts = clampDp((code.replace(/"[^"]*"|\\./g, "").match(SECOND_PARTS)?.[0].split(".")[1] ?? "").length);
-  // [h], [mm], [ss]: elapsed time that keeps counting past a day (a 29:45 timesheet total).
-  const tokens = code.match(/"[^"]*"|\\.|_.|\*.|\[h+\]|\[m+\]|\[s+\]|yyyy|yy|mmmm|mmm|mm|m|dddd|ddd|dd|d|hh|h|ss|s|\.0+|AM\/PM|./gi) ?? [];
+  const parts = secondPlaces(code);
+  const tokens = dateTokens(code);
   const minute = minuteTokens(tokens);
   // A negative time has no clock reading (Excel fills the cell with ####, in its 1900 system), so every code that shows
   // only hours, minutes and seconds shows a duration, signed: -0:05, -05:28.7, -29:45:36, as nf time and [h] do.
@@ -363,4 +374,34 @@ function formatDateCode(serial: number, code: string): string {
     else out += t;
   }
   return out;
+}
+
+/**
+ * The text a copy of a date cell writes when what the cell shows is not safe to paste into a sheet, or undefined
+ * when the shown text is. A date the code writes in digits only (dd/mm/yyyy, m/d/yy, dd.mm.yyyy h:mm) reads as
+ * day-first to one person and month-first to another, so it goes out as 2024-01-06, with the time (2024-01-06 21:30,
+ * :ss when the code shows seconds) when the code shows one. A code that spells the month is not ambiguous and is
+ * kept when a sheet reads it back as the same day (6 Jan 2024), else it goes out the same way. A code that shows
+ * only a part of a date (mmm yyyy, dddd), or only a time, is kept as shown. `serial` is a day on the calendar.
+ */
+export function formatDateCopy(serial: number, code: string): string | undefined {
+  if (!(serial >= 0)) return undefined;
+  const { section } = codeSection(serial, code);
+  const bare = section.replace(/"[^"]*"|\\./g, "");
+  if (!isReadable(code, bare) || !isDateSection(bare)) return undefined;
+  const tokens = dateTokens(section);
+  const minute = minuteTokens(tokens);
+  const has = (re: RegExp) => tokens.some((t) => re.test(t));
+  const digitMonth = tokens.some((t, i) => /^mm?$/i.test(t) && !minute[i]);
+  if (!has(/^yy(yy)?$/i) || !has(/^dd?$/i) || !(digitMonth || has(/^mmmm?$/i))) return undefined;
+  const parts = secondPlaces(section);
+  // The seconds the screen shows: read from the time rounded to the places the code asks for.
+  const shown = parts ? Math.floor(Math.round(serial * 86400 * 10 ** parts) / 10 ** parts) / 86400 : serial;
+  const d = serialToDate(shown);
+  const day = `${d.y}-${String(d.m).padStart(2, "0")}-${String(d.d).padStart(2, "0")}`;
+  const two = (n: number) => String(n).padStart(2, "0");
+  const time = has(/^\[?h+\]?$/i) ? ` ${two(d.h)}:${two(d.min)}${has(/^\[?s+\]?$/i) ? `:${two(d.s)}` : ""}` : "";
+  const whole = parseDateText(day);
+  if (!digitMonth && whole !== null && parseDateText(formatWithCode(serial, code)) === whole) return undefined;
+  return day + time;
 }

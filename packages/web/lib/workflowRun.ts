@@ -120,7 +120,7 @@ export function runNodeRows(run: any, workflow?: any | null): RunNodeRow[] {
     const status: RunNodeStatus = ns?.status ?? (current && run?.status === "running" ? "running" : "pending");
     rows.push({
       id,
-      label: ns?.label ?? label ?? id,
+      label: stepName(id, ns?.label ?? label),
       type: type ?? "agent",
       status,
       current,
@@ -222,7 +222,22 @@ function oneSegmentRow(rows: RunNodeRow[]): RunNodeRow[] {
 }
 
 /** A node id as words, for a status no graph names: `deploy__failed` reads "Deploy failed". Never shown as the id. */
-export const nodeWords = (id: string) => { const w = id.replace(/_+/g, " ").trim(); return w ? `${w[0].toUpperCase()}${w.slice(1)}` : id; };
+export const nodeWords = (id: string) => { const w = id.replace(/_+/g, " ").trim().replace(/\b(?:ci|pr)\b/g, (a) => a.toUpperCase()); return w ? `${w[0].toUpperCase()}${w.slice(1)}` : id; };
+
+/** A step's name: the one its flow gave it, or its id in words where the flow only repeated the id ("review" is Review). */
+const stepName = (id: string, label: string | undefined) => {
+  const own = id.split("__").pop()!;
+  // A name its author hyphenated or cased is a name; only a plain id is put in words.
+  return !label ? id : (label === id || label === own) && /^[a-z]+(_+[a-z]+)*$/.test(label) ? nodeWords(label) : label;
+};
+
+/** What a graph is wired with, and the ends its segments route through: steps nobody waits for. */
+const WIRING = new Set(["parallel_fanout", "parallel_fanin"]);
+/** The steps a live run has yet to reach that a person would look ahead for. */
+export function rowsAhead(rows: RunNodeRow[], workflow?: any | null): RunNodeRow[] {
+  const nodes = new Map<string, any>((workflow?.nodes ?? []).map((n: any) => [n.id, n]));
+  return rows.filter((r) => rowReached(r) || !(WIRING.has(r.type) || nodes.get(r.id)?.fold || nodes.get(r.id)?.segment_exit));
+}
 
 /** A row the run reached: it has a status of its own, or the run is at it. */
 export const rowReached = (r: RunNodeRow) => r.status !== "pending" || r.current || r.started_at != null;

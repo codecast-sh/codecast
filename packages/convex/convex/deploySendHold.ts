@@ -72,6 +72,24 @@ export async function deployRan(ctx: any, d: Doc<"deploys">): Promise<boolean> {
 export const UNTRIED_COOLOFF_MS = 10 * 60_000;
 export const UNTRIED_COOLOFF_MAX_MS = 60 * 60_000;
 
+/**
+ * When a commit an automatic deploy tried and failed is sent once more, or null when that failure holds it. A commit
+ * is sent only while no CI has failed it, so when the send command fails on its own machine the machine is as likely at
+ * fault: dp-10035's build broke on the signing Mac on Dec 30, six minutes after the same Mac built the release before
+ * it, and seven commits then waited for somebody's next one. A second failure of the commit holds it. A deploy a person
+ * asked for, a rollback, one that named a GitHub run, passed its Send, or had begun to publish is never sent again.
+ */
+export async function sentOnceMoreAt(ctx: any, d: Doc<"deploys">): Promise<number | null> {
+  if (d.status !== "failed" || d.source !== "codecast" || d.trigger !== "schedule" || d.action === "rollback" || !d.sha || !d.sent_at) return null;
+  if (d.url || d.workflow_run || d.dispatch || d.finalize_deploy || d.finalize_parent || d.send_phase === "publishing") return null;
+  if ((await deployRunSteps(ctx, d)).some((s) => s.id === "send" && s.status === "completed")) return null;
+  // An earlier one that never ran (a busy machine) was no try of the commit.
+  for (const o of await targetDeploys(ctx, d.workspace, d.target, DEPLOYS_SCAN)) {
+    if (o._id !== d._id && o.sha === d.sha && o.status === "failed" && o.created_at <= d.created_at && (await deployRan(ctx, o))) return null;
+  }
+  return (d.finished_at ?? d.sent_at) + UNTRIED_COOLOFF_MS;
+}
+
 type HistoryRow = { _id: string; short_id: string; status: string; created_at: number };
 
 /**

@@ -10,7 +10,7 @@ import { ARMED_STATUSES, foreignTriggerConvIds, mergeTriggerRosters, type TaskRo
 import { makeCollectionSig } from "../store/wakeSig";
 import { useSyncCollection, keyRowsBy } from "./useSyncCollection";
 import { useCollectionRows } from "./useCollectionRows";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useStoredQuery } from "./useStoredQuery";
 
 const api = _api as any;
 
@@ -103,7 +103,7 @@ export function useSyncTriggerHistory(enabled = true) {
 // The fields trigger surfaces render; a change to anything else on the row
 // (lease stamps, retry counters) doesn't wake them.
 export const triggerSig = (t: any) =>
-  `${t.status}|${t.run_at ?? 0}|${t.last_run_at ?? 0}|${t.run_count ?? 0}|${t.display_title ?? t.title}|${t.display_summary ?? ""}|${t.last_run_needs_attention ? 1 : 0}|${t.last_run_failed ? 1 : 0}|${t.last_run_summary ?? ""}|${t.last_run_conversation_id ?? ""}|${t.schedule_type}|${t.interval_ms ?? 0}|${t.mode}|${t.prompt}|${t.precheck ?? ""}|${t.watch ? 1 : 0}|${t.watch_alert_id ?? ""}|${t.last_precheck_skip_at ?? 0}|${t.last_precheck_skip_reason ?? ""}|${t.last_run_source ?? ""}|${t.requested_run_source ?? ""}|${t.requested_run_focus ?? ""}`;
+  `${t.status}|${t.canceled_on_kill_at ?? 0}|${t.run_at ?? 0}|${t.last_run_at ?? 0}|${t.run_count ?? 0}|${t.display_title ?? t.title}|${t.display_summary ?? ""}|${t.last_run_needs_attention ? 1 : 0}|${t.last_run_failed ? 1 : 0}|${t.last_run_summary ?? ""}|${t.last_run_conversation_id ?? ""}|${t.schedule_type}|${t.interval_ms ?? 0}|${t.mode}|${t.prompt}|${t.precheck ?? ""}|${t.watch ? 1 : 0}|${t.watch_alert_id ?? ""}|${t.last_precheck_skip_at ?? 0}|${t.last_precheck_skip_reason ?? ""}|${t.last_run_source ?? ""}|${t.requested_run_source ?? ""}|${t.requested_run_focus ?? ""}|${t.agent_type ?? ""}|${t.cc_account ?? ""}|${t.claude_profile ?? ""}|${t.pinned ? 1 : 0}|${t.agent_definition ?? ""}|${t.project_path ?? ""}`;
 const newestFirst = (a: any, b: any) => (b.created_at ?? 0) - (a.created_at ?? 0);
 
 // Which conversations the viewer sees carry an armed trigger their own roster
@@ -169,7 +169,7 @@ export function useTriggers(): { tasks: any[]; ready: boolean } {
  */
 export function useSeatTriggers(conversationId: string | null | undefined): TaskRow[] {
   const { tasks: own } = useTriggers();
-  const { data: foreign } = useQueryNoThrow(api.agentTasks.webListForConversation, conversationId && isConvexId(conversationId) ? { conversation_id: conversationId } : "skip");
+  const { data: foreign } = useStoredQuery(api.agentTasks.webListForConversation, conversationId && isConvexId(conversationId) ? { conversation_id: conversationId } : "skip");
   return useMemo<TaskRow[]>(() => {
     if (!conversationId) return [];
     const seen = new Set<string>();

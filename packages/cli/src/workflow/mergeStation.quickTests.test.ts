@@ -1,14 +1,15 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { defaultExec } from "../lineMerge";
 import { T, setup } from "./mergeStation.testkit";
+import { stackMates } from "./landBatch";
 import { fast, line, mate, onOrigin, subjects, type Setup } from "./mergeStation.batch.testkit";
 import { QUICK_TESTS_FILE, readQuickTests } from "./quickTests";
 
-// The repository's quick tests (quickTests.ts), run by `cast ship land` while it builds a batch: on the holder's own
-// rebased tip, then on the stack as each mate joins it, by real `bun test` runs in the station's own tree. A red holder
+// The repository's quick tests (quickTests.ts), run by `cast ship land` while it builds a batch: on the whole stack, and
+// on the holder's own rebased tip when that is red or nothing is stacked, by real `bun test` runs in the station's own tree. A red holder
 // takes a red CI verdict's exit 7 with no CI run spent; a red mate stays out and keeps its place; a test that cannot run
 // or is red on main blames nobody.
 
@@ -87,6 +88,21 @@ describe("cast ship land: the repository's quick tests", () => {
     } finally { w.s.done(); }
   }, T);
 
+  test("two mates over the limits in a line of six: each is found and named, and the four others land on one CI run", async () => {
+    const s = setup();
+    try {
+      s.onMain({ "items/a.txt": "a\n", "limit.test.ts": limit(1), "clean.test.ts": `import { expect, test } from "bun:test";\nimport { existsSync } from "fs";\ntest("no bad file", () => { expect(existsSync(import.meta.dir + "/bad.txt")).toBe(false); });\n`,
+        ".codecast/quick-tests.toml": `[[test]]\nname = "items"\nrun = "bun test ./limit.test.ts"\n[[test]]\nname = "clean"\nrun = "bun test ./clean.test.ts"\n` });
+      const main = s.main(), head = s.branch("feature.txt", "new\n");
+      const files = ["two.txt", "bad.txt", "four.txt", "five.txt", "items/b.txt", "seven.txt"];
+      const p = line(s, files.map((f, i) => mate(s, `run_${i + 2}`, [[f, "x\n"]]).place));
+      expect((await s.land(head, fast)).code).toBe(0);
+      expect(subjects(s, `${main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt", "run_4: four.txt", "run_5: five.txt", "run_7: seven.txt"]);
+      expect(p.asks.length).toBe(1);
+      expect(s.logged.filter((l) => l.includes("the batch fails a quick test with it")).map((l) => /run_\d/.exec(l)![0]).sort()).toEqual(["run_3", "run_6"]);
+    } finally { s.done(); }
+  }, T);
+
   test("an assertion with a message of its own is a failed assertion too", async () => {
     const w = world({ max: 1, holder: "items/holder", test: limit(1).replace(".length)", '.length, "too many items")') });
     try {
@@ -94,6 +110,59 @@ describe("cast ship land: the repository's quick tests", () => {
       expect(r.code).toBe(7);
       expect(r.line).toContain("too many items");
       expect(w.pool.asks).toEqual([]);
+    } finally { w.s.done(); }
+  }, T);
+
+  test("a batch that passes runs each quick test once, on the whole stack, and all of them at the same time", async () => {
+    // Each test ends only once the other has started, so one after another they would never pass.
+    const meet = (mine: string, other: string) => `import { expect, test } from "bun:test";
+import { existsSync, appendFileSync } from "node:fs";
+test("meets the other", async () => {
+  const at = process.env.QUICK_MEET + "/";
+  appendFileSync(at + "${mine}", "ran\\n");
+  for (let i = 0; i < 400 && !existsSync(at + "${other}"); i++) await Bun.sleep(25);
+  expect(existsSync(at + "${other}")).toBe(true);
+}, 20000);
+`;
+    const s = setup(), meetAt = mkdtempSync(join(tmpdir(), "quick-meet-"));
+    process.env.QUICK_MEET = meetAt;
+    try {
+      s.onMain({ "one.test.ts": meet("one", "two"), "two.test.ts": meet("two", "one"),
+        ".codecast/quick-tests.toml": `[[test]]\nname = "one"\nrun = "bun test ./one.test.ts"\n[[test]]\nname = "two"\nrun = "bun test ./two.test.ts"\n` });
+      const main = s.main(), head = s.branch("feature.txt", "new\n");
+      line(s, [mate(s, "run_2", [["two.txt", "x\n"]]).place, mate(s, "run_3", [["three.txt", "x\n"]]).place]);
+      expect((await s.land(head, fast)).code).toBe(0);
+      expect(subjects(s, `${main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt", "run_3: three.txt"]);
+      expect(["one", "two"].map((f) => readFileSync(join(meetAt, f), "utf-8"))).toEqual(["ran\n", "ran\n"]);
+    } finally { delete process.env.QUICK_MEET; rmSync(meetAt, { recursive: true, force: true }); s.done(); }
+  }, T);
+
+  test("a batch slow to build goes to CI with the mates before its red one, and the ones after keep their places; a quick build takes them all", async () => {
+    for (const [minutes, taken] of [[0, ["run_2", "run_4", "run_5"]], [3, ["run_2"]]] as const) {
+      const w = world({ max: 9, mates: [["run_2", "two.txt"], ["run_3", "bad.txt"], ["run_4", "four.txt"], ["run_5", "five.txt"]] });
+      try {
+        for (const m of w.mates) w.s.git(w.s.work, "fetch", "-q", "origin", `refs/heads/land/${m.run}`);
+        let clock = 0;
+        const bad = (sha: string) => w.s.git(w.s.work, "ls-tree", "--name-only", sha).split("\n").includes("bad.txt");
+        const { stacked } = await stackMates({ exec: defaultExec, at: w.s.work, onto: w.main, top: w.main, log: (l) => w.s.logged.push(l), undone: () => [], now: () => clock,
+          mates: w.mates.map((m) => ({ v: 1, run: m.run, branch: `land/${m.run}`, sha: m.sha, holder: m.place.holder })),
+          quick: async (sha) => { clock += minutes * 60_000; return bad(sha) ? { tests: "clean", names: ["clean"], brief: () => "" } : null; } });
+        expect(stacked.map((b) => b.mate.run)).toEqual([...taken]);
+        expect(w.said("its first 2 go to CI and the 2 after them keep their places")).toBe(minutes > 0);
+      } finally { w.s.done(); }
+    }
+  }, T);
+
+  test("a batch that takes too long to stack asks CI with the mates it has, though no test failed", async () => {
+    const w = world({ max: 9, mates: [["run_2", "two.txt"], ["run_3", "three.txt"], ["run_4", "four.txt"]] });
+    try {
+      for (const m of w.mates) w.s.git(w.s.work, "fetch", "-q", "origin", `refs/heads/land/${m.run}`);
+      let clock = 0;
+      const { stacked } = await stackMates({ exec: defaultExec, at: w.s.work, onto: w.main, top: w.main, log: (l) => w.s.logged.push(l), now: () => clock,
+        undone: () => { clock += 3 * 60_000; return []; }, quick: async () => null,
+        mates: w.mates.map((m) => ({ v: 1, run: m.run, branch: `land/${m.run}`, sha: m.sha, holder: m.place.holder })) });
+      expect(stacked.map((b) => b.mate.run)).toEqual(["run_2"]);
+      expect(w.said("its first 2 go to CI and the 2 after them keep their places")).toBe(true);
     } finally { w.s.done(); }
   }, T);
 
@@ -176,6 +245,6 @@ test("this repository's own quick tests parse, and each names a test file that e
   const root = resolve(import.meta.dir, "../../../..");
   const read = readQuickTests((cmd, args, cwd) => (args[0] === "show" ? defaultExec("cat", [join(root, QUICK_TESTS_FILE)], root) : defaultExec(cmd, args, cwd)), root, "HEAD");
   expect(read.error).toBeUndefined();
-  expect(read.tests.map((t) => t.name)).toEqual(["max lines", "convex entry closure"]);
-  for (const t of read.tests) expect(existsSync(join(root, /^bun test (\.\/\S+)$/.exec(t.run)![1]))).toBe(true);
+  expect(read.tests.map((t) => t.name)).toEqual(["max lines", "convex entry closure", "fast refresh boundaries", "record hold", "mobile guards", "counted limits", "cast startup size"]);
+  for (const t of read.tests) for (const file of /^bun test ((?: ?\.\/\S+)+)$/.exec(t.run)![1].split(" ")) expect(existsSync(join(root, file)), file).toBe(true);
 });

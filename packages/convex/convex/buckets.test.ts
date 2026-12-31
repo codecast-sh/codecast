@@ -66,6 +66,7 @@ function fakeDb(seed: Record<string, any[]> = {}) {
         if (row) Object.assign(row, fields);
       }
     },
+    normalizeId: () => null,
     async get(id: string) {
       for (const rows of Object.values(tables)) {
         const row = rows.find((r) => r._id === id);

@@ -46,12 +46,12 @@ import { scrubEndpoint } from "./lib/issueEndpoint";
 import * as githubIssuesApi from "./githubIssuesApi";
 import { createDataContext } from "./data";
 import { nextShortId } from "./counters";
-import { activeTeamMembershipFor, heldKeysFor, requireTeamMembership, resolveWorkspaceKey, workspaceForResource } from "./lib/access";
+import { activeTeamMembershipFor, heldKeysFor, isTeamMember, requireTeamMembership, resolveWorkspaceKey, workspaceForResource } from "./lib/access";
 import { forbidden, notFound } from "./lib/auth";
 import {
+  findTeamMemberId,
   recalcPlanProgress,
   reconcilePlanMembership,
-  resolveAssigneeToUserId,
   resolveParentTask,
 } from "./tasks";
 import { afterStatusEdges } from "./taskLinks";
@@ -64,6 +64,7 @@ import { teamTaskStatuses } from "@codecast/shared/tasks";
 import { mintProjectShortId } from "./lib/projectShortId";
 import { fireTriggers, maybeDelegate, recordFeedEvent } from "./lib/issueSyncDelegation";
 import { upsertComment } from "./lib/issueComments";
+import { taskForIssue } from "./lib/issueTasks";
 
 /** A provider issue normalized to one shape before it touches a task (S2). */
 export const normalizedIssueValidator = v.object({
@@ -144,44 +145,39 @@ async function sourceFor(ctx: any, provider: string, externalId: string) {
     .first();
 }
 
-async function taskByExternal(ctx: any, provider: string, id: string) {
-  if (!id) return null;
-  return await ctx.db
-    .query("tasks")
-    .withIndex("by_external", (q: any) => q.eq("external.provider", provider).eq("external.id", id))
-    .first();
-}
-
 /**
- * The provider assignee as one of our users, or null.
+ * The provider assignee as one of the people of the task's workspace, or null.
  *
- * GitHub gives a login and Linear an email; both funnel into the same resolver
- * the CLI uses, which also covers alternate_emails through the team roster. A
- * miss is not an error — the display lands in external.assignee_label and our
- * assignee is left alone (S2).
+ * An assignee reads the task, so a login or an address only ever names a
+ * teammate, or the owner of a personal task: an account elsewhere that answers
+ * to it is nobody here. GitHub gives a login and Linear an email; the roster
+ * lookup behind them covers alternate_emails. A miss is not an error: the
+ * display lands in external.assignee_label and our assignee is left alone (S2).
  */
 async function resolveProviderUser(
   ctx: any,
   issue: NormalizedIssue,
-  teamId?: Id<"teams">,
+  teamId: Id<"teams"> | undefined,
+  ownerId: Id<"users">,
 ): Promise<Id<"users"> | null> {
-  if (issue.assignee_login) {
-    const byGh = await ctx.db
-      .query("users")
-      .withIndex("by_github_username", (q: any) => q.eq("github_username", issue.assignee_login!.toLowerCase()))
-      .first();
-    if (byGh) return byGh._id;
+  const login = issue.assignee_login?.toLowerCase();
+  const email = issue.assignee_email?.toLowerCase();
+  if (!teamId) {
+    const owner = login || email ? await ctx.db.get(ownerId) : null;
+    if (!owner) return null;
+    const addresses = [owner.email, ...(owner.alternate_emails ?? [])].map((a) => a?.toLowerCase());
+    return (login && owner.github_username?.toLowerCase() === login) || (email && addresses.includes(email)) ? owner._id : null;
   }
-  if (issue.assignee_email) {
-    const byEmail = await ctx.db
-      .query("users")
-      .withIndex("email", (q: any) => q.eq("email", issue.assignee_email))
-      .first();
-    if (byEmail) return byEmail._id;
-    return await resolveAssigneeToUserId(ctx, issue.assignee_email, teamId);
-  }
-  return null;
+  const named = [
+    ...(login ? await ctx.db.query("users").withIndex("by_github_username", (q: any) => q.eq("github_username", login)).take(ACCOUNTS_PER_NAME) : []),
+    ...(email ? await ctx.db.query("users").withIndex("email", (q: any) => q.eq("email", email)).take(ACCOUNTS_PER_NAME) : []),
+  ];
+  for (const user of named) if (await isTeamMember(ctx, user._id, teamId)) return user._id;
+  const spelled = login ?? email;
+  return spelled ? await findTeamMemberId(ctx, spelled, teamId, { exactOnly: true }) : null;
 }
+/** Accounts read for one login or address. More than one is rare. */
+const ACCOUNTS_PER_NAME = 20;
 
 /**
  * The `external` object for a task (S1.1).
@@ -334,7 +330,7 @@ export const onLinearEvent = internalMutation({
       // the issue, so rebuild the minimum applyRemote needs to touch comments.
       const issue = data.issue
         ? normalizeLinearIssue(data.issue, { now })
-        : await issueFromTask(ctx, "linear", comment.issue_id);
+        : await issueFromTask(ctx, source as SourceDoc, "linear", comment.issue_id);
       if (!issue) return await done("no_issue");
       await applyRemoteInner(ctx, {
         source_id: source._id,
@@ -367,8 +363,8 @@ export const onLinearEvent = internalMutation({
  * its parent. Comment-only, so the fields that would drive a diff are the
  * task's own — nothing can move on this path.
  */
-async function issueFromTask(ctx: any, provider: string, issueId: string): Promise<NormalizedIssue | null> {
-  const task = await taskByExternal(ctx, provider, issueId);
+async function issueFromTask(ctx: any, source: SourceDoc, provider: string, issueId: string): Promise<NormalizedIssue | null> {
+  const task = await taskForIssue(ctx, source, provider, issueId);
   if (!task?.external) return null;
   const ext = task.external;
   return {
@@ -522,7 +518,9 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   const { issue } = args;
   const now = Date.now();
   const source: SourceDoc | null = args.source_id ? await ctx.db.get(args.source_id) : null;
-  let task = await taskByExternal(ctx, issue.provider, issue.id);
+  // Without its source, nothing says which workspace the issue belongs to.
+  if (!source) return { skipped: "no_source" };
+  let task: any = await taskForIssue(ctx, source, issue.provider, issue.id);
   // Still told below (a feed row, a trigger); only what it says of the issue is out of date. GitHub's times are whole
   // seconds, and `opened` comes before anything else a task can know.
   const late = overtakenIssue(task, issue);
@@ -532,7 +530,7 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
 
   if (!task) {
     // Nothing to attach a comment or a deletion to, and no home to create in.
-    if (args.comment_only || issue.deleted || !source) return { skipped: "no_task" };
+    if (args.comment_only || issue.deleted) return { skipped: "no_task" };
     task = await createTaskFromIssue(ctx, source, issue, now);
     created = true;
   } else if (!args.comment_only && !overtaken) {
@@ -543,7 +541,7 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
 
   let parentPending = false;
   if (!args.comment_only && !overtaken) {
-    const link = await linkParent(ctx, task, issue);
+    const link = await linkParent(ctx, source, task, issue);
     parentPending = link === "pending";
     if (link === "moved") {
       diff = { ...diff, parent_id: "moved" } as TaskDiff & { parent_id: string };
@@ -585,13 +583,14 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
  */
 async function linkParent(
   ctx: any,
+  source: SourceDoc,
   task: any,
   issue: NormalizedIssue,
 ): Promise<"same" | "moved" | "pending" | "refused"> {
   const current = task.parent_id ? String(task.parent_id) : "";
   let want: any = null;
   if (issue.parent_issue_id) {
-    want = await taskByExternal(ctx, issue.provider, issue.parent_issue_id);
+    want = await taskForIssue(ctx, source, issue.provider, issue.parent_issue_id);
     if (!want) return "pending";
   }
   const next = want ? String(want._id) : "";
@@ -625,7 +624,7 @@ async function createTaskFromIssue(ctx: any, source: SourceDoc, issue: Normalize
       ? { workspace: "team" as const, team_id: source.team_id }
       : { workspace: "personal" as const }),
   });
-  const assigneeId = await resolveProviderUser(ctx, issue, source.team_id);
+  const assigneeId = await resolveProviderUser(ctx, issue, source.team_id, source.user_id);
   const short_id = await nextShortId(ctx.db, "ct");
   const closed = issue.status === "done" || issue.status === "dropped";
 
@@ -660,7 +659,7 @@ async function updateTaskFromIssue(
   now: number,
 ): Promise<TaskDiff> {
   const teamId = task.team_id ?? source?.team_id;
-  const assigneeId = await resolveProviderUser(ctx, issue, teamId);
+  const assigneeId = await resolveProviderUser(ctx, issue, teamId, task.user_id);
 
   // A deletion is not a field edit: the row stays (our comments, sessions, history) and only its
   // status moves (S6). A task already closed keeps its verdict: trashing it does not un-finish the work.

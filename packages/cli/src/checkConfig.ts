@@ -1,8 +1,7 @@
 /**
  * `.codecast/check.toml`: which programs a tree carries (`[projects]`, name =
  * tsconfig path), the heap a big one needs (`[heap_gb]`) and what checks them
- * (top-level `checker`). check.ts
- * re-exports all of it.
+ * (top-level `checker`, `[bun]`). check.ts re-exports all of it.
  */
 
 import * as fs from "node:fs";
@@ -66,11 +65,32 @@ export function projectHeapMb(root: string, project: string): number | undefined
   }
 }
 
-/** What checks the tree: a tsc watcher per project, or, with top-level `checker = "bun"`, one `bun check` per ask (checkBun.ts). */
+/**
+ * What checks the tree: a tsc watcher per project, or one `bun check` per ask (checkBun.ts), with top-level
+ * `checker = "bun"` (the machine's own bun) or a `[bun]` table (the bun it pins). `checker = "tsc"` wins over the table.
+ */
 export type Checker = "tsc" | "bun";
 
 export function readChecker(root: string, raw = readCheckToml(root)): Checker {
   const checker = raw?.checker;
-  if (checker === undefined || checker === "tsc" || checker === "bun") return checker ?? "tsc";
-  throw new Error(`${CHECK_CONFIG_REL_PATH}: checker must be "tsc" or "bun", not ${JSON.stringify(checker)}`);
+  if (checker !== undefined && checker !== "tsc" && checker !== "bun") throw new Error(`${CHECK_CONFIG_REL_PATH}: checker must be "tsc" or "bun", not ${JSON.stringify(checker)}`);
+  const pin = readBunPin(root, raw);
+  return checker ?? (pin ? "bun" : "tsc");
+}
+
+/** The bun a tree checks with on every machine: its version, and the sha256 of its npm package by platform (checkBunPin.ts). */
+export interface BunPin {
+  version: string;
+  sha256: Record<string, string>;
+}
+
+/** The `[bun]` table, or null when the tree has none. A cast from before the table reads past it and keeps its tsc watchers. */
+export function readBunPin(root: string, raw = readCheckToml(root)): BunPin | null {
+  if (raw?.bun === undefined) return null;
+  const { version, sha256 } = (raw.bun ?? {}) as Partial<BunPin>;
+  if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`${CHECK_CONFIG_REL_PATH}: bun.version must be a version such as "1.5.0"`);
+  if (!sha256 || typeof sha256 !== "object" || Object.values(sha256).some((s) => typeof s !== "string" || !/^[0-9a-f]{64}$/.test(s))) {
+    throw new Error(`${CHECK_CONFIG_REL_PATH}: expected a [bun.sha256] table of platform = the sha256 of that bun's npm package`);
+  }
+  return { version, sha256 };
 }

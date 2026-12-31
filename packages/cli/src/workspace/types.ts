@@ -353,10 +353,10 @@ export interface Workspace {
   purpose?: WorkspacePurpose;
 }
 
-/** A tool's own workspace (the Merge station's scratch tree, a deploy target's kept tree): the process that made it and
- *  when. A workspace without one is a person's, whatever its name. */
+/** A tool's own workspace (a landing's place, and the Merge station's scratch trees and deploy targets' kept trees
+ *  made before it): the process that made it and when. A workspace without one is a person's, whatever its name. */
 export interface WorkspacePurpose {
-  kind: "merge-scratch" | "deploy-tree";
+  kind: "land-place" | "merge-scratch" | "deploy-tree";
   pid: number;
   started_at: number;
 }
@@ -386,6 +386,8 @@ export interface AcquireOptions {
   resourceIndex?: number;
   /** Skip install/generate/migrate (assume already done). */
   skipSetup?: boolean;
+  /** Copy no env files in: the caller puts them there itself (a land place, workflow/landCopies.ts). */
+  skipCopy?: boolean;
   /** Skip running hooks. */
   skipHooks?: boolean;
   /**

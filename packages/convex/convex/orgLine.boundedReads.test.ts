@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { claimSlot, freeSlots, LINE_RUNS_PER_RUNNER, lineLoadFor, loadWorking, type LineLoads } from "./orgLine";
+import { claimSlot, freeSlots, LINE_RUNS_PER_RUNNER, lineLoadFor, loadWorking, type LineLoads } from "./lib/lineLoad";
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
 import { HOST, NOW, ROLE, fixtures } from "./orgLine.testkit";
 

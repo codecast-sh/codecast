@@ -94,3 +94,15 @@ test("only page slugs become installs (they name partitions, bundle ids and AUMI
   assert.throws(() => r.registry.add({ slug: "../x", name: "x" }), /not a page slug/);
   r.done();
 });
+
+test("an install from a self-hosted server keeps its page address and flags, a codecast.sh install keeps none", () => {
+  const r = rig();
+  r.registry.add({ slug: "k3j2h4ab", name: "Vitals", gate: {}, facts: INFO });
+  assert.equal("page" in r.read().installedApps.k3j2h4ab, false);
+  r.registry.add({ slug: "zzzz1234", name: "Other", gate: {}, facts: { ...INFO, slug: "zzzz1234" }, page: { base: "https://pages.example.com/cli/a", server: "https://codecast.example.com", own: 1, proxy: "yes", extra: "dropped" } });
+  assert.deepEqual(r.read().installedApps.zzzz1234.page, { base: "https://pages.example.com/cli/a", server: "https://codecast.example.com", own: true, proxy: true });
+  assert.deepEqual(r.registry.get("zzzz1234").page, r.read().installedApps.zzzz1234.page);
+  // No secret rides the record: the gate is sealed and the page holds an address and two flags.
+  assert.equal(JSON.stringify(r.read().installedApps.zzzz1234.page).includes("secret"), false);
+  r.done();
+});

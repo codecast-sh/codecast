@@ -8,9 +8,10 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { nextShortId } from "../counters";
 import { passwordHash } from "./artifactGates";
+import { patchPageAccess } from "./heldCopies";
 import { newSecret } from "./slug";
 
-type Ctx = { db: any };
+type Ctx = { db: any; scheduler?: any };
 
 /** The trial project a task belongs to, or null when its project runs a real line. */
 export async function trialProjectOf(ctx: Ctx, task: { project_id?: Id<"projects"> } | null | undefined): Promise<Doc<"projects"> | null> {
@@ -110,7 +111,7 @@ export async function gateTrialPages(ctx: Ctx, project: Doc<"projects">, slugs: 
       password = newSecret().slice(0, 12);
       await ctx.db.patch(project._id, { line_trial: { ...trial, page_password: password } });
     }
-    await ctx.db.patch(artifact._id, { password_hash: await passwordHash(password, slug), updated_at: now });
+    await patchPageAccess(ctx, artifact, { password_hash: await passwordHash(password, slug), updated_at: now });
   }
 }
 

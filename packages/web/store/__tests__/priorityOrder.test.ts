@@ -16,11 +16,14 @@ const tag = (s: InboxSession) => (s.session_id ?? "").slice("session-".length);
 const ME = "user_me";
 const PRIORITIES_TEAM = { _id: "team_p", name: "Team", features: { priorities: true } };
 
+// One clock read for every row: a tick between two rows would put the older one first.
+const NOW = Date.now();
+
 const session = (id: string, extra: Partial<InboxSession> = {}): InboxSession => ({
   _id: cid(id),
   session_id: `session-${id}`,
-  updated_at: Date.now() - 60_000,
-  agent_status_updated_at: Date.now() - 60_000,
+  updated_at: NOW - 60_000,
+  agent_status_updated_at: NOW - 60_000,
   last_role_is_user: false,
   agent_type: "claude_code",
   message_count: 3,
@@ -30,7 +33,7 @@ const session = (id: string, extra: Partial<InboxSession> = {}): InboxSession =>
   title: `Session ${id}`,
   user_id: ME,
   ...(extra.is_idle === false
-    ? { agent_status: "working" as const, last_heartbeat: Date.now() - 5_000, daemon_alive_until: Date.now() + 85_000 }
+    ? { agent_status: "working" as const, last_heartbeat: NOW - 5_000, daemon_alive_until: NOW + 85_000 }
     : {}),
   ...extra,
 });
@@ -52,7 +55,7 @@ const link = (priority_id: string) => ({ priority_id });
 // Listed so the unranked rows come first in the input: the sort must move them.
 const rows = [
   // Waiting longest, so the Status view files it first in Needs You.
-  session("none1", { updated_at: Date.now() - 3 * 3_600_000, agent_status_updated_at: Date.now() - 3 * 3_600_000 }),
+  session("none1", { updated_at: NOW - 3 * 3_600_000, agent_status_updated_at: NOW - 3 * 3_600_000 }),
   session("b"),
   session("theirs", link("pTheirs")),
   session("a2", link("pA")),

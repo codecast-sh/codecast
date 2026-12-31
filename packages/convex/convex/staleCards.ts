@@ -7,6 +7,7 @@ import { verifyApiToken } from "./apiTokens";
 import { matchHandle } from "@codecast/shared/chat";
 import { decisionSuperseded, newLineMemo } from "./lib/superseded";
 import { userMayRead } from "./lib/decisionAccess";
+import { emailHidden, personNamer } from "./lib/personNaming";
 import { classifyStaleCards, isTypedWords, type CardFacts, type StaleCard } from "@codecast/shared/contracts/staleCards";
 
 type Ctx = { db: any };
@@ -25,9 +26,11 @@ async function personFor(ctx: Ctx, callerId: Id<"users">, ref: string | undefine
     }
   }
   const needle = ref.trim().replace(/^@/, "").toLowerCase();
-  const hit = candidates.find((u: any) => String(u._id) === ref.trim() || (u.email ?? "").toLowerCase() === needle || (u.name ?? "").toLowerCase() === needle)
-    ?? matchHandle(candidates as any[], needle)
-    ?? candidates.find((u: any) => (u.email ?? "").toLowerCase().split("@")[0] === needle);
+  // The whole address typed by the caller names its person, hidden or not. A part of a hidden one (the @handle made
+  // from it, the part before the @) names nobody.
+  const hit = candidates.find((u) => String(u._id) === ref.trim() || (u.email ?? "").toLowerCase() === needle || (u.name ?? "").toLowerCase() === needle)
+    ?? matchHandle(candidates, needle)
+    ?? candidates.find((u) => !emailHidden(u) && (u.email ?? "").toLowerCase().split("@")[0] === needle);
   return hit ? (hit as Doc<"users">) : { error: `--user ${ref}: nobody by that name, email or @handle in a team you administer` };
 }
 
@@ -143,6 +146,6 @@ export const forCli = query({
     const person = await personFor(ctx, auth.userId, args.user);
     if ("error" in person) return person;
     const { read, stale, now } = await staleCardsOf(ctx, person._id, args.from, args.to, !!args.pending, auth.userId);
-    return { person: { name: person.name ?? person.email ?? null }, now, read, stale };
+    return { person: { name: await personNamer(ctx, auth.userId).name(person) }, now, read, stale };
   },
 });

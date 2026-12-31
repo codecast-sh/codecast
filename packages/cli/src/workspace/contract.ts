@@ -293,7 +293,8 @@ function depsProbes(m: WorkspaceManifest): string[] {
     if (/\bcargo\s+build\b/.test(cmd)) markers.push("target");
     if (/\bpoetry\s+install\b/.test(cmd)) markers.push(".venv");
     if (/\buv\s+sync\b/.test(cmd)) markers.push(".venv");
-    if (/\b(pip|pipenv)\b/.test(cmd)) markers.push(".venv");
+    // Bare pip installs into whichever Python runs it and makes no .venv; one it names, it needs.
+    if (/\bpipenv\b/.test(cmd) || (/\bpip\b/.test(cmd) && /\.venv\b/.test(cmd))) markers.push(".venv");
     if (/\bbundle\s+install\b/.test(cmd)) markers.push("vendor/bundle");
     // Intentionally NOT probed:
     //   cargo fetch — writes to ~/.cargo/registry/cache, no worktree marker

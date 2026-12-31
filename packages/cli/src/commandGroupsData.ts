@@ -18,7 +18,7 @@ export const DATA_COMMAND_GROUPS: readonly CommandGroup[] = [
   cast sources add app <name> --base-url <url>   The product's connector (cast connector), no secret
   cast sources show|pause|resume|rm|test <source>
   cast sources set <source> --moment-storage host|codecast   Change one setting, keep the rest
-  cast sources set <source> --moment-retention 30d|keep     How long codecast keeps moment bodies
+  cast sources set <source> --moment-retention 30d|keep|review  How long codecast keeps moment bodies (review, until reviewed: not available now)
   cast sources set <source> --judge-on api|subscription     Where its judges make model calls
   cast sources key rotate <source>
 
@@ -101,6 +101,12 @@ the same command with --approval sd-N.`,
   cast replay repro rp-N [--base-url https://app] [--out file]
   cast replay import --source <posthog|sentry> [--since 30d|all] [--status|--stop]`,
     load: () => import("./replayCommand.js").then((m) => m.registerReplayCommand),
+  },
+  {
+    token: "goal",
+    aliases: ["initiative", "in"],
+    description: "Manage goals (what the company is trying to reach, carried by projects, with an owner and a health); one session's own goal is cast loop",
+    load: () => import("./goalCommand.js").then((m) => m.registerGoalCommand),
   },
   {
     token: "metrics",

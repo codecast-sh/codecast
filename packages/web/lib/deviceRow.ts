@@ -18,6 +18,8 @@ export type Device = {
   is_remote: boolean;
   /** A cloud host running line work (convex ccSwitchAhead.hostsLineWork). */
   line_host?: boolean;
+  /** Shared machines carry their classification without their reservation notes. */
+  infrastructure?: boolean;
   local_project_roots: string[];
   /** Teams this machine is open to (Settings > Machines); teammates there may
    *  start sessions on it. Empty or absent = private. */
@@ -38,6 +40,8 @@ export type Device = {
      *  Absent from daemons that predate the setting. */
     session_trailer?: boolean;
     wip_snapshots_enabled?: boolean;
+    /** Change runs this machine checks at once; 0 = it takes none. Absent from daemons that predate it. */
+    change_checks_per_machine?: number;
   };
   /** The cast version the daemon runs, a newer release it could take, and
    *  whether it is below the fleet minimum (Settings > Daemon). */
@@ -101,6 +105,8 @@ export type Device = {
   opencode_store_unreadable?: boolean;
   tailnet?: import("@codecast/shared/contracts/peerTransport").PeerTailnet;
   direct_links_off?: boolean;
+  /** The agent CLIs this machine has (AgentClientId). Unset: not known. */
+  agent_clis?: string[];
   /** Claude provider profiles this machine reports (ids and models only), and the name, icon and color a person gave each. */
   claude_profiles?: import("@codecast/shared/contracts/modelOptions").DeviceClaudeProfileInventory;
   claude_profile_looks?: import("@codecast/shared/contracts/claudeProfileLook").ClaudeProfileLooks;
@@ -114,3 +120,12 @@ export type Device = {
   peer_links?: Array<import("@codecast/shared/contracts/peerTransport").PeerLinkOutcome & { to_device_id: string; last_relay_ok_at?: number }>;
   online: boolean;
 };
+
+/** A request the daemon has not picked up in this long no longer holds the
+ *  button: an older daemon reports no run, and pressing again is the retry. */
+const UPDATE_HOLD_MS = 10 * 60 * 1000;
+
+/** Whether an update is under way on the machine, so Update waits. */
+export function deviceUpdateHeld(d: Pick<Device, "update_state" | "update_requested_at">, now: number): boolean {
+  return d.update_state === "installing" || (d.update_state === "requested" && now - (d.update_requested_at ?? 0) < UPDATE_HOLD_MS);
+}

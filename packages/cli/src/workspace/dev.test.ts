@@ -58,6 +58,28 @@ describe("cast dev engine", () => {
     expect((await serviceStatus(svc, checkout, m)).state).toBe("stopped");
   }, 60_000);
 
+  test("a test copy and an ordinary server under one name never pass for each other", async () => {
+    const checkout = fs.mkdtempSync(path.join(tmp, "repo-"));
+    const base = await freePorts(1);
+    const m = manifest({ "web-fixture": { mode: "isolated", start: SERVER, port: "web" } }, base);
+    const [ordinary] = devServices(m);
+    const testCopy = { ...ordinary, spec: { ...ordinary.spec, start: `: fixture; ${SERVER}` }, fixture: true as const };
+    const start = (svc: typeof ordinary) => ensureService(svc, { checkout, manifest: m, timeoutSec: 30 });
+    try {
+      for (const [running, asked] of [[ordinary, testCopy], [testCopy, ordinary], [testCopy, { ...testCopy, spec: { ...testCopy.spec, start: `: moved; ${SERVER}` } }]]) {
+        const first = await start(running);
+        expect(first.state).toBe("started");
+        expect(await start(asked)).toMatchObject({ state: "failed", reason: expect.stringContaining("another server runs here under the name web-fixture") });
+        // Left running, and still itself to whoever started it.
+        expect(await start(running)).toMatchObject({ state: "running", record: { pid: (first as any).record.pid } });
+        await stopService(running, checkout);
+      }
+      expect(await start(testCopy)).toMatchObject({ state: "started", record: { fixture: true } });
+    } finally {
+      await stopService(testCopy, checkout);
+    }
+  }, 60_000);
+
   test("a server that exits is reported with its output", async () => {
     const checkout = fs.mkdtempSync(path.join(tmp, "repo-"));
     const base = await freePorts(1);

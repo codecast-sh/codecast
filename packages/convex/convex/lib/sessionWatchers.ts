@@ -6,7 +6,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { SessionNotifySetting } from "./sessionWatch";
 import type { MutationCtx } from "../_generated/server";
 import { canAccessConversation } from "./access";
-import { deliverSessionNotification } from "./sessionNotify";
+import { deliverSessionNotification, ringForDialog } from "./sessionNotify";
 import { internal } from "../_generated/api";
 
 export const WATCH_BATCH_MS = 20_000;
@@ -48,6 +48,17 @@ export async function notifyNeedsInputWatchers(
     if (await deliverSessionNotification(ctx, w.user_id, conv._id, type, title, args.message, { watched: true })) {
       told.add(w.user_id.toString());
     }
+  }
+  return told;
+}
+
+/** The subscribers of a session that shows a terminal dialog, each rung once for
+ *  it (ringForDialog). Returns who is covered; one whose settings hold the alert
+ *  is not. */
+export async function notifyDialogWatchers(ctx: MutationCtx, conv: Doc<"conversations">, title: string, message: string): Promise<Set<string>> {
+  const told = new Set<string>();
+  for (const w of await watchersOf(ctx, conv._id, ["needs_input", "all"])) {
+    if ((await canAccessConversation(ctx, w.user_id, conv)) && (await ringForDialog(ctx, w.user_id, conv, title, message, true))) told.add(w.user_id.toString());
   }
   return told;
 }

@@ -317,6 +317,15 @@ export async function purgeUserTeam(
     await ctx.db.delete(row._id);
     count++;
   }
+  // How far they read in those rooms' threads goes with the follows.
+  const views = await ctx.db
+    .query("chat_thread_views")
+    .withIndex("by_user_channel", (q: any) =>
+      channelId ? q.eq("user_id", userId).eq("channel_id", channelId) : q.eq("user_id", userId))
+    .collect();
+  for (const view of views) {
+    if (String(view.team_id) === String(teamId)) await ctx.db.delete(view._id);
+  }
   return count;
 }
 

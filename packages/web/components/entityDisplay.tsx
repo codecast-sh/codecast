@@ -129,7 +129,6 @@ export function AuthorAvatar({
   size?: number | string;
 }) {
   const dim = { width: size, height: size };
-  const fallbackSize = typeof size === "number" ? Math.round(size * 0.55) : "0.55em";
   return (
     <AvatarImg
       src={avatar}
@@ -139,9 +138,10 @@ export function AuthorAvatar({
       fallback={
         <span
           className="inline-flex items-center justify-center rounded-full bg-sol-blue/20 text-sol-blue font-semibold leading-none ring-1 ring-sol-border/60"
-          style={{ ...dim, fontSize: fallbackSize }}
+          style={dim}
         >
-          {(name?.charAt(0) || "?").toUpperCase()}
+          {/* The letter's own size, so a circle sized in em keeps the size it was asked for. */}
+          <span style={{ fontSize: typeof size === "number" ? Math.round(size * 0.55) : "0.55em" }}>{(name?.charAt(0) || "?").toUpperCase()}</span>
         </span>
       }
     />

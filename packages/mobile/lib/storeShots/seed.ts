@@ -7,12 +7,15 @@
 import { deriveLiveActivityState } from "@codecast/shared/contracts";
 import { placeAcmeInbox, seedAcmeWorld } from "@codecast/web/lib/acmeWorld/seed";
 import { ASK, HUDDLE_PARTICIPANTS, HUDDLE_ROOM, INBOX } from "@codecast/web/lib/acmeWorld/world";
+import { useInboxStore } from "@codecast/web/store/inboxStore";
 import { liveActivityNative } from "../../modules/codecast-live-activity";
+import { seedChanges } from "./changes";
 import { seedHeavy } from "./heavy";
 
 export function seedStoreShots(now = Date.now()) {
   // The shots wear the Modern look whatever the default resolves to.
   seedAcmeWorld({ now, ui: { mobile_modern_style: true } });
+  seedChanges(useInboxStore.getState());
   try {
     seedHeavy(now);
   } catch (e) {

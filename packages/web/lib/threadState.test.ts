@@ -1,5 +1,6 @@
 import { test, expect, describe } from "bun:test";
-import { compactAge, declaredOfPlacement, declaredOfWorkState, threadStateView, waitedFor } from "./threadState";
+import { threadStateRows } from "@codecast/shared/contracts";
+import { compactAge, declaredOfPlacement, declaredOfWorkState, sessionNeedWord, threadStateAskItems, threadStateView, waitedFor } from "./threadState";
 
 const NOW = 1_700_000_000_000;
 
@@ -134,6 +135,14 @@ describe("threadStateView", () => {
 test("threadStateView: an overruled done pin's card line is the classifier's", () => {
   const pin = { thread_state: "Found the classes; all done", thread_state_at: NOW - 60_000, thread_state_msg_count: 10, thread_state_status: "done" };
   expect(threadStateView({ ...pin, settle_verdict: "needs_input", idle_summary: "Choose whether to run the class search" }, 10, NOW)!.cardLine).toBe("Choose whether to run the class search");
+  // The headline written after the settle never replaces the ask.
+  const asked = { settle_verdict: "needs_input", settle_ask: { need: "decision" as const, text: "Choose whether to run the class search" }, idle_summary: "Class search findings" };
+  expect(threadStateView({ ...pin, ...asked }, 10, NOW)!.cardLine).toBe("Choose whether to run the class search");
+  expect(sessionNeedWord(asked)).toBe("Decision");
+  // A blocked pin with no "You:" line shows the ask under Needs You, and its own line wins when it has one.
+  const blocked = { ...pin, thread_state_status: "blocked" };
+  expect(threadStateView({ ...blocked, ...asked }, 10, NOW, "blocked")!.cardLine).toBe("Choose whether to run the class search");
+  expect(threadStateView({ ...blocked, ...asked, thread_state: "Search is ready\nYou: approve the run" }, 10, NOW, "blocked")!.cardLine).toContain("approve the run");
   expect(threadStateView({ ...pin, settle_verdict: "done", idle_summary: "Found them" }, 10, NOW)!.cardLine).toContain("Found the classes");
   // No classifier line to show: the pin's line stays rather than nothing.
   expect(threadStateView({ ...pin, settle_verdict: "needs_input" }, 10, NOW)!.cardLine).toContain("Found the classes");
@@ -184,5 +193,17 @@ describe("threadStateView: the placement overrules the declared status", () => {
     expect(declaredOfPlacement({ bucket: "snoozed", state: "done" })).toBe("dormant");
     // A pinned row has no status section: its state decides.
     expect(declaredOfPlacement({ bucket: "pinned", state: "dormant" })).toBe("dormant");
+  });
+});
+
+describe("threadStateAskItems", () => {
+  const asks = (text: string) => threadStateAskItems(threadStateRows(`Head\n${text}`));
+  test("each You line is an ask, and so is each part of a list run together with semicolons", () => {
+    expect(asks("You: OK the waiver\nDone: booked\nYou: pick a time")).toEqual(["OK the waiver", "pick a time"]);
+    expect(asks("You: call the clinic; OK the waiver; pick a time.")).toEqual(["Call the clinic", "OK the waiver", "Pick a time"]);
+  });
+  test("one semicolon is punctuation, and a command is never cut", () => {
+    expect(asks("You: allow it? Checks go on; fixes wait")).toEqual(["allow it? Checks go on; fixes wait"]);
+    expect(asks("You: run `a; b; c`")).toEqual(["run `a; b; c`"]);
   });
 });

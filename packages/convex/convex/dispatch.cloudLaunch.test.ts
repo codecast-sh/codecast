@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { dispatch } from "./dispatch";
+import { createSessionFromCli } from "./spawn";
 import { makeFakeDb } from "./testDb";
 
 // A session launched from the device dropdown onto a cloud host: parked for
@@ -48,6 +49,17 @@ describe("createSession — dropdown-targeted cloud host launches (ct-49427)", (
     expect(commands(db)).toEqual(["start_session"]);
   });
 
+  test("a host is only the default when the client says nobody picked it; a client that says nothing named it", async () => {
+    for (const [extra, isDefault] of [[{ target_picked: false }, true], [{ target_picked: true }, undefined], [{}, undefined]] as const) {
+      for (const cloud of [{}, { cloud_device_id: HOST }]) {
+        const db = cloudDb();
+        const row = await db.get(await create(db, { target_device_id: HOST, ...cloud, ...extra }));
+        expect(row).toMatchObject({ owner_device_id: HOST, cloud_placement: "pending" });
+        expect(row.cloud_machine_default).toBe(isDefault);
+      }
+    }
+  });
+
   test("cloud_device_id naming an agent box is refused before any row exists", async () => {
     const db = cloudDb();
     await expect(create(db, { target_device_id: "bot-box", cloud_device_id: "bot-box" })).rejects.toThrow("Not a cloud host you own");
@@ -71,5 +83,23 @@ describe("createSession — dropdown-targeted cloud host launches (ct-49427)", (
     expect(row.session_error).toContain("Waiting for MacBook to come online");
     expect(commands(db)).toEqual(["cloud_spawn"]);
     expect(db._tables.daemon_commands[0].target_device_id).toBe("laptop");
+  });
+
+  test("cast spawn: --device is binding, a machine the CLI filled in or the saved default is not, and the answer names the machine", async () => {
+    const spawn = async (args: Record<string, unknown>, saved?: string, folder = "/Users/me/src/app") => {
+      const db = cloudDb();
+      if (saved) await db.insert("client_state", { user_id: ME, ui: { default_device: saved } });
+      await db.patch("dev_laptop", { local_project_roots: [folder], platform: folder.startsWith("/home/") ? "linux" : "darwin" });
+      await db.patch("dev_host", { last_seen: Date.now() });
+      const r = await (createSessionFromCli as any)._handler({ ...ctx(db), scheduler: { runAfter: async () => {} } }, { agent_type: "claude_code", prompt: "do it", project_path: folder, git_root: folder, ...args });
+      return { r, row: await db.get(r.conversation_id) };
+    };
+    const named = await spawn({ device: HOST });
+    expect(named.row).toMatchObject({ owner_device_id: HOST, cloud_placement: "pending" });
+    expect(named.row.cloud_machine_default).toBeUndefined();
+    expect(named.r.machine).toEqual({ name: "Cloud Linux", device_id: HOST, preparing: true });
+    expect((await spawn({ device: HOST, device_default: true })).row.cloud_machine_default).toBe(true);
+    const saved = await spawn({}, HOST, "/home/me/src/app");
+    expect(saved.row).toMatchObject({ owner_device_id: HOST, cloud_placement: "pending", cloud_machine_default: true });
   });
 });

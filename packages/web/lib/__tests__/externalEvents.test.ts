@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
+  commitToExternalEventRow,
+  pullRequestToExternalEventRow,
   DEFAULT_EXTERNAL_EVENT_STYLE,
   accentVar,
   commitPath,
@@ -8,6 +10,7 @@ import {
   filePath,
   externalEventRowToExternalEvent,
   externalEventGroupActor,
+  foldExternalEventRuns,
   groupExternalEvents,
   mergeExternalEventGroups,
   isQuietExternalEvent,
@@ -300,5 +303,96 @@ describe("mergeExternalEventGroups", () => {
   it("names no single actor for a group two people share", () => {
     const [group] = groupExternalEvents([commit("a", "main", 2, "u1"), commit("b", "main", 1, "u2")]);
     expect(externalEventGroupActor(group)).toBeUndefined();
+  });
+});
+
+describe("foldExternalEventRuns", () => {
+  const git = (id: string, kind: string, at: number, over: Partial<ExternalEventRecord> = {}): { event: ExternalEventRecord } => ({
+    event: { _id: id, kind, repository: "codecast-sh/codecast", actor_login: "ashot", title: "fix(web): a retry never hides a hold", branch: "ct-1-land", created_at: at, ...over },
+  });
+  // One change on its way to main: committed, pushed, rebased, landed.
+  const landing = [
+    git("c1", "commit", 1),
+    git("p1", "push", 2, { title: "Pushed 1 commit to ct-1-land", meta: { commits_count: 1 } }),
+    git("c2", "commit", 3),
+    git("c3", "commit", 4, { branch: "land/th7" }),
+  ];
+
+  it("folds one change's commits and pushes into a run that names it", () => {
+    const { runs, folded } = foldExternalEventRuns([{}, ...landing, {}]);
+    expect([...runs.keys()]).toEqual(["c1"]);
+    expect([...folded]).toEqual(["p1", "c2", "c3"]);
+    const run = runs.get("c1")!;
+    expect(run.events.map((e) => e._id)).toEqual(["c3", "c2", "p1", "c1"]);
+    expect(run.at).toBe(4);
+    expect(run.phrases).toEqual([
+      { kind: "commit", count: 3, text: "3 commits", title: "fix(web): a retry never hides a hold" },
+      { kind: "push", count: 1, text: "pushed 1 commit" },
+    ]);
+  });
+
+  it("counts commits by sha, whatever their titles say", () => {
+    const phrases = (...rows: { event: ExternalEventRecord }[]) => summarizeExternalEvents(rows.map((r) => r.event));
+    expect(phrases(git("a", "commit", 1, { title: "fix", sha: "s1" }), git("b", "commit", 2, { title: "fix", sha: "s2" }), git("c", "commit", 3, { title: "docs", sha: "s3" })))
+      .toEqual([{ kind: "commit", count: 3, text: "3 commits" }]);
+    expect(phrases(git("a", "commit", 1, { title: "fix", sha: "s1" }), git("b", "commit", 2, { title: "fix", sha: "s1" })))
+      .toEqual([{ kind: "commit", count: 1, text: "1 commit", title: "fix" }]);
+  });
+
+  it("counts different changes instead of naming one", () => {
+    const { runs } = foldExternalEventRuns([git("a", "commit", 1, { title: "one" }), git("b", "commit", 2, { title: "two" })]);
+    expect(runs.get("a")!.phrases).toEqual([{ kind: "commit", count: 2, text: "2 commits" }]);
+  });
+
+  it("reaches across a row that draws nothing and stops at one that draws", () => {
+    const [a, b, c, d] = landing;
+    const { runs, folded } = foldExternalEventRuns([a, { drawsNothing: () => true }, b, { drawsNothing: () => false }, c, d]);
+    expect([...runs.keys()]).toEqual(["c1", "c2"]);
+    expect([...folded]).toEqual(["p1", "c3"]);
+  });
+
+  it("folds checks, reviews and pull requests with the commits beside them", () => {
+    const { runs, folded } = foldExternalEventRuns([
+      git("a", "commit", 1), git("o", "pr_opened", 2, { pr_number: 7 }), { event: pullRequestToExternalEventRow({ _id: "card", number: 7, title: "t", repository: "codecast-sh/codecast", created_at: 2 }) },
+      git("r", "pr_review", 3), git("k", "pr_check", 4, { meta: { conclusion: "failure" } }), git("m", "pr_merged", 5, { pr_number: 7 }),
+    ]);
+    expect([...folded]).toEqual(["o", "card", "r", "k", "m"]);
+    expect(runs.get("a")!.phrases.map((p) => p.text)).toEqual(["1 check failed", "reviewed", "opened", "merged", "1 commit"]);
+  });
+
+  it("never reads a check that did not pass as passed", () => {
+    const line = (meta: Record<string, string>) => {
+      const { runs } = foldExternalEventRuns([git("p", "push", 1), git("k", "pr_check", 2, { meta })]);
+      const { text, accent } = runs.get("p")!.phrases.find((p) => p.kind.startsWith("pr_check"))!;
+      return [text, accent];
+    };
+    for (const conclusion of ["failure", "timed_out", "cancelled", "action_required", "stale", "startup_failure"]) {
+      expect([conclusion, ...line({ status: "completed", conclusion })]).toEqual([conclusion, "1 check failed", "red"]);
+    }
+    expect(line({ status: "completed", conclusion: "success" })).toEqual(["checks passed", "green"]);
+    expect(line({ status: "in_progress" })).toEqual(["1 check", undefined]);
+    expect(line({})).toEqual(["1 check", undefined]);
+  });
+
+  it("says when a review asked for changes", () => {
+    const { runs } = foldExternalEventRuns([
+      git("p", "push", 1), git("r1", "pr_review", 2, { meta: { review_state: "changes_requested" } }), git("r2", "pr_review", 3, { meta: { review_state: "approved" } }),
+    ]);
+    const phrases = runs.get("p")!.phrases;
+    expect(phrases.map((p) => p.text)).toEqual(["changes requested", "reviewed", "pushed"]);
+    expect(phrases[0].accent).toBe("red");
+  });
+
+  it("leaves a lone event and an issue's news on rows of their own", () => {
+    const { runs, folded } = foldExternalEventRuns([git("a", "commit", 1), git("i", "issue_opened", 2), git("b", "push", 3)]);
+    expect(runs.size + folded.size).toBe(0);
+  });
+
+  it("takes a commit from the commits lane as one more commit of the change", () => {
+    const linked = commitToExternalEventRow({ _id: "k1", sha: "s9", message: "fix(web): a retry never hides a hold\n\nWhy it did.", timestamp: 2, author_name: "Ashot Petrosian", author_login: "ashot" });
+    const { runs, folded } = foldExternalEventRuns([landing[0], { event: linked }, landing[2]]);
+    expect([...folded]).toEqual(["k1", "c2"]);
+    expect(runs.get("c1")!.phrases).toEqual([{ kind: "commit", count: 3, text: "3 commits", title: "fix(web): a retry never hides a hold" }]);
+    expect(linked.actor_login).toBe("ashot");
   });
 });

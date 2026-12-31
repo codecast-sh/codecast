@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { HostReadinessReporter, readHostReadiness, runLimitHold } from "./hostReadiness";
+import { OPT_IN_PATHS } from "../remote/agentAuth.js";
 
 let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), "host-ready-")); });
@@ -14,14 +15,14 @@ test("readiness from the host's own files: mirror, tools, setup outcome, logins"
   put("host-tools.json", { ok: [{ tool: "gh" }, { tool: "bun" }], installed: [{ tool: "aws" }], missing: [{ tool: "osascript", referenced_by: "~/.claude/hooks/x.sh" }], at: "t" });
   put("host-setup.json", { hash: "h", at: "2026-09-29T09:00:00Z" });
   put("host-setup-last.json", { ok: false, step: "install bad", error: "E: Unable to locate package bad", at: "2026-09-29T11:00:00Z", packages: ["bad"], services: [], commands: 1 });
-  put("agent-auth-origin.json", { files: { "~/.codex/auth.json": "d", "~/.config/gh/hosts.yml": "d", "~/.config/gcloud/credentials.db": "d", "~/.config/gcloud/access_tokens.db": "d" } });
+  put("agent-auth-origin.json", { files: { "~/.codex/auth.json": "d", "~/.config/gh/hosts.yml": "d", "~/.config/gcloud/credentials.db": "d", "~/.config/gcloud/access_tokens.db": "d", ...Object.fromEntries([...OPT_IN_PATHS].map((p) => [p, "d"])) } });
   const r = readHostReadiness(dir, "1.1.160", 5);
   expect(r).toEqual({
     at: 5, cast_version: "1.1.160",
     mirror: { complete: false, files: 2, applied_at: "2026-09-29T10:00:00Z", host_edited: ["work/x/MEMORY.md"] },
     tools: { ok: 2, installed: 1, missing: [{ tool: "osascript", referenced_by: "~/.claude/hooks/x.sh" }], at: "t" },
     setup: { ok: false, applied_at: "2026-09-29T09:00:00Z", step: "install bad", error: "E: Unable to locate package bad", at: "2026-09-29T11:00:00Z", packages: ["bad"], services: [], commands: 1 },
-    logins: ["codex", "gcloud", "gh"],
+    logins: ["antigravity", "codex", "gcloud", "gh"],
   });
 });
 

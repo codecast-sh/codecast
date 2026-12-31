@@ -26,12 +26,13 @@ Every codecast object has a short ID. Written anywhere (a message, comment, doc 
 - Doc `doc:<id>`: `cast doc ls`, `cast doc search`
 - Call `cl-42`: `cast calls`
 - Flow `flow:change`: `cast flow ls`
-- Deploy `dp-1972`: `cast line deploy targets`
-- Issue `eg-2242`: `cast events groups`
+- Change `chg-7`: `cast change ls`
+- Deploy `dp-19`: `cast line deploy targets`
+- Issue `eg-22`: `cast events groups`
 - Metric `mw-12`: `cast metrics ls`
 - Replay `rp-311@1:23`: `cast replay ls`
 
-Write the bare ID by default (`Filed under ct-4102.`); it reads as a sentence and renders in full. An ID alone on its line is a live card: a metric's chart, an issue's last 72h, a flow's steps. Write `@[Title id]` (`@[Fix the auth race ct-4102]`) when the sentence needs the name. Never paste a 32-character internal ID: it renders as a blob, and every command takes the short one.
+Write the bare ID by default (`Filed under ct-4102.`); it reads as a sentence and renders in full. An ID alone on its line is a live card: a metric's chart, an issue's last 72h, a flow's steps. Write `@[Title id]` (`@[Fix the auth race ct-4102]`) when the sentence needs the name. Never paste a 32-character internal ID: it renders as a blob, and every command takes the short one. Keep IDs out of titles: people read them alone, so name the work in words.
 <!-- cast @VERSION@ -->
 <!-- /codecast-references -->
 
@@ -42,7 +43,7 @@ block by "everything to end of file" destroys this paragraph.
 
 ## Forks & Sessions
 
-Choose by who owns the result. **Work you delegate and report back on goes to `cast spawn --subagent`**: implementers, reviewers, parallel audits, workers under a plan you drive. They nest under this session, run on any agent backend, and you deliver the combined result. Use them instead of your harness's built-in subagent tool for delegated work; that tool stays fine for a quick read-only search inside one turn.
+Choose by who owns the result. **Work you delegate and report back on goes to `cast spawn --subagent`**: implementers, reviewers, parallel audits, workers under a plan you drive. They nest under this session and you deliver the combined result. Use them instead of your harness's built-in subagent tool for delegated work; that tool stays fine for a quick read-only search inside one turn.
 
 Plain `cast spawn` and `cast fork` create independent threads in the human's inbox for them to steer separately. Use them only when the human asks; if the handoff is your idea, propose it first. Parallelism, a fresh context, another agent, a label or a worktree do not decide ownership. A brief that says "report back to me" describes a worker.
 
@@ -59,9 +60,9 @@ cast exec "<prompt>"                             # run now, print the result, ex
 cast switch --agent codex                        # continue THIS session on another agent (or --model)
 ```
 
-Multi-line prompts go through `-` and a heredoc, never `"$(cat file)"`, which mangles formatting. Every launch starts at once and knows only what you give it, so seed each with a sharp, self-contained brief, and tell the human in one line what runs where.
+Before several workers, run `cast usage --all --json`: put each where there is room. Multi-line prompts go through `-` and a heredoc, never `"$(cat file)"`. Every launch starts at once and knows only what you give it, so seed each with a self-contained brief, and tell the human in one line what runs where.
 
-**Workers** are full sessions: `cast send <id>` for follow-ups, `cast read <id>` for results. A worker that settles wakes you with a message naming it, so after delegating you can end your turn; to wait here, `cast sessions <id>… --until` returns once each has settled. Report the combined result yourself.
+**Workers** are full sessions: `cast send <id>` for follow-ups, `cast read <id>` for results. A worker that settles wakes you with a message naming it, so after delegating you can end your turn; to wait here, `cast sessions <id>… --until` returns once each has settled.
 
 **Forks** branch this conversation just before the latest user message. With several directions you take the first in place and each other becomes a branch, so issue one `cast fork` with all of them and carry on with the first. When forking is your own idea, pass `--tip`. A branch receives its direction as its human's next message and reports to nobody: never message, monitor or coordinate branches.
 

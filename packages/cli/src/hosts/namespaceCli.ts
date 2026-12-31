@@ -48,7 +48,7 @@ export async function addNamespaceHost(hosts: Command, name: string, o: Namespac
   if (!box) throw new Error(`no Devbox named ${name} (devbox list)`);
   if (!fs.existsSync(namespaceKeyPath(name))) throw new Error(`no ssh key for ${name} at ${namespaceKeyPath(name)}: run \`devbox configure-ssh ${name}\``);
   const previous = readHosts().find((h) => h.id === box.id);
-  const host = namespaceHost(box, previous, o.maxRun);
+  const host: CloudHost = { ...namespaceHost(box, previous, o.maxRun), ...(o.provision && !previous ? { setupUnfinished: true } : {}) };
   upsertHost(host);
   console.log(`${fmt.success(icons.check)} registered ${host.id} (Linux, ${namespaceDescribe(host) ? "running" : "stopped"})`);
   if (o.provision) await hosts.parseAsync(provisionArgv(host.id, { idle: o.idle }), { from: "user" });
@@ -73,7 +73,7 @@ export async function createNamespaceHost(hosts: Command, platform: string, o: N
   devbox(args);
   const box = devboxList().find((b) => b.name === name);
   if (!box) throw new Error(`devbox created ${name} but it is not in devbox list; inspect it before retrying`);
-  const host = namespaceHost(box, undefined, o.maxRun);
+  const host: CloudHost = { ...namespaceHost(box, undefined, o.maxRun), setupUnfinished: true };
   upsertHost(host);
   console.log(`Registered ${host.id}. Resume setup with: cast hosts provision ${host.id}`);
   if (o.provision !== false) await hosts.parseAsync(provisionArgv(host.id, { idle: o.idle }), { from: "user" });

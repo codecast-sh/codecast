@@ -3,10 +3,13 @@
 // agentTasks.ts, so the needs-input path (notifications, idleSummary, owner
 // waits) does not load the whole trigger module.
 import { triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
-import { type TaskCtx, patchTask } from "./agentTaskRows";
+import { type TaskCtx, messagesForFiring, patchTask, nextRecurringSlot, eventBatchAfterFiring } from "./agentTaskRows";
 import type { Doc, Id } from "../_generated/dataModel";
+import { internal } from "../_generated/api";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
-import { roleCharterOf } from "./roleCharter";
+import { shownCharterOf } from "./roleCharter";
+import { linkReaderFor } from "./access";
+import { NOBODY, readRoleDoc, type RoleDocKind } from "./roleDocs";
 import { roleServedInitiatives, servedMetricLines } from "./roleInitiatives";
 import { roleReportsOf } from "../orgPeople";
 import { reportWaitsWords } from "@codecast/shared/contracts/personProfile";
@@ -14,11 +17,64 @@ import type { AreaChange } from "@codecast/shared/contracts/orgAreas";
 import { type RoleEventSpec, ROLE_NEEDS_INPUT_SPEC, findRoleEventTrigger, roleMachineAway } from "./orgRoutine";
 import { reachableRole, enqueuePendingMessage } from "../pendingMessages";
 import { runnerDeviceOf } from "./runnerDevice";
+import { standingSessionOf } from "./sessionTell";
 import { isSpawnedWorker } from "./workerSettleTrigger";
 import type { PendingEvent } from "./eventFilterValidator";
 import { notPriorityCard } from "./priorityCardAccess";
-import { nextCadenceRun } from "@platform/assistant/cadence";
 import { ensureRoleEventTrigger } from "./triggerInsert";
+
+export const LEASE_DURATION_MS = 5 * 60 * 1000;
+
+export function isUnansweredClaimRetry(
+  task: Pick<Doc<"agent_tasks">, "status" | "lease_holder" | "firing_claimed_at">,
+  daemonId: string,
+  now: number,
+): boolean {
+  return task.status === "running" && task.lease_holder === daemonId && task.firing_claimed_at !== undefined
+    && now - task.firing_claimed_at < LEASE_DURATION_MS;
+}
+
+/** Existing clients use retry_count to recognize a passed gate. The reply
+ * carries that continuation hint without spending the stored failure budget. */
+export function firingClaimReply<T extends { retry_count?: number; precheck_delivery_pending?: boolean }>(task: T): T {
+  return task.precheck_delivery_pending ? { ...task, retry_count: Math.max(task.retry_count ?? 0, 1) } : { ...task };
+}
+
+/** The stored claim and its reply carry the same identity, including retries by one daemon. */
+export function nextFiringClaim(task: Pick<Doc<"agent_tasks">, "firing_generation" | "schedule_type" | "requested_run_source">, daemonId: string, now: number, leaseMs: number, protocol?: "claim-v1") {
+  return {
+    ...claimRunSourceFields(task),
+    status: "running" as const,
+    lease_holder: daemonId,
+    lease_expires_at: now + leaseMs,
+    firing_claimed_at: now,
+    firing_generation: (task.firing_generation ?? 0) + 1,
+    firing_protocol: protocol,
+    firing_message_id: undefined,
+  };
+}
+
+export async function daemonCompletionAllowed(ctx: TaskCtx, task: Doc<"agent_tasks">, args: { daemon_id?: string; firing_generation?: number }): Promise<boolean> {
+  if (args.firing_generation !== undefined && args.firing_generation !== task.firing_generation) return false;
+  if (!args.daemon_id) return true;
+  if (task.lease_holder !== args.daemon_id) return false;
+  // Old daemons complete even when send returned null. Only an accepted
+  // message can complete an inject firing; a rejected send stays retryable.
+  return !task.originating_conversation_id || (task.status === "running"
+    && task.firing_claimed_at !== undefined && await hasAcceptedInject(ctx, task));
+}
+
+async function hasAcceptedInject(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<boolean> {
+  return task.firing_message_id !== undefined || (task.firing_generation === undefined
+    && (await messagesForFiring(ctx, task)).length > 0);
+}
+
+/** A lost send reply must not turn its accepted message into another firing. */
+export async function completeAcceptedInject(ctx: TaskCtx, task: Doc<"agent_tasks">, now: number): Promise<boolean> {
+  if (!task.originating_conversation_id || !(await hasAcceptedInject(ctx, task))) return false;
+  await patchTask(ctx, task, completedTaskRunFields(task, now, {}, false));
+  return true;
+}
 
 export function claimRunSourceFields(task: { schedule_type?: string; requested_run_source?: string }) {
   return {
@@ -33,9 +89,22 @@ export function claimRunSourceFields(task: { schedule_type?: string; requested_r
 // card when the trigger belongs to a role, the waiting session when one fired
 // it, and a note when the session is stashed out of the person's sight.
 
-/** `viewerId` is whose grants the people's waits are read with: the person
- *  behind the role for a wake, the caller for `cast org where`. */
-export async function roleCardOf(ctx: TaskCtx, roleId: Id<"org_roles"> | undefined, viewerId?: Id<"users">): Promise<RoleCard | null> {
+/** What a run is told of a brief or charter limited to its owner. The frame
+ *  lands in a session others may read, so it carries none of the text: a
+ *  session under an account that can open the document reads it itself, and
+ *  any other goes on without. Null for one that is not limited. */
+async function limitedDocNote(ctx: TaskCtx, role: any, kind: RoleDocKind, account: Id<"users">): Promise<string | null> {
+  if ((await readRoleDoc(ctx, role, kind, NOBODY)).state !== "closed") return null;
+  return (await readRoleDoc(ctx, role, kind, account)).state === "open"
+    ? "limited to its owner. This session can read it with cast brief; keep its words out of your state line and messages."
+    : `limited to its owner, and this session's account can't open it. Go on without it, and don't write a new ${kind}.`;
+}
+
+/** `viewerId` is whose grants the scope, the people's waits and the charter are
+ *  read with: the caller for `cast org where`. A wake has none: its scope is
+ *  read as the person behind the role, and its brief and charter as `account`,
+ *  whom the session it lands in runs under. */
+export async function roleCardOf(ctx: TaskCtx, roleId: Id<"org_roles"> | undefined, viewerId?: Id<"users">, account?: Id<"users">): Promise<RoleCard | null> {
   const role: any = roleId ? await ctx.db.get(roleId) : null;
   if (!role || role.status === "retired") return null;
   // Every manager, all equal (org-people.md P3), in one name.
@@ -43,9 +112,12 @@ export async function roleCardOf(ctx: TaskCtx, roleId: Id<"org_roles"> | undefin
     const parent: any = await ctx.db.get(to.kind === "role" ? to.role_id : to.user_id);
     return to.kind === "role" ? (parent ? `@${parent.handle}` : "") : (parent?.name ?? "");
   }))).filter(Boolean).join(" and ");
-  const charter = await roleCharterOf(ctx, role);
-  const projects: any[] = (await Promise.all((role.scope?.project_ids ?? []).map((id: any) => ctx.db.get(id)))).filter(Boolean);
-  const plans: any[] = (await Promise.all((role.scope?.plan_ids ?? []).map((id: any) => ctx.db.get(id)))).filter(Boolean);
+  const reader = viewerId ?? account ?? role.host_user_id;
+  const charter = (viewerId ? null : await limitedDocNote(ctx, role, "charter", reader)) ?? await shownCharterOf(ctx, role, viewerId ?? NOBODY);
+  const brief = await limitedDocNote(ctx, role, "brief", reader);
+  const links = linkReaderFor(ctx, viewerId ?? role.host_user_id);
+  const projects: any[] = (await Promise.all((role.scope?.project_ids ?? []).map((id: any) => links.row("projects", id)))).filter(Boolean);
+  const plans: any[] = (await Promise.all((role.scope?.plan_ids ?? []).map((id: any) => links.row("plans", id)))).filter(Boolean);
   const served = await roleServedInitiatives(ctx, role);
   // The people who report to it and what of its area waits on each, read as
   // the person behind the role unless a reader is named: reporting grants nothing.
@@ -62,6 +134,7 @@ export async function roleCardOf(ctx: TaskCtx, roleId: Id<"org_roles"> | undefin
     reports_to,
     scope: [...projects, ...plans].map((r) => r.title).filter(Boolean),
     ...(firstLine(charter, 240) ? { charter: firstLine(charter, 240) } : {}),
+    ...(brief ? { brief } : {}),
     goals: projects.map((p) => firstLine(p.goal, 160)).filter(Boolean).slice(0, 3),
     // What the area feeds, up to the top level goal, with each number read
     // against its target: the link from a role's day to the company's goals.
@@ -72,7 +145,7 @@ export async function roleCardOf(ctx: TaskCtx, roleId: Id<"org_roles"> | undefin
 
 export async function triggerFrameFor(ctx: TaskCtx, task: Doc<"agent_tasks">, conversation: Doc<"conversations"> | null, waiting?: WaitingSession, change?: AreaChange): Promise<string> {
   const stashed = !!conversation && !conversation.inbox_killed_at && !!conversation.inbox_stashed_at;
-  return triggerRunFrame(task, { role: await roleCardOf(ctx, task.role_id), waiting, change, stashed });
+  return triggerRunFrame(task, { role: await roleCardOf(ctx, task.role_id, undefined, conversation?.user_id ?? task.user_id), waiting, change, stashed });
 }
 
 // The route up (org-staffing.md S28): a session that reports to a role needs
@@ -130,6 +203,23 @@ export type RoutedWait = { why: string; since: number; stuck?: boolean; reach?: 
 const pinnedLine = (conv: Doc<"conversations">) => String(conv.thread_state ?? "").split("\n")[0].slice(0, 200);
 /** The ask a session's listener was told about, as hand_wake_notified_key holds it. */
 export const waitEpisode = (conv: Doc<"conversations">) => `${conv.message_count ?? 0}:${pinnedLine(conv)}`;
+
+/** How long a role holds an ask of a session under it before the ask goes to
+ *  its people (notifications.raiseHeldAsk). The role reads it first and passes
+ *  up what a person must decide, but its session can stop on a usage limit or
+ *  a dead sign-in, or read the ask and leave it, and then nobody hears it. */
+export const ROLE_ANSWER_MS = 2 * 60 * 60_000;
+
+/** The role's own session has written to this one since it pinned its state, so
+ *  what the pin asks has had its answer, whether or not the agent pinned again. */
+export async function roleWroteSincePin(ctx: { db: any }, roleId: string, conv: Doc<"conversations">): Promise<boolean> {
+  const standing = await standingSessionOf(ctx, { _id: roleId });
+  if (!standing) return false;
+  const last = await ctx.db.query("pending_messages")
+    .withIndex("by_from_conversation", (q: any) => q.eq("from_conversation_id", standing._id).eq("conversation_id", conv._id))
+    .order("desc").first();
+  return !!last && last.created_at > (conv.thread_state_at ?? 0);
+}
 
 export async function fireRoleNeedsInput(
   ctx: TaskCtx,
@@ -236,7 +326,10 @@ export async function routeUpWaitingSession(
     told = told || !!id;
   }
   if (!told) return "unreachable";
-  if (!wait.reach) await ctx.db.patch(conv._id, { hand_wake_notified_key: episode });
+  if (!wait.reach) {
+    await ctx.db.patch(conv._id, { hand_wake_notified_key: episode });
+    if (!standingRole) await ctx.scheduler?.runAfter(ROLE_ANSWER_MS, internal.notifications.raiseHeldAsk, { conversation_id: conv._id, episode });
+  }
   return "told";
 }
 
@@ -270,6 +363,8 @@ export function completedTaskRunFields(
     // (cloud dispatch, role events) must not read it again.
     requested_run_focus: undefined,
     precheck_message: undefined,
+    precheck_delivery_pending: undefined,
+    parked_run_session_uuid: undefined, // the run ended: nothing is left to resume
   };
   if (!isLateSummary) {
     updates.run_count = task.run_count + 1;
@@ -305,14 +400,8 @@ export function rearmedAfterRun(task: Pick<Doc<"agent_tasks">, "schedule_type">,
 // in. A run that outlasts its interval skips the slots it missed, and a manual
 // run ahead of the next slot leaves that slot standing.
 export function nextArmingAfterRun(task: Pick<Doc<"agent_tasks">, "schedule_type" | "interval_ms" | "run_at" | "cadence_slot_at"> & Partial<Pick<Doc<"agent_tasks">, "pending_events" | "cadence">>, now: number): Record<string, any> {
-  if (task.schedule_type === "recurring" && task.cadence) {
-    const slot = task.cadence_slot_at ?? task.run_at ?? now;
-    return { status: "scheduled", run_at: slot > now ? slot : nextCadenceRun(task.cadence, now), cadence_slot_at: undefined };
-  }
-  if (task.schedule_type === "recurring" && task.interval_ms) {
-    const slot = task.cadence_slot_at ?? task.run_at ?? now;
-    const elapsed = slot > now ? 0 : Math.floor((now - slot) / task.interval_ms) + 1;
-    return { status: "scheduled", run_at: slot + elapsed * task.interval_ms, cadence_slot_at: undefined };
+  if (task.schedule_type === "recurring" && (task.cadence || task.interval_ms)) {
+    return { status: "scheduled", run_at: nextRecurringSlot(task, now), cadence_slot_at: undefined };
   }
   // Disarmed until the next webhook, which sets run_at again. The events this
   // run was told about are spent here rather than at the claim: an inject run
@@ -321,12 +410,20 @@ export function nextArmingAfterRun(task: Pick<Doc<"agent_tasks">, "schedule_type
   // fired while this run held the trigger were never shown to it: they stay,
   // and the trigger is due again at once.
   if (task.schedule_type === "event") {
-    const late = (task.pending_events ?? []).filter((e) => e.after_claim);
-    return late.length
-      ? { status: "scheduled", run_at: now, pending_events: late }
-      : { status: "scheduled", run_at: undefined, pending_events: undefined };
+    return { status: "scheduled", ...eventBatchAfterFiring(task, now) };
   }
   // A one-shot keeps its run_at: nothing reads it once the status is terminal,
   // and it is the record of when this trigger actually fired.
   return { status: "completed" };
+}
+
+/** Older daemons forward injectFrame unchanged. Carry the claim in that
+ * envelope too, so backend-first rollout does not require a new send argument. */
+export async function claimedTriggerFrameFor(ctx: TaskCtx, task: Doc<"agent_tasks">, conversation: Doc<"conversations"> | null): Promise<string> {
+  const frame = await triggerFrameFor(ctx, task, conversation);
+  if (task.status !== "running" || !task.lease_holder || task.firing_generation === undefined) return frame;
+  const claim = encodeURIComponent(JSON.stringify({
+    task_id: task._id, generation: task.firing_generation, daemon_id: task.lease_holder,
+  }));
+  return frame.replace("<scheduled-task", `<scheduled-task claim-v1="${claim}"`);
 }

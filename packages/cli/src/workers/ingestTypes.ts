@@ -40,10 +40,10 @@ export type IngestResult = {
   messageTitles?: Array<string | null>;
   handoffParents?: Array<string | null>;
   metadata: {
-    slug?: string; parentUuid?: string; cwd?: string; cliFlags?: string | null;
+    slug?: string; parentUuid?: string; cwd?: string; /** Every folder the lines of this read name as the session's own (Claude, Codex). */ cwds?: string[]; cliFlags?: string | null;
     summaryTitle?: string; headMessages?: ParsedMessage[];
     teamInfo?: { teamName: string; agentName: string };
-    planTools?: { name: string; input: Record<string, any>; occurrence: string }[];
+    planTools?: { name: string; input: Record<string, any>; occurrence: string; /** The tool call's own id: the same in every copy of the transcript. */ toolUseId?: string; /** When the call was made (ms), from the transcript entry. */ at?: number }[];
     subagent?: { description?: string; agentType?: string };
     /** A Claude sidechain (subagent) transcript, and the session it runs inside. */
     sidechain?: { parentSessionId?: string };

@@ -47,21 +47,25 @@ function slugLinuxUser(raw: string | undefined | null): string | null {
   return slug && isLinuxUserName(slug) ? slug : null;
 }
 
+// A display name that is an address (the sign-in fills it in) is no name for a person who hides theirs.
+const nameOf = (person: { name?: string | null; hide_email?: boolean | null }) =>
+  person.hide_email && /[^\s@]+@[^\s@]+/.test(person.name ?? "") ? undefined : person.name;
+
 /**
  * The Linux user a person gets on a machine: the one they asked for when it
  * is valid and free, else their GitHub login, else the name part of their
- * email, else "member", with a number appended until it is free. `taken`
+ * email (never one they hide), else the first word of their name, else "member", with a number appended until it is free. `taken`
  * holds every Linux user already claimed on the machine.
  */
 export function pickLinuxUser(
-  person: { requested?: string | null; github?: string | null; email?: string | null; name?: string | null },
+  person: { requested?: string | null; github?: string | null; email?: string | null; name?: string | null; hide_email?: boolean | null },
   taken: Iterable<string>,
 ): string {
   const used = new Set(taken);
   const free = (n: string) => !used.has(n) && !RESERVED_LINUX_USERS.has(n);
   const requested = person.requested?.trim();
   if (requested && isLinuxUserName(requested) && free(requested)) return requested;
-  const base = slugLinuxUser(person.github) ?? slugLinuxUser(person.email?.split("@")[0]) ?? slugLinuxUser(person.name?.split(/\s+/)[0]) ?? "member";
+  const base = slugLinuxUser(person.github) ?? slugLinuxUser(person.hide_email ? null : person.email?.split("@")[0]) ?? slugLinuxUser(nameOf(person)?.split(/\s+/)[0]) ?? "member";
   if (free(base)) return base;
   for (let i = 2; ; i++) if (free(`${base}${i}`)) return `${base}${i}`;
 }
@@ -84,4 +88,26 @@ export function parseTeamHostMarker(text: string): TeamHostMarker {
 
 export function formatTeamHostMarker(m: Required<TeamHostMarker>): string {
   return `key=${m.key}\nadmin=${m.admin}\nteam=${m.team}\n`;
+}
+
+/**
+ * The name and email a member commits under on a team machine. A person who
+ * hides their address commits as their name, else their GitHub login, else a
+ * neutral name, and under GitHub's no-reply address when a login is known,
+ * else under the fallback address the box setup already uses for a person with
+ * none (cli cloud/hostGit's placeholder): never the address, never the part
+ * before the @. Name and email are always both set, so the daemon's identity
+ * step runs.
+ */
+export const TEAM_MACHINE_FALLBACK_EMAIL = "codecast@local";
+export function teamMachineGitIdentity(
+  person: { name?: string | null; github?: string | null; github_id?: string | null; email?: string | null; hide_email?: boolean | null },
+): { name?: string; email?: string } {
+  const name = nameOf(person)?.trim() || undefined;
+  const github = person.github?.trim() || undefined;
+  // GitHub links a commit to an account made after July 2017 by `<id>+<login>@users.noreply.github.com`; the bare form only links an older one.
+  const id = person.github_id?.trim();
+  if (person.hide_email) return { name: name ?? github ?? "Teammate", email: github ? `${id ? `${id}+` : ""}${github}@users.noreply.github.com` : TEAM_MACHINE_FALLBACK_EMAIL };
+  const email = person.email ?? undefined;
+  return { name: name ?? github ?? email?.split("@")[0] ?? undefined, email };
 }

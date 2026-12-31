@@ -1,3 +1,4 @@
+import { dropRecordFile } from "./workspace/recordHold.js";
 import { execFileSync, spawnSync, execFileAsync, TOOL_PATH, whichBin, installCommandFor, installHintFor } from "./proc.js";
 import { snapshotProcessTable, snapshotProcessTableAsync, tmuxServerRows, type ProcRow } from "./processTable.js";
 import * as fs from "node:fs";
@@ -407,7 +408,7 @@ function startFailure(plan: SessionServerPlan): Error | null {
 function finishSessionServer(plan: SessionServerPlan, ok: boolean): void {
   stopLaunchdJob(plan.label);
   fs.rmSync(plan.plistPath, { force: true });
-  if (ok) fs.rmSync(plan.logPath, { force: true });
+  if (ok) dropRecordFile(plan.logPath, "logs");
 }
 
 const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -427,11 +428,11 @@ export function startSessionServerSync(session: string, args: string[], env: Tmu
       fs.rmSync(plan.socketPath, { force: true });
     }
   }
-  fs.rmSync(plan.logPath, { force: true });
+  dropRecordFile(plan.logPath, "logs");
   // A pane that runs its command through the wrapper (paneCommand) and exits within the first poll ends its session and
   // server before has-session can see them: its launch log's exit line says it started, and why it ended.
   const paneLog = paneLogOf(args);
-  if (paneLog) fs.rmSync(paneLog, { force: true });
+  if (paneLog) dropRecordFile(paneLog, "logs");
   if (!startLaunchdJob({ label: plan.label, argv: plan.argv, plistPath: plan.plistPath, logPath: plan.logPath, env: plan.env, exportLabel: false })) {
     exec([...L, ...withoutGlobals(args)]);
     carrySessionIdsSync(L, exec);
@@ -470,11 +471,11 @@ export async function startSessionServer(session: string, args: string[], env: T
       fs.rmSync(plan.socketPath, { force: true });
     }
   }
-  fs.rmSync(plan.logPath, { force: true });
+  dropRecordFile(plan.logPath, "logs");
   // A pane that runs its command through the wrapper (paneCommand) and exits within the first poll ends its session and
   // server before has-session can see them: its launch log's exit line says it started, and why it ended.
   const paneLog = paneLogOf(args);
-  if (paneLog) fs.rmSync(paneLog, { force: true });
+  if (paneLog) dropRecordFile(paneLog, "logs");
   if (!await startLaunchdJobAsync({ label: plan.label, argv: plan.argv, plistPath: plan.plistPath, logPath: plan.logPath, env: plan.env, exportLabel: false })) {
     await exec([...L, ...withoutGlobals(args)]);
     await carrySessionIds(L, exec);

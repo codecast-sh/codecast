@@ -11,6 +11,7 @@ mock.module('react-native', () => ({
   Platform: { OS: 'ios', select: (o: Record<string, unknown>) => o.ios ?? o.default },
 }));
 mock.module('@/components/Themed', () => ({ Text: host('Text') }));
+mock.module('@/components/objects/ObjectParts', () => ({ ActionButton: host('ActionButton') }));
 mock.module('@/constants/Theme', () => ({ CHROME_FONT_CAP: 1.3, useTheme: () => ({ blue: '#00f', red: '#f00' }) }));
 
 // The press asks first (an alert of the review's lines); `alerts` keeps each, and `yes()` presses its confirm.
@@ -40,7 +41,7 @@ async function mount() {
   let r!: import('react-test-renderer').ReactTestRenderer;
   await TestRenderer.act(async () => { r = TestRenderer.create(<ResumeAtAction runId="run_1" resume={{ at: 'land', label: 'Land' }} />); });
   const press = () => r.root.findByProps({ testID: 'resume-at' });
-  const words = () => press().findByType('Text' as any).props.children;
+  const words = () => press().props.label;
   const tap = () => TestRenderer.act(async () => { press().props.onPress(); await new Promise((x) => setTimeout(x, 0)); });
   const refused = () => r.root.findAllByProps({ testID: 'resume-at-refused' }).map((n) => [].concat(n.props.children).join(''));
   return { press, words, tap, refused };

@@ -136,6 +136,12 @@ describe('the under-lines say what web says', () => {
     expect(activityLineParts(splitDormant(roster, [held], NOW).activity.get(held._id)!, NOW).words).not.toContain('responding');
   });
 
+  test('a plan its role must approve says who it waits on', () => {
+    const asking = parked(id('asking'), { owners_model: true, org_role_id: 'role_1', role: { _id: 'role_1', handle: 'release' }, agent_status: 'permission_blocked' });
+    const roster = { ...state, sessions: { [asking._id]: asking } };
+    expect(activityLineParts(splitDormant(roster, [asking], NOW).activity.get(asking._id)!, NOW)).toMatchObject({ words: 'waiting on @release to answer', warn: false, waiting: null });
+  });
+
   test('nothing visible to wake it is the stalled line, in the warning colour with the alert glyph', () => {
     const stalled = line(STALLED);
     expect(stalled).toMatchObject({ label: 'Nothing wakes this session', words: 'nothing scheduled', warn: true, alert: true });

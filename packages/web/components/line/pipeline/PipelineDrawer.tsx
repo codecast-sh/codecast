@@ -20,6 +20,7 @@ import { flightByStation, releaseFailure, STALL_MS, targetWords, waitingSessions
 import type { AppFlow } from "../../../lib/line/flowPool";
 import type { Pipeline } from "../../../lib/line/pipelineTypes";
 import { runHref } from "../../../lib/decisionLinks";
+import { RunSubjectId } from "../../ship/RunSubject";
 import { entityRoute } from "../../../lib/entityLinks";
 import { deploysFocusHref } from "../../../lib/deploys/focus";
 
@@ -134,16 +135,17 @@ export function StationDetails({ lane, l, model, pipeline, id, onEdit }: { lane:
 /** A run still at a station after STALL_MS has stalled, whatever it says. */
 const stalledRun = (status: string, at: number, now: number) => (status === "running" || status === "pending") && now - at > STALL_MS;
 
-function Runs({ title, rows, now }: { title: string; rows: Array<{ run: PipelineModel["change"]["runs"][number]; at: number }>; now: number }) {
+export function Runs({ title, rows, now }: { title: string; rows: Array<{ run: PipelineModel["change"]["runs"][number]; at: number }>; now: number }) {
   if (!rows.length) return null;
   return (
     <>
       {title ? <div className="pd-sec">{title} · {rows.length}</div> : null}
       {rows.map(({ run: r, at }) => (
-        <Link key={r._id} href={runHref(r._id)} className="pd-row pd-run" data-status={stalledRun(r.status, at, now) ? "stalled" : r.status} title={r.task_short_id ?? undefined}>
-          <span className="pd-run-title">{r.task_title || "Change"}</span>
+        <div key={r._id} className="pd-row pd-run" data-status={stalledRun(r.status, at, now) ? "stalled" : r.status} title={r.change_short_id ? undefined : r.task_short_id ?? undefined}>
+          <Link href={runHref(r._id)} className="pd-run-title pd-run-open">{r.change_title || r.task_title || "Change"}</Link>
+          {r.change_short_id ? <RunSubjectId run={r} className="pd-run-change" /> : null}
           <span className="pd-dim">{stalledRun(r.status, at, now) ? "stalled" : RUN_WORDS[r.status] ?? r.status} · {agoWords(at, now)}</span>
-        </Link>
+        </div>
       ))}
     </>
   );

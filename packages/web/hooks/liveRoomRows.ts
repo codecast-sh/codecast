@@ -70,7 +70,7 @@ export function useLiveRoomRows(myRoom: string | null | undefined): LiveRoomRow[
     // Label inputs. Teammate names (a rename renames the huddle), the channel
     // a channel room is named after, and my own identity — all cheap
     // signatures, none of them the churny collection.
-    (st: any) => teamMembersOf(st).map((m: any) => `${m._id}:${m.name ?? m.email ?? ""}`).join("|"),
+    (st: any) => teamMembersOf(st).map((m: any) => `${m._id}:${m.name ?? m.display_name ?? m.email ?? ""}`).join("|"),
     // The anchor each live room is named after, and only those: a channel
     // rename or a late-arriving session title must rename the row, while the
     // rest of the store's channels and conversations wake nobody.

@@ -304,6 +304,18 @@ describe("a brought path", () => {
     expect(fs.readFileSync(path.join(folder, "notes.txt"), "utf-8")).toBe("edited there\n");
   });
 
+  test("a folder coming home brings no git folder, under any spelling a Mac opens as one", async () => {
+    const folder = path.join(home, "gitless");
+    write(folder, "notes.txt", "notes\n");
+    const brought = await pushPath(host, folder);
+    write(path.join(hostHome, "gitless"), ".GIT/config", "[core]\n");
+    write(path.join(hostHome, "gitless"), "sub/.Git/config", "[core]\n");
+    write(path.join(hostHome, "gitless"), "new.txt", "made there\n");
+    expect(await pullPath(host, brought)).toBeNull();
+    expect(fs.readdirSync(folder).sort()).toEqual(["new.txt", "notes.txt", "sub"]);
+    expect(fs.readdirSync(path.join(folder, "sub"))).toEqual([]);
+  });
+
   test("a refusal is reported and copies nothing", async () => {
     const repo = checkout(".env\n");
     write(repo, CONVEX, "ADMINKEY\n");

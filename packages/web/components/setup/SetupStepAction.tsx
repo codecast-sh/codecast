@@ -4,6 +4,7 @@
 // either place. Presses that hand agents a capability or widen what others
 // read go through the shared review (components/consequential).
 
+import { useT } from "../../hooks/useI18n";
 import { useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -40,12 +41,17 @@ const STEP_CTA: Record<SetupStep["key"], string> = {
   share_full: "Share in full",
   agents: "Turn on all",
   notifications: "Turn on",
+  phone: "Pair phone",
   team_features: "Turn on all",
   desktop: "Download",
 };
 
-export function SetupStepAction({ step, team, look = "row", onAct }: Props) {
-  const label = STEP_CTA[step.key];
+export function SetupStepAction({ step, team: activeTeam, look = "row", onAct }: Props) {
+  // The step names its team when that is not the one the person works in.
+  const stepTeam = useInboxStore((s) => (step.teamId ? (s.teams || []).find((t: any) => t && String(t._id) === step.teamId) : undefined));
+  const team = stepTeam ?? activeTeam;
+  const t = useT();
+  const label = t(STEP_CTA[step.key]);
   const size = "xs" as const;
   const variant = look === "strip" ? ("cyan" as const) : ("outline" as const);
   const link = (href: string, extra?: () => void) => (
@@ -73,6 +79,8 @@ export function SetupStepAction({ step, team, look = "row", onAct }: Props) {
       return team ? <ShareFullAction team={team} variant={variant} label={label} onAct={onAct} /> : null;
     case "agents":
       return <AgentsAction variant={variant} label={label} onAct={onAct} />;
+    case "phone":
+      return <Button variant={variant} size={size} data-setup-action="phone" onClick={onAct}>{label}</Button>;
     case "notifications":
       return <NotificationsAction variant={variant} label={label} onAct={onAct} />;
     case "team_features":

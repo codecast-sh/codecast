@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
@@ -15,6 +16,7 @@ import {
   type ChromeInstance,
 } from "./chrome.js";
 import { isPortFree } from "./ports.js";
+import { freePorts } from "./ports.testkit.js";
 import { loadScaledMs } from "../test-helpers/machineLoad.js";
 
 const CHROME_PATH = findChromeBinary();
@@ -356,6 +358,31 @@ describe("stopChrome exit confirmation", () => {
 // ---------------------------------------------------------------------------
 // Launch / stop — gated on having Chrome installed
 // ---------------------------------------------------------------------------
+
+// It once asked whether the port was free by binding it, and a Chrome that wanted its port in that moment died.
+test("launchChrome never holds the port it waits for Chrome to open", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-chrome-wait-"));
+  const fake = path.join(dir, "fake-chrome");
+  fs.writeFileSync(fake, `#!${process.execPath}
+const port = Number(process.argv.find((a) => a.startsWith("--remote-debugging-port="))!.split("=")[1]);
+setTimeout(() => Bun.listen({ hostname: "127.0.0.1", port, socket: { data() {} } }), 500);
+setInterval(() => {}, 1 << 30);
+`, { mode: 0o755 });
+  const port = await freePorts(1);
+  const bind = spyOn(net, "createServer");
+  let pid = 0;
+  try {
+    const inst = await launchChrome({ cdpPort: port, userDataDir: path.join(dir, "profile"), binaryPath: fake });
+    pid = inst.pid;
+    expect(inst.cdpPort).toBe(port);
+    expect(isPidAlive(pid)).toBe(true);
+    expect(bind).not.toHaveBeenCalled();
+  } finally {
+    bind.mockRestore();
+    if (pid) process.kill(pid, "SIGKILL");
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}, 20_000);
 
 describe.if(!HAVE_CHROME)("launchChrome without Chrome installed", () => {
   test("throws ChromeNotFoundError", async () => {

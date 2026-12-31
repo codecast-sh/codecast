@@ -10,7 +10,7 @@
 
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { ChevronsDown, ChevronsUp, Flag, FolderGit2, FolderKanban, Globe, KeyRound, Network, Radar, Target, Waypoints, Zap, MessageSquare, MessagesSquare, Newspaper, Rocket } from "lucide-react";
+import { ChevronsDown, ChevronsUp, Diff, Flag, FolderGit2, FolderKanban, Globe, KeyRound, Network, Radar, Target, Waypoints, Zap, MessageSquare, MessagesSquare, Newspaper, Rocket } from "lucide-react";
 import { RailHeading, NavCount, NavSection, type SectionRowSpec } from "./navPrimitives";
 import { DocsNavIcon, TasksNavIcon } from "./navIcons";
 import { TeamIcon } from "../TeamIcon";
@@ -198,8 +198,10 @@ export type SidebarNavActive = {
   priorities?: boolean;
   /** The projects list and a project's board (/projects…). */
   projects?: boolean;
-  /** Absent where the rail never shows Changes (the marketing hero). */
+  /** The changes list, or one change (/changes…). */
   changes?: boolean;
+  /** The daily edition (/edition). */
+  edition?: boolean;
   deploys?: boolean;
   windows: boolean;
 };
@@ -233,7 +235,7 @@ export function SidebarNavView({
   orgOn,
   orgBadge,
   offers,
-  changesOn,
+  editionOn,
   prioritiesOn,
   flowsOn = true,
   flowsSections,
@@ -259,8 +261,8 @@ export function SidebarNavView({
   /** Features the workspace's team never decided on (workspaceFeatureState
    *  "offer"): their row stays, marked new, and opens the feature's landing. */
   offers?: { org?: boolean; line?: boolean };
-  /** The active team has Changes on (teams.features.changes): its row sits under Feed. */
-  changesOn?: boolean;
+  /** The active team has the daily edition on (teams.features.changes): its row sits under Changes. */
+  editionOn?: boolean;
   /** The workspace has Priorities on (teams.features.priorities): its row sits under Goals. */
   prioritiesOn?: boolean;
   /** The workspace has the Flows feature on (teams.features.line). */
@@ -293,14 +295,25 @@ export function SidebarNavView({
       <div className="text-sm">
         {shown("/threads") && threads}
         {shown("/feed") && feed}
-        {changesOn && shown("/changes") && (
+        {shown("/changes") && (
           <NavSection
             label={t("Changes")}
             href="/changes"
             isActive={!!active.changes}
             isNarrow={isNarrow}
             onMobileClose={onMobileClose}
-            title={t("Changes: what the team shipped and why, day by day")}
+            title={t("Changes: every change, from its first edit to live")}
+            icon={<Diff className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />}
+          />
+        )}
+        {editionOn && shown("/edition") && (
+          <NavSection
+            label={t("Daily edition")}
+            href="/edition"
+            isActive={!!active.edition}
+            isNarrow={isNarrow}
+            onMobileClose={onMobileClose}
+            title={t("Daily edition: what the team shipped and why, day by day")}
             icon={<Newspaper className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />}
           />
         )}

@@ -63,7 +63,7 @@ export function seedForkSessionRow(conversation: ForkSource, convId: string, fie
 export function beginLocalFork(
   conversation: ForkSource,
   messageUuid: string,
-  { currentUser, hasMoreAbove, onError }: { currentUser: any; hasMoreAbove: boolean | undefined; onError?: (message: string) => void },
+  { currentUser, hasMoreAbove, onError }: { currentUser: any; hasMoreAbove: boolean | undefined; onError?: (message: string, error: unknown) => void },
 ): LocalFork | null {
   if (!conversation?._id) return null;
   // Honest degradation: a client with no fork mechanism (cursor/gemini/pi) would
@@ -159,7 +159,7 @@ export function beginLocalFork(
     // failed while an agent for it spawns minutes later.
     if (err instanceof DispatchNotWiredError && err.parked) return;
     useInboxStore.getState().discardForkStub(forkSessionId, parentId);
-    onError?.(err instanceof Error ? err.message : "Failed to fork");
+    onError?.(err instanceof Error ? err.message : "Failed to fork", err);
   });
   return { forkSessionId, conversationId: forkSessionId, ready };
 }

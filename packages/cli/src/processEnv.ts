@@ -5,11 +5,13 @@
 // yet still names the session. A process's exec environment never changes,
 // so each one is read once per process generation.
 import fs from "node:fs";
+import path from "node:path";
 import { darwinExecStrings, darwinProcess, darwinProgram } from "./darwinProcess.js";
 import { AGENT_START_JITTER_MS, type ProcessInfo } from "./resourceMonitor.js";
 import { sessionIdFromEnv } from "./sessionIdentity.js";
 import { execFileAsync } from "./proc.js";
 import { noTerminal } from "./psTerminal.js";
+import { tmuxSocketDir } from "./tmuxRoute.js";
 
 /** The variables that name the session a process works for (sessionIdFromEnv reads them). */
 export const SESSION_ENV_KEYS = ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CODECAST_SESSION_ID", "CODECAST_MANAGED_SESSION"];
@@ -52,15 +54,38 @@ export function pickEnv(strings: Iterable<string>): Env {
   return out;
 }
 
-function readEnv(pid: number): Env | null {
+function readEnvStrings(pid: number): string[] | null {
   try {
-    if (process.platform === "linux") return pickEnv(fs.readFileSync(`/proc/${pid}/environ`, "latin1").split("\0"));
-    if (process.platform === "darwin") {
-      const exec = darwinExecStrings(pid);
-      return exec ? pickEnv(exec.env) : null;
-    }
+    if (process.platform === "linux") return fs.readFileSync(`/proc/${pid}/environ`, "latin1").split("\0");
+    if (process.platform === "darwin") return darwinExecStrings(pid)?.env ?? null;
   } catch {}
   return null;
+}
+
+function readEnv(pid: number): Env | null {
+  const strings = readEnvStrings(pid);
+  return strings && pickEnv(strings);
+}
+
+/**
+ * Whether the environment a tmux server was started with puts it on the default
+ * socket tmux answers from under `env`. tmux takes the socket TMUX names, else
+ * `default` under TMUX_TMPDIR, else under /tmp. False whenever that cannot be
+ * shown: a kill rests on it. An environment without PATH was hidden by the
+ * kernel or overwritten, and a socket directory that is gone names nothing.
+ */
+export function onDefaultTmuxSocket(pid: number, env: NodeJS.ProcessEnv = process.env, read: (pid: number) => string[] | null = readEnvStrings): boolean {
+  const strings = read(pid);
+  const value = (key: string) => strings?.find((s) => s.startsWith(`${key}=`))?.slice(key.length + 1);
+  if (!value("PATH")) return false;
+  const socket = value("TMUX")?.split(",")[0] || path.join(tmuxSocketDir({ TMUX_TMPDIR: value("TMUX_TMPDIR") }), "default");
+  if (!path.isAbsolute(socket)) return false;
+  try {
+    const real = (p: string) => path.join(fs.realpathSync(path.dirname(p)), path.basename(p));
+    return real(socket) === real(path.join(tmuxSocketDir(env), "default"));
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -76,6 +101,11 @@ export function terminalProgramOf(pid: number, read: (pid: number) => Env | null
 /** The Orca pane ("<tabId>:<leafId>") a process was started in; orca.ts finds its live terminal from it. */
 export function orcaPaneKeyOf(pid: number, read: (pid: number) => Env | null = readEnv): string | undefined {
   return read(pid)?.ORCA_PANE_KEY || undefined;
+}
+
+/** The tmux session a process was started in, as `<server pid>,<session number>`: a program that detached itself still carries it. */
+export function tmuxSessionKeyOf(pid: number, read: (pid: number) => Env | null = readEnv): string | undefined {
+  return read(pid)?.TMUX?.split(",").slice(-2).join(",") || undefined;
 }
 
 /**
@@ -146,7 +176,9 @@ export async function terminalProgramOnTty(pid: number, read: (pid: number) => E
   return undefined;
 }
 
-const cache = new Map<number, { startedAt?: number; env: Env | null }>();
+type EnvCache = Map<number, { startedAt?: number; env: Env | null }>;
+/** One per reader: a test's made-up pids never meet the machine's own. */
+const caches = new WeakMap<(pid: number) => Env | null, EnvCache>();
 /** Reads per periodic sample. A daemon's first sample meets every process at once; the rest are read on later samples. */
 const READS_PER_SAMPLE = 400;
 
@@ -160,6 +192,8 @@ export type EnvSession = { sessionId: string; via: "tmux" | "background" };
  * agent's shell, its children all carry that agent's id).
  */
 export function envSessionLookup(snapshot: Map<number, ProcessInfo>, sessions: Map<string, number>, read: (pid: number) => Env | null = readEnv, self = process.pid, budget = READS_PER_SAMPLE): (p: ProcessInfo) => EnvSession | undefined {
+  const cache: EnvCache = caches.get(read) ?? new Map();
+  caches.set(read, cache);
   for (const pid of cache.keys()) if (!snapshot.has(pid)) cache.delete(pid);
   let reads = 0;
   const env = (pid: number): Env | null => {

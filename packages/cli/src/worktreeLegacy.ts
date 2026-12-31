@@ -6,6 +6,7 @@ import * as os from "os";
 import * as path from "path";
 import { execFileSync, execSync, spawn } from "./proc.js";
 import { worktreeDiskRefusal } from "./diskFull.js";
+import { makeWorktreesDir } from "./workspace/worktreesDir.js";
 
 /**
  * Run a command with stderr in a temp file rather than a pipe, and stdout
@@ -101,6 +102,14 @@ export function halfMadeWorktree(worktreePath: string, name: string): string {
   return `${worktreePath} exists but git does not see it as a checkout of its own (a half-made worktree, with no .git link); remove it (cast ws destroy ${name}) and start again`;
 }
 
+/**
+ * Throw when the folder at `worktreePath` is there and is no checkout of its own. Asked before anything resets, cleans or
+ * commits in a worktree found by its path: git would do it to the checkout around the folder. One that is gone passes.
+ */
+export function requireOwnCheckout(worktreePath: string, name = path.basename(worktreePath)): void {
+  if (fs.existsSync(worktreePath) && !ownCheckout(worktreePath)) throw new Error(halfMadeWorktree(worktreePath, name));
+}
+
 export function createWorktreeLegacy(repoRoot: string, name: string, log: (message: string) => void): WorktreeResult | { error: string } {
   const worktreeDir = path.join(repoRoot, CODECAST_WORKTREE_DIR);
   const worktreePath = path.join(worktreeDir, name);
@@ -127,7 +136,7 @@ export function createWorktreeLegacy(repoRoot: string, name: string, log: (messa
   const full = worktreeDiskRefusal(repoRoot);
   if (full) return { error: full };
 
-  fs.mkdirSync(worktreeDir, { recursive: true });
+  makeWorktreesDir(repoRoot);
 
   // Retry loop to handle concurrent git lock contention
   let created = false;
@@ -191,7 +200,7 @@ function copySetupFiles(mainRoot: string, worktreePath: string): void {
       const destDir = path.dirname(dest);
       fs.mkdirSync(destDir, { recursive: true });
       if (fs.statSync(src).isDirectory()) {
-        execSync(`cp -r ${JSON.stringify(src)} ${JSON.stringify(dest)}`, { stdio: "ignore" });
+        fs.cpSync(src, dest, { recursive: true, verbatimSymlinks: true });
       } else {
         fs.copyFileSync(src, dest);
       }

@@ -158,6 +158,11 @@ npx convex env set OPENAI_API_KEY "sk-..."
 npx convex env set GITHUB_APP_ID "123456"
 npx convex env set GITHUB_APP_PRIVATE_KEY "base64-encoded-pem"
 npx convex env set GITHUB_APP_WEBHOOK_SECRET "your-webhook-secret"
+
+# Claude accounts your line hosts are never moved onto: addresses separated by
+# commas, or "none". Needed only when cloud hosts run line work: until it is
+# set, each of them keeps the account it already runs.
+npx convex env set LINE_HOST_REFUSED_EMAILS "none"
 ```
 
 Sign-in also needs a key pair. `@convex-dev/auth` signs session tokens with `JWT_PRIVATE_KEY` and publishes the matching public key from `JWKS` at `/.well-known/jwks.json`, and without the private key every sign-in fails. Generate the pair once and set both (the local test stack does the same in `packages/web/scripts/rig/stack.mjs`):
@@ -176,6 +181,8 @@ npx convex env set JWT_PRIVATE_KEY --from-file "$keys/jwt_private_key.txt"
 npx convex env set JWKS --from-file "$keys/jwks.json"
 rm -r "$keys"
 ```
+
+Convex keeps these settings in your database, so a copy of it holds the private key. To sign with an AWS KMS key instead, follow [vault.md](architecture/vault.md#moving-to-the-key-service). Without AWS nothing changes: leave `SIGN_IN_KEY_SOURCE` unset.
 
 `npx @convex-dev/auth` can generate the same pair, but it also walks through project setup this repo already has.
 
@@ -271,7 +278,7 @@ Codecast supports three auth providers. Email + password works out of the box, a
 1. Create a [Resend](https://resend.com) account
 2. Add and verify your sending domain (e.g., `yourdomain.com`)
 3. Create an API key
-4. Set `RESEND_API_KEY` on your Convex deployment
+4. Set `RESEND_API_KEY` on your Convex deployment, to a key with Sending access: codecast never reads mail back
 
 Resend is optional. Without `RESEND_API_KEY`, password sign-up and sign-in still work, and each email is skipped with a warning in the function logs. Password reset then cannot work, because its code only travels by email, and neither can email verification at sign-up (off unless `AUTH_EMAIL_VERIFICATION=1`). Team invites, the welcome email and account notices are skipped too.
 
@@ -351,6 +358,8 @@ cast auth
 cast start
 cast setup
 ```
+
+Set `web_url` to the exact address you open the web app at, and use https. The pages that read this machine's disk (Notes and Memory) and the terminal panel ask the local daemon directly, and it answers only codecast.sh, localhost and that address.
 
 ### Distribute to your team
 
@@ -546,7 +555,7 @@ The phone app, the desktop app, the CLI and the daemon can reach a self-hosted s
 | Cloudflare Access | `CF-Access-Client-Id`, `CF-Access-Client-Secret` |
 | Pangolin | `P-Access-Token-Id`, `P-Access-Token` |
 
-Every client sends the headers only to the server's exact origin (scheme, host and port), never after a redirect to another origin, and never writes a value to a log, an error or a report. Convex sign-in still applies behind the proxy. A setup with no headers behaves as before.
+Every client sends the headers only to the server's exact origin (scheme, host and port) and never writes a value to a log, an error or a report. No client sends them on after a redirect to another origin, except iPhone app builds from before this was fixed. An over-the-air update does not fix those, so install the current app if your server can redirect elsewhere. Convex sign-in still applies behind the proxy. A setup with no headers behaves as before.
 
 **Phone.** On the sign-in screen, tap **Use another server** (or **Edit** next to your server), enter the address, tap **Add access headers** and fill in the pairs. The app keeps them in the keychain on that phone only. If the proxy turns the app away, the app says so and keeps you signed in.
 
@@ -579,17 +588,72 @@ Let these paths through without requiring the access proxy’s headers. The call
 
 Machines on your tailnet need no token if they skip the proxy. With split DNS, `convex.yourdomain.com` resolves to the server's tailnet address on the tailnet and to the proxy everywhere else. The CLI, the daemon and the desktop app then use the same hostname in both places, so the certificate for that hostname must also be valid on the tailnet path.
 
-One limit on the desktop app. Apps you install in Codecast and browser panes run in their own storage, apart from the app's windows, and send no headers, so a request they make to your server meets the proxy without a token. Let the paths they call through the proxy, as in the table above.
+A browser pane sends the headers too, when it opens a page on one of those two addresses and for what that page loads from them. No other site open in a pane gets them, and neither does a background worker, since any site can have one there.
 
-Two limits on the phone. A published page opened in the app sends the headers on its first load only, so the page's own scripts and images need the proxy to let them through (a session cookie set by the proxy also works). The notification extension's push prefetch does not send the headers yet, so a conversation loads its new rows when the app opens instead of before.
+One limit on the desktop app. Apps you install in Codecast run in their own storage, apart from the app's windows. They send the headers to their own page host only (see [Installed apps from your server](#installed-apps-from-your-server)), so a request they make to your web or Convex address meets the proxy without a token. Let the paths they call through the proxy, as in the table above.
+
+Two limits on the phone. A published page opened in the app sends the headers on its first load only. The page's own images, stylesheets, scripts, fonts and video then load through the session cookie the proxy sets, if that cookie has `SameSite=None` or no `SameSite` at all (the default in Cloudflare Access). They do not load when the cookie is `Lax` or `Strict`, or when the proxy sets none, as Cloudflare does with strict service token authentication on. A `fetch` that the page itself makes to your server does not get through in any of these cases. The notification extension's push prefetch does not send the headers or a client certificate yet, so a conversation loads its new rows when the app opens instead of before.
+
+### Installed apps from your server
+
+A published page can be installed from its Share menu as a desktop app ("Install as app"). With your server chosen in Codecast > Server, the app opens from the address your server names for its pages, and keeps that address: switching servers later moves nothing. Apps installed from codecast.sh are unchanged.
+
+| System | Installing from your own server |
+|--------|--------------------------------|
+| Windows | Works. The app is a window of its own, in its own storage. |
+| Linux | Works the same way as Windows. |
+| macOS | Works through your proxy's cookie, with limits (see [On a Mac](#installed-apps-on-a-mac) below). Apps installed from codecast.sh keep working as they did. |
+| Phone | Installed apps are a desktop feature. |
+
+Where the pages open from is your server's own answer. Codecast asks the server you chose, over https and with that server's saved access headers, where `/a/<slug>` sends a viewer: `ARTIFACT_EDGE_URL` when you set it, otherwise your backend's own `/cli/a/<slug>`. The address never comes from a page, a link or the environment. A server that cannot say (an older version) or that sends its pages to `a.codecast.sh` is refused with a message that says so. So is one that only sends the request to another name of itself (`https://www.yourdomain.com/a/<slug>`): add the server under that name instead. A redirect that is no page address (a sign-in page of your proxy, on its own host or yours) is told as the proxy's refusal. Codecast never falls back to codecast.sh.
+
+If your proxy needs headers, give the pages a host of their own. An installed page runs with access to its own origin, and the proxy usually sets a cookie for the whole host once it lets a request in, on every port of it, so a page on the backend's own address could reach the rest of the backend with that cookie. So with headers saved for the server, an install whose page address is on the backend's own host is refused. That is your web host, your Convex address (the one entered under Access Headers) and its `.convex.site` twin, each on any port, and any address with `/cli/` in its path, which is where the default lands. Set `ARTIFACT_EDGE_URL` to a host of its own behind the same proxy, for example `https://pages.yourdomain.com`, and make that host serve the same paths as `a.codecast.sh` does, `/<slug>` and what it loads. With no headers saved, a page on the backend's own address can be installed.
+
+Check which host your proxy sets its cookie for. A cookie set for the whole parent domain (`Domain=yourdomain.com`) is also sent from a page on `pages.yourdomain.com` to your backend, so an installed page could reach the backend with it. Codecast cannot see this at install and does not refuse it. Have the proxy set its cookie for one host only, or serve the pages from another domain.
+
+The app sends the headers saved for its own server to its page host only: the document, its icon, its scripts, images, `fetch` calls and sockets, never to another origin and never after a redirect. They stay in the Codecast process and your computer's secure store, never in the app, its files or its page. After you switch servers, the app still uses its own server's headers and never the new one's. If headers were saved when the app was installed and you remove them from Access Headers, or remove the server, an open app stops at once and says so, with a button to Access Headers (it offers to switch to that server first when another is chosen), and it loads again when they are back. An app installed without headers keeps opening after its server is removed, since it needs nothing from Codecast to load. If the proxy refuses the page (a 401, a 403 or a redirect to a sign-in page) the window says so, names the host and links to Access Headers. It never opens the sign-in page and never tries another address. A page locked by Codecast's own team gate is not a refusal and shows its gate.
+
+An app belongs to the server it was installed from. While another server is chosen (codecast.sh included), the app keeps working from its own page and gets its facts by asking that page itself. It does not take part in the chosen server's sign-in, so "Open in Codecast" and asking your agent from such an app are refused with a message that names its server. A page name installed from one server cannot be installed from another at the same time.
+
+Limits. A service worker the page registers, a cross-origin iframe and a request no page made get no headers. A page's calls to your web or Convex address meet the proxy without a token, so let those paths through, as above. Installed apps present no client certificate, and Codecast's own requests for the page address, the facts and the icon use neither the certificate nor the system's proxy settings, so a server behind client-certificate checks cannot install apps yet. The install confirmation names the host and path the page opens from.
+
+#### Installed apps on a Mac
+
+A Mac app is a web view that cannot add headers to the images and scripts its page loads, so it never gets your access headers. When you install, Codecast sends them once to the page host and hands the app only the cookie your proxy answers with. The app keeps that cookie in memory: nothing of it is written to disk, in the app's files or anywhere else.
+
+What the install checks, and turns down in words if it fails:
+
+- The proxy sets a cookie when it lets the headers in. A proxy that sets none cannot be used.
+- The page host answers when it gets only that cookie, with no headers. A proxy that wants the headers on every request (Cloudflare calls it "Strict service token authentication") refuses the cookie, and the app cannot send the headers with its files.
+- The cookie is for the page host alone: it has no `Domain`, or exactly the page host as its `Domain`. A cookie for a parent domain, such as `Domain=yourdomain.com`, could open your whole backend, so it is refused. In the proxy, leave the cookie's domain setting empty (oauth2-proxy calls it `cookie_domains`).
+- The cookie opens nothing else of your server. A proxy can accept one session on several hosts even when the cookie names only one, so Codecast asks your web address and your Convex address (with its `.convex.site` twin) for their front page, once with the cookie and once with nothing. If the cookie makes a difference, the install is refused. Give the page host an access application of its own in the proxy, separate from the one for your web and Convex addresses. The check covers the addresses Codecast knows, so save the Convex address under Access Headers if you have a separate one.
+
+Limits to know:
+
+- Another program running as you can ask Codecast for this cookie whenever Codecast runs, whether or not the app is open, and use it. It works for the page host only, it expires, and it never gives the access headers themselves. The headers stay in Codecast and your computer's secure store.
+- The app starts like a private window each time: what the page keeps in localStorage, IndexedDB and its own cookies is gone when you quit it. Apps installed from codecast.sh keep their storage.
+- When the cookie expires the app asks Codecast once more, and if the page or one of its files is still refused (a 401 or a 403) it shows a message and stops, with a button to Access Headers. It does not keep trying. A proxy that answers a file with a redirect to its sign-in page is not noticed, so such a page may load without that file.
+- If you remove the headers, or the server, an open app deletes all its cookies, the page's own included, stops and says so. It loads again when the headers are back.
+- An app you installed before you saved any access headers for its server does not ask for the cookie. If the page host needs one now, install the app again.
+- `SameSite` is passed on as the proxy set it, and Secure is always set. A page's files load from the page host itself, which is the same site, so a Lax or Strict cookie goes with them. This has not been measured on a Mac yet.
 
 ### Behind a proxy that asks for a client certificate
 
-A proxy can ask every client for a certificate (nginx `ssl_verify_client on`, Cloudflare Access with mTLS, Caddy client auth). The desktop app, the CLI and the daemon can present one. It is the same identity a browser would send, and it comes on top of the access headers above and your Convex sign-in. The phone app does not present one yet.
+A proxy can ask every client for a certificate (nginx `ssl_verify_client on`, Cloudflare Access with mTLS, Caddy client auth). The desktop app, the iPhone app, the CLI and the daemon can present one. It is the same identity a browser would send, and it comes on top of the access headers above and your Convex sign-in.
 
 Every client presents the certificate only to the server's exact origin (scheme, host and port), never after a redirect to another origin, and never writes a key or passphrase to a log, an error or a report. One identity is kept per origin. A setup with no certificate behaves as before.
 
 **Desktop app.** Install your certificate where the operating system keeps them (Keychain Access on macOS, the Windows certificate store, the NSS database on Linux), then choose the server (Codecast > Server). The first time the server asks for a certificate, the app opens a list of the ones the system offers, even when there is only one, so an unrelated identity (a corporate one, say) is never sent without your say. It remembers the choice for that server's origin by the certificate's fingerprint, and from then on answers the request with it: for the app's windows and the live-query socket (the app's own main process makes no request to your server). The key never leaves the system store. The app answers only for your server's web address and for the Convex address you entered under Access Headers (it is a different host if it is a separate site, such as `https://convex.yourdomain.com`). If only a certificate guards that Convex host, open Access Headers, enter the Convex address and leave the headers empty: the address is saved by itself and the app restarts. Only the app's own windows get the certificate. A browser pane, an installed app and any other site get no certificate at all (the app answers them with none and never opens the list for them), so a page you browse cannot use your identity to reach your server. The same holds for any other site that asks for a client certificate while you use a self-hosted server: it gets none, in a pane too. Codecast > **Client Certificate** shows the identity it remembers and has **Choose Again**, which forgets it and restarts the app. The choice belongs to that server: switching away parks it and switching back restores it, and Remove Server forgets it. How a refusal looks depends on the proxy. One that ends the TLS handshake (Caddy, Envoy, a TLS terminator) makes the page fail to load, and the app then names the server and points to this menu item. One that finishes the handshake and answers with its own page does not: nginx `ssl_verify_client on` shows `400 Bad Request` with `No required SSL certificate was sent` or `The SSL certificate error`, and Cloudflare Access with mTLS shows a 403 page. The app cannot tell those pages from any other error page and shows them as they came, so when you see one, check the identity in Codecast > Client Certificate, and that the certificate is installed, has not expired and is signed by the CA the proxy trusts.
+
+**Phone (iPhone).** Export your certificate as a `.p12` (the certificate and its key in one file) and put it where the Files app can reach it. Export it in the legacy format. On iOS 17.2, the version this was tested on, a `.p12` opens only when it was made with SHA-1 and 3DES or RC2, and the files OpenSSL 3 writes by default (AES with a SHA-256 MAC) are turned away. Other iOS versions were not tested and may accept more. With OpenSSL 3 the command is `openssl pkcs12 -export -legacy -inkey me.key -in me.pem -out me.p12`. The app says so when it cannot open a file.
+
+Add or edit the server (the sign-in screen, or Settings > Servers) and choose **Add certificate**, next to Add access headers. It opens the file picker, then asks for the passphrase, which can be empty for a file made without one. A wrong passphrase, a file that is not a `.p12`, one with no key and one that iOS cannot read are refused there with a sentence, and nothing is saved. After the import the row shows the certificate's name and expiry, with **Replace** and **Remove**, and the Connect card says `With certificate <name>` (in red once it has expired). Check presents the certificate you picked, in a connection of its own, so it never changes what the running app presents. Nothing is stored until you press Connect, and a change to the certificate restarts the app, as a change to the access headers does. Check waits while the passphrase prompt is open (its button is off and the row says so), so the picked file is not dropped by a Check: import or cancel first. The row is not offered for codecast.sh, the build's own server, which never gets a certificate. The copy of the file that the picker makes in the app's temporary folder is deleted as soon as the import ends, is cancelled or the form closes. A copy left by a run that was killed (at the passphrase prompt, say) is deleted at the next launch, whatever it was named: the app empties its temporary `Inbox` folders at every launch, and nothing it keeps there is meant to last. The copy that Attach file makes for a chat message is somewhere else and is never touched.
+
+The `.p12` and its passphrase are kept together in one item of the app's own keychain, readable after the first unlock and only on this phone. The item does not sync through iCloud Keychain and does not move to another device. An encrypted backup can hold it, and that backup restores it only onto the same phone. The app presents the certificate for requests, images and the live Convex socket to the server's exact origin and nowhere else: not to another host of yours, not to a site that asks for one, not after a redirect to another origin. Only the Convex address gets it, not a separate web address. The app still checks the server's own certificate and hostname the way it did before, so it trusts nothing more than the system does. The passphrase and the key never reach a log, an error, a report or the app's JavaScript beyond the import. The item also records the origin it was imported for, and the app reads it only for that origin: an item that records another origin, or none, is treated as absent, so a certificate imported for one server is never presented to another, even when the two addresses would otherwise share a keychain name. The choice belongs to that server: switching away parks it and switching back restores it, Remove forgets it, and adding a server that is already listed keeps it.
+
+**Signing out keeps the certificate**, as it keeps the access headers: they belong to the server, not to your sign-in, so signing in again needs nothing new. To remove it, open Settings > Servers, edit the server, choose **Remove** next to the certificate and press Connect (the app restarts). Removing the server from the list (any server but the one in use) removes its certificate with it. Deleting the app does not reliably remove it: iOS usually keeps an app's keychain items after the app is deleted and hands them back when it is installed again, so remove the certificate in the app first if the phone is going to someone else.
+
+Limits. These reach your server without the certificate, so let their paths through the proxy as in the table above: a call recording (the system audio player plays it), an inline video, a published page or a replay in a web view (the web view library the app uses hands one identity to every host that asks and cannot limit it to your server), the media connection of a voice or video call (it goes to the call server), and the notification extension's push prefetch, which sends neither the headers nor the certificate. A file an agent sent opens in the app's viewer with the headers and the certificate, from your server's own address only: a download that is redirected to another address gets neither, and when the proxy ends the handshake the file's card says the server needs a certificate or refused it. When the server turns the certificate down, the sign-in form and the app say so in a sentence that names the server and points to **Add certificate**, **Replace** or Settings > Servers, and you stay signed in. That covers a proxy that ends the TLS handshake (Caddy) and nginx's `400` page (`No required SSL certificate was sent`, `The SSL certificate error`), on requests and on the live socket. Cloudflare Access with mTLS answers `403`, which the app cannot tell from any other 403, so check the certificate's expiry and the rule in Cloudflare. A build without the native part, an update that reached an older build, and Android show no certificate row and behave as before: the native part needs a new app build, and an over-the-air update alone does not add it.
 
 **CLI and daemon.** Give the certificate and key (PEM files) or a `.p12`. The passphrase of a `.p12` or of an encrypted key is read from a file, from stdin or from a hidden prompt, and there is no flag that takes it as a value:
 
@@ -646,8 +710,8 @@ The GitHub App links pull requests and commits to the sessions that wrote them, 
 ### Configure
 
 ```bash
-# Base64-encode the private key
-cat your-app.pem | base64 | tr -d '\n'
+# Base64-encode the private key, as PKCS #8 (GitHub hands it out as PKCS #1)
+openssl pkcs8 -topk8 -nocrypt -in your-app.pem | base64 | tr -d '\n'
 
 # Set the env vars
 npx convex env set GITHUB_APP_ID "your-app-id"
@@ -720,12 +784,15 @@ Each is off until its variables are set on the Convex deployment (`npx convex en
 | Shared MCP servers on a private network | `MCP_ALLOWED_PRIVATE_HOSTS` (unset by default: full refusal, see below) |
 | Gmail and other Google connectors | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` |
 | Token-based connections (stored API tokens) | `CONNECTION_SECRETS_KEY` (also encrypts the Vault, mod secrets and Kaneo webhook secrets; changing it on its own makes all of them unreadable, so replace it by the steps in [vault.md](architecture/vault.md#replacing-the-key)). `CONNECTION_SECRETS_KEY_PREVIOUS` is set only during a replacement. |
+| Sealing every stored credential | `VAULT_KEY_SOURCE` (see below) |
 | iOS push notifications | `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_AUTH_KEY`, `APNS_ENV` |
 | Published-page video and audio | `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` (default `codecast-media`), `MEDIA_PUBLIC_BASE` (the bucket's public URL, default `https://media.codecast.sh`) |
 | Screen and call recordings | `R2_ENDPOINT`, `CALL_REC_R2_BUCKET`, `CALL_REC_R2_ACCESS_KEY_ID`, `CALL_REC_R2_SECRET_ACCESS_KEY` (a private bucket with its own token) |
 | Session replays | `R2_ENDPOINT`, `REPLAYS_R2_BUCKET` (default `codecast-replays`), `REPLAYS_R2_ACCESS_KEY_ID`, `REPLAYS_R2_SECRET_ACCESS_KEY` (a private bucket with its own token) |
 | Signed outbound requests | `CODECAST_SIGNING_KEY` (generate with `bun packages/convex/scripts/codecast-signing-key.ts`) |
 | Sentry issue webhooks | `SENTRY_WEBHOOK_SECRET` |
+
+**Stored credentials.** Set `CONNECTION_SECRETS_KEY` (`openssl rand -base64 32`) and `VAULT_KEY_SOURCE=env`. Every credential codecast stores is then encrypted under that key: Vault values, connections, and the Slack, GitHub and OAuth tokens. With `VAULT_KEY_SOURCE` unset, Slack and GitHub tokens are stored as they are. Convex keeps its environment variables in your database, so **a copy of the database or a backup holds this key beside what it opens**: protect both as you would the key itself. To keep the key out of the database, use AWS KMS with `VAULT_KEY_SOURCE=kms`, by the steps in [vault.md](architecture/vault.md#moving-to-the-key-service). To switch an existing deployment to `env`, deploy, wait 35 minutes, set the variable, wait 35 minutes, then run `connectionKeyRotation:run` with `{"dry":false}`.
 
 A bucket is optional. Images and the other files codecast stores live in Convex file storage. An S3-compatible bucket (codecast.sh uses Cloudflare R2) is only needed for the three rows above: published-page video and audio, screen and call recordings, and session replays. The replays bucket also keeps moment bodies and agent review transcripts. On codecast.sh a lifecycle rule on that bucket expires its `replays/` and `moments-30d/` prefixes after 30 days. Add the same rule to yours, or those objects stay.
 
@@ -799,7 +866,7 @@ A self-hosted setup sends no analytics or error reports to codecast.sh by defaul
 | Desktop app | Loads the web build of the server it points at, so the three web rows above apply. It has no analytics or error reporting of its own. | Nothing to set. It checks `dl.codecast.sh` for app updates, see Auto-update in Step 5. |
 | Backend PostHog | The project in `POSTHOG_KEY` (or `VITE_POSTHOG_KEY`) in the Convex env, host `POSTHOG_HOST` | Leave both unset, which is the default. `DO_NOT_TRACK=1` or `CODECAST_TELEMETRY_DISABLED=1` in the Convex env also stops it. |
 | Backend model vendors | Anthropic (`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`), OpenAI (`OPENAI_API_KEY`), ElevenLabs (`ELEVENLABS_API_KEY`) and OpenRouter (`OPENROUTER_API_KEY`) receive the text of the feature that calls them. OpenRouter is only a fallback: it gets a request again only when Anthropic refuses it and the key is set. | Leave a vendor's key unset and its features stay off. |
-| CLI and daemon | The backend the machine is signed in to, from `convex_url` in `~/.codecast/config.json`. The daemon uploads its warn and error logs to `/cli/log-batch` and `/cli/log`, and the CLI posts its errors to `/cli/log`. Nothing goes to codecast.sh unless that is your server. | Sign in to your own server. The CLI has no PostHog or Sentry. Update checks read `dl.codecast.sh`, and `cast update --no-auto` turns automatic updates off. `CODECAST_TELEMETRY_DISABLED=1` (or `true`) stops the daemon's and the CLI's log uploads. Export it in the shell that runs `cast start` or `cast restart`, which saves it for the daemon however it is supervised. Run `cast start` or `cast restart` again without it to turn uploads back on. |
+| CLI and daemon | The backend the machine is signed in to, from `convex_url` in `~/.codecast/config.json`. The daemon uploads its warn and error logs to `/cli/log-batch` and `/cli/log`, and the CLI posts its errors to `/cli/log`. The daemon's heartbeat also carries three counts of copies to machines kept for their records (sign-ins renewed, copies refused, copies refused because the reservation could not be read), with no name, address, path or account; the backend passes them to its PostHog, if it has one, tied to no person. Nothing goes to codecast.sh unless that is your server. | Sign in to your own server. The CLI has no PostHog or Sentry. Update checks read `dl.codecast.sh`, and `cast update --no-auto` turns automatic updates off. `CODECAST_TELEMETRY_DISABLED=1` (or `true`) stops the daemon's and the CLI's log uploads and these counts. Export it in the shell that runs `cast start` or `cast restart`, which saves it for the daemon however it is supervised. Run `cast start` or `cast restart` again without it to turn uploads back on. |
 | Phone pushes | Every push goes to Expo (`exp.host`) with its title and body, and iOS Live Activities and CallKit rings go to Apple (APNs), on any backend with a registered phone (`notifications.ts`, `apns.ts`). The title and body are session text. | Don't register a phone, or don't build and use the phone app. Pushes are how the phone hears about a session, so there is no setting that keeps them and skips Expo. See Push notifications on a self-hosted server in Step 6. |
 | Push relay | Only when you set `PUSH_RELAY_URL` and `PUSH_RELAY_TOKEN`: pushes and Live Activities go through the relay at that URL (codecast.sh's in the setup above) instead of straight to Expo and Apple, stripped to event, project and status unless you turn on `PUSH_RELAY_FULL_CONTENT` or `PUSH_RELAY_LIVE_ACTIVITY_FULL_CONTENT`. | Leave `PUSH_RELAY_URL` unset, which is the default. |
 | Published-page links | `/a/<slug>` on the web server redirects the viewer's browser to the page. On a codecast.sh backend that is `a.codecast.sh`. On any other backend it is your backend's own `/cli/a/<slug>`, so the slug stays with you. | Set `ARTIFACT_EDGE_URL` to your own cache or edge to use that instead. Never set it to `https://a.codecast.sh` on a self-hosted server. |
@@ -808,7 +875,7 @@ A self-hosted setup sends no analytics or error reports to codecast.sh by defaul
 | Media URLs | With the media bucket configured (`R2_ENDPOINT` and the other `R2_*` variables), uploads go to your bucket, but the links to them are built from `MEDIA_PUBLIC_BASE`, which defaults to `https://media.codecast.sh`. A viewer's browser asks that host for your file, and codecast.sh does not hold it. | Set `MEDIA_PUBLIC_BASE` to your bucket's public URL when you set the `R2_*` variables. Without them media hosting is off and nothing is built. |
 | `cast plan retro` | The CLI posts the plan's tasks and progress log straight to `api.anthropic.com` with the `ANTHROPIC_API_KEY` in the environment of whoever runs the command. It does not use your backend's key. | Don't run `cast plan retro`, or leave `ANTHROPIC_API_KEY` unset in your shell. |
 | Integrations you connect | GitHub, Slack, Linear, Google, issue trackers, MCP servers and the other connectors in Steps 7 and 8 talk to those services, with the credentials you give them. | Don't set the connector's variables. Each stays off until you do. |
-| Phone app | The App Store build has PostHog and Sentry keys baked in, and they stay on after you switch to your server. A build you make yourself reads the same keys from the committed `packages/mobile/.env.production`, so empty `EXPO_PUBLIC_POSTHOG_KEY` and `EXPO_PUBLIC_SENTRY_DSN` there before you build. | Gating the store build on the active server is a later change. |
+| Phone app | PostHog and Sentry, with the keys baked into the App Store build (a build you make yourself reads them from the committed `packages/mobile/.env.production`). The app decides once at launch, and starts them only when the server it is on is `convex.codecast.sh`. On your own server, or when the saved server can't be read, neither starts. | Nothing to set on your own server. On codecast.sh, Settings > Profile has **Turn off telemetry**. An app from before this rule keeps reporting after you switch servers, so update it. |
 
 ### Web error sink and replay
 
@@ -833,6 +900,8 @@ A backend on a raw `<name>.convex.cloud` URL answers HTTP actions on `<name>.con
 | `SITE_URL` | Yes | Web app public URL (OAuth redirects) |
 | `JWT_PRIVATE_KEY` | Yes | Private key Convex Auth signs session tokens with (Step 1g) |
 | `JWKS` | Yes | Public key for `JWT_PRIVATE_KEY`, served at `/.well-known/jwks.json` (Step 1g) |
+| `SIGN_IN_KEY_SOURCE`, `SIGN_IN_KMS_KEY_ARN`, `SIGN_IN_JWKS` | No | Sign session tokens with an AWS KMS key instead ([vault.md](architecture/vault.md#signing-people-in)) |
+| `SIGN_IN_OLD_REFRESH_TOKENS` | No | `refuse` stops taking refresh tokens handed out before they had a hashed part. A new deployment can set it at once. |
 | `RESEND_API_KEY` | For password reset | Transactional email: password reset, email verification, invites. Skipped with a warning when unset |
 | `AUTH_GITHUB_ID` | For GitHub login | GitHub OAuth client ID |
 | `AUTH_GITHUB_SECRET` | For GitHub login | GitHub OAuth client secret |
@@ -849,7 +918,8 @@ A backend on a raw `<name>.convex.cloud` URL answers HTTP actions on `<name>.con
 | `CODECAST_CHEAP_MODEL` | Optional | Model for titles, summaries, briefs, ask and triage (default `claude-haiku-5-5`) |
 | `CODECAST_STRONG_MODEL` | Optional | Model for the heavier calls: Changes page stories and problem grounding (default `claude-sonnet-5-5`) |
 | `GITHUB_APP_ID` | For PR integration | GitHub App numeric ID |
-| `GITHUB_APP_PRIVATE_KEY` | For PR integration | GitHub App RSA private key (base64) |
+| `GITHUB_APP_PRIVATE_KEY` | For PR integration | GitHub App RSA private key (PKCS #8 PEM, base64) |
+| `GITHUB_APP_KEY_SOURCE`, `GITHUB_APP_KMS_KEY_ARN` | No | Sign as the App with an AWS KMS key instead ([vault.md](architecture/vault.md#the-github-apps-key)) |
 | `GITHUB_APP_WEBHOOK_SECRET` | For PR integration | Webhook signature verification |
 | `GITHUB_APP_SLUG` | For PR integration | GitHub App install link |
 | `GITHUB_APP_CLIENT_ID` | For PR integration | Verifies who completes an install |
@@ -885,6 +955,7 @@ The Caddy service needs `CONVEX_BACKEND_UPSTREAM` (Step 1b).
 | `VITE_POSTHOG_HOST` | No | PostHog ingest host |
 | `VITE_CODECAST_INGEST_KEY` | No | Ingest key for the web error sink, or `off` (see Telemetry) |
 | `VITE_GOOGLE_ADS_SEND_TO` | No | Google Ads conversion tag, empty by default (see Telemetry) |
+| `PICTURE_EDGE_URL`, `PICTURE_PASS_SECRET` | No | A Cloudflare Worker (`infra/picture-edge`) that sends the bytes of closed pictures, and the secret it shares with the backend. Unset, the backend sends them itself, which is slower for everyone when many are opened at once |
 | `ARTIFACT_EDGE_URL` | No | Where `/a/<slug>` sends viewers. Default: `a.codecast.sh` on a codecast.sh backend, your backend's own `/cli/a/<slug>` otherwise (see Telemetry) |
 | `SENTRY_AUTH_TOKEN` | No | Source map upload (build-time) |
 | `SENTRY_ORG` | No | Sentry org (build-time) |

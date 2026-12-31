@@ -12,6 +12,7 @@
 // answers a recording with its creator and the teammates it identified; and the row carries
 // its own liveness (`last_beat`) because there are no seat leases to read it
 // off, plus the audio file it uploads when it stops.
+import { personNamer } from "./lib/personNaming";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import {
@@ -35,6 +36,7 @@ import { assertMayDropOwnRoute, isOwnerOnlyRoom, ownRouteAdder } from "./callRoo
 import { isTeamMember } from "./privacy";
 import { teamHasFeature } from "./lib/teamFeatureGuard";
 import { performSessionSend } from "./pendingMessages";
+import { routableSession, slackTokenForRoute } from "./lib/callRouteAccess";
 import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import {
   agentSpokenNames,
@@ -95,7 +97,7 @@ export { deliveryClientId, type Route };
 import { routeScreen } from "./lib/shareFrames";
 import { unsentScreenEvents } from "./lib/shareFrameRows";
 import { claimRecording } from "./recordedWords";
-import { callSpeakerValidator, lineSpeakerNames } from "./lib/callSpeakers";
+import { callNames, callSpeakerValidator, namesToStore } from "./lib/callSpeakers";
 import { segmentTime, callFilmed, callTasks, getCallCore, listCallsCore, listPersonalCallsCore, resolveCallRef, routeView, shapeCallRow } from "./callReads";
 import { canReadCall } from "./lib/callReadAccess";
 import { campplusEngine, runSpeechPipeline, scribeWordsSource } from "./lib/speechPipeline";
@@ -109,6 +111,7 @@ import {
   type SpeakerAssignment,
   type WireCallSpeaker,
 } from "@codecast/shared/contracts";
+import { storageBlob } from "./lib/storageUrl";
 export { HUDDLE_GRACE_MS };
 
 export { asrTranscriptionSession };
@@ -195,9 +198,9 @@ export async function syncAgentFeeds(ctx: any, t: Doc<"transcripts">): Promise<v
   if (t.status === "live") {
     for (const r of t.routes) {
       if (r.kind !== "session") continue;
-      const conv = await findConversationByAnyRefWhere(ctx, r.target, () => true);
-      if (!conv) continue;
       const addedBy = (r.added_by ?? t.started_by) as Id<"users">;
+      const conv = await routableSession(ctx, addedBy, t.room_key, r.target);
+      if (!conv) continue;
       // Every session route is a lasting link, whatever its mode; only a live
       // one makes the session a participant in the room.
       await linkCallSession(ctx, t._id, conv._id as Id<"conversations">, addedBy, { live: true });
@@ -621,6 +624,7 @@ export const addRoute = mutation({
       throw new Error("This Scribe invite no longer holds: it was withdrawn, or someone else invited Scribe");
     }
     if (t.routes.some((r) => r.kind === args.kind && r.target === args.target)) return;
+    if (args.kind === "session" && !(await routableSession(ctx, userId, t.room_key, args.target))) throw new Error("Session not found");
     await ctx.db.patch(t._id, {
       routes: [
         ...t.routes,
@@ -807,8 +811,9 @@ export async function writeSegments(
     guestNames.set(s.speaker_id, callSpeakerName(s.speaker_id, ours?.name ?? s.speaker_name));
     if (ours?.status === "admitted") await noteGuestAttendance(ctx, ours, t._id, t.started_at + s.t0);
   }
-  const nameOf = (s: { speaker_id: string; speaker_name: string }) =>
-    guestNames.get(s.speaker_id) ?? s.speaker_name;
+  const written = (s: { speaker_id: string; speaker_name: string }) => ({ speaker_id: s.speaker_id, speaker_name: guestNames.get(s.speaker_id) ?? s.speaker_name });
+  const stored = await namesToStore(ctx, t, segments.map(written));
+  const nameOf = (s: { speaker_id: string; speaker_name: string }) => stored(written(s));
   let seq = t.last_seq;
   for (const s of segments) {
     const text = s.text.trim();
@@ -1401,7 +1406,7 @@ export const getForSummary = internalQuery({
       .query("transcript_segments")
       .withIndex("by_transcript_seq", (q) => q.eq("transcript_id", t._id))
       .collect();
-    const nameOf = await lineSpeakerNames(ctx, t);
+    const names = await callNames(ctx, t, segs);
     return {
       title: t.title,
       room_key: t.room_key,
@@ -1410,9 +1415,9 @@ export const getForSummary = internalQuery({
       status: t.status,
       started_at: t.started_at,
       ended_at: t.ended_at,
-      participants: t.participants ?? [],
+      participants: names.people(),
       last_seq: t.last_seq,
-      lines: segs.map((s) => ({ seq: s.seq, speaker: nameOf(s), text: s.text })),
+      lines: segs.map((s) => ({ seq: s.seq, speaker: names.line(s), text: s.text })),
     };
   },
 });
@@ -1551,19 +1556,20 @@ async function scheduleHuddleDigest(
   if (!target || (t.last_seq <= 0 && !filmed)) return;
   const video = filmed ? await huddleVideoStretches(ctx, t) : null;
   let summary = verdict.summary ?? t.summary ?? null;
+  let segs: Doc<"transcript_segments">[] = [];
   if (!summary && verdict.summary_status === "skipped") {
-    const segs = await ctx.db
+    segs = await ctx.db
       .query("transcript_segments")
       .withIndex("by_transcript_seq", (q: any) => q.eq("transcript_id", t._id))
       .collect();
-    const nameOf = await lineSpeakerNames(ctx, t);
-    summary = formatChunk(segs.map((s: Doc<"transcript_segments">) => ({ speaker_name: nameOf(s), text: s.text }))) || null;
   }
+  const names = await callNames(ctx, t, segs);
+  if (segs.length) summary = formatChunk(segs.map((s) => ({ speaker_name: names.line(s), text: s.text }))) || null;
   const digest = {
     title: t.title ?? verdict.title ?? null,
     startedAt: t.started_at,
     endedAt: t.ended_at ?? null,
-    speakers: (t.participants ?? []).map((p) => p.name),
+    speakers: names.people().map((p) => p.name),
     summary,
     actionItems: verdict.action_items ?? t.action_items ?? [],
     summaryStatus: verdict.summary_status,
@@ -1831,7 +1837,7 @@ async function whisperTranscribe(ctx: any, transcriptId: Id<"transcripts">): Pro
     if (!row?.storage_id) throw new Error("no audio attached");
     // A regulated team's recording reaches OpenAI only once it has a BAA (lib/vendorGuard).
     const gate = { ctx, scope: { row: { table: "transcripts", id: transcriptId } } };
-    const audio = await ctx.storage.get(row.storage_id);
+    const audio = await storageBlob(ctx, row.storage_id);
     if (!audio) throw new Error("audio missing from storage");
     // The extension is what the API reads the container off. A phone records
     // m4a; the desktop recorder's MediaRecorder gives webm everywhere but
@@ -1960,6 +1966,7 @@ export const getLive = query({
       .withIndex("by_transcript_seq", (q) => q.eq("transcript_id", t._id))
       .order("desc")
       .take(tail);
+    const tailNames = await callNames(ctx, t, segs);
     return {
       transcript_id: t._id,
       // Who is writing the words: null while a record Record made waits for
@@ -1986,7 +1993,7 @@ export const getLive = query({
       scribe_claim: t.scribe_claim ? { by: String(t.scribe_claim.by), at: t.scribe_claim.at, ...(t.scribe_claim.removed ? { removed: true } : {}) } : null,
       tail: segs.reverse().map((s: Doc<"transcript_segments">) => ({
         seq: s.seq,
-        speaker_name: s.speaker_name,
+        speaker_name: tailNames.written(s),
         text: s.text,
         // Wall-clock arrival, so clients can age captions out — someone who
         // joins an hour into a lulled transcript must not see stale lines.
@@ -2048,8 +2055,8 @@ export async function lineAtMoment(ctx: any, t: Doc<"transcripts">, atMs: number
   const hit = lineSaidAt(near, atMs);
   if (!hit) return null;
   const s = near[hit.index];
-  const nameOf = await lineSpeakerNames(ctx, t);
-  return { seq: s.seq, speaker_id: s.speaker_id, speaker_name: nameOf(s), text: s.text, t0: s.t0, t1: s.t1, during: hit.during };
+  const names = await callNames(ctx, t, [s]);
+  return { seq: s.seq, speaker_id: s.speaker_id, speaker_name: names.line(s), text: s.text, t0: s.t0, t1: s.t1, during: hit.during };
 }
 
 async function callRefCore(
@@ -2059,7 +2066,8 @@ async function callRefCore(
 ) {
   const t = await resolveCallRef(ctx, userId, args.ref);
   if (!t) return null;
-  const row = shapeCallRow(t);
+  const names = await callNames(ctx, t, []);
+  const row = shapeCallRow(t, names.people());
   const lean = {
     _id: row._id,
     short_id: row.short_id,
@@ -2068,7 +2076,7 @@ async function callRefCore(
     started_at: row.started_at,
     ended_at: row.ended_at,
     title: row.title,
-    participants: row.participants,
+    participants: names.people(),
     summary: row.summary,
     // The call's board: a board marks the objects this call made "new" on its frames.
     board: t.board_doc_id ? String(t.board_doc_id) : null,
@@ -2084,7 +2092,7 @@ async function callRefCore(
       q.eq("transcript_id", t._id).gte("seq", from).lte("seq", to),
     )
     .take(CALL_EXCERPT_MAX_TURNS + 1);
-  const nameOf = await lineSpeakerNames(ctx, t);
+  const lines = await callNames(ctx, t, segs);
   return {
     ...lean,
     turns: {
@@ -2094,7 +2102,7 @@ async function callRefCore(
       segments: segs.slice(0, CALL_EXCERPT_MAX_TURNS).map((s: Doc<"transcript_segments">) => ({
         seq: s.seq,
         speaker_id: s.speaker_id,
-        speaker_name: nameOf(s),
+        speaker_name: lines.line(s),
         text: s.text,
         t0: s.t0,
         t1: s.t1,
@@ -2178,14 +2186,14 @@ export const webSearchCalls = query({
           .withSearchIndex("search_text", (s) => s.search("text", q).eq("transcript_id", c._id))
           .take(CALL_SEARCH_LINES + 1);
         // The list row is shaped without speakers; read them only for a call with a hit.
-        const nameOf = await lineSpeakerNames(ctx, rows.length ? ((await ctx.db.get(c._id)) ?? {}) : {});
+        const names = await callNames(ctx, rows.length ? ((await ctx.db.get(c._id)) ?? {}) : {}, rows);
         return {
           _id: c._id,
           more: rows.length > CALL_SEARCH_LINES,
           lines: rows.slice(0, CALL_SEARCH_LINES).map((r) => ({
             seq: r.seq,
             speaker_id: r.speaker_id,
-            speaker_name: nameOf(r),
+            speaker_name: names.line(r),
             text: r.text,
             t0: r.t0,
           })),
@@ -2222,7 +2230,7 @@ export const webCallsForConversation = query({
         started_at: t.started_at,
         // What the header pill names an untitled call by (callTitle: the
         // people, a guest) and whether it marks it as filmed.
-        participants: t.participants ?? [],
+        participants: (await callNames(ctx, t, [])).people(),
         filmed: callFilmed(t),
         live: !!l.live,
         excerpts: l.excerpts ?? [],
@@ -2485,11 +2493,11 @@ async function callPlaceNames(
     if (channel?.name) place.channel_name = channel.name;
   } else if (parsed?.kind === "dm") {
     const names: string[] = [];
+    const namer = personNamer(ctx, userId);
     for (const id of parsed.users) {
       if (id === String(userId)) continue;
       const u = await get("users", id);
-      const name = u?.name?.trim() || u?.email;
-      if (name) names.push(name);
+      if (u) names.push(await namer.name(u));
     }
     if (names.length) place.peer_name = names.join(", ");
   }
@@ -2524,10 +2532,10 @@ export const cliGetCall = query({
     // to open it; the page's share control is where a person copies a link.
     const { share_token, ...rest } = call;
     // The CLI prints speaker_name as is: name each line here.
-    const nameOf = await lineSpeakerNames(ctx, t!);
+    const names = await callNames(ctx, t!, rest.segments);
     return {
       ...rest,
-      segments: rest.segments.map((s: { speaker_id: string; speaker_name: string }) => ({ ...s, speaker_name: nameOf(s) })),
+      segments: rest.segments.map((s: { speaker_id: string; speaker_name: string }) => ({ ...s, speaker_name: names.line(s) })),
       shared: !!share_token,
       video_shared: shareIncludesVideo(t!),
       place: await callPlaceNames(ctx, auth.userId, t!.room_key),
@@ -2643,7 +2651,7 @@ export const readUnsent = internalQuery({
       if (!p || p.killed) dead.push(r.target);
       else pacing[r.target] = p;
     }
-    const nameOf = await lineSpeakerNames(ctx, t);
+    const names = await callNames(ctx, t, segs);
     return {
       now,
       dead,
@@ -2666,7 +2674,7 @@ export const readUnsent = internalQuery({
       segments: segs.map((s) => ({
         seq: s.seq,
         speaker_id: s.speaker_id,
-        speaker_name: nameOf(s),
+        speaker_name: names.line(s),
         text: s.text,
         // Wall clock of the utterance's end: the offsets are from started_at.
         ended_at: t.started_at + s.t1,
@@ -2791,25 +2799,8 @@ export const deliverToDoc = internalMutation({
 });
 
 export const slackTokenForChannel = internalQuery({
-  args: { channel: v.string(), team_id: v.id("teams") },
-  handler: async (ctx, args): Promise<string | null> => {
-    // A linked channel (anchor_channels) whose anchor belongs to the
-    // transcript's team; its workspace installation holds the bot token.
-    const rows = await ctx.db
-      .query("anchor_channels")
-      .withIndex("by_surface_channel", (q: any) =>
-        q.eq("surface", "slack").eq("channel_key", args.channel),
-      )
-      .collect();
-    for (const row of rows) {
-      const install = await ctx.db
-        .query("slack_installations")
-        .withIndex("by_workspace", (q: any) => q.eq("workspace_id", row.workspace_key))
-        .first();
-      if (install?.bot_token) return install.bot_token;
-    }
-    return null;
-  },
+  args: { channel: v.string(), team_id: v.id("teams"), as_user: v.id("users") },
+  handler: (ctx, args): Promise<string | null> => slackTokenForRoute(ctx, args),
 });
 
 export const deliverRoutes = internalAction({
@@ -2928,6 +2919,7 @@ export const deliverRoutes = internalAction({
           const token = await ctx.runQuery(internal.transcripts.slackTokenForChannel, {
             channel: route.target,
             team_id: transcript.team_id,
+            as_user: asUser,
           });
           if (!token) throw new Error("Slack channel not linked");
           const out = await slackSend(ctx, {

@@ -18,7 +18,7 @@ const HOME_FOLDER = /^\/(?:Users|home)\/[^/]+(?=\/|$)/;
 /** A folder's place under its machine's home ("" for the home itself), or
  *  null for a folder outside any home. One person's machines keep a project
  *  at the same place under home even when the account names differ
- *  (/Users/david/git/app on a laptop, /Users/rentamac/git/app on a rented
+ *  (/Users/dana/git/app on a laptop, /Users/rentamac/git/app on a rented
  *  Mac), so this is what names "the same folder" across their machines. */
 export function folderUnderHome(folder: string): string | null {
   const t = trimSlash(folder);

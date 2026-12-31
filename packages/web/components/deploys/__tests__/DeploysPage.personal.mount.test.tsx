@@ -236,12 +236,27 @@ test("a team's page asks by team_id and draws its targets as before, with Person
   expect(asked.some((a) => a.fn === "repoIcons:forWorkspace")).toBe(false);
   expect(chips(host)).toHaveLength(0);
   expect([...host.querySelectorAll("[data-deploy-target]")].map((t) => t.getAttribute("data-deploy-target"))).toEqual(["web"]);
+  // It opens on every change in one list; a target opens its own board, and each writes the address.
+  const list = () => host.querySelector("[data-commit-line]");
+  expect(list()).not.toBeNull();
+  expect(host.querySelector("[data-deploy-pane]")).toBeNull();
+  click(host.querySelector('[data-deploy-target="web"]'));
+  expect(list()).toBeNull();
+  expect(window.location.search).toBe("?target=web");
   expect(host.querySelector("[data-deploy-mine]")).not.toBeNull();
   expect(host.querySelector("[data-deploy-project]")).toBeNull();
   const picker = host.querySelector("[data-deploys-team]") as HTMLSelectElement;
   expect([...picker.options].map((o) => `${o.value}:${o.textContent}`)).toEqual([`${WS}:Personal`, `team:${TEAM}:Codecast`]);
   expect(picker.value).toBe(`team:${TEAM}`);
+  click(host.querySelector("[data-deploy-list]"));
+  expect(list()).not.toBeNull();
+  expect(window.location.search).toBe("");
   unmount();
+  // A link to a target opens its board.
+  const linked = mount({ initialTarget: "web" });
+  expect(linked.host.querySelector("[data-commit-line]")).toBeNull();
+  expect(linked.host.querySelector('[data-deploy-pane="web"]')).not.toBeNull();
+  linked.unmount();
 });
 
 test("a stopped run's long reason folds to three lines until Show all, and Show less folds it back", () => {
@@ -282,14 +297,14 @@ test("personal: the projects last turned on open a bare address; a team page nev
   own.unmount();
   seed({ personal: false, saved: { "deploys-projects": "projects=jasonbenn%2Fdance" } });
   window.history.replaceState(null, "", "/deploys?projects=jasonbenn%2Fsit");
-  const team = mount({ initialProjects: "jasonbenn/sit" });
+  const team = mount({ initialProjects: "jasonbenn/sit", initialTarget: "web" });
   click(team.host.querySelector('[data-deploy-view="prs"]'));
   expect(new URL(window.location.href).searchParams.get("show")).toBe("prs");
   expect(remembered).toEqual([{ page: "deploys", show: "prs", mine: null }]);
   expect([...team.host.querySelectorAll("[data-deploy-target]")].map((t) => t.getAttribute("data-deploy-target"))).toEqual(["web"]);
   team.unmount();
   window.history.replaceState(null, "", "/deploys");
-  const bare = mount();
+  const bare = mount({ initialTarget: "web" });
   click(bare.host.querySelector('[data-deploy-view="tasks"]'));
   expect(window.location.search).toBe("?show=tasks");
   bare.unmount();

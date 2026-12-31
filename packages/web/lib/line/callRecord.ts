@@ -28,8 +28,8 @@ export function citedTimes(text: string): string[] {
   return [...text.matchAll(/\[(\d{1,2}:\d{2}(?::\d{2})?)(?:\s*[–-]\s*\d{1,2}:\d{2}(?::\d{2})?)?\]/g)].map((m) => m[1]);
 }
 
-/** The name the summary's Names list gives the person playing `role` ("- Carmit Solash — CEO ...; the contact."): the
- *  role is a clause of its own, never a mention inside another person's line ("Riley — who spoke with Caio earlier
+/** The name the summary's Names list gives the person playing `role` ("- Astrid Norbye — CEO ...; the contact."): the
+ *  role is a clause of its own, never a mention inside another person's line ("Riley — who spoke with Nico earlier
  *  (the caller says May 18)" names Riley, not the caller). */
 function nameFor(summary: string, role: "contact" | "caller"): string | null {
   for (const l of summary.split("\n")) {

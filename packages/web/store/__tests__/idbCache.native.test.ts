@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { create } from "zustand";
+import type { RailFilterState } from "../railFilterPersist";
 
 // jsdom/node has no native expo-sqlite, so back the kv-store with an in-memory
 // AsyncStorage-compatible shim that mirrors the methods idbCache.native uses.
@@ -76,7 +78,9 @@ const {
   writeConversationMessages,
   purgeLocalCache,
   setCachePrincipalSource,
+  deviceStorage,
 } = await import("../idbCache.native");
+const { watchRailFilter } = await import("../railFilterPersist");
 
 const { noteSnapshotSync, _resetSnapshotLedger } = await import("../idbCollectionDiff");
 
@@ -94,6 +98,27 @@ describe("idbCache.native", () => {
 
   it("reports persistence available on native", () => {
     expect(PERSISTENCE_AVAILABLE).toBe(true);
+  });
+
+  it("the inbox filter survives an app relaunch, and clearing it does too", async () => {
+    const launch = () => {
+      const store = create<RailFilterState>(() => ({ activeBucketFilter: null, activeProjectFilter: null, showFavorites: false }));
+      return { store, quit: watchRailFilter(store, deviceStorage()) };
+    };
+    const first = launch();
+    first.store.setState({ activeProjectFilter: "codecast", activeProjectPath: "/src/codecast", showFavorites: true });
+    await flushPersistence(); // what backgrounding the app does
+    first.quit();
+
+    const second = launch();
+    expect(second.store.getState()).toMatchObject({ activeProjectFilter: "codecast", activeProjectPath: "/src/codecast", showFavorites: true });
+    second.store.setState({ activeProjectFilter: null, activeProjectPath: null, showFavorites: false });
+    await flushPersistence();
+    second.quit();
+
+    const third = launch();
+    expect(third.store.getState()).toMatchObject({ activeProjectFilter: null, showFavorites: false });
+    third.quit();
   });
 
   it("matches the web persisted-key whitelist", () => {
@@ -510,6 +535,18 @@ describe("idbCache.native cache ownership", () => {
     expect((await loadConversationMessages("c1"))?.messages?.[0]?.content).toBe("userA's message");
   });
 
+  it("serves device settings to their owner, never to another account", async () => {
+    await writeCacheFor("userA");
+    deviceStorage()!.setItem("setting", "A's");
+    await flushPersistence();
+    signedInAs("userA");
+    expect(deviceStorage()!.getItem("setting")).toBe("A's");
+    signedInAs("userB");
+    expect(deviceStorage()!.getItem("setting")).toBeNull();
+    await purgeLocalCache(); // joins the purge that read started
+    expect(ownedKeys()).toEqual([]);
+  });
+
   it("never serves another account's cache, and deletes it", async () => {
     await writeCacheFor("userA");
     signedInAs("userB");
@@ -521,11 +558,30 @@ describe("idbCache.native cache ownership", () => {
     expect(kv.get("catchup:watermark")).toBe("{}");
   });
 
-  it("deletes a cache when no account is signed in", async () => {
-    await writeCacheFor("userA");
-    signedInAs(null);
-    expect(loadPaintCacheSync()).toBeNull();
-    await purgeLocalCache();
+  // Launched with the sign-in gone and no sign-out behind it: the cache goes,
+  // and what its owner typed waits for them alone (ct-122568).
+  it("with nobody signed in, keeps only what the owner typed, and only for them", async () => {
+    const launchSignedOut = async () => {
+      kv.clear();
+      await writeCacheFor("userA");
+      writePatchesToIDB([{ op: "replace", path: ["drafts"], value: {} } as any], { drafts: { c: { draft_message: "half a thought" } } });
+      kv.set("col:sessions:c", JSON.stringify({ _id: "c", title: "not started" }));
+      await flushPersistence();
+      persistPendingMessageChanges({}, { c: [{ _id: "p1", _clientId: "p1", role: "user", content: "A typed", timestamp: 2 }] }, "userA");
+      signedInAs(null);
+      expect(loadPaintCacheSync()).toBeNull();
+      expect(await loadCache()).toBeNull();
+      expect(ownedKeys().sort()).toEqual(["col:sessions:c", "meta:currentUser", "meta:drafts", "pendingInput:v1:userA:p1"]);
+    };
+    await launchSignedOut();
+    signedInAs("userA");
+    const back = await loadCache();
+    expect(back?.drafts).toEqual({ c: { draft_message: "half a thought" } });
+    expect(back?.pendingMessages?.c?.map((m: any) => m.content)).toEqual(["A typed"]);
+
+    await launchSignedOut();
+    signedInAs("userB");
+    expect(await loadCache()).toBeNull();
     expect(ownedKeys()).toEqual([]);
   });
 

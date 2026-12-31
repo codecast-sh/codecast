@@ -42,6 +42,23 @@ export function isWindowRolled(w: { resets_at?: number } | undefined | null, now
   return !!w && w.resets_at != null && w.resets_at <= now;
 }
 
+/** Whether a reading measured the 5 hour window. A token probe or an update that
+ *  answers with the week alone does not, nor one still carrying a window that
+ *  had rolled when it was taken. */
+export function readsSession(usage: CcUsage | undefined | null): boolean {
+  return !!usage?.session && !isWindowRolled(usage.session, usage.fetched_at);
+}
+
+/** Two readings of one account as one: the newer, with the other's 5 hour
+ *  window when only the other measured one that is still open. */
+export function mergeReadings(a: CcUsage | undefined | null, b: CcUsage | undefined | null, now: number): CcUsage | undefined {
+  if (!a || !b) return a ?? b ?? undefined;
+  const [newer, older] = b.fetched_at > a.fetched_at ? [b, a] : [a, b];
+  if (readsSession(newer) || !readsSession(older) || isWindowRolled(older.session, now)) return newer;
+  // Credits that read as available beside a spent window are the older reading's to tell.
+  return { ...newer, session: older.session, ...(older.session!.percent >= 100 ? { extra: older.extra } : {}) };
+}
+
 /** A window's utilization AS OF `now`: 0 once it has rolled, since a fresh
  * window starts empty. The one place display and decision logic agree on what
  * a stale snapshot still means. */
@@ -302,6 +319,31 @@ export function canCarrySessions(
   return !p.reserved_for && !p.access_refused_at && (!p.login_expired_at || (!!p.setup_token && p.setup_token.expires_at > now));
 }
 
+/** The first login saved on a machine whose sign-in would bring its sessions
+ *  back: dead with no live token behind it, on an account no profile there says
+ *  is spent or refused. Pool copies and logins kept for one job do not count.
+ *  While there is one the daemon keeps a signed-out machine off spent accounts
+ *  and the blocked banner offers the sign-in; both ask this, of every profile.
+ *  One model's own spent week does not count: the login still runs the others,
+ *  and the daemon cannot know which models the sessions stopped there run. */
+export function deadLoginWithRoom<
+  P extends {
+    email?: string;
+    usage?: CcUsage | null;
+    login_expired_at?: number | null;
+    access_refused_at?: number | null;
+    setup_token?: { expires_at: number } | null;
+    reserved_for?: string | null;
+    pool_share_id?: string;
+  },
+>(profiles: readonly P[], now: number): P | undefined {
+  const barred = (p: P) => !!p.access_refused_at || isUsageExhausted(p.usage, now);
+  const sameAccount = (a: P, b: P) => a === b || (!!a.email && a.email.trim().toLowerCase() === b.email?.trim().toLowerCase());
+  return profiles.find((p) =>
+    !p.pool_share_id && !p.reserved_for && !!p.login_expired_at && !(p.setup_token && p.setup_token.expires_at > now) &&
+    !profiles.some((q) => sameAccount(p, q) && barred(q)));
+}
+
 // ---------------------------------------------------------------------------
 // Explaining a recovery decision
 // ---------------------------------------------------------------------------
@@ -319,14 +361,22 @@ export function accountDisplayName(profiles: ReadonlyArray<{ name: string; email
   return p?.email || profileLabel(p?.name ?? key!.trim());
 }
 
+/** What a pooled copy's profile name starts with on every machine that holds one (accountPool.poolProfileName). */
+export const POOL_PROFILE_PREFIX = "pool-";
+
+/** Whether a profile name is a pooled copy's, which it still is once the copy left the machine and took its profile along. */
+export const isPoolProfileName = (name: string): boolean => name.startsWith(POOL_PROFILE_PREFIX);
+
 /** A profile's name as a person reads it: the daemon id without the
- * account-pool `pool-` prefix. Commands and keys keep the raw id. */
+ * account-pool prefix. Commands and keys keep the raw id. */
 export function profileLabel(name: string): string {
-  return name.replace(/^pool-/, "");
+  return isPoolProfileName(name) ? name.slice(POOL_PROFILE_PREFIX.length) : name;
 }
 
 /** The machine's `last_action` ("switch:<profile>", "manual", ...) as a phrase. */
 export function describeLastAction(lastAction: string, profiles: ReadonlyArray<{ name: string; email?: string | null }>): string {
+  if (lastAction.startsWith("codex_switch:")) return `switched Codex to ${lastAction.slice("codex_switch:".length)}`;
+  if (lastAction === "codex_continue") return "continued Codex sessions";
   return lastAction.startsWith("switch:")
     ? `switched to ${accountDisplayName(profiles, lastAction.slice("switch:".length))}`
     : lastAction;
@@ -350,9 +400,13 @@ export type RecoveryDecision = {
  * sessions it parked, and where the loop moved (or wants to move). The single
  * wording shared by the park card, the settings page and the CLI, so an
  * account change is never explained two different ways. Written in past tense
- * for what was done and future for what is proposed. */
-export function describeDecision(d: RecoveryDecision | undefined | null): string | null {
+ * for what was done and future for what is proposed. The accounts are named
+ * by their login address, so a text for anyone but the machine's owner passes
+ * `{ owner: false }`: it names no account and says the owner decides. */
+export function describeDecision(d: RecoveryDecision | undefined | null, opts: { owner?: boolean; provider?: "claude" | "codex" } = {}): string | null {
   if (!d) return null;
+  const owner = opts.owner !== false;
+  const active = owner ? d.from_email ?? "the active account" : "the active account";
   const sessions =
     d.parked_count && d.parked_count > 0
       ? `${d.parked_count} session${d.parked_count === 1 ? "" : "s"}`
@@ -360,19 +414,20 @@ export function describeDecision(d: RecoveryDecision | undefined | null): string
   // The cause, when the meters named a pegged window. Without one the honest
   // statement is just that the sessions parked — never invent a reason.
   const cause = d.pegged_window
-    ? `${d.pegged_window} hit its limit on ${d.from_email ?? "the active account"}`
-    : `${d.from_email ?? "the active account"} could not continue`;
-  const target = d.target_email ?? d.target_name?.replace(/^pool-/, "");
+    ? `${d.pegged_window} hit its limit on ${active}`
+    : `${active} could not continue`;
+  const target = owner ? d.target_email ?? d.target_name?.replace(/^pool-/, "") : undefined;
   const standing = d.target_percent != null ? ` (${Math.round(d.target_percent)}% used)` : "";
   switch (d.kind) {
     case "switch":
+      if (opts.provider === "codex") return `${cause}, parking ${sessions}. Codex switched to ${target ?? "another account"}${standing}.`;
       return `${cause}, parking ${sessions} — switched to ${target ?? "another account"}${standing} and continued them.`;
     case "propose":
-      return `${cause}, parking ${sessions}. Recommended: ${target ?? "another account"}${standing} — waiting for you to approve the switch.`;
+      return `${cause}, parking ${sessions}. Recommended: ${target ?? "another account"}${standing} — waiting for ${owner ? "you" : "the machine's owner"} to approve the switch.`;
     case "continue":
       // The machine's login had room: sessions that parked on it, or on
       // another account's token, continued there without moving the machine.
-      return `${sessions} parked — continued them on ${target ?? d.from_email ?? "the active account"}, which had room.`;
+      return `${sessions} parked — continued them on ${target ?? active}, which had room.`;
     case "exhausted":
       return `${cause}, parking ${sessions} — every saved account is spent, waiting for the earliest window to reset.`;
   }
@@ -452,7 +507,7 @@ export function describeLimitRecovery(r: LimitRecoveryFacts): string {
       : `On a limit: this machine asks before switching, and ${hop}${resetNote}.`;
   }
   if (r.recovery.auto_switch && best) {
-    return `On a limit: auto-switch hops to the freshest of ${hop} and continues parked sessions${resetNote}.`;
+    return `On a limit: auto-switch hops to the best of ${hop} and continues parked sessions${resetNote}.`;
   }
   if (r.recovery.auto_continue) {
     return `On a limit: sessions park and resume on their own when the window resets${resetNote}; ${hop}${
@@ -577,81 +632,6 @@ export function restartShareOfRemaining(
   // A spent window has no room to divide by; the honest answer is "all of it".
   if (remaining === 0) return Infinity;
   return reloadCostTokens(contextTokens) / remaining;
-}
-
-type ProposalDevice = {
-  online?: boolean;
-  is_remote?: boolean;
-  active_email?: string;
-  // Either spelling: the server row uses cc_*, the web roster uses the short names.
-  cc_recovery_ask?: boolean | null;
-  cc_auto_switch?: boolean | null;
-  cc_auto_continue?: boolean | null;
-  ask_first?: boolean | null;
-  auto_switch?: boolean | null;
-  auto_continue?: boolean | null;
-  profiles?: ReadonlyArray<{
-    name?: string;
-    email?: string;
-    usage?: CcUsage | null;
-    login_expired_at?: number | null;
-  }>;
-  auto_switch_state?: { last_decision?: RecoveryDecision | null } | null;
-};
-
-function recoveryFlagsOf(d: ProposalDevice): {
-  cc_recovery_ask?: boolean | null;
-  cc_auto_switch?: boolean | null;
-  cc_auto_continue?: boolean | null;
-} | null {
-  const ask = d.cc_recovery_ask ?? d.ask_first;
-  const auto = d.cc_auto_switch ?? d.auto_switch;
-  const cont = d.cc_auto_continue ?? d.auto_continue;
-  if (ask === undefined && auto === undefined && cont === undefined) return null;
-  return { cc_recovery_ask: ask, cc_auto_switch: auto, cc_auto_continue: cont };
-}
-
-/** The account switch a machine has recommended and is waiting on, if any.
- * Only an online primary machine can carry one out, so only those count; with
- * several, the newest ask wins. The one reading shared by the blocked sessions
- * banner and the per-session park card, so both surface the same question.
- *
- * A machine that is not in ask mode does not surface a stored ask: auto mode
- * switches on its own, and a proposal left over from an earlier setting would
- * ask for an approval that will never be the thing that happens.
- *
- * When `now` is passed and the device carries its profiles, the target is the
- * account a fresh ranking would pick, and the percent is that account's live
- * standing. The stored sentence is a snapshot; the meters move, and a frozen
- * "56% used" was still on screen after that account's week had pegged. */
-export function pendingProposal(
-  devices: ReadonlyArray<ProposalDevice> | undefined | null,
-  now?: number,
-): RecoveryDecision | null {
-  let newest: RecoveryDecision | null = null;
-  for (const d of devices ?? []) {
-    if (d.online === false || d.is_remote) continue;
-    const stored = d.auto_switch_state?.last_decision;
-    if (stored?.kind !== "propose") continue;
-    const flags = recoveryFlagsOf(d);
-    if (flags && recoveryModeOf(flags) !== "ask") continue;
-    let decision = stored;
-    if (now != null && d.profiles) {
-      const best = fallbackProfiles(d.profiles, d.active_email, now)[0];
-      // Nothing left to recommend: a spent or signed-out target is not an ask.
-      if (!best?.email) continue;
-      const pct = usageStanding(best.usage, now).percent;
-      decision = {
-        ...stored,
-        target_name: best.name ?? best.email,
-        target_email: best.email,
-        target_percent: pct ?? undefined,
-        from_email: stored.from_email ?? d.active_email,
-      };
-    }
-    if (!newest || decision.at > newest.at) newest = decision;
-  }
-  return newest;
 }
 
 // Which Claude account a launch runs on when the account it would land on is

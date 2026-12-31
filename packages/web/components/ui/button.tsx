@@ -9,7 +9,7 @@ import "./button.css"
 // THE button. Every action on the site is one of these: a filled face for
 // the one thing a surface is for (default, cyan, or an accent tone when the
 // action has a colour of its own: violet for calls, red for stop and delete,
-// green for approve, amber for triggers, orange for turning on something consequential, yellow for guests), outline or secondary beside it,
+// green for approve, amber for triggers, orange for turning on something consequential, yellow for guests, signal for the press that ends an alert), outline or secondary beside it,
 // ghost for the quiet rest. The faces are drawn in button.css; a call site
 // picks a variant and a size and never a fill, a text colour or a shadow.
 //
@@ -59,6 +59,7 @@ const buttonVariants = cva(
         amber: tone("amber"),
         orange: tone("orange"),
         yellow: tone("yellow"),
+        signal: tone("signal"),
       },
       // Modern: sm 28, md (default) 32, lg 36; icons square at those heights
       // with a 16px glyph; icon-xs (24) is the floor for anything pressable.

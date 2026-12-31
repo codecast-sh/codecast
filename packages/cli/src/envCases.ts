@@ -13,6 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "./proc.js";
+import { mayDelete } from "./workspace/recordHold.js";
 import { CASES_READ_TTL_MAX_S, caseChunks, caseSetVersion, parseCaseSet, type CaseSetFile, type CaseSetRead, type CaseSetSplit, type EnvCaseSetStanding } from "@codecast/shared/contracts/envCases";
 import { ENVS_REL_PATH, type EnvDeclaration } from "@codecast/shared/contracts/envs";
 import type { Post } from "./envCommand.js";
@@ -65,7 +66,7 @@ function sweepStale(now = Date.now()) {
   try { entries = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith(TMP_PREFIX)); } catch { return; }
   for (const n of entries) {
     const p = path.join(os.tmpdir(), n);
-    try { if (now - fs.statSync(p).mtimeMs > CASES_READ_TTL_MAX_S * 1000) fs.rmSync(p, { recursive: true, force: true }); } catch {}
+    try { if (now - fs.statSync(p).mtimeMs > CASES_READ_TTL_MAX_S * 1000 && mayDelete(p)) fs.rmSync(p, { recursive: true, force: true }); } catch {}
   }
 }
 

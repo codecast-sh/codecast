@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { pressFromSig, pressSig, pressWaiting, runThroughMessage, addToFlowsMessage } from "../flowMessages";
+import { isRunThroughPress, pressFromSig, pressSig, pressWaiting, runThroughMessage, addToFlowsMessage } from "../flowMessages";
 import { formatDecisionAnswer } from "@codecast/shared/contracts";
 
 // A Ship press is a message to the session; whether its run started, is still to come, or will not come is read from
@@ -69,6 +69,16 @@ describe("a Ship press", () => {
     const text = read([press(1), said("a", "word ".repeat(80), 2)])!.reply!.text;
     expect(text.length).toBeLessThanOrEqual(221);
     expect(text.endsWith("word…")).toBe(true);
+  });
+});
+
+describe("the change a press is for", () => {
+  test("is named in the command, and the message still reads as a press", () => {
+    const flow = { slug: "change", label: "Change" };
+    const named = runThroughMessage(flow, "chg-7");
+    expect(named).toContain("`cast flow run change --change chg-7 --title ");
+    expect(isRunThroughPress(named)).toBe(true);
+    for (const none of [runThroughMessage(flow), runThroughMessage(flow, null)]) expect(none).not.toContain("--change");
   });
 });
 

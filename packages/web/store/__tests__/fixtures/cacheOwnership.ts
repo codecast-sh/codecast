@@ -234,8 +234,10 @@ switch (scenario) {
     expect(hydrated).toBeNull();
     expect(owner).toBeNull();
     expect(outbox).toEqual([]);
-    expect(await diskRows()).toEqual({ sessions: 0, meta: 0, outbox: 0 });
-    // Purged leaving the account: the tombstone marks any later residue.
+    // Nobody here signed out: what the one owner had not sent is filed for
+    // their next sign-in, and everything else is gone.
+    expect(await diskRows()).toEqual({ sessions: 0, meta: 1, outbox: 0 });
+    // The stamp still marks any later residue.
     expect(purges()).toEqual(["another-owner"]);
     expect(await ownerStamp()).toBeNull();
     // Nobody is signed in: nothing may be written either.

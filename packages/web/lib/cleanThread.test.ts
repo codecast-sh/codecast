@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildCleanThread, cleanKeepsSystemRow, cleanMainLines } from "./cleanThread";
+import { buildCleanThread, canSetCleanChat, cleanKeepsSystemRow, cleanMainLines, sessionCleanChat } from "./cleanThread";
 import { formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import type { Message, TimelineItem, UserMessageKind } from "../components/conversation/types";
 
@@ -50,6 +50,16 @@ describe("buildCleanThread", () => {
     expect(rows.get("a1")!.header).toBe(true);
     expect(rows.get("a2")).toMatchObject({ text: "", header: false });
     expect(rows.get("a2")!.tools).toHaveLength(1);
+  });
+
+  test("a plan handed in for approval stays: its buttons are how the agent goes on", () => {
+    const rows = build([
+      row({ _id: "u1", role: "user", content: "plan it first" }),
+      row({ _id: "a1", role: "assistant", content: "", tool_calls: [{ id: "enter", name: "EnterPlanMode", input: "{}" }] }),
+      row({ _id: "a2", role: "assistant", content: "", tool_calls: [{ id: "exit", name: "ExitPlanMode", input: JSON.stringify({ plan: "# Ship it" }) }] }),
+    ]);
+    expect([...rows.keys()]).toEqual(["a2"]);
+    expect(rows.get("a2")!.tools.map((t) => t.name)).toEqual(["ExitPlanMode"]);
   });
 
   test("a trigger that lands after the person's answer starts its own exchange, so their answer still shows", () => {
@@ -130,5 +140,24 @@ describe("cleanMainLines", () => {
   test("while later pages are unloaded the count is unknown", () => {
     const items = [row({ _id: "a0", role: "assistant", content: "Done.", message_uuid: "fp" })];
     expect(lines(items, {}, false).fp.drawnSize).toBeNull();
+  });
+});
+
+describe("an ordinary session's clean chat", () => {
+  const session = { session_id: "a1b2c3d4-0000-0000-0000-000000000000", agent_type: "claude_code", clean_chat: true };
+
+  test("its owner reads it clean; anyone else reads the whole transcript", () => {
+    expect(sessionCleanChat(session, true)).toBe(true);
+    expect(sessionCleanChat(session, false)).toBe(false);
+    expect(sessionCleanChat({ ...session, clean_chat: undefined }, true)).toBe(false);
+    expect(sessionCleanChat(null, true)).toBe(false);
+  });
+
+  test("the switch is offered to the owner of an agent that can run cast say, and never on a standing agent's thread", () => {
+    expect(canSetCleanChat(session, true)).toBe(true);
+    expect(canSetCleanChat(session, false)).toBe(false);
+    expect(canSetCleanChat({ ...session, session_id: null }, true)).toBe(false);
+    expect(canSetCleanChat({ ...session, anchor_id: "anchors_1" }, true)).toBe(false);
+    expect(canSetCleanChat({ ...session, standing_role_id: "org_roles_1" }, true)).toBe(false);
   });
 });

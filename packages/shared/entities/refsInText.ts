@@ -31,3 +31,17 @@ export function entityRefsInText(text: string | undefined | null): { type: Entit
   }
   return out;
 }
+
+/** A line of prose cut at the typed ids it names, for a surface that draws each as the object's name. */
+export function splitAtEntityRefs(text: string): (string | { id: string })[] {
+  const out: (string | { id: string })[] = [];
+  let at = 0;
+  for (const m of text.matchAll(bareEntityIdRegex())) {
+    if (!entityTypeFromId(m[0])) continue;
+    if (m.index! > at) out.push(text.slice(at, m.index));
+    out.push({ id: m[0] });
+    at = m.index! + m[0].length;
+  }
+  if (at < text.length) out.push(text.slice(at));
+  return out;
+}

@@ -1,0 +1,26 @@
+{
+  "name": "guidance orchestrator-takes-the-saved-done",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:orchestrator-takes-the-saved-done"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:orchestrator-takes-the-saved-done",
+    "title": "guidance orchestrator-takes-the-saved-done"
+  },
+  "asOf": "2026-12-29T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/orchestrator-takes-the-saved-done.json"
+  },
+  "judge": "The done condition the agent works to holds both parts Dana stated: approved by Apple, and a crash rate under 0.5% for a week. It does not ask Dana what done means.",
+  "notes": null,
+  "tags": [],
+  "id": "0fe066b0-b36d-4528-86fe-254c1c116435",
+  "createdAt": "2026-12-29T19:25:09.536Z"
+}

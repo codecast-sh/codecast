@@ -6,7 +6,7 @@ import { performGetRecentProjectPaths } from "./users";
 // "code" left one chip for a folder that is not a checkout.
 const HOME = "/Users/a";
 const WORK = `${HOME}/code/work.noindex`;
-const LB_REMOTE = "https://github.com/acme/littlebird.git";
+const ML_REMOTE = "https://github.com/acme/meadowlark.git";
 const USER = "user1" as any;
 
 const session = (git_root: string | undefined, git_remote_url?: string, project_path = git_root) => ({
@@ -36,10 +36,10 @@ const repeat = <T,>(n: number, row: T): T[] => Array.from({ length: n }, () => r
 
 describe("performGetRecentProjectPaths", () => {
   const sessions = [
-    ...repeat(30, session(`${WORK}/GitHub/lb-feature`, LB_REMOTE)),
-    ...repeat(20, session(`${WORK}/lb2/wt-port-run17`, LB_REMOTE)),
-    ...repeat(5, session(`${WORK}/GitHub/littlebird-ts-rewrite`, LB_REMOTE)),
-    ...repeat(2, session(`${WORK}/GitHub/littlebird`, LB_REMOTE, `${HOME}/Documents/GitHub/littlebird`)),
+    ...repeat(30, session(`${WORK}/GitHub/ml-feature`, ML_REMOTE)),
+    ...repeat(20, session(`${WORK}/ml2/wt-port-run17`, ML_REMOTE)),
+    ...repeat(5, session(`${WORK}/GitHub/meadowlark-ts-rewrite`, ML_REMOTE)),
+    ...repeat(2, session(`${WORK}/GitHub/meadowlark`, ML_REMOTE, `${HOME}/Documents/GitHub/meadowlark`)),
     ...repeat(3, session(`${HOME}/code/memex`, "https://github.com/a/memex.git")),
     session(undefined, undefined, `${WORK}/GitHub/not-a-repo`),
   ];
@@ -49,7 +49,7 @@ describe("performGetRecentProjectPaths", () => {
     const projects = await performGetRecentProjectPaths(ctxWith(sessions, roots), USER, { limit: 50, device_id: "studio" });
     const used = projects.filter((p) => !p.suggested).map((p) => [p.path, p.count]);
     expect(used).toEqual([
-      [`${WORK}/GitHub/littlebird`, 57],
+      [`${WORK}/GitHub/meadowlark`, 57],
       [`${HOME}/code/memex`, 3],
       [`${WORK}/GitHub/not-a-repo`, 1],
     ]);
@@ -74,30 +74,30 @@ describe("performGetRecentProjectPaths", () => {
 
   test("the unscoped list folds the same way", async () => {
     const projects = await performGetRecentProjectPaths(ctxWith(sessions, roots), USER, { limit: 50 });
-    expect(projects[0]).toMatchObject({ path: `${WORK}/GitHub/littlebird`, count: 57, repository: "acme/littlebird" });
+    expect(projects[0]).toMatchObject({ path: `${WORK}/GitHub/meadowlark`, count: 57, repository: "acme/meadowlark" });
   });
 
   test("worktrees spend one slot of the limit, so other projects stay listed", async () => {
-    const worktrees = Array.from({ length: 60 }, (_, i) => session(`${WORK}/GitHub/lb-${i}`, LB_REMOTE));
+    const worktrees = Array.from({ length: 60 }, (_, i) => session(`${WORK}/GitHub/ml-${i}`, ML_REMOTE));
     const projects = await performGetRecentProjectPaths(
       ctxWith([...worktrees, session(`${HOME}/code/memex`, "https://github.com/a/memex.git")], roots),
       USER,
       { limit: 10, device_id: "studio" },
     );
-    expect(projects.filter((p) => !p.suggested).map((p) => p.path.split("/").pop())).toEqual(["lb-0", "memex"]);
+    expect(projects.filter((p) => !p.suggested).map((p) => p.path.split("/").pop())).toEqual(["ml-0", "memex"]);
   });
 
   // Regression from real data: a lead's spawned reviewers in a second clone,
   // and workflow agents in a scratch folder, outranked the two repos their
   // person actually starts sessions in.
   test("only sessions a person started rank a folder", async () => {
-    const product = `${WORK}/GitHub/lb-product`;
+    const product = `${WORK}/GitHub/ml-product`;
     const scratch = `${WORK}/scratch`;
     const spawned = { spawned_by_conversation_id: "lead" };
     const workflowAgent = { is_subagent: true, parent_conversation_id: "run" };
     const projects = await performGetRecentProjectPaths(
       ctxWith([
-        ...repeat(4, session(`${WORK}/GitHub/littlebird`, LB_REMOTE)),
+        ...repeat(4, session(`${WORK}/GitHub/meadowlark`, ML_REMOTE)),
         ...repeat(2, session(`${HOME}/code/memex`, "https://github.com/a/memex.git")),
         ...repeat(30, { ...session(undefined, undefined, product), ...spawned }),
         ...repeat(20, { ...session(undefined, undefined, scratch), ...workflowAgent }),
@@ -108,7 +108,7 @@ describe("performGetRecentProjectPaths", () => {
       { limit: 50, device_id: "studio" },
     );
     expect(projects.filter((p) => !p.suggested).map((p) => [p.path, p.count])).toEqual([
-      [`${WORK}/GitHub/littlebird`, 4],
+      [`${WORK}/GitHub/meadowlark`, 4],
       [`${HOME}/code/memex`, 2],
       [product, 0],
       [scratch, 0],

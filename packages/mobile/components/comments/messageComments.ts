@@ -2,6 +2,7 @@
 // starts one on a pressed block, and the send that carries the batch.
 import { useInboxStore, type OptimisticImage } from '@codecast/web/store/inboxStore';
 import { attachReviewToMessage, genCommentId, quotedImages } from '@codecast/web/lib/reviewActions';
+import { isPlanNote } from '@codecast/web/lib/planReview';
 import type { SheetItem } from '@/lib/popups';
 import { commentLabel, quotesWholeUnit, type CommentUnit } from '@/lib/messageComments';
 import { openCommentEditor } from './CommentEditor';
@@ -32,13 +33,16 @@ export function unitCommentItem(conversationId: string, messageId: string, unit:
 /**
  * The typed words with the batch's comments before them, and the pictures to
  * send: the composer's own, then each picture a comment is pinned on, which
- * its comments name by that attachment number. Takes the batch.
+ * its comments name by that attachment number. Takes the batch, except a
+ * plan's notes.
  */
 export function withComments(conversationId: string, typed: string, images: OptimisticImage[]): { text: string; images: OptimisticImage[] } {
   const quoted = quotedImages(conversationId);
   const text = attachReviewToMessage(conversationId, typed, {
     firstQuoted: quoted.length ? images.length + 1 : undefined,
     unmarked: true,
+    // A plan's notes go with its own Request changes, not with whatever is typed.
+    leave: isPlanNote,
   });
   return { text, images: [...images, ...quoted.map((q) => ({ media_type: 'image/png', storage_id: q.storageId }))] };
 }

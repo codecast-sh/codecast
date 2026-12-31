@@ -75,24 +75,27 @@ export function cwdFromTranscript(jsonlPath: string, slug = path.basename(path.d
   return launch ?? last;
 }
 
-/** Locate a session's JSONL + cwd on this machine by session id. */
-export function resolveLocalSession(sessionId: string): LocalSession {
-  if (!fs.existsSync(CLAUDE_PROJECTS)) {
+/** The newest of the session's transcripts here, and the folder it runs in. */
+export function resolveLocalSession(sessionId: string, projects = CLAUDE_PROJECTS): LocalSession {
+  if (!fs.existsSync(projects)) {
     throw new Error(`no ~/.claude/projects dir on this machine`);
   }
-  for (const slug of fs.readdirSync(CLAUDE_PROJECTS)) {
-    const candidate = path.join(CLAUDE_PROJECTS, slug, `${sessionId}.jsonl`);
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-      // Prefer the cwd recorded in the transcript — but only if it exists on
-      // THIS machine. A transcript that has been to a remote and back records
-      // that machine's paths too, and pushing from a nonexistent cwd fails as
-      // a baffling rsync lstat error. The slug is by construction where this
-      // machine placed the project, so it is the safe fallback.
-      const cwd = [cwdFromTranscript(candidate), slugToCwd(slug)]
-        .find((c): c is string => !!c && fs.existsSync(c));
-      if (!cwd) continue;
-      return { sessionId, cwd, jsonlPath: candidate, projectDir: path.join(CLAUDE_PROJECTS, slug) };
-    }
+  // A session that moved folders has a transcript under each (transcriptCopies.ts): the one written last is the session,
+  // even when only an older one names a folder that is still here.
+  const found = fs.readdirSync(projects)
+    .map((slug) => ({ slug, file: path.join(projects, slug, `${sessionId}.jsonl`) }))
+    .map((c) => ({ ...c, st: fs.statSync(c.file, { throwIfNoEntry: false }) }))
+    .filter((c) => c.st?.isFile())
+    .sort((a, b) => b.st!.mtimeMs - a.st!.mtimeMs);
+  for (const { slug, file } of found) {
+    // Prefer the cwd recorded in the transcript — but only if it exists on
+    // THIS machine. A transcript that has been to a remote and back records
+    // that machine's paths too, and pushing from a nonexistent cwd fails as
+    // a baffling rsync lstat error. The slug is by construction where this
+    // machine placed the project, so it is the safe fallback.
+    const cwd = [cwdFromTranscript(file), slugToCwd(slug)]
+      .find((c): c is string => !!c && fs.existsSync(c));
+    if (cwd) return { sessionId, cwd, jsonlPath: found[0].file, projectDir: path.dirname(found[0].file) };
   }
   throw new Error(`session ${sessionId} not found under ~/.claude/projects`);
 }

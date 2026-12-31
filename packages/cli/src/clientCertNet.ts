@@ -112,7 +112,8 @@ export function loadIdentity(entry: ClientCertEntry, origin: string): ClientIden
   } catch (err) {
     if (err instanceof ClientCertError) throw err;
     const code = (err as { code?: string })?.code;
-    const why = code === "ERR_MISSING_PASSPHRASE" ? "is encrypted and no passphrase is set" : code === "ERR_OSSL_BAD_DECRYPT" || /decrypt/i.test(String((err as Error)?.message)) ? "is not opened by the passphrase that is set" : "is not a readable private key";
+    // A wrong passphrase now and then decrypts to bytes that end like a key's, and then fails as an unreadable key.
+    const why = code === "ERR_MISSING_PASSPHRASE" ? "is encrypted and no passphrase is set" : code === "ERR_OSSL_BAD_DECRYPT" || /decrypt/i.test(String((err as Error)?.message)) || (passphrase !== undefined && /ENCRYPTED/.test(keyPem)) ? "is not opened by the passphrase that is set" : "is not a readable private key";
     throw new ClientCertError(`The client key for ${origin} ${why}. ${fix}`);
   }
   return { tls: { cert: certPem, key: keyPem, ...(passphrase !== undefined ? { passphrase } : {}) }, notAfter: new Date(x509.validTo), subject: x509.subject.replace(/\n/g, ", ") };

@@ -304,11 +304,19 @@ describe("performReparentSessionToDevice", () => {
       expect(a.from_device).toBeUndefined();
     });
 
-    test("falls back to email when a user has no display name", async () => {
+    test("falls back to email when a user has no display name and shares a team with the one who moves it", async () => {
       const db = fixtures();
+      db._tables.team_memberships = [JASON, ME].map((user_id, i) => ({ _id: `tm${i}`, team_id: "team1", user_id }));
       db._tables.users.find((u: any) => u._id === JASON).name = undefined;
       await performReparentSessionToDevice({ db }, ME as any, { session_id: "sess1", device_id: "mydev" });
       expect(argsOf(db).from_user).toBe("jason@x.ai");
+    });
+
+    test("names a nameless user with no shared team as the neutral word, never by address", async () => {
+      const db = fixtures();
+      db._tables.users.find((u: any) => u._id === JASON).name = undefined;
+      await performReparentSessionToDevice({ db }, ME as any, { session_id: "sess1", device_id: "mydev" });
+      expect(argsOf(db).from_user).toBe("Teammate");
     });
 
     test("an unknown source device omits the label rather than inventing one", async () => {
@@ -587,5 +595,42 @@ describe("a cross-account pull of a closed session", () => {
     await performReparentSessionToDevice({ db }, ME as any, { session_id: "sess1", device_id: "mydev" });
     expect(conv(db).inbox_dismissed_at).toBeUndefined();
     expect(commands(db).map((c: any) => c.command)).toContain("resume_session");
+  });
+});
+
+// A machine clones a repository by itself only when it is one the person works with (lib/ownRemote.ts).
+describe("the repository a moved session names", () => {
+  const THEIRS = "https://github.com/jason/tool.git";
+  const MINE = "git@github.com:me/app.git";
+  const own = async (over: Record<string, any>, rows: any[] = [], remote_url?: string) => {
+    const db = fixtures(over);
+    db._tables.conversations.push(...rows);
+    await performReparentSessionToDevice({ db }, ME as any, { session_id: "sess1", device_id: "mydev", ...(remote_url ? { remote_url } : {}) });
+    return JSON.parse(commands(db)[0].args).git_remote_own;
+  };
+
+  test("is mine when I began the session, or have begun one there, however the address is written", async () => {
+    expect(await own({ user_id: ME, git_remote_url: MINE })).toBe(true);
+    expect(await own({ git_remote_url: "https://github.com/me/app" }, [{ _id: "c2", session_id: "s2", user_id: ME, git_remote_url: MINE }])).toBe(true);
+    // Begun on a team machine, under that machine's account.
+    expect(await own({ git_remote_url: MINE }, [{ _id: "c2", session_id: "s2", user_id: STRANGER, author_user_id: ME, git_remote_url: MINE }])).toBe(true);
+  });
+
+  test("is not mine when it only came with a teammate's session, taken over or forked", async () => {
+    expect(await own({ git_remote_url: THEIRS })).toBe(false);
+    expect(await own({ user_id: ME, author_user_id: JASON, git_remote_url: THEIRS })).toBe(false);
+    const theirs = { _id: "c0", session_id: "s0", user_id: JASON, git_remote_url: THEIRS };
+    expect(await own({ user_id: ME, forked_from: "c0", git_remote_url: THEIRS }, [theirs])).toBe(false);
+    // A fork of that fork, and an agent switch of it.
+    const fork = { _id: "c1", session_id: "s1", user_id: ME, forked_from: "c0", git_remote_url: THEIRS };
+    expect(await own({ user_id: ME, forked_from: "c1", git_remote_url: THEIRS }, [theirs, fork])).toBe(false);
+    expect(await own({ user_id: ME, parent_message_uuid: "agent-switch", parent_conversation_id: "c1", git_remote_url: THEIRS }, [theirs, fork])).toBe(false);
+    // The session it was forked from is gone.
+    expect(await own({ user_id: ME, forked_from: "c9", git_remote_url: THEIRS })).toBe(false);
+  });
+
+  test("is mine when I name it myself, and a fork of my own session keeps it mine", async () => {
+    expect(await own({ git_remote_url: THEIRS }, [], THEIRS)).toBe(true);
+    expect(await own({ user_id: ME, forked_from: "c1", git_remote_url: MINE }, [{ _id: "c1", session_id: "s1", user_id: ME, git_remote_url: MINE }])).toBe(true);
   });
 });

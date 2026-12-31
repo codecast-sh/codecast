@@ -15,7 +15,7 @@ import { prFace, type PrFace } from "../lib/prStateGlyph";
 /**
  * The lifecycle of a `pr` or `commit` entity row, or null when there is nothing to say yet: a commit says only where it
  * stands in production, so it draws nothing until its reach is read, and nothing when no target deploys it. With
- * `reach: false` (a bare pill on a card) nothing reads deploys, and a merged pull request reads as landed.
+ * `reach: false` (a bare pill on a card) nothing reads deploys, and a merged pull request reads as on main.
  */
 export function useRefLifecycle(type: string | null | undefined, entity: any, { reach: readReach = true } = {}): Lifecycle | null {
   const isPr = type === "pr" && !!entity;
@@ -31,7 +31,7 @@ export function useRefLifecycle(type: string | null | undefined, entity: any, { 
         vehicle: { kind: "pr", number: entity.number, branch: entity.head_ref ?? null, title: entity.title ?? null },
         work: { uncommitted: 0, ahead: null, pushed: true, writers: [] },
         ...pullRequestFacts(entity),
-        ...(reachRef ? (row ? { reach } : { reach_pending: true }) : {}),
+        ...(reachRef ? (row ? { reach, reach_read: "read" as const } : { reach_read: "loading" as const }) : {}),
       };
       return changeLifecycle(facts);
     }

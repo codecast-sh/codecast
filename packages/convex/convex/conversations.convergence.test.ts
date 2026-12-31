@@ -250,6 +250,8 @@ describe("one row, every feeder", () => {
   const world = () => ({
     users: [{ _id: ME, name: "Me", email: "me@example.com" }, { _id: THEM, name: "Them", email: "them@example.com" }],
     messages: [],
+    // Both sit on one team: an address goes only to a reader the query proves shares a team with its owner.
+    team_memberships: [ME, THEM].map((u, i) => ({ _id: `team_memberships_${i}`, user_id: u, team_id: "teams_one", role: "member", joined_at: 1, visibility: "full" })),
     managed_sessions: [],
     session_decisions: [],
     conversations: [own, ownOwned, foreignOwned, seat].map((c) => ({ ...c })),

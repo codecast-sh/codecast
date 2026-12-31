@@ -54,6 +54,7 @@ import { spawnScoped } from "../../memoryScope.js";
 import { entryArgv } from "../../bunIsolation.js";
 import { launchdJobPlistXml, startLaunchdJob } from "../../launchdJob.js";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -72,7 +73,7 @@ import {
 import { eventMessage, RawJson, readEventFrame, readReplyFrame, replyId, replyMessage, TrafficMeter, UNRELAYED_EVENTS } from "./frames.js";
 import { TabDraw } from "./tabDraw.js";
 import { FrameSessions, type FrameOut, type FrameRoute } from "./frameSessions.js";
-import { COOKIE_READS, filterCookieReply, methodRefusal, needsScope, scopeRefusal, webHost } from "./guardrails.js";
+import { COOKIE_READS, filterCookieReply, hostFileRefusal, methodRefusal, needsScope, scopeRefusal, webHost } from "./guardrails.js";
 import { checkUrl, isInternalUrl, loadMachinePolicy, loadSitePolicy, type SitePolicy } from "../policy.js";
 import { AS_SENT, humanInput, humanInputEnabled } from "../humanInput.js";
 import { hashHostToken, matchHostClient, newHostClient, scopedSession, visibleSessions, type HostClients } from "./hostClients.js";
@@ -495,7 +496,9 @@ export const bridgeHostPlistXml = launchdJobPlistXml;
 /**
  * Respawn ourselves as the host, detached, writing to bridgeHostLogPath().
  * Under bun/node the entry script must be repeated; in the compiled binary
- * process.execPath IS the cast binary.
+ * process.execPath IS the cast binary. It runs in the home directory: the host
+ * serves every session on the machine, and one left in the worktree of the
+ * session that started it keeps `cast ws destroy` from removing that tree.
  */
 const respawnDetached: BridgeHostStarter = (state) => {
   const base = path.basename(process.execPath).toLowerCase();
@@ -505,7 +508,7 @@ const respawnDetached: BridgeHostStarter = (state) => {
   if (startLaunchdJob({ label: `sh.codecast.bridge-host.${state.port}`, argv: [command!, ...args], plistPath: path.join(browserHome(), "bridge-host.plist"), logPath: bridgeHostLogPath() })) return;
   const log = fs.openSync(bridgeHostLogPath(), "a", 0o600);
   try {
-    const child = spawnScoped("shared", command!, args, { detached: true, stdio: ["ignore", log, log] });
+    const child = spawnScoped("shared", command!, args, { detached: true, cwd: os.homedir(), stdio: ["ignore", log, log] });
     child.unref();
   } finally {
     fs.closeSync(log);
@@ -1733,7 +1736,7 @@ export async function startBridgeHost(opts: {
     if (typeof msg.id !== "number" || typeof msg.method !== "string") return;
     try {
       if (isWebAuthnMethod(msg.method)) throw new Error(WEBAUTHN_REFUSAL);
-      const refused = methodRefusal(msg.method, msg.params);
+      const refused = methodRefusal(msg.method, msg.params) ?? (client.host ? hostFileRefusal(msg.method, msg.params) : null);
       if (refused) throw new Error(refused);
       let result: unknown;
       if (msg.sessionId) {

@@ -41,6 +41,7 @@ function makeCtx(devices: any[], pendingCommands: any[] = []) {
       },
     }),
     get: async (id: string) => commandsById.get(id) ?? null,
+    normalizeId: () => null,
     insert: async (_table: string, doc: any) => {
       const id = `cmd_${inserted.length + 1}`;
       inserted.push({ id, doc });

@@ -1,19 +1,20 @@
 // The replay player's server half (external-data.md X5, "Playing a replay";
 // contracts/replayPlayer.ts): DOM chunks stored beside the stream, the
 // capability minted after an access check, and the manifest it opens.
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { gunzipSync, strFromU8 } from "fflate";
 import schema from "./schema";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import { parseReplayDomChunkKey, replayDomChunkKey } from "./lib/r2";
 import { mintReplayCap, openReplayCap, replayCapKey } from "./lib/replayCap";
-import { chunkObject, playerLink, playerManifestRow, playerTarget, saveDomSpans, saveImported, saveSummary } from "./replays";
+import { chunkObject, deferVendorRefresh, playerLink, playerManifestRow, playerTarget, saveDomSpans, saveImported, saveSummary } from "./replays";
 import { recordReplayChunk } from "./lib/replayWrites";
 import { chunkDomEvents, storeReplayDom } from "./lib/replayChunks";
 import { replayFrameAdmit, replayPlayerManifest, validateReplaySign } from "./replaysHttp";
 import { bump } from "./ipRateLimit";
-import { importVendorRecording } from "./sources/vendorReplay";
+import { sweep, sweepPage } from "./sources/replayRest";
+import { REST_STALLED_HOLD_MS, importVendorRecording } from "./sources/vendorReplay";
 import { REPLAY_DOM_LIMITS, REPLAY_FRAME_LIMITS, REPLAY_PLAYER_ORIGIN, parseReplayPlayerUrl } from "@codecast/shared/contracts/replayPlayer";
 import { REPLAY_LIMITS } from "@codecast/shared/contracts/replay";
 
@@ -258,6 +259,63 @@ describe("what an import records", () => {
     expect(saved[0].dom_chunk_keys).toBeUndefined();
     expect(puts.some((u) => u.includes("/dom/"))).toBe(false);
     expect(saved[0].whole).toBeUndefined();
+  });
+
+  /** The real rest sweep over two cut recordings whose re-reads their longer copies refuse, run once a minute for `minutes`: which ones it asked PostHog for, and the newer one's row. */
+  async function sweepRefused(minutes: number, realtime: boolean) {
+    withBucket();
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => new Response(null, { status: init?.method === "HEAD" ? 404 : 200 })) as any;
+    // Both were caught by an issue: that lane is walked from its newest every time, so only a hold lets the sweep past the first.
+    const cut = (id: string, days: number) => ({
+      _id: id, workspace: "team:t", source_id: "s1", short_id: id, provider: "posthog", external_id: id, started_at: NOW - days * 86_400_000, counts: { clicks: 0, errors: 0, failed_requests: 0 },
+      group_ids: ["g1"], chunk_keys: ["k"], created_at: 1, updated_at: 1, imported_at: 1, captured_ms: 600_000, duration_ms: 3_600_000,
+    });
+    const db = makeFakeDb(
+      {
+        event_sources: [{ _id: "s1", workspace: "team:t", owner_user_id: "u1", short_id: "src-1", provider: "posthog", name: "ph", promote: [], status: "active", created_at: 1, updated_at: 1 }],
+        replays: [cut("newer", 3), cut("older", 4)],
+      },
+      { indexes: schemaIndexes(schema as any) },
+    );
+    const asked: string[] = [];
+    const answers: Record<string, (args: any) => unknown> = {
+      "sources/replayRest:sweepTurn": () => true,
+      "sources/replayRest:sweepOn": () => null,
+      "sources/replayRest:sweepPage": (a) => h(sweepPage)({ db }, a),
+      "sources/replayRest:resume": () => ({ started: false }),
+      "sources/posthog:importForSource": (a) => {
+        asked.push(a.external_id);
+        const read = { events: [{ type: 4, timestamp: 1, data: { href: "https://x.test/" } }], truncated: true, ...(realtime ? { realtime: true } : {}) };
+        return importVendorRecording(ctx, { source_id: a.source_id, provider: "posthog", external_id: a.external_id }, async () => read, { rest: a.rest, force: a.force });
+      },
+      "replays:importedReplays": (a) => Object.fromEntries(a.external_ids.map((id: string) => [id, { replay_id: id, short_id: id, imported: true }])),
+      "replays:openImport": (a) => ({ replay_id: a.external_id, short_id: a.external_id }),
+      "replays:saveImported": () => ({ saved: false }),
+      "replays:deferVendorRefresh": (a) => h(deferVendorRefresh)({ db }, a),
+    };
+    const run = async (fn: any, args: any) => await answers[getFunctionName(fn)](args);
+    const ctx: any = { runQuery: run, runMutation: run, runAction: run };
+    try {
+      for (let i = 0; i < minutes; i++) {
+        setSystemTime(new Date(NOW + i * 60_000));
+        await h(sweep)(ctx, { source_id: "s1", gen: 1 });
+      }
+    } finally {
+      setSystemTime();
+    }
+    return { asked, newer: (await db.get("newer" as any)) as any };
+  }
+
+  test("a read the longer copy refused lets the sweep go on to the next recording, and is not made again for a week", async () => {
+    const { asked, newer } = await sweepRefused(24 * 60, false);
+    expect(asked).toEqual(["newer", "older"]);
+    expect([newer.vendor_refresh_why, newer.vendor_refresh_after - NOW]).toEqual(["failed", REST_STALLED_HOLD_MS]);
+  });
+
+  test("a recording PostHog is still writing is asked for again in ten minutes, and says it is being recorded", async () => {
+    const { asked, newer } = await sweepRefused(11, true);
+    expect(asked).toEqual(["newer", "older", "newer"]);
+    expect([newer.vendor_refresh_why, newer.vendor_refresh_after - NOW]).toEqual(["realtime", 20 * 60_000]);
   });
 });
 

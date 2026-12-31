@@ -12,7 +12,7 @@ const machines: GridMachine[] = [
   { device_id: "h2", label: "line-2", is_remote: true, line_host: true },
 ];
 const accounts = [
-  { device_id: "mac", profiles: [{ name: "claude", email: "claude@x.com" }, { name: "claude3", email: "claude3@x.com" }, { name: "solo", email: "solo@x.com" }, { name: "cam", email: "r.cameron.musgrave@gmail.com" }] },
+  { device_id: "mac", profiles: [{ name: "claude", email: "claude@x.com" }, { name: "claude3", email: "claude3@x.com" }, { name: "solo", email: "solo@x.com" }, { name: "extra", email: "refused@example.com", line_refused: true }] },
   { device_id: "mini", profiles: [{ name: "pool-claude3", email: "claude3@x.com", pool_share_id: "s3" }] },
   { device_id: "h1", profiles: [{ name: "pool-claude3", email: "claude3@x.com", pool_share_id: "t3" }] },
   { device_id: "h2", profiles: [] },
@@ -21,7 +21,7 @@ const pool: GridPoolRow[] = [
   { mine: true, team_id: null, email: "claude@x.com", device_ids: ["mac", "mini"], usage: usageAt(7) },
   { mine: true, team_id: null, email: "claude3@x.com", device_ids: ["mac", "mini"], usage: usageAt(100) },
   { mine: true, team_id: "T", email: "claude3@x.com", pools: ["line"], usage: usageAt(100) },
-  { mine: true, team_id: null, email: "r.cameron.musgrave@gmail.com", device_ids: null, usage: usageAt(5) },
+  { mine: true, team_id: null, email: "refused@example.com", line_refused: true, device_ids: null, usage: usageAt(5) },
 ];
 const grid = accountMachineGrid({ machines, accounts, pool, now: NOW });
 const row = (email: string) => grid.rows.find((r) => r.email === email)!;
@@ -54,15 +54,15 @@ test("each cell says why: own login, opened, kept off, line pool, refused, no to
   // A line pool account reaches the hosts through the team share, not the personal list.
   expect(states("claude3@x.com")).toEqual(["on", "own", "line"]);
   // The line hosts refuse this one whatever the pool says.
-  expect(states("r.cameron.musgrave@gmail.com")).toEqual(["arriving", "own", "refused"]);
-  expect(row("r.cameron.musgrave@gmail.com").cells[2].toggle).toBeNull();
+  expect(states("refused@example.com")).toEqual(["arriving", "own", "refused"]);
+  expect(row("refused@example.com").cells[2].toggle).toBeNull();
   // No setup-token, no personal row: it stays where it logged in.
   expect(row("solo@x.com").shareable).toBe(false);
   expect(states("solo@x.com")).toEqual(["local", "own", "local"]);
 });
 
 test("rows rank by room left", () => {
-  expect(grid.rows[0].email).toBe("r.cameron.musgrave@gmail.com");
+  expect(grid.rows[0].email).toBe("refused@example.com");
 });
 
 test("toggling writes the personal machine list, null once it reaches every machine", () => {

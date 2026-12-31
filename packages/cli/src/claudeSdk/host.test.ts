@@ -242,3 +242,38 @@ describe("claude sdk host as its own process", () => {
     expect(fs.existsSync(sdkHostPaths(spec.sessionId, world.hostDir).socket)).toBe(true);
   }, 240_000);
 });
+
+describe("launch-time privacy wrapper", () => {
+  test("a saved missing prefix heals and the current Mac wrapper runs", async () => {
+    const world = fakeWorld(["text"]);
+    worlds.push(world);
+    const marker = path.join(world.dir, "wrapper-ran");
+    const wrapper = path.join(world.dir, "cast");
+    fs.writeFileSync(wrapper, `#!/bin/sh\necho used > '${marker}'\nshift 2\nexec "$@"\n`, { mode: 0o755 });
+    const spec = world.spec({ resume: true, spawnPrefix: [path.join(world.dir, "removed", "cast"), "_disclaimed", "--"] });
+    const host = await runClaudeSdkHost({ spec, paths: sdkHostPaths(spec.sessionId, world.hostDir), platform: "darwin", castArgv: () => [wrapper], onExit: () => {}, log: () => {} });
+    stops.push(() => host.stop());
+    await host.session.ready;
+    expect(fs.readFileSync(marker, "utf8").trim()).toBe("used");
+  }, 30_000);
+
+  test.each(["claude", "grok"] as const)("wrapped %s startup stderr reaches the log and daemon client with secrets redacted", async (agent) => {
+    const world = fakeWorld([]);
+    worlds.push(world);
+    const wrapper = path.join(world.dir, "cast");
+    const secret = "opaque-test-credential-123456789";
+    fs.writeFileSync(wrapper, `#!/bin/sh\necho 'wrapper could not start' >&2\necho 'SERVICE_TOKEN=${secret}' >&2\necho 'credential value ${secret}' >&2\nexit 1\n`, { mode: 0o755 });
+    const spec = world.spec({ agent, env: { SERVICE_TOKEN: secret } });
+    const logs: string[] = [];
+    const host = await runClaudeSdkHost({ spec, paths: sdkHostPaths(spec.sessionId, world.hostDir), platform: "darwin", castArgv: () => [wrapper], log: (s) => logs.push(s), onExit: () => {} });
+    const client = new SdkHostClient(spec.sessionId, world.hostDir);
+    let reason = "";
+    client.on("gone", (s) => { reason = s; });
+    stops.push(async () => { client.close(); await host.stop(); });
+    await client.connect();
+    await until(() => reason, 15_000, "startup failure");
+    expect(logs.join("\n")).toContain("wrapper could not start");
+    expect(reason).toContain("wrapper could not start");
+    expect(logs.join("\n") + reason).not.toContain(secret);
+  }, 30_000);
+});

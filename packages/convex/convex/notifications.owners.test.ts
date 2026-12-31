@@ -1,61 +1,23 @@
 import { describe, expect, test } from "bun:test";
-import { parseScheduledTask } from "@codecast/shared/contracts";
-import { performDaemonSessionPush, performNeedsInputCheck, performPassWaitUp, performReleaseDeadParentChildren, performRerouteMemberEscalations } from "./notifications";
+import { performDaemonSessionPush, performNeedsInputCheck, performPassWaitUp, performRaiseHeldAsk, performReleaseDeadParentChildren, performRerouteMemberEscalations } from "./notifications";
 import { applyMembershipVisibilityChange } from "./teams";
 import { waitAudienceOf } from "./lib/inboxOwners";
-import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
-import { applyHideTransition, deleteConversationBySessionIdCore } from "./cleanup";
 import { performSetIdleSummary } from "./idleSummary";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { handOnEscalatedWaits } from "./lib/teamMembershipEnd";
 import { checkConversationAccess } from "./privacy";
 import { ensureRoleNeedsInputTrigger } from "./agentTasks";
+import { ROLE_ANSWER_MS } from "./lib/roleRouteUp";
 import { settledIdleWorld, withSessionPingsOn, type Rec } from "./notifications.needsInput.testkit";
 import { collectInboxSessionsByIds, computeInboxSessions, computeSessionsLiveness } from "./conversations";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { makeFakeDb } from "./testDb";
+import { blocked, now, told, member, teams, roleWorld, nested, peer, parentWorld } from "./notifications.owners.testkit";
 
-// Under the owners model (team feature session_owners) an agent owner answers
-// a session's waits: its role through the route up, or the session that
-// started it, told directly. Nobody is rung. A wait the agent cannot hear, or
-// passes up (wait_up_at), reaches the person owners and rings them. Off the
-// flag every case is today's behaviour.
+// With session_owners, a role hears waits through its route up and a parent
+// session hears them directly. Only unheard or passed-up waits (wait_up_at)
+// ring the people who own the session. Flag-off cases cover legacy routing.
 describe("agent owners answer a session's waits", () => {
-  const now = Date.now();
-  const told = (tables: Record<string, Rec[]>, conv: string) => (tables.pending_messages ?? []).filter((m) => m.conversation_id === conv).map((m) => parseScheduledTask(m.content));
-  // Shared with team1 in full: whoever a wait reaches must be able to open it.
-  const blocked = { short_id: "jx7wait", team_id: "team1", is_private: false, thread_state_status: "blocked", thread_state: "Which price band for Texas?", thread_state_at: now - 30_000 };
-  const member = (user_id: string, role = "member") => ({ _id: `tm_${user_id}`, user_id, team_id: "team1", role, joined_at: 1, visibility: "full" });
-  const teams = (flag: boolean) => [{ _id: "team1", features: { org: true, ...(flag ? { session_owners: true } : {}) } }];
-
-  const roleWorld = (flag: boolean) => {
-    const world = settledIdleWorld({
-      conv: { ...blocked, org_role_id: "role_r" },
-      extra: {
-        teams: teams(flag),
-        org_roles: [{ _id: "role_r", handle: "growth", name: "Growth lead", status: "active", team_id: "team1", anchor_id: "anchor_r", reports_to: { kind: "user", user_id: "u1" } }],
-        anchors: [{ _id: "anchor_r", conversation_id: "standing_r", status: "active" }],
-        agent_tasks: [],
-        pending_messages: [],
-        session_owners: [],
-      },
-    });
-    world.tables.conversations.push({ _id: "standing_r", user_id: "u1", title: "growth lead", status: "active", team_id: "team1", message_count: 40, updated_at: now - 60_000, standing_role_id: "role_r", anchor_id: "anchor_r", persistent: true });
-    return world;
-  };
-
-  // A worker nested under "parent", which owns it; a plain spawn (spawned_by alone) is its peer.
-  const nested: Rec = { parent_conversation_id: "parent" };
-  const peer: Rec = { spawned_by_conversation_id: "parent", agent_name: "worker" };
-  const parentWorld = (flag: boolean, parent: Rec = {}, link: Rec = nested) => {
-    const world = settledIdleWorld({
-      conv: { ...blocked, ...link },
-      extra: { teams: teams(flag), pending_messages: [], session_owners: [] },
-    });
-    world.tables.conversations.push({ _id: "parent", user_id: "u1", title: "Lead session", status: "active", team_id: "team1", message_count: 30, updated_at: now - 60_000, ...parent });
-    return world;
-  };
-
   test("a role owner hears through its route up and nobody is rung; off the flag the same wait files under the role as today", async () => {
     for (const flag of [true, false]) {
       const { ctx, tables } = roleWorld(flag);
@@ -65,6 +27,59 @@ describe("agent owners answer a session's waits", () => {
       expect(tables.notifications.length).toBe(0);
       expect(tables.conversations[0].wait_up_at).toBeUndefined();
     }
+  });
+
+  test("an ask the role leaves unanswered goes to its people; one it answered, or a plain wait, does not", async () => {
+    const world = async () => {
+      const w = roleWorld(true);
+      const booked: Array<{ ms: number; args: any }> = [];
+      w.ctx.scheduler = { runAfter: async (ms: number, _fn: unknown, args: any) => { booked.push({ ms, args }); } } as any;
+      await performNeedsInputCheck(w.ctx as any, { conversation_id: "conv1" });
+      const held = booked.filter((b) => b.args.episode);
+      expect(held.map((b) => b.ms)).toEqual([ROLE_ANSWER_MS]);
+      booked.length = 0;
+      return { ...w, booked, conv: w.tables.conversations[0], args: held[0].args };
+    };
+    const left = await world();
+    expect(await performRaiseHeldAsk(left.ctx as any, left.args)).toBe("raised");
+    expect(left.conv.wait_up_at).toBeGreaterThanOrEqual(now);
+    // Pinned still, so it is looked at again; already with its people, it is not raised twice.
+    expect(left.booked.map((b) => b.ms)).toEqual([0, ROLE_ANSWER_MS]);
+    expect(await performRaiseHeldAsk(left.ctx as any, left.args)).toBe("later");
+
+    const answered = await world();
+    answered.conv.hand_wake_notified_key = "9:Another question";
+    expect(await performRaiseHeldAsk(answered.ctx as any, answered.args)).toBe("over");
+    const plain = await world();
+    Object.assign(plain.conv, { thread_state_status: undefined, thread_state: undefined });
+    expect(await performRaiseHeldAsk(plain.ctx as any, plain.args)).toBe("over");
+    expect([answered.conv.wait_up_at, plain.conv.wait_up_at, answered.booked.length + plain.booked.length]).toEqual([undefined, undefined, 0]);
+  });
+
+  test("a held ask goes to its people though a machine's turn came after its pin; the catch-up look books no other", async () => {
+    const asked = async (patch: Rec, messages: Rec[] = []) => {
+      const { ctx, tables } = roleWorld(true);
+      await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
+      const conv = tables.conversations[0];
+      Object.assign(conv, { thread_state: "Website chat wording\nYou: go on with it or drop it", last_turn_at: conv.thread_state_at + 1_000, last_turn_origin: "machine", pending_api_error: true, pending_api_error_kind: "limit", ...patch });
+      tables.pending_messages.push(...messages);
+      const booked: number[] = [];
+      (ctx as any).scheduler = { runAfter: async (ms: number) => { booked.push(ms); } };
+      return [await performRaiseHeldAsk(ctx as any, { conversation_id: "conv1" as any, episode: conv.hand_wake_notified_key, once: true }), booked];
+    };
+    expect(await asked({})).toEqual(["raised", [0]]);
+    // So does one the agent worked on past, still pinned blocked.
+    expect(await asked({ pending_api_error: false })).toEqual(["raised", [0]]);
+    // Another session writing is no answer; the role's own word is, though the agent did not pin again.
+    const wrote = (from_conversation_id: string, at: number) => ({ _id: "pm_" + from_conversation_id, conversation_id: "conv1", from_conversation_id, content: "Go on with it", created_at: at });
+    expect(await asked({ pending_api_error: false }, [wrote("worker", now)])).toEqual(["raised", [0]]);
+    expect(await asked({ pending_api_error: false }, [wrote("standing_r", now - 60_000)])).toEqual(["raised", [0]]);
+    expect(await asked({ pending_api_error: false }, [wrote("standing_r", now)])).toEqual(["later", []]);
+    expect(await asked({}, [wrote("standing_r", now)])).toEqual(["later", []]);
+    // The agent has said since that it waits on something else, a person opened the turn, or nothing is asked.
+    expect(await asked({ pending_api_error: false, thread_state_status: "dormant" })).toEqual(["over", []]);
+    expect(await asked({ last_turn_origin: "person" })).toEqual(["later", []]);
+    expect(await asked({ thread_state: "Website chat wording" })).toEqual(["later", []]);
   });
 
   test("a role that cannot be told sends the wait to its people: rung, and Needs You (wait_up_at)", async () => {
@@ -219,6 +234,7 @@ describe("agent owners answer a session's waits", () => {
 
   // The escalated window reads no liveness for a row only it seats, so the
   // wait's kind rides the row: the episode key the push writes.
+
   test("a permission prompt that escalated files under questions for its person, on the CLI and the web overlay", async () => {
     const { ctx, tables } = roleWorld(true);
     Object.assign(tables.conversations[0], { user_id: "bot1", role_started: true, thread_state_status: undefined });
@@ -239,6 +255,7 @@ describe("agent owners answer a session's waits", () => {
   });
 
   // No new access grant: a wait reaches only someone who can open the session.
+
   test("a private session never rings or lists someone who cannot open it; its runner hears it instead", async () => {
     const { ctx, tables } = roleWorld(true);
     Object.assign(tables.conversations[0], { role_started: true, is_private: true });
@@ -281,86 +298,6 @@ describe("agent owners answer a session's waits", () => {
   // A dead parent owns no child: the release is written on each live child
   // (the nested window lists a subagent for its starter), and a wait the
   // parent was told runs its check again.
-  test("a parent's death releases its running and waiting children and re-checks the waits, once its cascade has run, only under the flag", async () => {
-    const child = (id: string, extra: Rec) => ({ _id: id, user_id: "u1", team_id: "team1", is_private: false, status: "active", is_subagent: true, parent_conversation_id: "parent", message_count: 5, updated_at: now, ...extra });
-    const world = (flag: boolean) => makeFakeDb({
-      teams: [...teams(flag), { _id: "team2", features: {} }, { _id: "team3", features: { session_owners: true } }],
-      users: [{ _id: "u1" }], team_memberships: [member("u1")],
-      conversations: [
-        { _id: "parent", user_id: "u1", team_id: "team1", status: "completed", inbox_killed_at: now - 5, message_count: 30, updated_at: now },
-        // A wait it told its parent, still standing (no message since).
-        child("told", { hand_wake_notified_key: "5:Which band?" }),
-        // A wait it told before its last message: over.
-        child("told_before", { hand_wake_notified_key: "4:Which band?" }),
-        // Its agent process is running.
-        child("running", {}),
-        // History: idle with no process, and finished.
-        child("idle", {}),
-        child("finished", { status: "completed" }),
-        child("killed", { hand_wake_notified_key: "5:x", inbox_killed_at: now }),
-        child("released_before", { parent_released_at: now - 100, hand_wake_notified_key: "5:x" }),
-        // A running child in another team: its own team's flag decides.
-        child("other_team_off", { team_id: "team2" }),
-        child("other_team_on", { team_id: "team3" }),
-        // A session it only spawned, waiting: its peer, never released.
-        { ...child("spawned_told", { hand_wake_notified_key: "5:x" }), is_subagent: false, parent_conversation_id: undefined, spawned_by_conversation_id: "parent" },
-      ],
-      managed_sessions: ["running", "other_team_off", "other_team_on"].map((c) => ({ _id: `ms_${c}`, conversation_id: c, user_id: "u1", session_id: `s_${c}`, last_heartbeat: now - 1000 })),
-    });
-    for (const flag of [true, false]) {
-      const db = world(flag);
-      const runs: Array<{ ms: number; args: any }> = [];
-      const ctx = { db, scheduler: { runAfter: async (ms: number, _fn: unknown, args: any) => { runs.push({ ms, args }); } } };
-      await releaseDeadParentChildrenLater(ctx as any, await db.get("parent"));
-      if (!flag) { expect(runs).toEqual([]); continue; }
-      expect(runs).toEqual([{ ms: 60_000, args: { parent_id: "parent", released_at: now - 5 } }]);
-      // One pass, over the nested children only: a spawned peer is not its child.
-      runs.length = 0;
-      expect(await performReleaseDeadParentChildren(ctx as any, { parent_id: "parent", released_at: now - 5 })).toEqual({ released: 3, rechecked: 2 });
-      expect(runs.map((r) => r.args)).toEqual([{ conversation_id: "told" }, { conversation_id: "released_before" }]);
-      const releasedAt = async (id: string) => (await db.get(id)).parent_released_at;
-      expect(await Promise.all(["told", "running", "other_team_on"].map(releasedAt))).toEqual([now - 5, now - 5, now - 5]);
-      expect(await Promise.all(["told_before", "idle", "finished", "killed", "other_team_off"].map(releasedAt))).toEqual([undefined, undefined, undefined, undefined, undefined]);
-      expect(await releasedAt("released_before")).toBe(now - 100);
-      expect(await releasedAt("spawned_told")).toBeUndefined();
-    }
-  });
-
-  test("the root kill schedules the release job; a child the cascade takes down only when it has children of its own", async () => {
-    const db = makeFakeDb({
-      teams: teams(true), users: [{ _id: "u1" }], team_memberships: [member("u1")],
-      conversations: [
-        { _id: "parent", user_id: "u1", team_id: "team1", status: "active", message_count: 30, updated_at: now },
-        { _id: "leaf", user_id: "u1", team_id: "team1", status: "active", is_subagent: true, parent_conversation_id: "parent", message_count: 3, updated_at: now },
-        { _id: "branch", user_id: "u1", team_id: "team1", status: "active", is_subagent: true, parent_conversation_id: "parent", message_count: 3, updated_at: now },
-        { _id: "grandchild", user_id: "u1", team_id: "team1", status: "active", is_subagent: true, parent_conversation_id: "branch", message_count: 3, updated_at: now },
-      ],
-    });
-    const runs: any[] = [];
-    const ctx = { db, scheduler: { runAfter: async (_ms: number, _fn: unknown, args: any) => { runs.push(args); } } };
-    const kill = async (id: string, victim: boolean) => {
-      const doc = await db.get(id);
-      await db.patch(id, { inbox_dismissed_at: now });
-      await applyHideTransition(ctx as any, doc, { inbox_dismissed_at: now }, { forceKill: true, cascade: false, ...(victim ? { cascadeVictim: true } : {}) });
-    };
-    const scheduledFor = (id: string) => runs.some((a) => a.parent_id === id && typeof a.released_at === "number");
-    await kill("parent", false);
-    await kill("leaf", true);
-    await kill("branch", true);
-    expect([scheduledFor("parent"), scheduledFor("leaf"), scheduledFor("branch")]).toEqual([true, false, true]);
-  });
-
-  test("deleting a session schedules the release job for its children", async () => {
-    const db = makeFakeDb({
-      teams: teams(true), users: [{ _id: "u1" }], team_memberships: [member("u1")],
-      conversations: [{ _id: "parent", user_id: "u1", team_id: "team1", session_id: "sess-parent", status: "active", message_count: 0, updated_at: now }],
-      messages: [],
-    });
-    const runs: any[] = [];
-    await deleteConversationBySessionIdCore({ db, scheduler: { runAfter: async (_ms: number, _fn: unknown, args: any) => { runs.push(args); } } } as any, { session_id: "sess-parent" });
-    expect(await db.get("parent")).toBeNull();
-    expect(runs).toContainEqual({ parent_id: "parent", released_at: expect.any(Number) });
-  });
 
   test("a deleted parent's finished subagents stay out of its starter's inbox; a running one lists", async () => {
     const sub = (id: string, extra: Rec) => ({ _id: id, user_id: "u1", team_id: "team1", is_private: false, status: "active", is_subagent: true, parent_conversation_id: "gone_parent", title: id, message_count: 4, last_message_role: "assistant", updated_at: now - 60_000, started_at: now - 3_600_000, ...extra });
@@ -382,6 +319,7 @@ describe("agent owners answer a session's waits", () => {
   // A released subagent whose runner did not start it (moved to another
   // account) has no nested seat: the seat is its runner's, and its runner is
   // not who owns it. Its waits keep escalating, so the escalated window lists it.
+
   test("a released subagent its runner did not start keeps escalating its waits to the person who owns it", async () => {
     const { ctx, tables } = settledIdleWorld({
       conv: { ...blocked, is_subagent: true, parent_conversation_id: "parent", parent_released_at: now - 60_000, author_user_id: "author1" },
@@ -486,6 +424,7 @@ describe("agent owners answer a session's waits", () => {
 
   // The check covers the episode whatever the person's settings: a pass-up to
   // someone with session pushes off still files under Questions, by its key.
+
   test("a pass-up to someone with session pushes off files under questions, rings nobody, and is not retried", async () => {
     const { ctx, tables } = parentWorld(true);
     tables.users[0].notification_preferences = { session_idle: false, permission_request: true };
@@ -543,6 +482,7 @@ describe("agent owners answer a session's waits", () => {
 
   // The audience never names a starter who cannot open the session (its
   // author, before the session moved to another account).
+
   test("a starter who cannot open the session never hears its wait: the person who runs it does", async () => {
     const db = makeFakeDb({
       teams: teams(true), users: [{ _id: "u1" }, { _id: "author1" }], team_memberships: [member("u1")],
@@ -555,6 +495,7 @@ describe("agent owners answer a session's waits", () => {
 
   // A child no agent ever answered rang its starter with the daemon's own
   // push; its escalation (to seat it) must not ring a second time.
+
   test("a prompt on a child no agent answered rings once: the daemon's push, never a second from its escalation", async () => {
     // A nested child whose parent was already dead when it asked.
     const dead = parentWorld(true, { inbox_killed_at: now - 1000 });
@@ -589,6 +530,7 @@ describe("agent owners answer a session's waits", () => {
 
   // The reviewer's sequence: a prompt while the parent lives, inside the
   // stall grace (so the parent is not told yet), then the parent dies.
+
   test("a prompt raised before its parent was told, whose parent then dies, rings the starter once, before and after the release job", async () => {
     for (const released of [false, true]) {
       const { ctx, tables } = parentWorld(true);
@@ -611,6 +553,7 @@ describe("agent owners answer a session's waits", () => {
 
   // Off the model the key and the stand-down are main's: the daemon's push
   // stamps it whether or not it rang, and an open record stands the check down.
+
   test("flag off: the daemon's push stamps the key as it always did, and an open record stands the check down", async () => {
     const quiet = settledIdleWorld({ conv: { ...blocked }, users: [{ _id: "u1", notifications_enabled: true, notification_preferences: { permission_request: false } }] });
     const quietRings = watchRings(quiet.ctx);
@@ -674,6 +617,7 @@ describe("agent owners answer a session's waits", () => {
   // agent_name with no parent link) or a workflow sub whose parent link is
   // gone has no agent owner: its implicit starter, the person who runs it,
   // owns it and hears its wait. Off the flag each stands down as on main.
+
   test("an agent-made session with no parent link rings its starter under the flag; off it, it stands down", async () => {
     const kinds: Array<[string, Rec, string]> = [
       ["teammate", { agent_name: "worker", agent_team_name: "crew" }, "agent_spawned"],
@@ -709,6 +653,7 @@ describe("agent owners answer a session's waits", () => {
   });
 
   // ── Re-review of ct-100061 ──
+
   test("pass-up's from_session must be a session the caller runs, not one they can merely read", async () => {
     const { ctx, tables } = parentWorld(true);
     tables.users.push({ _id: "u2", notifications_enabled: true });

@@ -19,10 +19,12 @@ const doc = [
   "}",
   "const handlers = { run: () => 0 };",
 ].join("\n");
-const state = EditorState.create({ doc, extensions: typescript });
+const created = EditorState.create({ doc, extensions: typescript });
 // A new state parses only within a small time budget, which a loaded machine
-// can run out of: read the whole tree before asking about it.
-if (!ensureSyntaxTree(state, doc.length, 10_000)) throw new Error("the test document did not parse");
+// can run out of. Finishing the parse leaves the tree this state already holds
+// as it was, so ask the state after it, which takes the finished tree.
+if (!ensureSyntaxTree(created, doc.length, 10_000)) throw new Error("the test document did not parse");
+const state = created.update({}).state;
 const at = (text: string) => doc.indexOf(text) + 1;
 
 it("the crumbs and the outline name a symbol with one kind", () => {

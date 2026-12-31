@@ -22,10 +22,11 @@
  * agent's finger the way it draws its browser cursor.
  */
 
-import type { FrameSource, FrameSourceHandlers, FrameSourceOptions, WatchAction, WatchEngine, WatchInput } from "../browser/watchSource.js";
+import type { FrameSource, FrameSourceHandlers, FrameSourceOptions, WatchAction, WatchEngine, SimButton, WatchInput } from "../browser/watchSource.js";
 import { WatchOpenError } from "../browser/watchSource.js";
 import * as fs from "node:fs";
-import * as os from "node:os";
+import { randomUUID } from "node:crypto";
+import { sweptTempDir } from "../tempFiles.js";
 import * as path from "node:path";
 import { heldBySession, readOrientation, readPool } from "./pool.js";
 import { startRecording, stopRecording } from "./record.js";
@@ -89,6 +90,8 @@ export function typeLines(text: string): string[] {
 
 const fmt = (n: number) => String(Math.round(n * 10) / 10);
 
+const BUTTONS: ReadonlySet<string> = new Set<SimButton>(["home", "lock", "side", "siri", "applepay"]);
+
 /** How long a pause ends a trackpad scroll and lifts its finger. */
 const WHEEL_SETTLE_MS = 140;
 
@@ -146,6 +149,7 @@ export class SimInputMapper {
         for (const l of typeLines(ev.text)) this.send(l);
         return;
       case "button":
+        if (!BUTTONS.has(ev.button)) return;
         this.endWheel();
         this.send(`button ${ev.button}`);
         return;
@@ -252,7 +256,7 @@ const realDeps: SimEngineDeps = {
   readAction: readSimAction,
   now: () => Date.now(),
   record: { start: startRecording, stop: stopRecording },
-  tempFile: (ext) => path.join(os.tmpdir(), `codecast-sim-${process.pid}-${Date.now()}.${ext}`),
+  tempFile: (ext) => path.join(sweptTempDir("sim"), `${randomUUID()}.${ext}`),
   takeFile(file) {
     try {
       return fs.readFileSync(file).toString("base64");

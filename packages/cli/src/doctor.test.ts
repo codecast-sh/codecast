@@ -220,6 +220,7 @@ describe("doctor tmux reap safety", () => {
       liveTmuxServerPid: async () => livePid,
       uid: () => 501,
       selfPid: 999,
+      onDefaultTmuxSocket: () => true,
       killProcessTree: (async targets => { killed.push(targets); return { terminated: 0, killed: 0 }; }) as typeof killProcessTree,
     });
     expect(killed).toEqual([]);
@@ -234,6 +235,7 @@ describe("doctor tmux reap safety", () => {
       liveTmuxServerPid: async () => 100,
       uid: () => undefined,
       selfPid: 999,
+      onDefaultTmuxSocket: () => true,
       killProcessTree: (async targets => { killed.push(targets); return { terminated: 0, killed: 0 }; }) as typeof killProcessTree,
     });
     expect(killed).toEqual([]);
@@ -250,6 +252,7 @@ describe("doctor tmux reap safety", () => {
       liveTmuxServerPid: async () => 100,
       uid: () => 501,
       selfPid: 201,
+      onDefaultTmuxSocket: () => true,
       killProcessTree: (async targets => { killed.push(targets); return { terminated: 0, killed: 0 }; }) as typeof killProcessTree,
     });
     expect(killed).toEqual([]);
@@ -268,10 +271,27 @@ describe("doctor tmux reap safety", () => {
       liveTmuxServerPid: async () => 100,
       uid: () => 501,
       selfPid: 999,
+      onDefaultTmuxSocket: () => true,
       killProcessTree: (async pids => { killed.push(pids); return { terminated: pids.length, killed: 0 }; }) as typeof killProcessTree,
     });
     expect(killed.map(rows => rows.map(r => r.pid))).toEqual([[201, 200]]);
     expect(cleanup).toEqual(["reaped stale tmux server(s) 200"]);
+  });
+
+  test("leaves a server alone that is not shown to have sat on the default socket", async () => {
+    const { checkDoctorTmuxServers } = await import("./doctor.js");
+    const { parseProcessTable } = await import("./processTable.js");
+    const killed: ProcRow[][] = [];
+    const result = await checkDoctorTmuxServers({ reapTmux: true }, [], {
+      snapshotProcessTable: () => parseProcessTable("100 1 501 tmux new-session\n200 1 501 tmux new-session\n201 200 501 node server.js"),
+      liveTmuxServerPid: async () => 100,
+      uid: () => 501,
+      selfPid: 999,
+      onDefaultTmuxSocket: () => false,
+      killProcessTree: (async targets => { killed.push(targets); return { terminated: 0, killed: 0 }; }) as typeof killProcessTree,
+    });
+    expect(killed).toEqual([]);
+    expect(result).toMatchObject({ ok: true, detail: "no safely reapable stale servers" });
   });
 
   test("never reaps the generation holding more agents than the live server", async () => {
@@ -284,6 +304,7 @@ describe("doctor tmux reap safety", () => {
       liveTmuxServerPid: async () => 100,
       uid: () => 501,
       selfPid: 999,
+      onDefaultTmuxSocket: () => true,
       killProcessTree: (async pids => { killed.push(pids); return { terminated: pids.length, killed: 0 }; }) as typeof killProcessTree,
     });
     expect(killed).toEqual([]);

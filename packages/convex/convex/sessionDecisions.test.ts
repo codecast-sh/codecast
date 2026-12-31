@@ -364,7 +364,7 @@ describe("the race", () => {
     expect(tables.session_decisions[0].status).toBe("pending");
     // The same person from a plain shell (no session) answers.
     const shell = await answerCore(ctx, { userId: HOST }, { decision_id: "sd-1", answer_index: 0 });
-    expect(shell.answered_by).toEqual({ kind: "user", id: HOST });
+    expect(shell.answered_by).toEqual({ kind: "user", id: HOST, by_token: true });
     // A stranger is refused outright.
     const { ctx: ctx2 } = seed();
     await askApproach(ctx2);
@@ -384,7 +384,7 @@ describe("the race", () => {
     expect(row.asked_user_ids.map(String)).not.toContain(MATE);
     expect(await userMayRead(ctx, MATE, row)).toBe(true);
     const r = await answerCore(ctx, { userId: MATE }, { decision_id: "sd-1", answer_index: 1 });
-    expect(r.answered_by).toEqual({ kind: "user", id: MATE });
+    expect(r.answered_by).toEqual({ kind: "user", id: MATE, by_token: true });
     const notes = (tables.notifications ?? []).filter((n: any) => n.type === "decision_answered_for_you");
     expect(notes.map((n: any) => String(n.recipient_user_id)).sort()).toEqual(row.asked_user_ids.map(String).sort());
     expect(notes[0].actor_user_id).toBe(MATE);
@@ -436,7 +436,7 @@ describe("the race", () => {
     await askApproach(ctx);
     const human = await answerCore(ctx, { userId: BOSS }, { decision_id: "sd-1", answer_index: 0 });
     expect(human.already_resolved).toBe(false);
-    expect(human.answered_by).toEqual({ kind: "user", id: BOSS });
+    expect(human.answered_by).toEqual({ kind: "user", id: BOSS, by_token: true });
     const role = await answerCore(ctx, { userId: HOST }, { decision_id: "sd-1", session_id: "sess-lead", answer_index: 1 });
     expect(role.error).toContain("already answered");
     expect(tables.session_decisions[0].answer_index).toBe(0);

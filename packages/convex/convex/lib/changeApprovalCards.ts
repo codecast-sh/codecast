@@ -18,6 +18,7 @@
 // A review that gave no mechanism answer is asked again, never carded. One card per judged diff and question, and at
 // most one open per pull request: a card whose diff or question no longer stands is withdrawn.
 // Approval cards count against no open-card cap: codecast has none per person (a role's caps.cards counts runs).
+import { publicPersonName } from "./personNaming";
 import type { Doc, Id } from "../_generated/dataModel";
 import { nextShortId } from "../counters";
 import { makePermanent } from "./accessKeys";
@@ -25,19 +26,20 @@ import { syncDecisionInbox } from "./decisionInbox";
 import { enqueuePendingMessage } from "../pendingMessages";
 import { resolveActorUserIdForTeam } from "../pull_requests";
 import { findConversationByAnyRef } from "../conversationSessionLookup";
-import { isCam } from "./changeApprovalRows";
+import { givenOn, isCam } from "./changeApprovalRows";
+import { changeLink, changeOfPullFor, changeOfRun, changeWords, readersOf } from "./changeNotice";
+import type { CodeChange } from "./codeChangeRead";
 import { isAuthorOnRow } from "./pullRequestAuthorFields";
 import { withdrawCore } from "../sessionDecisions";
 import { emitNotification } from "../notificationRouter";
 import { escalateIfWaitedOn } from "./cardWaiters";
-import { releaseCaptainOf } from "./releaseCaptain";
 
 export type CardReason = "judged" | "mechanism" | "review" | "unreadable" | "held";
 /** `also`: others asked the same card beside the holder (a workspace's admins, when no one person owns the area). */
 export type Person = { user_id: Id<"users"> | null; name: string; also?: Id<"users">[] };
 
 const firstName = (name: string | null | undefined) => String(name ?? "").trim().split(/\s+/)[0]?.toLowerCase() ?? "";
-const nameOfUser = (u: any): string => u?.name || u?.github_username || u?.email?.split("@")[0] || "a person";
+const nameOfUser = (u: any): string => (publicPersonName(u) ?? "a person");
 
 async function personOf(ctx: { db: any }, userId: Id<"users"> | string | null | undefined): Promise<Person | null> {
   // A user id read from a file may be no id at all here: get() would throw on it.
@@ -134,8 +136,12 @@ export async function cardPeople(ctx: { db: any }, a: {
   return { judged, mechanism, review: a.run ? mechanism : area, unreadable: area, held: runless };
 }
 
-/** The review's own words on the run's task, newest first, cut to fit a card. */
+/** The review's own words, newest first, cut to fit a card: what the change's reviews said, or for a run with no change, the review comments on its task. */
 async function reviewWords(ctx: { db: any }, run: any | null): Promise<string | null> {
+  if (run?.change_id) {
+    const notes: Doc<"change_notes">[] = await ctx.db.query("change_notes").withIndex("by_change", (q: any) => q.eq("change_id", run.change_id)).order("desc").take(30);
+    return notes.find((n) => n.kind === "review")?.text.slice(0, 1500) ?? null;
+  }
   if (!run?.task_id) return null;
   const rows: any[] = await ctx.db.query("task_comments").withIndex("by_task_created", (q: any) => q.eq("task_id", run.task_id)).order("desc").take(30);
   const review = rows.find((c) => c.comment_type === "review" && /^verdict\b/i.test(String(c.text ?? "").trim()))
@@ -147,19 +153,17 @@ async function reviewWords(ctx: { db: any }, run: any | null): Promise<string | 
 const OWN_SESSION_SCAN = 50;
 
 /**
- * The team's standing session that answers for its merges: the seat of the role holding the release authority (the
- * Release Captain), else the workspace's own anchor (no role). Never another role's seat, which does not review changes.
+ * The workspace's own anchor, a standing session with no role. Never a role's seat: no role answers for merges.
  */
 async function mergeAnchorOf(ctx: { db: any }, teamId: Id<"teams">): Promise<any | null> {
   const anchors: any[] = (await ctx.db.query("anchors").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).collect())
     .filter((a: any) => a.status === "active" && a.conversation_id);
-  const captain = await releaseCaptainOf(ctx, teamId);
-  return (captain && anchors.find((a) => String(a.org_role_id ?? "") === String(captain._id))) ?? anchors.find((a) => !a.org_role_id) ?? null;
+  return anchors.find((a) => !a.org_role_id) ?? null;
 }
 
 /**
- * Where the card is asked from: the run's own log, else the pull request's session, else the session answering for the
- * team's merges;
+ * Where the card is asked from: the run's own log, else the pull request's session, else the workspace's own
+ * anchor;
  * else its person's own agent, else their newest session. A card the author must not answer (`own`: a pull request no
  * run is behind, or its hold) is asked only from its person's own, never a session the author can read.
  */
@@ -271,16 +275,24 @@ export async function postApprovalCard(ctx: { db: any }, a: {
     // they can act on it.
     const change = changeName(a.repository, a.pr_number, a.head_sha);
     const entity = `${change.name}@${a.head_sha}`;
+    // Each opens the change that holds it, where its diff and its card are; GitHub when none they may read does.
+    const holds = new Map<string, CodeChange | null>();
     for (const id of asked) {
+      const own = await changeOfRun(ctx, a.run);
+      const held = a.pr_number !== undefined ? await changeOfPullFor(ctx, id, a.repository, a.pr_number) : own;
+      holds.set(String(id), held && (await readersOf(ctx, held, [id])).readers.length ? held : null);
       const notices: any[] = await ctx.db.query("notifications").withIndex("by_recipient_entity", (q: any) => q.eq("recipient_user_id", id).eq("entity_id", entity)).take(5);
       if (notices.some((n) => n.type === "card_waiting")) return null;
     }
-    await emitNotification(ctx as any, {
-      always: true,
-      event_type: "card_waiting", actor_name: "Codecast", entity_type: "code", entity_id: entity,
-      message: `${change.name} waits for your approval: ${WHY[a.reason]}`,
-      link: change.url, recipient_ids: asked,
-    });
+    for (const id of asked) {
+      const held = holds.get(String(id));
+      await emitNotification(ctx as any, {
+        always: true,
+        event_type: "card_waiting", actor_name: "Codecast", entity_type: "code", entity_id: entity,
+        message: `${held ? changeWords(held) : change.name} waits for your approval: ${WHY[a.reason]}`,
+        link: held ? changeLink(held) : change.url, recipient_ids: [id],
+      });
+    }
     return null;
   }
   const change = changeName(a.repository, a.pr_number, a.head_sha);
@@ -318,7 +330,7 @@ export async function postApprovalCard(ctx: { db: any }, a: {
     asked_user_ids: asked,
     addressed: true,
     hops: [],
-    ...(a.run?.task_id ? { task_id: a.run.task_id } : {}),
+    ...givenOn(a.run),
     ...(a.pr?.team_id ? { team_id: a.pr.team_id } : {}),
     approval: { repository: a.repository, ...(a.pr_number !== undefined ? { pr_number: a.pr_number } : { sha: a.head_sha }), judged_key: a.key, files: a.judged, ...(a.run ? { run_id: a.run._id } : {}), reason: a.reason, asked, ...(a.held ? { held: true } : {}) },
     approval_card: true,

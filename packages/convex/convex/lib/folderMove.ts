@@ -18,6 +18,7 @@
 // No function definitions here: sessionDecisions imports this module and this
 // module imports askCore from it, the same shape as lib/personWait.ts.
 
+import { personNameFor } from "./personNaming";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { formatFolderMovedNotice, isHostedAgentType, repositoryKeyOfRemote, titleLine } from "@codecast/shared/contracts";
@@ -28,6 +29,7 @@ import { isTeamOwnedConversation } from "./viewerTriage";
 import { enqueueKillAndResume } from "../conversations";
 import { enqueuePendingMessage } from "../pendingMessages";
 import { askCore, withdrawCore, type AnsweredBy } from "../sessionDecisions";
+import { carriedByAgent } from "./answerRoute";
 import type { Verdict } from "./decisionVerdict";
 
 // Every mutation has a scheduler; sessionDecisions types it optional for its pure tests.
@@ -198,7 +200,7 @@ const quotedTitle = (conv: Conv) => `"${(titleLine(conv.title) || "this session"
  *  roster can't name them (a second-party owner) falls back to the
  *  session's own people. */
 async function postCard(ctx: Ctx, conv: Conv, card: { question: string; options: Array<{ label: string; description: string }>; blocking: boolean; silent?: boolean; default_option?: number }): Promise<{ id: Id<"session_decisions">; short_id?: string }> {
-  const base = { session_id: conv.session_id, category: "access", ...card };
+  const base = { session_id: String(conv._id), category: "access", ...card };
   let asked = await askCore(ctx, { userId: conv.user_id }, { ...base, to: [String(conv.user_id)] });
   if (asked?.error && String(asked.error).startsWith("--to")) asked = await askCore(ctx, { userId: conv.user_id }, base);
   if (asked?.error) throw new Error(String(asked.error));
@@ -280,7 +282,7 @@ export async function moveToFolderCore(ctx: Ctx, conv: Conv, target: FolderTarge
   });
   await ctx.db.patch(conv._id, { folder_move: stamp(card.id, "widen", conv) });
   const owner = await ctx.db.get(conv.user_id);
-  return { moved: false, direction, dir: target.dir, workspace, card, waiting_on: owner?.name || owner?.email || "your person" };
+  return { moved: false, direction, dir: target.dir, workspace, card, waiting_on: owner ? personNameFor(owner, null) : "your person" };
 }
 
 /**
@@ -294,7 +296,7 @@ export async function settleFolderMoveCard(ctx: Ctx, row: DecisionRow, verdict: 
   const conv: Conv | null = await ctx.db.get(row.conversation_id);
   const fm = conv?.folder_move;
   if (!conv || !fm || String(fm.card_id) !== String(row._id)) return;
-  const byOwner = by.kind === "user" && !!by.signed_in && !by.via && String(by.user_id ?? "") === String(conv.user_id);
+  const byOwner = by.kind === "user" && !!by.signed_in && !carriedByAgent(by) && String(by.user_id ?? "") === String(conv.user_id);
   if (verdict.status === "answered" && !byOwner) return;
   await ctx.db.patch(conv._id, { folder_move: undefined });
   if (verdict.status !== "answered") return;

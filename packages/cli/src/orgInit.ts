@@ -17,6 +17,8 @@ export type OrgInitMode = "init" | "review";
 export interface OrgInitDeps {
   cliPost: (urlPath: string, body: Record<string, any>, opts?: { timeoutMs?: number; throwOnError?: boolean }) => Promise<any>;
   readWorkspace: (explicitTeam?: string) => Promise<{ kind: "team" | "personal"; [k: string]: any }>;
+  /** Where a write lands: stops, listing the choices, where a read would fall back to the active team. */
+  writeWorkspace: (explicitTeam?: string) => Promise<{ kind: "team" | "personal"; [k: string]: any }>;
   workspaceArgs: (ws: any) => { team_id?: string };
   workspaceLabel: (ws: any) => string;
   /** The web origin, for the `/org?proposal=op-N` link a proposal prints. */

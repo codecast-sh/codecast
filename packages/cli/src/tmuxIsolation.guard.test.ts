@@ -48,4 +48,15 @@ describe("the real-tmux suites run on a private tmux server", () => {
       `from packages/cli, where bunfig.toml lives.`,
     ).toBeTruthy();
   });
+
+  // The variable is the whole process's. A file that points it at a folder of its own and removes the folder leaves
+  // every later file's tmux on the machine's real server: tmux falls back to /tmp when the folder is gone.
+  test("a test file that moves the process off it keeps the old value to put back", () => {
+    const files = [...new Bun.Glob("**/*.test.ts").scanSync(import.meta.dir)];
+    const moved = files.filter((file) => {
+      const text = fs.readFileSync(path.join(import.meta.dir, file), "utf8");
+      return /process\.env\.TMUX_TMPDIR = /.test(text) && !/[=:] process\.env\.TMUX_TMPDIR[;,]/.test(text);
+    });
+    expect(moved.filter((file) => file !== path.basename(import.meta.path))).toEqual([]);
+  });
 });

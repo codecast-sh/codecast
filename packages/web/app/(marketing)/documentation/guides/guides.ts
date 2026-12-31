@@ -78,6 +78,13 @@ export const ALL_GUIDES: Guide[] = [
     category: "Recall",
   },
   {
+    slug: "stop-claude-code-deleting-sessions",
+    published: "2026-12-29",
+    title: "How to stop Claude Code deleting old sessions",
+    dek: "Claude Code deletes session transcripts after 30 days by default. Set cleanupPeriodDays in ~/.claude/settings.json to keep them longer, and see what to do about sessions that are already gone.",
+    category: "Recall",
+  },
+  {
     slug: "which-session-wrote-this-line",
     published: "2026-09-18",
     title: "See which agent session wrote a line",

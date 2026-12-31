@@ -18,6 +18,8 @@
 # (scripts/cli-release-codecast.ts).
 # Any other argument goes to that driver (--dry-run, --mac, --linux).
 set -euo pipefail
+# A connection to GitHub that dies is dropped within a minute: one with no such limit held a CLI release for 77 minutes (dp-9650).
+export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-$(git config core.sshCommand || echo ssh)} -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 RUNNER=${CLI_RELEASE_RUNNER:-github}
 if [[ "${1:-}" == "--runner" ]]; then RUNNER=$2; shift 2; fi
 REPO=codecast-sh/codecast
@@ -45,12 +47,20 @@ already_live() {
   git merge-base --is-ancestor "$CAST_DEPLOY_SHA" "$live_sha" 2>/dev/null
 }
 
+# Codecast CI's state on a commit, as its GitHub App posted it (anyone who can push can post a status, so only the
+# App's counts): success, failure, pending or error, or "none". "not triggered" ran no job, so it says nothing.
+codecast_state() {
+  gh api "repos/$REPO/commits/$1/statuses?per_page=100" 2>/dev/null \
+    | jq -r '[.[] | select(.context == "codecast/codecast-ci" and .creator.login == "codecast-sh[bot]")][0] | if . == null or ((.description // "") | startswith("not triggered")) then "none" else .state end' 2>/dev/null || true
+}
+
 green_source() {
   local green c
   live_release || live_sha=""
-  # A commit is green when CI's verify job passed on it, the verdict finalize
-  # waits for. A finished run carries it as its conclusion (selected here, not
-  # with `--status success`, which reads the first attempt and misses a rerun
+  # A commit is green as finalize judges it: codecast CI's pass or failure
+  # settles it, and without one GitHub's verify job does. A finished run
+  # carries it as its conclusion (selected here, not with
+  # `--status success`, which reads the first attempt and misses a rerun
   # that passed). A run can stay unfinished after verify passed, while the
   # advisory macOS job waits for a runner, so for those read verify itself.
   local runs id
@@ -63,7 +73,11 @@ green_source() {
   while read -r c; do
     # The live release holds this commit and every older one.
     if [[ -n "$live_sha" ]] && git merge-base --is-ancestor "$c" "$live_sha" 2>/dev/null; then return 1; fi
-    grep -qx "$c" <<<"$green" || continue
+    case "$(codecast_state "$c")" in
+      success) ;;
+      failure) continue ;;
+      *) grep -qx "$c" <<<"$green" || continue ;;
+    esac
     if [[ -n "${CAST_DEPLOY_SHA:-}" ]] && ! git merge-base --is-ancestor "$CAST_DEPLOY_SHA" "$c"; then return 1; fi
     echo "$c"
     return 0
@@ -72,7 +86,7 @@ green_source() {
 }
 
 if [[ "$RUNNER" == "codecast" ]]; then
-  git fetch --quiet origin main
+  git fetch --quiet origin main || { sleep 3; git fetch --quiet origin main; } # another fetch may hold the ref
   if already_live; then
     echo "CLI $live_version (${live_sha:0:10}) already carries ${CAST_DEPLOY_SHA:0:10}: no new release cut"
     cast ship mark --surface cli --sha "$live_sha" --version "$live_version" --deploy "$CAST_DEPLOY_ID"
@@ -90,7 +104,7 @@ while :; do
     busy+="$(gh run list -R "$REPO" --workflow "$wf" -L 5 --json status,databaseId -q '.[] | select(.status != "completed") | "\(.databaseId) "')"
   done
   if [[ -z "$busy" ]]; then
-    git fetch --quiet origin main
+    git fetch --quiet origin main || { sleep 3; git fetch --quiet origin main; } # another fetch may hold the ref
     if already_live; then
       echo "CLI $live_version (${live_sha:0:10}) already carries ${CAST_DEPLOY_SHA:0:10}: no new release cut"
       cast ship mark --surface cli --sha "$live_sha" --version "$live_version" --deploy "$CAST_DEPLOY_ID"

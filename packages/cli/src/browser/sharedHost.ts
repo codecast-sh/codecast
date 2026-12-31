@@ -20,6 +20,7 @@ import { DAEMON_WANTED_FILE } from "../systemdDaemonUnit.js";
 import { isLinuxUserName } from "@codecast/shared/contracts/teamHosts";
 import { hostGitScript, knownHostLinesFor } from "../cloud/hostGit.js";
 import { deviceKeyComment } from "../gitIdentity.js";
+import { PORT_BLOCK_EVERYONE, portBlocksStep } from "../portBlock.js";
 
 export { isLinuxUserName };
 
@@ -229,6 +230,7 @@ for l in /usr/local/bin/*; do
 done
 ${bashrcPathScript()}
 ${claudeFirstRunScript()}
+${portBlocksStep(PORT_BLOCK_EVERYONE)}
 echo SHARED-HOST-OK`;
 }
 
@@ -294,6 +296,7 @@ ${accountStep(user, opts.owner)}
 sudo usermod -U -e '' ${user} 2>/dev/null || true
 sudo install -d -m 700 -o ${user} -g ${user} /home/${user}/.codecast
 ${keys}
+${portBlocksStep(user)}
 echo ADD-USER-ROOT-OK`;
 }
 
@@ -365,7 +368,7 @@ echo ADD-USER-SELF-OK`;
  * which covers a member who became ready some other way; that run keeps an
  * identity the person set themselves (keepExistingIdentity).
  */
-export function memberGitScript(user: string, identity: { name?: string; email?: string }, opts: { keepExistingIdentity?: boolean } = {}): string {
+export function memberGitScript(user: string, identity: { name?: string; email?: string }, opts: { keepExistingIdentity?: boolean; replaceEmail?: string } = {}): string {
   if (!isLinuxUserName(user)) throw new Error(`not a Linux user name: ${user}`);
   const git = hostGitScript({
     knownHostLines: knownHostLinesFor("github.com").lines,
@@ -375,6 +378,7 @@ export function memberGitScript(user: string, identity: { name?: string; email?:
     identitiesOnly: false,
     keepDefaultKeys: true,
     keepExistingIdentity: opts.keepExistingIdentity === true,
+    replaceEmail: opts.replaceEmail,
   });
   // hostGitScript cuts its own stdin (exec </dev/null), so it cannot be read
   // from stdin as the rest of a script: it runs as one \`bash -c\` argument.

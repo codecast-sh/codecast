@@ -176,6 +176,8 @@ export interface LspServerInfo {
   command?: string;
   /** How to install it when missing (shown in Settings > Editor). */
   install_hint?: string;
+  /** Why it cannot start here, when that is something other than not being installed. */
+  reason?: string;
   /** Running instances for this vault. */
   running?: boolean;
 }

@@ -13,13 +13,17 @@ repository.
 A snapshot is a dangling git commit of the checkout's working tree
 (`packages/cli/src/treeSnapshot.ts`), built like the older sweep snapshot
 (`wipSnapshot.ts`): `.gitignore` applies, so a secret git ignores never enters
-one; the real index, HEAD and branch are untouched. Two things are new.
+one, and a file named like a credential goes as its commit has it, or not at all
+(`snapshotFiles.ts`, one rule for every route a snapshot takes); the real index, HEAD and branch are untouched. Two things are new.
 
 - **It chains.** First parent is HEAD, so every reader that expects
   `snapshot^` to be the base commit keeps working (restore, fast forward,
   `cast ws acquire --start-point`). Second parent is the previous snapshot of
   the same checkout, so pushing the chain tip to the hidden ref
   `refs/codecast/wip/<conversation>` publishes the whole history behind it.
+  Nothing is pushed unless the remote asks a stranger to sign in
+  (`remoteReaders.ts`): with a public repository, or one that gives no clear
+  answer, the chain stays on the machine.
   Trailers carry the branch, the chain depth and the time taken. The chain
   restarts every 400 snapshots so an abandoned tail becomes unreachable and
   git's own gc reclaims it.

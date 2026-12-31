@@ -6,6 +6,7 @@
 import { collectClaudeProviderProfileDirs } from "./claudeProfileInventory.js";
 import { GATEWAY_PROVIDERS, classifyGateway, isGatewayProvider, readProfileBaseUrl, type GatewayProvider } from "./gatewayProfile.js";
 import { promptHiddenSecret } from "./hiddenSecret.js";
+import { limitsGuidanceTip } from "./limitsTip.js";
 import { isUsageKey, listUsageKeys, removeUsageKey, setUsageKey } from "./usageKeys.js";
 
 /** A refusal with a message safe to print: it never holds a key. */
@@ -16,12 +17,15 @@ export interface KeyCliDeps {
   /** A secret from the hidden prompt, or the first line of piped stdin. */
   readKey: (prompt: string) => Promise<string>;
   log: (line: string) => void;
+  /** The one-line offer of the limits guidance, or null (limitsTip.ts). */
+  tip?: () => string | null;
 }
 
 export const defaultKeyCliDeps: KeyCliDeps = {
   profiles: async () => (await collectClaudeProviderProfileDirs()).map((p) => ({ id: p.profile.id, dir: p.dir })),
   readKey: (prompt) => promptHiddenSecret(prompt),
   log: (line) => console.log(line),
+  tip: () => limitsGuidanceTip(),
 };
 
 export async function runKeySet(profile: string, opts: { provider?: string }, deps: KeyCliDeps): Promise<void> {
@@ -42,6 +46,8 @@ export async function runKeySet(profile: string, opts: { provider?: string }, de
   if (!isUsageKey(key)) throw new UsageKeyError("that does not look like a key (printable characters, no spaces, 8 to 512 long)");
   setUsageKey(profile, provider, key);
   deps.log(`Saved the ${provider} usage key for ${profile}. The daemon reads it on its next poll (every few minutes).`);
+  const tip = deps.tip?.();
+  if (tip) deps.log(tip);
 }
 
 export async function runKeyRm(profile: string, deps: KeyCliDeps): Promise<void> {

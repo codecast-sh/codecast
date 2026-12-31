@@ -18,15 +18,17 @@ import { computeOrgRoles, requireWorkspaceCaller } from "./org";
 import { roleCardOf } from "./lib/roleRouteUp";
 import { sessionWork } from "./lib/orgOwnership";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { activeTeamMembershipFor } from "./lib/access";
-import { personName } from "./lib/sessionTell";
+import { accessJudgeFor, activeTeamMembershipFor, canAccessConversation } from "./lib/access";
+import { namerFor } from "./lib/personNaming";
 import { computeProjectContext, sessionProject } from "./projectContext";
 import { teamHasFeature } from "./lib/teamFeatureGuard";
 import { teamRooms } from "./chatAccess";
 import { prioritiesOn } from "./lib/priorityPassSchedule";
 import { resolveTeamForPath, type DirectoryMapping } from "./privacy";
 import { prioritiesContextFor } from "./lib/prioritiesContext";
+import { talkContextOf } from "./lib/cleanChat";
 import { priorityOfOwnSession } from "./lib/prioritySessionRow";
+import { settledTitle } from "./assistant/backfills";
 
 type Ref = OrgWhere["work"]["task"];
 
@@ -70,10 +72,14 @@ export async function computeOrgWhere(ctx: { db: any }, userId: Id<"users">, tea
   const project_context = await computeProjectContext(ctx, userId, project, conv);
   const byId = new Map(roles.map((r) => [String(r._id), r]));
 
-  const [task, plan]: any[] = await Promise.all([
-    conv?.active_task_id ? ctx.db.get(conv.active_task_id) : null,
-    work.plan_id ? ctx.db.get(work.plan_id as any) : null,
-  ]);
+  // The session may be bound to work its person can no longer open, and started by a session never shared with them:
+  // each is named only when they may open it.
+  const mayRead = await accessJudgeFor(ctx, userId);
+  const readable = async (table: "tasks" | "plans", id: any) => {
+    const row: any = id ? await ctx.db.get(id) : null;
+    return row && (await mayRead(table, row)) ? row : null;
+  };
+  const [task, plan]: any[] = await Promise.all([readable("tasks", conv?.active_task_id), readable("plans", work.plan_id)]);
 
   let how: OrgSeatHow = "none";
   let seatRoles: any[] = [];
@@ -90,7 +96,7 @@ export async function computeOrgWhere(ctx: { db: any }, userId: Id<"users">, tea
 
   const reportsToName = async (to: any): Promise<string> => {
     if (to?.kind === "role") { const r = byId.get(String(to.role_id)); return r ? `@${r.handle}` : ""; }
-    if (to?.kind === "user") return personName(await ctx.db.get(to.user_id));
+    if (to?.kind === "user") return namerFor(ctx, userId).name(await ctx.db.get(to.user_id));
     return "";
   };
   // Everyone a role reports to, all equal (org-people.md P3), in one name.
@@ -109,7 +115,8 @@ export async function computeOrgWhere(ctx: { db: any }, userId: Id<"users">, tea
     }
   }
 
-  const lead: any = conv?.parent_conversation_id ? await ctx.db.get(conv.parent_conversation_id) : null;
+  const parent: any = conv?.parent_conversation_id ? await ctx.db.get(conv.parent_conversation_id) : null;
+  const lead: any = parent && (await canAccessConversation(ctx, userId, parent)) ? parent : null;
   const person: any = conv ? await ctx.db.get(conv.owner_user_id ?? conv.user_id) : null;
   const ref = (row: any): Ref => (row ? { short_id: row.short_id ?? null, title: row.title ?? "" } : null);
   const seatIds = new Set(seatRoles.map((r) => String(r._id)));
@@ -117,15 +124,18 @@ export async function computeOrgWhere(ctx: { db: any }, userId: Id<"users">, tea
   // Where the session's `cast priorities create` writes (its team, as `cast task create` files), else the workspace asked about.
   const filesIn = conv ? conv.team_id : teamId;
   const priorities = await prioritiesOn(ctx, filesIn ? `team:${filesIn}` : `user:${conv?.user_id ?? userId}`);
-  if (!roles.length && !project_context && !chat && !priorities) return null;
+  const talk_context = await talkContextOf(ctx, conv);
+  if (!roles.length && !project_context && !chat && !priorities && !talk_context) return null;
   // The <priorities> text, built for the session's owner (the caller when there is no session), never anyone else.
   const owner: Id<"users"> = conv ? (conv.owner_user_id ?? conv.user_id) : userId;
   const context = priorities ? await prioritiesContextFor(ctx, userId, owner, filesIn ? `team:${filesIn}` : `user:${owner}`) : null;
 
   return {
     workspace: org.workspace,
+    ...(talk_context ? { talk_context } : {}),
+    // Agents read this as instructions: a brief's cut opening ("call neither X nor Y", its end lost) forbade more than the brief did.
     session: conv
-      ? { short_id: conv.short_id ?? null, title: conv.title ?? null, person: person ? personName(person) : null, lead: lead ? { short_id: lead.short_id ?? null, title: lead.title ?? null } : null }
+      ? { short_id: conv.short_id ?? null, title: settledTitle(conv), person: person ? await namerFor(ctx, userId).name(person) : null, lead: lead ? { short_id: lead.short_id ?? null, title: settledTitle(lead) } : null }
       : null,
     work: { task: ref(task), plan: ref(plan), project: ref(project) },
     seat: { how, handles: seatRoles.map((r) => r.handle) },

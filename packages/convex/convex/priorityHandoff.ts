@@ -5,9 +5,9 @@
 // row's triage), and each open task assigned to the passer is assigned to the
 // teammate. A teammate's own Start on it, a role's session, a session the
 // teammate cannot read (a private one) and a task someone else holds stay
-// where they are. Its own session runs as its owner, so it
-// ends and the teammate's starts (prioritySessions endSessionForPass,
-// passedSession); its corrections and notes go with it. The teammate is told
+// where they are. Its orchestrator runs as its owner, so it
+// ends (prioritySessions endSessionForPass), and the teammate starts one of
+// their own if they want it, told by a note (notePassed); its corrections and notes go with it. The teammate is told
 // once, not once per session and task, by a notice that opens the priority.
 
 import { v } from "convex/values";
@@ -20,13 +20,13 @@ import { parseWorkspaceKey } from "./lib/accessKeys";
 import { activeGroup } from "./lib/priorityGroup";
 import { linkedTasks } from "./lib/priorityLinks";
 import { teamRoster } from "./lib/mentionResolve";
-import { personName } from "./lib/sessionTell";
+import { personNamer } from "./lib/personNaming";
 import { emitNotification } from "./notificationRouter";
 import { listSessionOwnerIds, listSessionTeamOwnerIds } from "./sessionOwners";
 import { performReparentSession } from "./sessionOwnership";
 import { checkConversationAccess } from "./privacy";
 import { handTask, resolveAssigneeToUserId } from "./tasks";
-import { endSessionForPass, passedSession } from "./prioritySessions";
+import { endSessionForPass, notePassed } from "./prioritySessions";
 import { type Ctx, type Priority, type Result, echo, owned } from "./priorityRead";
 
 const self = (internal as any).priorityHandoff;
@@ -44,11 +44,12 @@ async function takerFor(ctx: Ctx, viewer: Id<"users">, p: Priority, to: string):
   if (ws?.type !== "team") return { error: `${p.short_id} is in your personal workspace; only a team's priority can go to a teammate` };
   const id = ctx.db.normalizeId("users", to);
   const user: Doc<"users"> | null = id ? await ctx.db.get(id) : null;
+  const namer = personNamer(ctx, viewer);
   if (!user) return { error: "nobody to pass it to" };
   if (String(user._id) === String(viewer)) return { error: `${p.short_id} is already yours` };
-  if (user.is_bot) return { error: `${personName(user)} is an agent account; a priority goes to a person` };
+  if (user.is_bot) return { error: `${await namer.name(user)} is an agent account; a priority goes to a person` };
   const member = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", user._id).eq("team_id", ws.teamId)).first();
-  if (!member) return { error: `${personName(user)} is not on ${p.short_id}'s team` };
+  if (!member) return { error: `${await namer.name(user)} is not on ${p.short_id}'s team` };
   return user;
 }
 
@@ -60,9 +61,10 @@ export async function takersOf(ctx: Ctx, viewer: Id<"users">, shortId: string): 
   if ("error" in p) return null;
   const ws = parseWorkspaceKey(p.workspace);
   if (ws?.type !== "team") return { _id: p.short_id, people: [] };
-  const people = (await teamRoster(ctx, ws.teamId))
+  const namer = personNamer(ctx, viewer);
+  const people = (await Promise.all((await teamRoster(ctx, ws.teamId))
     .filter((u) => !u.is_bot && String(u._id) !== String(viewer))
-    .map((u) => ({ _id: String(u._id), name: personName(u), image: u.image ?? u.github_avatar_url ?? null }))
+    .map(async (u) => ({ _id: String(u._id), name: await namer.name(u), image: u.image ?? u.github_avatar_url ?? null }))))
     .sort((a, b) => a.name.localeCompare(b.name));
   return { _id: p.short_id, people };
 }
@@ -100,7 +102,7 @@ export async function doPass(ctx: Ctx & { scheduler: any }, viewer: Id<"users">,
   const taker = await takerFor(ctx, viewer, p, to);
   if ("error" in taker) return taker;
   const now = Date.now();
-  const from = personName(await ctx.db.get(viewer));
+  const from = await personNamer(ctx, taker._id).name(await ctx.db.get(viewer)); // the one who reads it is the taker
 
   await endSessionForPass(ctx, p);
   // Last in their order; a place the passer gave it means nothing on their scale.
@@ -116,7 +118,7 @@ export async function doPass(ctx: Ctx & { scheduler: any }, viewer: Id<"users">,
   await moveAll(ctx, "priority_corrections", p, async (c) => (String(c.user_id) === String(viewer) ? { user_id: taker._id } : null));
   await moveAll(ctx, "priority_notes", p, async (n) => ({ owner: taker._id, ...((await quotable(ctx, n, taker._id)) ? {} : { source_line: undefined }) }));
   await moveAll(ctx, "priority_progress", p, async () => ({ owner: taker._id }));
-  await passedSession(ctx, p._id, from);
+  await notePassed(ctx, p._id, from);
 
   await ctx.scheduler.runAfter(0, self.passTasks, {
     priority_id: p._id, from: viewer, to: taker._id,
@@ -202,7 +204,7 @@ export const passTasks = internalMutation({
   handler: async (ctx, args): Promise<number> => {
     const p: Priority | null = await ctx.db.get(args.priority_id);
     if (!p || String(p.user_id) !== String(args.to)) return 0;
-    const from = personName(await ctx.db.get(args.from));
+    const from = await personNamer(ctx, args.to).name(await ctx.db.get(args.from)); // the one who reads it is the taker
     const now = Date.now();
     let handed = 0;
     for (const task of (await linkedTasks(ctx, p)).slice(0, PASS_TASKS)) {

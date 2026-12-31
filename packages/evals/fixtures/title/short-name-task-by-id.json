@@ -1,0 +1,12 @@
+{
+ "asOf": "2026-01-15T14:00:00.000Z",
+ "notes": "synthetic name-only pass for a task titled by another task's id",
+ "snapshot": {
+  "mode": "short-title",
+  "shortTitle": {
+   "kind": "task",
+   "title": "ct-4417 follow-up",
+   "context": "ct-4417 changed refunds on annual plans to pay back only the months left. Find the customers who cancelled in November and were paid back the whole year."
+  }
+ }
+}

@@ -116,7 +116,7 @@ describe("the pass reads only what opted in", () => {
   test("the digest carries the rules the role taught itself, each once, and a lesson drawn from one still passes the leak check", async () => {
     const BRIEF = "docs_brief";
     const brief = "CMO: steady\n\n## Rules learned\n- Check the live page before calling a page shipped. Learned from: a post sat merged and unpublished for four days. (2026-09-20)\n- Ask Dana before changing the Pallet pricing copy. Learned from: the copy was changed twice in a week. (2026-09-25)";
-    const db = fixtures({ docs: [{ _id: BRIEF, doc_type: "brief", content: brief }] });
+    const db = fixtures({ docs: [{ _id: BRIEF, user_id: DANA, team_id: ACME, doc_type: "brief", content: brief }] });
     await db.patch(ROLE, { brief_doc_id: BRIEF });
     expect(await performDigest(ctx(db), { instance_id: INSTANCE, now: NOW })).toBeNull();
     await optIn(db);

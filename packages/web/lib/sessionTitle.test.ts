@@ -29,7 +29,7 @@ describe("session title resolution", () => {
     setRows(first);
     expect(resolveSessionTitle("jx12345")).toBe("First");
     expect(resolveSessionTitle("missing")).toBeNull();
-    expect(scans).toBe(2);
+    expect(scans).toBe(1);
   });
 
   test("reflects renamed, added, and removed rows on either collection", () => {
@@ -57,4 +57,14 @@ describe("session title resolution", () => {
     resolveSessionTitle("1");
     expect(scans).toBe(514);
   });
+});
+
+
+test("distinct wire short IDs share one collection enumeration", () => {
+  let scans = 0;
+  const source = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`jx${String(i).padStart(5, "0")}full`, { title: `Session ${i}` }]));
+  const rows = new Proxy(source, { ownKeys(target) { scans++; return Reflect.ownKeys(target); } });
+  setRows(rows);
+  for (let i = 0; i < 100; i++) expect(resolveSessionTitle(`jx${String(i).padStart(5, "0")}`)).toBe(`Session ${i}`);
+  expect(scans).toBe(1);
 });

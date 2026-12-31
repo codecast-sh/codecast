@@ -6,6 +6,7 @@ import { makeFakeDb } from "./testDb";
 function fixture(overrides: Record<string, unknown> = {}) {
   const db = makeFakeDb({
     users: [{ _id: "owner" }],
+    authSessions: [{ _id: "auth-session", userId: "owner", expirationTime: Date.now() + 60_000 }],
     conversations: [{ _id: "conv", user_id: "owner", session_id: "session", has_pending_messages: true }],
     managed_sessions: [{ _id: "managed", user_id: "owner", conversation_id: "conv", session_id: "session", agent_status: "working", agent_status_updated_at: 100, last_heartbeat: 100, ...overrides }],
     pending_messages: [{ _id: "message", conversation_id: "conv", status: "injected" }],

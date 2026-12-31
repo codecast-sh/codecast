@@ -1,8 +1,10 @@
 import {
   useState } from 'react';
-import { StyleSheet, TouchableOpacity, KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Image, View } from 'react-native';
+import { StyleSheet, TouchableOpacity, Platform, ScrollView, ActivityIndicator, Image, View } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { TextInput } from '@/components/Themed';
 import { Text } from '@/components/Themed';
+import { needsPasswordSignIn, signInUnavailable } from '@codecast/shared/contracts/signIn';
 import { useAuth } from '@/lib/auth';
 import { Link } from 'expo-router';
 import { Theme, Spacing, FontSize, BorderRadius, themedStyles, useTheme } from '@/constants/Theme';
@@ -36,7 +38,7 @@ export default function LoginScreen() {
       const detail = typeof error?.message === 'string' && error.message.trim()
         ? `\n\n${error.message.trim().slice(0, 140)}`
         : '';
-      appAlert("Couldn't sign in", `Apple sign in failed. Please try again.${detail}`);
+      appAlert("Couldn't sign in", signInUnavailable(error) ?? `Apple sign in failed. Please try again.${detail}`);
     } finally {
       setLoading(false);
     }
@@ -47,7 +49,7 @@ export default function LoginScreen() {
     try {
       await signInWithGitHub();
     } catch (error) {
-      appAlert("Couldn't sign in", 'GitHub sign in failed. Please try again.');
+      appAlert("Couldn't sign in", signInUnavailable(error) ?? 'GitHub sign in failed. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -74,7 +76,7 @@ export default function LoginScreen() {
       } else if (message.includes('not found')) {
         appAlert("Couldn't sign in", 'No account found with this email');
       } else {
-        appAlert("Couldn't sign in", 'Sign in failed. Please try again.');
+        appAlert("Couldn't sign in", signInUnavailable(error) ?? 'Sign in failed. Please try again.');
       }
     } finally {
       setLoading(false);
@@ -86,8 +88,15 @@ export default function LoginScreen() {
     setLoading(true);
     try {
       await verifyEmailCode(email, code.trim());
-    } catch {
-      appAlert("Couldn't sign in", 'Invalid or expired code. Check the email and try again.');
+    } catch (error) {
+      const recovery = signInUnavailable(error);
+      if (needsPasswordSignIn(recovery)) {
+        setPendingVerification(false);
+        setCode('');
+        appAlert("Sign in", recovery);
+        return;
+      }
+      appAlert("Couldn't sign in", recovery ?? 'Invalid or expired code. Check the email and try again.');
     } finally {
       setLoading(false);
     }

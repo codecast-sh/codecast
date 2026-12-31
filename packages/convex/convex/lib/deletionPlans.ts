@@ -6,8 +6,11 @@
 // The coverage map (which tables hold a conversation's or a team's content,
 // and which are left out and why) is checked against the schema by
 // regulatedDeletion.test.ts, so a new table that holds content cannot slip past.
+import { tombstoneOrdinaryDelete } from "./deletedSessions";
 import { CONVERSATION_ROW_TABLES, conversationRowEffects } from "./conversationRows";
 import { addCount, deleteStored, type PurgeNode } from "./purgeTree";
+import { scheduleMediaRemoval } from "./callSeatEnd";
+import { clearHeldCopies } from "./heldCopies";
 import { purgeCallRecordings, deleteCallFrameShares } from "./callRecordingRuns";
 import { deleteShareFrames } from "./shareFrameRows";
 import { purgeThread } from "../threadReads";
@@ -68,6 +71,7 @@ function plans() {
       await deleteStored(ctx, counts, row.storage_id);
       await deleteStored(ctx, counts, row.source_storage_id);
       await deleteStored(ctx, counts, row.thumb_storage_id);
+      await clearHeldCopies(ctx, row.slug);
     },
   };
   const artifact: PurgeNode = { table: "artifacts", index: "by_slug", field: "slug", value: (p) => p.slug, ...artifactBase };
@@ -84,11 +88,14 @@ function plans() {
       for (const f of [...(row.images ?? []), ...(row.files ?? [])]) await deleteStored(ctx, counts, f.storage_id);
     },
   };
+  // A decision's searchable words (lib/decisionParkWake.ts) go with it.
+  const decision: Partial<PurgeNode> = { children: [under("decision_search", "by_decision", "decision_id")] };
   const conversationRows: PurgeNode[] = [
     ...CONVERSATION_ROW_TABLES.map(([table, index, field = "conversation_id"]): PurgeNode =>
       under(table, index, field, {
         ...(HEAVY_TABLES.has(table) ? HEAVY : {}),
         ...(table === "messages" ? message : {}),
+        ...(table === "session_decisions" ? decision : {}),
         before: async (ctx, row, counts) => {
           await conversationRowEffects(ctx, table, row);
           if (table === "messages") await message.before!(ctx, row, counts);
@@ -116,6 +123,8 @@ function plans() {
     under("authority_events", "by_conversation_created", "conversation_id"),
     // A Ship press names its session and the files it approved (changeApprovals.ts).
     under("change_approvals", "by_conversation", "conversation_id"),
+    // The files it wrote of a code change, and its commit's subject (codeChangesSchema.ts).
+    under("code_change_writers", "by_conversation", "conversation_id"),
     // The browser tabs a session has open name their titles and URLs (browserTabs.ts).
     under("session_browser_tabs", "by_conversation", "conversation_id"),
     // Pages published from the session carry its content.
@@ -131,12 +140,7 @@ function plans() {
         await killConversation(ctx, row.user_id, { conversation_id: row._id, mark_completed: true }, { cause: "delete" });
       }
       if (row.session_id) {
-        await ctx.db.insert("deleted_sessions", {
-          user_id: row.user_id,
-          session_id: row.session_id,
-          conversation_id: String(row._id),
-          deleted_at: Date.now(),
-        });
+        await tombstoneOrdinaryDelete(ctx, row);
       }
     },
   };
@@ -182,6 +186,7 @@ function plans() {
   ];
   const planRows = [
     under("progress_events", "by_plan_id", "plan_id"),
+    under("plan_versions", "by_plan_called", "plan_id"),
     under("orchestration_events", "by_plan_id", "plan_id"),
     { ...artifactBase, table: "artifacts", index: "by_plan", field: "plan_id", value: idOf },
   ];
@@ -189,6 +194,7 @@ function plans() {
     { table: "doc_snapshots", index: "id_version", field: "id", value: (d: any) => String(d._id), ...HEAVY },
     { table: "doc_deltas", index: "id_version", field: "id", value: (d: any) => String(d._id) },
     under("doc_presence", "by_doc", "doc_id"),
+    under("plan_versions", "by_doc_called", "doc_id"),
     under("data_queries", "by_doc_qkey", "doc_id"),
     under("live_search", "by_doc", "doc_id"),
   ];
@@ -198,6 +204,7 @@ function plans() {
     under("chat_channel_members", "by_channel", "channel_id"),
     under("chat_typing", "by_channel_updated", "channel_id"),
     under("thread_reads", "by_channel", "channel_id"),
+    under("chat_thread_views", "by_channel", "channel_id"),
     under("chat_session_rooms", "by_channel", "channel_id"),
   ];
   const modRows = [
@@ -210,6 +217,7 @@ function plans() {
   const secretRows = [
     under("secret_versions", "by_secret", "secret_id"),
     under("secret_values", "by_secret", "secret_id"),
+    under("secret_uses", "by_secret", "secret_id"),
     under("secret_events", "by_secret_at", "secret_id"),
     under("secret_approvals", "by_secret_conversation", "secret_id"),
     under("secret_access_asks", "by_secret_user", "secret_id"),
@@ -239,10 +247,12 @@ function plans() {
     byWorkspace("patterns", "by_workspace"),
     byTeam("session_insights", "by_team_generated_at"),
     byTeam("session_decisions", "by_team_status_created", {
+      ...decision,
       before: async (ctx, row) => conversationRowEffects(ctx, "session_decisions", row),
     }),
     byTeam("decision_stacks", "by_team"),
     byTeam("commits", "by_team_timestamp"),
+    byTeam("commit_reverts", "by_team"),
     byTeam("pull_requests", "by_team_id", { children: [under("pull_request_parts", "by_pr_part", "pr_id")] }),
     byTeam("pr_guides", "by_team_created"),
     byTeam("team_activity_events", "by_team_id"),
@@ -285,6 +295,7 @@ function plans() {
     byWorkspace("priority_corrections", "by_workspace"),
     byWorkspace("priority_rechecks", "by_workspace"),
     byWorkspace("landed_changes", "by_workspace_landed"),
+    byWorkspace("code_changes", "by_workspace_updated", { children: [under("code_change_writers", "by_change", "change_id"), under("change_notes", "by_change", "change_id")] }),
     byWorkspace("project_memory", "by_workspace_project"),
     byWorkspace("project_expectations", "by_workspace_prefix"),
     byWorkspace("signals", "by_workspace_created"),
@@ -326,8 +337,12 @@ function plans() {
     byTeam("team_join_requests", "by_team_status"),
     byTeam("team_memberships", "by_team_id"),
     byTeam("team_groups", "by_team", { children: [under("team_group_members", "by_group", "group_id")] }),
+    byTeam("vault_closings", "by_team"),
     byTeam("directory_team_mappings", "by_team_id"),
     byTeam("call_members", "by_team"),
+    byTeam("call_media_grants", "by_team", {
+      before: (ctx, grant) => scheduleMediaRemoval(ctx, grant.user_id, grant.room_key),
+    }),
     byTeam("device_shares", "by_team"),
     byTeam("team_hosts", "by_team", { children: [under("team_host_members", "by_host", "host_id")] }),
     byTeam("account_shares", "by_team"),
@@ -376,7 +391,9 @@ export const LEFT_OUT: Record<string, string> = {
   // Kept on purpose.
   data_deletions: "the record of each delete; it must outlive the data",
   access_log: "the audit log; it must outlive the data",
+  replaced_workspace_keys: "the old reader key of a row that went back to its owner, kept by person: ids, no content",
   deleted_sessions: "tombstones that stop a daemon re-uploading a deleted transcript",
+  left_session_ids: "the session ids a conversation left, which keep a temporary session's tombstone off an id a deleted conversation held",
   users: "accounts belong to people, not to the team; retireTeam repoints their team",
   team_subscriptions: "billing records",
   user_send_daily: "per-person counts, no content",
@@ -386,8 +403,10 @@ export const LEFT_OUT: Record<string, string> = {
   user_activity_daily: "per-person counts, no content",
   project_task_counts: "counts, no content",
   ci_workflows: "which workflow files of a repository are CI, read from GitHub: paths, no content",
-  ci_leases: "which pool host runs CI for a repository's sha: repository, sha, host and status, no content; indexed by repository first",
+  ci_leases: "which pool host runs CI for a repository's sha: repository, sha, host and status, no content",
   ci_pools: "a repository's CI pool: its branch, lanes and last host, no content; indexed by repository first",
+  job_probes: "when the job that measures the scheduler was asked for and started: one row, no content",
+  decision_backfill_runs: "the server's own dry run of the decision backfills: its step, cursor and totals, no content",
   priority_pass_schedules: "when a person's next pass runs, no content; indexed by person first",
   // Per-person pointers, indexed by person first: no index reaches them from the conversation.
   inbox_hides: "per-person pointer, no conversation-leading index",

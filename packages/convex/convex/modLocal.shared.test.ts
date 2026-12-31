@@ -103,3 +103,17 @@ test("an enqueue prunes only calls past their TTL, never the recent ones still i
   expect(left[1]?.status).toBe("running");
   expect(left[2]?.status).toBe("pending");
 });
+
+test("the half is told a teammate's address only when the author may read it", async () => {
+  const { t, mod, ana, ben, as } = await seed(true);
+  const claim = async () => (await t.mutation(api.modLocal.cliClaimCalls, { api_token: TOKEN, names: ["union"], device_name: "host" })).calls[0].caller;
+  await t.run((ctx: any) => ctx.db.patch(ben, { email: "ben@example.dev", hide_email: true }));
+  await as(ben).mutation(api.modCalls.webCall, { mod_id: mod, method: "refs" });
+  expect(await claim()).not.toHaveProperty("email");
+  await t.run((ctx: any) => ctx.db.patch(ben, { hide_email: false }));
+  await as(ben).mutation(api.modCalls.webCall, { mod_id: mod, method: "refs" });
+  expect((await claim()).email).toBe("ben@example.dev");
+  await t.run((ctx: any) => ctx.db.patch(ana, { email: "ana@example.dev", hide_email: true }));
+  await as(ana).mutation(api.modCalls.webCall, { mod_id: mod, method: "refs" });
+  expect((await claim()).email).toBe("ana@example.dev"); // the author's own address is theirs to read
+});

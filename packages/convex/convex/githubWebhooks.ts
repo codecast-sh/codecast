@@ -13,15 +13,16 @@
 //   • Every processor records its event through gitEvents.recordGitEvent with a
 //     dedupe key, so a redelivery costs nothing.
 //   • Every stored delivery ends up processed, whether or not anything handled
-//     it. An unhandled row left unprocessed sits in the by_processed index
+//     it. An unhandled row left unprocessed sits in the unprocessed queue
 //     forever and every catch-up sweep pays for it again.
 
 import { fitWebhookPayload } from "./lib/webhookPayload";
 import { noteDeletedOnGithub, wasDeletedOnGithub } from "./lib/githubDeletedComments";
 import { recordLanded, releaseHeld } from "./lib/taskLanded";
+import { recordBranchHead, recordPushLanded } from "./lib/codeChangeLanded";
 import { tasksOnBranch } from "./lib/unlandedChange";
 import { v } from "convex/values";
-import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
+import { githubTokenFor } from "./lib/sealedPlaces";
 import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { internalMutation, internalAction, internalQuery } from "./functions";
 import { internal, api } from "./_generated/api";
@@ -36,7 +37,6 @@ import { liftEndedPauses } from "./deployRollback";
 import { checkSuiteCi, deploymentStatusEventOf, recordCommitCi, recordGithubDeployStatus, noteWorkflowRunDeploy, mainPlaceOf, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
 import { markCommitDirty } from "./lib/changesDirty";
 import { claimDrain, releaseDrain, renewDrain } from "./lib/drainMarker";
-import { checkLabel } from "@codecast/shared/contracts";
 import { parseReleaseTag } from "@codecast/shared/changes";
 import {
   patchPullRequest,
@@ -49,7 +49,6 @@ import {
 import { scheduleBaseSweep } from "./prBaseSweep";
 import {
   type CheckEntry,
-  GITHUB_ACTIONS_APP,
   commitRecordedBy,
   commitUrl,
   conversationFromSessionTrailer,
@@ -64,12 +63,20 @@ import {
   shortSha,
 } from "./lib/gitRefs";
 import { committedSessionIds } from "./lib/prSessions";
-import { withPrParts } from "./lib/prParts";
+import { prsForSha } from "./lib/prParts";
 import { endWasHeard, landMerged, pullRequestEnded } from "./lib/pullRequestEnded";
 import { postApprovalFromAction, repostOnJudgesPush, scheduleApprovalPost } from "./lib/changeApprovalRows";
 import { anchorFromDiffHunk } from "@codecast/shared/comments";
-import { autoMergeFrom, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
-import { landedBy, lateMadeAt } from "./lib/lateNews";
+import { mayWakeShepherd } from "./lib/prWakeAuthor";
+import { newestRows } from "./lib/prWakeContext";
+import { githubIdOf, storePageComment } from "./lib/prPageComments";
+import { autoMergeFrom, autoMergeValidator, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
+import { arrivedAt, isOlderText, landedBy, lateMadeAt } from "./lib/lateNews";
+import { type Actor, isFailingCheck, tellFailure, tellGreen, tellHeardBefore } from "./lib/checksGreen";
+import { countFailedTry, githubProcessorOf, READ_CHARS, READ_ROWS } from "./lib/githubProcessors";
+import { releaseWaiting, waitsForPull } from "./lib/waitsForPull";
+import { headReadSince, hearNews, keepCheck, newsOf, noteNews, noteThreadOf, pruneNews, pullNews, threadHeardOf } from "./lib/githubNews";
+import { isSyntheticSuite, upsertCheck } from "./lib/checkEntries";
 
 export { autoMergeFrom, mapReviewState, prMetadataFrom };
 
@@ -85,10 +92,6 @@ const CHECK_MERGE_STATE_DELAY_MS = 10 * 1000;
 // How long a review's webhook wake waits for codecast's own delivery of the
 // same review to the owning session (reviews.deliverSubmittedReview).
 const DIRECT_DELIVERY_GRACE_MS = 20 * 1000;
-
-const isHumanReviewer = (user: { login?: string; type?: string } | undefined, pr: Doc<"pull_requests">) =>
-  !!user?.login && user.type !== "Bot" && !user.login.toLowerCase().endsWith("[bot]")
-  && user.login.toLowerCase() !== pr.author_github_username?.toLowerCase();
 
 // Event kinds some processor consumes. A delivery of any other kind is stored
 // for the record and marked processed on the spot.
@@ -106,14 +109,6 @@ const HANDLED_EVENT_TYPES = new Set([
   "workflow_run",
   "deployment_status",
 ]);
-
-// GitHub reports a conclusion on every finished check; only these mean the
-// check did not stand in the way.
-const PASSING_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
-
-function isFailingCheck(entry: { status: string; conclusion?: string }): boolean {
-  return entry.status === "completed" && !!entry.conclusion && !PASSING_CONCLUSIONS.has(entry.conclusion);
-}
 
 // A run on a default branch that was cancelled (a newer push superseded it),
 // skipped or left waiting says nothing about whether the branch is green.
@@ -170,95 +165,9 @@ import { installationTokenForPR } from "./lib/prAppAccess";
 import type { MappedPull } from "./githubApi";
 import { openedPullNow } from "./lib/openedPull";
 import { makePermanent } from "./lib/accessKeys";
+import { prCommentToken } from "./lib/prCommentAuthor";
+import { changeForPull } from "./lib/codeChangePull";
 export { resolveTeamForRepository };
-
-/**
- * The pull requests a check or a commit status belongs to.
- *
- * GitHub names the pull requests on a check_run when it can, but leaves the
- * list empty for forks and for checks on a branch with no PR yet. head_sha is
- * the fallback, and a sha that matches nothing simply has no PR to update.
- */
-async function prsForSha(
-  ctx: { db: any },
-  repository: string,
-  prRefs: Array<{ number: number }> | undefined,
-  headSha: string | undefined,
-): Promise<Doc<"pull_requests">[]> {
-  const found: Doc<"pull_requests">[] = [];
-  for (const ref of prRefs ?? []) {
-    const pr = await prByNumber(ctx, repository, ref.number);
-    if (pr) found.push(pr);
-  }
-  const withChecks = (prs: Doc<"pull_requests">[]) => Promise.all(prs.map((pr) => withPrParts(ctx, pr, ["checks"])));
-  if (found.length) return await withChecks(found);
-  if (!headSha) return [];
-
-  // By head, not by scanning the repository's open PRs: CI on a base branch
-  // names no PR, and a busy repository sends hundreds of those per commit.
-  const atHead: Doc<"pull_requests">[] = await ctx.db
-    .query("pull_requests")
-    .withIndex("by_repository_head", (q: any) => q.eq("repository", repository).eq("head_sha", headSha))
-    .collect();
-  return await withChecks(atHead.filter((pr) => pr.state === "open"));
-}
-
-/**
- * An entry we invented from a check_suite because no per-run detail arrived.
- * The prefix is written by processCheckSuiteEvent and read only here.
- */
-function isSyntheticSuite(entry: CheckEntry): boolean {
-  return !!entry.external_id?.startsWith("suite:");
-}
-
-/**
- * Whether two entries describe the same check, so the newer one replaces the
- * older.
- *
- * GitHub issues a fresh check_run id every time a check re-runs, so keying on
- * that id files the re-run as a SECOND check and leaves the old failure
- * standing beside it. checks_state would then read failure forever, never
- * return to success, and the green wake would be unreachable. The name is the
- * stable identity across re-runs, and matrix legs already carry distinct names
- * ("test (ubuntu)"). The id stays on the entry as metadata.
- *
- * The name alone is too coarse for a workflow that runs one job on both push
- * and pull_request: GitHub lists two runs on the commit, one per suite, and
- * folding them into one row shows whichever reported last. When the suite's
- * triggering event is known, the name is keyed with it. When only one side
- * knows its event (the workflow_run delivery for the other has not arrived),
- * the suite id decides: the same suite is the same check.
- *
- * Deliveries are not ordered, so both suites' check_runs can land before
- * either workflow_run. Neither side knows its event then, and the name alone
- * would fold the second suite onto the first and let a success overwrite a
- * failure. The check_run payload itself says which app owns the run, so an
- * Actions check is keyed by its suite until the event is learned; the suite
- * stays on the entry, and the later delivery for the same suite (event now
- * known) replaces it by suite, so nothing is re-keyed. Checks that never learn
- * an event (commit statuses, other apps) keep the name alone.
- */
-function sameCheck(a: CheckEntry, b: CheckEntry): boolean {
-  if (a.name !== b.name) return false;
-  if (a.event && b.event) return a.event === b.event;
-  const sameSuite = !!a.suite_id && a.suite_id === b.suite_id;
-  if (a.event || b.event) return sameSuite;
-  if (a.app === GITHUB_ACTIONS_APP || b.app === GITHUB_ACTIONS_APP) return sameSuite;
-  return true;
-}
-
-/**
- * Fold one check into the list, replacing the entry it re-runs (sameCheck).
- * Real detail also evicts any synthetic suite entry, which only ever stood in
- * for per-run detail that had not arrived yet.
- */
-function upsertCheck(existing: CheckEntry[] | undefined, entry: CheckEntry): CheckEntry[] {
-  const incomingIsReal = !isSyntheticSuite(entry);
-  const rest = (existing ?? []).filter(
-    (c) => !sameCheck(c, entry) && !(incomingIsReal && isSyntheticSuite(c)),
-  );
-  return [...rest, entry];
-}
 
 /** The triggering event recorded for a check suite, if its workflow_run reached us. */
 async function checkSuiteEvent(ctx: any, repository: string, suiteId: string | undefined): Promise<string | undefined> {
@@ -302,6 +211,7 @@ export const storeWebhookEvent = internalMutation({
     if (stored !== args.payload) {
       console.warn(`[githubWebhooks] ${args.event_type} ${args.delivery_id}: payload of ${args.payload.length} chars shortened to ${stored.length} to fit a document`);
     }
+    const about = newsOf(args.event_type, payload)?.about;
     const eventId = await ctx.db.insert("github_webhook_events", {
       delivery_id: args.delivery_id,
       event_type: args.event_type,
@@ -310,32 +220,13 @@ export const storeWebhookEvent = internalMutation({
       processed: !handled,
       created_at: Date.now(),
       ...(ciRepository ? { ci_repository: ciRepository } : {}),
+      ...(about ? { about } : {}),
     });
     const prNumber: number | undefined = payload?.pull_request?.number ?? payload?.issue?.number;
 
-    if (args.event_type === "pull_request") {
-      if (args.action === "opened") {
-        void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPROpenedEvent, { event_id: eventId });
-      } else if (args.action === "synchronize") {
-        void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPRSynchronizeEvent, { event_id: eventId });
-      } else if (args.action === "closed") {
-        void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPRClosedEvent, { event_id: eventId });
-      } else {
-        void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPRMetaEvent, { event_id: eventId });
-      }
-    } else if (args.event_type === "push") {
-      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPushEvent, { event_id: eventId });
-    } else if (args.event_type === "pull_request_review") {
-      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processReviewEvent, { event_id: eventId });
-    } else if (args.event_type === "pull_request_review_comment") {
-      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processReviewCommentEvent, { event_id: eventId });
-    } else if (args.event_type === "status") {
-      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processStatusEvent, { event_id: eventId });
-    } else if (args.event_type === "deployment_status") {
-      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processDeploymentStatusEvent, { event_id: eventId });
-    } else if (args.event_type === "pull_request_review_thread") {
-      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processReviewThreadEvent, { event_id: eventId });
-    }
+    // Its processor. One whose job does not start in time is run by lateWebhooks.sweep.
+    const processor = githubProcessorOf(args.event_type, args.action);
+    if (processor) void ctx.scheduler.runAfter(0, processor.fn, { event_id: eventId });
 
     // Issue sync (docs/architecture/issue-sync.md S6). Deliberately its own
     // statement rather than another arm of the chain above: that chain is the
@@ -401,6 +292,8 @@ const LATE_OPENED_ATTEMPTS = 5;
 export const openedUnanswered = internalMutation({
   args: { event_id: v.id("github_webhook_events"), attempt: v.number() },
   handler: async (ctx, args): Promise<void> => {
+    // The job and the late sweep can both have asked GitHub: the first one's retries stand for both.
+    if (args.attempt === 1 && (await ctx.db.get(args.event_id))?.processed) return;
     if (args.attempt >= LATE_OPENED_ATTEMPTS) return await ctx.db.delete(args.event_id);
     await ctx.db.patch(args.event_id, { processed: true });
     await ctx.scheduler.runAfter(args.attempt * 60_000, internal.githubWebhooks.processPROpenedEvent, args);
@@ -442,9 +335,11 @@ export const processPROpenedEvent = internalAction({
 
     const result = await ctx.runMutation(internal.githubWebhooks.matchPRToConversation, {
       event_id: args.event_id,
+      ...(args.attempt ? { retry: true } : {}),
       repository: repositoryFullName,
       pr_number: prNumber,
       head_ref: pull.head_ref ?? pr.head.ref,
+      head_repository: pr.head?.repo?.full_name ? normalizeRepository(pr.head.repo.full_name) : undefined,
       base_ref: pull.base_ref,
       default_branch: repository.default_branch,
       github_pr_id: pull.id,
@@ -460,9 +355,12 @@ export const processPROpenedEvent = internalAction({
       requested_reviewers: pull.requested_reviewers,
       labels: pull.labels,
       assignees: pull.assignees,
+      auto_merge: pull.auto_merge,
       created_at: pull.created_at ?? Date.now(),
       updated_at: pull.updated_at ?? Date.now(),
     });
+
+    if (result.taken) return { success: false, reason: "Event not found or already processed" };
 
     await postApprovalFromAction(ctx, repositoryFullName, prNumber);
 
@@ -514,6 +412,39 @@ export const processPROpenedEvent = internalAction({
   },
 });
 
+/**
+ * Hear a pull_request delivery. Each carries the whole pull request, and the newest one shuts out all older ones, so
+ * whichever processor takes it writes all of `fields`, on every way out: what it left would be written by nothing (ct-120903).
+ * `headKnown`: a read from GitHub since brought the head, base, draft and reviewers, so those are left out.
+ */
+async function hearPull(ctx: any, event: Doc<"github_webhook_events">, payload: any, existing: Doc<"pull_requests">) {
+  const p = payload.pull_request;
+  const news: { old: boolean; state?: string } = await hearNews(ctx, event, payload);
+  const headKnown = await headReadSince(ctx, event, payload);
+  const said: Record<string, any> = news.old ? {} : {
+    title: p.title,
+    body: p.body === undefined ? undefined : p.body ?? "",
+    head_ref: p.head?.ref,
+    base_ref: p.base?.ref,
+    head_repository: p.head?.repo?.full_name ? normalizeRepository(p.head.repo.full_name) : undefined,
+    ...(headKnown ? {} : { head_sha: p.head?.sha, base_sha: p.base?.sha, draft: p.draft, requested_reviewers: p.requested_reviewers?.map((r: any) => r.login) }),
+    ...authorFromPayloadUser(p.user),
+    ...prMetadataFrom(p),
+    auto_merge: autoMergeFrom(p),
+  };
+  const fields = Object.fromEntries(Object.entries(said).filter(([, value]) => value !== undefined));
+  const authorId = await resolveActorUserIdForTeam(ctx, existing.team_id, existing.author_github_username, p.user?.id ?? existing.author_github_id);
+  const now = { ...existing, ...fields };
+  // Read off the text as it stands, also for old news: a sync from GitHub brings a text and links no tasks.
+  const links = await resolveTaskLinksFromText(ctx, { userId: authorId, teamId: existing.team_id }, now.title, now.body, now.head_ref);
+  if (links.task_ids.length) fields.task_ids = links.task_ids;
+  return { ...news, headKnown, links, fields, authorId };
+}
+
+/** The tasks a pull request no longer names, let go. */
+const releaseDropped = (ctx: any, before: Doc<"pull_requests">, after: Doc<"pull_requests">) =>
+  releaseHeld(ctx, (before.task_ids ?? []).filter((id) => !after.task_ids?.includes(id)));
+
 export const processPRSynchronizeEvent = internalAction({
   args: {
     event_id: v.id("github_webhook_events"),
@@ -542,9 +473,10 @@ export const processPRSynchronizeEvent = internalAction({
       return { success: false, reason: "PR not found in database" };
     }
 
-    // A new head commit invalidates every check that ran on the old one, so the
-    // check list resets here rather than lingering green over new code.
-    await ctx.runMutation(internal.githubWebhooks.applyPRSynchronize, {
+    // A new head commit invalidates every check that ran on the old one, so only
+    // the new head's own stay rather than the old ones lingering green over new code.
+    const applied = await ctx.runMutation(internal.githubWebhooks.applyPRSynchronize, {
+      event_id: args.event_id,
       pr_id: prData._id,
       head_sha: pr.head?.sha,
       base_sha: pr.base?.sha,
@@ -554,6 +486,8 @@ export const processPRSynchronizeEvent = internalAction({
       actor_avatar_url: payload.sender?.avatar_url,
       happened_at: Date.parse(pr.updated_at) || undefined,
     });
+    if (applied?.taken) return { success: false, reason: "Event not found or already processed" };
+    if (applied?.old) return { success: true, reason: "A newer head is known" };
     await postApprovalFromAction(ctx, repositoryFullName, prNumber);
 
     const token = await installationTokenForPR(ctx, prData);
@@ -593,6 +527,9 @@ export const processPRSynchronizeEvent = internalAction({
 
 export const applyPRSynchronize = internalMutation({
   args: {
+    // The delivery it applies, marked processed in the same write: applied twice, it would be told twice.
+    // Optional: an action started before this deploy sends none.
+    event_id: v.optional(v.id("github_webhook_events")),
     pr_id: v.id("pull_requests"),
     head_sha: v.optional(v.string()),
     base_sha: v.optional(v.string()),
@@ -604,16 +541,34 @@ export const applyPRSynchronize = internalMutation({
     actor_avatar_url: v.optional(v.string()),
     happened_at: v.optional(v.number()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<{ ok: boolean; taken?: boolean; old?: boolean }> => {
+    const event = args.event_id ? await ctx.db.get(args.event_id) : null;
+    if (event?.processed) return { ok: false, taken: true };
+    if (event) await ctx.db.patch(event._id, { processed: true });
+    const held = await ctx.db.get(args.pr_id);
+    if (!held) return { ok: false };
+    const payload = event && parsePayload(event);
+    const said = event && (await hearPull(ctx, event, payload, held));
+    const passedOver = !!said && (said.old || said.headKnown) && held.head_sha !== args.head_sha;
+    if (passedOver) {
+      const kept = await patchPullRequest(ctx, args.pr_id, said.fields);
+      if (kept) await releaseDropped(ctx, held, kept.pr);
+      // Pushed over since. GitHub is asked for the head all the same, should its times ever mislead.
+      await ctx.scheduler.runAfter(MERGE_STATE_DELAY_MS, internal.prShepherd.refreshMergeState, { pr_id: args.pr_id, attempt: 0 });
+      return { ok: false, old: true };
+    }
+    // Newer news may have brought this head already (an edit, a merge): the push is still told, and its files read.
     const result = await patchPullRequest(ctx, args.pr_id, {
-      head_sha: args.head_sha,
-      base_sha: args.base_sha,
-      draft: args.draft,
-      ...(args.author_github_username && args.author_github_id ? { author_github_username: args.author_github_username, author_github_id: args.author_github_id } : {}),
-      checks: [],
+      ...(said ? said.fields : {
+        head_sha: args.head_sha,
+        base_sha: args.base_sha,
+        draft: args.draft,
+        ...(args.author_github_username && args.author_github_id ? { author_github_username: args.author_github_username, author_github_id: args.author_github_id } : {}),
+      }),
     });
     if (!result) return { ok: false };
     const pr = result.pr;
+    await releaseDropped(ctx, held, pr);
 
     await recordExternalEvent(ctx, {
       source: "github",
@@ -636,6 +591,7 @@ export const applyPRSynchronize = internalMutation({
     });
 
     await fireTrigger(ctx, "pr_synchronize", pr);
+    await tellHeardBefore(ctx, pr);
     // GitHub recomputes mergeability lazily after a push, so ask a little later.
     await ctx.scheduler.runAfter(MERGE_STATE_DELAY_MS, internal.prShepherd.refreshMergeState, {
       pr_id: pr._id,
@@ -652,6 +608,7 @@ export const processPRClosedEvent = internalMutation({
   handler: async (ctx, args): Promise<{ success: boolean; reason?: string }> => {
     const event = await ctx.db.get(args.event_id);
     if (!event) return { success: false, reason: "Event not found" };
+    if (event.processed) return { success: false, reason: "Already processed" };
 
     const payload = JSON.parse(event.payload) as any;
     const prPayload = payload.pull_request;
@@ -668,24 +625,31 @@ export const processPRClosedEvent = internalMutation({
       await ctx.db.patch(args.event_id, { processed: true });
       return { success: false, reason: "PR not found in database" };
     }
+    // A merge is final. A close is not: one from before a reopening, or before the merge, changes nothing.
+    const said = await hearPull(ctx, event, payload, existing);
+    const movedOn = !merged && (existing.state === "merged" || (said.old && said.state !== "closed"));
     // A late `opened` found this end on GitHub before its own delivery was handled.
-    if (existing.state === (merged ? "merged" : "closed") && (await endWasHeard(ctx, existing))) {
+    if (movedOn || (existing.state === (merged ? "merged" : "closed") && (await endWasHeard(ctx, existing)))) {
       await ctx.db.patch(args.event_id, { processed: true });
-      return { success: true };
+      const kept = await patchPullRequest(ctx, existing._id, said.fields);
+      if (kept) await releaseDropped(ctx, existing, kept.pr);
+      return { success: true, ...(movedOn ? { reason: "It has moved on" } : {}) };
     }
 
+    const base = said.fields.base_ref ?? existing.base_ref;
     const result = await patchPullRequest(ctx, existing._id, {
+      ...said.fields,
       state: merged ? "merged" : "closed",
-      merged_off_main: merged && existing.base_ref !== payload.repository?.default_branch ? true : undefined,
+      merged_off_main: merged && base !== payload.repository?.default_branch ? true : undefined,
       merged_at: mergedAt ? new Date(mergedAt).getTime() : undefined,
       closed_at: closedAt ? new Date(closedAt).getTime() : Date.now(),
-      ...authorFromPayloadUser(prPayload.user),
       ...(merged && prPayload.merge_commit_sha ? { merge_commit_sha: String(prPayload.merge_commit_sha).toLowerCase() } : {}),
     });
     if (!result) {
       await ctx.db.patch(args.event_id, { processed: true });
       return { success: false, reason: "PR vanished" };
     }
+    await releaseDropped(ctx, existing, result.pr);
     await pullRequestEnded(ctx, result.pr, {
       previousState: existing.state,
       defaultBranch: payload.repository?.default_branch,
@@ -712,6 +676,7 @@ export const processPRMetaEvent = internalMutation({
   handler: async (ctx, args) => {
     const event = await ctx.db.get(args.event_id);
     if (!event) return { success: false };
+    if (event.processed) return { success: false };
     await ctx.db.patch(args.event_id, { processed: true });
 
     const payload = JSON.parse(event.payload) as any;
@@ -725,24 +690,10 @@ export const processPRMetaEvent = internalMutation({
     if (!existing) return { success: false, reason: "PR not found in database" };
 
     const action = event.action ?? "";
-    const requested = (prPayload.requested_reviewers ?? []).map((r: any) => r.login);
-    const authorId = await resolveActorUserIdForTeam(ctx, existing.team_id, existing.author_github_username, prPayload.user?.id ?? existing.author_github_id);
-    const links = await resolveTaskLinksFromText(ctx, { userId: authorId, teamId: existing.team_id }, prPayload.title, prPayload.body, prPayload.head?.ref);
-
-    const patch: Record<string, any> = {
-      title: prPayload.title,
-      body: prPayload.body ?? "",
-      draft: !!prPayload.draft,
-      head_sha: prPayload.head?.sha,
-      base_sha: prPayload.base?.sha,
-      base_ref: prPayload.base?.ref,
-      requested_reviewers: requested,
-      ...authorFromPayloadUser(prPayload.user),
-      ...prMetadataFrom(prPayload),
-      auto_merge: autoMergeFrom(prPayload),
-      task_ids: links.task_ids.length ? links.task_ids : existing.task_ids,
-    };
-    if (action === "reopened") {
+    // Older than what we hold: the row stays as it is, and what happened is still told where it holds.
+    const { links, fields: patch, authorId, ...news } = await hearPull(ctx, event, payload, existing);
+    const ended = action === "reopened" && (existing.state === "merged" || (news.old && news.state !== "open"));
+    if (action === "reopened" && !ended) {
       patch.state = "open";
       patch.closed_at = undefined;
     }
@@ -750,6 +701,12 @@ export const processPRMetaEvent = internalMutation({
     const result = await patchPullRequest(ctx, existing._id, patch);
     if (!result) return { success: false };
     const pr = result.pr;
+    if (ended) {
+      await releaseDropped(ctx, existing, pr);
+      return { success: true, reason: "It has ended since" };
+    }
+    // Opened before this workspace followed the repository, it may have no code change yet.
+    if (action === "reopened") await changeForPull(ctx, pr, authorId ?? null, { default_branch: payload.repository?.default_branch });
     await scheduleApprovalPost(ctx, pr.repository, pr.number);
 
     const kind =
@@ -802,9 +759,14 @@ export const processPRMetaEvent = internalMutation({
     // An edit can drop a task it held; the tasks it added are read off the event above.
     await releaseHeld(ctx, [...(existing.task_ids ?? []), ...(pr.task_ids ?? [])]);
 
-    if (action === "reopened") await fireTrigger(ctx, "pr_opened", pr);
-    if (action === "ready_for_review") await fireTrigger(ctx, "pr_ready", pr);
-    if (action === "review_requested") {
+    if (action === "reopened") {
+      await fireTrigger(ctx, "pr_opened", pr);
+      await tellHeardBefore(ctx, pr);
+    }
+    // Told only while it holds, when newer news or a read from GitHub since says how things stand. The row holds no teams.
+    const known = news.old || news.headKnown;
+    if (action === "ready_for_review" && !(known && pr.draft)) await fireTrigger(ctx, "pr_ready", pr);
+    if (action === "review_requested" && !(known && payload.requested_reviewer && !pr.requested_reviewers?.includes(requestedLogin))) {
       await fireTrigger(ctx, "pr_review_requested", pr);
       await wakeShepherd(ctx, pr._id, "review_requested", requestedLogin ? `requested from ${requestedLogin}` : undefined);
     }
@@ -822,6 +784,7 @@ export const processReviewEvent = internalMutation({
   handler: async (ctx, args) => {
     const event = await ctx.db.get(args.event_id);
     if (!event) return { success: false };
+    if (event.processed) return { success: false };
     await ctx.db.patch(args.event_id, { processed: true });
 
     const payload = JSON.parse(event.payload) as any;
@@ -830,6 +793,7 @@ export const processReviewEvent = internalMutation({
     if (!review || !prPayload) return { success: false };
 
     const repository: string = normalizeRepository(payload.repository?.full_name ?? prPayload.base?.repo?.full_name);
+    if (await waitsForPull(ctx, event, payload)) return { success: true, reason: "Waits for its pull request" };
     const pr = await prByNumber(ctx, repository, prPayload.number);
     if (!pr) return { success: false, reason: "PR not found in database" };
 
@@ -844,11 +808,13 @@ export const processReviewEvent = internalMutation({
     // A dismissal is final: any other state is this review's older news.
     if (existing?.state === "dismissed" && state !== "dismissed") return { success: true, reason: "Dismissed since" };
     const updatedAt = Date.parse(review.updated_at) || undefined;
-    const had = existing?.github_updated_at;
-    // Older than the text we hold: an edit that came late, or the first text (GitHub's times are whole seconds).
-    const older = event.action === "submitted" || (!!had && !!updatedAt && updatedAt < had);
-    const body: string | undefined = older && existing?.body !== undefined
-      ? existing.body
+    const arrived = arrivedAt(event);
+    // Older than the text we hold: an edit that came late, or the first text.
+    const older = event.action === "submitted" || isOlderText({ at: existing?.github_updated_at, arrived: existing?.github_arrived }, { at: updatedAt, arrived });
+    const keeps = older && existing?.body !== undefined;
+    const textTime = keeps ? {} : { github_updated_at: updatedAt, github_arrived: arrived };
+    const body: string | undefined = keeps
+      ? existing!.body
       : review.body ?? (event.action === "edited" ? "" : undefined);
     const changed = !existing || existing.state !== state || (existing.body ?? "") !== (body ?? "");
 
@@ -856,7 +822,7 @@ export const processReviewEvent = internalMutation({
       await ctx.db.patch(existing._id, {
         state,
         body,
-        github_updated_at: Math.max(updatedAt ?? 0, had ?? 0) || undefined,
+        ...textTime,
         submitted_at: submittedAt,
         commit_sha: review.commit_id,
         html_url: review.html_url,
@@ -872,7 +838,7 @@ export const processReviewEvent = internalMutation({
         html_url: review.html_url,
         state,
         body,
-        github_updated_at: Math.max(updatedAt ?? 0, had ?? 0) || undefined,
+        ...textTime,
         submitted_at: submittedAt,
       });
     }
@@ -912,7 +878,7 @@ export const processReviewEvent = internalMutation({
     if (state === "changes_requested") await fireTrigger(ctx, "pr_changes_requested", updated);
 
     const worthWaking = state === "changes_requested" || ((state === "commented" || state === "approved") && !!body?.trim());
-    if (worthWaking && changed && isHumanReviewer(review.user, pr) && event.action !== "dismissed") {
+    if (worthWaking && changed && event.action !== "dismissed" && await mayWakeShepherd(ctx, pr, review.user, review.author_association)) {
       const reason = state === "changes_requested" ? "changes_requested" : "review_submitted";
       const detail = `${author} ${stateWords}`;
       // A reviewer with a codecast account may have sent this review through
@@ -947,7 +913,7 @@ export const processReviewEvent = internalMutation({
  * comment we already hold (including one codecast itself posted, which stores
  * its GitHub id at mirror time) is skipped.
  */
-async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
+async function ingestReviewComment(ctx: any, payload: any, arrived: number): Promise<boolean> {
   const comment = payload.comment;
   const pullRequest = payload.pull_request;
   if (!comment || !pullRequest) return false;
@@ -971,16 +937,15 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
   // A note codecast just submitted in a review may echo back before its GitHub
   // id was recorded here. The same words on the same line of the same pull
   // request from a row GitHub has no id for is that note: adopt it.
-  const twin = (await ctx.db
-    .query("review_comments")
-    .withIndex("by_pull_request", (q: any) => q.eq("pull_request_id", pr._id))
-    .collect())
+  const twin = (await newestRows(ctx, "review_comments", pr._id)).rows
     .find((row: any) =>
       row.codecast_origin && !row.github_comment_id
       && row.file_path === comment.path && row.content === comment.body
       && row.line_number === (rangeStart ?? rangeEnd));
+  const thread = await threadHeardOf(ctx, comment.id);
   if (twin) {
     await ctx.db.patch(twin._id, {
+      ...thread,
       github_comment_id: comment.id,
       github_review_id: comment.pull_request_review_id ?? undefined,
       github_in_reply_to_id: comment.in_reply_to_id ?? undefined,
@@ -1015,10 +980,13 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
     ),
     content: comment.body,
     resolved: false,
+    ...thread,
     created_at: new Date(comment.created_at).getTime(),
     updated_at: new Date(comment.updated_at).getTime(),
     github_edited_at: new Date(comment.updated_at).getTime(),
+    github_arrived: arrived,
     author_github_username: comment.user?.login,
+    author_github_id: githubIdOf(comment.user),
     author_association: comment.author_association ?? undefined,
     author_kind: "github" as const,
     author_avatar_url: comment.user?.avatar_url,
@@ -1052,7 +1020,7 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
     dedupe_key: `pr_review_comment:${comment.id}`,
   });
 
-  if (isHumanReviewer(comment.user, pr) && comment.body?.trim()) {
+  if (!thread?.resolved && comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association)) {
     await wakeShepherd(ctx, pr._id, "review_comment_created", `${author} on ${where}`);
   }
   return true;
@@ -1065,11 +1033,13 @@ export const processReviewCommentEvent = internalMutation({
   handler: async (ctx, args) => {
     const event = await ctx.db.get(args.event_id);
     if (!event) return { success: false };
+    if (event.processed) return { success: false };
 
     const payload = JSON.parse(event.payload) as any;
     let handled = false;
-    if (event.action === "created") handled = await ingestReviewComment(ctx, payload);
-    else if (event.action === "edited") handled = await handleCommentEdited(ctx, payload);
+    if (await waitsForPull(ctx, event, payload)) handled = false;
+    else if (event.action === "created") handled = await ingestReviewComment(ctx, payload, arrivedAt(event));
+    else if (event.action === "edited") handled = await handleCommentEdited(ctx, payload, arrivedAt(event));
     else if (event.action === "deleted") handled = await handleCommentDeleted(ctx, payload);
 
     await ctx.db.patch(args.event_id, { processed: true });
@@ -1095,11 +1065,13 @@ export const processReviewThreadEvent = internalMutation({
   handler: async (ctx, args) => {
     const event = await ctx.db.get(args.event_id);
     if (!event) return { success: false };
+    if (event.processed) return { success: false };
     await ctx.db.patch(args.event_id, { processed: true });
 
     const payload = JSON.parse(event.payload) as any;
     const action: string = event.action ?? payload.action;
     if (action !== "resolved" && action !== "unresolved") return { success: true, skipped: true };
+    if ((await hearNews(ctx, event, { ...payload, action })).old) return { success: true, skipped: true };
 
     const resolved = action === "resolved";
     const resolvedAt = resolved ? Date.now() : undefined;
@@ -1111,7 +1083,10 @@ export const processReviewThreadEvent = internalMutation({
         .query("review_comments")
         .withIndex("by_github_comment_id", (q: any) => q.eq("github_comment_id", comment.id))
         .first();
-      if (!row) continue;
+      if (!row) {
+        await noteThreadOf(ctx, comment.id, payload);
+        continue;
+      }
       await ctx.db.patch(row._id, {
         resolved,
         resolved_at: resolvedAt,
@@ -1126,14 +1101,8 @@ export const processReviewThreadEvent = internalMutation({
 
 // ── Checks and commit statuses ──
 
-type Actor = { actor_login?: string; actor_avatar_url?: string };
 // `sha`: the commit the check ran on, when the delivery names it.
 type CheckItem = { entry: CheckEntry; actor: Actor; sha?: string };
-
-/** A check a newer push superseded: cancelled on a commit that is no longer the PR's head. It failed nothing. One
- *  cancelled on the head itself (by hand, or a job's timeout) still stands in the way and is said. */
-const superseded = (item: CheckItem, head: string | undefined) =>
-  item.entry.conclusion === "cancelled" && !!item.sha && !!head && item.sha !== head;
 
 /**
  * Fold check results into a pull request and act on what changed.
@@ -1141,19 +1110,31 @@ const superseded = (item: CheckItem, head: string | undefined) =>
  * A failure is worth saying out loud every time it happens, because each one is
  * a new thing to fix. Green is worth saying only on the way back from red or
  * from waiting: a repository whose checks pass all day should not wake anybody.
+ * Both are said of the head only: a check of another commit is told once that is the head (tellHeardBefore), or never.
  *
  * `settled` collects PRs whose checks just settled so the caller can ask for
  * their merge state once; without it the refresh is scheduled here.
+ * `again`: an earlier try threw partway, so only what no one was told is told.
  */
 async function applyChecksToPR(
   ctx: any,
   pr: Doc<"pull_requests">,
   items: CheckItem[],
   settled?: Set<Id<"pull_requests">>,
+  again = false,
 ): Promise<void> {
   const before = pr.checks_state;
-  let checks = pr.checks;
-  for (const { entry } of items) checks = upsertCheck(checks, entry);
+  let checks = pr.checks ?? [];
+  const news: CheckItem[] = [];
+  for (const item of items) {
+    const { entry, sha } = item;
+    // Among the head's own, another commit's could turn a failure into a pass. It is kept by its commit (keepCheck).
+    if (sha && pr.head_sha && sha !== pr.head_sha) continue;
+    const next = upsertCheck(checks, sha ? { ...entry, sha } : entry);
+    if (next !== checks) news.push(item);
+    checks = next;
+  }
+  if (!news.length) return;
   const result = await patchPullRequest(ctx, pr._id, { checks });
   if (!result) return;
   const updated = result.pr;
@@ -1166,60 +1147,18 @@ async function applyChecksToPR(
   // and asking on every one spent two API calls per PR per drain: in a CI storm
   // that was ~7,800 merge state reads an hour, which ran the installation out of
   // its rate limit and failed PR webhook processing with it (2026-11-30).
-  const settledNow = updated.checks_state !== before || items.some((i) => i.entry.status !== "completed");
-  if (settledNow && items.some((i) => i.entry.status === "completed") && updated.checks_state !== "pending") {
+  const settledNow = again || updated.checks_state !== before || news.some((i) => i.entry.status !== "completed");
+  if (settledNow && news.some((i) => i.entry.status === "completed") && updated.checks_state !== "pending") {
     if (settled) settled.add(updated._id);
     else await scheduleMergeStateRefreshes(ctx, [updated._id], CHECK_MERGE_STATE_DELAY_MS);
   }
 
-  const failing = items.filter((i) => isFailingCheck(i.entry) && !superseded(i, updated.head_sha));
-  for (const { entry, actor } of failing) {
-    await recordExternalEvent(ctx, {
-      source: "github",
-      team_id: updated.team_id,
-      repository: updated.repository,
-      kind: "pr_check",
-      ...actor,
-      title: `CI failed: ${checkLabel(entry)}`,
-      url: entry.url,
-      sha: updated.head_sha,
-      branch: updated.head_ref,
-      pr_id: updated._id,
-      pr_number: updated.number,
-      conversation_id: updated.shepherd_conversation_id,
-      task_ids: updated.task_ids,
-      meta: { check_name: checkLabel(entry), status: entry.status, conclusion: entry.conclusion },
-      dedupe_key: `pr_check:${updated._id}:${entry.external_id ?? entry.name}:${updated.head_sha ?? ""}:${entry.conclusion}`,
-    });
-    await fireTrigger(ctx, "pr_check_failed", updated);
-    await wakeShepherd(ctx, updated._id, "check_failed", `${checkLabel(entry)} ${entry.conclusion}`);
-  }
-  if (failing.length) return;
-
-  if (updated.checks_state === "success" && before !== "success") {
-    await recordExternalEvent(ctx, {
-      source: "github",
-      team_id: updated.team_id,
-      repository: updated.repository,
-      kind: "pr_check",
-      ...items[items.length - 1].actor,
-      title: `CI passed on PR #${updated.number}`,
-      url: prUrl(updated.repository, updated.number),
-      sha: updated.head_sha,
-      branch: updated.head_ref,
-      pr_id: updated._id,
-      pr_number: updated.number,
-      conversation_id: updated.shepherd_conversation_id,
-      task_ids: updated.task_ids,
-      meta: { status: "completed", conclusion: "success" },
-      dedupe_key: `pr_checks_green:${updated._id}:${updated.head_sha ?? ""}`,
-    });
-    await fireTrigger(ctx, "pr_checks_green", updated);
-    await wakeShepherd(ctx, updated._id, "checks_green");
-  }
+  if (again) return await tellHeardBefore(ctx, updated);
+  for (const { entry, actor } of news) if (isFailingCheck(entry)) await tellFailure(ctx, updated, entry, actor);
+  if (updated.checks_state === "success" && before !== "success") await tellGreen(ctx, updated, news[news.length - 1].actor);
 }
 
-/** A check_run delivery as the check entry it adds and the PRs it belongs to. */
+/** A check_run delivery, kept by its commit, as the check entry it adds and the PRs it belongs to. */
 async function readCheckRun(
   ctx: any,
   payload: any,
@@ -1229,7 +1168,6 @@ async function readCheckRun(
   if (!run || !repository) return null;
 
   const prs = await prsForSha(ctx, repository, run.pull_requests, run.head_sha);
-  if (prs.length === 0) return { prs };
 
   const suiteId = run.check_suite?.id != null ? String(run.check_suite.id) : undefined;
   const entry: CheckEntry = {
@@ -1243,6 +1181,8 @@ async function readCheckRun(
     event: await checkSuiteEvent(ctx, repository, suiteId),
     app: run.app?.slug ?? undefined,
   };
+  if (run.head_sha) await keepCheck(ctx, repository, run.head_sha, entry);
+  if (prs.length === 0) return { prs };
   return { prs, item: { entry, actor: actorFrom(payload), sha: run.head_sha ?? undefined } };
 }
 
@@ -1313,24 +1253,23 @@ async function applyCheckSuite(ctx: any, payload: any, settled?: Set<Id<"pull_re
   if (!suite || !repository || suite.status !== "completed") return { success: true, skipped: true };
 
   const prs = await prsForSha(ctx, repository, suite.pull_requests, suite.head_sha);
+  const entry = (url: string): CheckEntry => ({
+    name: suite.app?.name ? `${suite.app.name} checks` : "checks",
+    status: "completed",
+    conclusion: suite.conclusion ?? undefined,
+    url,
+    updated_at: Date.now(),
+    external_id: `suite:${suite.id}`,
+  });
+  if (suite.head_sha) await keepCheck(ctx, repository, suite.head_sha, entry(prs.length ? prUrl(repository, prs[0].number) : commitUrl(repository, suite.head_sha)));
   let applied = 0;
   for (const pr of prs) {
-    // A PR's checks belong to its current head (synchronize clears them), so a
-    // suite for an older head is stale and must not speak for the new one.
-    if (suite.head_sha && pr.head_sha && suite.head_sha !== pr.head_sha) continue;
     // Webhook order is not guaranteed. Standing aside means standing aside for
     // REAL per-run detail, whether it arrived before this suite or after: a
     // previous synthetic entry of our own is no reason to stay quiet.
-    if ((pr.checks ?? []).some((c) => !isSyntheticSuite(c))) continue;
-    const entry: CheckEntry = {
-      name: suite.app?.name ? `${suite.app.name} checks` : "checks",
-      status: "completed",
-      conclusion: suite.conclusion ?? undefined,
-      url: prUrl(repository, pr.number),
-      updated_at: Date.now(),
-      external_id: `suite:${suite.id}`,
-    };
-    await applyChecksToPR(ctx, pr, [{ entry, actor: actorFrom(payload) }], settled);
+    if (suite.head_sha && pr.head_sha && suite.head_sha !== pr.head_sha) continue;
+    if ((pr.checks ?? []).some((c) => !isSyntheticSuite(c) && (!c.sha || c.sha === (suite.head_sha ?? pr.head_sha)))) continue;
+    await applyChecksToPR(ctx, pr, [{ entry: entry(prUrl(repository, pr.number)), actor: actorFrom(payload), sha: suite.head_sha ?? undefined }], settled);
     applied++;
   }
   return { success: true, prs: applied };
@@ -1338,7 +1277,7 @@ async function applyCheckSuite(ctx: any, payload: any, settled?: Set<Id<"pull_re
 
 // ── CI deliveries, drained per repository ──
 //
-// A busy repository's CI sends a check_run per job per commit (littlebird: ~72
+// A busy repository's CI sends a check_run per job per commit (meadowlark: ~72
 // per PR head, 418 for one commit on main), plus workflow_run and check_suite
 // deliveries for each. One scheduled job per delivery filled the scheduler's
 // slots for many minutes at a stretch and every other scheduled write in prod
@@ -1381,9 +1320,11 @@ function parsePayload(event: Doc<"github_webhook_events">): any {
 }
 
 export const drainCiEvents = internalMutation({
-  args: { repository: v.string() },
+  // once: fold one batch and leave the claim and the chain of passes as they are (lateWebhooks.sweep).
+  args: { repository: v.string(), once: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const events: Doc<"github_webhook_events">[] = await pendingCiEvents(ctx, args.repository, Date.now() - CI_DRAIN_SETTLE_MS).take(CI_DRAIN_BATCH);
+    if (events.length === 0 && args.once) return { events: 0, prs: 0, settled: 0, failed: [] as string[] };
     if (events.length === 0) {
       // Release only after reading the whole queue: a delivery stored under the
       // claim scheduled nothing, and one stored now conflicts with this read.
@@ -1396,51 +1337,63 @@ export const drainCiEvents = internalMutation({
       }
       return { events: 0, prs: 0, settled: 0, failed: [] as string[] };
     }
-    // A patch rewrites the whole row, and the row is mostly its payload (~16 KB
-    // a delivery). Nothing reads a drained payload again (the row stays for
-    // delivery_id dedupe until the prune), so it goes in the same write. Keeping
-    // it made each batch of 50 write ~0.8 MB, and a CI storm's drains pushed prod
-    // past its write limit, refusing message delivery writes (2026-11-10).
-    for (const event of events) await ctx.db.patch(event._id, { processed: true, payload: "" });
-
-    const of = (type: string) => events.filter((e) => e.event_type === type).map(parsePayload).filter(Boolean);
+    type Event = (typeof events)[number];
+    const of = (type: string) => events.filter((e) => e.event_type === type);
     const failed: string[] = [];
-    const attempt = async (what: string, fn: () => Promise<unknown>) => {
+    // What a delivery's own step threw. It stays in the queue for another try.
+    const errors = new Map<Event, unknown>();
+    const attempt = async (what: string, from: Event[], fn: () => Promise<unknown>) => {
       try {
         await fn();
       } catch (error) {
         failed.push(what);
+        for (const event of from) errors.set(event, error);
         console.error(`[githubWebhooks] CI drain ${args.repository}: ${what} failed:`, error);
       }
     };
 
     // Workflow runs first: a check_run reads the triggering event they record.
-    for (const payload of of("workflow_run")) await attempt("workflow_run", () => applyWorkflowRun(ctx, payload));
+    for (const event of of("workflow_run")) await attempt("workflow_run", [event], () => applyWorkflowRun(ctx, JSON.parse(event.payload)));
 
-    const byPr = new Map<Id<"pull_requests">, { pr: Doc<"pull_requests">; items: CheckItem[] }>();
-    for (const payload of of("check_run")) {
-      await attempt("check_run", async () => {
-        const read = await readCheckRun(ctx, payload);
+    const byPr = new Map<Id<"pull_requests">, { pr: Doc<"pull_requests">; items: CheckItem[]; from: Event[] }>();
+    for (const event of of("check_run")) {
+      await attempt("check_run", [event], async () => {
+        const read = await readCheckRun(ctx, JSON.parse(event.payload));
         if (!read?.item) return;
         for (const pr of read.prs) {
-          const group = byPr.get(pr._id) ?? { pr, items: [] };
+          const group = byPr.get(pr._id) ?? { pr, items: [], from: [] };
           group.items.push(read.item);
+          group.from.push(event);
           byPr.set(pr._id, group);
         }
       });
     }
     const settled = new Set<Id<"pull_requests">>();
-    for (const { pr, items } of byPr.values()) await attempt("checks", () => applyChecksToPR(ctx, pr, items, settled));
+    for (const { pr, items, from } of byPr.values()) {
+      await attempt("checks", from, () => applyChecksToPR(ctx, pr, items, settled, from.some((e) => !!e.late_tries)));
+    }
 
     // Suites last: they stand aside for any per-run detail this batch just wrote.
-    for (const payload of of("check_suite")) await attempt("check_suite", () => applyCheckSuite(ctx, payload, settled));
+    for (const event of of("check_suite")) await attempt("check_suite", [event], () => applyCheckSuite(ctx, JSON.parse(event.payload), settled));
+
+    // A patch rewrites the whole row, and the row is mostly its payload (~16 KB
+    // a delivery). Nothing reads a drained payload again (the row stays for
+    // delivery_id dedupe until the prune), so it goes in the same write. Keeping
+    // it made each batch of 50 write ~0.8 MB, and a CI storm's drains pushed prod
+    // past its write limit, refusing message delivery writes (2026-11-10).
+    for (const event of events) {
+      if (errors.has(event)) await countFailedTry(ctx, event, errors.get(event));
+      else await ctx.db.patch(event._id, { processed: true, payload: "" });
+    }
 
     await scheduleMergeStateRefreshes(ctx, [...settled], CHECK_MERGE_STATE_DELAY_MS);
     // A pass that drained anything keeps the claim and looks again; only an empty pass releases.
-    const next = events.length === CI_DRAIN_BATCH ? 0 : CI_DRAIN_DELAY_MS;
-    await ctx.scheduler.runAfter(next, internal.githubWebhooks.drainCiEvents, { repository: args.repository });
-    await renewDrain(ctx, ciDrainKey(args.repository), { staleMs: CI_DRAIN_STALE_MS });
-    return { events: events.length, prs: byPr.size, settled: settled.size, failed };
+    if (!args.once) {
+      const next = events.length === CI_DRAIN_BATCH ? 0 : CI_DRAIN_DELAY_MS;
+      await ctx.scheduler.runAfter(next, internal.githubWebhooks.drainCiEvents, { repository: args.repository });
+      await renewDrain(ctx, ciDrainKey(args.repository), { staleMs: CI_DRAIN_STALE_MS });
+    }
+    return { events: events.length - errors.size, prs: byPr.size, settled: settled.size, failed };
   },
 });
 
@@ -1494,6 +1447,7 @@ export const processStatusEvent = internalMutation({
   handler: async (ctx, args) => {
     const event = await ctx.db.get(args.event_id);
     if (!event) return { success: false };
+    if (event.processed) return { success: false };
     await ctx.db.patch(args.event_id, { processed: true });
 
     const payload = JSON.parse(event.payload) as any;
@@ -1501,7 +1455,6 @@ export const processStatusEvent = internalMutation({
     const sha: string | undefined = payload.sha;
     const context: string | undefined = payload.context;
     if (!repository || !sha || !context) return { success: false };
-
     const state: string = payload.state;
     const entry: CheckEntry = {
       name: context,
@@ -1512,13 +1465,15 @@ export const processStatusEvent = internalMutation({
       external_id: `status:${context}`,
     };
 
-    const prs = await prsForSha(ctx, repository, undefined, sha);
+    // The checks and the deploy are told apart: this one's deploy may be the last recorded though a newer status is known.
+    const stands = !(await hearNews(ctx, event, payload, { ...entry, sha })).old;
+    const prs = stands ? await prsForSha(ctx, repository, undefined, sha) : [];
     for (const pr of prs) {
-      await applyChecksToPR(ctx, pr, [{ entry, actor: actorFrom(payload) }]);
+      await applyChecksToPR(ctx, pr, [{ entry, actor: actorFrom(payload), sha }]);
     }
     // A status on main's commit can be a deploy (Railway posts one per deploy): the targets that read it record it.
     const deploy = statusEventOf(payload);
-    const deploys = deploy ? await recordGithubDeployStatus(ctx, deploy) : [];
+    const deploys = deploy ? await recordGithubDeployStatus(ctx, deploy, event._creationTime) : [];
     return { success: true, prs: prs.length, deploys };
   },
 });
@@ -1529,9 +1484,11 @@ export const processDeploymentStatusEvent = internalMutation({
   handler: async (ctx, args) => {
     const event = await ctx.db.get(args.event_id);
     if (!event) return { success: false };
+    if (event.processed) return { success: false };
     await ctx.db.patch(args.event_id, { processed: true });
-    const deploy = deploymentStatusEventOf(JSON.parse(event.payload));
-    return { success: true, deploys: deploy ? await recordGithubDeployStatus(ctx, deploy) : [] };
+    const payload = JSON.parse(event.payload);
+    const deploy = deploymentStatusEventOf(payload);
+    return { success: true, deploys: deploy ? await recordGithubDeployStatus(ctx, deploy, event._creationTime) : [] };
   },
 });
 
@@ -1624,6 +1581,7 @@ export const processPushEvent = internalMutation({
   handler: async (ctx, args): Promise<{ success: boolean; reason?: string; commits_created?: number }> => {
     const event = await ctx.db.get(args.event_id);
     if (!event) return { success: false, reason: "Event not found" };
+    if (event.processed) return { success: false, reason: "Already processed" };
     await ctx.db.patch(args.event_id, { processed: true });
 
     const payload = JSON.parse(event.payload) as any;
@@ -1639,6 +1597,7 @@ export const processPushEvent = internalMutation({
     if (repository && ref.startsWith("refs/tags/")) {
       return await recordTagPush(ctx, payload, repository, ref.slice("refs/tags/".length), lateMadeAt(pushedAt, arrivedAt) ?? arrivedAt);
     }
+    if (repository) await recordBranchHead(ctx, { ref, after: payload.after, commits: commits.length, repository, at: pushedAt });
     if (!repository || commits.length === 0) {
       return { success: true, reason: "No commits in push event", commits_created: 0 };
     }
@@ -1660,7 +1619,7 @@ export const processPushEvent = internalMutation({
 
     let created = 0;
     let firstConversation: Id<"conversations"> | undefined;
-    const onMain: Id<"commits">[] = [];
+    const onMain: Id<"commits">[] = [], landed: Array<{ sha: string; message: string; branch?: string }> = [];
     const place = branch === payload.repository?.default_branch ? await mainPlaceOf(ctx, repository, payload.before, pushedAt) : pushedAt;
     // Who put these commits on the default branch: GitHub authenticates the pusher, never the author.
     const pushedBy = branch === payload.repository?.default_branch ? pusher : undefined;
@@ -1735,6 +1694,7 @@ export const processPushEvent = internalMutation({
       // Landed on the default branch: the tasks it names, or that the branch it came from named, are merged there, whoever merged them (lib/taskLanded).
       if (branch === payload.repository?.default_branch) {
         const landing = [...(existing?.task_ids ?? []), ...links.task_ids, ...(await tasksOnBranch(ctx, existing?.branch, repository))];
+        landed.push({ sha, message, branch: existing?.branch });
         await recordLanded(ctx, landing, { sha, at: arrivedAt, repository, branch }, { branch: existing?.branch, message }, { landedAt: place, ownAt: landedBy(place, arrivedAt) });
       }
 
@@ -1764,6 +1724,8 @@ export const processPushEvent = internalMutation({
 
     // Main's order, for each target's waiting queue (deploys.md DP12).
     if (onMain.length) await stampMainOrder(ctx, onMain, place);
+    // Each change those commits carry has landed (changes.md CH9).
+    if (landed.length) await recordPushLanded(ctx, { repository, team_id: teamId, into: branch, before: payload.before, at: pushedAt, commits: landed });
 
     await recordExternalEvent(ctx, {
       source: "github",
@@ -1916,9 +1878,12 @@ export function chooseShepherdConversation(
 export const matchPRToConversation = internalMutation({
   args: {
     event_id: v.id("github_webhook_events"),
+    /** A later try of a delivery already out of the queue (openedUnanswered). */
+    retry: v.optional(v.boolean()),
     repository: v.string(),
     pr_number: v.number(),
     head_ref: v.string(),
+    head_repository: v.optional(v.string()),
     base_ref: v.optional(v.string()),
     default_branch: v.optional(v.string()),
     github_pr_id: v.number(),
@@ -1935,17 +1900,20 @@ export const matchPRToConversation = internalMutation({
     requested_reviewers: v.optional(v.array(v.string())),
     labels: v.optional(v.array(v.object({ name: v.string(), color: v.optional(v.string()) }))),
     assignees: v.optional(v.array(v.string())),
+    auto_merge: v.optional(autoMergeValidator),
     created_at: v.number(),
     updated_at: v.number(),
   },
   handler: async (ctx, args) => {
+    // Another run of this delivery wrote it between this one's read and now.
+    if (!args.retry && (await ctx.db.get(args.event_id))?.processed) return { matched_conversation_id: null, pr_id: null, team_id: null, taken: true };
     // The installation decides the team, as it does for pushes. A session on
     // the same branch name cannot: branch names repeat across every user and
     // repository, so a stranger's team would take the pull request.
     const teamId = await resolveTeamForRepository(ctx, args.repository);
     if (!teamId) {
       await ctx.db.patch(args.event_id, { processed: true });
-      return { matched_conversation_id: null, pr_id: null, team_id: null };
+      return { matched_conversation_id: null, pr_id: null, team_id: null, taken: false };
     }
 
     // Only sessions the author owns or the team may read. Linked sessions are
@@ -1967,7 +1935,9 @@ export const matchPRToConversation = internalMutation({
     const linkedIds = [...new Map([...conversations, ...committed].map((c) => [String(c._id), c._id])).values()];
 
     // A row written since this `opened` was sent knows better: it may be merged, renamed, or on a later head.
-    const newer = !!existing && (existing.state !== "open" || existing.updated_at > args.updated_at);
+    const moved = !!existing && (existing.state !== "open" || existing.updated_at > args.updated_at);
+    const overtaken = moved || (await noteNews(ctx, { about: pullNews(args.github_pr_id), said_at: args.updated_at, state: args.ended ? "closed" : "open" })).old;
+    const newer = !!existing && overtaken;
     const said = newer ? existing : args;
     const links = await resolveTaskLinksFromText(ctx, { userId: authorId, teamId }, said.title, said.body, said.head_ref);
     const shepherd = chooseShepherdConversation(conversations, args.repository, args.head_ref, committed);
@@ -1985,12 +1955,14 @@ export const matchPRToConversation = internalMutation({
       ...args.ended,
       author_avatar_url: args.author_avatar_url,
       head_ref: args.head_ref,
+      head_repository: args.head_repository,
       base_ref: args.base_ref,
       head_sha: args.head_sha,
       draft: args.draft,
       requested_reviewers: args.requested_reviewers,
       labels: args.labels,
       assignees: args.assignees,
+      ...(args.auto_merge !== undefined ? { auto_merge: args.auto_merge } : {}),
       task_ids: links.task_ids.length ? links.task_ids : undefined,
       linked_session_ids: linkedIds,
       updated_at: args.updated_at,
@@ -2000,7 +1972,7 @@ export const matchPRToConversation = internalMutation({
     if (existing) {
       prId = existing._id;
       await ctx.db.patch(prId, {
-        ...(newer ? { linked_session_ids: linkedIds, task_ids: existing.task_ids ?? fields.task_ids } : fields),
+        ...(newer ? { linked_session_ids: linkedIds, task_ids: existing.task_ids ?? fields.task_ids } : { ...fields, head_sha: existing.head_sha }),
         ...author,
         shepherd_conversation_id: existing.shepherd_conversation_id ?? shepherd?._id,
         shepherd_enabled: existing.shepherd_enabled ?? false,
@@ -2008,6 +1980,7 @@ export const matchPRToConversation = internalMutation({
     } else {
       prId = await ctx.db.insert("pull_requests", {
         ...fields,
+        head_sha: undefined,
         author_github_username: args.author_username,
         ...author,
         pr_comment_posted: false,
@@ -2016,12 +1989,15 @@ export const matchPRToConversation = internalMutation({
         shepherd_enabled: false,
         shepherd_wake_count: 0,
       });
+      await releaseWaiting(ctx, args.repository, args.pr_number);
     }
 
+    // The head is written with patchPullRequest, which brings the checks heard of it.
     const offMain = (newer ? existing.state : fields.state) === "merged" && !!args.default_branch && said.base_ref !== args.default_branch;
-    const result = await patchPullRequest(ctx, prId, { ...(newer ? {} : { base_sha: args.base_sha }), ...(offMain ? { merged_off_main: true } : {}) });
+    const result = await patchPullRequest(ctx, prId, { ...(newer ? {} : { base_sha: args.base_sha, updated_at: args.updated_at, ...(args.head_sha ? { head_sha: args.head_sha } : {}) }), ...(offMain ? { merged_off_main: true } : {}) });
     const pr = result!.pr;
     const open = pr.state === "open";
+    await changeForPull(ctx, pr, authorId ?? null, { default_branch: args.default_branch });
 
     if (pr.shepherd_conversation_id && pr.shepherd_enabled) {
       await ensureShepherdTask(ctx, pr);
@@ -2052,10 +2028,13 @@ export const matchPRToConversation = internalMutation({
       ...(open ? {} : { created_at: args.created_at }),
     });
 
-    if (open) await fireTrigger(ctx, "pr_opened", pr);
+    if (open) {
+      await fireTrigger(ctx, "pr_opened", pr);
+      await tellHeardBefore(ctx, pr);
+    }
     // Its close told no one, having found no row: what that close would have set off happens here.
     else if (!(await endWasHeard(ctx, pr))) await pullRequestEnded(ctx, pr, { previousState: existing?.state ?? "open", defaultBranch: args.default_branch });
-    // Its close found a row a sync had stored, with no tasks on it yet.
+    // Its close was heard before closes linked tasks (ct-120903), on a row a sync had stored.
     else if (!existing?.task_ids?.length) await landMerged(ctx, pr, args.default_branch);
     await ctx.scheduler.runAfter(MERGE_STATE_DELAY_MS, internal.prShepherd.refreshMergeState, {
       pr_id: prId,
@@ -2069,6 +2048,7 @@ export const matchPRToConversation = internalMutation({
       matched_conversation_id: open ? shepherd?._id ?? null : null,
       pr_id: prId,
       team_id: teamId,
+      taken: false,
     };
   },
 });
@@ -2085,34 +2065,22 @@ export const postPRCommentIfNeeded = internalMutation({
     if (!pr || pr.pr_comment_posted) {
       return { posted: false, reason: "Already posted or PR not found" };
     }
-
     const conversation = await ctx.db.get(args.conversation_id);
     if (!conversation) {
       return { posted: false, reason: "Conversation not found" };
     }
-
-    const user = await ctx.db.get(conversation.user_id);
-    const commentToken = githubTokenFor(user, "repo");
-    if (!user || !commentToken) {
-      return { posted: false, reason: "No GitHub access token available" };
-    }
-
-    if (user.pr_auto_comment_enabled === false) {
-      return { posted: false, reason: "Auto-commenting disabled in user settings" };
-    }
-
+    const author = await prCommentToken(ctx, pr.team_id, conversation.user_id);
+    if (!author.token) return { posted: false, reason: author.reason };
     const conversationUrl = `https://codecast.sh/conversation/${args.conversation_id}`;
     const commentBody = `## 🎙️ Codecast Conversation\n\n**${conversation.title || "Untitled Conversation"}**\n\nThis PR was created during a Codecast session.\n\n[View full conversation →](${conversationUrl})`;
-
     try {
       void ctx.scheduler.runAfter(0, internal.githubApi.postPRComment, {
         repository: args.repository,
         pr_number: args.pr_number,
         comment_body: commentBody,
-        github_access_token: commentToken,
+        github_access_token: author.token,
         user_id: conversation.user_id,
       });
-
       await ctx.db.patch(args.pr_id, {
         pr_comment_posted: true,
       });
@@ -2125,7 +2093,7 @@ export const postPRCommentIfNeeded = internalMutation({
   },
 });
 
-const COMMENT_HANDLERS: Record<string, (ctx: any, payload: any) => Promise<boolean>> = {
+const COMMENT_HANDLERS: Record<string, (ctx: any, payload: any, arrived: number) => Promise<boolean>> = {
   "pull_request_review_comment.created": ingestReviewComment,
   "pull_request_review_comment.edited": handleCommentEdited,
   "pull_request_review_comment.deleted": handleCommentDeleted,
@@ -2134,24 +2102,43 @@ const COMMENT_HANDLERS: Record<string, (ctx: any, payload: any) => Promise<boole
   "issue_comment.deleted": handleCommentDeleted,
 };
 
+const isCommentKind = (eventType: string) => eventType === "issue_comment" || eventType === "pull_request_review_comment";
+
 /**
  * Catch-up sweep for stored deliveries the immediate processors missed (a
  * scheduler drop, a deploy mid-flight) and for the kinds that only ever ran
  * here. Review comments go through the same ingest function as the immediate
- * path, so both produce identical rows, events and wakes.
+ * path, so both produce identical rows, events and wakes. One call takes up to `limit` comments stored after `after` and
+ * says where the next goes on (lateWebhooks.comments).
  */
 export const processCommentWebhooks = internalMutation({
   args: {
     limit: v.optional(v.number()),
+    after: v.optional(v.number()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<{ processed: number; handled: number; next: number | null; results: { event_id: Id<"github_webhook_events">; status: string; error?: string }[] }> => {
     const limit = args.limit ?? 10;
-    const events = await ctx.db
+    // Only deliveries no CI drain owns (they carry no ci_repository). CI is over 95% of what GitHub sends, about ten
+    // a second: with them in the range, each one stored threw this pass away, so passes ran up to three minutes apart,
+    // and a CI backlog filled the batch ahead of the comments (2026-12-25).
+    const queue = ctx.db
       .query("github_webhook_events")
-      .withIndex("by_processed", (q) => q.eq("processed", false))
-      .take(limit);
+      .withIndex("by_ci_pending", (q) => {
+        const pending = q.eq("ci_repository", undefined).eq("processed", false);
+        return args.after ? pending.gt("_creationTime", args.after) : pending;
+      });
+    const events: Doc<"github_webhook_events">[] = [];
+    let [next, rows, chars]: [number | null, number, number] = [null, 0, 0];
+    for await (const event of queue) {
+      // Other handled kinds are flipped by their own processors, and can stay here for days.
+      if (isCommentKind(event.event_type) || !githubProcessorOf(event.event_type, event.action)) events.push(event);
+      if (events.length === limit || ++rows >= READ_ROWS || (chars += event.payload.length) >= READ_CHARS) {
+        next = event._creationTime;
+        break;
+      }
+    }
 
-    const results = [];
+    const results: { event_id: Id<"github_webhook_events">; status: string; error?: string }[] = [];
 
     for (const event of events) {
       try {
@@ -2173,7 +2160,6 @@ export const processCommentWebhooks = internalMutation({
 
         const payload = JSON.parse(event.payload);
         const handler = COMMENT_HANDLERS[`${event.event_type}.${event.action}`];
-        // Other handled kinds are flipped by their own processors.
         if (!handler) {
           results.push({ event_id: event._id, status: "skipped" });
           continue;
@@ -2181,10 +2167,9 @@ export const processCommentWebhooks = internalMutation({
 
         // A comment delivery is done once handled, whether or not it changed a
         // row: an untracked pull request or our own echo stays that way on every
-        // retry. Left unprocessed, such
-        // rows filled the head of by_processed (a bot editing its PR comments,
-        // 2026-10-16) and this sweep never reached a comment behind them.
-        const applied = await handler(ctx, payload);
+        // retry. Left unprocessed, such rows filled the head of the queue (a bot
+        // editing its PR comments, 2026-10-16).
+        const applied = !(await waitsForPull(ctx, event, payload)) && (await handler(ctx, payload, arrivedAt(event)));
         await ctx.db.patch(event._id, { processed: true });
         results.push({ event_id: event._id, status: applied ? "processed" : "no-op" });
       } catch (error) {
@@ -2196,11 +2181,12 @@ export const processCommentWebhooks = internalMutation({
       }
     }
 
-    return { processed: results.length, results };
+    const handled = results.filter((r) => r.status !== "error" && r.status !== "skipped").length;
+    return { processed: results.length, handled, next, results };
   },
 });
 
-async function handleCommentEdited(ctx: any, payload: any): Promise<boolean> {
+async function handleCommentEdited(ctx: any, payload: any, arrived: number): Promise<boolean> {
   const comment = payload.comment;
 
   const existing = await ctx.db
@@ -2209,11 +2195,11 @@ async function handleCommentEdited(ctx: any, payload: any): Promise<boolean> {
     .first();
 
   // Its `created` was lost or is still to come: this text is the newer one, so the comment is stored with it.
-  if (!existing) return await (payload.pull_request ? ingestReviewComment : handleIssueCommentCreated)(ctx, payload);
+  if (!existing) return await (payload.pull_request ? ingestReviewComment : handleIssueCommentCreated)(ctx, payload, arrived);
 
   const editedAt = new Date(comment.updated_at).getTime();
   // Compared with GitHub's own last edit: `updated_at` moves here too, when a thread is resolved.
-  if (editedAt < (existing.github_edited_at ?? 0)) {
+  if (isOlderText({ at: existing.github_edited_at, arrived: existing.github_arrived }, { at: editedAt, arrived })) {
     return false;
   }
 
@@ -2221,6 +2207,9 @@ async function handleCommentEdited(ctx: any, payload: any): Promise<boolean> {
     content: comment.body,
     updated_at: editedAt,
     github_edited_at: editedAt,
+    github_arrived: arrived,
+    // An edited ask is a new ask: the next wake lists it again, whoever spoke since.
+    ...(existing.content !== comment.body ? { shepherd_listed_at: undefined } : {}),
   });
 
   return true;
@@ -2244,7 +2233,7 @@ async function handleCommentDeleted(ctx: any, payload: any): Promise<boolean> {
   return true;
 }
 
-async function handleIssueCommentCreated(ctx: any, payload: any): Promise<boolean> {
+async function handleIssueCommentCreated(ctx: any, payload: any, arrived: number): Promise<boolean> {
   const comment = payload.comment;
   const issue = payload.issue;
 
@@ -2274,25 +2263,20 @@ async function handleIssueCommentCreated(ctx: any, payload: any): Promise<boolea
     return false;
   }
 
-  await ctx.db.insert("review_comments", {
-    pull_request_id: pr._id,
-    github_comment_id: comment.id,
-    content: comment.body,
-    resolved: false,
-    created_at: new Date(comment.created_at).getTime(),
-    updated_at: new Date(comment.updated_at).getTime(),
-    github_edited_at: new Date(comment.updated_at).getTime(),
-    author_github_username: comment.user.login,
-    author_association: comment.author_association ?? undefined,
-    codecast_origin: false,
-  });
+  if (!(await storePageComment(ctx, pr, comment, arrived))) return false;
+
+  // Stored for everyone, woken on only for a person with a role who is not the
+  // author or the session itself. A redelivery stops at the existing row above.
+  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association)) {
+    await wakeShepherd(ctx, pr._id, "issue_comment_created", `${comment.user.login} on the pull request`);
+  }
 
   return true;
 }
 
 // Deliveries past any use. A stored delivery is read for two things only: the
 // duplicate check by delivery_id (GitHub retries within hours) and the
-// unprocessed queues (by_processed, by_ci_pending), which drain within
+// unprocessed queues (by_ci_pending), which drain within
 // minutes. Nothing pruned them, so every delivery stayed forever: 2.9M rows and
 // 63 GB of Postgres on 2026-10-22, about 160k more a day (ct-60898). A page
 // at a time, paced, so the backlog drains without crowding live writes.
@@ -2311,7 +2295,8 @@ const WEBHOOK_EVENT_PRUNE_KEY = "github-webhook-events-prune";
 const WEBHOOK_EVENT_PRUNE_STALE_MS = 10 * 60_000;
 
 export const pruneWebhookEvents = internalMutation({
-  args: { after: v.optional(v.number()) },
+  // news_after: where the page of github_news starts, null once those are done.
+  args: { after: v.optional(v.number()), news_after: v.optional(v.union(v.number(), v.null())) },
   handler: async (ctx, args) => {
     if (args.after === undefined && !(await claimDrain(ctx, WEBHOOK_EVENT_PRUNE_KEY, { staleMs: WEBHOOK_EVENT_PRUNE_STALE_MS }))) return 0;
     const cutoff = Date.now() - WEBHOOK_EVENT_RETENTION_MS;
@@ -2321,9 +2306,11 @@ export const pruneWebhookEvents = internalMutation({
         args.after === undefined ? q.lt("_creationTime", cutoff) : q.gt("_creationTime", args.after).lt("_creationTime", cutoff))
       .take(WEBHOOK_EVENT_PRUNE_PAGE);
     for (const row of old) await ctx.db.delete(row._id);
-    if (old.length === WEBHOOK_EVENT_PRUNE_PAGE) {
+    const news_after = args.news_after === null ? null : await pruneNews(ctx, WEBHOOK_EVENT_PRUNE_PAGE, args.news_after);
+    if (old.length === WEBHOOK_EVENT_PRUNE_PAGE || news_after !== null) {
       await ctx.scheduler.runAfter(WEBHOOK_EVENT_PRUNE_PACE_MS, internal.githubWebhooks.pruneWebhookEvents, {
-        after: old[old.length - 1]._creationTime,
+        after: old.at(-1)?._creationTime ?? args.after ?? 0,
+        news_after,
       });
       await renewDrain(ctx, WEBHOOK_EVENT_PRUNE_KEY, { staleMs: WEBHOOK_EVENT_PRUNE_STALE_MS });
     } else {

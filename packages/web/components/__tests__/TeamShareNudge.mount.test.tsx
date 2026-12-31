@@ -21,7 +21,7 @@ const pushes: string[] = [];
 const hooks = await import("../../hooks/useTeamWorkspaceSuggestions");
 mock.module("../../hooks/useTeamWorkspaceSuggestions", () => ({
   ...hooks,
-  useTeamWorkspaceSuggestions: () => ({ suggestions, allProjects: [], teamName: "Littlebird" }),
+  useTeamWorkspaceSuggestions: () => ({ suggestions, allProjects: [], teamName: "Meadowlark" }),
 }));
 const saveMod = await import("../../lib/team/saveTeamSetup");
 mock.module("../../lib/team/saveTeamSetup", () => ({ ...saveMod, useSaveTeamSetup: () => async (input: any) => { saves.push(input); return { mapped: 1 }; } }));
@@ -59,16 +59,16 @@ test("the picker skips repos already shared with this team, empty ones and agent
 });
 
 test("a matching repo is named and shared from now on in one click", async () => {
-  suggestions = { current_visibility: "full", suggestions: [repo("/Users/me/littlebird-app", 5, 42)] };
+  suggestions = { current_visibility: "full", suggestions: [repo("/Users/me/meadowlark-app", 5, 42)] };
   await render();
-  expect(text()).toContain("5 teammates work in littlebird-app too");
+  expect(text()).toContain("5 teammates work in meadowlark-app too");
   expect(text()).toContain("42 sessions");
   const before = Date.now();
   await act(async () => { button("Share from now on")!.dispatchEvent(new window.MouseEvent("click", { bubbles: true })); });
   expect(saves).toHaveLength(1);
   expect(saves[0].teamId).toBe(TEAM);
   expect(saves[0].visibility).toBe("full");
-  expect(saves[0].selectedPaths).toEqual({ "/Users/me/littlebird-app": true });
+  expect(saves[0].selectedPaths).toEqual({ "/Users/me/meadowlark-app": true });
   expect(saves[0].shareSince).toBeGreaterThanOrEqual(before);
 });
 

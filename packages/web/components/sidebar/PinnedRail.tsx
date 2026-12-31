@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { usePathname } from "next/navigation";
-import { MessagesSquare, FolderKanban, Layers, Users, Hash, PinOff, BellOff, Lock } from "lucide-react";
+import { MessageSquare, MessagesSquare, FolderKanban, Layers, Users, Hash, PinOff, BellOff, Lock } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { useTeamFeature } from "../../lib/teamFeatures";
 import { useChatRail, useChatMembers, supersededChannelId } from "../../hooks/useChatSync";
@@ -17,6 +17,7 @@ import { RailHeading, SectionRow, NavCount, type SectionRowSpec } from "./navPri
 import { channelSignals } from "../../lib/chatRowSignals";
 import { useProjectSessionCounts } from "../../hooks/useProjectSessionCounts";
 import { projectStatusOf } from "../../lib/projectStatus";
+import { cleanTitle } from "../../lib/conversationProcessor";
 
 /** The drag type a pin row adds to its drag, so the Pinned list accepts a
  *  drop only from one of its own rows. */
@@ -28,6 +29,11 @@ function isOnProjectBoard(pathname: string | null | undefined, p: { short_id?: s
   return [p.short_id, p._id].some((ref) => !!ref && (pathname === `/projects/${ref}` || !!pathname?.startsWith(`/projects/${ref}/`)));
 }
 
+/** A pinned session's name now, or the one it was pinned under. */
+function pinnedSessionTitle(s: any, pin: Pick<SidebarPin, "id" | "label">): string {
+  return cleanTitle(s.sessions?.[pin.id]?.title || s.conversations?.[pin.id]?.title || pin.label);
+}
+
 /** The fields the pinned rail draws from each pinned row: a project's title
  *  and ref, a channel's id, kind, DM key and name, a view's name. A handful of
  *  pins, so a short string; empty with no pins. */
@@ -37,6 +43,8 @@ function pinnedRowsSig(s: any): string {
     if (p.kind === "project") {
       const r = s.projects?.[p.id];
       sig += `p\u0001${r?.title ?? ""}\u0001${r?.short_id ?? ""}\u0001${r?.status ?? ""}\u0002`;
+    } else if (p.kind === "session") {
+      sig += `s\u0001${pinnedSessionTitle(s, p)}\u0002`;
     } else if (p.kind === "channel") {
       const id = supersededChannelId(s.chatChannels ?? {}, p.id) ?? p.id;
       const c = s.chatChannels?.[id];
@@ -146,6 +154,17 @@ export function PinnedRail({
         trailing: needs > 0 ? <span title={`${needs} session${needs === 1 ? "" : "s"} need${needs === 1 ? "s" : ""} input`}><NavCount n={needs} tone="bg-sol-cyan/15 text-sol-cyan" small /></span> : null,
         dim: p?.status === "done",
         active: isOnProjectBoard(pathname, p ?? { _id: pin.id }),
+        onSelect: () => onNavigate(path),
+      };
+    }
+    if (pin.kind === "session") {
+      const path = `/conversation/${pin.id}`;
+      return {
+        ...base,
+        name: pinnedSessionTitle(useInboxStore.getState(), pin),
+        path,
+        icon: <MessageSquare className="w-3 h-3 flex-shrink-0 text-sol-text-dim" />,
+        active: pathname === path,
         onSelect: () => onNavigate(path),
       };
     }
