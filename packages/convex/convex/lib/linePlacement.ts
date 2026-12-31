@@ -84,7 +84,8 @@ export async function holdsSlot(ctx: Ctx, run: any, waiting: Set<string>): Promi
 // versions share one workflow_version_graphs document (avoiding repeat reads).
 const parkingStations = new Map<string, Set<string>>();
 const parkingByGraph = new Map<string, Set<string>>();
-const MAX_PINNED_VERSIONS = 16;
+// flowVersions.ts MAX_RUN_VERSIONS (24) plus graph_version_id (1).
+const MAX_PINNED_VERSIONS = 25;
 
 /** Whether `run` stands at a station that parks in a flow version it is pinned to (library flow_versions or repo-file graph_version_id). */
 async function parkedAtStation(ctx: Ctx, run: any): Promise<boolean> {

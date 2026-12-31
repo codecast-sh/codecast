@@ -28,14 +28,15 @@ const GRAPH = {
   nodes: [
     node("merge", "command"), node("landed", "command"), node("deploy", "conditional"),
     node("deploy__wait", "command", { script: "cast flow await-deploy --merge \"$run_dir/merge.json\"" }),
-    node("deploy__live", "command"), node("deploy__failed", "exit"), node("deploy__stuck", "exit"), node("exit", "exit", { label: "Live" }),
+    node("deploy__live", "command"), node("deploy__failed", "exit"), node("deploy__stuck", "exit"), node("deploy__paused", "exit"), node("exit", "exit", { label: "Live" }),
     node("unshipped", "exit", { label: "Not merged" }), node("handed", "exit", { label: "Handed to its role" }),
   ],
   edges: [
     { from: "landed", to: "deploy" }, { from: "deploy", to: "deploy__wait" },
     { from: "deploy__wait", to: "deploy__live", condition: "outcome = success" },
     { from: "deploy__wait", to: "deploy__stuck", condition: "outcome = failure and deploy__wait.exit_code = 5" },
-    { from: "deploy__wait", to: "deploy__failed", condition: "outcome = failure and deploy__wait.exit_code != 4 and deploy__wait.exit_code != 5" },
+    { from: "deploy__wait", to: "deploy__paused", condition: "outcome = failure and deploy__wait.exit_code = 6" },
+    { from: "deploy__wait", to: "deploy__failed", condition: "outcome = failure and deploy__wait.exit_code != 4 and deploy__wait.exit_code != 5 and deploy__wait.exit_code != 6" },
     { from: "deploy__live", to: "exit" },
   ],
 };
@@ -276,6 +277,39 @@ describe("a run stopped at Deploy reads Live once a later deploy carries its cha
     expect(await drain()).toEqual(["run_b"]);
     expect(run(t, "run_a").status).toBe("failed");
   });
+
+  test("a run that ended at Still paused completes at Live once a later deploy carries its change, clears its blocker, and tells its session once", async () => {
+    const { t, mark, drain } = await world();
+    const pauseMsg = `This wait has lasted 7 days and production is still paused; ${sha(1).slice(0, 7)} is on main and will go out once the pause lifts.`;
+    t.tasks.push({ _id: "task_p", short_id: "ct-9", workspace: WS, status: "in_progress", execution_status: "blocked", execution_concerns: `Stopped: ${pauseMsg}`, created_from_conversation: "conv_subject", conversation_ids: ["conv_subject"] });
+    t.pending_messages.push({ _id: "pm_end_p", conversation_id: "conv_subject", client_id: "run:run_paused:end:9a8b7c6d", content: "stopped at Still paused", status: "delivered", from_user_id: ME, created_at: NOW - 29_000 });
+    t.workflow_runs.push({
+      ...stoppedAtDeploy("run_paused", 1, pauseMsg, "task_p"),
+      current_node_id: "deploy__paused",
+      node_statuses: [
+        done("merge"), done("landed"), done("deploy"),
+        { node_id: "deploy__wait", status: "failed", outcome: "failure", result_preview: pauseMsg, started_at: NOW - 40_000, completed_at: NOW - 30_000 },
+        { node_id: "deploy__paused", status: "failed" },
+      ],
+    });
+
+    await mark("cli", 2, "live");
+    expect((await drain()).sort()).toEqual(["run_a", "run_paused"]);
+    const p = run(t, "run_paused");
+    expect(p).toMatchObject({ status: "completed", current_node_id: "exit", fail_reason: undefined });
+    expect(p.node_statuses.some((n: any) => n.node_id === "deploy__paused")).toBe(false);
+    expect(p.node_statuses.find((n: any) => n.node_id === "deploy__wait")).toMatchObject({
+      status: "completed",
+      outcome: "success",
+      result_preview: expect.stringMatching(/^Live: [0-9a-f]{7} on cli dp-\d+\.$/),
+    });
+    const taskP = t.tasks.find((x) => x._id === "task_p")!;
+    expect(taskP.execution_concerns).toBeUndefined();
+    expect(taskP.execution_status).toBeUndefined();
+    const heard = t.pending_messages.filter((m) => m.conversation_id === "conv_subject" && m.client_id === "run:run_paused:live");
+    expect(heard).toHaveLength(1);
+    expect(heard[0].content).toContain("The Ship run on ct-9 is over: Live:");
+  });
 });
 
 // ct-102786: Merge refused (the role's merge is off), the Release Captain merged #349 half a minute later, and it went
@@ -500,9 +534,10 @@ describe("an outside merge goes Live whichever workspace its run sits in", () =>
 
 describe("which runs a live deploy reads", () => {
   const base = { status: "failed", merge: { sha: sha(1), branch: "b", into: "main", at: 1 } } as any;
-  test("only a merged run that stopped at its Deploy segment's failed or stuck exit after its wait failed", () => {
+  test("only a merged run that stopped at its Deploy segment's failed, stuck, or paused exit after its wait failed", () => {
     const waitFailed = [{ node_id: "direct_deploy__wait", status: "failed" }];
     expect(deployStopOf({ ...base, current_node_id: "direct_deploy__stuck", node_statuses: waitFailed })).toBe("direct_deploy");
+    expect(deployStopOf({ ...base, current_node_id: "direct_deploy__paused", node_statuses: waitFailed })).toBe("direct_deploy");
     expect(deployStopOf({ ...base, current_node_id: "direct_deploy__failed", node_statuses: [] })).toBeNull();
     expect(deployStopOf({ ...base, merge: undefined, current_node_id: "direct_deploy__failed", node_statuses: waitFailed })).toBeNull();
     // A runner that lost the exit's stop ended it completed there: it stopped all the same (ct-102797's th76kej).

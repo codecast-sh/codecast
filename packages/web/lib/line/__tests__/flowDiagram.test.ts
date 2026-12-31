@@ -52,7 +52,7 @@ describe("a flow as a diagram", () => {
     const routes = (flow: typeof quick, i: number) => { const s = flowDiagram(flow).steps[i]; return [...s.side, ...s.inner.flatMap((x) => x.side)].map((r) => [r.tone, r.outcome, r.leadsTo]); };
     expect(routes(quick, 0)).toEqual([["back", "Checks failed", "this session"], ["stop", "Not checked here", null]]);
     expect(routes(quick, 1)).toEqual([["back", "Changes asked", "this session"], ["stop", "Rejected", null]]);
-    expect(routes(change, 5)).toEqual([["stop", "Not merged", null], ["stop", "Deploy stuck", null], ["stop", "Deploy failed", null]]);
+    expect(routes(change, 5)).toEqual([["stop", "Not merged", null], ["stop", "Deploy stuck", null], ["stop", "Still paused", null], ["stop", "Deploy failed", null]]);
   });
 
   test("a segment's plain end is not a route off its last step", () => {

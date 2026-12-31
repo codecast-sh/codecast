@@ -380,9 +380,12 @@ const minutes = (ms: number) => {
 
 /**
  * Send the run's release targets, each once main CI and its `after` targets allow it, and wait until the merged
- * commit is live on every target it owns. A target's deadline runs from when it could first go out; the whole wait is
- * capped at DEPLOY_WAIT_CAP_MS. Ends 0 live, 1 when a deploy that would carry it failed, 5 when a target missed its
- * deadline or the cap (after one blocker on the task), and with `once` (which sends nothing) 3 while it still waits.
+ * commit is live on every target it owns. A target's active deadline runs from when it could first go out, and the
+ * whole wait's active time is capped at DEPLOY_WAIT_CAP_MS; both clocks stand still while production is paused.
+ * Ends 0 live, 1 when a deploy that would carry it failed, 5 when a target missed its deadline or the active cap
+ * (after one blocker on the task), 6 when the wait has lasted DEPLOY_PAUSE_CAP_MS (7 days) while production is still
+ * paused (after one blocker on the task, ending at Still paused), and with `once` (which sends nothing) 3 while it
+ * still waits.
  */
 export async function awaitDeploy(input: { sha: string; base: string; plan: DeployDuties; intervalMs: number; once?: boolean; held?: string[] }, io: DeployWaitIO): Promise<DeployWaitResult> {
   const { sha, plan } = input;

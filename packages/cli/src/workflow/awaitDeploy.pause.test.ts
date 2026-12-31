@@ -298,7 +298,8 @@ describe("awaitDeploy pause-aware deadlines", () => {
     const failedEdge = graph.edges.find((e) => e.from === "wait" && e.to === "failed");
     expect(failedEdge?.condition).toContain("wait.exit_code != 6");
 
-    // Downstream readers (deployStopOf, failedDeploysOf, stuckTargetsOf, restartHint) never classify Still paused as a failed or stuck deploy.
+    // deployStopOf recognizes deploy__paused so a later live deploy completes the run at Live (deployCarries),
+    // while failedDeploysOf, stuckTargetsOf, and restartHint never classify Still paused as a failed or stuck deploy.
     const stoppedRun = {
       status: "failed",
       current_node_id: "deploy__paused",
@@ -309,7 +310,7 @@ describe("awaitDeploy pause-aware deadlines", () => {
       fail_reason: `Stopped: ${r.line}`,
       node_statuses: [{ node_id: "deploy__wait", status: "failed" }, { node_id: "deploy__paused", status: "failed" }],
     };
-    expect(deployStopOf(stoppedRun)).toBeNull();
+    expect(deployStopOf(stoppedRun)).toBe("deploy");
     expect(failedDeploysOf(stoppedRun.fail_reason)).toEqual([]);
     expect(stuckTargetsOf(stoppedRun.fail_reason)).toEqual([]);
     const hint = restartHint(stoppedRun);
