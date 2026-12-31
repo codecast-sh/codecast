@@ -62,7 +62,7 @@ type Relay = { conversationId: string; from?: string; id: string; limitMs?: numb
  * When the other is out of usage too it goes back after a longer wait, and so on, so the first to have room does the
  * work. An agent known to be out of usage is never moved to, and one known to have room is moved to at once when the
  * hand's own is known to have none: ct-122514's reviewer was moved back to a Codex login spent for a week, and its
- * review had not begun after 55 minutes. While the other is known to be spent the hand stays and is told to go on after
+ * review had not begun after 55 minutes. While the other is known to be spent, or signed out, the hand stays and is told to go on after
  * each wait, once its own is not known to be spent. A switched session waits to be told to go on, so it is. A switch
  * refused leaves it waiting for the limit, and is asked again after the same wait.
  *
@@ -95,10 +95,10 @@ export class HandRelay {
       const waited = Date.now() - (this.since ||= Date.now()) >= this.wait;
       if (!first && !waited) return false;
       const rooms = to && this.o.rooms ? await this.o.rooms(OTHER_AGENT[to]).catch(() => null) : null;
-      if (rooms?.other === false) {
+      if (rooms?.other === false || (to && this.signedOut.has(to))) {
         // It stays, and nothing else is sure to wake it: told to go on after each wait, unless its own is known to be spent still.
         if (waited) this.since = 0;
-        if (waited && rooms.own !== false) await this.goOn("You were out of usage and may have room again, so go on from here.");
+        if (waited && rooms?.own !== false) await this.goOn("You were out of usage and may have room again, so go on from here.");
         return false;
       }
       if (!waited && !(rooms?.own === false && rooms.other)) return false;
