@@ -84,3 +84,28 @@ test("a wrong code changes nothing and sends no notice", async () => {
   expect(await notices(t)).toHaveLength(0);
   expect((await signIn(t, { flow: "signIn", password: "old-password-1" })).tokens).toBeTruthy();
 });
+
+/** Too many failed tries on this address, counted so that no wait lifts it. */
+const blockSignIn = (t: any, email: string) => t.run(async (ctx: any) => {
+  const account = (await ctx.db.query("authAccounts").collect()).find((a: any) => a.providerAccountId === email);
+  await ctx.db.insert("authRateLimits", { identifier: account._id, attemptsLeft: -1, lastAttemptTime: Date.now() + 86_400_000 });
+});
+
+test("a completed reset lets the person sign in again after too many failed tries, and nobody else", async () => {
+  const { t, code } = await awaitingReset();
+  const other = { email: "ben@example.com", password: "old-password-1" };
+  await signIn(t, { ...other, flow: "signUp" });
+  await blockSignIn(t, EMAIL);
+  await blockSignIn(t, other.email);
+  await signIn(t, { flow: "reset-verification", code, newPassword: "new-password-2" });
+  expect((await signIn(t, { flow: "signIn", password: "new-password-2" })).tokens).toBeTruthy();
+  await expect(signIn(t, { ...other, flow: "signIn" })).rejects.toThrow("TooManyFailedAttempts");
+});
+
+test("asking for a reset, or sending a wrong code, leaves the failed tries counted", async () => {
+  const { t } = await awaitingReset();
+  await blockSignIn(t, EMAIL);
+  await signIn(t, { flow: "reset" });
+  await signIn(t, { flow: "reset-verification", code: "WRONG0", newPassword: "new-password-2" }).catch(() => null);
+  await expect(signIn(t, { flow: "signIn", password: "old-password-1" })).rejects.toThrow("TooManyFailedAttempts");
+});
