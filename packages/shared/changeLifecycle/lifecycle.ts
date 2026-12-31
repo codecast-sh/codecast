@@ -60,6 +60,8 @@ export type ChangeRunFacts = {
   mine?: boolean;
   /** Who it waits on or who stopped it, by name; a role as `@handle`. Null when nobody named them. */
   who?: string | null;
+  /** The run itself ended by giving the change up, so no one stopped it and no one is owed it. */
+  gave_up?: boolean;
   /** Its card could not be read, so whose answer it waits on is not known: it may be the viewer's own. */
   unheard?: boolean;
   /** When this state began. */
@@ -218,7 +220,7 @@ const RUN_NOW: Record<ChangeRunState, (r: ChangeRunFacts, landed: boolean) => Ru
   landing_unknown: () => ({ stage: "land", state: "unknown", word: "landing unknown", action: "attempt" }),
   stopped: (r, landed) => stoppedNow(r, landed),
   machine_died: (r, landed) => stoppedNow(r, landed, "its machine died"),
-  cancelled: (r, landed) => ({ state: "stopped", tone: "muted", word: `stopped by ${r.who ?? "someone"}`, action: landed || r.landed ? "attempt" : "ship_again" }),
+  cancelled: (r, landed) => ({ state: "stopped", tone: "muted", ...(r.gave_up ? { word: "given up" } : { word: `stopped by ${r.who ?? "someone"}` }), action: landed || r.landed ? "attempt" : "ship_again" }),
   deploy_held: (r) => (r.mine ? { stage: "deploy", state: "you", word: "deploy held", action: "press_deploy" } : { stage: "deploy", state: "waiting", word: "deploy held", detail: r.who ?? null }),
   deploy_waiting: () => ({ stage: "deploy", state: "waiting", word: "not live yet" }),
   deploying: () => ({ stage: "deploy", state: "active", word: "deploying" }),

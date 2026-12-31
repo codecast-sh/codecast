@@ -79,6 +79,7 @@ no button.
 | stopped, and a session has it | the stage it stopped at | stopped, a session has it | orange | that session | Resume or Ship again |
 | stopped, and it waits for something or restarts by itself | the stage it stopped at | stopped, and what it waits for | muted | nobody until then | Resume or Ship again |
 | stopped by a person | the stage it stopped at | stopped by `<name>` | muted | you | Ship again |
+| whoever drove its run gave it up | the stage it stopped at | given up | muted | nobody | Ship again |
 | on main, the deploy is held for a person | Deploy | deploy held | blue | you | open the deploy's own press |
 | on main, waiting for a deploy | Deploy | not live yet | muted | whoever deploys | none |
 | deploying | Deploy | deploying | yellow | codecast | none |

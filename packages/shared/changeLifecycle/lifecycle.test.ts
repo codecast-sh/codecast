@@ -33,6 +33,7 @@ const TABLE: ReadonlyArray<{ row: string; facts: Omit<ChangeFacts, "vehicle">; r
   { row: "stopped, and a session has it", facts: { run: run("stopped", { live: false, resume_at: "pr", owed: { by: "session", why: "A new session has it" } }) }, reads: ["check", "stopped", "orange", "resume"] },
   { row: "stopped, and it waits for something or restarts by itself", facts: { run: run("stopped", { live: false, stage: "land", owed: { by: "blocked", why: "Waits for ct-7" } }) }, reads: ["land", "stopped", "muted", "ship_again"] },
   { row: "stopped by a person", facts: { run: run("cancelled", { live: false, who: "Sam" }) }, reads: ["check", "stopped by Sam", "muted", "ship_again"] },
+  { row: "whoever drove its run gave it up", facts: { run: run("cancelled", { live: false, gave_up: true }) }, reads: ["check", "given up", "muted", "ship_again"] },
   { row: "on main, the deploy is held for a person", facts: { land: landed, reach: reach("waiting"), run: run("deploy_held", { mine: true }) }, reads: ["deploy", "deploy held", "blue", "press_deploy"] },
   { row: "on main, waiting for a deploy", facts: { land: landed, reach: reach("waiting"), run: run("deploy_waiting") }, reads: ["deploy", "not live yet", "muted", null] },
   { row: "deploying", facts: { land: landed, reach: reach("going_out"), run: run("deploying") }, reads: ["deploy", "deploying", "yellow", null] },

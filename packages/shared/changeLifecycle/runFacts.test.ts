@@ -56,6 +56,7 @@ describe("how a run ended", () => {
     expect(changeRunFacts(failed("Cancelled by user (Sam Lee)"))).toMatchObject({ state: "cancelled", who: "Sam Lee", stage: "land" });
     expect(changeRunFacts(failed("Cancelled by user (session jx7abcd): superseded"))).toMatchObject({ state: "cancelled", who: "a session" });
     expect(changeRunFacts(failed("Cancelled by user"))).toMatchObject({ state: "cancelled", who: null });
+    expect(changeRunFacts(failed("Stopped: Not merged: dropped", { current_node_id: "drive__dropped" }))).toMatchObject({ state: "cancelled", gave_up: true });
     expect(changeRunFacts(failed("hand jx78d4p at direct_review could not start", { machine_tries: { station: "direct_review" } }))).toMatchObject({ state: "machine_died", resume_at: "direct_review" });
     expect(changeRunFacts(failed("cannot resume on this machine: its checkout /w/x is gone", { stop_station: "pr" }))).toMatchObject({ state: "machine_died", resume_at: null });
   });

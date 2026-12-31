@@ -90,6 +90,8 @@ export type ChangeRunReader = {
 const STAGE_OF: Record<ShipStage, ChangeStageId> = { ci: "check", review: "check", merge: "land", deploy: "deploy", live: "deploy" };
 const leafOf = (id: string) => id.split("__").pop()!;
 /** A wait for the default branch to go green: the change has passed Check. */
+/** Whether a run ended at its flow's "dropped" exit: whoever drove it gave the change up, which is an answer and not a failure. */
+export const endedGivenUp = (run: { current_node_id?: string | null }): boolean => leafOf(run.current_node_id ?? "") === "dropped";
 const waitsForMain = (id: string) => /(^|_)wait_main$/.test(leafOf(id));
 /** The change's stage a station belongs to. Waiting to go live is still Deploy: Live is every target running it. */
 export const changeStageOfNode = (nodeId: string | null | undefined, label?: string | null): ChangeStageId => (waitsForMain(nodeId ?? "") ? "land" : STAGE_OF[shipStageOfNode(nodeId, label)]);
@@ -237,6 +239,7 @@ function stoppedFacts(run: ChangeRunRow, reader: ChangeRunReader): ChangeRunFact
   const base = { stage, live, since, ...(reader.why ? { why: reader.why } : {}) };
   const person = stoppedBy(run.fail_reason);
   if (person) return { ...base, state: "cancelled", who: person.who };
+  if (endedGivenUp(run)) return { ...base, state: "cancelled", gave_up: true };
   if (LANDING_UNKNOWN.test(run.fail_reason ?? "")) return { ...base, state: "landing_unknown", stage: "land" };
   if (mergeOffIn(run.fail_reason) && !landedSha(run)) return { ...base, state: "handed", stage: "land", who: roleOf(run) };
   const death = machineDeathOf(run.fail_reason);

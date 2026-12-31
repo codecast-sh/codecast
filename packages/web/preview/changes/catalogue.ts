@@ -40,6 +40,7 @@ export const SAMPLES: ReadonlyArray<Sample> = [
   s("handed", "Handed to the release role", g("handed"), "billing", 1, "Raise the upload limit to 200 MB", "Statements over 50 MB failed without a reason. The limit is 200 MB and the message names it."),
   s("stopped", "Stopped at its checks", t("stopped at its checks"), "web", 4, "Remember the search box after a reload", "The text you typed is still there when the page loads again.", { extra: "resume" }),
   s("cancelled", "Stopped by a person", t("stopped by a person"), "web", 6, "Move the filters under the title", "On a narrow window the filters pushed the title off the screen."),
+  s("given_up", "Given up by its session", t("given up by whoever drove its run"), "gateway", 8, "Retry a refused webhook once", "The provider already sends it again, so a retry of ours would deliver it twice."),
   s("stopped_waits", "Stopped, waiting for another change", t("stopped at its checks"), "billing", 4, "Send receipts in the reader's language", "A receipt is written in the language the account is set to.", { extra: "waits" }),
   s("stopped_alone", "Stopped, and nobody has it", t("stopped at its checks"), "gateway", 6, "Refuse keys that were switched off", "A switched off key got an empty answer. It now gets a 401 that says so."),
   s("machine_died", "Its machine went away", g("machine_died"), "gateway", 5, "Warn before a draft rule is thrown away", "Leaving the rule editor with changes asks first."),

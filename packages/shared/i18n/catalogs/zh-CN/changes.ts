@@ -48,6 +48,7 @@ export const changesZhCN: Record<string, string> = {
   "rolled back": "已撤回",
   "reverted": "已还原",
   "stopped": "已停止",
+  "given up": "已放弃发布",
   "stopped by someone": "已被他人停止",
   "closed": "已关闭",
   "dropped": "已放弃",
