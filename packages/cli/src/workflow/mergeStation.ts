@@ -656,10 +656,12 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   } finally {
     await marks.release();
     if (!stray) { back ? keepPlaceIn(tokenFile, await lease.park()) : await lease.release(); }
+    // The lease is the next landing's now, which waits for this lock with it: what is left here is tidying up, of a tree
+    // with a lock of its own. On 2026-12-31 it took 5 minutes once, with the turn in the next landing's hands.
+    unlock();
     if (named) nameTop(exec, args.cwd, args.runId, null, log);
     offSignals();
     if (tree && !stray) await tree.release();
-    unlock();
   }
 }
 
