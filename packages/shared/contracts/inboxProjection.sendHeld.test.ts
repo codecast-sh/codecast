@@ -66,6 +66,10 @@ describe("a message the terminal has not taken", () => {
   test("is still on its way before that, counted from the last time the session was served", () => {
     expect(place(stuck({ pending_since: EPOCH - 10 * MIN })).work_state).toBe("working");
     expect(place(stuck({ last_turn_at: EPOCH - 10 * MIN })).work_state).toBe("working");
+    // A 40 minute turn that ended two seconds ago held its own queue.
+    const longTurn = { pending_since: EPOCH - 20 * MIN, last_turn_at: EPOCH - 40 * MIN };
+    expect(place(stuck({ ...longTurn, turn_completed_at: EPOCH - 2_000 })).work_state).toBe("working");
+    expect(place(stuck({ ...longTurn, turn_completed_at: EPOCH - 16 * MIN })).work_state).toBe("needs_input");
   });
 
   test("a running turn and any other hold stay as they were", () => {

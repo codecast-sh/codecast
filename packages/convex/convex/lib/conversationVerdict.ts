@@ -98,7 +98,7 @@ export async function deriveConversationVerdict(
     declaredStatus: conv.thread_state_status ?? null,
     ...rowWakeInputs({
       ...conv,
-      open_tasks: session?.open_tasks, open_tasks_at: session?.open_tasks_at, last_heartbeat: session?.last_heartbeat,
+      open_tasks: session?.open_tasks, open_tasks_at: session?.open_tasks_at, last_heartbeat: session?.last_heartbeat, turn_completed_at: session?.turn_completed_at,
     }, { trusted: agentStatus, raw: session?.agent_status }, now, childProducing),
     sessionBoundary: boundary,
   });

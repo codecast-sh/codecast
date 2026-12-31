@@ -199,6 +199,8 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   59: "fb4411d0e118d188",
   // v60: a message its terminal will not take needs the person. No fixture row has that hold, so none moved.
   60: "fb4411d0e118d188",
+  // v61: the same wait counted from the turn's end. None moved.
+  61: "fb4411d0e118d188",
 };
 
 type Expected = {
