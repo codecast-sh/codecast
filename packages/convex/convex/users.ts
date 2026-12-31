@@ -3615,12 +3615,15 @@ export const getMyPendingCommands = query({
 
     const COMMAND_TTL_MS = DAEMON_COMMAND_TTL_MS;
     const now = Date.now();
-    const commands = await ctx.db
+    // This machine's commands and the ones for any machine, oldest first. Reading every machine's re-ran the query on
+    // all of them for each command written for one.
+    const pendingFor = (device: string | undefined) => ctx.db
       .query("daemon_commands")
-      .withIndex("by_user_pending", (q) =>
-        q.eq("user_id", auth.userId).eq("executed_at", undefined)
-      )
+      .withIndex("by_user_pending_device", (q) => q.eq("user_id", auth.userId).eq("executed_at", undefined).eq("target_device_id", device))
       .collect();
+    const commands = args.device_id === undefined
+      ? await ctx.db.query("daemon_commands").withIndex("by_user_pending", (q) => q.eq("user_id", auth.userId).eq("executed_at", undefined)).collect()
+      : (await Promise.all([pendingFor(undefined), pendingFor(args.device_id)])).flat().sort((a, b) => a._creationTime - b._creationTime);
     // A reserved machine takes work only by name: untargeted starts are for the rest. Asked only when one is pending:
     // the machine's row moves with every beat, and reading it re-ran this for each of them.
     const untargetedStart = (c: Doc<"daemon_commands">) => c.target_device_id === undefined && WORK_STARTING_DAEMON_COMMANDS.has(c.command);
