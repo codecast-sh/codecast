@@ -39,14 +39,21 @@ describe("the runner's exit report", () => {
       .toEqual({ status: after.status, note: after.note, output_tail: after.output_tail, finished_at: after.finished_at });
   });
 
-  test("a deploy a step already moved keeps its status and note, and gains the tail", async () => {
+  test("a deploy whose send began keeps its status and note, and gains the tail", async () => {
     const s = await setup();
-    const id = await lineDeploy(s, "dp-902", { status: "running", note: "waiting for CI" });
+    const id = await lineDeploy(s, "dp-902", { status: "running", entered: "send", note: "waiting for CI" });
     await s.t.mutation(api.deploys.report, { api_token: s.tokens.ana, deploy: "dp-902", exited: 1, output: "the run stopped\n", note: "the run stopped" });
     const after = (await row(s, id))!;
     expect(after.status).toBe("running");
     expect(after.note).toBe("waiting for CI");
     expect(after.output_tail).toBe("the run stopped\n");
+  });
+
+  test("a deploy that died before its send fails when it has no run on record, which nothing could resume", async () => {
+    const s = await setup();
+    const id = await lineDeploy(s, "dp-908", { status: "running", note: "waiting for CI", machine: "intern-box" });
+    expect((await s.t.mutation(api.deploys.report, { api_token: s.tokens.ana, deploy: "dp-908", exited: 1, note: "timed out" })).status).toBe("failed");
+    expect((await row(s, id))!.note).toBe("The deploy's runner on intern-box exited 1 before its send: timed out");
   });
 
   test("a report with neither a status nor an exit is refused, and the old status report still works", async () => {
