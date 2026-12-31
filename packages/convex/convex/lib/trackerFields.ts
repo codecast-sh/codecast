@@ -10,6 +10,7 @@ import { scrubEndpoint } from "./issueEndpoint";
 import { adapterFor } from "./issueProviders";
 import type { NormalizedFields } from "./issueProviders/trackerFieldValues";
 import type { ProviderConn, PullResume } from "./issueProviders/types";
+import { taskForIssue } from "./issueTasks";
 
 /**
  * Bump when an adapter learns a field it did not fill before: every source is then read once more for its fields
@@ -116,8 +117,10 @@ export async function claimFieldsRead(ctx: any, sourceId: Id<"issue_sync_sources
 
 /** Write a batch of the read of `sourceId`: the fields of tasks that source holds already, and nothing else of the issue. */
 export async function writeFieldsRead(ctx: any, sourceId: Id<"issue_sync_sources">, provider: string, issues: readonly FieldsOfIssue[]): Promise<void> {
+  const source = await ctx.db.get(sourceId);
+  if (!source) return;
   for (const issue of issues) {
-    const task = await ctx.db.query("tasks").withIndex("by_external", (q: any) => q.eq("external.provider", provider).eq("external.id", issue.id)).first();
+    const task = await taskForIssue(ctx, source, provider, issue.id);
     if (!task || String(task.external?.source_id) !== String(sourceId)) continue;
     // The page may be minutes old by now: whatever the task heard since is newer.
     if (issue.remote_updated_at < (task.external?.remote_updated_at ?? 0)) continue;
