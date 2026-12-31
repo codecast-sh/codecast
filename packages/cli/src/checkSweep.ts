@@ -30,14 +30,21 @@ const TREE_NAME = /^[0-9a-f]{12}-./;
 
 const keyOf = (root: string): string => createHash("sha256").update(root).digest("hex").slice(0, 12);
 
-/** Write down which checkout a tree's folder belongs to, once, so a later sweep can tell when it is gone. */
-export function recordCheckout(root: string, home = checkHome()): void {
+/**
+ * Write down which checkout a tree's folder belongs to, so a later sweep can tell when it is gone, and mark the folder
+ * used: an ask answered from an existing build may write nothing else, and an ask in a checkout idle for 14 days runs
+ * the sweep just before it uses its folder again. The record's time moves on every ask; its content is written once.
+ */
+export function recordCheckout(root: string, home = checkHome(), now = Date.now()): void {
   try {
     const dir = path.join(home, `${keyOf(root)}-${path.basename(root)}`);
     const file = path.join(dir, CHECKOUT_FILE);
-    if (fs.existsSync(file)) return;
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(file, root);
+    if (!fs.existsSync(file)) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(file, root);
+    }
+    const t = new Date(now);
+    fs.utimesSync(file, t, t);
   } catch {}
 }
 
@@ -133,6 +140,11 @@ export function sweepTypecheckCache(o: { home?: string; now?: number; alive?: (p
     const root = recordedCheckout(treeDir);
     const reason = root && checkoutGone(root) ? "checkout gone" : now - newest > UNUSED_DAYS * DAY_MS ? "unused" : null;
     if (!reason || now - newest < RECENT_MS || watcherRuns(treeDir, alive)) {
+      out.kept++;
+      continue;
+    }
+    // Measuring a large folder takes a while: a watcher or an ask that began meanwhile keeps it.
+    if (watcherRuns(treeDir, alive) || measure(treeDir).newest > newest) {
       out.kept++;
       continue;
     }
