@@ -96,9 +96,12 @@ describe("a run's hand out of usage goes on as whichever agent has room", () => 
     expect(r.waits).toEqual([0, 1, 2, 3, 4]);
   });
 
-  test("one signed out, the other out of usage: it stays for the usage and never goes back to the dead login", async () => {
+  test("one signed out, the other out of usage: it stays for the usage, is told to go on after each wait, and never goes back to the dead login", async () => {
     const r = await read((agent) => (agent === "codex" ? "limit" : "auth"), 300);
     expect(r.switches).toEqual(["codex"]);
+    expect(r.told.length).toBeGreaterThan(3); // the move itself, then a word as its usage may have come back
+    expect(r.told.length).toBeLessThan(10);
+    expect(r.told.at(-1)).toContain("may have room again");
   });
 
   test("a switch or a message that did not get through is sent again", async () => {
