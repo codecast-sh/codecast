@@ -59,6 +59,14 @@ them to understand the card, that is your finding.
    it, the moment at fault marked, and beside it the same case after the
    change, produced by running it. An after written in prose, a paraphrase, a
    cropped excerpt that drops what matters, or an after nobody ran, fails.
+   Two gaps do not fail. When today's product cannot do the thing at all, the
+   page saying so is the before. When someone other than the writer ruled out a
+   run, the page names the missing run, who ruled it out and why, shows the
+   nearest real run whole with any failure marked, says what has changed since,
+   and the card says what nobody has seen. Take the ruling as given: the reader
+   who checks the record tests it. Such a gap is what the person weighs, so note
+   it and do not ask for the run. It is a finding only when one of those parts
+   is missing or it leaves you unable to pick.
    Who can open the page decides how people appear on it. A page closed to
    everyone outside the team, which the lines about the card above say when it
    is so, shows them as they are, named and quoted. A page people outside the
@@ -100,8 +108,8 @@ cut them or, when a rule does require them, to say so in one short line.
 
 - **pass** only when your sentence matches the question, the card has every
   part in item 2 and nothing more, you have no stops, any change in behaviour
-  or wording has its whole before and after, and every answer says what it
-  does. Words noted as required count against none of these.
+  or wording has its whole before and after or a gap item 5 allows, and every
+  answer says what it does. Words noted as required count against none of these.
 - **revise** otherwise. Number your findings. Each quotes the exact words or
   names the exact picture, says why it stops you, and says what would fix it.
   A fix cuts, replaces or moves words to the page; it adds words to the card
@@ -197,6 +205,11 @@ the run. For each:
   same figure; it is the same everywhere it appears;
 - every after shown for a change came from a recorded run of that change, not
   from a hand-written example, and the before is the same case;
+- a run the page says was ruled out was ruled out on the record, by someone
+  other than the writer with the say over it, for the reason given; and the run
+  shown in its place differs from this version only as the page says. The reader
+  who sees only the card lets the gap stand on the page's word, so you are the
+  only check;
 - a cause stated as a finding was isolated by something that ran; otherwise
   the page must call it a reading;
 - what the page says is already settled (a review passed, checks green, an

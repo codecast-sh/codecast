@@ -72,7 +72,10 @@ pointing at what to see:
 8. What each answer does: who gets what and when, what it costs, and whether
    it can be undone.
 9. The exact change as people meet it; code stays folded.
-10. What was not run.
+10. What was not run. When someone with the say over it ruled out a run the
+   before and after needs, name the run, who ruled it out and why, show the
+   nearest real run whole and what has changed since, and say on the card what
+   nobody has seen.
 
 A picture is the thing as people meet it, never text drawn to stand for it,
 and fits a phone's width.
