@@ -19,6 +19,13 @@
 .dpp-team { font: inherit; font-size: 12px; color: var(--sol-text-muted); background: var(--dp-card); border: 1px solid var(--dp-rule); border-radius: 7px; padding: 3px 6px; max-width: 140px; }
 .dpp-targets ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .dpp-target { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 4px 12px 4px 10px; border-radius: 999px; border: 1px solid var(--dp-rule); background: none; cursor: pointer; color: var(--sol-text); white-space: nowrap; }
+/* The two ways to see every change, one control before the targets. */
+.dpp-views { display: inline-flex; align-items: center; gap: 2px; padding: 2px; margin-right: 6px; border-radius: 999px; background: color-mix(in srgb, var(--sol-text) 6%, transparent); }
+.dpp-views button { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 12px 0 9px; border: 0; border-radius: 999px; background: none; font: inherit; font-weight: 600; color: var(--sol-text-muted); cursor: pointer; }
+.dpp-views button:hover { color: var(--sol-text); }
+.dpp-views button[aria-pressed="true"] { background: var(--dp-card); color: var(--sol-text); box-shadow: 0 0 0 1px var(--dp-rule); }
+.dpp-views svg { width: 14px; height: 14px; }
+@media (pointer: coarse) { .dpp-views button { min-height: 40px; } }
 .dpp-target:hover { background: color-mix(in srgb, var(--sol-bg-alt) 50%, transparent); }
 .dpp-target[aria-current="true"] { background: var(--dp-card); border-color: color-mix(in srgb, var(--sol-text) 40%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--sol-text) 40%, transparent); }
 .dpp-target-name { font-weight: 600; font-size: 13px; display: flex; gap: 6px; align-items: baseline; }

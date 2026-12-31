@@ -27,7 +27,12 @@ export const FOCUS_PARAMS = ["deploy", "pr", "sha", "task", "session", "branch"]
 /** What makes an address a link that opens as it names: a thing to focus, the switch's view or Mine. An address that
  *  names none opens the view and Mine the viewer last chose (lib/rememberedFilters). A personal page's projects are
  *  remembered on their own (PERSONAL_PROJECTS_FILTER), so a team page's address never names them. */
-export const LINK_PARAMS = [...FOCUS_PARAMS, "show", "mine"] as const;
+export const LINK_PARAMS = [...FOCUS_PARAMS, "show", "mine", "view"] as const;
+
+/** How a team's page draws every change at once (`view=`): down a list, or along the track. */
+export const EVERY_VIEWS = ["list", "track"] as const;
+export type EveryView = (typeof EVERY_VIEWS)[number];
+export const everyViewOf = (p: { get(name: string): string | null }): EveryView => EVERY_VIEWS.find((v) => v === p.get("view")) ?? "list";
 
 /** Where the projects a viewer last turned on in their own workspace are remembered (lib/rememberedFilters' bag). */
 export const PERSONAL_PROJECTS_FILTER = "deploys-projects";

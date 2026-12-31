@@ -5,7 +5,7 @@
 // the ones on together. This shell reads the store and the queries and hands the board plain data; a press paints at
 // once and the confirm flow (components/consequential) carries its weight.
 import { useEffect, useMemo, useState } from "react";
-import { Check, CircleDashed, Loader2, Pause, X } from "lucide-react";
+import { Check, CircleDashed, GitCommitVertical, Loader2, Pause, TrainTrack, X } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useStoredQuery } from "../../hooks/useStoredQuery";
@@ -26,13 +26,14 @@ import type { BoardView } from "../../lib/deploys/board";
 import { useOpenPullRequests, useOpenPullRequestsIn, useSyncOpenPullRequests } from "../../hooks/useSyncTimeline";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useDeployPress } from "../../hooks/useDeployPress";
-import { FOCUS_PARAMS, PERSONAL_PROJECTS_FILTER, focusRef, focusRepository, focusSettled, focusTarget, pickTarget, reachAnyDeploy, targetKey, type DeployFocus } from "../../lib/deploys/focus";
+import { FOCUS_PARAMS, PERSONAL_PROJECTS_FILTER, focusRef, focusRepository, focusSettled, focusTarget, pickTarget, reachAnyDeploy, targetKey, type DeployFocus, type EveryView } from "../../lib/deploys/focus";
 import { useDeployReach } from "../../hooks/useDeployReach";
 import { focusTargets } from "../../lib/deploys/spot";
 import { useT } from "../../hooks/useI18n";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { rememberFilters } from "../../lib/rememberedFilters";
 import { CommitLine } from "./CommitLine";
+import { TrackView } from "./TrackView";
 import { DeploysBoard } from "./DeploysBoard";
 import { RepoFace } from "./RepoFace";
 import { PageHeader } from "../ui/page-header";
@@ -46,7 +47,7 @@ function rewriteAddress(set: Record<string, string | null>) {
   window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
 }
 
-export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initialFocus, initialShow, initialMine, initialRepo, initialProjects }: { initialTarget?: string | null; initialTeam?: string | null; initialDeploy?: string | null; initialFocus?: DeployFocus | null; initialShow?: BoardView; initialMine?: boolean; initialRepo?: string | null; initialProjects?: string | null }) {
+export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initialFocus, initialShow, initialMine, initialRepo, initialProjects, initialView }: { initialTarget?: string | null; initialTeam?: string | null; initialDeploy?: string | null; initialFocus?: DeployFocus | null; initialShow?: BoardView; initialMine?: boolean; initialRepo?: string | null; initialProjects?: string | null; initialView?: EveryView }) {
   // A PR or commit named with its repository (a pill's link) knows its reach before the team is known.
   const namedReach = useDeployReach(initialRepo ? focusRef(initialFocus ?? null, initialRepo) : null) ?? null;
   const t = useT();
@@ -79,9 +80,10 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
   const show = picks?.show ?? initialShow ?? "sessions";
   const mine = picks?.mine ?? !!initialMine;
   const projectsParam = picks ? picks.projects : initialProjects ?? (savedProjects === undefined ? null : new URLSearchParams(savedProjects).get("projects"));
+  const [view, setView] = useState<EveryView>(initialView ?? "list");
   const pickFilters = (v: BoardView, on: boolean, projects: string | null) => {
     setPicks({ show: v, mine: on, projects });
-    const set = { show: v === "sessions" ? null : v, mine: on ? "1" : null };
+    const set = { show: v === "sessions" ? null : v, mine: on ? "1" : null, view: view === "list" ? null : view };
     rememberFilters("deploys", set);
     if (personal) rememberFilters(PERSONAL_PROJECTS_FILTER, { projects });
     rewriteAddress(personal ? { ...set, projects } : set);
@@ -119,7 +121,11 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
   // A bare address opens every change in one list (CommitLine); a link to a target, a deploy or a change opens the
   // target it is on. Each press writes the address, so a copied link opens the view on screen.
   const [list, setList] = useState(!initialTarget && !initialDeploy && !initialFocus);
-  const openList = () => { setList(true); setPicked(null); setFocus(null); rewriteAddress(Object.fromEntries([...FOCUS_PARAMS, "repo", "target", "deploy"].map((k) => [k, null]))); };
+  const openEvery = (v: EveryView) => {
+    const named = { show: show === "sessions" ? null : show, mine: mine ? "1" : null, view: v === "list" ? null : v };
+    setView(v); setList(true); setPicked(null); setFocus(null); rememberFilters("deploys", named);
+    rewriteAddress({ ...Object.fromEntries([...FOCUS_PARAMS, "repo", "target"].map((k) => [k, null])), ...named });
+  };
   const openTarget = (t: DeployTargetRow) => {
     setList(false); setPicked(t._id);
     rewriteAddress({ target: t.name, repo: new Set(allTargets.map((x) => x.repository)).size > 1 ? t.repository : null });
@@ -152,7 +158,7 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
       if (!st) { const { [repository]: _gone, ...rest } = was; return repository in was ? rest : was; }
       return was[repository]?.live === st.live && was[repository]?.failed === st.failed ? was : { ...was, [repository]: st };
     });
-  const shownRepos = personal ? shown.map((x) => x.repository) : [];
+  const shownRepos = personal ? shown.map((x) => x.repository) : list && view === "track" ? [...new Set(allTargets.map((x) => x.repository))] : [];
   const personalPrs = useOpenPullRequestsIn(shownRepos, shownRepos.every((r) => prFeeds[r]?.live));
   const personalPrsFailed = shownRepos.some((r) => prFeeds[r]?.failed);
   // Where each running change stands in its repository's own merge queue, asked only while something runs.
@@ -219,6 +225,10 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
   if (!ready && allTargets.length === 0) return <div className={frame}>{header}<div className="dpp" aria-busy><nav className="dpp-targets">{railTitle}</nav><div className="dpp-main dpp-cold" /></div></div>;
   if (allTargets.length === 0) return <div className={frame}>{header}<div className="dpp" data-deploys-none><nav className="dpp-targets">{railTitle}</nav><div className="dpp-empty">No deploys yet</div></div></div>;
 
+  const every = {
+    targets: ordered, deploys, productions, shipping: shipping.shipping, shippingError: shipping.error || shipping.failed, pulse, queues, asking: { pulse: pulseAsked, queue: queuesAsked },
+    checkouts, linesByDeploy, me: me ? String(me) : null, now,
+  };
   return (
     <div className={frame}>
     {header}
@@ -226,7 +236,10 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
       <nav className="dpp-targets" aria-label="Deploy targets">
         {railTitle}
         <ul>
-          <li><button type="button" className="dpp-target" aria-current={list ? "true" : undefined} onClick={openList} data-deploy-list><span className="dpp-target-name">{t("All commits")}</span></button></li>
+          <li className="dpp-views" role="group" aria-label={t("Every change")}>
+            <button type="button" aria-pressed={list && view === "list"} onClick={() => openEvery("list")} data-deploy-list><GitCommitVertical aria-hidden />{t("List")}</button>
+            <button type="button" aria-pressed={list && view === "track"} onClick={() => openEvery("track")} data-deploy-track><TrainTrack aria-hidden />{t("Track")}</button>
+          </li>
           {ordered.map((t) => {
             const n = targetNow(t, deploys);
             const tone = targetTone(t, n);
@@ -247,10 +260,7 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
         </ul>
       </nav>
       {list ? (
-        <ServiceProofs.Provider value={proofs}><CommitLine
-          targets={ordered} deploys={deploys} productions={productions} shipping={shipping.shipping} shippingError={shipping.error || shipping.failed} pulse={pulse} queues={queues} asking={{ pulse: pulseAsked, queue: queuesAsked }}
-          checkouts={checkouts} linesByDeploy={linesByDeploy} onLinesWanted={setLineIds} me={me ? String(me) : null} now={now}
-        /></ServiceProofs.Provider>
+        <ServiceProofs.Provider value={proofs}>{view === "track" ? <TrackView {...every} prs={personalPrs} onTarget={openTarget} /> : <CommitLine {...every} onLinesWanted={setLineIds} />}</ServiceProofs.Provider>
       ) : picked ? (
         <ServiceProofs.Provider value={proofs}><DeploysBoard
           key={picked._id} target={picked} production={productionOf(productions, picked)} deploys={deploys}
@@ -261,6 +271,7 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
         /></ServiceProofs.Provider>
       ) : null}
       {lineIds.map((id) => <LinesFeed key={id} deployId={id} />)}
+      {shownRepos.map((r) => <OpenPrsFeed key={r} repository={r} onState={onPrFeed} />)}
       {press.review}
     </div>
     </div>
