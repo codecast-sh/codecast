@@ -216,3 +216,23 @@ export const hiddenSessions = { agent_read: v.optional(v.boolean()), no_memory: 
 export function sessionLeftOut(args: { agent_read?: boolean; no_memory?: boolean }): ((conv: Pick<Doc<"conversations">, "no_memory">) => boolean) | undefined {
   return args.no_memory ? () => true : args.agent_read ? leavesNoMemory : undefined;
 }
+
+// What a client sends so a restart can bring back a session whose row the server no longer holds (resolveRestartTarget in
+// conversations.ts, which keeps its line cap): the server knows nothing of a deleted row, so the session binding rides in from the
+// client's cached copy. `no_memory` is only ever asked for, never taken off: the cached row says the session ran without memory, and
+// the row made again runs without it as well (docs/architecture/no-memory.md NM1).
+export const RESTART_GHOST_ARGS = {
+  session_id: v.optional(v.string()),
+  project_path: v.optional(v.string()),
+  agent_type: v.optional(v.string()),
+  title: v.optional(v.string()),
+  no_memory: v.optional(v.boolean()),
+};
+
+export type RestartGhostContext = {
+  session_id?: string;
+  project_path?: string;
+  agent_type?: string;
+  title?: string;
+  no_memory?: boolean;
+};
