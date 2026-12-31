@@ -19,7 +19,8 @@ import { isTeamAdmin, isTeamMember } from "./privacy";
 import { personNamer } from "./lib/personNaming";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { fleetAccount, profileHasSetupToken } from "./ccAccountsShared";
-import { deviceMayHold, mayDraw } from "./accountPool";
+import { mayDraw } from "./accountPool";
+import { deviceMayHold } from "./lib/poolPlacement";
 import { emitNotification } from "./notificationRouter";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -509,7 +510,7 @@ async function poolAccountsOf(ctx: QueryCtx, userId: Id<"users">, device: Doc<"d
 
 /** Some pooled account would reach this member's device on the team's
  *  machine: a teammate's share the device may hold while both are on the team
- *  (accountPool's deviceMayHold and mayDraw), or one of the member's own that
+ *  (deviceMayHold and mayDraw), or one of the member's own that
  *  serves the device. */
 async function poolExpected(ctx: QueryCtx, userId: Id<"users">, teamId: Id<"teams">, device: Doc<"devices"> | null): Promise<boolean> {
   if (!device) return false;

@@ -228,6 +228,29 @@ describe("the shared account pool on two machines", () => {
     expect(readFleetState()?.profile).toBe("jason");
   });
 
+  it.each([
+    ["leaves the fleet on the same account", {}, "zfour"],
+    ["moves the fleet elsewhere when that own profile is kept for one job", { reserved_for: "reviews" }, "jason"],
+  ])("a copy dropped because the machine has its own token again %s", async (_what, extra, lands) => {
+    const s = server();
+    use(holderHome);
+    await runPoolPass(s.holder, cfg(holderHome), NOW);
+    use(drawerHome);
+    await runPoolPass(s.drawer, cfg(drawerHome), NOW);
+    await putFleetOn("pool-claude4", NOW);
+    const file = path.join(cfg(drawerHome), "cc-accounts.json");
+    const index = JSON.parse(fs.readFileSync(file, "utf-8"));
+    index.profiles.zfour = { email: "Claude4@x.com", uuid: "u4", saved_at: 1, ...extra };
+    fs.writeFileSync(file, JSON.stringify(index));
+    invalidateAccountsCache();
+    writeAccountToken("jason", "sk-ant-oat01-" + "j".repeat(90));
+    writeAccountToken("zfour", TOKEN);
+    s.unshare();
+    const lines = await runPoolPass(s.drawer, cfg(drawerHome), NOW);
+    expect(lines[0]).toContain(`moved the fleet store on "${lands}"`);
+    expect(readFleetState()?.profile).toBe(lands);
+  });
+
   it("taking an owner's copy back from a signed-out Mac empties the store rather than using a colleague's", async () => {
     const s = server();
     use(holderHome);

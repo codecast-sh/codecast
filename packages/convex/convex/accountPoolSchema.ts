@@ -12,7 +12,7 @@ export const accountPoolTables = {
   // of its owner's machines, written by default (accountPool
   // .ensurePersonalShares). And one row per account per team it is opened
   // to, as for device_shares: its presence is the whole fact. The owner's
-  // machines draw an account through one row (accountPool.servingRow); a
+  // machines draw an account through one row (poolPlacement.servingRow); a
   // teammate's only while both are on the team (accountPool.mayDraw).
   account_shares: defineTable({
     user_id: v.id("users"),
