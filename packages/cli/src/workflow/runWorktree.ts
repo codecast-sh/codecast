@@ -175,8 +175,9 @@ export function runOver(outcome: string | undefined, outcomes: Record<string, st
  * On a machine whose hold keeps every worktree, only the one this run made goes, once it is `over` for good and
  * nothing in it is lost (runOwnCopy.ts); `tell` gets the line that says what went, or why it stays. One that stays only
  * because a process could not be read is tried again later (runCopyLater.ts), whose line goes to the work in `about`.
+ * So is one of a run that `stopped`, should the server complete that run without a runner.
  */
-export async function releaseEndedRunTree(cwd: string, context: Record<string, string>, opts: { over?: boolean; tell?: (text: string) => Promise<void>; about?: import("./runCopyLater.js").CopyAbout; checks?: Parameters<typeof import("./runOwnCopy.js").removeRunCopy>[3] } = {}): Promise<void> {
+export async function releaseEndedRunTree(cwd: string, context: Record<string, string>, opts: { over?: boolean; stopped?: boolean; tell?: (text: string) => Promise<void>; about?: import("./runCopyLater.js").CopyAbout; checks?: Parameters<typeof import("./runOwnCopy.js").removeRunCopy>[3] } = {}): Promise<void> {
   const name = context["worktree"];
   if (!name) return;
   try {
@@ -190,6 +191,7 @@ export async function releaseEndedRunTree(cwd: string, context: Record<string, s
       const runId = context["run_id"];
       if (!opts.over || !runId || !fs.existsSync(tree) || !fs.existsSync(runCopyRecord(cwd, runId))) {
         console.log(`${c.dim}Kept worktree ${name}: ${held}${c.reset}`);
+        if (opts.stopped && !opts.over && runId && fs.existsSync(tree)) (await import("./runCopyLater.js")).noteLaterCopy(runCopyRecord(cwd, runId), opts.about, Date.now(), true);
         return;
       }
       // The run's own typecheck watchers work in the tree, and would keep it.

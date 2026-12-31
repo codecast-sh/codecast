@@ -2376,7 +2376,7 @@ export async function runWorkflow(graph: WorkflowGraph, options: RunOptions = {}
     claim?.release();
     // Whatever ended the run (it completed, failed, or was cancelled on the server), its
     // worktree goes once main holds all of it; its branch stays (runWorktree.ts).
-    if (ran.state && !options.dryRun) await releaseEndedRunTree(cwd, ran.state.context, { over: runOver(ran.outcome, ran.outcomes ?? {}), tell: async (text) => { if (options.taskId) await runComment(options, "note", text); }, about: { changeId: options.changeId, taskId: options.taskId, from: options.runSession } });
+    if (ran.state && !options.dryRun) await releaseEndedRunTree(cwd, ran.state.context, { over: runOver(ran.outcome, ran.outcomes ?? {}), stopped: ran.outcome !== "completed", tell: async (text) => { if (options.taskId) await runComment(options, "note", text); }, about: { changeId: options.changeId, taskId: options.taskId, from: options.runSession } });
   }
 }
 

@@ -4,6 +4,10 @@
  * machine, Dec 31, ct-122920). So the run leaves a note, and the daemon's health tick tries the copy again until it
  * goes, something found in it keeps it, or TRY_DAYS are over.
  *
+ * A run that stopped keeps its copy, since it can be resumed. The server may complete it later without a runner, as when
+ * a later deploy takes its change live (convex deployCarries.ts completeLiveRuns; 6 of the 35). So it leaves a note too,
+ * whose copy is not looked at until the server says completed. One that stays failed keeps its copy without a word.
+ *
  *   - only a run that ends writes a note, right there. A copy whose run ended before this code has none, and nothing
  *     here looks for copies or markers: a pass reads the folder of notes alone
  *   - a try is every check of ownCopy.ts from the start, after the server says the run is still completed
@@ -19,8 +23,11 @@ import { writeFileAtomic } from "../fsAtomic.js";
 import type { CopyMarker } from "../workspace/ownCopy.js";
 import type { RunCall } from "./runChange.js";
 import { claimRun } from "./runResume.js";
+import { runOver } from "./runWorktree.js";
 
 export const TRY_DAYS = 7;
+/** How long a stopped run's note waits: the server completes one for 14 days after it stopped (STOPPED_RUN_WINDOW_MS there). */
+const WAIT_DAYS = 15;
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
@@ -39,6 +46,8 @@ export interface LaterCopy {
   since: number;
   /** Not before this. */
   next: number;
+  /** The run had not completed when it ended here: until the server says it did, nothing is tried and nothing said. */
+  waits?: boolean;
   /** A removal began. Still set at the next try, it was cut short. */
   began?: boolean;
   /** All is over but this line, which the server did not take. */
@@ -68,12 +77,13 @@ const nextTry = (since: number, now: number) => now + Math.min(6 * HOUR, Math.ma
 
 /**
  * The run ends now and its copy is about to be tried: whatever becomes of that, the note finds it again. Returns what to
- * call as git begins to remove. A run ends without its note as well; its copy then stays.
+ * call as git begins to remove. A run ends without its note as well; its copy then stays. `waits`: the run stopped, and
+ * its copy is not tried now.
  */
-export function noteLaterCopy(record: string, about: CopyAbout = {}, now = Date.now()): () => void {
+export function noteLaterCopy(record: string, about: CopyAbout = {}, now = Date.now(), waits = false): () => void {
   try {
     const { run, tree, repo, id, at } = JSON.parse(fs.readFileSync(record, "utf-8")) as CopyMarker;
-    const note: LaterCopy = { run, tree, repo, id, at, about, since: now, next: nextTry(now, now) };
+    const note: LaterCopy = { run, tree, repo, id, at, about, since: now, next: nextTry(now, now), ...(waits ? { waits } : {}) };
     save(note);
     return () => save({ ...note, began: true });
   } catch {
@@ -97,7 +107,7 @@ export async function tryLaterCopy(run: string, call: RunCall, opts: { now?: num
   const hold = () => {};
   process.on("SIGTERM", hold);
   try {
-    const note = read(run);
+    let note = read(run)!;
     if (!note) return `${run}: nothing noted`;
     const wait = (why: string, more: Partial<LaterCopy> = {}) => {
       save({ ...note, ...more, next: nextTry(note.since, now) });
@@ -105,7 +115,6 @@ export async function tryLaterCopy(run: string, call: RunCall, opts: { now?: num
     };
     // First of all, so a try that dies is not made again at once.
     wait("begun");
-    const over = now - note.since >= TRY_DAYS * DAY;
     const end = async (text: string): Promise<string> => {
       const { sayOnRun } = await import("./runChange.js");
       const { changeId, taskId, from } = note.about;
@@ -118,8 +127,20 @@ export async function tryLaterCopy(run: string, call: RunCall, opts: { now?: num
     const stop = (why: string) => end(`The run's own copy ${note.tree} stays and is not tried again: ${why}.`);
 
     const listed = await call("/cli/workflow-runs/list", { run_id: run, limit: 1, slim: true });
-    const status = Array.isArray(listed?.runs) ? String(listed.runs[0]?.status ?? "gone") : null;
-    if (status !== "completed") {
+    const row = Array.isArray(listed?.runs) ? listed.runs[0] as { status?: string; node_statuses?: Array<{ node_id: string; outcome?: string }> } | undefined ?? {} : null;
+    const status = row && (row.status ?? "gone");
+    const over = now - note.since >= (note.waits ? WAIT_DAYS : TRY_DAYS) * DAY;
+    if (note.waits) {
+      const done = !!row && runOver(status!, Object.fromEntries((row.node_statuses ?? []).flatMap((n) => (n.outcome ? [[n.node_id, n.outcome]] : []))));
+      if (!done && over) {
+        dropLaterCopy(run);
+        return `${run}: it never completed, so its copy stays`;
+      }
+      if (!done) return wait(status ? `the run is ${status}, and its copy waits` : "the server did not say how the run stands");
+      // From here on it is a completed run's copy, whose week begins now.
+      note = { ...note, waits: undefined, since: now };
+      save({ ...note, next: nextTry(now, now) });
+    } else if (status !== "completed") {
       const why = status ? `the run is ${status}` : "the server did not say how the run stands";
       return over ? await stop(why) : wait(why);
     }
