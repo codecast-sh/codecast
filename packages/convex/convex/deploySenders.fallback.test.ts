@@ -749,9 +749,9 @@ exit 1
         expect(cut.sent_at).toBeTruthy();
         expect(cut.note).toContain("Linux build failed at bundling");
       }
+      if (end === "both report") await t.mutation(api.deploys.report, { api_token: TOKEN, device_id: MAC, deploy: "dp-1", status: "running", note: "late progress: finalize 96.6s" });
       if (end === "both report") await fail("dp-1", MAC, "Linux finalize failed. See its deploy above.");
-      await sweep();
-      await sweep();
+      for (const _ of [1, 2]) await sweep();
       expect(posted).toHaveLength(0);
       const signals = await t.run(async ctx => (await ctx.db.system.query("_scheduled_functions").collect())
         .filter(f => f.name.includes("ingestAs")).map(f => f.args[0]));
@@ -762,7 +762,7 @@ exit 1
         expect((await dp()).status).toBe("failed");
         expect(signals).toHaveLength(1);
         expect(signals[0]).toMatchObject({ fingerprint: "deploy:workspace:cli:send", subject: "deploy:cli:send", issue: true });
-        expect(signals[0].detail_md).toContain(end === "both gone" ? "timed out" : "Linux build failed at bundling");
+        for (const said of [signals[0].detail_md, (await dp()).note]) expect(said).toContain(end === "both gone" ? "timed out" : "Linux build failed at bundling");
       }
     });
   }

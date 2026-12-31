@@ -578,7 +578,8 @@ export const report = mutation({
     if (args.sha && !d.sha) patch.sha = args.sha.toLowerCase();
     if (args.previous_sha && !d.previous_sha) patch.previous_sha = args.previous_sha.toLowerCase();
     if (args.commits?.length && !d.commits?.length) patch.commits = args.commits.slice(0, COMMITS_MAX);
-    if (args.note) patch.note = args.note.slice(-NOTE_MAX);
+    // A progress line that arrives after the deploy closed never replaces why it closed.
+    if (args.note && (args.status !== "running" || OPEN.has(d.status))) patch.note = args.note.slice(-NOTE_MAX);
     if (args.dirty && !d.dirty) patch.dirty = args.dirty;
     if (args.sent && !d.sent_at) patch.sent_at = now;
     const runId = args.run_id ? ctx.db.normalizeId("workflow_runs", args.run_id) : null;
