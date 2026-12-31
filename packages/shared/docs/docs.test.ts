@@ -120,6 +120,21 @@ describe("title = leading heading", () => {
     expect(stripTitleHeading("")).toBe("");
   });
 
+  test("a body with CRLF or CR line ends has the title of the same body with LF", () => {
+    const front = "---\ntitle: Front\n---\n";
+    for (const end of ["\r\n", "\r"]) {
+      const as = (md: string) => md.replace(/\n/g, end);
+      for (const md of ["# T\n\nbody\n\n# Section", "# T ##\nbody", `${front}# T\n\nbody`, "\n\n# T\n\n  indented"]) {
+        expect(leadingHeading(as(md))).toBe("T");
+        expect(stripTitleHeading(as(md))).toBe(as(stripTitleHeading(md)));
+        expect(setTitleHeading("New", as(md))).toBe(as(setTitleHeading("New", md)));
+        expect(withTitleHeading("Given", as(md))).toBe(as(md));
+      }
+      expect(leadingHeading(as(`${front}plain`))).toBeNull();
+      expect(leadingHeading(as("---\n\nnotes\n\n---\n# Later"))).toBeNull();
+    }
+  });
+
   test("round trip: set then read then strip", () => {
     const md = setTitleHeading("Round trip", "first para\n\n- item");
     expect(leadingHeading(md)).toBe("Round trip");
