@@ -66,6 +66,20 @@ describe("PushChecks", () => {
     expect(asked).toBe(1);
   });
 
+  test("the address asked is the one the checkout pushes to, and the answer stands for the repository it fetches from", async () => {
+    const dir = path.join(sandbox, "apart");
+    git("init", "-q", dir);
+    git("-C", dir, "remote", "add", "origin", app.url);
+    git("-C", dir, "remote", "set-url", "--push", "origin", "https://github.com/a/app.git");
+    const asked: string[] = [];
+    const checks = new PushChecks(async (_root, url) => { asked.push(url); return url.startsWith("https:"); }, () => true);
+    const reporter = new GitPlaneReporter(checks);
+    await reporter.scan([dir], []);
+    await checks.run([]);
+    expect(asked).toEqual(["https://github.com/a/app.git"]);
+    expect(reporter.next(undefined, undefined, false)).toMatchObject([{ root: dir, push_ok: true }]);
+  });
+
   test("a checkout no session works in reports the answer", async () => {
     const dir = path.join(sandbox, "idle");
     git("init", "-q", dir);

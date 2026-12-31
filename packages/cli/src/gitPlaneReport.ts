@@ -64,7 +64,7 @@ export class GitPlaneReporter {
   private mainOf = new Map<string, string>();
   private scannedAt = 0;
   private scanning: Promise<void> | null = null;
-  private origins = new Map<string, { mtimeMs: number; origin?: string; url?: string }>();
+  private origins = new Map<string, { mtimeMs: number; origin?: string; pushUrl?: string }>();
   constructor(private pushes = new PushChecks()) {}
 
   /**
@@ -103,7 +103,7 @@ export class GitPlaneReporter {
         let known = this.origins.get(root);
         if (known?.mtimeMs !== mtimeMs) {
           const url = await gitTry(root, ["remote", "get-url", "origin"]);
-          known = { mtimeMs, origin: (isRendezvousUrl(url) && normalizeGitOrigin(url)) || undefined, url };
+          known = { mtimeMs, origin: (isRendezvousUrl(url) && normalizeGitOrigin(url)) || undefined, pushUrl: await gitTry(root, ["remote", "get-url", "--push", "origin"]) };
           this.origins.set(root, known);
         }
         mains.set(root, { root, ...(known.origin ? { origin: known.origin } : {}) });
@@ -111,6 +111,6 @@ export class GitPlaneReporter {
     }
     this.mains = [...mains.values()];
     this.mainOf = mainOf;
-    void this.pushes.run(this.mains.map((m) => ({ ...m, url: this.origins.get(m.root)?.url })));
+    void this.pushes.run(this.mains.map((m) => ({ ...m, url: this.origins.get(m.root)?.pushUrl })));
   }
 }

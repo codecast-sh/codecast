@@ -15,13 +15,14 @@ export const PUSH_CHECK_NO_MS = 30 * 60_000;
 /** A ref no repository has: the question names it, and nothing ever makes it. */
 const NO_REF = "refs/heads/codecast-push-check";
 
-/** True or false as the remote answers, undefined when it did not. */
+/** True or false as the remote answers, undefined when it did not. `origin` is the address `root` pushes to, which a checkout
+ *  may keep apart from the one it fetches from: a machine whose ssh key only reads codecast pushes it over https. */
 export async function askPush(root: string, origin: string, git: typeof gitRaw = gitRaw): Promise<boolean | undefined> {
   // Over ssh, listing by the push side needs push access and reads one ref. Over https git ignores that option, so there
   // it is a dry push, which signs in as a push does and sends nothing.
   const args = /^https?:/i.test(origin)
     ? [...GIT_PUSH, "--dry-run", "--no-verify", "--quiet", "origin", `HEAD:${NO_REF}`]
-    : ["ls-remote", "--upload-pack=git-receive-pack", "origin", NO_REF];
+    : ["ls-remote", "--upload-pack=git-receive-pack", origin, NO_REF];
   try {
     await git(root, args, { ...process.env, ...gitEnvFor(root), GIT_TERMINAL_PROMPT: "0" });
     return true;
