@@ -9,6 +9,10 @@ type Left = Array<{ path: string; why: string }>;
 export const keptWords = (tree: string, branch: string | null, why: string) =>
   `The worktree ${tree}${branch ? `, on ${branch},` : ""} cannot be released (${why}), so this run cannot take its place. Nothing in it was changed. Start the run on another machine (--device), or once that worktree may go`;
 
+/** keptWords, as the start of a placed run tells it from every other refusal (placedChange.ts startPlacedChange). */
+export class KeptTreeError extends Error {}
+export const keptTree = (tree: string, branch: string | null, why: string) => new KeptTreeError(keptWords(tree, branch, why));
+
 /** Why a session's previewed change has no file to freeze, or null when it has. */
 export function nothingToFreeze({ session, paths, held, leftOut }: { session: string; paths: string[]; held: Left; leftOut: Left }): string | null {
   if (paths.length) return null;
@@ -61,7 +65,7 @@ export async function checkEarlierTree(slug: string, earlier: string, branch: st
   const on = await gitTry(earlier, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   // On the change's own branch the tree is reset to its tip rather than released, so a hold on the whole host lets it go on.
   const kept = on === branch ? (await import("../workspace/treePolicy.js")).heldItself(earlier) : await (await import("../worktreeGc.js")).releaseKeepReason(repo, earlier);
-  if (kept) throw new Error(keptWords(earlier, on, kept));
+  if (kept) throw keptTree(earlier, on, kept);
   if (on === branch) return null;
   if (!on) await refuseLooseTree(slug, earlier, branch, tips);
   else await refuseOthersLeftovers(earlier, on, task, hands);

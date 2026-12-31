@@ -237,7 +237,8 @@ Union's `cr-N` objects are asks, and the interface calls them requests; a
 CH6 to CH14 state twenty numbered rules. The code cites them by number, and
 `changeRules.test.ts` holds them against every start and what follows it. They
 rest on three choices: a run has its change from its creation or never has one,
-a change never moves (its branch and its readers are written once), and no
+a change never moves (its branch and its readers are written once; rule 4 has
+the one exception), and no
 switch decides which rules judge a row.
 
 **Rule 4. A branch is one change's**, whatever workspace that change is in, from
@@ -246,6 +247,15 @@ cleared or moved. After a landing the name is free for a new change; after a
 Drop it is never used again. A fork's branch is `owner:branch`, and the default
 branch is nobody's. A run on a fork's branch may say its bare name, and the change
 keeps the full one (`onBranch`).
+
+It has one exception. A machine may have to keep an old worktree that holds the
+change's branch, and then no run can start there. While the change's current run
+is still at its start, with no pull request on the branch, that run moves the
+change to a new branch at the same commit (`moveRunBranch` in `lib/runChange.ts`,
+asked by the CLI's `startPlacedChange`). The new branch may not be another
+change's, and the old one is free again. No review has run yet, so no approval is
+carried over, and rule 8 holds: a run lands only its own change, from the change's
+branch, at the commit its review approved.
 
 `holderOf(repository, branch)` in `lib/changeGate.ts` is the one place that says
 whose a branch is: the open change on it that a run or a pull request started

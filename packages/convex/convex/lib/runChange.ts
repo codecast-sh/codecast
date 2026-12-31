@@ -6,13 +6,15 @@ import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import type { Doc, Id } from "../_generated/dataModel";
 import { resolveWorkspaceKey } from "./accessKeys";
 import { branchKey, branchOfRun, defaultBranchesOf, onBranch, repositoryOfRun } from "./changeBranch";
+import { onlyStarted } from "./anyMachine";
 import { carrierFor } from "./changeCarrier";
 import { holderOf, isCurrent, looseRunRefusal, overFor } from "./changeGate";
 import { branchRunRefusal, currentRunRefusal } from "./changeLock";
 import { changeOpen, changeRefusal, isDropped, requireChange, type CodeChange } from "./codeChangeRead";
-import { isNotRecorded, mints, resolveChange, setTask, takeBranch, type ResolveChangeArgs } from "./codeChangeWrite";
+import { isNotRecorded, mints, moveBranch, resolveChange, setTask, takeBranch, type ResolveChangeArgs } from "./codeChangeWrite";
 import { normalizeRepository } from "./gitRefs";
 import { shipsChange, sourceOf, takesChange } from "./runGraph";
+import { runLive } from "./runLive";
 import { machineToRun } from "./runMachine";
 
 type Ctx = { db: any; scheduler?: any; runMutation?: any };
@@ -113,6 +115,33 @@ export async function reportRefusal(ctx: Ctx, run: Run, reported: string | undef
     if (!said) throw error;
     return said;
   }
+}
+
+/**
+ * Move a run that is still starting, and its change, to `to`: the machine it is on must keep an old worktree that holds
+ * the change's branch. Rule 4's one exception. Returns why not, or null. Not once a pull request is on the branch, whose
+ * head cannot move, nor for any run but the change's current one, nor past its start, when a station may have used the branch.
+ */
+export async function moveRunBranch(ctx: Ctx, run: Run, to: string, now: number): Promise<string | null> {
+  const change: CodeChange | null = run.change_id ? await ctx.db.get(run.change_id) : null;
+  if (!change?.branch || !change.repository) return "this run has no change with a branch to move";
+  const over = overFor(run, change);
+  if (over) return over;
+  if (!onlyStarted(run) || !runLive(run)) return "the run is past its start";
+  if (change.pr_number !== undefined || run.pr) return `${change.short_id} has a pull request on ${change.branch}`;
+  const branch = branchKey(to, await defaultBranchesOf(ctx, { repository: change.repository, workspace: change.workspace }));
+  if (!branch) return `${to} cannot be a change's branch`;
+  if (branch !== change.branch) {
+    try {
+      await moveBranch(ctx, change, branch, now);
+    } catch (error) {
+      const said = (error as any)?.data?.message;
+      if (!said) throw error;
+      return said;
+    }
+  }
+  await ctx.db.patch(run._id, { branch, updated_at: now, ...(run.placed_change ? { placed_change: { ...run.placed_change, branch } } : {}) });
+  return null;
 }
 
 /** Whether this machine's cast knows changes, so it may be handed a run that has one (rule 3). */

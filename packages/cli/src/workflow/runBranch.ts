@@ -131,14 +131,15 @@ export async function checkRunBranch(repo: string, slug: string | null, branch: 
         const { age, wait } = youngTreeTimes(holder, now);
         throw new Error(`${branch} is checked out by worktree ${name}, made ${age}s ago, where a run may be starting: no run there is listed yet. ${startingAdvice(`on ${branch}`, wait)}`);
       }
+      // Asked before what is in it: one that must stay keeps its files and processes whatever they are.
+      const { releaseKeepReason } = await import("../worktreeGc.js");
+      const kept = await releaseKeepReason(repo, holder);
+      if (kept) throw (await import("./freezeChecks.js")).keptTree(holder, branch, kept);
       await refuseTreeProcesses(repo, name, real(holder), branch, opts.processes ?? treeProcesses);
       const shown = uncommitted(holder);
       if (shown) {
         throw new Error(`${branch} is checked out by worktree ${name}, which an ended run left with uncommitted files (${shown}): commit what belongs on ${branch} there and remove the rest, or release it with cast ws destroy ${name}, then run this again`);
       }
-      const { releaseKeepReason } = await import("../worktreeGc.js");
-      const kept = await releaseKeepReason(repo, holder);
-      if (kept) throw new Error((await import("./freezeChecks.js")).keptWords(holder, branch, kept));
       found = { tree: holder, release: name };
     }
   }

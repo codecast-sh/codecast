@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { flowDeviceChoice, preparePlacedChange, pushChangeBranch, pushDenied, repoKeyMatches, runNameHere, standInDevice, unfitForRuns, type CastRun, type RunDevice } from "./placedChange";
+import { flowDeviceChoice, preparePlacedChange, pushChangeBranch, pushDenied, repoKeyMatches, runNameHere, standInDevice, startPlacedChange, unfitForRuns, type CastRun, type RunDevice } from "./placedChange";
 import { changeReturnWords, readFrozenChange, type FrozenChange } from "./flowChangeFile";
 import { refreezeSessionChange } from "./flowChange";
 import { claimRunBranch, YOUNG_TREE_MS, type RunLiveness } from "./runBranch";
@@ -289,6 +289,62 @@ describe("a change placed on another machine", () => {
       fs.rmSync(list);
       expect(await runNameHere(box, "change-ct-77", "codecast/another", cast)).toBe("change-ct-77");
     } finally {
+      if (dir === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = dir;
+    }
+  }, 180_000);
+
+  // chg-5, Dec 31: its cancelled run left a worktree on a machine that keeps them, and every restart there failed.
+  test("a change whose branch a worktree must keep starts on a branch of its own at the same commit, and nothing of that worktree moves", async () => {
+    const laptop = path.join(sandbox, "laptop");
+    const box = path.join(sandbox, "box");
+    const branch = "codecast/held-one";
+    git(laptop, "checkout", "-q", "-B", branch, "main");
+    fs.writeFileSync(path.join(laptop, "a.ts"), "held\n");
+    git(laptop, "commit", "-q", "-am", "held");
+    git(laptop, "push", "-q", "-f", "origin", branch);
+    const tip = git(laptop, "rev-parse", branch);
+    // Origin has the next name at another commit already, so it is somebody else's.
+    git(laptop, "push", "-q", "-f", "origin", `main:refs/heads/${branch}-2`);
+    git(laptop, "checkout", "-q", "main");
+    const dir = process.env.CODECAST_DIR;
+    process.env.CODECAST_DIR = path.join(sandbox, "held-policy");
+    fs.mkdirSync(process.env.CODECAST_DIR, { recursive: true });
+    const log = console.log;
+    console.log = () => {};
+    // The holder is the change's own earlier worktree, or an ended run's of another name.
+    try {
+      for (const [holder, name] of [["change-chg-51", "change-chg-51"], ["change-ct-52", "change-chg-52"]]) {
+        const worktrees = path.join(box, ".codecast", "worktrees");
+        const tree = path.join(worktrees, holder);
+        git(box, "fetch", "-q", "origin", `+${branch}:${branch}`);
+        git(box, "worktree", "add", "-q", tree, branch);
+        fs.mkdirSync(lineRunDir(box, holder), { recursive: true });
+        fs.writeFileSync(path.join(tree, "a.ts"), "left uncommitted\n");
+        fs.writeFileSync(path.join(process.env.CODECAST_DIR!, "host-trees.json"), JSON.stringify({ hold: { host: "records are kept", paths: [{ path: tree, reason: "it stays" }] } }));
+        const live: RunLiveness = { trees: async () => new Map(), taskRun: async () => null };
+        const moves: string[] = [];
+        const go = (move: (b: string) => Promise<void>, run: string) => {
+          const placed: FrozenChange = { source: "branch", base: tip, tip, branch, worktree: name, paths: [], shared: [], held: [], pushed: true };
+          const claim = (b: string) => claimRunBranch(box, placed.worktree, b, { rewrites: false, live, cwd: box, now: Date.now() + YOUNG_TREE_MS + 60_000, processes: async () => [] });
+          return startPlacedChange(box, placed, fakeCast(worktrees), run, { claim, move });
+        };
+        // Where the change may not move, the start says why the worktree stays and why the change does, and nothing starts.
+        await expect(go(async () => { throw new Error("chg-51 has a pull request on it"); }, "run50")).rejects.toThrow(/cannot be released.*(it stays|records are kept).*has a pull request on it/s);
+        const ready = await go(async (b) => { moves.push(b); }, "run51");
+        expect(moves).toEqual([`${branch}-3`]);
+        expect(ready).toMatchObject({ branch: `${branch}-3`, tip });
+        const own = path.join(worktrees, ready.worktree);
+        expect([git(own, "symbolic-ref", "--short", "HEAD"), git(own, "rev-parse", "HEAD"), fs.readFileSync(path.join(own, "a.ts"), "utf-8")]).toEqual([`${branch}-3`, tip, "held\n"]);
+        expect(readFrozenChange(lineRunDir(box, ready.worktree))).toMatchObject({ branch: `${branch}-3`, run: "run51" });
+        // What must stay stayed: its files, its branch, and both where they were.
+        expect([git(tree, "symbolic-ref", "--short", "HEAD"), git(box, "rev-parse", branch), git(laptop, "ls-remote", "origin", `refs/heads/${branch}`).split(/\s/)[0]]).toEqual([branch, tip, tip]);
+        expect(fs.readFileSync(path.join(tree, "a.ts"), "utf-8")).toBe("left uncommitted\n");
+        // Ready for the other holder: this one goes, by hand, as no run may.
+        for (const t of [tree, own]) git(box, "worktree", "remove", "--force", t);
+        git(box, "branch", "-q", "-D", `${branch}-3`);
+      }
+    } finally {
+      console.log = log;
       if (dir === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = dir;
     }
   }, 180_000);

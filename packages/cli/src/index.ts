@@ -22532,8 +22532,7 @@ workflow
     // A run placed here from another machine (cast flow run --device, workflow/placedChange.ts): its change comes by
     // origin, and its worktree and change.json are made in this machine's checkout before the runner reads them.
     if (!resume && run.placed_change) {
-      const { preparePlacedChange, runNameHere } = await import("./workflow/placedChange.js");
-      const { lineRunDir } = await import("./workflow/runNames.js");
+      const { startPlacedChange } = await import("./workflow/placedChange.js");
       // Bounded like `cast flow run`'s: a worktree acquire that never returns stops with what it was doing (ct-112040).
       const { acquireWithin } = await import("./flowAcquire.js");
       const castRun = (args: string[], cwd: string) => acquireWithin(args, cwd);
@@ -22545,13 +22544,17 @@ workflow
         const hands = runHandsVia((route, body) => cliPost(route, body, { throwOnError: true }));
         // No task: this run is the task's live one. The checkout is the caller, so only run trees are ever released here.
         const { claimRunBranchVia } = await import("./workflow/runBranch.js");
-        run.placed_change.worktree = await runNameHere(projectPath, run.placed_change.worktree, run.placed_change.branch, castRun);
         const claim = (branch: string) => claimRunBranchVia(projectPath, run.placed_change.worktree, branch, { rewrites: false, cwd: projectPath }, (route, body) => cliPost(route, body));
+        const move = async (branch: string) => {
+          const moved = await cliPost("/cli/workflow-runs/move-branch", { run_id: runId, runner_device: deviceId(), branch }, { throwOnError: true });
+          if (!moved?.ok) throw new Error(moved?.error ?? "the server did not answer");
+          run.branch = branch;
+        };
         const { reportingAlive } = await import("./workflow/launchAlive.js");
         const change = await reportingAlive(
           // Thrown, for reportingAlive to pass over: cliPost otherwise ends this process on an error answer.
           () => cliPost("/cli/workflow-runs/preparing", { run_id: runId, runner_device: deviceId() }, { throwOnError: true }),
-          () => preparePlacedChange(projectPath, lineRunDir(projectPath, run.placed_change.worktree), run.placed_change, castRun, runId, { ref: run.change_short_id ?? run.task_short_id ?? undefined, hands, claim }),
+          () => startPlacedChange(projectPath, run.placed_change, castRun, runId, { ref: run.change_short_id ?? run.task_short_id ?? undefined, hands, claim, move }),
         );
         console.log(`On ${change.branch} at ${change.tip.slice(0, 10)}, fetched from origin into worktree ${change.worktree}`);
       } catch (err) {

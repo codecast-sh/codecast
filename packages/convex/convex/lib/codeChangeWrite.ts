@@ -72,6 +72,13 @@ export async function takeBranch(ctx: Ctx, change: CodeChange, at: { repository:
   return patched(ctx, change, { repository, branch: at.branch, branch_at: now, started_at: change.started_at ?? now }, now);
 }
 
+/** Put an open change on another branch, or refuse when another change has that one. Only runChange.ts moveRunBranch may ask: it knows when. */
+export async function moveBranch(ctx: Ctx, change: CodeChange, branch: string, now: number): Promise<CodeChange> {
+  const refused = await branchRefusal(ctx, change.repository!, branch, change, async (held) => held.workspace === change.workspace);
+  if (refused) throw changeRefusal("CONFLICT", refused);
+  return patched(ctx, change, { branch, branch_at: now }, now);
+}
+
 async function patched(ctx: Ctx, change: CodeChange, patch: Partial<CodeChange>, now: number): Promise<CodeChange> {
   await ctx.db.patch(change._id, { ...patch, updated_at: now });
   return { ...change, ...patch, updated_at: now };
