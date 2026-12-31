@@ -326,7 +326,7 @@ export async function ownPlainRows(ctx: { db: any }, userId: Id<"users">, isSuba
   const [plain, released] = await Promise.all([
     ctx.db
       .query("conversations")
-      .withIndex("by_user_own_plain_updated", (q: any) => q
+      .withIndex("by_user_own_unlogged_updated", (q: any) => q
         .eq("user_id", userId)
         .eq("is_subagent", isSubagent)
         .eq("org_role_id", undefined)

@@ -1984,7 +1984,10 @@ export default defineSchema({
     // heartbeat. A busy account's role runs, workers and run logs outnumber the
     // person's own sessions many times over and fill the recent window, so the
     // scan reads the person's own through this one (lib/inboxOwners ownPlainRows).
-    .index("by_user_own_plain_updated", ["user_id", "is_subagent", "org_role_id", "parent_conversation_id", "is_workflow_primary", "inbox_killed_at", "inbox_pinned_at", "inbox_dismissed_at", "inbox_stashed_at", "inbox_snoozed_until", "updated_at"])
+    .index("by_user_own_unlogged_updated", ["user_id", "is_subagent", "org_role_id", "parent_conversation_id", "is_workflow_primary", "inbox_killed_at", "inbox_pinned_at", "inbox_dismissed_at", "inbox_stashed_at", "inbox_snoozed_until", "updated_at"])
+    // Superseded by the index above, and read by nothing in this tree. It stays
+    // until the backend that reads it is replaced; a later change drops it.
+    .index("by_user_own_plain_updated", ["user_id", "is_subagent", "org_role_id", "parent_conversation_id", "inbox_pinned_at", "inbox_dismissed_at", "inbox_stashed_at", "inbox_snoozed_until", "updated_at"])
     // The owners model's nested window (scanInboxConversations): the subagents
     // a person released from their parent, newest release first. Only the
     // releaseParent write sets parent_released_at, so the range holds nothing
