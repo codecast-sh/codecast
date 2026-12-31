@@ -82,7 +82,7 @@ import { passed, readGate } from "./landingCi";
 import { checkCi, type CheckCi } from "./checkCi";
 import { trainFor, type Train } from "./trainCi";
 import { noteCommand } from "./runNoteCmd";
-import { LANDING_HOLDER, RUN_TRAILER, batchPass, batchWithdrawn, runName, testedWaits, waitingLanding, withRunTrailer, type LineOutcome, type ShipPassBatch, type StackedMate } from "./landBatch";
+import { LANDING_HOLDER, RUN_TRAILER, batchPass, batchWithdrawn, nameTop, runName, testedWaits, waitingLanding, withRunTrailer, type LineOutcome, type ShipPassBatch, type StackedMate } from "./landBatch";
 
 export type MergeStationResult = { code: 0 | 1 | 2 | 3 | 4 | 5 | 7 | 8; line: string };
 
@@ -227,22 +227,24 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
     train = await trainFor({ post: args.post, repository, exec, at: args.cwd, into, runId: args.runId, head, sleep, log }).catch(() => null);
     if (stopped.aborted) return { verdict: "none", line: "the wait in line ended" };
     let found = await judge(train?.tip ?? head);
-    if (train && !train.alone && found.verdict === "red" && !passed(await args.post("/cli/ci/show", { repository, sha: train.below }), gate.name)) {
+    if (train && !train.alone && found.verdict === "red" && !passed(await args.post("/cli/ci/show", { repository, sha: train.below }).catch(() => ({})), gate.name)) {
       log(`CI failed on ${short(train.tip)}, this change on top of the landings ahead of it, which CI has not passed; testing it by itself`);
       train = null;
       found = await judge(head);
     }
+    if (train && !train.alone && found.verdict === "red") found = { ...found, line: `${found.line}\n\n${short(train.tip)} is this change (${short(head)}) on top of the landings ahead of it in line (${short(train.below)}), which CI passed without it.` };
     const on = stationRef();
     if (found.verdict === "red" && on && !stopped.aborted) exec("cast", noteCommand(on, found.line, "blocker"), args.cwd);
     return found;
   };
   // A landing that waits in line leaves its head for the holder to land in its batch, and watches for that (landBatch.ts).
   const line = pr === null && args.repository ? waitingLanding({ exec, cwd: args.cwd, runId: args.runId, into, head, task: stationRef(), log, ...(args.line?.checkMs !== undefined ? { checkMs: args.line.checkMs } : {}), ownCi }) : null;
+  let named = false; // whether origin may hold the commit this turn lands (landBatch.ts nameTop)
   const stopping = new AbortController(), stepWatch = watchStationSteps(runDir);
   let holding: Promise<RepoLease> | null = null;
   // The runs told they may land (changes.md CH10, rules 8 and 9). Taken back under the lease, which is what lets a holder speak for its batch.
   const marks = landingMarks(args.post);
-  const offSignals = stopOnSignal(args, stopping, async () => { await marks.release(); await holding?.then((l) => l.release(), () => {}); line?.cleanup(); await line?.stopTesting(); });
+  const offSignals = stopOnSignal(args, stopping, async () => { await marks.release(); await holding?.then((l) => l.release(), () => {}); if (named) nameTop(exec, args.cwd, args.runId, null, log); line?.cleanup(); await line?.stopTesting(); });
   let lease: RepoLease = { assertHeld: async () => true, retake: async () => true, release: async () => {}, park: async () => null };
   // Why the merge goes on without the lease: the server will not lease this repository to the run's workspace (a
   // personal one with no GitHub App, published checkout or deploy targets for it), has no lease at all, or the
@@ -535,6 +537,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       // With the landing gate on, the landings behind this one go with it, judged by CI before any step goes out (landSplit.ts).
       let top = tip, batch: StackedMate[] = [], names = "";
       if (pr === null) {
+        named = !!gate?.on && !unleased;
         const judged = await judgeLanding({ batching: !unleased, gate, post: args.post, repository: args.repository, exec, at, into, onto, tip, unmarked, runId: args.runId, task: stationRef(), refused, log, ci: args.landingCi, runDir, requeue: () => lease.requeue?.(tokenFile),
           step: (name, run, mine) => stepWatch.run(name, (env, onChild) => runStep(run, at, log, env, (c) => { onChild(c); mine(c); })) });
         if ("code" in judged) return await fail(judged.code, judged.line);
@@ -653,6 +656,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   } finally {
     await marks.release();
     if (!stray) { back ? keepPlaceIn(tokenFile, await lease.park()) : await lease.release(); }
+    if (named) nameTop(exec, args.cwd, args.runId, null, log);
     offSignals();
     if (tree && !stray) await tree.release();
     unlock();

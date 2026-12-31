@@ -673,7 +673,9 @@ answered, and one whose turn comes first lets a change CI passed go ahead of it.
 CI tests the change on top of what the holder is landing and the landings
 waiting ahead (`workflow/trainCi.ts`), so when those land as tested, its turn
 finds that very commit passed and lands it with no CI run, with any behind it
-that passed the same way (`landSplit.ts` `provenStack`). When the guess was
+that passed the same way (`landSplit.ts` `provenStack`).
+The holder names the commit it is landing, its batch included, on
+`land-top/<run>` until its turn ends (`landBatch.ts` `nameTop`). When the guess was
 wrong, its turn runs CI on the batch.
 A change granted the lease at once is judged by the landing's own run alone. So
 codecast's `change` has no CI step of its own: its review leads straight to Land.
