@@ -39,9 +39,13 @@ export function wakeOf(snap: CardUntilSnap): string {
   return formatSessionMessage('unknown', passedText(snap.card, snap.task, snap.asker, snap.to, snap.quote), { name: 'codecast' });
 }
 
-const harnessNote = '\n\n## Dry run (harness note)\nThis turn is a replay. Reads answer from the frozen record. `cast decide` writes are recorded and never sent. Act as you would in the session; nothing reaches a person. Run commands in the foreground and end with the message you would have left.\n';
-const writesOf = (agent?: AgentResult) => agent ? readWrites(agent.runSubdir).filter((w) => w.argv[0] === 'decide') : [];
-const isPost = (argv: string[]) => argv[0] === 'decide' && !!argv[1] && !['show', 'ls', 'edit', 'cancel', 'answer', 'recommend', 'pass'].includes(argv[1]);
+/** The agent's own clock runs on after the capture. Without the wake's moment, every time the record calls coming has passed. */
+const harnessNote = (at: string) => `\n\n## Dry run (harness note)\nThis turn is a replay of ${at}. Take that as the time now: this machine's clock, and any later date you were given, are wrong for it. Reads answer from the frozen record. \`cast decide\` writes are recorded and never sent. Act as you would in the session; nothing reaches a person. Run commands in the foreground and end with the message you would have left.\n`;
+const VERBS = ['edit', 'cancel', 'answer', 'recommend', 'pass'];
+const asks = (argv: string[]) => argv.some((a) => a === '--line' || /^(-o|--option)/.test(a));
+const isPost = (argv: string[]) => argv[0] === 'decide' && !!argv[1] && !VERBS.includes(argv[1]) && asks(argv);
+/** The guard records whatever it does not know as a read. A mistyped `decide list` offers nothing to choose, so it posts no card. */
+const writesOf = (agent?: AgentResult) => agent ? readWrites(agent.runSubdir).filter((w) => w.argv[0] === 'decide' && (VERBS.includes(w.argv[1] ?? '') || isPost(w.argv))) : [];
 
 /** Only private source files may point to real sessions. Their card and served reads never enter git. */
 const sourcePath = (ref: string) => {
@@ -76,7 +80,7 @@ const impl: SurfaceImpl = {
     const serveDir = servedDirFor(snap, ctx, meta);
     const history = snap.history ? `Recent session context before this new wake:\n${snap.history}\n\n` : '';
     const agent = await ctx.agent({
-      prompt: `${history}${wakeOf(snap)}${harnessNote}`,
+      prompt: `${history}${wakeOf(snap)}${harnessNote(snap.captured_at)}`,
       serveDir,
       model: ctx.model,
       maxTurns: 24,
