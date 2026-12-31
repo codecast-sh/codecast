@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   autostartDisabledByEnv, ensureKeepSessionsDropIn, ensureSystemKeepSessions, KEEP_SESSIONS_CONF, KEEP_SESSIONS_SETTINGS,
-  restartUserDaemonUnit, supervisedBySystemdUnit, systemdRestartArgs, userDaemonUnit,
+  restartUserDaemonUnit, supervisedBySystemdUnit, unitBesideDaemon, unitTakesOver, systemdRestartArgs, userDaemonUnit,
   userUnit, userUnitInCharge, userUnitRestarts,
 } from "./systemdDaemonUnit";
 import { daemonUnitFor, isTemplateInstance } from "./systemdUnits";
@@ -511,5 +511,32 @@ esac`);
       expect(read(dropIn(OWN))).toBe(KEEP_SESSIONS_CONF);
       expect(read(dropIn(PEOPLE))).toBeNull();
     });
+  });
+});
+
+describe("a daemon beside its system unit", () => {
+  const beside = (main: string) => unitBesideDaemon(() => "codecast-daemon.service", () => main, [10, 5]);
+  test("is told by the unit's own process, not by the inherited INVOCATION_ID", () => {
+    expect(beside("0\n")).toBe("codecast-daemon.service"); // failed, start-limit-hit
+    expect(beside("77\n")).toBe("codecast-daemon.service");
+    expect(beside("10\n")).toBeNull();
+    expect(beside("5\n")).toBeNull(); // the shell the unit's ExecStart wraps it in
+    expect(beside("")).toBeNull(); // systemd did not answer
+    expect(unitBesideDaemon(() => null, () => "0")).toBeNull();
+  });
+
+  test("leaves one successor: the unit, or the daemon itself where sudo is refused", () => {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "cast-unit-"));
+    try {
+      const run = (startExit: number) => {
+        fs.writeFileSync(path.join(bin, "sudo"), `#!/bin/sh\nprintf "%s\\n" "$*"\ncase "$*" in *" start "*) exit ${startExit};; esac\n`, { mode: 0o755 });
+        const [command, ...args] = unitTakesOver("u.service", ["echo", "daemon", "again"]);
+        return Bun.spawnSync([command!, ...args], { env: { PATH: `${bin}:/usr/bin:/bin` } }).stdout.toString().trim().split("\n");
+      };
+      expect(run(0)).toEqual(["-n systemctl reset-failed u.service", "-n systemctl start u.service"]);
+      expect(run(1)).toEqual(["-n systemctl reset-failed u.service", "-n systemctl start u.service", "daemon again"]);
+    } finally {
+      fs.rmSync(bin, { recursive: true, force: true });
+    }
   });
 });

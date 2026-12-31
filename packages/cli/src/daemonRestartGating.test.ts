@@ -70,6 +70,7 @@ describe("daemon restart gating", () => {
       isAutostartEnabled: () => false, hasTmux: () => false, deviceId: () => "test", deviceLabel: () => "test",
       BOOT_ID: "test", syncHealthFields: () => ({}),
       backendOutage: { markFailure: () => { failures++; }, markSuccess: () => { successes++; return 0; } },
+      lookupOutage: { markSuccess: () => 0 },
       // A free variable of the lifted function: in daemon.ts it marks the
       // outage and logs at most once a minute, so the harness counts the mark.
       notePollFailure: () => { failures++; },

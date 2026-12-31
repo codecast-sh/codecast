@@ -179,7 +179,7 @@ describe("a macOS restart ends on the new code", () => {
   const NEW = "222222222222";
   type Daemon = { pid: number; code: string; startedAt: number };
 
-  function machine(opts: { running?: boolean; messagingOnly?: boolean; kickstartFails?: boolean; pended?: boolean; psFails?: boolean; noUpdate?: boolean; bootMs?: number;
+  function machine(opts: { sandbox?: boolean; running?: boolean; messagingOnly?: boolean; kickstartFails?: boolean; pended?: boolean; psFails?: boolean; noUpdate?: boolean; bootMs?: number;
     automaticUpdates?: AutomaticUpdates; installs?: string[]; managed?: boolean;
     /** The old daemon stops responding during the download: SIGTERM does nothing and it saves no more state. */
     freezes?: boolean;
@@ -212,7 +212,7 @@ describe("a macOS restart ends on the new code", () => {
     starts.length = 0;
     now += 60_000;
     stamp();
-    const proc = { platform: "darwin", getuid: () => 501, env: {}, exitCode: 0, exit: (code: number) => { proc.exitCode = code; }, kill: (pid: number, signal?: string) => {
+    const proc = { platform: "darwin", getuid: () => 501, env: {}, exitCode: 0, exit: (code: number) => { proc.exitCode = code; if (opts.sandbox) throw new Error("exit"); }, kill: (pid: number, signal?: string) => {
       signals.push(pid);
       if (daemon?.pid !== pid) return;
       if (frozen && daemon === first && signal !== "SIGKILL") return;
@@ -269,7 +269,8 @@ describe("a macOS restart ends on the new code", () => {
       readConfig: () => ({ messaging_only: opts.messagingOnly }),
       readConfigToEdit: () => ({ messaging_only: opts.messagingOnly }),
       messagingOnly: (config: { messaging_only?: boolean }) => !!config.messaging_only,
-      closedOff: () => null,
+      closedOff: () => opts.sandbox ? "network" : null,
+      NO_NETWORK_SANDBOX: "sandbox",
       MESSAGING_ONLY_NO_DAEMON_MESSAGE: "messaging-only",
       readRunningBuildId: () => stamp()?.code ?? null,
       selfExecArgv: () => ["cast", "_build-id"],
@@ -414,6 +415,15 @@ describe("a macOS restart ends on the new code", () => {
     const updated = machine({ kickstartFails: true });
     expect(await updated.update()).toBe(false);
     expect(updated.exitCode()).toBe(1);
+  });
+
+  test("cast restart in a sandbox without a network leaves the machine's daemon running", async () => {
+    const m = machine({ sandbox: true });
+    const before = m.daemon();
+    await expect(m.restart()).rejects.toThrow("exit");
+    expect(m.exitCode()).toBe(1);
+    expect(m.daemon()).toBe(before);
+    expect(m.signals).toEqual([]);
   });
 
   test("a messaging-only machine ends with no daemon", async () => {

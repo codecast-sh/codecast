@@ -545,7 +545,9 @@ import { classifyTranscriptTail, classifyTranscriptTailFor, isInterruptControlMe
 import { buildLaunchdKickstartCommand, buildLaunchdPlistReloadCommand, DAEMON_LAUNCHD_LABEL, isManagedByLaunchd, isManagedByLaunchdAsync, readLaunchdDaemonJob, readLaunchdDaemonJobAsync } from "./launchdDaemonJob.js";
 export { buildLaunchdKickstartCommand, buildLaunchdPlistReloadCommand, watchdogSupervisionAction };
 export { parseLaunchdPrintPid } from "./launchdDaemonJob.js";
-import { keepSessionsAtDaemonStart, supervisedBySystemdUnit } from "./systemdDaemonUnit.js";
+import { keepSessionsAtDaemonStart, supervisedBySystemdUnit, unitBesideDaemon, unitTakesOver } from "./systemdDaemonUnit.js";
+import { closedOff } from "./closedOff.js";
+import { freshProcessResolves, lookupCheckDue, lookupVerdict } from "./lookupHeal.js";
 import { readTeamHostMarker, teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { ensureMemberGit } from "./hosts/memberGit.js";
 import { type Config, getAgentArgs, isCloudMirrorEnabled, isOpencodeServerEnabled, opencodeServerPort } from "./config/types.js";
@@ -1516,6 +1518,8 @@ export class BackendOutageClock {
     this.downSince = 0;
     return downFor;
   }
+  /** Length of the outage so far, in ms; 0 when there is none. */
+  downFor(now = Date.now()): number { return this.downSince === 0 ? 0 : now - this.downSince; }
   /** The daemon was not running for part of the window — asleep, or its
    *  event loop frozen — so the outage it was measuring is not evidence of
    *  a stuck connection. A restart on a frozen loop is what turned a boot
@@ -1524,6 +1528,8 @@ export class BackendOutageClock {
   noteGap(): void { this.downSince = 0; }
 }
 const backendOutage = new BackendOutageClock();
+/** The part of an outage in which this process could not look up the server's name (healLookups). */
+const lookupOutage = new BackendOutageClock();
 
 // Sleep/wake detection: if the last tick was more than 30s ago, we probably just woke from sleep.
 // During the wake grace period, skip polling to let tmux recover and avoid zombie accumulation.
@@ -1554,7 +1560,7 @@ setInterval(() => {
     // The outage clock asks whether the daemon was running, so a suspend and a
     // stall both clear it: a poll that could not run says nothing about the
     // connection.
-    if (stalled || recover) backendOutage.noteGap();
+    if (stalled || recover) { backendOutage.noteGap(); lookupOutage.noteGap(); }
   }
   lastTickTime = now;
   lastTickMono = nowMono;
@@ -4115,12 +4121,45 @@ let daemonCommandPollInFlight = false;
 // 415s straight after a boot while every full heartbeat succeeded, and the
 // restart it triggered was the outage.
 let lastPollFailureLogAt = 0;
-function notePollFailure(reason: string): void {
+function notePollFailure(reason: string, err?: unknown): void {
   backendOutage.markFailure();
+  const lookup = lookupVerdict(err);
+  if (lookup === "works") lookupOutage.markSuccess();
+  else if (lookup === "failed") { lookupOutage.markFailure(); void healLookups(); }
   const now = Date.now();
   if (now - lastPollFailureLogAt < 60_000) return;
   lastPollFailureLogAt = now;
   log(`[POLL] heartbeat poll failed: ${reason}`);
+}
+
+let lastLookupCheckAt = 0;
+/**
+ * The restart above waits for a beat to land, and a process that alone cannot look up host names never lands one: on
+ * Dec 31 a daemon failed every lookup for two hours while the rest of the machine resolved them (ct-122919). Called only
+ * on a failed lookup, so a working daemon never gets here.
+ */
+async function healLookups(): Promise<void> {
+  const now = Date.now();
+  const host = URL.parse(readConfig()?.convex_url?.replace(".cloud", ".site") ?? "")?.hostname;
+  if (selfHealing || !host || !lookupCheckDue(lookupOutage.downFor(now), now - lastLookupCheckAt, now - (readDaemonState().lastSelfHealRestart || 0))) return;
+  lastLookupCheckAt = now;
+  const sandbox = closedOff() === "network";
+  const childResolves = !sandbox && await freshProcessResolves(host);
+  const downSec = Math.round(lookupOutage.downFor() / 1000);
+  // It may have ended while the child looked; or the machine itself is offline, and a restart changes nothing.
+  if (!downSec || (!sandbox && !childResolves)) return;
+  if (restartWaitsForSends("the restart for failed host lookups", log)) return;
+  selfHealing = true;
+  const why = `this process could not look up ${host} for ${downSec}s, ${sandbox ? "in a sandbox without a network: leaving, so that the machine can start its own" : "and a fresh process can"}`;
+  logLifecycle("self_heal_restart", why);
+  saveDaemonState({ lastSelfHealRestart: Date.now() });
+  if (sandbox) {
+    // A successor would inherit the sandbox. The unit, or the next cast command outside it, starts one that works.
+    skipRespawn = true;
+    persistLogQueue();
+    process.exit(0);
+  }
+  await plannedRestart("host lookups fail in this process alone");
 }
 
 async function pollDaemonCommands(): Promise<void> {
@@ -4161,11 +4200,12 @@ async function pollDaemonCommands(): Promise<void> {
     }
     data = await response.json();
   } catch (err) {
-    notePollFailure(err instanceof Error ? err.message : String(err));
+    notePollFailure(err instanceof Error ? err.message : String(err), err);
     return;
   } finally {
     daemonCommandPollInFlight = false;
   }
+  lookupOutage.markSuccess();
   const downFor = backendOutage.markSuccess();
   if (downFor > 0) {
     if (downFor > STUCK_CONNECTION_THRESHOLD_MS) {
@@ -6006,6 +6046,7 @@ async function sendHeartbeat(): Promise<void> {
     // backend is reachable, so the outage clock the poll feeds resets here
     // too. Self-heal then needs BOTH paths down for the whole threshold.
     backendOutage.markSuccess();
+    lookupOutage.markSuccess();
     void claimDeviceAccountIfNeeded();
     if (modelInventory) markModelInventorySent(modelInventory.hash);
     if (claudeProfileInventory) markClaudeProfileInventorySent(claudeProfileInventory.hash);
@@ -29344,9 +29385,9 @@ function replacementEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-function spawnReplacement(): boolean {
+function spawnReplacement(argv: string[] = selfArgv()): boolean {
   try {
-    const child = spawn(...commandOf(selfArgv()), {
+    const child = spawn(...commandOf(argv), {
       detached: true,
       stdio: "ignore",
       env: replacementEnv(),
@@ -29405,12 +29446,14 @@ function restartDaemonProcess(reason: string, stalledTimers = false): void {
   // the exit inside the unit's cgroup and hold the pid file, so every restart
   // of the unit exits "already running" and the unit loops every RestartSec
   // forever (28k restarts on the Linux host, 2026-10-16).
-  if (supervisedBySystemdUnit()) {
+  // Beside that unit (a daemon some command started by hand) the unit takes over, or this daemon comes back as it was.
+  const passedBy = unitBesideDaemon();
+  if (!passedBy && supervisedBySystemdUnit()) {
     skipRespawn = true;
     persistLogQueue();
     process.exit(0);
   }
-  const spawned = spawnReplacement();
+  const spawned = passedBy ? spawnReplacement(unitTakesOver(passedBy, selfArgv())) : spawnReplacement();
   if (spawned) skipRespawn = true;
   persistLogQueue();
   // Exit synchronously: the replacement is already racing for the pid file, and a
