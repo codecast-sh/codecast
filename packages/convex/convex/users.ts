@@ -21,7 +21,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { getAllDeviceRoots, getDeviceLocalRoots } from "./lib/deviceRoots";
 import { enqueueStartSession, ownDevice } from "./lib/startQueue";
-import { DEVICE_ONLINE_MS } from "./deviceRouting";
+import { DEVICE_ONLINE_MS, isOffReservation } from "./deviceRouting";
 import { reissueStrandedCloudSpawns } from "./cloudPlacement";
 import { reissueWaitingMigrations, settleLateResume } from "./lib/migrationReissue";
 import { AGENT_MODEL_CONFIG, fromConvexAgentType, LOCAL_AGENT_CLIENTS, isPinnableAgentId, pinnableAgentIds, findModelOption, CLOUD_SESSION_SOURCES, cloudSessionSyncSettings } from "@codecast/shared/contracts";
@@ -663,6 +663,8 @@ export const daemonHeartbeat = mutation({
       if (cameOnline && localDevice) {
         await ctx.scheduler.runAfter(0, internal.users.catchUpCameOnline, { user_id: auth.userId, device_id: args.device_id });
       }
+      // One that is switched off is never started for the sessions parked there, so they start when it runs.
+      if (cameOnline && !localDevice && isOffReservation(existingDevice)) await ctx.scheduler.runAfter(0, internal.deviceReservation.startParkedSessions, { user_id: auth.userId, device_id: args.device_id });
       // Every machine's return, cloud hosts included, re-sends the kills that expired while it was away (reissueMissedKills).
       if (cameOnline && existingDevice) await ctx.scheduler.runAfter(0, internal.users.catchUpMissedKills, { user_id: auth.userId, device_id: args.device_id, away_since: existingDevice.last_seen, at: now });
       // A machine's worker limit changed (or it reported one for the first time): its waiting workers are judged again.

@@ -5,12 +5,13 @@
 import { useMemo } from 'react';
 import { ScrollView, StyleSheet, TouchableOpacity } from 'react-native';
 import { Text as RNText } from '@/components/Themed';
-import { themedStyles } from '@/constants/Theme';
+import { themedStyles, useTheme } from '@/constants/Theme';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { useUserSkills } from '@codecast/web/hooks/useSyncUserSkills';
 import { applySlashSkill, matchSlashSkills, resolveSessionSkills, slashQueryAt } from '@codecast/web/lib/sessionSkills';
 
 export function SlashCommandPills({ conversationId, text, onPick }: { conversationId: string; text: string; onPick: (next: string) => void }) {
+  useTheme();
   const availableSkills = useUserSkills();
   const projectPath = useInboxStore((s) => s.sessions[conversationId]?.project_path);
   const agentType = useInboxStore((s) => s.sessions[conversationId]?.agent_type);

@@ -46,10 +46,10 @@ describe("a default machine that cannot take the run", () => {
 
   test("offline, frozen for records, kept for CI, off, or failing to fetch is unfit; another job's reservation is not", () => {
     expect(unfitForRuns(box("a", { online: false }), REPO)).toContain("offline");
-    for (const reserved_for of ["records, until lifted", "ci: pool", "off: blocked"]) expect(unfitForRuns(box("a", { reserved_for }), REPO)).toContain(reserved_for);
+    for (const reserved_for of ["records, until lifted", "ci: pool", "off: blocked", "off until Friday"]) expect(unfitForRuns(box("a", { reserved_for }), REPO)).toContain(reserved_for);
     expect(unfitForRuns(box("a", { fetch_ok: false }), REPO)).toContain("cannot fetch");
     expect(unfitForRuns(box("a"), REPO)).toBeNull();
-    expect(unfitForRuns(box("a", { reserved_for: "codecast runs" }), REPO)).toBeNull();
+    for (const reserved_for of ["codecast runs", "Office builds"]) expect(unfitForRuns(box("a", { reserved_for }), REPO)).toBeNull();
   });
 
   test("the stand-in has finished a run in its checkout of the repository, and the fewest going", () => {

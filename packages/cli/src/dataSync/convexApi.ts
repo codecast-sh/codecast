@@ -4,10 +4,11 @@
 
 import { ConvexHttpClient } from "convex/browser";
 import type { DataSyncApi } from "./engine.js";
+import type { HeldApi } from "./held.js";
 
 const TIMEOUT_MS = 60_000;
 
-export function convexDataSyncApi(o: { convexUrl: string; apiToken: string; deviceId?: string }): DataSyncApi {
+export function convexDataSyncApi(o: { convexUrl: string; apiToken: string; deviceId?: string }): DataSyncApi & HeldApi {
   const client = new ConvexHttpClient(o.convexUrl);
   const auth = { api_token: o.apiToken };
   // skipQueue: the client otherwise runs every mutation through one serial queue (syncService.timeout.test.ts).
@@ -19,6 +20,10 @@ export function convexDataSyncApi(o: { convexUrl: string; apiToken: string; devi
     changes: (since) => query("dataSync:changes", { since }),
     knownContents: (shas) => (shas.length ? query("dataSync:knownContents", { shas }) : Promise.resolve([])),
     commit: (changes) => mutate("dataSync:commit", { device_id: o.deviceId, changes }),
+    holdState: () => query("dataSync:holdState", {}),
+    heldTotals: () => query("dataSync:heldTotals", {}),
+    heldPage: (cursor) => query("dataSync:heldChanges", { cursor }),
+    heldFile: (id) => query("dataSync:heldFile", { id }),
     async upload(bytes) {
       const url: string = await mutate("dataSync:uploadUrl", {});
       const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: new Uint8Array(bytes), signal: AbortSignal.timeout(TIMEOUT_MS) });

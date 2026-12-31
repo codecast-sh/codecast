@@ -25,7 +25,7 @@ import { internalAction, internalMutation, internalQuery, mutation } from "./fun
 import type { Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { isBelowMinimum } from "@platform/flags";
-import { cloudHostBootable, deviceWakesOnUse, isReservedDevice } from "@codecast/shared/contracts";
+import { cloudHostBootable, deviceWakesOnUse, isOffReservation, isReservedDevice, machineHoldRow } from "@codecast/shared/contracts";
 import { chainHeadOf } from "@codecast/shared/contracts/orgAssignee";
 import { ROLE_FAILOVER_QUIET_MS, moveBackRefusal, roleFailoverLine, roleHostQuiet, roleMoveBackState, type RoleFailover, type RoleFailoverReason } from "@codecast/shared/contracts/roleFailover";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
@@ -65,7 +65,7 @@ const probesOf = (rows: Probe[], now: number) => rows.map((d) => ({ ...d, online
 /**
  * What is wrong with the host a standing session sits on, or null when it
  * serves. Quiet past the threshold is "offline", unless it is a cloud host
- * that queued work boots and whose last wake did not fail. A host that is
+ * that queued work boots, which one switched off on purpose is not, and whose last wake did not fail. A host that is
  * up but cannot serve: below the version floor, or a pane refusal since the
  * last failover (conversations.pane_refused_at). "freezing", past the alert
  * bar, comes last: that host still serves, so nothing moves for it
@@ -81,7 +81,7 @@ export function hostTrouble(
   if (roleHostQuiet(device.last_seen, now)) {
     const probes = probesOf(opts.roster.some((d) => d.device_id === device.device_id) ? opts.roster : [...opts.roster, device], now);
     const self = probes.find((d) => d.device_id === device.device_id)!;
-    if (cloudHostBootable(self, probes) && device.cloud_wake?.status !== "failed") return null;
+    if (cloudHostBootable(self, probes) && !isOffReservation(machineHoldRow(self, probes)) && device.cloud_wake?.status !== "failed") return null;
     return "offline";
   }
   if (device.cli_version && isBelowMinimum(device.cli_version, opts.minCliVersion)) return "below_floor";

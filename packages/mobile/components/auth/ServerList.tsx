@@ -6,6 +6,7 @@ import { useCallback, useState } from 'react';
 import { TouchableOpacity, View } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { Text } from '@/components/Themed';
+import { useTheme } from '@/constants/Theme';
 import { BOOT_SERVER, DEFAULT_CONVEX_URL, readServerList } from '@/lib/serverConfig';
 import { buildServerRows, canForget, type ServerRow } from '@/lib/serverRows';
 import { removeServer, switchServer } from '@/lib/serverSwitch';
@@ -28,6 +29,7 @@ export function ServerList({ rows, refresh, onEdit, onSignOut }: {
   /** Sign out of the active server, when the screen offers it. */
   onSignOut?: () => void;
 }) {
+  useTheme();
   const forget = (row: ServerRow) =>
     appAlert(`Remove ${row.host}?`, 'It leaves the list. Add it again to use it.', [
       { text: 'Cancel', style: 'cancel' },

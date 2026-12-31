@@ -127,6 +127,8 @@ export type MigrationBatchRow = {
   updated_at: number;
   destination_path: string | null;
   verification: string | null;
+  /** Why a queued row may not start yet: one of its machines is switched off. */
+  waiting_on?: string | null;
 };
 
 export type MigrationBatch = {
@@ -177,9 +179,9 @@ export const MID_TURN_STATUSES: ReadonlySet<string> = new Set(["working", "think
 /** How long a batch may sit with nothing started before the UI suspects the executor never picked it up. */
 export const BATCH_UNCLAIMED_WARN_MS = 45_000;
 
-export function batchLooksUnclaimed(b: { created_at: number; rows: Array<{ status: string }> }, now: number): boolean {
+export function batchLooksUnclaimed(b: { created_at: number; rows: Array<{ status: string; waiting_on?: string | null }> }, now: number): boolean {
   const started = b.rows.some((r) => r.status !== "queued" && r.status !== "cancelled");
-  return !started && b.rows.some((r) => r.status === "queued") && now - b.created_at > BATCH_UNCLAIMED_WARN_MS;
+  return !started && b.rows.some((r) => r.status === "queued" && !r.waiting_on) && now - b.created_at > BATCH_UNCLAIMED_WARN_MS;
 }
 
 /** The newest migration of one conversation in the batch list, with its batch. */
@@ -317,8 +319,9 @@ export function migrationMoveView(
   const forTurn = waiting && !cancelling && !!m.row.stage?.startsWith(WAITING_FOR_TURN);
   const hurried = forTurn && (m.batch.wait_for_idle_ms === 0 || m.batch.move_now_attempt === m.row.attempt);
   const unclaimed = status === "queued" && batchLooksUnclaimed(m.batch, now);
+  const held = status === "queued" ? m.row.waiting_on : null;
   const detail: Record<Exclude<MigrationRowStatus, "done" | "failed" | "cancelled">, string> = {
-    queued: unclaimed ? t("waiting for {machine} to start it", { machine: names.executor }) : t("starting"),
+    queued: held ? held : unclaimed ? t("waiting for {machine} to start it", { machine: names.executor }) : t("starting"),
     waiting_idle: cancelling ? t("cancelling") : hurried ? t("interrupting the turn") : forTurn ? t("waiting for this turn") : m.row.stage || t("getting ready"),
     quiescing: t("stopping the agent on {machine}", { machine: names.from }),
     transferring: m.row.stage || t("copying work and transcript"),
@@ -330,7 +333,7 @@ export function migrationMoveView(
     status,
     label: t("Moving to {dest}", { dest }),
     detail: detail[status],
-    tone: unclaimed ? "warn" : "active",
+    tone: held || unclaimed ? "warn" : "active",
     startedAt: m.row.started_at ?? m.batch.created_at,
     cancellable: alone && !cancelling && !hurried && (status === "queued" || waiting),
     step: STEP_OF[status] ?? 0,

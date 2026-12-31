@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { everydayMachines, listedMachines } from "./cloudPlacement";
+import { everydayMachines, isOffReservation, listedMachines, machineHoldText } from "./cloudPlacement";
 
 const now = 1_800_000_000_000;
 const base = { online: true, last_seen: now, platform: "linux", is_remote: true };
@@ -44,4 +44,16 @@ test("a machine set up again is held by its old row", () => {
 
 test("machine names do not decide whether a host is infrastructure", () => {
   expect(everydayMachines([{ ...cloud, label: "union-line-99" }], null, now)).toHaveLength(1);
+});
+
+test("a purpose says a machine is switched off by the word off, alone or with why or until when", () => {
+  for (const reserved_for of ["off", " OFF ", "off: disk full", "Off:x", "off : x", "off until Friday", "off  until 5 Jan", "off (disk full)", "off(x)"]) expect([reserved_for, isOffReservation({ reserved_for })]).toEqual([reserved_for, true]);
+  for (const reserved_for of ["office", "Office builds", "offline", "offline tests", "off-peak builds", "off untilled land", "offsite: backups", "kept off", "records, until lifted", "ci: off", "", null, undefined]) expect([reserved_for, isOffReservation({ reserved_for })]).toEqual([reserved_for, false]);
+});
+
+test("what holds a machine is said with the reservation as it was written", () => {
+  expect(machineHoldText({ reserved_for: "off" })).toBe("is switched off on purpose");
+  expect(machineHoldText({ reserved_for: " off  until Friday " })).toBe('is switched off on purpose (reserved as "off until Friday")');
+  expect(machineHoldText({ reserved_for: "records, until lifted" })).toBe("is kept for its records");
+  for (const reserved_for of ["Office builds", "", undefined]) expect(machineHoldText({ reserved_for })).toBeNull();
 });

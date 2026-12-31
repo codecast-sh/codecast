@@ -102,7 +102,7 @@ function printBatch(b: any, devices: any[]): void {
   console.log(`${b.batch_id}  → ${deviceName(devices, b.to_device_id)}  ${b.state}  ${b.done}/${b.total} done${b.failed ? `, ${b.failed} failed` : ""}${b.cancelled ? `, ${b.cancelled} cancelled` : ""}  created ${ago(b.created_at)}`);
   for (const r of b.rows) {
     const where = `${deviceName(devices, r.from_device_id)} → ${deviceName(devices, r.to_device_id)}`;
-    const line = r.error ? `— ${r.error}` : r.stage ? `— ${r.stage}` : "";
+    const line = r.error ? `— ${r.error}` : r.waiting_on ?? r.stage ? `— ${r.waiting_on ?? r.stage}` : "";
     console.log(`  ${(r.short_id ?? r.conversation_id.slice(0, 8)).padEnd(9)} ${r.status.padEnd(12)} ${where}  ${line}`);
   }
 }
@@ -374,7 +374,9 @@ export function registerMigrateCommandWith(program: Command, { convexClient, hos
         console.log(res.batch_id ? `moving ${res.rows.length} session(s) again as ${res.batch_id}\n  watch: cast migrate show ${res.batch_id}` : "nothing to retry");
         return;
       }
-      const r = await retryWriteConflicts<any>(() => client.mutation(api.sessionMigrations.retryFailed, { api_token: token, batch_id: batchId }));
+      const r = await retryWriteConflicts<any>(() => client.mutation(api.sessionMigrations.retryFailed, { api_token: token, batch_id: batchId }))
+        .catch((err) => { console.error(humanizeConvexError(err)); process.exit(1); });
+      for (const s of r.refused ?? []) console.log(`  skip ${s.short_id ?? s.conversation_id}: ${s.reason}`);
       console.log(`re-queued ${r.requeued} row(s)`);
     });
 

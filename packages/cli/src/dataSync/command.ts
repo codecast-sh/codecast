@@ -16,9 +16,9 @@ import { declarationsFor, paneProjectPaths } from "./declarations.js";
 import { diskScope } from "../servers/scope.js";
 import { dataSyncStateDir } from "./loop.js";
 import { syncOnce, type DataSyncApi, type SyncReport } from "./engine.js";
+import { registerHeldCommands, type HeldApi } from "./held.js";
 
-
-function liveApi(): DataSyncApi {
+function liveApi(): DataSyncApi & HeldApi {
   const config = readAuthConfig(defaultConfigDir());
   if (!config?.auth_token || !config.convex_url) throw new Error("not signed in: run cast auth");
   return convexDataSyncApi({ convexUrl: config.convex_url, apiToken: config.auth_token, deviceId: deviceId() });
@@ -87,4 +87,6 @@ export function registerDataSyncCommand(program: Command): void {
       console.log(`${report.folders.length} folder(s): ${report.pulled} in, ${report.pushed} out, ${report.deletedHere} deleted here, ${report.conflicts.length} conflict(s)`);
       for (const s of report.skipped) console.log(`  skipped ${s}`);
     });
+
+  registerHeldCommands(cmd, { api: liveApi, stateDir: dataSyncStateDir });
 }

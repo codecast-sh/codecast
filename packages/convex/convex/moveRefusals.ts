@@ -1,6 +1,7 @@
 // Whether a session may change machine, asked by the CLI before it wakes, copies or writes anything. The rule is
 // lib/machineChange, and the function that then changes the machine asks it again.
 import { v } from "convex/values";
+import { isOffReservation, isRecordsReservation } from "@codecast/shared/contracts";
 import { query } from "./functions";
 import { getAuthenticatedUserId } from "./permissions";
 import { arriveRefusal, copyRefusalBetween, holdRowOf, leaveRefusal, machineHold, moveRefusalTo } from "./lib/machineChange";
@@ -60,6 +61,7 @@ export const resumeRefusal = query({
     if (conv.user_id.toString() === userId.toString()) return await templateMoveRefusal(ctx, conv, args.device_id) ?? await moveRefusalTo(ctx, conv, here);
     if ((await checkConversationAccess(ctx, userId, conv as any)) !== "denied") return await moveRefusalTo(ctx, conv, here);
     const there = await machineHold(ctx, conv.user_id, conv.owner_device_id);
-    return leaveRefusal(there && { reserved_for: there.reserved_for }) ?? arriveRefusal(await holdRowOf(ctx, here));
+    // Which hold it is, and not the words its person wrote on it.
+    return leaveRefusal(there && { reserved_for: isRecordsReservation(there) ? "records" : isOffReservation(there) ? "off" : undefined }) ?? arriveRefusal(await holdRowOf(ctx, here));
   },
 });

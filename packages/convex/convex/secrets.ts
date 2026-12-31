@@ -77,6 +77,7 @@ import {
 import { DAEMON_COMMAND_TTL_MS, formatVaultDeclined, formatVaultReady, isHostedAgentType } from "@codecast/shared/contracts";
 import { isManaged, vaultRows } from "./lib/managedSecret";
 import { captureAccessFor, runVouchFor, scopedBy, vouchFor } from "./lib/secretCapture";
+import { purgeExpiredVersionPage } from "./lib/secretVersionPurge";
 import { approvedForUser, feedRefValidator, feedRow, hasValue, liveVersions, openValues, reachedUser, stillInFeed, valueRefOf, valueVersion, type FeedRef, type FeedRow, type ValueRef } from "./lib/secretFeed";
 import { accessForWrite, accessInputValidator, accessRefusal, accessInputOf, defaultAccessFor, fillNeed, heldForPerson, roleFor, vaultAccessFor, viewOf, type AccessInput, type RowView, type VaultJudge } from "./lib/secretAccess";
 import { atLeast, isExposed, isRestricted, type VaultRole } from "@codecast/shared/contracts/secretAccess";
@@ -1080,20 +1081,8 @@ export const restore = action({
 
 /** Versions past their 7 days (crons.ts), a page at a time. */
 export const purgeExpiredVersions = internalMutation({
-  args: {},
-  handler: async (ctx) => {
-    const expired = await ctx.db.query("secret_versions").withIndex("by_expires_at", (q: any) => q.lte("expires_at", Date.now())).take(200);
-    for (const ver of expired) {
-      await ctx.db.delete(ver._id);
-      if (ver.value_id) await ctx.db.delete(ver.value_id);
-      const row = await ctx.db.get(ver.secret_id);
-      if (row) await ctx.db.patch(row._id, { version_count: Math.max(0, (row.version_count ?? 1) - 1) });
-    }
-    // The redaction feed carries live versions; one gone changes what it holds.
-    for (const workspace of new Set(expired.map((ver) => ver.workspace))) await bumpRedaction(ctx, workspace);
-    if (expired.length === 200) await ctx.scheduler.runAfter(5_000, internal.secrets.purgeExpiredVersions, {});
-    return { purged: expired.length };
-  },
+  args: { cursor: v.optional(v.string()), bound: v.optional(v.number()) },
+  handler: purgeExpiredVersionPage,
 });
 
 /**

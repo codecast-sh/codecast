@@ -9,7 +9,7 @@
 import { GIT_PUSH } from "../gitPush.js";
 import * as fs from "node:fs";
 import { spawnSync } from "../proc.js";
-import { isCiReservation, isRecordsReservation, normalizeGitOrigin } from "@codecast/shared/contracts";
+import { isCiReservation, isOffReservation, isRecordsReservation, normalizeGitOrigin } from "@codecast/shared/contracts";
 import { readPlacedChange, writePlacedChange, type FrozenChange } from "./flowChangeFile.js";
 import { runLiveVia, type RunLive } from "./liveRuns.js";
 import { lineRunDir, nthRunName } from "./runNames.js";
@@ -66,7 +66,7 @@ const checkoutsOf = (d: RunDevice, repo: string) => (d.git_plane ?? []).filter((
 /** Why no run of `repo` can start on this machine now, or null. */
 export function unfitForRuns(d: RunDevice, repo: string): string | null {
   if (d.online === false) return "is offline";
-  if (isRecordsReservation(d) || isCiReservation(d) || /^off(:|$)/i.test(d.reserved_for?.trim() ?? "")) return `is reserved (${d.reserved_for})`;
+  if (isRecordsReservation(d) || isCiReservation(d) || isOffReservation(d)) return `is reserved (${d.reserved_for})`;
   const checkouts = checkoutsOf(d, repo);
   return checkouts.length && checkouts.every((c) => c.fetch_ok === false) ? `cannot fetch ${repo}` : null;
 }

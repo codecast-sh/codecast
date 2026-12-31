@@ -49,6 +49,12 @@ export const temporarySessionTables = {
     // hold on that row ends RETURN_WAIT_MS later if the row has not beaten (lib/temporaryHold). Cleared when the row beats or the
     // machine goes quiet again, and when the session leaves the hold.
     device_back_at: v.optional(v.number()),
+    // The person pressed Delete now: their request goes ahead whatever is being kept (lib/recordsKept). Cleared by everything that
+    // makes the session live or ordinary again.
+    delete_requested: v.optional(v.literal(true)),
+    // Where the session ran, `team:<id>` or `user:<id>`, written as its conversation row goes, so a delete that is still removing the
+    // rest can be asked whether that workspace's records are being kept. It decides what stays stored, never who may read it.
+    ran_in: v.optional(v.string()),
     // While a purge chain runs on this row, the sweep leaves it alone until this time.
     purge_lease_until: v.optional(v.number()),
     // Where a pass that ran out of budget stopped, so the next one goes on from there and the job always ends:

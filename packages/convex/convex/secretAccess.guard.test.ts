@@ -40,6 +40,7 @@ const JUDGED: Record<string, string> = {
   "vaultAccess.ts": "setAccess and the access queries judge manage or the admin override",
   "lib/secretAccessWrites.ts": "internal to access changes: exposure marks and the redaction feed's people",
   "lib/secretFeed.ts": "the redaction feed's rows, judged by role in feedRow; liveVersions serves callers that judged first",
+  "lib/secretVersionPurge.ts": "the scheduled purge of old versions: deletes or marks them, returns a count and no name or value",
   "secretDigests.ts": "skips restricted rows",
   "signinAutofill.ts": "skips restricted rows",
   "passkeys.ts": "presenceSubject judges the role the action needs",

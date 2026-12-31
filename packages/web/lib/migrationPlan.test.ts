@@ -47,6 +47,10 @@ describe("batchLooksUnclaimed", () => {
     expect(batchLooksUnclaimed(b(["queued", "transferring"], 60_000), 1_000_000)).toBe(false);
     expect(batchLooksUnclaimed(b(["done"], 60_000), 1_000_000)).toBe(false);
     expect(batchLooksUnclaimed(b(["cancelled"], 60_000), 1_000_000)).toBe(false);
+    // Held back on purpose is not a machine that failed to pick it up.
+    const held = { created_at: 940_000, rows: [{ status: "queued", waiting_on: "Box is switched off on purpose" }] };
+    expect(batchLooksUnclaimed(held, 1_000_000)).toBe(false);
+    expect(batchLooksUnclaimed({ ...held, rows: [...held.rows, { status: "queued" }] }, 1_000_000)).toBe(true);
   });
 });
 
@@ -154,6 +158,14 @@ describe("migrationMoveView", () => {
       expect(view(batch(row, { wait_for_idle_ms: 0 }))).toMatchObject({ detail: stage, cancellable: true });
       expect(view(batch(row, { cancelled_at: NOW }))).toMatchObject({ detail: "cancelling", cancellable: false });
     }
+  });
+
+  test("a queued move that waits for a machine that is off says so at once, and can be cancelled", () => {
+    const waiting_on = 'Box is switched off on purpose (reserved as "off until Friday"), so this move waits until that is lifted';
+    for (const created_at of [NOW, NOW - 120_000]) {
+      expect(view(batch({ status: "queued", started_at: null, waiting_on }, { created_at }))).toMatchObject({ tone: "warn", detail: waiting_on, cancellable: true });
+    }
+    expect(view(batch({ status: "transferring", waiting_on }))).toMatchObject({ tone: "active", detail: "copying work and transcript" });
   });
 
   test("a queued move nobody picked up warns about the machine that should run it", () => {

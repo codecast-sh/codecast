@@ -12,8 +12,8 @@ import {
   performCheckoutHolder,
   performReapStale,
   performRunHere,
-  performRetryFailed,
 } from "./sessionMigrations";
+import { performRetryFailed } from "./lib/heldMoves";
 import { settleLateResume, reissueWaitingMigrations } from "./lib/migrationReissue";
 import { isStaleMigration, planMigration, STALE_MIGRATION_MS, summarizeBatch } from "./lib/sessionMigrationPlan";
 import { canDaemonSeePendingMessage } from "./pendingMessages";

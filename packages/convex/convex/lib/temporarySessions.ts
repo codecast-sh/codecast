@@ -214,7 +214,7 @@ export async function expireTemporary(ctx: Ctx, row: Doc<"temporary_sessions">, 
 async function rescueDeleting(ctx: Ctx, row: Doc<"temporary_sessions">): Promise<void> {
   await recordRowLeftIds(ctx, row);
   await ctx.db.patch(row._id, {
-    phase: "permanent", permanent_at: Date.now(), permanent_reason: row.rescue_reason, rescue_reason: undefined,
+    phase: "permanent", delete_requested: undefined, permanent_at: Date.now(), permanent_reason: row.rescue_reason, rescue_reason: undefined,
     expired_at: undefined, delete_at: undefined, status_before: undefined, inbox_killed_before: undefined, trace_scan: undefined, scrub_scan: undefined,
   });
   await restoreHidden(ctx, row);
@@ -224,6 +224,9 @@ async function rescueDeleting(ctx: Ctx, row: Doc<"temporary_sessions">): Promise
 /** Message rows the server writes itself, in the server's time (sessionTransfer.ts keeps the same list). */
 const SERVER_MINTED_SUBTYPES = new Set(["machine_switch", "agent_switch"]);
 const NEWEST_LOOK_ROWS = 500;
+
+/** The workspace a session ran in, for whether its records are being kept: its team, private or not, or else its own person. */
+export const ranIn = (conv: Pick<Doc<"conversations">, "team_id">, row: Pick<Doc<"temporary_sessions">, "user_id">): string => (conv.team_id ? `team:${conv.team_id}` : `user:${row.user_id}`);
 
 export type DeleteOutcome = "done" | "more" | "permanent" | "busy";
 
@@ -302,6 +305,7 @@ export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_s
       await startDeletion(ctx, { team, actorId: row.user_id, kind: "session", targetId: String(conv._id), targetLabel: conv.title ?? undefined, shortId: conv.short_id, roots: [{ plan: "conversation" as const, id: String(conv._id) }] });
     }
     await dropHeldStart(ctx, conv);
+    await ctx.db.patch(row._id, { ran_in: ranIn(conv, row) });
     await ctx.db.delete(conv._id);
   }
   // The session's own records of the ids it left go with it. A pass that left some behind ends here and goes on, the ids are on the row.

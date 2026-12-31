@@ -61,6 +61,8 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
   cast datasync        the shared folders: where, declared by which repo, how much
   cast datasync now    sync them now (the daemon does within seconds of a change)
   cast datasync add <dir>   share a folder under $HOME without a repo declaring it
+  cast datasync held        deletions and changes kept back while only new files are passed on (cast datasync hold)
+  cast datasync get <id>    download the file one of those entries names
 
 A repo declares one in .codecast/workspace.toml: [host] data = ["~/.local/share/<tool>/<dir>"].`,
     load: () => import("./dataSync/command.js").then((m) => m.registerDataSyncCommand),
@@ -320,6 +322,7 @@ A person gives a stack to a role on the stack's page, signed in; the role then a
     description: "The older name for cast flow's working commands: the same subcommands, the same output",
     load: () => import("./lineCommand.js").then((m) => m.registerLineCommand),
   },
+  { token: "private", args: ["[session-id]"], hasOptions: true, description: "Manage private conversations (hidden from team view)\n\nExamples:\n  cast private --check [session-id]    # Is this session (default: the current one) private? Exits 1 when it is not\n  cast private --list                  # List every private conversation\n  cast private <session-id>            # Mark as private\n  cast private <session-id> --remove   # Make visible to team", load: () => import("./privateCommand.js").then((m) => m.registerPrivateCommand) },
   { token: "advise-close", hidden: true, args: ["<session>"], hasOptions: true, description: "Whether closing a session from the inbox loses anything (Close advice teams)", load: () => import("./closeAdviceCommand.js").then((m) => m.registerAdviseCloseCommand) },
   {
     token: "mod",

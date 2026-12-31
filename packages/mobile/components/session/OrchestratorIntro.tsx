@@ -3,9 +3,10 @@ import { StyleSheet, View } from 'react-native';
 import { lookup } from '@codecast/web/lib/liveEntities';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { Text } from '@/components/Themed';
-import { themedStyles } from '@/constants/Theme';
+import { themedStyles, useTheme } from '@/constants/Theme';
 
 export function OrchestratorIntro({ priority }: { priority: string }) {
+  useTheme();
   const title = useInboxStore((s) => (lookup(s.priorities, priority) ?? lookup(s.priorityDetails, priority)?.base)?.title as string | undefined);
   return (
     <View testID="orchestrator-intro">

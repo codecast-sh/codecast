@@ -7,7 +7,7 @@ import type { HostDeviceRow } from "../hosts/adopt.js";
 import { registerMigrateCommandWith } from "./cli.js";
 import { HOST_DEPS, hostResolver } from "./hosts.js";
 
-const HOLDS = [["records, until lifted", "Kept is kept for its records"], ["off: account blocked", "Kept is switched off on purpose"]] as const;
+const HOLDS = [["records, until lifted", "Kept is kept for its records"], ["off: account blocked", "Kept is switched off on purpose"], ["off until Friday", 'Kept is switched off on purpose (reserved as "off until Friday"), so it was not started']] as const;
 const cloud_host = (instance_id: string) => ({ managed_by: "laptop", instance_id, provider: "aws" as const });
 
 /** Resolves `target` with these device rows and registry entries; each host answers with the id in `says`. */
@@ -123,4 +123,45 @@ test("a rehearsal whose sessions are all skipped looks for no host", async () =>
   await program.parseAsync(["migrate", "rehearse", "c1", "--to", "kept"], { from: "user" });
   expect(looked).toEqual([]);
   expect((console.error as any).mock.calls.flat().join("\n")).toContain("skip c1: Kept is switched off on purpose");
+});
+
+/** `cast migrate <argv>` against a server whose mutation is `mutation`; `looked` are the hosts it went to start. */
+async function migrate(argv: string[], server: { query?: () => Promise<unknown>; mutation?: () => Promise<unknown> }) {
+  const looked: string[] = [];
+  const program = new Command().exitOverride();
+  registerMigrateCommandWith(program, {
+    convexClient: async () => ({ client: { query: async () => [], ...server }, token: "t", api: anyApi }),
+    hostResolver: () => async (id: string) => { looked.push(id); throw new Error("started"); },
+  } as never);
+  const exit = spyOn(process, "exit").mockImplementation(((code: number) => { throw new Error(`exit ${code}`); }) as never);
+  spies.push(exit);
+  const ended = await program.parseAsync(["migrate", ...argv], { from: "user" }).then(() => "ok", (e: Error) => e.message);
+  const said = (stream: "log" | "error") => (console[stream] as any).mock.calls.flat().join("\n");
+  return { looked, ended, out: said("log"), err: said("error") };
+}
+const OFF = 'Kept is switched off on purpose (reserved as "off until Friday")';
+
+test("a retry the server refuses says which reservation is in the way, and starts nothing", async () => {
+  const r = await migrate(["retry", "mg-abcd1234"], { mutation: async () => { throw new Error(`Nothing was moved again: ${OFF}, so nothing moves there`); } });
+  expect(r).toMatchObject({ ended: "exit 1", looked: [], err: expect.stringContaining(OFF) });
+});
+
+test("a retry names each row it left out beside those it queued", async () => {
+  const r = await migrate(["retry", "mg-abcd1234"], { mutation: async () => ({ requeued: 1, command_ids: [], refused: [{ conversation_id: "c1", short_id: "jx7aaaa", reason: OFF }] }) });
+  expect(r).toMatchObject({ ended: "ok", looked: [] });
+  expect(r.out).toContain(`skip jx7aaaa: ${OFF}`);
+  expect(r.out).toContain("re-queued 1 row(s)");
+});
+
+test("a new move onto a machine that is off names the reservation, and starts nothing", async () => {
+  const devices = [{ device_id: "kept", label: "Kept", reserved_for: "off until Friday" }];
+  const r = await migrate(["start", "c1", "--to", "kept"], { query: async () => devices, mutation: async () => ({ batch_id: null, rows: [], skipped: [{ conversation_id: "c1", reason: OFF }], dry_run: false }) });
+  expect(r).toMatchObject({ ended: "exit 1", looked: [] });
+  expect(r.out).toContain(OFF);
+});
+
+test("a queued row that waits for a machine that is off says so in the batch", async () => {
+  const rows = [{ conversation_id: "c1", short_id: "jx7aaaa", status: "queued", stage: null, error: null, waiting_on: `${OFF}, so this move waits until that is lifted`, from_device_id: "kept", to_device_id: "mac" }];
+  const r = await migrate(["show", "mg-abcd1234"], { query: async () => [{ batch_id: "mg-abcd1234", to_device_id: "mac", state: "running", done: 0, total: 1, created_at: Date.now(), rows }] });
+  expect(r.out).toContain(`${OFF}, so this move waits until that is lifted`);
 });

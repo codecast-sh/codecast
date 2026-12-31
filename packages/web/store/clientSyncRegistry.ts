@@ -12,6 +12,7 @@ import { ORG_SYNC_COLLECTIONS } from "./clientSyncRegistry.org";
 import { POOL_SYNC_COLLECTIONS } from "./clientSyncRegistry.pool";
 import { ANSWER_SYNC_COLLECTIONS } from "./clientSyncRegistry.answers";
 import { RECAP_SYNC_COLLECTIONS } from "./clientSyncRegistry.recap";
+import { PLAN_REVIEW_REPLICATION, PLAN_REVIEW_SYNC_COLLECTIONS } from "./clientSyncRegistry.planReview";
 import { MESSAGE_GIST_SYNC_COLLECTIONS } from "./clientSyncRegistry.messageGists";
 import { NARRATIVE_SYNC_COLLECTIONS } from "./clientSyncRegistry.narrative";
 import { CODE_CHANGE_REPLICATION, CODE_CHANGE_SYNC_COLLECTIONS } from "./clientSyncRegistry.codeChanges";
@@ -365,6 +366,7 @@ export const CLIENT_SYNC_REGISTRY = {
   ...ORG_SYNC_COLLECTIONS,
   ...POOL_SYNC_COLLECTIONS,
   ...RECAP_SYNC_COLLECTIONS,
+  ...PLAN_REVIEW_SYNC_COLLECTIONS,
   ...ANSWER_SYNC_COLLECTIONS,
   ...MESSAGE_GIST_SYNC_COLLECTIONS,
   ...NARRATIVE_SYNC_COLLECTIONS,
@@ -885,7 +887,6 @@ export const CLIENT_SYNC_REGISTRY = {
   // ── Tier-2 collections: surfaces that used to render from a live query ──
   // Each is ONE entry. The Dexie table, the sync defaults, the {} at boot, the
   // typed store slot and the feed-leakage guard all derive from it.
-
   // Triggers (agent_tasks). A snapshot sync (absence = deleted) by default; the
   // web feeder (a recent tail) and the triggers page's history read pass
   // isDelta. localFirst: the pause/resume/run-now/
@@ -2307,7 +2308,6 @@ export const COLLECTION_LIVE_FIELDS: Record<string, ReadonlySet<string>> = Objec
     .map(([key, entry]) => [key, new Set(entry.persistence!.liveFields)])
 );
 
-
 // Boot-hydration apply lists, derived so a persisted key can never silently
 // skip hydration (the bug class of ct-34920 and the buckets label pop-in):
 // every persisted key lands in exactly one of critical / deferred / manual.
@@ -2642,6 +2642,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   quoteDrafts: "shared",
   projectUpdates: "shared",
   ...REPO_ICON_REPLICATION,
+  ...PLAN_REVIEW_REPLICATION,
   ...TRACKER_REPLICATION,
   externalEvents: "shared",
   changeStories: "shared",

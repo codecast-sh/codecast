@@ -27,11 +27,17 @@ While one of a person's machines is reserved with a purpose that starts with "re
 - A deletion or a changed file leaves the row as it is and goes on the held list (`data_sync_held`) with the machine that sent it. No other machine receives it.
 - The reserved machine's own token is refused, so its files stay as they are.
 
-The first commit or folder declaration under such a reservation writes the hold onto the person's folder rows, and it then lasts until it is switched off by hand (`setHold`), also after the reservation is removed. After that, a machine gets the new files from the hold and everything written since the switch. What was held is not carried out.
+The first commit or folder declaration under such a reservation writes the hold onto the person's folder rows, and it then lasts until it is switched off by hand (`setHold`), also after the reservation is removed. After that, a machine gets the new files from the hold and everything written since the switch. What was held is not carried out. `data_sync_switches` keeps every switch, and `cast datasync hold` prints them.
+
+A held deletion stays open until the file comes back on the machine that deleted it. An edit or a resend from another machine does not close it.
 
 A row counts as new only while its `new_seq` equals its `seq`. A backend without the hold gives a row a new `seq` when it rewrites it, so the row stops being new and the hold keeps it back.
 
-The held list also keeps the server's own version when a commit replaces one from before the switch. For a changed file it keeps each machine's first version and then one an hour. The list has no upper limit and does not count toward the 2 GiB; `heldTotals` gives its size and `heldChanges` its entries. Nothing downloads a held version yet. `convex/lib/dataSyncHold.ts` holds the rules, and the comment at `setHold` the order for switching it off.
+The held list also keeps the server's own version when a commit replaces one from before the switch. For a changed file it keeps each machine's first version and then one an hour. The list has no upper limit and does not count toward the 2 GiB; `heldTotals` gives its size, `heldChanges` its entries and `heldFile` the bytes one of them names.
+
+`cast datasync held` prints the list and `cast datasync get <id>` downloads a file from it, a deleted one included. It writes under `~/.codecast/data-sync/held/` or to the place `--output` names, and leaves the list and the shared folder as they are.
+
+`convex/lib/dataSyncHold.ts` holds the rules, and the comment at `setHold` the order for switching it off.
 
 A backend without this code would end the hold, so `deploy.sh` and the dev watcher refuse a tree without the table `data_sync_held`, whatever production has (`packages/convex/scripts/held-list.ts`). That includes the change flow's Land when it sends main out again after a failed landing: production keeps the hold, and the change that carries it is landed again.
 

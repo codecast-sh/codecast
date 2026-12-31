@@ -10,6 +10,7 @@ import * as path from "node:path";
 import { convexTest } from "convex-test";
 import { DEVICE_BOUND_TOKEN_PREFIX, presentToken } from "@platform/auth/tokenFormat";
 import { syncOnce, type DataSyncApi } from "../../cli/src/dataSync/engine";
+import type { HeldApi } from "../../cli/src/dataSync/held";
 import schema from "./schema";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
@@ -42,7 +43,7 @@ export async function world() {
     const plain = await token();
     const device = (device_id: string, reserved_for?: string) =>
       t.run((ctx) => ctx.db.insert("devices", { user_id: user, device_id, label: `Label ${device_id}`, platform: "linux", last_seen: 1, status: "offline", reserved_for } as any));
-    const all = (table: "data_files" | "data_sync_held" | "data_folders"): Promise<any[]> =>
+    const all = (table: "data_files" | "data_sync_held" | "data_folders" | "data_sync_switches"): Promise<any[]> =>
       t.run(async (ctx) => (await (ctx.db.query(table) as any).collect()).filter((r: any) => r.user_id === user));
     return {
       user, token, plain, device,
@@ -55,6 +56,7 @@ export async function world() {
       files: () => all("data_files"),
       held: () => all("data_sync_held"),
       folders: () => all("data_folders"),
+      switches: () => all("data_sync_switches"),
       list: async () => (await t.query(api.dataSync.heldChanges, { api_token: plain })).rows,
       hold: (on: boolean, reason = "asked for") => t.mutation(api.dataSync.setHold, { api_token: plain, on, reason }),
       signedIn: t.withIdentity({ subject: `${user}|session` }),
@@ -113,15 +115,22 @@ export async function world() {
       async commit(changes) { await at("commit"); return await t.mutation(api.dataSync.commit, { api_token, device_id, changes: changes as any }); },
       async download(url) {
         return Buffer.from(await t.run(async (ctx) => {
-          for (const r of await ctx.db.query("data_files").collect()) {
+          for (const r of [...await ctx.db.query("data_files").collect(), ...await ctx.db.query("data_sync_held").collect()]) {
             if (r.storage_id && (await ctx.storage.getUrl(r.storage_id)) === url) return await (await ctx.storage.get(r.storage_id))!.arrayBuffer();
           }
           throw new Error("no such content");
         }));
       },
     };
+    const held: HeldApi = {
+      holdState: () => t.query(api.dataSync.holdState, { api_token }),
+      heldTotals: () => t.query(api.dataSync.heldTotals, { api_token }),
+      heldPage: (cursor) => t.query(api.dataSync.heldChanges, { api_token, cursor, limit }),
+      heldFile: (id) => t.query(api.dataSync.heldFile, { api_token, id: id as any }),
+      download: client.download,
+    };
     return {
-      stateDir, calls,
+      stateDir, calls, held,
       sync: async (hook?: (call: Call) => Promise<unknown>) => {
         calls.length = 0;
         before = hook ?? (async () => {});

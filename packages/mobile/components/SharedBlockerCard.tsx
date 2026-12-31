@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Text } from '@/components/Themed';
-import { themedStyles } from '@/constants/Theme';
+import { themedStyles, useTheme } from '@/constants/Theme';
 import { AGENT_SETUP_CONTINUE_MESSAGE, SHARED_BLOCKER_TITLE, type SharedBlockerGroup } from '@codecast/shared/contracts';
 import { useInboxStore, type InboxSession } from '@codecast/web/store/inboxStore';
 import { sessionTitleText } from '@codecast/web/lib/sessionCard';
@@ -17,6 +17,7 @@ import { useAgentToolSetup } from '@codecast/web/lib/useAgentToolSetup';
 const clock = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 export function SharedBlockerCard({ group, onOpen }: { group: SharedBlockerGroup<InboxSession>; onOpen: (conversationId: string) => void }) {
+  useTheme();
   const setup = useAgentToolSetup({ conversationId: group.sessions[0]._id }, group.tool, true);
   const ready = !!setup.status?.ready;
   const [continued, setContinued] = useState(false);
