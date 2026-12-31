@@ -7,6 +7,7 @@ import { sweepHostDisk } from "./hostDiskSweep.js";
 import { LANDED_REF } from "./remote/session-move.js";
 import { moveToTrash, SWEEPING_PREFIX, TRASH_GRACE_MS, TRASH_PREFIX } from "./workspace/trash.js";
 import { ownReservationIs } from "./test-helpers/ownReservation.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
 
@@ -183,9 +184,13 @@ test("a worktree that vanishes while the sweep reads its neighbours stops nothin
     fs.rmSync(vanished, { recursive: true });
     return [];
   };
-  const r = await sweepHostDisk({ workDir: work, checkouts: [checkout], inUsePaths: [], processCwds, processArgs: async () => [], log: () => {} });
+  const sweep = () => sweepHostDisk({ workDir: work, checkouts: [checkout], inUsePaths: [], processCwds, processArgs: async () => [], log: () => {} });
+  const r = await sweep();
   const left = ["a", "b", "c"].map((n) => path.join(root, n)).filter((p) => p !== vanished);
-  expect(r.released.sort()).toEqual([...left, old].sort());
+  // The first checkout's trees go in a delete that runs on beside the sweep. While it does, the second's trash is left for a later one.
+  const waits = r.kept.some((k) => k.path === old && k.reason.startsWith("another delete is running on this disk"));
+  expect(r.released.sort()).toEqual((waits ? left : [...left, old]).sort());
+  if (waits) await pollUntil(async () => (await sweep()).released.includes(old), "the second checkout's trash to go in a later sweep", { ms: 20_000, every: 50 });
   expect(fs.existsSync(old)).toBe(false);
 }, 30_000);
 
