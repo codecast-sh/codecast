@@ -58,6 +58,12 @@ export function triggerNeedsNewDaemon(task: { agent_type?: string | null; cc_acc
   return !!task.cc_account || !!task.claude_profile || (client !== null && client !== "claude" && client !== "codex");
 }
 
+/** Whether a trigger's runs are turns of a session that is already there (bound with --for, a role's seat, a project's main
+ *  session). They use the account and profile that session runs on, so there is no pin to pick. */
+export function triggerRunsInSession(t: { originating_conversation_id?: unknown; role_id?: unknown; project_id?: unknown; project_spawn?: boolean | null }): boolean {
+  return !!t.originating_conversation_id || !!t.role_id || (!!t.project_id && !t.project_spawn);
+}
+
 export interface TriggerAgentChoice {
   agent_type?: string | null;
   /** "propose" is read-only. */

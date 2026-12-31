@@ -43,7 +43,7 @@ import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, hand
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
 import { firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
-import { assertMayRewrite, claimView, copyOfValidator, dueFor, failureForArmingSession, copiedWithPins, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor } from "./lib/agentTaskPins";
+import { assertMayRewrite, claimView, CREATE_PIN_ARGS, dueFor, failureForArmingSession, copiedWithPins, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor } from "./lib/agentTaskPins";
 import { firingRunConversation, lostFiringFields, offCadence } from "./lib/agentTaskRows";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
 export { isUnansweredClaimRetry } from "./lib/roleRouteUp";
@@ -2054,7 +2054,7 @@ export const webCreate = mutation({
     project_path: v.optional(v.string()),
     max_runtime_ms: v.optional(v.number()),
     precheck: v.optional(v.string()),
-    copy_of: v.optional(copyOfValidator),
+    ...CREATE_PIN_ARGS,
   },
   handler: async (ctx, { copy_of, ...args }) => {
     const userId = await getAuthUserId(ctx);
