@@ -6,6 +6,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { executeRemoteCommandForTests, hibernationConcurrencyForTests as h, killLocalPanesForConversation, repairAndResumeSession, resumeOrRepair, RESUME_IN_FLIGHT_TIMEOUT_MS, setSyncServiceForTests, trackSessionPaneForTests } from "./daemon.js";
+import { conversationClaudeProfile } from "./claudeProfileLaunch.js";
+import { conversationCodexProfile } from "./codexProfileLaunch.js";
+import { SwapHeldError } from "./herdTake.js";
+import { NO_MEMORY_UNKNOWN_TEXT } from "./noMemoryLaunch.js";
 import { deviceId } from "./remote/device.js";
 import { noteSessionRenamed, resumeStallsForTests as stalls } from "./resumeClaim.js";
 import { cleanupShimScript, installNamedClaude, writeShimScript } from "./test-helpers/fakeClaudeShim.js";
@@ -129,10 +133,10 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
     const launched = allLaunches(), standing = new Set(allPanes());
     return () => ({ launches: allLaunches() - launched, panes: allPanes().filter((p) => !standing.has(p)).length });
   };
-  type Move = { ownedBy: (device: string) => void; quiesce: (id: string, named?: string) => Promise<void>; deliver: (id: string, title?: string) => Promise<unknown>; repairs: () => number; command: (name: string, args: object) => Promise<unknown>; onExport: (hook: () => Promise<void | "fail">) => void };
+  type Move = { ownedBy: (device: string) => void; quiesce: (id: string, named?: string) => Promise<void>; deliver: (id: string, title?: string) => Promise<unknown>; repairs: () => number; command: (name: string, args: object) => Promise<unknown>; onExport: (hook: () => Promise<void | "fail">) => void; onRowRead: (hook: () => Promise<object | null>) => void };
   const quiesced = async (run: (move: Move) => Promise<void>) => {
     const reports: string[] = [], at = new Date().toISOString();
-    let repairs = 0, exporting: () => Promise<void | "fail"> = async () => {}, owner = deviceId();
+    let repairs = 0, exporting: () => Promise<void | "fail"> = async () => {}, owner = deviceId(), rowRead = async (): Promise<object | null> => null;
     const server = Bun.serve({ port: 0, fetch: async (r) => {
       if (new URL(r.url).pathname === "/cli/export") {
         if (await exporting() === "fail") return Response.json({ error: "export failed" });
@@ -145,7 +149,7 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
     const url = `http://127.0.0.1:${server.port}`;
     const configPath = path.join(process.env.CODECAST_DIR!, "config.json");
     fs.writeFileSync(configPath, JSON.stringify({ convex_url: url, site_url: url, auth_token: "t", user_id: "u" }));
-    setSyncServiceForTests(new Proxy({}, { get: (_t, k) => k === "then" ? undefined : async () =>
+    setSyncServiceForTests(new Proxy({}, { get: (_t, k) => k === "then" ? undefined : k === "getProjectInfo" ? () => rowRead() : async () =>
       k === "getConversationOwnerInfo" ? { ownerDeviceId: owner, ownerIsRemote: false } : null }) as any);
     const command: Move["command"] = (name, args) => executeRemoteCommandForTests(`cmd-${name}`, name, { convex_url: url, site_url: url, auth_token: "t" } as any, JSON.stringify(args));
     try {
@@ -160,6 +164,7 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
         deliver: (id, title) => resumeOrRepair(id, () => resume(id, title), () => { repairs++; return repairAndResumeSession(id, "", {}, cwd, `conv-${id}`, "claude", { userInitiated: true }); }),
         repairs: () => repairs,
         onExport: (hook) => { exporting = hook; },
+        onRowRead: (hook) => { rowRead = hook; },
       });
     } finally { setSyncServiceForTests(null); server.stop(true); fs.rmSync(configPath, { force: true }); }
   };
@@ -392,4 +397,97 @@ describe.skipIf(!hasTmux())("a resume overtaken by a later one", () => {
     expect(await Promise.all([first, second])).toEqual([true, true]);
     expect(launches(id)).toBe(1);
   }, 90_000);
+
+  // Whether a session runs without memory is asked of the server at every resume. A read that fails says nothing about the
+  // transcript, so nothing may repair it: the repair writes the server's shortened copy over the whole one kept here.
+  describe("when the server does not say whether the session runs without memory", () => {
+    const noAnswer = async () => { throw new Error("query timed out"); };
+    /** A session whose transcript holds a line only this machine has, and whose profile is known, as after any earlier launch. */
+    const healthy = async (agent: "claude" | "codex" = "claude") => {
+      const id = newSession(), codexDir = path.join(home, ".codex", "sessions", "2026", "12", "31");
+      let transcript = path.join(projectDir, `${id}.jsonl`);
+      if (agent === "codex") {
+        fs.rmSync(transcript);
+        fs.mkdirSync(codexDir, { recursive: true });
+        transcript = path.join(codexDir, `rollout-2026-12-31T00-00-00-${id}.jsonl`);
+        fs.writeFileSync(transcript, `${JSON.stringify({ timestamp: new Date().toISOString(), type: "session_meta", payload: { id, cwd, timestamp: new Date().toISOString() } })}\n`);
+      }
+      fs.appendFileSync(transcript, `${JSON.stringify({ type: "user", sessionId: id, cwd, message: { role: "user", content: "only here" } })}\n`);
+      const known = { getProjectInfo: async () => ({ claude_profile: null, codex_profile: null }) } as any;
+      await (agent === "codex" ? conversationCodexProfile : conversationClaudeProfile)(known, `conv-${id}`);
+      const before = fs.readFileSync(transcript, "utf-8");
+      return { id, before, now: () => fs.readFileSync(transcript, "utf-8"), backup: () => fs.existsSync(`${transcript}.bak`) };
+    };
+
+    test("one failed read: it is asked again, and the session resumes on its own transcript", () => quiesced(async ({ deliver, repairs, onRowRead }) => {
+      const s = await healthy();
+      let reads = 0;
+      onRowRead(async () => { if (++reads === 1) return noAnswer(); return { no_memory: false }; });
+      expect(await deliver(s.id)).toBe("resumed");
+      expect(repairs()).toBe(0);
+      expect(s.now().startsWith(s.before)).toBe(true);
+      expect(s.backup()).toBe(false);
+      expect(launches(s.id)).toBe(1);
+    }), 90_000);
+
+    for (const agent of ["claude", "codex"] as const) {
+      test(`every read fails (${agent}): the delivery fails to be tried again, nothing repairs or starts, and the next one resumes`, () => quiesced(async ({ onRowRead, onExport }) => {
+        const s = await healthy(agent), started = counting();
+        let repairs = 0, exports = 0;
+        onExport(async () => { exports++; });
+        onRowRead(noAnswer);
+        const opts = { delivery: { messageId: `m-${s.id}`, conversationId: `conv-${s.id}`, sessionId: s.id } };
+        const attempt = () => resumeOrRepair(s.id, () => h.autoResumeSession(s.id, "the held message", {}, cwd, `conv-${s.id}`, agent, opts),
+          () => { repairs++; return repairAndResumeSession(s.id, "the held message", {}, cwd, `conv-${s.id}`, agent, opts); });
+        const held = await attempt().catch((err) => err);
+        expect(held).toBeInstanceOf(SwapHeldError); // the delivery keeps the message with this reason and tries again
+        expect(held.message).toBe(NO_MEMORY_UNKNOWN_TEXT);
+        expect({ repairs, exports, backup: s.backup(), ...started() }).toEqual({ repairs: 0, exports: 0, backup: false, launches: 0, panes: 0 });
+        expect(s.now()).toBe(s.before);
+        if (agent === "codex") return; // no codex to start here
+        onRowRead(async () => ({ no_memory: false }));
+        expect(await attempt()).toBe("resumed");
+        expect(repairs).toBe(0);
+        expect(s.now().startsWith(s.before)).toBe(true);
+        expect(panes(s.id).length).toBe(1);
+        expect(tmuxRun(["capture-pane", "-p", "-S", "-", "-t", panes(s.id)[0].split(" ")[0]]).stdout?.toString()).toContain("the held message");
+      }), 90_000);
+    }
+
+    test("a repair that begins then (a crashed pane) writes nothing, and is not held back afterwards", () => quiesced(async ({ onRowRead, onExport }) => {
+      const s = await healthy(), started = counting();
+      let exports = 0;
+      onExport(async () => { exports++; });
+      onRowRead(noAnswer);
+      const repair = () => repairAndResumeSession(s.id, "", {}, cwd, `conv-${s.id}`, "claude", { userInitiated: true });
+      await expect(repair()).rejects.toThrow(NO_MEMORY_UNKNOWN_TEXT);
+      expect({ exports, backup: s.backup(), ...started() }).toEqual({ exports: 0, backup: false, launches: 0, panes: 0 });
+      expect(s.now()).toBe(s.before);
+      onRowRead(async () => ({ no_memory: false }));
+      expect(await repair()).toBe(true); // no repair cooldown was started
+    }), 90_000);
+
+    test("the heartbeat's repair of a crashed pane writes nothing", () => quiesced(async ({ onRowRead, onExport }) => {
+      const s = await healthy(), started = counting();
+      let exports = 0;
+      onExport(async () => { exports++; });
+      onRowRead(noAnswer);
+      trackSessionPaneForTests(s.id, `cc-gone-${s.id.slice(0, 8)}`);
+      fs.writeFileSync(path.join(process.env.CODECAST_DIR!, "conversations.json"), JSON.stringify({ [s.id]: `conv-${s.id}` }));
+      const said = await h.heartbeatHealthCheck(s.id, { [`conv-${s.id}`]: s.id, [s.id]: `conv-${s.id}` }).then(() => "returned", (err) => err.message);
+      expect(said).toBe(NO_MEMORY_UNKNOWN_TEXT); // it got as far as the repair
+      expect({ exports, backup: s.backup(), ...started() }).toEqual({ exports: 0, backup: false, launches: 0, panes: 0 });
+      expect(s.now()).toBe(s.before);
+    }), 90_000);
+
+    for (const force of [false, true]) test(`resume_session${force ? " with a forced rebuild" : ""}: it says so, and neither rebuilds the session nor starts a blank one`, () => quiesced(async ({ onRowRead, onExport, command }) => {
+      const s = await healthy(), started = counting();
+      let exports = 0;
+      onExport(async () => { exports++; });
+      onRowRead(noAnswer);
+      await command("resume_session", { ...rebuildCommand(s.id), force_reconstitute: force });
+      expect({ exports, backup: s.backup(), ...started() }).toEqual({ exports: 0, backup: false, launches: 0, panes: 0 });
+      expect(s.now()).toBe(s.before);
+    }), 90_000);
+  });
 });
