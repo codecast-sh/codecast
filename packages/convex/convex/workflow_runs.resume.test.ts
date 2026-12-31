@@ -5,8 +5,8 @@ import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "./testDb";
 import { resumeFailedRunCore, resumeQueuedRun } from "./failedRunResume";
-import { failStrandedPendingRuns, liveRunsForDevice, reaskRunCore, resumeRunCore } from "./workflow_runs";
-import { RUN_WORKTREE_WAIT_MS, STRANDED_PENDING_MS } from "@codecast/shared/contracts/runStart";
+import { failStrandedPendingRuns, liveRunsForDevice, reaskRunCore, reportPreparing, resumeRunCore } from "./workflow_runs";
+import { PREPARING_GONE_MS, RUN_WORKTREE_WAIT_MS, STRANDED_PENDING_MS } from "@codecast/shared/contracts/runStart";
 import { hashToken } from "./apiTokens";
 
 const HOST = "users_host" as any;
@@ -332,6 +332,46 @@ describe("failStrandedPendingRuns", () => {
     took(tables, NOW + 3_000);
     expect(await failStrandedPendingRuns(ctx, HOST, moved + STRANDED_PENDING_MS)).toEqual([]);
     expect(await failStrandedPendingRuns(ctx, HOST, moved + STRANDED_PENDING_MS + 1)).toEqual([RUN]);
+  });
+
+  test("a machine that says it is still making the worktree keeps its run; ten minutes after its last word the run fails", async () => {
+    const said = NOW + 40 * 60_000;
+    const { ctx, tables } = await seed({ ...pending, preparing_at: said });
+    ctx.scheduler = { runAfter: async () => {} };
+    took(tables, NOW + 3_000);
+    expect(await failStrandedPendingRuns(ctx, HOST, said + PREPARING_GONE_MS - 1)).toEqual([]);
+    expect(await failStrandedPendingRuns(ctx, HOST, said + PREPARING_GONE_MS + 1)).toEqual([RUN]);
+  });
+
+  test("a word from an earlier attempt does not count for the next one", async () => {
+    const again = NOW + 60 * 60_000;
+    const { ctx, tables } = await seed({ ...pending, preparing_at: NOW + 60_000, visits_reset_at: again, updated_at: again });
+    ctx.scheduler = { runAfter: async () => {} };
+    took(tables, again + 3_000);
+    expect(await failStrandedPendingRuns(ctx, HOST, again + RUN_WORKTREE_WAIT_MS)).toEqual([]);
+    expect(await failStrandedPendingRuns(ctx, HOST, again + 3_000 + STRANDED_PENDING_MS + 1)).toEqual([RUN]);
+  });
+
+  test("a command taken late has the whole wait, whatever an earlier word said", async () => {
+    const at = NOW + 20 * 60_000;
+    const { ctx, tables } = await seed({ ...pending, preparing_at: NOW + 60_000 });
+    ctx.scheduler = { runAfter: async () => {} };
+    took(tables, at);
+    expect(await failStrandedPendingRuns(ctx, HOST, at + RUN_WORKTREE_WAIT_MS)).toEqual([]);
+    expect(await failStrandedPendingRuns(ctx, HOST, at + STRANDED_PENDING_MS + 1)).toEqual([RUN]);
+  });
+
+  test("reportPreparing: the owner's pending run is marked, one that started is left alone", async () => {
+    const handler = (reportPreparing as any)._handler ?? (reportPreparing as any).handler;
+    const waiting = await seed(pending);
+    expect(await handler(waiting.ctx, { api_token: TOKEN, run_id: RUN })).toEqual({ ok: true });
+    expect(waiting.tables.workflow_runs[0].preparing_at).toBeGreaterThan(0);
+    expect(waiting.tables.workflow_runs[0].updated_at).toBe(NOW);
+    const started = await seed({ status: "running" });
+    await handler(started.ctx, { api_token: TOKEN, run_id: RUN });
+    expect(started.tables.workflow_runs[0].preparing_at).toBeUndefined();
+    const theirs = await seed({ ...pending, user_id: MATE });
+    expect(await handler(theirs.ctx, { api_token: TOKEN, run_id: RUN })).toEqual({ error: "Not found" });
   });
 
   test("a run no machine has taken yet stays pending, and so does another person's", async () => {

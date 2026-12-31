@@ -22547,7 +22547,11 @@ workflow
         const { claimRunBranchVia } = await import("./workflow/runBranch.js");
         run.placed_change.worktree = await runNameHere(projectPath, run.placed_change.worktree, run.placed_change.branch, castRun);
         const claim = (branch: string) => claimRunBranchVia(projectPath, run.placed_change.worktree, branch, { rewrites: false, cwd: projectPath }, (route, body) => cliPost(route, body));
-        const change = await preparePlacedChange(projectPath, lineRunDir(projectPath, run.placed_change.worktree), run.placed_change, castRun, runId, { ref: run.change_short_id ?? run.task_short_id ?? undefined, hands, claim });
+        const { reportingAlive } = await import("./workflow/launchAlive.js");
+        const change = await reportingAlive(
+          () => cliPost("/cli/workflow-runs/preparing", { run_id: runId }),
+          () => preparePlacedChange(projectPath, lineRunDir(projectPath, run.placed_change.worktree), run.placed_change, castRun, runId, { ref: run.change_short_id ?? run.task_short_id ?? undefined, hands, claim }),
+        );
         console.log(`On ${change.branch} at ${change.tip.slice(0, 10)}, fetched from origin into worktree ${change.worktree}`);
       } catch (err) {
         const why = err instanceof Error ? err.message : String(err);
