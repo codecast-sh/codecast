@@ -23,6 +23,7 @@ import { RESUME_TEXT } from "../pendingMessageWrites";
 import { withSafetyBlock, isReservedDevice, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 import { repin, usageMayBlockAnyModel } from "./modelRoom";
 import { keepsToBrief, keptStopped, recordsMachines } from "./recordsHold";
+import { settleParkedTrigger } from "./parkedRunOwner";
 import { poolUsageOverlay } from "../accountPool";
 import { runsOnClaudeProfile } from "../sessionLaunch";
 
@@ -184,6 +185,7 @@ export async function insertSwitchCommands(
     });
     sentIds.push(conv._id);
     messaged++;
+    await settleParkedTrigger(ctx, conv, opts.now); // a trigger parked on this run stops waiting for it: recovery continues it
   };
 
   const groups = new Map<string, Doc<"conversations">[]>();
@@ -328,6 +330,7 @@ export async function insertSwitchCommands(
     if (restart.length === 0 && !(switchRequested && !isRemote)) continue;
     sentIds.push(...restart.map((c) => c._id));
     restarted += restart.length;
+    if (opts.continueBlocked) for (const c of restart) await settleParkedTrigger(ctx, c, opts.now);
     commandIds.push(
       await insertSwitchCommand(ctx, userId, opts.origin, deviceId, {
         // Remotes never swap locally — their credential arrives via the

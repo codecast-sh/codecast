@@ -3,6 +3,8 @@
 // agentTasks.ts, so the needs-input path (notifications, idleSummary, owner
 // waits) does not load the whole trigger module.
 import { triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
+import { BLOCKED_FLAG_CLEAR } from "../ccAccountsShared";
+import { withoutKeptNote } from "./blockedWorkers";
 import { type TaskCtx, messagesForFiring, patchTask, nextRecurringSlot, eventBatchAfterFiring } from "./agentTaskRows";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
@@ -437,4 +439,19 @@ export async function claimedTriggerFrameFor(ctx: TaskCtx, task: Doc<"agent_task
     task_id: task._id, generation: task.firing_generation, daemon_id: task.lease_holder,
   }));
   return frame.replace("<scheduled-task", `<scheduled-task claim-v1="${claim}"`);
+}
+
+/** What the continued run's own report changes on its trigger: the summary and the attention flag. Nothing of the firing:
+ *  the run was counted when recovery took it, and the trigger may be running its next slot meanwhile. */
+export function continuedReportFields(args: { summary?: string; needs_attention?: boolean }): Record<string, unknown> {
+  return { last_run_summary: args.summary, last_run_needs_attention: !!args.needs_attention, continued_run_session_uuid: undefined };
+}
+
+/** A claim that does not resume the parked run starts another in its place: the old conversation's limit flag goes, so
+ *  recovery never revives the run the trigger replaced. */
+export async function releaseReplacedRun(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">, "user_id" | "parked_run_session_uuid">): Promise<void> {
+  const uuid = task.parked_run_session_uuid;
+  if (!uuid) return;
+  const conv: Doc<"conversations"> | null = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", uuid)).filter((q: any) => q.eq(q.field("user_id"), task.user_id)).first();
+  if (conv?.pending_api_error) await ctx.db.patch(conv._id, { ...BLOCKED_FLAG_CLEAR, ...withoutKeptNote(conv) });
 }

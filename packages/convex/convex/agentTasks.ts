@@ -43,7 +43,7 @@ import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { LIVE_TRIGGER_STATUSES, liveTasksOf } from "./dormancy";
 import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire, parkedRunDroppedBy } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
-import { firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
+import { continuedReportFields, releaseReplacedRun, firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
 import { assertMayRewrite, claimView, CREATE_PIN_ARGS, DAEMON_SAYS_ARGS, dueFor, failureForArmingSession, copiedWithPins, PIN_ARGS, PIN_AND_AGENT_KEYS, PIN_FIELDS, pinPatchOf, pinSnapshotOf, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor, type PinArgs } from "./lib/agentTaskPins";
 import { accessibleConversationId, deleteTaskRow, firingRunConversation, lostFiringFields, offCadence } from "./lib/agentTaskRows";
@@ -1052,6 +1052,7 @@ export const claimTask = mutation({
         : {}),
     });
 
+    if (task.parked_run_session_uuid && !view.row.parked_run_session_uuid) await releaseReplacedRun(ctx, task); // the run is replaced, not resumed: recovery must not revive the old one as well
     // The claim's own time names this firing when a stopping daemon hands it back.
     return firingClaimReply({ ...view.row, ...claim, ...(continues ? {} : { precheck_message: undefined, precheck_delivery_pending: undefined }) });
   },
@@ -1261,17 +1262,20 @@ export const completeTaskRun = mutation({
       task.status === "completed" &&
       !task.last_run_summary &&
       !!args.summary;
+    // The report of a run account recovery took (lib/parkedRunOwner.ts): recorded, and no firing of the trigger's own ends.
+    const continued = !args.daemon_id && !!args.run_session_uuid && task.continued_run_session_uuid === args.run_session_uuid;
 
     if (
       task.status !== "running" &&
       task.status !== "scheduled" &&
-      !isLateSummary
+      !isLateSummary &&
+      !continued
     ) {
       return false;
     }
 
     const now = Date.now();
-    const updates = completedTaskRunFields(task, now, args, isLateSummary);
+    const updates = continued ? continuedReportFields(args) : completedTaskRunFields(task, now, args, isLateSummary);
 
     // Keep the run conversation attributable to its schedule even after a
     // later run overwrites last_run_*. This is the backfill for the daemon's
@@ -2424,7 +2428,9 @@ export async function applyTaskUpdate(
 
   await appendRevision(ctx, task._id, snapshotEditable(task), actor, changed);
 
-  await patchTask(ctx, task, { ...patch, ...parkedRunDroppedBy(task, patch, changed) }); // the owner's change wins over a parked run
+  const dropped = parkedRunDroppedBy(task, patch, changed); // the owner's change wins over a parked run
+  await patchTask(ctx, task, { ...patch, ...dropped });
+  if ("parked_run_session_uuid" in dropped) await releaseReplacedRun(ctx, task); // and recovery does not revive the run the trigger gave up
   if (promptChanged) {
     await ctx.scheduler?.runAfter(0, internal.agentTasks.generateDisplaySummary, { task_id: task._id });
   }

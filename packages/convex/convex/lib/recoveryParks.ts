@@ -12,6 +12,7 @@ import { isLiveStation, onClaudeAccount, parentsOf } from "./liveStations";
 import { keepsToBrief, keptLabels, keptStopped, recordsMachines, type RecoveryAsk } from "./recordsHold";
 import type { RecoveryDelivery } from "./recoveryPass";
 import { insertSwitchCommands } from "./switchCommands";
+import { heldByTrigger } from "./parkedRunOwner";
 
 // A revive targets the CURRENT incident, not history: pending_api_error flags
 // linger on sessions that died mid-banner weeks ago (first live run selected 51
@@ -91,7 +92,10 @@ export async function listBlockedConversations(
       q.eq("user_id", userId).eq("pending_api_error", true).gt("updated_at", now - BLOCKED_WINDOW_MS))
     .order("desc")
     .take(1000);
-  const current: Doc<"conversations">[] = recent.map(withSafetyBlock).filter((c: Doc<"conversations">) => isBlockedConversation(c) && isCurrentBlock(c, now));
+  const flagged: Doc<"conversations">[] = recent.map(withSafetyBlock).filter((c: Doc<"conversations">) => isBlockedConversation(c) && isCurrentBlock(c, now));
+  // A run its trigger resumed is the trigger's, whoever asks: a second driver would work the same session twice.
+  const heldRuns = await heldByTrigger(ctx, flagged);
+  const current = heldRuns.size ? flagged.filter((c) => !heldRuns.has(String(c._id))) : flagged;
   // The incident notice (includeSafety) starts nothing, so it still tells the person about these.
   const records = includeSafety ? new Map() : await recordsMachines(ctx, userId);
   const kept = current.filter((c) => keptStopped(records, c, ask));

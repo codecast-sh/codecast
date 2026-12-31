@@ -90,6 +90,7 @@ import { withRecoveryWaits } from "./lib/recoveryWait";
 import { refusedElsewhere, spendCapsOf } from "./lib/spendCaps";
 import { RESUME_TEXT, switchContinueClientId, switchOwesResume } from "./pendingMessageWrites";
 import { hasUndeliveredContinue, insertSwitchCommand, insertSwitchCommands, switchOriginOf, type SwitchOrigin, offlineOwnerLabels, spentTargetRefusal } from "./lib/switchCommands";
+import { settleParkedTrigger } from "./lib/parkedRunOwner";
 import { pinModelLimitParks, splitModelLimitParks } from "./lib/modelLimitPins";
 import { onFreshApiErrorPark, scheduleAutoSwitchCheck } from "./lib/apiErrorPark";
 
@@ -1936,6 +1937,7 @@ export const autoSwitchCheck = internalMutation({
         // parked sessions on the SAME account. The daemon owns both halves (it
         // re-checks its own config before spending and skips the revive when
         // the redeem refused), so this is one command.
+        for (const c of followers) await settleParkedTrigger(ctx, c, now); // the command continues them once the credit is spent
         const commandId = await insertSwitchCommand(ctx, args.user_id, "automatic: limit check", primary.device_id, {
           codex_reset_credit: { profile: codexDecision.profile },
           conversation_ids: followers.map((c) => c._id),

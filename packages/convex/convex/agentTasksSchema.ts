@@ -189,6 +189,9 @@ export const agentTaskTables = {
     // firing stays one conversation and the agent continues where it stopped.
     // Set by agentTasks.parkRunAtLimit, consumed by the claim.
     parked_run_session_uuid: v.optional(v.string()),
+    // The session whose parked run account recovery took, until that run reports (lib/parkedRunOwner.ts): its own
+    // `cast trigger complete` then records its summary, and counts no second run.
+    continued_run_session_uuid: v.optional(v.string()),
     // Denormalized newest precheck skip, same role as last_run_* above: the
     // trigger rows and `cast trigger log` read one row, not the skip history.
     last_precheck_skip_at: v.optional(v.number()),
