@@ -703,6 +703,21 @@ describe("cast flow merge: one at a time, in a tree of its own", () => {
     } finally { s.done(); }
   }, T);
 
+  test("the lock is free as the next landing gets the lease, before this one tidies its tree up", async () => {
+    const s = setup();
+    try {
+      s.ci(s.branch("b.txt", "bee\n"));
+      const lock = join(s.work, ".git", "codecast", "merge.lock");
+      const held: string[] = [];
+      const see = (when: string) => held.push(`${when}: ${existsSync(lock)}`);
+      const lease = s.answers["/cli/repo-lease"];
+      s.answers["/cli/repo-lease"] = (body) => { if (body.op === "release") see("lease released"); return lease ? lease(body) : body.op === "release" ? { released: true } : { held: true, expires_at: Date.now() + 600_000 }; };
+      const r = await s.run({ scratch: async (repo, at) => { const t = await s.scratch(repo, at); return { ...t, release: async () => { see("tree released"); await t.release(); } }; } });
+      expect(r.code).toBe(0);
+      expect(held).toEqual(["lease released: true", "tree released: false"]);
+    } finally { s.done(); }
+  }, T);
+
   test("the real land place: the tool's own under the main checkout, set up only for a step, kept and recorded after", async () => {
     const s = setup();
     try {
