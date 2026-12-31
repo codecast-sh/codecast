@@ -157,8 +157,13 @@ export function rowPinStale(row: Parameters<typeof rowPinPredatesTurn>[0] & Para
 // The session declared a block on its latest turn. A blocked pin from before a
 // later turn (its owner answered, and it took that turn without pinning again)
 // is no longer its word, so the wait routes and notices do not re-send it.
-export function declaredBlocked(row: { thread_state_status?: string | null; last_turn_at?: number | null; thread_state_at?: number | null; last_user_message_at?: number | null }): boolean {
-  return row.thread_state_status === "blocked" && !rowPinPredatesTurn({ last_turn_at: row.last_turn_at ?? null, thread_state_at: row.thread_state_at ?? null, last_user_message_at: row.last_user_message_at ?? null, pin_predates_user_message: undefined });
+export function declaredBlocked(row: DeclaredPin): boolean {
+  return declaredStatus(row) === "blocked";
+}
+type DeclaredPin = { thread_state_status?: string | null; last_turn_at?: number | null; thread_state_at?: number | null; last_user_message_at?: number | null };
+/** The status the session pinned on its latest turn; null when the pin is from before it. */
+export function declaredStatus(row: DeclaredPin): string | null {
+  return rowPinPredatesTurn({ last_turn_at: row.last_turn_at ?? null, thread_state_at: row.thread_state_at ?? null, last_user_message_at: row.last_user_message_at ?? null, pin_predates_user_message: undefined }) ? null : row.thread_state_status ?? null;
 }
 
 // The fallback for a row with no last_turn_at: the newest user-role message

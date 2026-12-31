@@ -8,7 +8,7 @@ import { sessionNotifyLevel } from "./lib/sessionWatch";
 import { focusHolds } from "./lib/priorityFocus";
 export { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn };
 import { ROLE_ANSWER_MS, roleWroteSincePin, routeUpHears, routeUpWaitingSession } from "./lib/roleRouteUp";
-import { agentOwnerFor, agentOwnerHears, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
+import { agentOwnerFor, agentOwnerHears, routeWaitToAgentOwner, waitLeftOwner } from "./lib/agentOwnerWaits";
 import { askingCard, escalateWait, ownersModelOnMemo, rerouteEscalatedWait, standingWait } from "./lib/inboxOwners";
 import { declaredOver, liveProcess, reopened } from "./lib/pinReopened";
 import { sessionOwnerRow } from "./sessionOwners";
@@ -1246,6 +1246,7 @@ export async function performPassWaitUp(ctx: any, userId: Id<"users">, session: 
     : String(sender.standing_role_id ?? "") === model.agent.id);
   if (!isAgent && !personOwner) throw new Error("Only its agent owner, from its own session, or a person who owns it can pass its wait up");
   if (!model.reachedPeople) {
+    if (model.agent.kind === "session") await waitLeftOwner(ctx, conv);
     await escalateWait(ctx, conv);
     // Who answers the session changed hands: an authority event, as an
     // owners change is (lib/ownersAudit).
