@@ -289,9 +289,10 @@ export function runPinsOf(
 
 /** The profile a Codex run's conversation is born with: the one its thread started under, as the daemon names it, and
  *  never what the trigger says by now (its owner may have edited it since the claim). cc_pin_fixed is false for the
- *  reason runPinsOf gives, and its later stamp then leaves the profile alone. Nothing for any other row. */
-export function bornRunProfile(args: { agent_type: string; agent_task_id?: unknown; codex_profile?: string; codex_profile_model?: string }): Record<string, unknown> {
-  if (args.agent_type !== "codex" || !args.agent_task_id || !args.codex_profile || !isCodexProfileId(args.codex_profile)) return {};
+ *  reason runPinsOf gives, and its later stamp then leaves the profile alone. Nothing for any other row, and nothing unless the
+ *  run's trigger is the caller's own Codex trigger (`ofCodexTrigger`, runsCodexFor): the name is the daemon's word, not a right. */
+export function bornRunProfile(args: { agent_type: string; codex_profile?: string; codex_profile_model?: string }, ofCodexTrigger: boolean): Record<string, unknown> {
+  if (args.agent_type !== "codex" || !ofCodexTrigger || !args.codex_profile || !isCodexProfileId(args.codex_profile)) return {};
   const model = args.codex_profile_model && isCodexModelId(args.codex_profile_model) ? args.codex_profile_model : undefined;
   return { codex_profile: args.codex_profile, cc_pin_fixed: false, ...(model ? { codex_profile_model: model, model } : {}) };
 }

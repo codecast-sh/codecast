@@ -96,6 +96,7 @@ import { internal } from "./_generated/api";
 import { resetConversationPendingMessages, cancelQueuedMessagesOnKill, enqueuePendingMessage } from "./pendingMessages";
 import { CLEAN_PAGE_MAX_DRAWABLE, pageCleanRows, latestImagePreviewUrl, listConversationFileChanges } from "./lib/messageReads";
 import { inboxVisibilityFields, INBOX_PINNED_CAP, pinCapExceeded, PIN_CAP_ERROR } from "./inboxProjection";
+import { runsCodexFor } from "./lib/agentTaskPins";
 import { bornRunProfile, cancelTasksBoundToConversation, rearmStoppedTriggers, stampRunConversation } from "./lib/agentTaskRows";
 import { liveTasksOf } from "./dormancy";
 import { advanceForkCopy, type ForkCopyCtx } from "./forkCopy";
@@ -1650,7 +1651,7 @@ export const createConversation = mutation({
       worktree_path: args.worktree_path,
       worktree_status: args.worktree_status,
       subagent_description: args.subagent_description,
-      ...bornRunProfile(args),
+      ...bornRunProfile(args, !!args.agent_task_id && await runsCodexFor(ctx, args.user_id, args.agent_task_id)),
     });
     // Set short_id for O(1) lookup by truncated ID
     await ctx.db.patch(conversationId, {

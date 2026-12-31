@@ -9,7 +9,7 @@ import { bindCodexThread, createCodexThread, type CodexThreadBindDeps, type Code
 
 /** After its prompt was queued, a run whose first turn has not started this long is failed: its delivery did not happen. */
 export const FIRST_TURN_MS = 2 * 60_000;
-/** After a daemon restart, how long the thread has to come back before a run that lost it is failed. */
+/** How long a run's thread may be gone from the daemon (a new sign-in in the profile's home, a server restart) before the run is failed. */
 export const THREAD_BACK_MS = 2 * 60_000;
 
 /** What of the daemon this needs: the pieces of the shared thread start, the profile's server, and the thread events. */
@@ -33,6 +33,8 @@ export interface ProfileRunRecord {
   threadId: string;
   profile: string;
   prompt: "created" | "queued";
+  /** The queued prompt's message, to withdraw it when the run is failed before it was delivered. */
+  messageId?: string;
 }
 
 /** The run's own prompt message is the same row however often it is sent: the server answers a repeat with the first. */
@@ -94,7 +96,7 @@ export async function startProfileRun(host: CodexRunHost, run: ProfileRunStart):
 export async function sendRunPrompt(run: Pick<ProfileRunStart, "taskId" | "send" | "record">, record: ProfileRunRecord, prompt: string): Promise<ProfileRunRecord> {
   const id = await run.send(record.conversationId, prompt, promptClientId(run.taskId, record.threadId));
   if (!id) throw new ProfileRunStartError("The run's prompt could not be queued, so the run did not start");
-  const queued = { ...record, prompt: "queued" as const };
+  const queued = { ...record, prompt: "queued" as const, messageId: id };
   await run.record(queued);
   return queued;
 }
@@ -102,25 +104,42 @@ export async function sendRunPrompt(run: Pick<ProfileRunStart, "taskId" | "send"
 export type RunVerdict =
   | { kind: "running" }
   | { kind: "complete"; summary: string }
-  | { kind: "fail"; reason: string; /** the run is still going: its turn is to be interrupted */ interrupt?: true };
+  | {
+    kind: "fail";
+    reason: string;
+    /** Its turn, if one runs (or comes back), is to be interrupted: the run is over, its work is not wanted. */
+    interrupt?: true;
+    /** No turn of the run has been seen: its prompt may still be waiting for delivery, and must be withdrawn before the run is failed. */
+    pending?: true;
+  };
 
-/** How a run's thread went, read from the events of the thread alone. */
+const RUNNING: RunVerdict = { kind: "running" };
+
+/** How a run's thread went, read from the events of the thread alone. Each way a run ends is one condition below, and the
+ *  order they are asked in is the order of `verdict`. */
 export class RunProgress {
   private active = new Set<string>();
   private turns = 0;
   private ended?: { status: string; message?: string; at: number };
   private queuedAt?: number;
-  private since: number;
+  /** The prompt is known to be delivered (it could not be withdrawn), so a missing first turn is not an undelivered prompt. */
+  private deliveredSeen = false;
+  /** When the thread was last seen gone from the daemon, until it is back. */
+  private lostSince?: number;
+  /** When an adopted run's thread was first seen live in this daemon. */
+  private liveSince?: number;
 
   /** `now` is when this watch began: a start, or an adoption after a restart. */
   constructor(private record: ProfileRunRecord, private startedAt: number, now: number, private adopted: boolean) {
-    this.since = now;
     if (record.prompt === "queued") this.queuedAt = now;
   }
 
   queued(now: number): void { this.queuedAt = now; this.record = { ...this.record, prompt: "queued" }; }
 
-  /** The turns still going, to interrupt at the runtime cap. */
+  /** The prompt could not be withdrawn, so it was delivered: its turn gets another wait to show. */
+  delivered(now: number): void { this.deliveredSeen = true; this.queuedAt = now; }
+
+  /** The turns still going, to interrupt when the run is failed. */
   activeTurns(): string[] { return [...this.active]; }
 
   started(turnId: string): void {
@@ -136,22 +155,42 @@ export class RunProgress {
 
   /** What the run is now. `live`: its thread is registered in this daemon. `confirmMs`: how long an end must stand before it counts. */
   verdict(now: number, opts: { maxRuntimeMs: number; confirmMs: number; live: boolean }): RunVerdict {
-    if (this.ended && this.active.size === 0) {
-      if (now - this.ended.at < opts.confirmMs) return { kind: "running" };
-      const { status, message } = this.ended;
-      if (status === "completed") return { kind: "complete", summary: "Agent exited" };
-      if (status === "failed") return { kind: "fail", reason: message || "Codex turn failed without an error message" };
-      return { kind: "fail", reason: "The run was stopped before it finished" };
-    }
-    if (now - this.startedAt > opts.maxRuntimeMs) return { kind: "fail", reason: `Exceeded max runtime (${Math.round(opts.maxRuntimeMs / 60000)}min)`, interrupt: true };
-    if (this.turns === 0 && this.adopted && this.record.prompt === "queued" && opts.live && now - this.since > THREAD_BACK_MS) {
-      return { kind: "fail", reason: "The run's turn ended while the daemon was down, so its outcome is not known" };
-    }
-    if (this.turns === 0 && this.queuedAt !== undefined && now - this.queuedAt > FIRST_TURN_MS && this.record.prompt === "queued") {
-      return { kind: "fail", reason: "The run's first turn did not start: its prompt was not delivered to the thread" };
-    }
-    if (!opts.live && now - this.since > THREAD_BACK_MS) return { kind: "fail", reason: "Agent session ended" };
-    return { kind: "running" };
+    if (!opts.live) this.lostSince ??= now;
+    else { this.lostSince = undefined; this.liveSince ??= now; }
+    return this.turnEnded(now, opts.confirmMs) ?? this.pastRuntimeCap(now, opts.maxRuntimeMs) ?? this.noTurnStarted(now) ?? this.threadLost(now) ?? RUNNING;
+  }
+
+  private fail(reason: string, how: { interrupt?: true } = {}): RunVerdict {
+    return { kind: "fail", reason, ...how, ...(this.turns === 0 && !this.deliveredSeen ? { pending: true as const } : {}) };
+  }
+
+  /** The turn ended, and has stood so for the confirm time: a turn a person starts in the conversation before that is part of the run. */
+  private turnEnded(now: number, confirmMs: number): RunVerdict | undefined {
+    if (!this.ended || this.active.size > 0) return undefined;
+    if (now - this.ended.at < confirmMs) return RUNNING;
+    const { status, message } = this.ended;
+    if (status === "completed") return { kind: "complete", summary: "Agent exited" };
+    if (status === "failed") return { kind: "fail", reason: message || "Codex turn failed without an error message" };
+    return { kind: "fail", reason: "The run was stopped before it finished" };
+  }
+
+  private pastRuntimeCap(now: number, maxRuntimeMs: number): RunVerdict | undefined {
+    return now - this.startedAt > maxRuntimeMs ? this.fail(`Exceeded max runtime (${Math.round(maxRuntimeMs / 60000)}min)`, { interrupt: true }) : undefined;
+  }
+
+  /** The prompt is queued and no turn has come in time. The wait counts from when it was queued, or for an adopted run from when
+   *  its thread is live again here (its turn may have ended while the daemon was down), and again from when it was found delivered. */
+  private noTurnStarted(now: number): RunVerdict | undefined {
+    const since = this.adopted && !this.deliveredSeen ? this.liveSince : this.queuedAt;
+    if (this.turns > 0 || this.record.prompt !== "queued" || since === undefined || now - since <= FIRST_TURN_MS) return undefined;
+    return this.fail(this.deliveredSeen
+      ? "The run's prompt was delivered, but no turn of it was seen, so its outcome is not known"
+      : "The run's first turn did not start: its prompt was not delivered to the thread", { interrupt: true });
+  }
+
+  /** The thread has been gone from this daemon for longer than it takes to come back (a new sign-in in the profile's home, a server restart). */
+  private threadLost(now: number): RunVerdict | undefined {
+    return this.lostSince !== undefined && now - this.lostSince > THREAD_BACK_MS ? this.fail("Agent session ended", { interrupt: true }) : undefined;
   }
 }
 

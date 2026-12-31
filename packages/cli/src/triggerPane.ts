@@ -163,6 +163,10 @@ export async function lostRunAgent(sessionUuid: string, gone: string, startedAt:
 export const runningTriggerRuns = new Set<string>();
 
 /** Add a run's keys while the scheduler holds it, remove them when it lets go. */
+/** The name a run under a Codex profile is held by in place of a tmux session: no pane has it, and tmux reads an empty
+ *  name as its current session, which an older daemon that adopts the saved run would then end. */
+export const profileRunPane = (taskId: string): string => `codecast-cx-${taskId}-no-pane`;
+
 export function markTriggerRun(run: { tmuxSession: string; runSessionUuid?: string }, live: boolean): void {
   for (const key of [run.tmuxSession, run.runSessionUuid]) if (key) live ? runningTriggerRuns.add(key) : runningTriggerRuns.delete(key);
 }

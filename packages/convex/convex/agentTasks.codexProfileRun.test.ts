@@ -78,12 +78,27 @@ describe("the conversation a Codex profile run is born with", () => {
     expect(stamped.codex_profile).toBe("third");
   });
 
-  test("takes no profile from a row that is no Codex run, a name that is no profile id, or a model that is no model id", () => {
-    const base = { agent_type: "codex", agent_task_id: "t", codex_profile: "work" };
-    expect(bornRunProfile({ ...base, agent_type: "claude_code" })).toEqual({});
-    expect(bornRunProfile({ ...base, agent_task_id: undefined })).toEqual({});
-    expect(bornRunProfile({ ...base, codex_profile: "Work Home" })).toEqual({});
-    expect(bornRunProfile({ ...base, codex_profile_model: "no model!" })).toEqual({ codex_profile: "work", cc_pin_fixed: false });
+  test("takes no profile from a row that is no Codex run, a name that is no profile id, or a model that is no model id, or from a trigger that is not the caller's own Codex one", () => {
+    const base = { agent_type: "codex", codex_profile: "work" };
+    expect(bornRunProfile({ ...base, agent_type: "claude_code" }, true)).toEqual({});
+    expect(bornRunProfile(base, false)).toEqual({});
+    expect(bornRunProfile({ ...base, codex_profile: "Work Home" }, true)).toEqual({});
+    expect(bornRunProfile({ ...base, codex_profile_model: "no model!" }, true)).toEqual({ codex_profile: "work", cc_pin_fixed: false });
+  });
+
+  test("names no profile on the word of a daemon that names a trigger of someone else's, or one that does not run Codex", async () => {
+    const w = await pinWorld([]);
+    const others = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.mate, { agent_type: "codex", codex_profile: "work" })));
+    expect((await born(w, others, { codex_profile: "work" })).codex_profile).toBeUndefined();
+    const claudeTask = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { agent_type: "claude" })));
+    expect((await born(w, claudeTask, { codex_profile: "work" })).codex_profile).toBeUndefined();
+  });
+
+  test("takes the profile for a trigger that runs Codex through its definition, even after its owner took the profile off", async () => {
+    const w = await pinWorld([]);
+    await w.t.run((ctx: any) => ctx.db.insert("agent_definitions", { user_id: w.ids.user, workspace: `user:${w.ids.user}`, short_id: "ad-cx", name: "cx", description: "d", created_at: 1, agent: "codex" }));
+    const task = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { agent_type: undefined, agent_definition: "cx" })));
+    expect((await born(w, task, { codex_profile: "work" })).codex_profile).toBe("work");
   });
 });
 

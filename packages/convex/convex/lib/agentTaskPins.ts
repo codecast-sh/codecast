@@ -121,6 +121,15 @@ export async function definitionClientOf(ctx: { db: any }, userId: Id<"users">, 
   return (await definitionOf(ctx, userId, name))?.agent;
 }
 
+/** Whether `taskId` is the user's own trigger and runs Codex (its own agent, or its definition's). What profile it holds now is not asked:
+ *  its owner may have edited it since the claim, which is why the daemon names the profile its thread started under. */
+export async function runsCodexFor(ctx: { db: any }, userId: Id<"users">, taskId: Id<"agent_tasks">): Promise<boolean> {
+  const task = await ctx.db.get(taskId);
+  if (!task || task.user_id !== userId) return false;
+  const agent = task.agent_type ?? (task.agent_definition ? await definitionClientOf(ctx, userId, task.agent_definition) : undefined);
+  return triggerClientOf(agent) === "codex";
+}
+
 /** The trigger as a claim hands it to the daemon, and what the run it starts or resumes may do. One answer for the first
  *  claim, a retried one and the old-daemon check, so they cannot differ on it. A run parked at a limit is resumed only
  *  while it is still what the trigger starts (parkedRunKept): otherwise the parked session is dropped and the run starts

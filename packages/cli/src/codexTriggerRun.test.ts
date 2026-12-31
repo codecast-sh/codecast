@@ -106,7 +106,7 @@ describe("sendRunPrompt", () => {
     expect(sent).toEqual([["conv1", "do it", "run-prompt:task1:thread-run-1"]]);
     expect(promptClientId("task1", "thread-run-1")).toBe("run-prompt:task1:thread-run-1");
     expect(out.prompt).toBe("queued");
-    expect(recorded).toEqual([record({ prompt: "queued" })]);
+    expect(recorded).toEqual([record({ prompt: "queued", messageId: "pending-1" })]);
   });
 
   test("a refused prompt fails the run and does not record it as queued", async () => {
@@ -158,16 +158,18 @@ describe("a run's end", () => {
     expect(stopped.verdict(9_000, LIVE)).toEqual({ kind: "fail", reason: "The run was stopped before it finished" });
   });
 
-  test("the runtime cap fails the run and asks for its turn to be interrupted", () => {
+  test("the runtime cap fails the run and asks for its turn to be interrupted, with no prompt to withdraw once a turn ran", () => {
     const p = new RunProgress(record({ prompt: "queued" }), 0, 0, false);
     p.started("t1");
     expect(p.verdict(600_001, LIVE)).toEqual({ kind: "fail", reason: "Exceeded max runtime (10min)", interrupt: true });
+    const idle = new RunProgress(record({ prompt: "queued" }), 0, 0, false);
+    expect(idle.verdict(600_001, LIVE)).toEqual({ kind: "fail", reason: "Exceeded max runtime (10min)", interrupt: true, pending: true });
   });
 
-  test("a prompt that never starts a turn fails the run, and one that is not queued yet does not", () => {
+  test("a prompt that never starts a turn fails the run, asking for the prompt to be withdrawn first, and one that is not queued yet does not", () => {
     const queued = new RunProgress(record({ prompt: "queued" }), 0, 0, false);
     expect(queued.verdict(FIRST_TURN_MS, LIVE)).toEqual({ kind: "running" });
-    expect(queued.verdict(FIRST_TURN_MS + 1, LIVE)).toMatchObject({ kind: "fail", reason: expect.stringContaining("first turn did not start") });
+    expect(queued.verdict(FIRST_TURN_MS + 1, LIVE)).toMatchObject({ kind: "fail", pending: true, interrupt: true, reason: expect.stringContaining("first turn did not start") });
     const created = new RunProgress(record(), 0, 0, false);
     const long = { ...LIVE, maxRuntimeMs: 3_600_000 };
     expect(created.verdict(FIRST_TURN_MS * 5, long)).toEqual({ kind: "running" });
@@ -175,17 +177,43 @@ describe("a run's end", () => {
     expect(created.verdict(FIRST_TURN_MS * 5 + 1, long)).toEqual({ kind: "running" });
   });
 
-  test("a thread that is gone from the daemon fails the run after the grace time, not before", () => {
+  test("a prompt that could not be withdrawn was delivered: its turn gets one more wait, then the outcome is said to be unknown", () => {
     const p = new RunProgress(record({ prompt: "queued" }), 0, 0, false);
-    p.started("t1");
-    expect(p.verdict(THREAD_BACK_MS, { ...LIVE, live: false })).toEqual({ kind: "running" });
-    expect(p.verdict(THREAD_BACK_MS + 1, { ...LIVE, live: false })).toEqual({ kind: "fail", reason: "Agent session ended" });
+    expect(p.verdict(FIRST_TURN_MS + 1, LIVE)).toMatchObject({ kind: "fail", pending: true });
+    p.delivered(FIRST_TURN_MS + 1);
+    expect(p.verdict(FIRST_TURN_MS * 2, LIVE)).toEqual({ kind: "running" });
+    const late = p.verdict(FIRST_TURN_MS * 2 + 2, LIVE);
+    expect(late).toMatchObject({ kind: "fail", interrupt: true, reason: expect.stringContaining("outcome is not known") });
+    expect("pending" in late).toBe(false);
   });
 
-  test("an adopted run whose prompt was queued and whose turn never shows fails after the thread is back", () => {
+  test("a thread gone from the daemon fails the run only after it has been gone for the grace time, counted from the loss", () => {
+    const long = { ...LIVE, maxRuntimeMs: 3_600_000 };
+    const p = new RunProgress(record({ prompt: "queued" }), 0, 0, false);
+    p.started("t1");
+    // A run that is long old loses its thread for a moment: no failure at the first beat that misses it.
+    expect(p.verdict(20 * 60_000, { ...long, live: false })).toEqual({ kind: "running" });
+    expect(p.verdict(20 * 60_000 + THREAD_BACK_MS, { ...long, live: false })).toEqual({ kind: "running" });
+    expect(p.verdict(20 * 60_000 + THREAD_BACK_MS + 1, { ...long, live: false })).toEqual({ kind: "fail", reason: "Agent session ended", interrupt: true });
+  });
+
+  test("a thread that comes back starts the grace again for the next loss", () => {
+    const long = { ...LIVE, maxRuntimeMs: 3_600_000 };
+    const p = new RunProgress(record({ prompt: "queued" }), 0, 0, false);
+    p.started("t1");
+    expect(p.verdict(1_000, { ...long, live: false })).toEqual({ kind: "running" });
+    expect(p.verdict(1_000 + THREAD_BACK_MS - 1, long)).toEqual({ kind: "running" });
+    expect(p.verdict(1_000 + THREAD_BACK_MS + 5_000, { ...long, live: false })).toEqual({ kind: "running" });
+    expect(p.verdict(1_000 + 2 * THREAD_BACK_MS, { ...long, live: false })).toEqual({ kind: "running" });
+  });
+
+  test("an adopted run waits for its first turn from when its thread is live again here, not from the adoption", () => {
+    const long = { ...LIVE, maxRuntimeMs: 3_600_000 };
     const p = new RunProgress(record({ prompt: "queued" }), 0, 0, true);
-    expect(p.verdict(THREAD_BACK_MS, LIVE)).toEqual({ kind: "running" });
-    expect(p.verdict(THREAD_BACK_MS + 1, LIVE)).toMatchObject({ kind: "fail", reason: expect.stringContaining("while the daemon was down") });
+    expect(p.verdict(10 * 60_000, { ...long, live: false })).toEqual({ kind: "running" });
+    expect(p.verdict(10 * 60_000 + 30_000, long)).toEqual({ kind: "running" }); // live from here
+    expect(p.verdict(10 * 60_000 + 30_000 + FIRST_TURN_MS, long)).toEqual({ kind: "running" });
+    expect(p.verdict(10 * 60_000 + 30_000 + FIRST_TURN_MS + 1, long)).toMatchObject({ kind: "fail", pending: true });
   });
 });
 

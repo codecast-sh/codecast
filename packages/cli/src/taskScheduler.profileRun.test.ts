@@ -6,6 +6,8 @@ import { fakeCodexRunHost, type FakeCodexRunHost } from "./test-helpers/codexRun
 import { pollUntil } from "./test-helpers/pollUntil.js";
 import { agentTempDir } from "./tempFiles.js";
 import { FINISH_CONFIRM_MS } from "./taskScheduler.js";
+import { profileRunPane } from "./triggerPane.js";
+import { isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { codexProfileHome } from "./codexProfileInventory.js";
 import { isPinFailure } from "@codecast/shared/contracts/triggerAgent";
 
@@ -29,8 +31,10 @@ const promptFile = (id: string) => `${agentTempDir("tasks")}/codecast-task-${id}
 const profileTask = (id: string, extra: Record<string, unknown> = {}) => ({ ...spawnTask(id, dir), agent_type: "codex", codex_profile: "work", ...extra });
 
 /** A scheduler on a fake daemon side. `sends` notes who was listening when each prompt went in. */
-function setup(f: FakeCodexRunHost, tasks: any[], opts: { register?: () => Promise<string | undefined>; reject?: boolean } = {}) {
+function setup(f: FakeCodexRunHost, tasks: any[], opts: { register?: () => Promise<string | undefined>; reject?: boolean; send?: () => Promise<void> } = {}) {
   const registered: unknown[] = [];
+  /** What the server was asked to withdraw, and what it says to it: `skipped` once the prompt is delivered. */
+  const cancels = { asked: [] as string[], skipped: false, fails: false };
   const sends: Array<{ conv: string; text: string; sender: string; clientId: string; listening: number }> = [];
   const h = makeScheduler(tasks, {
     claimResult: (t) => t,
@@ -39,13 +43,19 @@ function setup(f: FakeCodexRunHost, tasks: any[], opts: { register?: () => Promi
       registerRun: async (run) => { registered.push(structuredClone(run)); return opts.register ? opts.register() : "conv-run-1"; },
     },
     sync: {
+      cancelPendingMessage: async (id: string) => {
+        cancels.asked.push(id);
+        if (cancels.fails) throw new Error("server down");
+        return { skipped: cancels.skipped };
+      },
       sendMessageToSession: async (conv: string, text: string, sender: string, clientId: string) => {
+        await opts.send?.();
         sends.push({ conv, text, sender, clientId, listening: f.events.listenerCount("turnStarted") + f.events.listenerCount("turnCompleted") });
         return opts.reject ? null : `pending-${sends.length}`;
       },
     },
   });
-  return { ...h, registered, sends };
+  return { ...h, registered, sends, cancels };
 }
 
 const settle = async (s: ReturnType<typeof setup>, id: string) => { skew += FINISH_CONFIRM_MS + 1; await s.scheduler.checkTaskCompletion(id); };
@@ -62,8 +72,8 @@ describe("a trigger run under a Codex profile", () => {
     expect(s.sends).toEqual([{ conv: "conv-run-1", text: expect.stringContaining("do the thing"), sender: "scheduler", clientId: "run-prompt:task-cp-1:thread-run-1", listening: 2 }]);
     const order = f.steps.filter((x) => !x.startsWith("log "));
     expect(order.indexOf("threadStart")).toBeLessThan(order.indexOf("register conv-run-1 thread-run-1"));
-    expect(s.scheduler.running.get("task-cp-1").appServer).toEqual({ conversationId: "conv-run-1", threadId: "thread-run-1", profile: "work", prompt: "queued" });
-    expect(s.scheduler.running.get("task-cp-1").tmuxSession).toBe("");
+    expect(s.scheduler.running.get("task-cp-1").appServer).toEqual({ conversationId: "conv-run-1", threadId: "thread-run-1", profile: "work", prompt: "queued", messageId: "pending-1" });
+    expect(s.scheduler.running.get("task-cp-1").tmuxSession).toBe(profileRunPane("task-cp-1"));
     expect(fs.existsSync(promptFile("task-cp-1"))).toBe(false);
     s.scheduler.stop();
   });
@@ -124,24 +134,89 @@ describe("a trigger run under a Codex profile", () => {
     skew += 61_000;
     await s.scheduler.checkTaskCompletion("task-cp-5");
     expect(f.steps).toContain("interrupt thread-run-1 turn-1");
+    expect(s.cancels.asked).toEqual([]);
     expect(s.calls.failed).toEqual([{ taskId: "task-cp-5", error: "Exceeded max runtime (1min)" }]);
   });
 
-  it("fails a run whose prompt never starts a turn, and one whose thread left the daemon", async () => {
+  it("withdraws a prompt that never started a turn before it fails the run, so it is not delivered later", async () => {
     const f = fakeCodexRunHost();
     const s = setup(f, [profileTask("task-cp-6")]);
+    s.syncService.failTaskRun = async (taskId: string, _d: string, error: string) => { s.calls.failed.push({ taskId, error: `${error} after ${s.cancels.asked.length} cancel` }); };
     await s.scheduler.poll();
     skew += 3 * 60_000;
     await s.scheduler.checkTaskCompletion("task-cp-6");
-    expect(s.calls.failed[0].error).toContain("first turn did not start");
-    const g = fakeCodexRunHost();
-    const s2 = setup(g, [profileTask("task-cp-7")]);
-    await s2.scheduler.poll();
-    g.turnStarted("thread-run-1", "turn-1");
-    g.liveConversations.clear();
+    expect(s.cancels.asked).toEqual(["pending-1"]);
+    expect(s.calls.failed).toEqual([{ taskId: "task-cp-6", error: expect.stringMatching(/first turn did not start.* after 1 cancel$/) }]);
+  });
+
+  it("goes on with a run whose prompt was delivered after all, and ends it with its turn", async () => {
+    const f = fakeCodexRunHost();
+    const s = setup(f, [profileTask("task-cp-6b")]);
+    s.cancels.skipped = true;
+    await s.scheduler.poll();
     skew += 3 * 60_000;
-    await s2.scheduler.checkTaskCompletion("task-cp-7");
-    expect(s2.calls.failed).toEqual([{ taskId: "task-cp-7", error: "Agent session ended" }]);
+    await s.scheduler.checkTaskCompletion("task-cp-6b");
+    expect(s.cancels.asked).toEqual(["pending-1"]);
+    expect(s.calls.failed).toEqual([]);
+    expect(s.scheduler.running.size).toBe(1);
+    f.turnStarted("thread-run-1", "turn-1");
+    f.turnCompleted("thread-run-1", "turn-1", "completed");
+    await settle(s, "task-cp-6b");
+    expect(s.calls.completed).toEqual(["task-cp-6b"]);
+    expect(s.calls.failed).toEqual([]);
+  });
+
+  it("does not fail a run while the server cannot say whether its prompt was withdrawn, and does once it can", async () => {
+    const f = fakeCodexRunHost();
+    const s = setup(f, [profileTask("task-cp-6c")]);
+    s.cancels.fails = true;
+    await s.scheduler.poll();
+    skew += 3 * 60_000;
+    await s.scheduler.checkTaskCompletion("task-cp-6c");
+    expect(s.calls.failed).toEqual([]);
+    s.cancels.fails = false;
+    await s.scheduler.checkTaskCompletion("task-cp-6c");
+    expect(s.calls.failed).toHaveLength(1);
+    expect(s.cancels.asked).toEqual(["pending-1", "pending-1"]);
+  });
+
+  it("ends a run whose thread is gone only after the grace from the loss, interrupts its turn, and interrupts one that comes back", async () => {
+    const f = fakeCodexRunHost();
+    const s = setup(f, [profileTask("task-cp-7")]);
+    await s.scheduler.poll();
+    f.turnStarted("thread-run-1", "turn-1");
+    skew += 20 * 60_000; // an old run (its cap is raised by the heartbeat tests, here by the task)
+    s.scheduler.running.get("task-cp-7").maxRuntimeMs = 3_600_000;
+    f.liveConversations.clear();
+    await s.scheduler.checkTaskCompletion("task-cp-7");
+    expect(s.calls.failed).toEqual([]); // the loss is first seen now
+    skew += 3 * 60_000;
+    await s.scheduler.checkTaskCompletion("task-cp-7");
+    expect(s.calls.failed).toEqual([{ taskId: "task-cp-7", error: "Agent session ended" }]);
+    expect(f.steps).toContain("interrupt thread-run-1 turn-1");
+    expect(s.cancels.asked).toEqual([]); // a turn ran: nothing is waiting to be delivered
+    f.turnStarted("thread-run-1", "turn-2"); // the daemon's own recovery continues it
+    await pollUntil(() => f.steps.includes("interrupt thread-run-1 turn-2"), "the late turn to be interrupted");
+  });
+
+  it("does not fail a run for a thread that was gone for a moment and is back", async () => {
+    const f = fakeCodexRunHost();
+    const s = setup(f, [profileTask("task-cp-7b")]);
+    await s.scheduler.poll();
+    f.turnStarted("thread-run-1", "turn-1");
+    s.scheduler.running.get("task-cp-7b").maxRuntimeMs = 3_600_000;
+    skew += 20 * 60_000;
+    f.liveConversations.clear();
+    await s.scheduler.checkTaskCompletion("task-cp-7b");
+    f.liveConversations.add("conv-run-1");
+    skew += 60_000;
+    await s.scheduler.checkTaskCompletion("task-cp-7b");
+    f.liveConversations.clear();
+    skew += 90_000;
+    await s.scheduler.checkTaskCompletion("task-cp-7b");
+    expect(s.calls.failed).toEqual([]);
+    expect(s.scheduler.running.size).toBe(1);
+    s.scheduler.stop();
   });
 
   it("stops watching when the lease is lost, and a later turn does nothing", async () => {
@@ -165,6 +240,63 @@ describe("a trigger run under a Codex profile", () => {
     expect(s.calls.failed).toEqual([]);
     expect(f.starts).toHaveLength(1);
     expect(s.registered).toEqual([expect.objectContaining({ sessionId: "thread-run-1" })]);
+  });
+});
+
+describe("a Codex profile run while it starts and as an older daemon would read its record", () => {
+  it("keeps the firing's lease while the profile's server, the thread and the registration come first", async () => {
+    const f = fakeCodexRunHost();
+    const intervals: Array<() => void> = [];
+    const real = globalThis.setInterval;
+    const spy = spyOn(globalThis, "setInterval").mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => { if (ms === 60_000) intervals.push(fn); return (real as any)(fn, ms, ...rest); }) as any);
+    const renewed: string[] = [];
+    try {
+      const s = setup(f, [profileTask("task-cp-30")], { register: async () => { for (const beat of intervals) beat(); return "conv-run-1"; } });
+      s.syncService.renewTaskLease = async (id: string) => { renewed.push(id); return true; };
+      await s.scheduler.poll();
+      expect(renewed).toEqual(["task-cp-30"]);
+      expect(s.calls.failed).toEqual([]);
+      s.scheduler.stop();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("holds a run whose prompt went out without an answer, and sends it again under its id at the next beat", async () => {
+    const f = fakeCodexRunHost();
+    let down = true;
+    const s = setup(f, [profileTask("task-cp-31")], { send: async () => { if (down) throw new Error("no answer"); } });
+    s.scheduler.retryDelaysMs = [];
+    await s.scheduler.poll();
+    expect(s.calls.failed).toEqual([]);
+    expect(s.scheduler.running.get("task-cp-31").appServer.prompt).toBe("created");
+    expect(fs.existsSync(promptFile("task-cp-31"))).toBe(true);
+    down = false;
+    await s.scheduler.checkTaskCompletion("task-cp-31");
+    expect(s.sends).toEqual([expect.objectContaining({ clientId: "run-prompt:task-cp-31:thread-run-1" })]);
+    expect(s.scheduler.running.get("task-cp-31").appServer).toMatchObject({ prompt: "queued", messageId: "pending-1" });
+    expect(fs.existsSync(promptFile("task-cp-31"))).toBe(false);
+    s.scheduler.stop();
+  });
+
+  it("saves a name no pane has, so an older daemon that adopts the record asks tmux for nothing it has", async () => {
+    const f = fakeCodexRunHost();
+    const s = setup(f, [profileTask("task-cp-32")]);
+    await s.scheduler.poll();
+    const saved = JSON.parse(fs.readFileSync(`${dir}/trigger-runs.json`, "utf8")).runs[0];
+    expect(saved.taskId).toBe("task-cp-32");
+    expect(saved.tmuxSession).toBe("codecast-cx-task-cp-32-no-pane");
+    // What main's checkTaskCompletion asks of tmux for this record, with another session alive on the (private test) server.
+    expect((await tmuxRunAsync(["new-session", "-d", "-s", "cx-other-session", "sleep 120"])).status).toBe(0);
+    try {
+      const asked = await tmuxRunAsync(["has-session", "-t", saved.tmuxSession]);
+      expect(asked.status).not.toBe(0);
+      expect(isTmuxSessionMissingError(asked)).toBe(true);
+      expect((await tmuxRunAsync(["has-session", "-t", "cx-other-session"])).status).toBe(0);
+    } finally {
+      await tmuxRunAsync(["kill-session", "-t", "=cx-other-session"]);
+      s.scheduler.stop();
+    }
   });
 });
 
@@ -255,7 +387,7 @@ describe("a Codex profile run a restarted daemon finds", () => {
     const f = fakeCodexRunHost();
     f.liveConversations.add("conv-run-1");
     const s = setup(f, []);
-    s.scheduler.track(held(record("queued")));
+    s.scheduler.adoptRun(held(record("queued")));
     await pollUntil(() => f.events.listenerCount("turnCompleted") === 1, "the watch");
     f.turnStarted("thread-run-1", "turn-1");
     f.turnCompleted("thread-run-1", "turn-1", "completed");
@@ -271,7 +403,7 @@ describe("a Codex profile run a restarted daemon finds", () => {
     const f = fakeCodexRunHost();
     f.liveConversations.add("conv-run-1");
     const s = setup(f, []);
-    s.scheduler.track(held(record("created")));
+    s.scheduler.adoptRun(held(record("created")));
     await pollUntil(() => s.sends.length === 1, "the prompt");
     expect(s.sends[0]).toMatchObject({ conv: "conv-run-1", text: "the kept prompt", clientId: "run-prompt:task-cp-20:thread-run-1", listening: 2 });
     await pollUntil(() => s.scheduler.running.get("task-cp-20")?.appServer?.prompt === "queued", "the record");
@@ -283,7 +415,7 @@ describe("a Codex profile run a restarted daemon finds", () => {
     const f = fakeCodexRunHost();
     f.liveConversations.add("conv-run-1");
     const s = setup(f, []);
-    s.scheduler.track(held(record("created")));
+    s.scheduler.adoptRun(held(record("created")));
     await pollUntil(() => f.events.listenerCount("turnCompleted") === 1, "the watch");
     await s.scheduler.checkTaskCompletion("task-cp-20");
     expect(s.calls.failed).toEqual([{ taskId: "task-cp-20", error: expect.stringContaining("could not tell whether it was") }]);

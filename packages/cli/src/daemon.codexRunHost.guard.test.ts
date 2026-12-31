@@ -11,13 +11,15 @@ describe("the daemon hosts a trigger's Codex profile run", () => {
 
   test("the scheduler is built with the host", () => {
     const ctor = src.slice(src.indexOf("new TaskScheduler({"));
-    expect(ctor.slice(0, ctor.indexOf("});"))).toContain("codexRunHost: async () => codexRunHost(");
+    expect(ctor.slice(0, ctor.indexOf("});"))).toContain("codexRunHost: () => codexRunHost(");
   });
 
   test("the host binds a run's conversation to its profile's server, and never reads the machine's login", () => {
     const start = src.indexOf("function codexRunHost(");
     const body = src.slice(start, src.indexOf("\n}\n", start));
     expect(body).toContain("ready: readyCodexAppServer");
+    // The scheduler adopts a run before the app-server is built, so the host waits for it instead of failing the run.
+    expect(body).toMatch(/!codexAppServerInstance && waited < /);
     expect(body).toContain("serverOf: (id) => readyCodexAppServer(id)");
     expect(body).not.toContain("codexAppServerInstance.threadStart");
     expect(body).not.toContain("codexAccounts");

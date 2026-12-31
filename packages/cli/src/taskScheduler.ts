@@ -15,7 +15,7 @@ import { hasTmux, isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { deviceId, isRemoteDevice } from "./remote/device.js";
 import { spawnAgentTmux } from "./delivery/spawnAgentTmux.js";
 import { placeTranscriptOrProblem } from "./transcriptCopies.js";
-import { lostRunAgent, markTriggerRun, runAgentMayLive, runPaneFinished } from "./triggerPane.js";
+import { lostRunAgent, markTriggerRun, profileRunPane, runAgentMayLive, runPaneFinished } from "./triggerPane.js";
 import { RUN_SESSION_TTL_MS, liveRunTasks, noteRunConversation, triggerPromptKey, type RunReceipt } from "./triggerPane.js";
 export { forgetTriggerRun, triggerRunTaskId } from "./triggerPane.js";
 import type { RegisterTriggerRun } from "./triggerRunRegister.js";
@@ -179,7 +179,7 @@ export class TaskScheduler {
     // while no daemon was watching.
     for (const run of this.adoptable) {
       this.log(`Adopting run of task ${run.taskId} in ${run.tmuxSession}`);
-      this.track(run);
+      this.adoptRun(run);
     }
     this.adoptable = [];
     this.saveRuns();
@@ -525,12 +525,19 @@ export class TaskScheduler {
     return true;
   }
 
+  /** A run a previous daemon left: held as any run is, and a run under a Codex profile is picked up from its record besides (its beat finds it again if its host is not there yet). */
+  private adoptRun(run: TrackedRun): void {
+    this.track(run);
+    if (run.appServer) void this.profileRuns().then((r) => r.adopt(run as HeldProfileRun)).catch((err) => this.log(`Could not follow the run of task ${run.taskId}: ${err instanceof Error ? err.message : String(err)}`, "warn"));
+  }
+
   private profileRuns(): Promise<ProfileRuns> {
     return this.runs ??= import("./codexRunScheduler.js").then(({ ProfileRuns }) => new ProfileRuns({
       host: async () => { if (!this.codexRunHost) throw new Error("this daemon cannot start a Codex run in its profile's app-server"); return this.codexRunHost(); },
       sync: this.syncService, daemonId: this.daemonId, log: this.log, register: this.registerRun, confirmMs: FINISH_CONFIRM_MS,
       untilAnswered: (what, call) => this.untilAnswered(what, call), release: (id) => this.cleanupTask(id),
-      hold: (run) => { const held = this.running.get(run.taskId); if (held) { held.appServer = run.appServer; this.saveRuns(); } else this.track({ ...run, tmuxSession: "" }); },
+      hold: (run) => { const held = this.running.get(run.taskId); if (held) { held.appServer = run.appServer; this.saveRuns(); } else this.track({ ...run, tmuxSession: profileRunPane(run.taskId) }); },
+      keepLease: (id) => { const timer = setInterval(() => void this.syncService.renewTaskLease(id, this.daemonId).catch(() => null), HEARTBEAT_INTERVAL_MS); return () => clearInterval(timer); },
     }));
   }
 
@@ -538,7 +545,6 @@ export class TaskScheduler {
     const heartbeatTimer = setInterval(() => this.heartbeat(run.taskId), HEARTBEAT_INTERVAL_MS);
     this.running.set(run.taskId, { ...run, heartbeatTimer });
     markTriggerRun(run, true);
-    if (run.appServer) void this.profileRuns().then((r) => r.adopt(run as HeldProfileRun)).catch((err) => this.log(`Could not follow the run of task ${run.taskId}: ${err instanceof Error ? err.message : String(err)}`, "warn"));
     // Link the run's conversation to the task as soon as it syncs (bounded retries), so the schedule strip works DURING
     // the run and the previous completed run of a repeating schedule folds out of the inbox. completeTaskRun backfills
     // the link at run end if every attempt here loses the race.
