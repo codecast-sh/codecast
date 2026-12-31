@@ -12,14 +12,14 @@ import { useT } from "../../hooks/useI18n";
 import { changeOfPull, useChangesByPull } from "../../hooks/useChangeOfCode";
 import { ago, openPrs, prState, trackFor, type OpenPr } from "../../lib/deploys/board";
 import type { OnItsWay } from "../../lib/deploys/commits";
-import { spanWords } from "../../lib/deploys/forecast";
+import { soon, spanWords } from "../../lib/deploys/forecast";
+import { marksOf, runHref, runNow, runTitle } from "../../lib/deploys/runNow";
 import { pullsWithoutRun, standingRecords } from "../../lib/deploys/shippingChanges";
 import type { ChangeStatus } from "../../lib/deploys/status";
 import { isGoing, targetNow, type DeployTargetRow } from "../../lib/deploys/targets";
 import { bySession, laneOf, stationOfChange, STATIONS, type Lane, type Station } from "../../lib/deploys/track";
 import { EntityIdPill } from "../EntityIdPill";
-import { soon } from "./CommitLine";
-import { RunBody, RunWords, Who, marksOf, runHref, runNow, runTitle, type RunSetting } from "./RunBody";
+import { RunBody, RunWords, Who, type RunSetting } from "./RunBody";
 import { Stepper } from "./ShipTrack";
 import { useOnTheWay, type EveryChangeProps } from "./useOnTheWay";
 import "./trackView.css";
@@ -37,7 +37,7 @@ const kindOf = (s: Pick<ChangeStatus, "kind">): Kind => (s.kind === "person" ? "
 const sinceOf = (x: OnItsWay) => x.status.since ?? x.run.created_at;
 const RANK: Record<Kind, number> = { person: 0, failed: 1, limit: 2 };
 
-export function TrackView(p: EveryChangeProps & { prs: ReadonlyArray<OpenPr> | null; onTarget: (t: DeployTargetRow) => void }) {
+export function TrackView(p: EveryChangeProps & { prs: ReadonlyArray<OpenPr> | null; prsFailed?: boolean; onTarget: (t: DeployTargetRow) => void }) {
   const t = useT();
   const { now } = p;
   const { main, owed, nextCount, repositories, records, way, stopped, repoOf, askOf, queueOf, ownerOf } = useOnTheWay(p);
@@ -49,7 +49,7 @@ export function TrackView(p: EveryChangeProps & { prs: ReadonlyArray<OpenPr> | n
   const byPull = useChangesByPull(p.targets[0]?.workspace);
   const carriers = [...way, ...stopped].map((x) => x.run);
   const pulls = pullsWithoutRun(repositories.flatMap((repository) => openPrs(p.prs ?? [], { repository, runs: carriers })), (pr) => changeOfPull(byPull, pr.repository, pr.number), carriers);
-  const unsent = useMemo(() => standingRecords(p.shipping && p.prs ? records : [], { repositories, runs: carriers, prs: pulls, now }), [records, p.shipping, p.prs, now]); // eslint-disable-line react-hooks/exhaustive-deps -- the rest is worked out from these
+  const unsent = useMemo(() => standingRecords(p.shipping && (p.prs || p.prsFailed) ? records : [], { repositories, runs: carriers, prs: pulls, now }), [records, p.shipping, p.prs, p.prsFailed, now]); // eslint-disable-line react-hooks/exhaustive-deps -- the rest is worked out from these
   const fresh = unsent.open.filter((c) => now - c.updated_at <= RECENT_MS);
   const quiet = [...unsent.open.filter((c) => now - c.updated_at > RECENT_MS), ...unsent.quiet];
   const pullGroups = [
@@ -75,12 +75,12 @@ export function TrackView(p: EveryChangeProps & { prs: ReadonlyArray<OpenPr> | n
   const hint = (x: OnItsWay) => [title(x), runNow(x, setting(x)).word, x.live ? t("live in {span}", { span: spanWords(x.live) }) : null].filter(Boolean).join("\n");
 
   const brick = (c: Placed) => {
-    const { word, to, with_ } = runNow(c.x, setting(c.x));
+    const { word, to, with_, session } = runNow(c.x, setting(c.x));
     return (
       <li key={c.x.run._id} className="trk-brick" {...rowProps(c)}>
         <button type="button" className="trk-brick-title" onClick={() => show(c.x)}>{title(c.x)}</button>
         <span className="trk-brick-why"><RunWords word={word} to={to} /><time>{ago(now, sinceOf(c.x))}</time></span>
-        <span className="trk-brick-who"><Who id={ownerOf(c.x.run)} />{with_ ? <EntityIdPill type="session" id={with_} wide /> : null}</span>
+        <span className="trk-brick-who"><Who id={ownerOf(c.x.run)} />{with_ ? <EntityIdPill type="session" id={with_} wide /> : session ? <span>{t("Private session")}</span> : null}</span>
       </li>
     );
   };
@@ -102,7 +102,8 @@ export function TrackView(p: EveryChangeProps & { prs: ReadonlyArray<OpenPr> | n
   // A change stuck or parked at both is drawn at the first of the two.
   const inColumn = (c: Placed, s: Station) => c.at === s || (c.at === "both" && s === "check");
   const { box, lines } = useBranches(p.targets.length);
-  const reading = !p.shipping && !p.shippingError;
+  // Nothing read is not nothing stuck.
+  const reading = !p.shipping;
 
   return (
     <div className="trk" data-track-view onKeyDown={(e) => { if (e.key === "Escape" && open) { e.stopPropagation(); setOpen(null); } }}>
@@ -118,6 +119,7 @@ export function TrackView(p: EveryChangeProps & { prs: ReadonlyArray<OpenPr> | n
           <section className="trk-stage" data-stage="unsent">
             <h3>{t("Not sent")}</h3>
             <div className="trk-up">
+              {p.prsFailed ? <p className="trk-unread" role="status" data-track-prs-failed>{t("Open pull requests can't be read right now")}</p> : null}
               {pullGroups.map((g) => (
                 <button key={g.id} type="button" className="trk-pile" data-kind={g.tone} onClick={() => setOpen({ pile: g.id })} data-track-pile={g.id}><span><b>{g.prs.length}</b> {g.prs.length === 1 ? t("PR") : t("PRs")} {g.label}</span><Cells n={g.prs.length} /></button>
               ))}
@@ -218,12 +220,12 @@ function Fold({ count, word, children }: { count: number; word: string; children
 
 function RunPanel({ x, ...o }: { x: OnItsWay } & RunSetting) {
   const t = useT();
-  const { word, to, with_, life } = runNow(x, o);
+  const { word, to, with_, session, life } = runNow(x, o);
   return (
     <>
       <p className="trk-panel-state" data-lane={laneOf(x.status)} data-kind={laneOf(x.status) === "stuck" ? kindOf(x.status) : undefined}><RunWords word={word} to={to} /><time>{ago(o.now, sinceOf(x))}</time></p>
       <h3><Link href={runHref(x.run)}>{runTitle(x.run) ?? t("A change")}</Link></h3>
-      <div className="cln-facts"><Who id={o.owner} />{with_ ? <EntityIdPill type="session" id={with_} wide /> : null}</div>
+      <div className="cln-facts"><Who id={o.owner} />{with_ ? <EntityIdPill type="session" id={with_} wide /> : session ? <span>{t("Private session")}</span> : null}</div>
       {life?.session?.note ? <p className="trk-panel-note">{life.session.note.text}</p> : null}
       <Stepper track={[...trackFor(x.run), { word: "Live", stations: [] }]} steps={[...marksOf(x.run, x.status), "idle"]} />
       <RunBody x={x} {...o} />
@@ -265,7 +267,7 @@ function useBranches(count: number) {
     draw();
     const watch = new ResizeObserver(draw);
     watch.observe(grid);
-    for (const el of grid.querySelectorAll(".trk-rail, .trk-targets")) watch.observe(el);
+    for (const el of grid.querySelectorAll(".trk-rail, .trk-targets, .trk-target")) watch.observe(el);
     return () => watch.disconnect();
   }, [count]);
   return { box, lines };

@@ -176,3 +176,15 @@ test("the far end of a long merge line folds in both views; the next to land sta
     unmount();
   }
 });
+
+test("the track says what it could not read: no count without the runs, no empty Not sent without the pull requests, no hidden session", () => {
+  const blind = mount({ shipping: null, shippingError: true, prs: null, prsFailed: true, onTarget: () => {} }, TrackView);
+  expect(blind.host.querySelector(".trk-sum")!.textContent).toBe("–stuck");
+  expect(blind.host.querySelector("[data-track-prs-failed]")).not.toBeNull();
+  blind.unmount();
+  const hidden = { at: NOW, runs: [{ run_id: "Early", session: { conversation_id: null, last_active_at: NOW, running: true }, machine: { name: "m", online: true, last_seen: NOW } }] };
+  const { host, unmount } = mount({ shipping: { runs: [run("Early", { spawner_conversation_id: null })], shippers }, pulse: hidden, prs: [], onTarget: () => {} }, TrackView);
+  click(host.querySelector('[data-track-run="Early"]'));
+  expect(host.querySelector("[data-track-panel]")!.textContent).toContain("Private session");
+  unmount();
+});

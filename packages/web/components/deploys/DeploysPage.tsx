@@ -260,7 +260,7 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
         </ul>
       </nav>
       {list ? (
-        <ServiceProofs.Provider value={proofs}>{view === "track" ? <TrackView {...every} prs={personalPrs} onTarget={openTarget} /> : <CommitLine {...every} onLinesWanted={setLineIds} />}</ServiceProofs.Provider>
+        <ServiceProofs.Provider value={proofs}>{view === "track" ? <TrackView {...every} prs={personalPrs} prsFailed={personalPrsFailed} onTarget={openTarget} /> : <CommitLine {...every} onLinesWanted={setLineIds} />}</ServiceProofs.Provider>
       ) : picked ? (
         <ServiceProofs.Provider value={proofs}><DeploysBoard
           key={picked._id} target={picked} production={productionOf(productions, picked)} deploys={deploys}

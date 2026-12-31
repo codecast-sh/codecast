@@ -60,3 +60,7 @@ export function spanWords(s: Span): string {
   const a = aboutTime(s.low), b = aboutTime(s.high);
   return a === b ? a : `${a} to ${b}`;
 }
+
+export const clock = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+/** A time still ahead, to the nearest five minutes. */
+export const soon = (at: number) => clock(Math.ceil(at / 300_000) * 300_000);
