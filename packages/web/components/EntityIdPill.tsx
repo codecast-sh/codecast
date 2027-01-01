@@ -1056,7 +1056,6 @@ function GenericHoverContent({ entity, type }: { entity: any; type: EntityType }
  *  Stamped by remarkEntityIds. */
 export type MentionInfo = { nth?: number; named?: boolean; suffix?: string };
 
-
 export function EntityIdPill({
   shortId,
   type: typeProp,

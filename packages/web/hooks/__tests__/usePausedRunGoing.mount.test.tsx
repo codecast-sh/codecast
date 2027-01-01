@@ -114,3 +114,25 @@ test("the run's end takes the mark at once: the row no longer holds a lease", as
   expect(seen.at(-1)).toBe(false);
   await m.done();
 });
+
+test("a teammate's trigger, held in the foreign collection: its beats keep the mark, and the lapse takes it", async () => {
+  at(T + MIN);
+  const theirs = row("theirs");
+  const putForeign = (r: any) => useInboxStore.setState({ agentTasks: {}, foreignTriggers: { [r._id]: r } } as any);
+  putForeign(theirs);
+  seen = [];
+  renders = 0;
+  const m = await mount(React.createElement(One, { task: theirs }));
+  expect(seen.at(-1)).toBe(true);
+  for (let i = 2; i <= 12; i++) {
+    at(T + i * MIN);
+    putForeign(row("theirs", { lease_expires_at: T + (i + 5) * MIN })); // the live query re-ran and brought the beat
+    await m.tick();
+  }
+  expect(seen.at(-1)).toBe(true);
+  at(T + 30 * MIN); // no beat since
+  await m.tick();
+  expect(seen.at(-1)).toBe(false);
+  await m.done();
+  useInboxStore.setState({ foreignTriggers: {} } as any);
+});
