@@ -1,10 +1,14 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useRef } from "react";
+import { useConvex } from "convex/react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore, type DecisionDetailItem } from "../store/inboxStore";
 import { DECISION_ANSWER_FIELDS } from "../store/ackSettledLocks";
 import { useConvexSync } from "./useConvexSync";
 import { useQueryNoThrow } from "./useQueryNoThrow";
-import { useServerAuthenticated } from "./useServerAuthSettled";
+import { useServerAuthenticated, useServerAuthState } from "./useServerAuthSettled";
+import { useCoarseNow } from "./useCoarseNow";
+import { useMountEffect } from "./useMountEffect";
+import { useWatchEffect } from "./useWatchEffect";
 
 const api = _api as any;
 
@@ -74,42 +78,72 @@ export function useSyncDecisionDetail(ref: string | undefined): { ready: boolean
 /** Open decisions whose page context the host keeps cached, newest first; getWithDocMany reads at most this many. */
 const OPEN_DETAIL_CAP = 200;
 
+/** How often every open decision is read again whatever its row says: what else a detail joins (its task, its stack, a role's name) changes without the row. An opened decision has its own live read. */
+const OPEN_DETAIL_REFRESH_MS = 10 * 60_000;
+
+/** One open decision to hold the detail of: `row` changes with what its list row says of the detail, `docAt` with its document. */
+type OpenDecision = { id: string; row: string; docAt: number };
+
 // Every open decision the store lists (the viewer's queue, and the Line's
-// decision inbox) as a stable id list: re-subscribes only when one opens or
-// closes, never on a field change.
-const openIdsByCollection = new WeakMap<object, string>();
-const openDecisionIds = (s: ReturnType<typeof useInboxStore.getState>): string => {
-  const rows = s.sessionDecisions;
-  let key = openIdsByCollection.get(rows);
-  if (key === undefined) {
-    key = computeOpenIds(rows);
-    openIdsByCollection.set(rows, key);
+// decision inbox), as a stable text: it moves only when one opens, closes or
+// changes, never on another row's or a live field's change.
+let openHeld: { rows: object; docs: object; key: string } | undefined;
+const openDecisions = (s: ReturnType<typeof useInboxStore.getState>): string => {
+  if (openHeld?.rows !== s.sessionDecisions || openHeld.docs !== s.docs) {
+    openHeld = { rows: s.sessionDecisions, docs: s.docs, key: JSON.stringify(readOpenDecisions(s)) };
   }
-  return key;
+  return openHeld.key;
 };
-const computeOpenIds = (rows: ReturnType<typeof useInboxStore.getState>["sessionDecisions"]): string =>
-  Object.values(rows)
+const readOpenDecisions = (s: ReturnType<typeof useInboxStore.getState>): OpenDecision[] =>
+  Object.values(s.sessionDecisions)
     .filter((d) => d.status === "pending")
     .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0))
     .slice(0, OPEN_DETAIL_CAP)
-    .map((d) => d._id)
-    .sort()
-    .join(",");
+    .map((d) => ({
+      id: d._id,
+      row: JSON.stringify([d.updated_at, d.doc_id, d.task_id, d.stack_id, d.holder_key, d.asked_user_ids, d.hops, d.grant_id]),
+      docAt: (d.doc_id && s.docs[d.doc_id]?.updated_at) || 0,
+    }));
 
 // The sync host's prefetch (HostFeeders): the page context of every open
 // decision the store lists, so a decision opened from the inbox or the Line
-// paints its document, facts and ladder from cache at once.
+// paints its document, facts and ladder from cache at once. Read once per
+// change, never held live: each answer joins the sessions that asked, so every
+// heartbeat of any of them ran the whole batch again for the same words (one
+// window, 1,984 times an hour, 2027-01-01).
 export function useSyncOpenDecisionDetails(): void {
-  const key = useInboxStore(openDecisionIds);
-  const args = useMemo(() => (key ? { decision_ids: key.split(",") } : "skip"), [key]);
-  const { data } = useQueryNoThrow(api.sessionDecisions.getWithDocMany, args as any);
-  useConvexSync(
-    data,
-    useCallback((payload: any) => {
-      if (!Array.isArray(payload) || !payload.length) return;
-      syncDecisionDetails(payload.filter((p: any) => p?.decision?._id).map((p: any) => ({ _id: p.decision._id, ...p })));
-    }, []),
-  );
+  const convex = useConvex();
+  const { settled, identityLost } = useServerAuthState();
+  const key = useInboxStore(openDecisions);
+  const refresh = useCoarseNow(OPEN_DETAIL_REFRESH_MS);
+  const asked = useRef({ refresh, of: new Map<string, OpenDecision>() });
+  const mounted = useRef(false);
+  useMountEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  });
+  const ready = settled && !identityLost;
+  useWatchEffect(() => {
+    if (!ready) return;
+    if (asked.current.refresh !== refresh) asked.current = { refresh, of: new Map() };
+    const { of } = asked.current;
+    const held = useInboxStore.getState().decisionDetails;
+    const need = (JSON.parse(key) as OpenDecision[]).filter((d) => {
+      const last = of.get(d.id);
+      if (!last || last.row !== d.row) return true;
+      return d.docAt > last.docAt && d.docAt > (held[d.id]?.doc?.updated_at ?? 0);
+    });
+    if (!need.length) return;
+    for (const d of need) of.set(d.id, d);
+    convex.query(api.sessionDecisions.getWithDocMany, { decision_ids: need.map((d) => d.id) }).then(
+      (payload: any) => {
+        if (!mounted.current || !Array.isArray(payload) || !payload.length) return;
+        syncDecisionDetails(payload.filter((p: any) => p?.decision?._id).map((p: any) => ({ _id: p.decision._id, ...p })));
+      },
+      // Asked again at the next change or refresh; the details held stay.
+      () => { for (const d of need) if (of.get(d.id) === d) of.delete(d.id); },
+    );
+  }, [convex, ready, key, refresh]);
 }
 
 // The detail row for a short id or Convex id, from the store.
