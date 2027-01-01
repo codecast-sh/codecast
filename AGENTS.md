@@ -34,7 +34,7 @@ When a check is red with errors nobody wrote ("has no exported member 'X'" for a
 
 ## Tests
 
-Run test files directly (`bun test <file>`), from the package's own directory, and keep whole-suite runs rare: they are the other load this machine cannot absorb in parallel. The test guidance for `packages/web`, `packages/cli`, `packages/convex` and `packages/mobile` is in each one's `AGENTS.md`. A flaky test is fixed or deleted within 14 days of being quarantined; the policy and the list are in `QUARANTINE.md`.
+Run test files directly (`bun test <file>`), from the package's own directory, and keep whole-suite runs rare: they are the other load this machine cannot absorb in parallel. The test guidance for `packages/web`, `packages/cli`, `packages/convex` and `packages/mobile` is in each one's `AGENTS.md`. Every test process gets its own temp folder, removed when it ends, kill -9 included (`scripts/ci/run-temp-folder.ts`); `CODECAST_KEEP_TEST_TMP=1` keeps it for debugging. A new package that runs `bun test` names `run-temp-folder-preload.ts` first in its `bunfig.toml`. A flaky test is fixed or deleted within 14 days of being quarantined; the policy and the list are in `QUARANTINE.md`.
 
 ## Git history
 

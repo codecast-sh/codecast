@@ -770,6 +770,18 @@ function writeVerdict(json: string, v: { green: boolean; failing: CiFailure[]; f
   writeFileSync(json, `${JSON.stringify({ green, head_sha, dirty, ...rest }, null, 2)}\n`);
 }
 
+/**
+ * The run's last line. Nobody reads a green run's logs, so its directory goes; what a flaky test said is printed first,
+ * since its log goes too. A red or undecided run keeps them, and the line says where.
+ */
+export function endLogs(green: boolean, logDir: string, flaky: CiFailure[], took: string): string {
+  if (!green) return `${took}; logs in ${logDir}`;
+  for (const f of flaky) if (f.excerpt) console.log(`\n${f.file} (flaky)${f.test ? ` ${f.test}` : ""}\n${f.excerpt.split("\n").slice(-12).map((line) => `    ${line}`).join("\n")}`);
+  // A leftover directory never turns a green run into no verdict.
+  try { rmSync(logDir, { recursive: true, force: true }); } catch {}
+  return took;
+}
+
 async function main(): Promise<never> {
   const args = process.argv.slice(2);
   const full = args.includes("--full");
@@ -864,7 +876,8 @@ async function main(): Promise<never> {
   for (const file of new Set(flaky.map((f) => f.file))) console.log(`flaky under load: ${file} failed in the run and passed alone`);
   for (const n of narrowed) console.log(`narrowed: ${n.suite} ran ${n.selected} of ${n.total} reached test files; --full runs the rest`);
   const verdict = failing.length ? "red" : station.length ? "no verdict" : "green";
-  console.log(`${verdict} in ${Math.round((performance.now() - started) / 1000)}s; logs in ${logDir}`);
+  const took = `${verdict} in ${Math.round((performance.now() - started) / 1000)}s`;
+  console.log(endLogs(green, logDir, flaky, took));
   process.exit(failing.length ? 1 : station.length ? 2 : 0);
 }
 

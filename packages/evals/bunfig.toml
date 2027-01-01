@@ -1,0 +1,3 @@
+# Each test process gets its own temp folder, removed when it ends.
+[test]
+preload = ["../../scripts/ci/run-temp-folder-preload.ts"]

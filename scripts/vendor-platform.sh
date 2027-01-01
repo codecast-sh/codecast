@@ -46,6 +46,11 @@ shared() {
     --copies "$ROOT/node_modules/.bun/@platform+*/node_modules/@platform/*" "$@"
 }
 
+# The mirror is generated, so its packages cannot carry the bunfig.toml that gives a test run its own temp folder
+# (scripts/ci/run-temp-folder.ts). The whole test run gets one here instead.
+if [[ "$MODE" == "--test" && -z "${VENDOR_TEST_TMP:-}" ]]; then
+  VENDOR_TEST_TMP=1 exec bun "$ROOT/scripts/ci/run-temp-folder.ts" bash "$0" "$@"
+fi
 [[ "$MODE" == "vendor" ]] || { shared "$@"; exit $?; }
 shared "$@"
 

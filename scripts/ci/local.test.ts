@@ -2,7 +2,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
+import { endLogs,
   asJobLog,
   baseWords,
   CAST_CHECK_REPLACES,
@@ -447,6 +447,20 @@ describe("a runner's environment", () => {
       tmux(step, "kill-server");
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("a run's log directory", () => {
+  test("goes after a green run and stays, named on the last line, after a red or undecided one", () => {
+    const root = mkdtempSync(join(tmpdir(), "ci-local-test-"));
+    const [run, neighbour] = [join(root, "ci-local-a"), join(root, "ci-local-ab")];
+    for (const dir of [run, neighbour]) mkdirSync(dir), writeFileSync(join(dir, "test-cli.1.log"), "");
+    expect(endLogs(false, run, [], "red in 3s")).toBe(`red in 3s; logs in ${run}`);
+    expect(existsSync(join(run, "test-cli.1.log"))).toBe(true);
+    expect(endLogs(true, run, [], "green in 3s")).toBe("green in 3s");
+    expect(existsSync(run)).toBe(false);
+    expect(existsSync(join(neighbour, "test-cli.1.log"))).toBe(true);
+    rmSync(root, { recursive: true, force: true });
   });
 });
 
