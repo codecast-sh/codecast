@@ -35,6 +35,7 @@ import { SegmentedToggle } from "./SegmentedToggle";
 import {
   resolveStableContextPreview,
   selectStableContextPreviewItems,
+  stableContextMachine,
   stableContextPreviewFeedParams,
 } from "./stableContextPreview";
 
@@ -233,6 +234,8 @@ function StableContextPickerBody({ conversationId, trailing, className = "w-full
   const state = useTrackedStore([
     (store) => store.sessions[conversationId]?.stable_mode,
     (store) => store.sessions[conversationId]?.stable_exclude,
+    (store) => store.sessions[conversationId]?.target_device_id,
+    (store) => store.sessions[conversationId]?.owner_device_id,
     (store) => store.sessions[conversationId]?.project_path ?? store.conversations[conversationId]?.project_path,
   ]);
   const row = state.sessions[conversationId] ?? state.conversations[conversationId];
@@ -244,11 +247,9 @@ function StableContextPickerBody({ conversationId, trailing, className = "w-full
   const projectPath = row?.project_path || undefined;
 
   // "Auto" = whatever the machine that spawns the session has configured.
-  // Auto-routing lands on the most-recently-active local device, so its
-  // heartbeat-reported stable settings are the honest default to preview.
-  const { mostRecentOnlineLocal } = useDevices();
-  const deviceDefault = mostRecentOnlineLocal?.settings?.stable_mode ?? "off";
-  const deviceGlobal = mostRecentOnlineLocal?.settings?.stable_global === true;
+  const machine = stableContextMachine(row, useDevices());
+  const deviceDefault = machine?.settings?.stable_mode ?? "off";
+  const deviceGlobal = machine?.settings?.stable_global === true;
 
   const { effectiveMode, globalScope } = resolveStableContextPreview(
     chosenMode,
