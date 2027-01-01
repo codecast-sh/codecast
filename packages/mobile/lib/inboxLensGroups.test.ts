@@ -81,8 +81,13 @@ describe('cardBars', () => {
   });
   test('strip speaks for the next to fire; full lists each; hidden none', () => {
     const mine = cardTriggerRows(rows, a);
-    expect(cardBarLines(mine, 'strip')).toEqual([{ key: 'strip', title: '2 triggers · nightly · hourly', accent: 'normal' }]);
+    expect(cardBarLines(mine, 'strip').map(({ tasks, ...line }) => line)).toEqual([{ key: 'strip', title: '2 triggers · nightly · hourly', accent: 'normal' }]);
     expect(cardBarLines(mine, 'full').map((l) => l.title)).toEqual(['nightly', 'hourly']);
     expect(cardBarLines(mine, 'hidden')).toEqual([]);
+  });
+  test('a line names the triggers it stands for, so the bar can ask which of them have a run going', () => {
+    const mine = cardTriggerRows(rows, a);
+    expect(cardBarLines(mine, 'strip')[0]!.tasks.map((t) => t._id)).toEqual(['nightly', 'hourly']);
+    expect(cardBarLines(mine, 'full').map((l) => l.tasks.map((t) => t._id))).toEqual([['nightly'], ['hourly']]);
   });
 });

@@ -25,6 +25,7 @@ import { ActionButton, FactChip, ObjectHeader, ObjectMissing, SectionLabel, obje
 import type FontAwesome from '@expo/vector-icons/FontAwesome';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
+import { usePausedRunGoing } from '@codecast/web/hooks/usePausedRunGoing';
 import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { useTriggers, useTriggerRuns } from '@codecast/web/hooks/useSyncTriggers';
 import { ARMED_STATUSES, isTriggerTerminal, taskDisplayTitle, triggerEndWords, type TaskRow } from '@codecast/web/components/triggerTasks';
@@ -34,6 +35,7 @@ import { ledgerLines } from '@codecast/web/components/consequential/roleOnline';
 import { useRunCost } from '@codecast/web/components/consequential/useRunCost';
 
 type Trigger = TaskRow & { requested_run_source?: string };
+const NO_TRIGGER = { status: '' };
 type Verb = 'pause' | 'resume' | 'runNow' | 'cancel' | 'reactivate';
 // One row of agentTasks.webListRuns, as the store holds it (the fields this
 // screen reads). `_id` is the run's conversation; a skipped run has none.
@@ -72,6 +74,8 @@ export default function TriggerScreen() {
     : served !== undefined ? (served as Trigger | null) : error ? null : undefined;
 
   const runs = useTriggerRuns(t?._id ?? null) as TriggerRun[] | undefined;
+  // A paused trigger whose run is still going keeps its paused look and wears the running dot.
+  const runLive = usePausedRunGoing(t ?? NO_TRIGGER);
   const runCost = useRunCost(null);
 
   if (!t) return <ObjectMissing what="Trigger" id={id} loading={!(t === null || (ready && served === null))} />;
@@ -130,6 +134,7 @@ export default function TriggerScreen() {
       : { icon: 'check-circle' as const, color: Theme.green, word: 'ok' };
 
   const status = statusLook(t, Theme);
+  const liveDot = <RNView style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: Theme.green }} />;
   const sessions = [
     { label: t.originating_conversation_id === t.created_by_conversation_id ? 'Runs in' : 'Created by', id: t.created_by_conversation_id, title: t.created_by_conversation_title },
     t.originating_conversation_id !== t.created_by_conversation_id
@@ -147,7 +152,7 @@ export default function TriggerScreen() {
         <RNText style={objectStyles.title}>{title}</RNText>
 
         <RNView style={styles.chipRow}>
-          <FactChip icon={status.icon} label={status.label} color={status.color} />
+          <FactChip icon={status.icon} mark={runLive ? <>{liveDot}<Feather name="pause" size={11} color={status.color} /></> : undefined} label={status.label} color={status.color} />
           <FactChip icon={t.schedule_type === 'recurring' ? 'repeat' : t.schedule_type === 'event' ? 'bolt' : 'calendar-o'} label={t.schedule_type === 'once' ? 'Once' : cadence} color={Theme.textMuted} />
           {t.mode !== 'apply' && <FactChip icon="eye" label="Read-only" color={Theme.cyan} />}
           {t.is_own === false && <FactChip icon="user-o" label={`Runs as ${t.owner_name || 'another account'}`} color={Theme.violet} />}
@@ -193,9 +198,12 @@ export default function TriggerScreen() {
             {t.status === 'scheduled' && msUntil !== undefined ? (
               <RNText style={[styles.vitalValue, { color: Theme.orange }]}>{msUntil > 0 ? `in ${fmtDuration(msUntil)}` : 'due now'}</RNText>
             ) : (
-              <RNText style={[styles.vitalValue, t.status === 'running' && { color: Theme.green }]}>
-                {t.status === 'running' ? 'running now' : paused ? 'paused' : eventLabel ? `on ${eventLabel}` : 'none'}
-              </RNText>
+              <RNView style={styles.inline}>
+                {runLive && liveDot}
+                <RNText style={[styles.vitalValue, t.status === 'running' && { color: Theme.green }]}>
+                  {t.status === 'running' ? 'running now' : paused ? 'paused' : eventLabel ? `on ${eventLabel}` : 'none'}
+                </RNText>
+              </RNView>
             )}
           </Vital>
           <Vital label="Runs" sub={(t.retry_count ?? 0) > 0 ? `${t.retry_count} failed in a row` : undefined} subColor={Theme.red}>

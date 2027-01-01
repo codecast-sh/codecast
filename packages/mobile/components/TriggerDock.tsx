@@ -6,6 +6,7 @@ import { useRouter } from 'expo-router';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
+import { usePausedRunGoing } from '@codecast/web/hooks/usePausedRunGoing';
 import { taskDisplayTitle, isTriggerFailing, triggerEndWords, type TriggerRow, type TaskRow } from '@codecast/web/components/triggerTasks';
 import { describeTaskCadence, fmtClock, taskStateLabel } from '@codecast/web/components/triggerCadence';
 
@@ -80,6 +81,7 @@ export function TriggerRows({ rows }: { rows: TriggerRow[] }) {
           >
             <RNView style={styles.rowMain}>
               {isTriggerFailing(task) && <RNView style={styles.failDot} />}
+              <RunDot task={task} />
               <RNText style={styles.rowTitle} numberOfLines={1}>
                 {taskDisplayTitle(task)}
               </RNText>
@@ -102,6 +104,12 @@ export function TriggerRows({ rows }: { rows: TriggerRow[] }) {
   );
 }
 
+/** The green dot of a trigger with a run going, a running one or a paused one whose run goes on, in the failure dot's place and size. */
+function RunDot({ task }: { task: TaskRow }) {
+  const pausedRunLive = usePausedRunGoing(task);
+  return task.status === 'running' || pausedRunLive ? <RNView style={styles.liveDot} /> : null;
+}
+
 const styles = themedStyles((Theme) => StyleSheet.create({
   rows: {
     backgroundColor: Theme.bgAlt,
@@ -122,6 +130,12 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     height: 6,
     borderRadius: 3,
     backgroundColor: Theme.red,
+  },
+  liveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: Theme.green,
   },
   rowTitle: {
     flex: 1,
