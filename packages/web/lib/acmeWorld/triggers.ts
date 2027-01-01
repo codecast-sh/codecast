@@ -19,6 +19,8 @@ export const TRIGGER_IDS = {
   retests: cid("trretests"),
   prComments: cid("trprcomments"),
   backlog: cid("trbacklog"),
+  audit: cid("traudit"),
+  flags: cid("trflags"),
 };
 
 const SUMMARY_PROMPT =
@@ -149,6 +151,50 @@ export const TRIGGERS = (now: number): Array<Record<string, any>> => {
       created_by_conversation_title: MAYA_REVIEW.title,
       is_own: false,
       owner_name: PEOPLE.maya.name,
+    },
+    // A run under way, and a paused trigger whose run goes on: the screens draw the running mark on both, and the paused look on
+    // the second (its daemon's lease is the run's; a fixture has no daemon to beat it, so it lapses 30 minutes after the seed).
+    {
+      ...base,
+      _id: TRIGGER_IDS.audit,
+      short_id: "tr-4821",
+      title: "Audit webhook dependencies for advisories",
+      prompt: "Read the lockfile for the webhook service and list every dependency with a published advisory, with the fixed version.",
+      status: "running",
+      schedule_type: "recurring",
+      interval_ms: DAY,
+      run_at: now - 6 * MIN,
+      run_count: 3,
+      created_at: now - 3 * DAY,
+      last_run_at: now - DAY - 6 * MIN,
+      last_run_summary: "No advisories; 41 dependencies read.",
+      lease_holder: "dev-acme-1",
+      lease_expires_at: now + 4 * MIN,
+      originating_conversation_id: SESSIONS.lead._id,
+      originating_conversation_title: SESSIONS.lead.title,
+      created_by_conversation_id: SESSIONS.lead._id,
+      created_by_conversation_title: SESSIONS.lead.title,
+    },
+    {
+      ...base,
+      _id: TRIGGER_IDS.flags,
+      short_id: "tr-4822",
+      title: "Sweep stale webhook feature flags",
+      prompt: "List the webhook feature flags untouched for 30 days and open a cleanup PR that removes the ones nothing reads.",
+      status: "paused",
+      schedule_type: "recurring",
+      interval_ms: 7 * DAY,
+      run_at: now + 3 * DAY,
+      run_count: 5,
+      created_at: now - 5 * DAY,
+      last_run_at: now - 7 * DAY,
+      last_run_summary: "Removed 2 flags nothing read; 1 kept for the retry rollout.",
+      lease_holder: "dev-acme-1",
+      lease_expires_at: now + 30 * MIN, // no daemon beats in a fixture: long enough to look at it
+      originating_conversation_id: SESSIONS.lead._id,
+      originating_conversation_title: SESSIONS.lead.title,
+      created_by_conversation_id: SESSIONS.lead._id,
+      created_by_conversation_title: SESSIONS.lead.title,
     },
   ];
 };

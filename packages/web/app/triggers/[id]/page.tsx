@@ -30,6 +30,7 @@ import { ShortcutTooltip } from "../../../components/KeyboardShortcutsHelp";
 import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { useInboxStore } from "../../../store/inboxStore";
+import { PausedRunDot } from "../../../components/PausedRunDot";
 import { useTriggers, useSyncTriggerHistory } from "../../../hooks/useSyncTriggers";
 import { TriggerRunList, useTriggerRuns } from "../../../components/TriggerRunHistory";
 import { TriggerPromptView } from "../../../components/TriggerPromptView";
@@ -96,7 +97,7 @@ function StatusChip({ task, now }: { task: TaskRow; now: number }) {
     case "paused":
       return (
         <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-sol-border bg-sol-bg-alt/60 text-sol-text-dim text-meta font-medium ${modernPill({ tone: "neutral" })}`}>
-          <Pause className="w-3 h-3" /> paused
+          <PausedRunDot task={task} className="w-1.5 h-1.5 rounded-full bg-sol-green animate-pulse" /><Pause className="w-3 h-3" /> paused
         </span>
       );
     case "failed":
@@ -562,7 +563,7 @@ export default function TriggerDetailPage() {
                 ) : t.status === "running" ? (
                   <span className="text-sol-green">running now</span>
                 ) : t.status === "paused" ? (
-                  "paused"
+                  <span className="inline-flex items-center gap-1.5"><PausedRunDot task={t} className="w-1.5 h-1.5 rounded-full bg-sol-green animate-pulse" />paused</span>
                 ) : eventLabel ? (
                   `on ${eventLabel}`
                 ) : (

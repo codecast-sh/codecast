@@ -58,6 +58,7 @@ import { useRailDormantSplit } from "../hooks/useRailDormantSplit";
 import { sessionTriggerRows } from "./inbox/dormantWake";
 import { WAKE_BADGE, RUNNING_BADGE_TONE } from "../lib/triggerBadges";
 import { schedAccent, type SchedAccent } from "../lib/triggerAccent";
+import { usePausedRunsGoing } from "../hooks/usePausedRunGoing";
 // Who is speaking on each row (docs/architecture/session-characters.md S3).
 import { RoleHoverCard } from "./identity";
 import { RoleFace } from "./org/RoleFace";
@@ -182,6 +183,8 @@ const CardBarStrip = memo(function CardBarStrip({ session, rows, isActive, onOpe
 }) {
   const now = useCoarseNow(30_000);
   const watching = useLiveWatchRows(session, now);
+  // A paused trigger whose run is still going wears the running dot beside its paused look.
+  const pausedRunLive = usePausedRunsGoing(rows.map((r) => r.task)) > 0;
   const workflow = workflowBarVisible(session);
   const openWorkflow = useOpenWorkflowRun(session);
   if (rows.length === 0 && !workflow && watching.length === 0) return null;
@@ -210,13 +213,13 @@ const CardBarStrip = memo(function CardBarStrip({ session, rows, isActive, onOpe
       }}
       className={`w-full flex items-center gap-1.5 text-left cursor-pointer pl-2 pr-3 py-[3px] transition-[background-color,opacity] hover:bg-sol-amber/[0.05] ${
         isActive ? "bg-sol-cyan/[0.10]" : ""
-      } ${paused ? "opacity-55 hover:opacity-90" : ""}`}
+      } ${paused ? `${pausedRunLive ? "opacity-80" : "opacity-55"} hover:opacity-90` : ""}`}
     >
       <SchedChildArrow slot label={label} className={primary ? undefined : "text-sol-blue/70"} />
       {primary && (
         <>
           <Mark id="entity.trigger"><Zap className="w-2.5 h-2.5 shrink-0 text-sol-amber/70" fill="currentColor" strokeWidth={0} /></Mark>
-          <SchedHealthDot accent={schedAccent(primary.task)} task={primary.task} />
+          <SchedHealthDot accent={schedAccent(primary.task)} task={primary.task} runLive={pausedRunLive && schedAccent(primary.task) !== "attention"} />
           <span data-sched-title className={`text-meta text-sol-text-muted ${rows.length === 1 ? "truncate min-w-0" : "shrink-0 whitespace-nowrap"}`}>
             {rows.length === 1 ? taskDisplayTitle(primary.task) : `${rows.length} triggers`}
           </span>
@@ -565,6 +568,8 @@ function TriggerDock({ rows: allRows, activeSessionId, onOpen, onOpenSession }: 
   // The roster reads grouped by home session; `ordered` is that reading order
   // flattened, which is what the keyboard cursor walks.
   const groups = useMemo(() => groupTriggerRowsByHome(rows), [rows]);
+  // The dock's running pill counts a paused trigger whose run is still going, as the rows below wear the running dot.
+  const pausedRunsGoing = usePausedRunsGoing(rows.map((r) => r.task));
   const ordered = useMemo(() => groups.flatMap((g) => g.rows), [groups]);
   // Home sessions for the headers. Subscribed only while the roster is open
   // (the dock bar is always mounted), and on the structural signature, so
@@ -621,7 +626,7 @@ function TriggerDock({ rows: allRows, activeSessionId, onOpen, onOpenSession }: 
   // the toggle inside it can still be reached.
   if (allRows.length === 0) return null;
   const overdueCount = rows.filter((r) => !r.kind && isTaskOverdue(r.task, now)).length;
-  const runningCount = rows.filter((r) => r.task.status === "running").length;
+  const runningCount = rows.filter((r) => r.task.status === "running").length + pausedRunsGoing;
   // Project chips (on the group headers) only when the roster actually mixes
   // projects — a single-project roster doesn't need every header stamped
   // with the same name.

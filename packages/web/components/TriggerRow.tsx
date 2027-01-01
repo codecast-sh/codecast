@@ -48,6 +48,7 @@ import { fmtClock, fmtDuration, describeTaskCadence, isTaskOverdue, readableTime
 import { triggerEndVerb, triggerEndWords, taskDisplayTitle, taskGist, lastRunHeadline, triggerChildArrowLabel, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
 import { TriggerRunList, useTriggerRuns, type TriggerRun } from "./TriggerRunHistory";
 import { isTriggerEditable } from "../lib/triggerEditable";
+import { usePausedRunGoing } from "../hooks/usePausedRunGoing";
 
 const SCHED_ACCENT: Record<SchedAccent, string> = {
   running: "border-l-sol-green",
@@ -89,8 +90,9 @@ export function SchedChildArrow({ label, className, slot = false, markId = "inbo
 
 // The health dot beside a schedule's name: green pulse while a run is live,
 // red when the last run failed or flagged itself; nothing at rest.
-export function SchedHealthDot({ accent, task }: { accent: SchedAccent; task: { last_run_failed?: boolean } }) {
-  if (accent === "running") {
+// `runLive`: a paused trigger whose run is still going wears the same pulse beside its paused look (usePausedRunGoing).
+export function SchedHealthDot({ accent, task, runLive = false }: { accent: SchedAccent; task: { last_run_failed?: boolean }; runLive?: boolean }) {
+  if (accent === "running" || runLive) {
     return (
       <Mark id="inbox.running">
         <span className="relative flex h-2 w-2 shrink-0 items-center justify-center">
@@ -233,6 +235,7 @@ export const TriggerRowItem = memo(function TriggerRowItem({
   const editable = !isPseudo && !!onEdit && isTriggerEditable(task.status);
   const isActive = !!row.openId && row.openId === activeSessionId;
   const accent = schedAccent(task);
+  const runLive = usePausedRunGoing(task);
   const title = taskDisplayTitle(task);
   const gist = taskGist(task);
   const pagePath = `/triggers/${task.short_id ?? task._id}`;
@@ -339,14 +342,14 @@ export const TriggerRowItem = memo(function TriggerRowItem({
           onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(); }}
           className={`w-full text-left cursor-pointer transition-[background-color,opacity] hover:bg-sol-amber/[0.05] ${
             page ? "px-4 py-2.5" : attached ? "pl-2 pr-3 py-1" : "pl-2.5 pr-3 py-1.5"
-          } ${paused ? "opacity-55 hover:opacity-90" : ""}`}
+          } ${paused ? `${runLive ? "opacity-80" : "opacity-55"} hover:opacity-90` : ""}`}
         >
           <div className="flex gap-1.5 min-w-0">
             {arrow && <SchedChildArrow label={triggerChildArrowLabel([row], hostSession ?? null)} />}
             <div className={`min-w-0 flex-1 ${page ? "space-y-1" : "space-y-0.5"}`}>
               {/* ── Line 1: name · cadence · next fire ── */}
               <div className="flex items-center gap-1.5 min-w-0">
-                <SchedHealthDot accent={accent} task={task} />
+                <SchedHealthDot accent={accent} task={task} runLive={runLive} />
                 {/* The name is the link to the trigger's own page: hover
                     underlines it and grows the ↗. Attached rows recede to the
                     same muted treatment the subagent child rows use. */}
