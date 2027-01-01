@@ -6,7 +6,7 @@ import { fakeCodexRunHost, type FakeCodexRunHost } from "./test-helpers/codexRun
 import { parkedProfileTask, profileTask, setup } from "./test-helpers/profileRunScheduler.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 import { FINISH_CONFIRM_MS } from "./taskScheduler.js";
-import { isPinFailure } from "@codecast/shared/contracts/triggerAgent";
+import { isPinFailure, runSummaryForOthers } from "@codecast/shared/contracts/triggerAgent";
 import { isTriggerFrameOf } from "@codecast/shared/contracts";
 
 // A trigger's Codex run under a profile that stopped at a usage limit goes on in its own thread. A thread that cannot be
@@ -156,7 +156,9 @@ describe("a parked Codex profile run whose thread cannot be taken up", () => {
     expect(s.failedWith).toEqual([{ taskId: "task-pr-3", thread: undefined }]);
     expect(s.calls.failed[0].error).toContain(reason);
     expect(s.calls.failed[0].error).toContain("nothing was started in its place");
-    expect(isPinFailure(s.calls.failed[0].error)).toBe(true);
+    // Where the thread is, not whose: no pin failure, so every reader gets the true reason as it stands.
+    expect(isPinFailure(s.calls.failed[0].error)).toBe(false);
+    expect(runSummaryForOthers(s.calls.failed[0].error, { codex_profile: "work", last_run_failed: true })).toBe(s.calls.failed[0].error);
     expect(s.calls.failed[0].error).not.toContain("work");
     expect(f.starts).toEqual([]);
     expect(s.registered).toEqual([]);
@@ -186,6 +188,7 @@ describe("a parked Codex profile run whose thread cannot be taken up", () => {
     const s = setup(f, [parkedProfileTask("task-pr-3", { codex_profile: "gone" })]);
     await s.scheduler.poll();
     expect(s.failedWith).toEqual([{ taskId: "task-pr-3", thread: undefined }]);
+    expect(isPinFailure(s.calls.failed[0].error)).toBe(true); // this one names the profile: only its owner reads it
     expect(f.starts).toEqual([]);
     expect(s.sends).toEqual([]);
   });

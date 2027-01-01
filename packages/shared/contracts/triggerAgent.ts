@@ -274,9 +274,13 @@ export function resumedFiringOf(clientId: string | null | undefined): { taskId: 
 /** The sentence a pin the machine cannot honor fails a run with. */
 export const PIN_NEVER_FALLS_BACK = "The run was not started on another account: a pin is a choice about who pays";
 
+/** What every reason a run parked at a usage limit is not continued ends with: the daemon's and the server's. None of them names
+ *  an account or a profile (they say where the thread is, not whose it is), so anyone may read them as they stand. */
+export const PARKED_THREAD_NOT_CONTINUED = "so it was not continued and nothing was started in its place";
+
 /** Whether a run failed because its pin could not be honored. The launch says so in its own words; an account's name in a
- *  summary says nothing about how the run ended. */
-export const isPinFailure = (summary: string): boolean => summary.includes(PIN_NEVER_FALLS_BACK) || summary.includes("(saved: ");
+ *  summary says nothing about how the run ended. A parked thread that was not continued is no pin failure: its reason is true and names no pin. */
+export const isPinFailure = (summary: string): boolean => !summary.includes(PARKED_THREAD_NOT_CONTINUED) && (summary.includes(PIN_NEVER_FALLS_BACK) || summary.includes("(saved: "));
 
 /** A run's summary as someone other than the trigger's owner reads it. Which account or profile it is pinned to, and what
  *  others the owner saved, is theirs to know. A failure of the pin says only that it was not available. Any other summary

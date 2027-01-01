@@ -110,8 +110,7 @@ export class ProfileRuns {
       };
       if (task.parked_run_refusal) throw new Error(task.parked_run_refusal);
       const { parked_run_session_uuid: threadId, parked_run_conversation_id: conversationId } = task;
-      if (threadId && !conversationId) throw new ProfileRunStartError("The server did not say which session the run continues in, so it was not continued and nothing was started in its place");
-      await (threadId ? resumeProfileRun(host, run, { conversationId: conversationId!, threadId, generation: task.firing_generation }) : startProfileRun(host, run));
+      await (threadId ? resumeProfileRun(host, run, { conversationId, threadId, generation: task.firing_generation }) : startProfileRun(host, run));
       if (lease.lost()) {
         this.d.log(`The firing of task ${taskId} was taken back while its run started, so its prompt was not sent`, "warn");
         removeRunFiles(taskId);
