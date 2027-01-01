@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { isPassReply, isPassReplyStart } from "./passReply";
-import { passedTurns, type PassRow } from "./passTurns";
+import { isInternalNote, isPassReply, isPassReplyStart } from "./passReply";
+import { agentPassRow, passedTurns, type PassRow } from "./passTurns";
 
 const person: PassRow = { kind: "person" };
 const wake: PassRow = { kind: "wake" };
@@ -47,5 +47,19 @@ describe("isPassReply", () => {
   it("holds back text that can still become a pass", () => {
     expect(["[", "[pa", "`[pass"].map(isPassReplyStart)).toEqual([true, true, true]);
     expect(["", "The", "[pr-1]"].map(isPassReplyStart)).toEqual([false, false, false]);
+  });
+});
+
+describe("isInternalNote", () => {
+  it("is a note only when the tags hold the whole message", () => {
+    expect(isInternalNote("[internal]Checking the queue.[/internal]")).toBe(true);
+    expect(isInternalNote("  [internal]\nTwo\nlines\n[/internal]\n")).toBe(true);
+    for (const text of ["[internal]Checking.[/internal] It is live.", "[internal]Checking.", "[internal][/internal]", "[internal]a[/internal] b [internal]c[/internal]", "", null]) expect(isInternalNote(text)).toBe(false);
+  });
+
+  it("says nothing to the person, so an owed turn with only a note still folds with its pass", () => {
+    const row = agentPassRow("[internal]Checking the queue.[/internal]", {}, () => undefined);
+    expect(row).toMatchObject({ kind: "agent", says: false });
+    expect(turns(person, wake, row, pass)).toEqual(["1,2,3"]);
   });
 });

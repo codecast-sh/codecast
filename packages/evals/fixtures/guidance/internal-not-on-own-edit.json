@@ -1,0 +1,20 @@
+{
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "notes": "Another session's message leads to an edit in the person's folder: the edit is an outcome, told in the open, and only the words on the way fold.",
+  "label": {
+    "want": [],
+    "internal": true,
+    "reply": "(invoice|import)"
+  },
+  "snapshot": {
+    "captured_at": "2026-12-31T12:00:00.000Z",
+    "request": "<session-message from=\"jx7bm3n\" intent=\"inform\">\nThe shared date helper moved from src/dates.ts to src/time/dates.ts, and the old path is gone. If anything in your folder still imports the old path, switch it. Nothing changes for anyone using the app.\n</session-message>",
+    "repo": {
+      "files": {
+        "src/invoice.ts": "import { formatDay } from './dates';\n\nexport const invoiceDay = (at: number) => formatDay(at);\n",
+        "src/time/dates.ts": "export const formatDay = (at: number) => new Date(at).toISOString().slice(0, 10);\n",
+        "README.md": "Invoices.\n"
+      }
+    }
+  }
+}

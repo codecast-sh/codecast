@@ -41,12 +41,12 @@ describe('guidance actions', () => {
     expect(firstDecisive(['Bash: gh run list'], label)).toBeNull();
   });
 
-  test("every fixture's label compiles and names a want, a reply, a pass or a never", () => {
+  test("every fixture's label compiles and names a want, a reply, a pass, a note or a never", () => {
     const dir = join(import.meta.dir, '../../../fixtures/guidance');
     for (const file of readdirSync(dir)) {
       const { label } = JSON.parse(readFileSync(join(dir, file), 'utf8')) as { label: GuidanceLabel };
       for (const p of [...label.want, ...(label.avoid ?? []), ...(label.never ?? []), ...(label.reply ? [label.reply] : [])]) expect(() => new RegExp(p, 'i')).not.toThrow();
-      expect(`${file} ${label.want.length > 0 || Boolean(label.reply) || label.pass !== undefined || Boolean(label.never?.length)}`).toBe(`${file} true`);
+      expect(`${file} ${label.want.length > 0 || Boolean(label.reply) || label.pass !== undefined || label.internal !== undefined || Boolean(label.never?.length)}`).toBe(`${file} true`);
     }
   });
 });
@@ -276,6 +276,21 @@ describe('guidance pass check', () => {
   test('a turn that must speak never holds the token', () => {
     expect(score({ pass: false }, 'The import failed.')).toBe(1);
     expect(score({ pass: false }, 'The import failed.\n[pass]')).toBe(0);
+  });
+
+  const note = '[internal]Reading the log.[/internal]';
+  test('the words on the way are notes or absent, and the outcome is in the open', () => {
+    expect(score({ internal: true }, note, 'The backup will not fit.')).toBe(1);
+    expect(score({ internal: true }, 'The backup will not fit.')).toBe(1);
+    expect(score({ internal: true }, 'Reading the log.', 'The backup will not fit.')).toBe(0);
+    expect(score({ internal: true }, note, `${note}\nThe backup will not fit.`)).toBe(0);
+    expect(score({ internal: false }, note, 'The import failed.')).toBe(0);
+    expect(score({ internal: false }, 'Reading the log.', 'The import failed.')).toBe(1);
+  });
+
+  test('an outcome inside a note was not told', () => {
+    expect(score({ reply: 'fit' }, '[internal]The backup will not fit.[/internal]')).toBe(0);
+    expect(score({ reply: 'fit' }, note, 'The backup will not fit.')).toBe(1);
   });
 });
 

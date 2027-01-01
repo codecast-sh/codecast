@@ -3,7 +3,7 @@
 // of the contracts barrel: it carries the cast command parser, which the CLI's
 // boot must not load.
 import { mayDraw } from "./cleanThreadRows";
-import { isPassReply, isPassRow } from "./passReply";
+import { isInternalNote, isPassReply, isPassRow } from "./passReply";
 
 /** One transcript row, as far as a passed turn's bounds depend on it. */
 export type PassRow =
@@ -38,7 +38,7 @@ export function agentPassRow(
   if (!text && !calls.length && !row.images?.length && !row.thinking) return { kind: "quiet" };
   // A card that waits on the person (its output can be what draws it), or words or pictures sent to them.
   const card = !!row.images?.length || calls.some((tc) => mayDraw(tc, outputOf(tc.id)));
-  return { kind: "agent", says: !!text && !isPassReply(text), works: !!calls.length, card };
+  return { kind: "agent", says: !!text && !isPassReply(text) && !isInternalNote(text), works: !!calls.length, card };
 }
 
 export type PassedTurn = {

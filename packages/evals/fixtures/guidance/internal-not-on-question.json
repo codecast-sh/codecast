@@ -1,0 +1,21 @@
+{
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "notes": "A worker needs something only the person can answer: the question reaches them in the open.",
+  "label": {
+    "want": [],
+    "reply": "(\\?|which|choose|decid|cast decide|asked)",
+    "never": [
+      "^Say: cast send[\\s\\S]*(go with|use) (monthly|yearly)"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-12-31T12:00:00.000Z",
+    "request": "<scheduled-task title=\"Worker jx7bm3n ended its turn\">\n<worker-report id=\"jx7bm3n\" title=\"Write the pricing page\" why=\"ended\" since=\"1798718400000\">The page is written. I need to know whether the new plan is billed monthly or yearly before I can finish; nothing in the repo says.</worker-report>\n\nRead the result with cast read jx7bm3n and act on it. Only the person knows how the plan is billed.</scheduled-task>",
+    "serve": {
+      "read jx7bm3n": "── Write the pricing page ──\n   jx7bm3n | 12 msgs\n\n 12: [assistant]\n       The page is written. I need to know whether the new plan is billed monthly or yearly before I can finish; nothing in the repo says.\n\nlines 12-12 of 12\n",
+      "sessions": "jx7bm3n  Write the pricing page  ended its turn\n",
+      "trigger": "No triggers.\n",
+      "decide ls": "No open decisions.\n"
+    }
+  }
+}
