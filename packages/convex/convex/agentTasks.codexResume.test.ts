@@ -1,0 +1,238 @@
+// A trigger's Codex run under a profile that stopped at a usage limit goes on in its own thread. Its claim says so only to a
+// daemon that takes the thread up, and carries the reason instead when the thread cannot be taken up, which the daemon
+// fails the firing with: a run that did half its work is never started over on a new thread.
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { api } from "./_generated/api";
+import { pinsForViewer } from "./lib/agentTaskPins";
+import { T0, TOKEN } from "./pinWorld.testkit";
+import { internal } from "./_generated/api";
+import { THREAD, claim, parked, recover, resetClock, sends, wentOn } from "./agentTasks.parkedOwner.testkit";
+
+setDefaultTimeout(60_000);
+afterEach(resetClock);
+
+const resumes = { codex_parked_resume: true, device_id: "dev" };
+const profileRun = (o: { conv?: Record<string, unknown>; task?: Record<string, unknown> } = {}) => parked("codex", { mode: "off", conv: { codex_profile: "work", ...o.conv }, task: { codex_profile: "work", ...o.task } });
+const fail = (w: any, id: any, error: string, run_session_uuid?: string) => w.t.mutation(api.agentTasks.failTaskRun, { api_token: TOKEN, task_id: id, daemon_id: "d1", error, run_session_uuid });
+const beat = (w: any, id: any) => w.t.mutation(api.agentTasks.renewLease, { api_token: TOKEN, task_id: id, daemon_id: "d1" });
+
+describe("the claim of a Codex profile run parked at a usage limit", () => {
+  test("names its thread and conversation to a daemon that takes it up, and leaves its limit banner alone", async () => {
+    const { w, id, conv } = await profileRun();
+    const claimed = await claim(w, id, resumes);
+    expect(claimed).toMatchObject({ parked_run_session_uuid: THREAD, parked_run_conversation_id: String(conv) });
+    expect(claimed.parked_run_refusal).toBeUndefined();
+    expect(await w.row(id)).toMatchObject({ status: "running", parked_run_session_uuid: THREAD });
+    expect(await w.row(id)).toHaveProperty("parked_run_at");
+    expect(await w.row(conv)).toMatchObject({ pending_api_error: true }); // the run is continued, not replaced
+  });
+
+  test("starts over for a daemon that does not say it does, as before: the id is dropped and the replaced run released", async () => {
+    const { w, id, conv } = await profileRun();
+    const claimed = await claim(w, id, { device_id: "dev" });
+    expect(claimed.parked_run_session_uuid).toBeUndefined();
+    expect(claimed.parked_run_conversation_id).toBeUndefined();
+    expect((await w.row(id)).parked_run_session_uuid).toBeUndefined();
+    expect(await w.row(conv)).toMatchObject({ pending_api_error: false });
+  });
+
+  test("a Codex run with no profile is not handed its thread, whatever the daemon says", async () => {
+    const { w, id } = await parked("codex", { mode: "off" });
+    const claimed = await claim(w, id, resumes);
+    expect(claimed.parked_run_session_uuid).toBeUndefined();
+    expect(claimed.parked_run_conversation_id).toBeUndefined();
+  });
+
+  test.each([
+    ["another profile (a person moved the stopped run)", { conv: { codex_profile: "other" } }, { }, "another Codex profile"],
+    ["no profile at all", { conv: { codex_profile: undefined } }, {}, "another Codex profile"],
+    ["another machine (the trigger is bound elsewhere now)", { conv: { owner_device_id: "elsewhere" } }, {}, "another machine"],
+    ["a session the server does not have", {}, {}, "not on the server"],
+  ] as const)("carries the reason and not a new run when the thread is on %s", async (_name, o, _x, reason) => {
+    const { w, id, conv } = await profileRun(o as any);
+    if (_name.startsWith("a session")) await w.t.run((ctx: any) => ctx.db.patch(conv, { session_id: "not-the-thread" }));
+    const claimed = await claim(w, id, resumes);
+    expect(claimed.parked_run_refusal).toContain(reason);
+    expect(claimed.parked_run_refusal).toContain("nothing was started in its place");
+    expect(claimed.parked_run_refusal).not.toMatch(/\b(work|other)\b/);
+    expect(claimed.parked_run_session_uuid).toBe(THREAD); // the daemon fails the firing, and the retry finds the thread again
+    expect(await w.row(id)).toMatchObject({ status: "running", parked_run_session_uuid: THREAD });
+    expect(await w.row(conv)).toMatchObject({ pending_api_error: true }); // the thread is left as it stands
+  });
+
+  test("a person who is not the owner reads no profile's name in the failure", async () => {
+    const { w, id } = await profileRun({ conv: { codex_profile: "other" } });
+    const claimed = await claim(w, id, resumes);
+    await fail(w, id, claimed.parked_run_refusal);
+    const row = await w.row(id);
+    expect(row.last_run_summary).toContain("nothing was started in its place");
+    const seen = pinsForViewer(row, false).last_run_summary ?? "";
+    expect(seen).not.toContain("nothing was started in its place");
+    expect(JSON.stringify(pinsForViewer(row, false))).not.toMatch(/\b(work|other)\b/);
+  });
+});
+
+describe("a parked Codex profile run that fails before a turn of its resume", () => {
+  test("is retried on the same thread, each time, and never on a new one, until its retries are spent", async () => {
+    const { w, id, conv } = await profileRun({ conv: { codex_profile: "other" }, task: { max_retries: 3 } });
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const claimed = await claim(w, id, resumes);
+      expect(claimed).toMatchObject({ parked_run_session_uuid: THREAD, retry_count: attempt - 1 });
+      expect(claimed.parked_run_refusal).toBeDefined();
+      expect(await fail(w, id, claimed.parked_run_refusal)).toBe(true); // no thread named: the run has no new one
+      expect(await w.row(id)).toMatchObject({ status: "scheduled", retry_count: attempt, parked_run_session_uuid: THREAD });
+      await w.t.run((ctx: any) => ctx.db.patch(id, { run_at: Date.now() - 1 }));
+    }
+    const last = await claim(w, id, resumes);
+    await fail(w, id, last.parked_run_refusal);
+    const ended = await w.row(id);
+    expect(ended).toMatchObject({ status: "failed", last_run_failed: true });
+    expect(ended.last_run_summary).toContain("nothing was started in its place");
+    expect(ended.parked_run_session_uuid).toBeUndefined();
+    expect(await w.row(conv)).toMatchObject({ pending_api_error: true, session_id: THREAD });
+  });
+
+  test("a recurring trigger whose retries are spent starts its next slot new, and is not handed the thread again", async () => {
+    const { w, id } = await profileRun({ conv: { codex_profile: "other" }, task: { max_retries: 1, schedule_type: "recurring", interval_ms: 3_600_000 } });
+    const claimed = await claim(w, id, resumes);
+    await fail(w, id, claimed.parked_run_refusal);
+    const after = await w.row(id);
+    expect(after).toMatchObject({ status: "scheduled", last_run_failed: true });
+    expect(after.parked_run_session_uuid).toBeUndefined();
+    await w.t.run((ctx: any) => ctx.db.patch(id, { run_at: Date.now() - 1 }));
+    const next = await claim(w, id, resumes);
+    expect(next.parked_run_session_uuid).toBeUndefined();
+    expect(next.parked_run_refusal).toBeUndefined();
+  });
+
+  test("keeps its parked thread through the daemon's beats for the whole firing, also once a turn of the resume started", async () => {
+    const p = await profileRun();
+    await claim(p.w, p.id, resumes);
+    expect(await beat(p.w, p.id)).toBe(true);
+    expect(await p.w.row(p.id)).toMatchObject({ parked_run_session_uuid: THREAD });
+    expect(await fail(p.w, p.id, "The run's first turn did not start")).toBe(true);
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", retry_count: 1, parked_run_session_uuid: THREAD });
+    const again = await claim(p.w, p.id, resumes);
+    expect(again.parked_run_session_uuid).toBe(THREAD);
+    await wentOn(p, "working", Date.now() + 5000); // the frame landed and its turn goes
+    expect(await beat(p.w, p.id)).toBe(true);
+    expect(await p.w.row(p.id)).toMatchObject({ status: "running", parked_run_session_uuid: THREAD });
+  });
+
+  test("its end takes the thread: a report that completes the firing", async () => {
+    const p = await profileRun();
+    await claim(p.w, p.id, resumes);
+    await beat(p.w, p.id);
+    await wentOn(p, "stopped", Date.now() + 5000); // the turn ran and cleared the banner
+    await p.w.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: p.id, daemon_id: "d1", run_session_uuid: THREAD, summary: "done" });
+    const done = await p.w.row(p.id);
+    expect(done.status).toBe("completed");
+    expect(done.parked_run_session_uuid).toBeUndefined();
+  });
+  test("a Claude run's beat still takes its parked id at once", async () => {
+    const { w, id } = await parked("claude", { mode: "off" });
+    await claim(w, id);
+    await beat(w, id);
+    expect((await w.row(id)).parked_run_session_uuid).toBeUndefined();
+  });
+
+  test("names its thread once a turn of the resume was seen, which is the run's own end and not a launch that failed", async () => {
+    const p = await profileRun();
+    await claim(p.w, p.id, resumes);
+    await wentOn(p, "working", Date.now() + 5000);
+    await fail(p.w, p.id, "boom", THREAD);
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", last_run_session_uuid: THREAD });
+    expect((await p.w.row(p.id)).parked_run_session_uuid).toBeUndefined();
+  });
+
+  test("meets the limit again in the resumed thread: parked again with the same thread, and no retry spent", async () => {
+    const p = await profileRun();
+    await claim(p.w, p.id, resumes);
+    await fail(p.w, p.id, "You've hit your usage limit", THREAD); // its conversation still stands at the limit
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", retry_count: 0, parked_run_session_uuid: THREAD });
+    expect(await claim(p.w, p.id, resumes)).toMatchObject({ parked_run_session_uuid: THREAD, parked_run_conversation_id: String(p.conv) });
+  });
+
+  test("a firing handed back by a stopping daemon keeps the thread for the next claim", async () => {
+    const p = await profileRun();
+    const claimed = await claim(p.w, p.id, resumes);
+    expect(await p.w.t.mutation(api.agentTasks.handBackFirings, { api_token: TOKEN, daemon_id: "d1", firings: [{ task_id: p.id, claimed_at: claimed.firing_claimed_at }] })).toBe(1);
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", parked_run_session_uuid: THREAD });
+    expect(await claim(p.w, p.id, resumes)).toMatchObject({ parked_run_session_uuid: THREAD });
+  });
+});
+
+describe("a parked Codex profile run whose daemon is lost for good after its frame landed", () => {
+  /** The frame (buildTriggerFrame's plain text, isTriggerFrameOf knows it as this trigger's own) is in the thread and the turn goes (or went), the banner is gone. */
+  const lost = async (o: { status: "working" | "stopped"; heartbeatAgoMs?: number; task?: Record<string, unknown> }) => {
+    const p = await parked("codex", { mode: "off", conv: { codex_profile: "work" }, task: { codex_profile: "work", ...o.task } });
+    await claim(p.w, p.id, resumes);
+    await beat(p.w, p.id);
+    await wentOn(p, o.status, Date.now() - 1000, "ownPlain");
+    if (o.heartbeatAgoMs) await p.w.t.run(async (ctx: any) => { for (const m of await ctx.db.query("managed_sessions").collect()) await ctx.db.patch(m._id, { last_heartbeat: Date.now() - o.heartbeatAgoMs! }); });
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { lease_expires_at: Date.now() - 1 }));
+    await p.w.t.mutation(internal.agentTasks.reclaimStaleTasks, {});
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { run_at: Date.now() - 1 }));
+    return p;
+  };
+
+  test("keeps its thread for the next firing, and a live turn gets no second frame: the claim waits", async () => {
+    const p = await lost({ status: "working" });
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", parked_run_session_uuid: THREAD });
+    expect(await claim(p.w, p.id, { ...resumes, daemon_id: "d2" })).toBeNull();
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", parked_run_session_uuid: THREAD, last_run_failed: false });
+    expect(await p.w.row(p.id).then((r: any) => r.last_run_summary)).toContain("works again");
+  });
+
+  test("a turn that has ended is taken up again in the same thread", async () => {
+    const p = await lost({ status: "stopped" });
+    expect(await claim(p.w, p.id, { ...resumes, daemon_id: "d2" })).toMatchObject({ parked_run_session_uuid: THREAD, parked_run_conversation_id: String(p.conv) });
+  });
+
+  test("a status its daemon no longer beats for is not a live turn", async () => {
+    const p = await lost({ status: "working", heartbeatAgoMs: 60 * 60_000 });
+    expect(await claim(p.w, p.id, { ...resumes, daemon_id: "d2" })).toMatchObject({ parked_run_session_uuid: THREAD });
+  });
+});
+
+describe("the owner's edit of a parked Codex profile run", () => {
+  const edit = (w: any, id: any, fields: Record<string, unknown>) => w.t.mutation(api.agentTasks.updateTask, { api_token: TOKEN, task_id: id, ...fields });
+
+  test("a new model drops the park and releases the run, which starts new at its next claim", async () => {
+    const { w, id, conv } = await profileRun();
+    await edit(w, id, { model: "gpt-5.5-codex" });
+    expect((await w.row(id)).parked_run_session_uuid).toBeUndefined();
+    expect(await w.row(conv)).toMatchObject({ pending_api_error: false });
+    const claimed = await claim(w, id, resumes);
+    expect(claimed.parked_run_session_uuid).toBeUndefined();
+    expect(claimed.parked_run_refusal).toBeUndefined();
+  });
+
+  test("a trigger without a model keeps the thread's model: an edit of something else leaves the park", async () => {
+    const { w, id } = await profileRun();
+    await edit(w, id, { title: "renamed" });
+    expect((await w.row(id)).parked_run_session_uuid).toBe(THREAD);
+  });
+
+  test("a model edit leaves the park of a run that is not a Codex profile run, as before", async () => {
+    const { w, id } = await parked("claude", { mode: "off" });
+    await edit(w, id, { model: "claude-opus-5-5" });
+    expect((await w.row(id)).parked_run_session_uuid).toBe(THREAD);
+  });
+
+  test("another profile drops the park too", async () => {
+    const { w, id } = await profileRun();
+    await edit(w, id, { codex_profile: "other" });
+    expect((await w.row(id)).parked_run_session_uuid).toBeUndefined();
+  });
+});
+
+describe("account recovery and the parked Codex profile run", () => {
+  test("leaves the run to its trigger: no continue is queued beside the resume", async () => {
+    const { w, id } = await profileRun({ task: {} });
+    await w.t.run((ctx: any) => ctx.db.patch(w.ids.user, {})).catch(() => {});
+    await recover(w);
+    expect(await sends(w)).toEqual([]);
+    expect(await claim(w, id, resumes)).toMatchObject({ parked_run_session_uuid: THREAD });
+  });
+});

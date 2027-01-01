@@ -976,7 +976,7 @@ export const getDueTasks = query({
       if (await roleTriggerHeld(ctx, task)) continue;
       if (projectRunsInline(task) || await dueRefusedOnRecords(ctx, task, auth.boundDeviceId)) continue;
       window.set(device, taken + 1);
-      (due === "tell" ? toTell : dueTasks).push(task.parked_run_session_uuid ? (await claimView(ctx, task)).row : task); // a daemon that launches from this poll reads the claim's answer
+      (due === "tell" ? toTell : dueTasks).push(task.parked_run_session_uuid ? (await claimView(ctx, task, args)).row : task); // a daemon that launches from this poll reads the claim's answer
     }
     return [...dueTasks, ...toTell];
   },
@@ -1012,12 +1012,12 @@ export const claimTask = mutation({
     if (args.require_watch && !watchPrecheckDue(task)) return null;
     // The lease holder claiming again inside its first lease is retrying a claim whose answer it never got (a bad
     // link): the claim landed, so hand it the firing it holds, unchanged (ct-92447).
-    if (isUnansweredClaimRetry(task, args.daemon_id, Date.now())) return firingClaimReply((await claimView(ctx, task)).row);
+    if (isUnansweredClaimRetry(task, args.daemon_id, Date.now())) return firingClaimReply((await claimView(ctx, task, args)).row);
     if (task.status !== "scheduled") return null;
     if (await cloudTriggerConversation(ctx, task)) return null;
     if (await roleTriggerHeld(ctx, task)) return null;
     if (projectRunsInline(task) || await claimRefusedOnRecords(ctx, task, auth.boundDeviceId)) return null;
-    const view = await claimView(ctx, task); if (await refusedForOldDaemon(ctx, task, args, view)) return null;
+    const view = await claimView(ctx, task, args); if (await refusedForOldDaemon(ctx, task, args, view)) return null;
     // A role trigger whose session another account now runs: whatever moved
     // the session, the firing is that account's, so the trigger goes to it
     // and its daemon claims it on its next poll (roleTriggerRunnerOf).
@@ -1109,7 +1109,7 @@ export const renewLease = mutation({
     if (task.status !== "running" || task.lease_holder !== args.daemon_id) return false;
 
     await ctx.db.patch(args.task_id, {
-      lease_expires_at: Date.now() + LEASE_DURATION_MS, ...(task.parked_run_session_uuid ? { parked_run_session_uuid: undefined } : {}), // alive: the resume took
+      lease_expires_at: Date.now() + LEASE_DURATION_MS, ...(task.parked_run_session_uuid && !task.codex_profile ? { parked_run_session_uuid: undefined } : {}), // alive: the resume took. A Codex profile run's thread stays for the whole firing, and only its end takes it
     });
     return true;
   },

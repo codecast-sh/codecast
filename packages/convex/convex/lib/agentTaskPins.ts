@@ -3,7 +3,7 @@
 // about who pays, so a run never starts on another account because a machine could not read it.
 import { type Infer, v } from "convex/values";
 import { isHostedAgentType } from "@codecast/shared/contracts";
-import { OLD_DAEMON_PIN_ERROR, TRIGGER_PROFILE_FIELDS, definitionGoneReason, isPinFailure, type TriggerAgentChoice, type TriggerDefinitionLimits, type TriggerPins, runSummaryForOthers, triggerAgentRefusal, triggerClientOf, triggerHasNewProfile, triggerHasPin, triggerNeedsNewDaemon, triggerProfileFieldOf, triggerRefusalOf, triggerRunsInSession } from "@codecast/shared/contracts/triggerAgent";
+import { OLD_DAEMON_PIN_ERROR, PIN_NEVER_FALLS_BACK, TRIGGER_PROFILE_FIELDS, definitionGoneReason, isPinFailure, type TriggerAgentChoice, type TriggerDefinitionLimits, type TriggerPins, runSummaryForOthers, triggerAgentRefusal, triggerClientOf, triggerHasNewProfile, triggerHasPin, triggerNeedsNewDaemon, triggerProfileFieldOf, triggerRefusalOf, triggerRunsInSession } from "@codecast/shared/contracts/triggerAgent";
 import type { Doc, Id } from "../_generated/dataModel";
 import { heldKeysFor, workspaceKey } from "./access";
 import { type TaskCtx, parkedRunKept, patchTask, rewriterOf } from "./agentTaskRows";
@@ -121,14 +121,36 @@ export async function definitionClientOf(ctx: { db: any }, userId: Id<"users">, 
   return (await definitionOf(ctx, userId, name))?.agent;
 }
 
+/** Why a Codex profile run parked at a limit cannot be taken up, in the words of the trigger's log. A pin is never moved to
+ *  another profile or machine to get around it, and nothing in them names the profile, so what a non-owner reads names none. */
+const parkedThreadRefusal = (why: string): { parked_run_refusal: string } => ({ parked_run_refusal: `${why}, so it was not continued and nothing was started in its place. ${PIN_NEVER_FALLS_BACK}` });
+
+/** What a claim carries of a Codex run under a profile that stopped at a usage limit (undefined: the parked id is dropped and
+ *  the run starts over, as for a daemon that does not say it takes the thread up). The run continues in its own thread, and
+ *  that thread is the only place it can: its conversation must still be the trigger's profile's, on the machine that claims
+ *  it. Whatever else it is, the claim says why and the daemon fails the firing with that, leaving the thread as it stands:
+ *  a run that did half its work would do it twice on a new thread. The thread stays on the trigger for the whole firing (renewLease
+ *  leaves it), and only the firing's end takes it, so a daemon lost for good leaves it for the next one: a retry may put a second
+ *  frame into the same thread, which reads its own history. The owner's own edits never get here (parkedRunDroppedBy). */
+async function codexParkedKept(ctx: TaskCtx, task: Doc<"agent_tasks">, from: DaemonSays & { device_id?: string }): Promise<Record<string, unknown> | undefined> {
+  const uuid = task.parked_run_session_uuid;
+  if (!uuid || !from.codex_parked_resume) return undefined;
+  const conv = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", uuid)).filter((q: any) => q.eq(q.field("user_id"), task.user_id)).first();
+  if (!conv) return parkedThreadRefusal("The run's session is not on the server");
+  if ((conv.codex_profile || undefined) !== task.codex_profile) return parkedThreadRefusal("The run's thread now runs under another Codex profile than the trigger's");
+  if (from.device_id && conv.owner_device_id && conv.owner_device_id !== from.device_id) return parkedThreadRefusal("The run's thread is on another machine");
+  return { parked_run_conversation_id: String(conv._id) };
+}
+
 /** The trigger as a claim hands it to the daemon, and what the run it starts or resumes may do. One answer for the first
  *  claim, a retried one and the old-daemon check, so they cannot differ on it. A run parked at a limit is resumed only
  *  while it is still what the trigger starts (parkedRunKept): otherwise the parked session is dropped and the run starts
  *  fresh on the trigger's settings as they are now. */
-export async function claimView(ctx: TaskCtx, task: Doc<"agent_tasks">) {
+export async function claimView(ctx: TaskCtx, task: Doc<"agent_tasks">, from: DaemonSays & { device_id?: string } = {}) {
   const definition = task.agent_definition ? await definitionOf(ctx, task.user_id, task.agent_definition) : undefined;
   const agent = task.agent_type ?? definition?.agent;
-  const kept = await parkedRunKept(ctx, task, triggerClientOf(agent));
+  const client = triggerClientOf(agent);
+  const kept = client === "codex" && task.codex_profile ? await codexParkedKept(ctx, task, from) : await parkedRunKept(ctx, task, client);
   return { row: { ...task, parked_run_session_uuid: kept ? task.parked_run_session_uuid : undefined, ...kept }, agent, definition };
 }
 
@@ -136,9 +158,10 @@ export async function claimView(ctx: TaskCtx, task: Doc<"agent_tasks">) {
  *  `profile_pins` that it also knows the Codex and OpenCode ones (a daemon without it would start such a run on the
  *  machine's own login, so it is told what an older one is told), and `codex_profile_runs` that it starts a Codex run in
  *  its profile's app-server (a daemon with `profile_pins` alone knows the pin but refuses the run, and is told so in the
- *  same words). */
-export type DaemonSays = { run_pins?: boolean; profile_pins?: boolean; codex_profile_runs?: boolean };
-export const DAEMON_SAYS_ARGS = { run_pins: v.optional(v.boolean()), profile_pins: v.optional(v.boolean()), codex_profile_runs: v.optional(v.boolean()) };
+ *  same words). `codex_parked_resume` says it takes up the thread of a Codex profile run parked at a limit, which one without it is
+ *  not handed (it starts such a run over, as before). */
+export type DaemonSays = { run_pins?: boolean; profile_pins?: boolean; codex_profile_runs?: boolean; codex_parked_resume?: boolean };
+export const DAEMON_SAYS_ARGS = { run_pins: v.optional(v.boolean()), profile_pins: v.optional(v.boolean()), codex_profile_runs: v.optional(v.boolean()), codex_parked_resume: v.optional(v.boolean()) };
 const honors = (says: DaemonSays, task: TriggerPins): boolean => !!says.run_pins && (!triggerHasNewProfile(task) || !!says.profile_pins) && (!task.codex_profile || !!says.codex_profile_runs);
 
 /** Why a daemon that did not say it honors pins may not start this trigger, as the summary its log gets, or null. */

@@ -287,10 +287,10 @@ export function runPinsOf(
 }
 
 /** What a trigger edit does to a run parked at a limit, and the one rule for it: the owner's change wins. An edit of the
- *  agent, account, profile or definition drops the parked session and the block's mark (also when only the mark is left; the patch says so, in every path that edits them), and
+ *  agent, account, profile or definition (and, for a Codex profile run, its model) drops the parked session and the block's mark (also when only the mark is left; the patch says so, in every path that edits them), and
  *  a claim whose trigger moved some other way (the definition's own client) drops it in parkedRunKept. */
-export function parkedRunDroppedBy(task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "parked_run_at" | "agent_type">, patch: Record<string, unknown>, changed: readonly string[]): { parked_run_session_uuid?: undefined; parked_run_at?: undefined } {
-  const moved = changed.some((k) => (k === "agent_type" ? ((patch.agent_type as string | undefined) ?? "claude") !== (task.agent_type ?? "claude") : ["cc_account", ...TRIGGER_PROFILE_FIELDS, "agent_definition"].includes(k)));
+export function parkedRunDroppedBy(task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "parked_run_at" | "agent_type" | "codex_profile">, patch: Record<string, unknown>, changed: readonly string[]): { parked_run_session_uuid?: undefined; parked_run_at?: undefined } {
+  const moved = changed.some((k) => (k === "agent_type" ? ((patch.agent_type as string | undefined) ?? "claude") !== (task.agent_type ?? "claude") : ["cc_account", ...TRIGGER_PROFILE_FIELDS, "agent_definition", ...(task.codex_profile ? ["model"] : [])].includes(k))); // a Codex profile run keeps its thread's model, so a new one is a new run
   return (task.parked_run_session_uuid || task.parked_run_at !== undefined) && moved ? { parked_run_session_uuid: undefined, parked_run_at: undefined } : {};
 }
 
