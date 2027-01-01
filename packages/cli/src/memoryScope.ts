@@ -12,6 +12,9 @@ import type { SyncService } from "./syncService.js";
 
 const GiB = 1024 ** 3;
 const slice = "codecastwork.slice";
+// Sessions with only limits of their own (sessionLimits). It carries no limit, so a codecastwork.slice always means
+// the hard limits are on, and what these sessions use counts as outside it.
+const sessionSlice = "codecastsessions.slice";
 export const serviceDir = "/sys/fs/cgroup/system.slice/codecast-daemon.service";
 const uid = process.getuid?.();
 const base = "/sys/fs/cgroup/user.slice/user-" + uid + ".slice/user@" + uid + ".service/";
@@ -22,8 +25,9 @@ export function anonymousBytes(dir: string) {
   return Number(/^anon (\d+)/m.exec(readKernelFile(dir + "/memory.stat"))?.[1] ?? 0);
 }
 type Kind = "agent" | "ci" | "shared";
-type Settings = { enabled?: boolean; agentGiB?: number; ciGiB?: number; totalGiB?: number };
-export type Limits = { slice: string; total: number; limit: number };
+type Settings = { enabled?: boolean; agentGiB?: number; ciGiB?: number; totalGiB?: number; agentSoftGiB?: number; agentThreads?: number };
+/** Bytes, and 0 for a hard limit that is not set: `total` of the slice, `limit` of the scope. `soft` is the scope's MemoryHigh, `tasks` its TasksMax in threads. */
+export type Limits = { slice: string; total: number; limit: number; soft?: number; tasks?: number };
 /** `agentAlive` is false once no agent process is left in the scope. */
 export type MemoryReport = (message: string, agentAlive: boolean) => void;
 const warn = (message: string) => console.warn("[memory]", message);
@@ -79,29 +83,57 @@ export function memoryLimits(kind: Kind, ram: number, outside: number, config: S
   return { slice, total, limit: Math.floor(Math.min(total, wanted)) };
 }
 
+// One agent client runs 21 to 23 threads. This leaves it room for a shell and
+// four programs of its own size. Below it ordinary commands would fail to start.
+const threadFloor = 128;
+
+/** The limits one agent session has of its own, each valid without the other and without the hard ones. `hard` is its hard memory limit, if it has one. */
+export function sessionLimits(config: Settings, ram: number, hard = 0, refuse: (message: string) => void = () => {}): Pick<Limits, "soft" | "tasks"> {
+  const { agentSoftGiB: soft, agentThreads: tasks } = config;
+  const most = hard || ram;
+  const softFits = typeof soft === "number" && soft * GiB >= jobFloor && soft * GiB < most;
+  const tasksFit = Number.isSafeInteger(tasks) && tasks! >= threadFloor;
+  if (soft !== undefined && !softFits) {
+    refuse("Ignoring agentSoftGiB " + JSON.stringify(soft) + " in memory-limits.json. It must be a number of at least " + jobFloor / GiB +
+      " and below " + describe(most) + ", " + (hard ? "the hard limit of an agent session." : "the memory of this host."));
+  }
+  if (tasks !== undefined && !tasksFit) {
+    refuse("Ignoring agentThreads " + JSON.stringify(tasks) + " in memory-limits.json. It must be a whole number of at least " + threadFloor + ".");
+  }
+  return { soft: softFits ? Math.floor(soft * GiB) : undefined, tasks: tasksFit ? tasks : undefined };
+}
+
 // The service and the slice are cgroups of their own. Shared watchers, dev
-// servers and browsers that jobs start run beside the slice in the user manager.
+// servers and browsers that jobs start run beside the slice in the user
+// manager, and so do sessions without a hard limit.
 const outsideBytes = () => anonymousBytes(serviceDir) + Math.max(0, anonymousBytes(base) - anonymousBytes(sliceDir));
 
 function settings(refuse: (message: string) => void = () => {}): Settings {
   const raw = readKernelFile(path.join(defaultConfigDir(), "memory-limits.json"));
   if (!raw) return {};
-  try { return JSON.parse(raw) ?? {}; } catch { refuse("Invalid memory-limits.json, leaving memory limits off"); }
+  try { return JSON.parse(raw) ?? {}; } catch { refuse("Invalid memory-limits.json, leaving its limits off"); }
   return {};
 }
 
-export function configuredLimits(kind: Kind): Limits | undefined {
+/** Whether this cgroup is a session's with only limits of its own. */
+const inSessionSlice = (cgroup: string) => cgroup.includes("/" + sessionSlice + "/");
+
+export function configuredLimits(kind: Kind, cgroup = readKernelFile("/proc/self/cgroup"), ram = os.totalmem()): Limits | undefined {
   if (process.platform !== "linux") return;
   // A shared process only leaves its caller's scope. It has no limit of its own.
-  if (kind === "shared") return /\/cast-(agent|ci|ship)-[a-f0-9-]+\.scope$/.test(readKernelFile("/proc/self/cgroup")) ? { slice, total: 0, limit: 0 } : undefined;
-  let refused = "";
-  const refuse = (message: string) => { refused ||= message; };
+  if (kind === "shared") return /\/cast-(agent|ci|ship)-[a-f0-9-]+\.scope$/.test(cgroup) ? { slice, total: 0, limit: 0 } : undefined;
+  const refusals: string[] = [];
+  const refuse = (message: string) => { refusals.push(message); };
   const config = settings(refuse);
   const enabled = config.enabled === true && process.env.CAST_MEMORY_LIMITS !== "off";
-  const limits = enabled ? memoryLimits(kind, os.totalmem(), outsideBytes(), config, Number(readKernelFile(sliceDir + "/memory.max")) || 0, refuse) : undefined;
-  if (enabled && !limits) refuse("The daemon service and its watchers leave too little memory for a shared slice. New agents and Local CI start without memory limits until some of it is free.");
-  if (refused) warnOnce(refused); else lastWarning = "";
-  return limits;
+  const limits = enabled ? memoryLimits(kind, ram, outsideBytes(), config, Number(readKernelFile(sliceDir + "/memory.max")) || 0, refuse) : undefined;
+  if (enabled && !limits) refuse("The daemon service and its watchers leave too little memory for a shared slice. New agents and Local CI start without hard memory limits until some of it is free.");
+  const own = kind === "agent" ? sessionLimits(config, ram, limits?.limit, refuse) : {};
+  if (refusals.length) warnOnce(refusals.join(" ")); else lastWarning = "";
+  if (limits) return { ...limits, ...own };
+  if (own.soft || own.tasks) return { slice: sessionSlice, total: 0, limit: 0, ...own };
+  // Local CI that a session starts is not held to that session's own limits.
+  if (kind === "ci" && inSessionSlice(cgroup)) return { slice: "app.slice", total: 0, limit: 0 };
 }
 
 /** The most the slice can reach once everything outside it has drained. */
@@ -117,7 +149,7 @@ export function managerProblem(lingerDir = "/var/lib/systemd/linger"): string | 
 // The file slot counts running CI jobs, including ones that have yet to
 // allocate. Reserve their full budget and count actual agent use only once.
 export function ciPlaces(limits = configuredLimits("ci"), dir = sliceDir) {
-  if (!limits || managerProblem()) return Infinity;
+  if (!limits?.total || managerProblem()) return Infinity;
   // The launch raises a slice that has room to grow (placeNewProcess).
   const total = Math.max(limits.total, Number(readKernelFile(dir + "/memory.max")) || 0);
   let used = anonymousBytes(dir);
@@ -156,12 +188,23 @@ export function killedProcess(lines: string, unit: string) {
   }
 }
 
+// Reading files fills the cache up to the soft limit and raises the `high`
+// counter in a healthy session, and taking cache back costs almost no time.
+// `full` is the share of the last ten seconds in which every task that had work
+// waited for memory at once, which includes the sleeps the kernel gives tasks
+// of a scope above its soft limit.
+const slowedShare = 25;
+const slowed = (pressure: string) => Number(/^full avg10=([\d.]+)/m.exec(pressure)?.[1] ?? 0) >= slowedShare;
+const counter = (name: string, counters: string) => Number(new RegExp("^" + name + " (\\d+)", "m").exec(counters)?.[1] ?? 0);
+
 // OOMPolicy=continue leaves the agent running when a child dies. The
 // scope's Result alone cannot tell us that. The kernel names the victim in
 // the journal, and the scope path there distinguishes concurrent kills.
-function observe(dir: string, unit: string, limits: Limits, report: MemoryReport) {
+export function observe(dir: string, unit: string, limits: Limits, report: MemoryReport) {
   const events = path.join(dir, "memory.events");
   let seen = 0;
+  let high = 0;
+  const told = new Set<string>();
   let lastPid: number | undefined;
   let last: string | undefined;
   let pending = Promise.resolve();
@@ -182,25 +225,41 @@ function observe(dir: string, unit: string, limits: Limits, report: MemoryReport
     if (!confirmed && !victim) return;
     if (victim) lastPid = victim.pid;
     const who = victim ? victim.name + " (pid " + victim.pid + ")" : "a process";
-    const cap = (victim?.aggregate ?? parentOom) ? "shared limit of " + describe(limits.total) : "limit of " + describe(limits.limit);
+    const cap = limits.total && (victim?.aggregate ?? parentOom) ? "shared limit of " + describe(limits.total) : "limit of " + describe(limits.limit);
     last = "Linux killed " + who + " for memory. This workload has a " + cap + ".";
     report(last, agentIn(dir));
   }
+  // Nothing died, so this is never a failed session, only a line for an agent that works on. Once per scope.
+  function tellOnce(message: string) {
+    if (told.has(message)) return;
+    told.add(message);
+    if (agentIn(dir)) report(message, true); else warn(message);
+  }
   function inspect() {
-    const counters = readKernelFile(events);
-    const count = Number(/^oom_kill (\d+)/m.exec(counters)?.[1] ?? 0);
+    const counters = limits.limit || limits.soft ? readKernelFile(events) : "";
+    // Before Linux 6.11 the counter also rose for a limit further up, which this scope's peak stays below.
+    if (limits.tasks && counter("max", readKernelFile(dir + "/pids.events")) && Number(readKernelFile(dir + "/pids.peak") || limits.tasks) >= limits.tasks) {
+      tellOnce("This session reached its limit of " + limits.tasks + " threads. New programs in it fail with \"cannot fork\" until others in it end.");
+    }
+    const over = counter("high", counters);
+    if (limits.soft && over > high && slowed(readKernelFile(dir + "/memory.pressure"))) {
+      tellOnce("This session is above its soft memory limit of " + describe(limits.soft) + ", so Linux is slowing it down.");
+    }
+    high = over;
+    const count = limits.limit ? counter("oom_kill", counters) : 0;
     if (count > seen) {
       seen = count;
       const parentOom = /^oom 0$/m.test(counters) && /^oom [1-9]/m.test(readKernelFile(path.join(dir, "..", "memory.events")));
       pending = pending.then(() => identify(true, parentOom));
     }
     // The scope empties (a closed pane, an agent that quit) before anyone asks.
-    if (/^populated 0$/m.test(readKernelFile(dir + "/cgroup.events")) || !fs.existsSync(events)) void finish();
+    if (/^populated 0$/m.test(readKernelFile(dir + "/cgroup.events")) || !fs.existsSync(dir + "/cgroup.events")) void finish();
   }
   async function close() {
     stopWatching();
     clearInterval(poll);
     await pending;
+    if (!limits.limit) return;
     // The last process can disappear together with its cgroup before the
     // event is readable. A continue scope can even have a successful Result.
     // Result can still describe the earlier kill. Only a different victim
@@ -223,8 +282,11 @@ function observe(dir: string, unit: string, limits: Limits, report: MemoryReport
       poll.unref();
     }
   }
-  try {
-    for (const file of [events, dir + "/cgroup.events"]) {
+  // The soft limit can raise `high` a hundred times a second. Look once a second instead.
+  if (limits.soft) fallback();
+  else try {
+    const files = [...(limits.limit ? [events] : []), ...(limits.tasks ? [dir + "/pids.events"] : []), dir + "/cgroup.events"];
+    for (const file of files) {
       const watcher = fs.watch(file, { persistent: false }, inspect);
       watchers.push(watcher);
       watcher.on("error", fallback);
@@ -248,6 +310,18 @@ export async function waitForScope(attached: () => boolean, sleep = (ms: number)
   return attached();
 }
 
+/** Every property of a workload's scope beside its process. Only a limit that is set appears. */
+export function scopeProperties(kind: Kind, limits: Limits): string[][] {
+  if (kind === "shared") return [];
+  return [
+    ["Slice", "s", limits.slice],
+    ...(limits.limit ? [["MemoryMax", "t", String(limits.limit)], ["MemorySwapMax", "t", "0"]] : []),
+    ...(limits.soft ? [["MemoryHigh", "t", String(limits.soft)]] : []),
+    ...(limits.tasks ? [["TasksMax", "t", String(limits.tasks)]] : []),
+    ["OOMPolicy", "s", kind === "ci" && limits.limit ? "kill" : "continue"],
+  ];
+}
+
 export async function placeNewProcess(pid: number, kind: Kind, report: MemoryReport, limits = configuredLimits(kind)) {
   if (!limits) return;
   try {
@@ -256,8 +330,7 @@ export async function placeNewProcess(pid: number, kind: Kind, report: MemoryRep
     if (problem) throw new Error(problem);
     const parent = base + limits.slice;
     const unit = "cast-" + kind + "-" + randomUUID() + ".scope";
-    const props = [["PIDs", "au", "1", String(pid)]];
-    if (kind !== "shared") {
+    if (limits.total) {
       if (!fs.existsSync(parent)) {
         try {
           await transient(limits.slice, [["MemoryMax", "t", String(limits.total)], ["MemorySwapMax", "t", "0"]]);
@@ -271,13 +344,12 @@ export async function placeNewProcess(pid: number, kind: Kind, report: MemoryRep
       }
       const total = ceiling();
       if (!(total > 0)) throw new Error("no memory controller on the user slice");
-      limits = { ...limits, total, limit: Math.min(total, limits.limit) };
-      props.push(["Slice", "s", limits.slice], ["MemoryMax", "t", String(limits.limit)],
-        ["MemorySwapMax", "t", "0"], ["OOMPolicy", "s", kind === "ci" ? "kill" : "continue"]);
+      const limit = Math.min(total, limits.limit);
+      limits = { ...limits, total, limit, soft: limits.soft && limits.soft < limit ? limits.soft : undefined };
     }
     const attached = () => readKernelFile("/proc/" + pid + "/cgroup").endsWith("/" + unit);
     try {
-      await transient(unit, props);
+      await transient(unit, [["PIDs", "au", "1", String(pid)], ...scopeProperties(kind, limits)]);
     } catch (error) {
       // A timed-out bus client can leave a job running in the manager.
       if (!(error as { killed?: boolean }).killed && !attached()) throw error;
@@ -290,6 +362,9 @@ export async function placeNewProcess(pid: number, kind: Kind, report: MemoryRep
         throw new Error("scope did not attach");
       }
     }
+    for (const [limit, file] of [[limits.soft, "memory.high"], [limits.tasks, "pids.max"]] as const) {
+      if (limit && fs.existsSync(dir) && !fs.existsSync(dir + "/" + file)) warn("The user manager has no " + file + ", so that limit is not in force for this agent.");
+    }
     if (kind !== "shared") return observe(dir, unit, limits, report);
   } catch (error) {
     warn("Starting " + kind + " without isolation. " + String(error).trim().split("\n").at(-1));
@@ -298,11 +373,11 @@ export async function placeNewProcess(pid: number, kind: Kind, report: MemoryRep
 
 const shipSlice = "codecastship.slice";
 
-/** Whether work that ships shares the daemon's group with the sessions: with memory limits on they have a slice of their own. */
-export const shipsAmongSessions = (cgroup: string, limitsOn: boolean) => !limitsOn && cgroup.endsWith("/" + path.basename(serviceDir));
+/** Whether work that ships is held back with the sessions: in the daemon's group, unless hard memory limits give them a slice of their own, or in the scope of a session with limits of its own. */
+export const shipsAmongSessions = (cgroup: string, limitsOn: boolean) => inSessionSlice(cgroup) || (!limitsOn && cgroup.endsWith("/" + path.basename(serviceDir)));
 
 /**
- * Moves this process, and what it starts, out of the daemon's group into one of its own, so a release or a landing gets
+ * Moves this process, and what it starts, out of the sessions' group into one of its own, so a release or a landing gets
  * up to half the machine however many tests the sessions run there. On 2026-12-31 publishing a CLI release took 6 to 10
  * minutes on a machine with a load of 80 to 100 on 16 cores. Anything in the way leaves it where it is.
  */
