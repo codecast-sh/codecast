@@ -28,7 +28,7 @@ import { isParkedDecision, type ParkedOn } from '@codecast/shared/contracts/deci
 import { parkedOnOf, useParkCandidates } from '@codecast/web/hooks/useParkCandidates';
 import { appPickDate } from '@/lib/popups';
 import { wakesLabel } from '@codecast/web/lib/priorities';
-import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, UNPASSED_LABEL, unpassedNote } from '@codecast/shared/contracts/decisionChecking';
+import { CHECKING_LABEL, checkingNote, isCheckingDecision, UNPASSED_LABEL, unpassedNote } from '@codecast/shared/contracts/decisionChecking';
 
 import { DecisionThread } from '@/components/decisions/DecisionThread';
 import { FlowContext } from '@/components/flow/FlowContext';
@@ -154,7 +154,7 @@ export default function DecisionScreen() {
   // Settled: say how, and move on.
   if (!item) {
     const settled = row && row.status !== 'pending'
-      ? row.status === 'answered' ? answeredWords(row) : row.status === 'withdrawn' ? 'The agent withdrew this question.' : isCheckingDecision(row) ? `${CHECKING_LABEL}. ${CHECKING_NEXT}` : 'Dismissed.'
+      ? row.status === 'answered' ? answeredWords(row) : row.status === 'withdrawn' ? 'The agent withdrew this question.' : isCheckingDecision(row) ? `${CHECKING_LABEL}. ${checkingNote(row, false)}` : 'Dismissed.'
       : 'This decision is no longer in your queue.';
     return (
       <>
@@ -182,7 +182,7 @@ export default function DecisionScreen() {
         <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
           <QueueChip item={item} now={now} />
           <Text style={styles.question} selectable>{item.question}</Text>
-          {row && isCheckingDecision(row) ? <Text style={styles.muted}>{`${CHECKING_LABEL}. ${CHECKING_YOURS}`}</Text> : null}
+          {row && isCheckingDecision(row) ? <Text style={styles.muted}>{`${CHECKING_LABEL}. ${checkingNote(row, true)}`}</Text> : null}
           {row ? <UntilNote row={row} /> : null}
           {row?.unpassed ? (
             <>

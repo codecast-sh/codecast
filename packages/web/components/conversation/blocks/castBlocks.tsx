@@ -7,7 +7,7 @@ import { useState, useMemo, useContext } from "react";
 import { useChatMessageRow, useEnsureChatMessage } from "../../../hooks/useChatSync";
 import { BrowserTabPill } from "../../browser/BrowserTabPill";
 import { parseThreadStateStatus } from "@codecast/shared/contracts";
-import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
+import { CHECKING_LABEL, checkingNote, takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
 import { truncateStr } from "@codecast/shared/render";
 import { entityRoute } from "../../../lib/entityLinks";
 import { parseTriggerCadence } from "../../triggerCadence";
@@ -372,7 +372,7 @@ function CastDecideBlock({ decide, rawCmd, output, isError, conversationId }: { 
       if (!convKey) return "";
       let sig = "";
       for (const d of Object.values(st.sessionDecisions)) {
-        if (d.conversation_id === convKey) sig += `${d._id}:${d.status}:${d.updated_at ?? 0}:${d.answer_index ?? ""}:${d.answer_text ?? ""}:${untilSig(d.until)}|`;
+        if (d.conversation_id === convKey) sig += `${d._id}:${d.status}:${d.updated_at ?? 0}:${d.answer_index ?? ""}:${d.answer_text ?? ""}:${untilSig(d.until)}:${d.read_waits_until ?? 0}|`;
       }
       return sig;
     },
@@ -449,7 +449,7 @@ function CastDecideBlock({ decide, rawCmd, output, isError, conversationId }: { 
         {isError && <span data-cc-row-meta className="text-sol-red/80 text-meta">(error)</span>}
       </div>
 
-      {checkingForMe && <div className="mt-1 text-[12px] text-sol-text-dim" data-decision-checking><b className="font-semibold text-sol-text">{CHECKING_LABEL}.</b> {CHECKING_YOURS}</div>}
+      {checkingForMe && <div className="mt-1 text-[12px] text-sol-text-dim" data-decision-checking><b className="font-semibold text-sol-text">{CHECKING_LABEL}.</b> {checkingNote(row, true)}</div>}
       {answerable && row && <div data-cc-row-card className="mt-1.5"><DecisionCompactCard decision={row} askedOf={askedOf} /></div>}
 
       {!isError && !answerable && (question || context || options.length > 0 || reportSlug || decide.report) && (
@@ -459,7 +459,7 @@ function CastDecideBlock({ decide, rawCmd, output, isError, conversationId }: { 
               {question}
             </div>
           )}
-          {statusKey === "checking" && <div className="text-[12px] text-sol-text-dim" data-decision-checking>{CHECKING_NEXT}</div>}
+          {statusKey === "checking" && <div className="text-[12px] text-sol-text-dim" data-decision-checking>{checkingNote(row ?? {}, false)}</div>}
           {!withdrawnHere && context && (
             <CollapsibleBody collapsedHeight={96} toggleClassName="mt-1">
               {(isOpen) => (
