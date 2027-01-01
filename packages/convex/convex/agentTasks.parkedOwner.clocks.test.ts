@@ -106,11 +106,13 @@ describe.each(kinds)("%s: a status that says working is read as the inbox reads 
   });
   const hours = (n: number) => setSystemTime(new Date(Date.now() + n * 60 * MIN));
 
-  test("one the conversation has been quiet behind for hours is a frozen status: ended without a report once the cap passed", async () => {
+  test("a status the conversation has been quiet behind for 5 hours is taken at its word, and for 7 it is a frozen one: ended without a report", async () => {
     const p = await parked(kind, opts);
     await wentOn(p, "working", Date.now() - MIN, "other", MIN);
+    hours(5);
+    await beat(p, false); // the beats go on, and nothing syncs
     expect(await claim(p.w, p.id)).toBeNull();
-    expect((await p.w.row(p.id)).status).toBe("scheduled"); // inside the hour the agent is taken at its word
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", run_count: 0 });
     hours(2);
     await beat(p, false);
     expect(await claim(p.w, p.id)).toBeNull();

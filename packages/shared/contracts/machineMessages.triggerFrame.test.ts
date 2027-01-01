@@ -66,6 +66,13 @@ describe("isTriggerFrameOf", () => {
     expect(isTriggerFrameOf(`\u0001${plain("t1")}\n<system-reminder>x</system-reminder>`, "t1")).toBe(true);
   });
 
+  test("a title with a bracket or a line break in it does not hide the frame, and does not move it off the start", () => {
+    const titled = (title: string, id: string) => `[Codecast Task: ${title}]\nTask ID: ${id}\nMode: apply\n\nLook.`;
+    expect(isTriggerFrameOf(titled("Sweep [weekly]\nsecond line", "t1"), "t1")).toBe(true);
+    expect(isTriggerFrameOf(titled("Sweep [weekly]\nsecond line", "t2"), "t1")).toBe(false);
+    expect(isTriggerFrameOf(`note\n${titled("Sweep\nline", "t1")}`, "t1")).toBe(false);
+  });
+
   test("another task's frame, a frame quoted further down and a message that only names the task are not", () => {
     expect(isTriggerFrameOf(plain("t2"), "t1")).toBe(false);
     expect(isTriggerFrameOf(wrapped("t2"), "t1")).toBe(false);

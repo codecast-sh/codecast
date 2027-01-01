@@ -1554,9 +1554,8 @@ export const linkRunConversation = mutation({
     const repeatingSpawn =
       (task.schedule_type === "recurring" || task.schedule_type === "event") &&
       !task.originating_conversation_id;
-    // A run that asked for attention declared itself blocked on the human
-    // (settleRunConversation); the next firing must not fold the ask away.
-    if (repeatingSpawn && !task.last_run_failed && !task.last_run_needs_attention) {
+    // A run that asked for attention declared itself blocked on the human (settleRunConversation); the next firing must not fold the ask away.
+    if (repeatingSpawn && !task.last_run_failed && !task.last_run_needs_attention && task.last_run_summary !== RUN_WENT_ON_WITHOUT_REPORT) { // a run that went on without the trigger is somebody's live session
       let prev: Doc<"conversations"> | null = task.last_run_conversation_id
         ? await ctx.db.get(task.last_run_conversation_id)
         : null;

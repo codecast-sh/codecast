@@ -407,6 +407,14 @@ describe.each(kinds)("%s: the block's mark names the run a firing resumed or rep
     expect((await p.w.row(p.id)).parked_run_at).toBeDefined();
   });
 
+  test("an edit that moves the agent clears it also when only the mark is left", async () => {
+    const p = await marked();
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { status: "scheduled", lease_holder: undefined, lease_expires_at: undefined }));
+    expect((await p.w.row(p.id)).parked_run_session_uuid).toBeUndefined();
+    await p.w.t.mutation(api.agentTasks.updateTask, { api_token: TOKEN, task_id: p.id, agent_type: kind === "claude" ? "codex" : "claude" } as any);
+    expect((await p.w.row(p.id)).parked_run_at).toBeUndefined();
+  });
+
   test("a skipped precheck clears it", async () => {
     const p = await marked();
     await p.w.t.mutation(api.agentTasks.skipTaskRun, { api_token: TOKEN, task_id: p.id, daemon_id: "d1", command: "true", timed_out: false, duration_ms: 1, reason: "nothing to do" });

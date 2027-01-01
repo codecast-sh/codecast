@@ -429,7 +429,7 @@ export function isScheduledTaskMessage(rawContent: string | null | undefined): b
 // Codex thread it resumes (`[Codecast Task: <title>]`, `Task ID: <id>`, cli buildTriggerFrame), or the <scheduled-task> wrapper a
 // live Claude pane gets, whose opening tag names the task. True only for THIS task's frame, at the start of the text: another
 // task's frame, or one quoted further down a message, is not.
-const TRIGGER_FRAME_HEADER = /^\[Codecast Task: [^\n]*\]\nTask ID: ([^\n]+)\n/;
+const TRIGGER_FRAME_HEADER = /^\[Codecast Task: [\s\S]*?\]\nTask ID: ([^\n]+)\n/;
 export function isTriggerFrameOf(rawContent: string | null | undefined, taskId: string): boolean {
   if (!rawContent || !taskId) return false;
   const text = stripInjectionNoise(rawContent).trimStart();

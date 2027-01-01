@@ -2,7 +2,7 @@
 // written trigger run (a role's event, a project's source). A leaf apart from
 // agentTasks.ts, so the needs-input path (notifications, idleSummary, owner
 // waits) does not load the whole trigger module.
-import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, HEARTBEAT_ALIVE_MS, isLocalCommandLine, isRecoveryContinueClientId, isToolResultCarrier, isTriggerFrameOf, trustedAgentStatus, triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, HEARTBEAT_ALIVE_MS, isLocalCommandLine, isRecoveryContinueClientId, isToolResultCarrier, isTriggerFrameOf, triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
 import { BLOCKED_FLAG_CLEAR, isBlockedConversation } from "../ccAccountsShared";
 import { withoutKeptNote } from "./blockedWorkers";
 import { type TaskCtx, messagesForFiring, patchTask, nextRecurringSlot, eventBatchAfterFiring, offCadence } from "./agentTaskRows";
@@ -474,6 +474,11 @@ export const RUN_WENT_ON_WITHOUT_REPORT = "Ended without a report: the run went 
 /** How soon a trigger looks again at a parked run that something else is working on. */
 export const LOOK_AGAIN_MS = 3 * 60_000;
 
+/** How long a conversation may be quiet behind an active status that a beating machine still reports before the status is taken
+ *  for frozen. A working agent can be silent a long while (one long tool call, a subagent writing to its own conversation, a
+ *  long Codex command), so the bound is long: a frozen status must end some time, and at this size no machine's clock matters. */
+export const STATUS_QUIET_MAX_MS = 6 * 60 * 60_000;
+
 /** Whether a restart, switch or reset-credit command of account recovery that names `conv` is on its way: waiting for its
  *  machine and not yet expired, or run without error a moment ago (the machine sends its continue after it ran). A failed or
  *  expired one is not: the banner still standing then means nobody took the run. */
@@ -548,14 +553,14 @@ export async function continuedByOther(ctx: TaskCtx, task: Pick<Doc<"agent_tasks
 
 /** What the run's agent is doing now, while its machine still beats for it: "works" on an active status, "asks" on a permission
  *  prompt only a person can answer. Neither ends with the cap, and a run that is neither (idle, stopped, a machine gone quiet) may.
- *  The status is read as the inbox reads it (trustedAgentStatus): one the conversation has been quiet behind for an hour is a
- *  status that froze, not a run at work. A daemon that beats writes a working agent's status again every flush, and a frozen one
- *  just the same, so only the conversation's own activity (its tool calls and replies syncing) tells the two apart. */
+ *  An active status whose conversation has been quiet for STATUS_QUIET_MAX_MS is a status that froze: a daemon that beats writes a
+ *  working agent's status again every flush, and a frozen one just the same, so only the conversation's own activity tells the two
+ *  apart. */
 async function agentNow(ctx: TaskCtx, conv: Doc<"conversations">, now: number): Promise<"works" | "asks" | undefined> {
   const m = await ctx.db.query("managed_sessions").withIndex("by_session_id", (q: any) => q.eq("session_id", conv.session_id)).first();
   if (!m || now - (m.last_heartbeat ?? 0) > HEARTBEAT_ALIVE_MS) return undefined;
-  const status = trustedAgentStatus(m.agent_status, conv.updated_at, now, true);
-  return status === "permission_blocked" ? "asks" : ACTIVE_AGENT_STATUSES.has(status ?? "") ? "works" : undefined;
+  if (m.agent_status === "permission_blocked") return "asks";
+  return ACTIVE_AGENT_STATUSES.has(m.agent_status ?? "") && now - conv.updated_at < STATUS_QUIET_MAX_MS ? "works" : undefined;
 }
 
 /** What a trigger parked at a usage limit does when it is due, read off the run's own conversation. Nothing of recovery's is

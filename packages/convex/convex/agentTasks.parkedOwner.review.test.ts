@@ -244,3 +244,38 @@ describe.each(kinds)("%s: Run now beside a run that went on and still works", (k
     expect(await report(p)).toBe(false); // the row no longer names the old run
   });
 });
+
+describe.each(kinds)("%s: a run that went on without the trigger is not folded away by the next firing's run", (kind) => {
+  const recurring = { schedule_type: "recurring", interval_ms: 86_400_000 };
+  const oldRunAfterLink = async (p: any, summary?: string) => {
+    expect(await claim(p.w, p.id)).not.toBeNull();
+    if (summary) await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { last_run_summary: summary, last_run_failed: false }));
+    const fresh = "019e0000-aaaa-bbbb-cccc-00000000ffff";
+    await p.w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: p.w.ids.user, agent_type: "claude_code", session_id: fresh, status: "active", started_at: Date.now(), updated_at: Date.now(), message_count: 1 }));
+    await p.w.t.mutation(api.agentTasks.linkRunConversation, { api_token: TOKEN, task_id: p.id, run_session_uuid: fresh });
+    return p.w.t.run((ctx: any) => ctx.db.get(p.conv));
+  };
+
+  test("after Run now, though a look has already set last_run_failed to false", async () => {
+    const p = await parked(kind, { mode: "off", task: recurring });
+    await wentOn(p, "working", Date.now() - 1000, "other", 1000);
+    expect(await claim(p.w, p.id)).toBeNull(); // a wait look: last_run_failed is false now
+    await p.w.t.mutation(api.agentTasks.runTaskNow, { api_token: TOKEN, task_id: p.id });
+    expect((await oldRunAfterLink(p)).inbox_stashed_at).toBeUndefined();
+  });
+
+  test("after the trigger ended the firing without a report", async () => {
+    const p = await parked(kind, { mode: "off", task: recurring });
+    await wentOn(p, "stopped", Date.now() - 4 * 60_000, "other", 4 * 60_000);
+    expect(await claim(p.w, p.id)).toBeNull();
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", last_run_summary: RUN_WENT_ON_WITHOUT_REPORT });
+    expect((await oldRunAfterLink(p)).inbox_stashed_at).toBeUndefined();
+  });
+
+  test("an ordinary finished run is still folded", async () => {
+    const p = await parked(kind, { mode: "off", task: recurring });
+    await wentOn(p, "stopped", Date.now() - 4 * 60_000, "other", 4 * 60_000);
+    await claim(p.w, p.id);
+    expect((await oldRunAfterLink(p, "all done")).inbox_stashed_at).toBeDefined();
+  });
+});
