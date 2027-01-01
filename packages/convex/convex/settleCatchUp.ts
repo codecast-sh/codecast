@@ -38,8 +38,11 @@ async function judge(ctx: MutationCtx, rows: Doc<"conversations">[], age: number
   let n = 0;
   for (const row of rows) {
     // A wake stamped under an older rule holds until something it rests on is
-    // written again, which for a long sleep is never (jx7975r).
-    const stamped = !!row.parked_wake_kind && row.parked_wake_kind !== "none";
+    // written again, which for a long sleep is never (jx7975r). Nor is a wake
+    // seen that stood before its rule did, so a session that says it waits is
+    // read too (jx7ehwv7, over its own card).
+    const waits = row.thread_state_status === "dormant" || row.settle_verdict === "machine_wait";
+    const stamped = waits || (!!row.parked_wake_kind && row.parked_wake_kind !== "none");
     if (stamped) await restampParkedWake(ctx, row._id);
     const conv = (stamped && (await ctx.db.get(row._id))) || row;
     const episode = conv.hand_wake_notified_key;

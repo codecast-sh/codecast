@@ -177,3 +177,21 @@ test("a wake stamped under an older rule is stamped again, so the ask it hid sur
   // The person put this one away themselves.
   expect(await kind(ids.setAside)).toBe("priority");
 });
+
+test("a card asked before cards counted as a wake is found at the next look, so its asker rests", async () => {
+  const t = convexTest(schema, allModules);
+  const now = Date.now();
+  const at = now - 24 * HOUR - 60_000;
+  const ids = await t.run(async (ctx) => {
+    const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
+    const add = (name: string) => ctx.db.insert("conversations", { user_id, agent_type: "claude_code", session_id: name, started_at: at, updated_at: at, message_count: 3, is_private: true, status: "active", thread_state_status: "dormant", thread_state: "Waiting on the card", thread_state_at: at, parked_wake_kind: "none" } as any);
+    const asked = await add("asked");
+    await ctx.db.insert("session_decisions", { conversation_id: asked, user_id, question: "Ship it?", options: [], status: "pending", blocking: true, created_at: at } as any);
+    await ctx.db.patch(asked, { parked_wake_kind: "none" } as any);
+    return { asked, bare: await add("bare") };
+  });
+  await t.mutation(internal.settleCatchUp.run, { now });
+  const kind = (id: any) => t.run(async (ctx) => ((await ctx.db.get(id)) as any).parked_wake_kind);
+  expect(await kind(ids.asked)).toBe("wait");
+  expect(await kind(ids.bare)).toBe("none");
+});

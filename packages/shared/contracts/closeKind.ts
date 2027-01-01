@@ -7,7 +7,7 @@
 // (a trigger, a park, another session's message) run it out of sight until it
 // pins blocked, or done when it is an ordinary session (closedSession).
 import { closeReturnsOnDone, type InFlightReason } from "./closedSession";
-import { rowParkedWakeLive } from "./inboxPlacement";
+import { parkKindOf, rowParkedWakeLive } from "./inboxPlacement";
 
 /** A member of its nested group in flight: "nested_awaiting" when one waits
  *  on the person (a question or permission prompt), "nested" otherwise. */
@@ -66,7 +66,7 @@ export function closeFactsFrom(row: CloseFactsRow, g: GatheredCloseFacts, now: n
     returnsOnDone: closeReturnsOnDone(row),
     // The row says a trigger is armed before the roster or the scan has seen it.
     triggers: Math.max(g.armedTriggers, (row.armed_trigger_kind ?? "none") !== "none" ? 1 : 0),
-    parkedWake: parked ? (row.parked_wake_kind === "priority_rest" ? "priority" : (row.parked_wake_kind as CloseFacts["parkedWake"])) : null,
+    parkedWake: parked ? (parkKindOf(row.parked_wake_kind) as CloseFacts["parkedWake"]) : null,
     waitingOnRun: g.runLive && !g.inProcessRun,
     takesDown: g.takesDown,
   };

@@ -227,7 +227,7 @@ function parkedReason(f: TriageFacts): TriageReason {
   if (f.triggerKind === "standing") return "trigger";
   if (f.parkedWakeKind === "blocker") return "blocker";
   if (f.parkedWakeKind === "run") return "run";
-  if (f.parkedWakeKind === "worker") return "held_worker";
+  if (f.parkedWakeKind === "worker" || f.parkedWakeKind === "worker_rest") return "held_worker";
   if (f.parkedWakeKind === "wait") return f.pr && OPEN_PR.has(f.pr.state.toLowerCase()) ? "pr_checks" : "waiting";
   if ((f.openTasks ?? 0) > 0) return "background";
   if (f.triggerKind === "once") return "follow_up";
