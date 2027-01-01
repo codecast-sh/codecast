@@ -4,12 +4,12 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api } from "./_generated/api";
 import { OLD_DAEMON_PIN_ERROR } from "@codecast/shared/contracts/triggerAgent";
 import { insertTask } from "./lib/triggerInsert";
-import { T0, TOKEN, pinWorld, taskOf } from "./pinWorld.testkit";
+import { T0, TOKEN, atLimit, pinWorld, taskOf } from "./pinWorld.testkit";
 
 setDefaultTimeout(60_000);
 
 const PARKED = "11111111-2222-3333-4444-555555555555";
-const run = { session_id: PARKED, cc_account: "work", cc_pin_fixed: true, cc_account_auto: false };
+const run = { session_id: PARKED, cc_account: "work", cc_pin_fixed: true, cc_account_auto: false, ...atLimit };
 const claim = (w: any, id: any, extra: Record<string, unknown> = {}, daemon = "d1") => w.t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: id, daemon_id: daemon, ...extra });
 const parkedTask = (w: any, extra: Record<string, unknown> = {}) =>
   w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { parked_run_session_uuid: PARKED, ...extra })));
@@ -65,7 +65,7 @@ describe("a daemon older than the pins", () => {
   });
 
   test("resumes a run a person moved off the pin on the account that run holds, and an older daemon, which cannot launch on it, is refused", async () => {
-    const w = await pinWorld([{ session_id: PARKED, cc_account: "spare", cc_account_auto: false }]);
+    const w = await pinWorld([{ session_id: PARKED, cc_account: "spare", cc_account_auto: false, ...atLimit }]);
     const id = await parkedTask(w, { cc_account: "work" });
     expect(await claim(w, id, { run_pins: true })).toMatchObject({ parked_run_session_uuid: PARKED, cc_account: "spare" });
     // It would otherwise resume on the machine's login, which is not where the person put it.

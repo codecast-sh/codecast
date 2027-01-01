@@ -54,6 +54,9 @@ export const fixedParked = {
   pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: T0 - 60_000,
 };
 
+/** A run's conversation as a limit left it: the banner stands (the trigger takes such a run at its claim). */
+export const atLimit = { pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: T0 - 60_000 };
+
 export const taskOf = (user: any, o: Record<string, unknown> = {}) => ({
   user_id: user, short_id: "tr-1", title: "n", prompt: "r", schedule_type: "once", status: "scheduled", run_at: T0 - 1000,
   run_count: 0, retry_count: 0, max_retries: 3, mode: "apply", created_at: 1, agent_type: "claude", max_runtime_ms: 600000, ...o,

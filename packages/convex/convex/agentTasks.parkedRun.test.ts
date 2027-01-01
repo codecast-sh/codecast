@@ -2,7 +2,7 @@
 // alive, the run resumes under the pin it started with, and a person moving it off that pin does so only when it moves.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api } from "./_generated/api";
-import { T0, TOKEN, fixedParked, pinWorld, profile, taskOf } from "./pinWorld.testkit";
+import { T0, TOKEN, atLimit, fixedParked, pinWorld, profile, taskOf } from "./pinWorld.testkit";
 
 setDefaultTimeout(60_000);
 
@@ -64,7 +64,7 @@ describe("the parked session when the last retry is spent", () => {
 });
 
 describe("the parked run the owner has not changed", () => {
-  const run = { session_id: PARKED, cc_account: "work", cc_pin_fixed: true, cc_account_auto: false };
+  const run = { session_id: PARKED, cc_account: "work", cc_pin_fixed: true, cc_account_auto: false, ...atLimit };
   const pins = (r: any) => ({ account: r.cc_account, profile: r.claude_profile });
 
   test("resumes on the pin it started with, which is the trigger's", async () => {
@@ -75,7 +75,7 @@ describe("the parked run the owner has not changed", () => {
   });
 
   test("resumes a run that began unpinned while the trigger is unpinned, and the trigger's when its conversation has not synced", async () => {
-    const w = await pinWorld([{ session_id: PARKED }]);
+    const w = await pinWorld([{ session_id: PARKED, ...atLimit }]);
     expect((await claim(w, await parkedTask(w, { cc_account: undefined }))).parked_run_session_uuid).toBe(PARKED);
     const unsynced = await pinWorld([]);
     const claimed = await claim(unsynced, await parkedTask(unsynced, { cc_account: "work" }));
@@ -84,7 +84,7 @@ describe("the parked run the owner has not changed", () => {
   });
 
   test("resumes a run a person moved off the pin by hand, on the account they chose and not the trigger's", async () => {
-    const w = await pinWorld([{ session_id: PARKED, cc_account: "spare", cc_account_auto: false }]);
+    const w = await pinWorld([{ session_id: PARKED, cc_account: "spare", cc_account_auto: false, ...atLimit }]);
     const claimed = await claim(w, await parkedTask(w, { cc_account: "work" }));
     expect(claimed.parked_run_session_uuid).toBe(PARKED);
     expect(pins(claimed)).toEqual({ account: "spare", profile: undefined });
@@ -94,7 +94,7 @@ describe("the parked run the owner has not changed", () => {
 // The owner's change wins (PR review 6461094345): a parked session is dropped, and the run starts fresh on what the
 // trigger says now, rather than resuming under a pin the trigger no longer holds or never running at all.
 describe("the parked run the owner has changed", () => {
-  const run = { session_id: PARKED, cc_account: "work", cc_pin_fixed: true, cc_account_auto: false };
+  const run = { session_id: PARKED, cc_account: "work", cc_pin_fixed: true, cc_account_auto: false, ...atLimit };
 
   test("is dropped when the pin moved to another account, and the run starts on the new one", async () => {
     const w = await pinWorld([run]);
@@ -115,7 +115,7 @@ describe("the parked run the owner has changed", () => {
   });
 
   test("is dropped when the trigger now runs another client, though the run was unpinned and so is the trigger", async () => {
-    const w = await pinWorld([{ session_id: PARKED }]);
+    const w = await pinWorld([{ session_id: PARKED, ...atLimit }]);
     const claimed = await claim(w, await parkedTask(w, { agent_type: "codex", cc_account: undefined }));
     expect(claimed.agent_type).toBe("codex");
     expect(claimed.parked_run_session_uuid).toBeUndefined();
@@ -131,7 +131,7 @@ describe("the parked run the owner has changed", () => {
   });
 
   test("is dropped when the trigger was pinned after the run began unpinned", async () => {
-    const w = await pinWorld([{ session_id: PARKED }]);
+    const w = await pinWorld([{ session_id: PARKED, ...atLimit }]);
     const claimed = await claim(w, await parkedTask(w, { cc_account: "added-later" }));
     expect(claimed).toMatchObject({ cc_account: "added-later" });
     expect(claimed.parked_run_session_uuid).toBeUndefined();
