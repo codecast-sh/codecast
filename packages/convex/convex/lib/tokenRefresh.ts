@@ -211,17 +211,28 @@ async function refreshOnce(deps: RefreshDeps): Promise<RefreshResult> {
     const token = row.access_token_enc ? await deps.decrypt(row.access_token_enc, "access_token_enc") : null;
     return token ? { ok: true, token, expires_at: row.access_expires_at } : undecryptable;
   };
+  /** The token `row` holds when it is another than `seen` held, else null. The
+   *  tokens are compared, never the ciphertexts: replacing a secret
+   *  (connectionKeyRotation) encrypts the same token again. */
+  const newTokenIn = async (row: RefreshRow, seen: RefreshRow): Promise<RefreshResult | null> => {
+    if (!row.access_token_enc || row.access_token_enc === seen.access_token_enc) return null;
+    const now = await tokenOf(row);
+    const before = seen.access_token_enc ? await deps.decrypt(seen.access_token_enc, "access_token_enc") : null;
+    return now.ok && now.token === before ? null : now;
+  };
   /** Wait for another claimant's write. Resolves with the new credentials,
-   *  or null once the lease lapsed with nothing written. */
-  const waitForOther = async (seenEnc: string): Promise<RefreshResult | null> => {
+   *  or null when there is no new token to use: the lease lapsed with nothing
+   *  written, or the row changed without one. */
+  const waitForOther = async (seen: RefreshRow): Promise<RefreshResult | null> => {
     const deadline = Date.now() + REFRESH_WAIT_MS;
     while (Date.now() < deadline) {
       const row = await deps.read();
       if (!row) return noConnection;
-      // The credentials changed: a claimant wrote a pair (use it), or a
-      // reconnect replaced the grant without caching a token yet (nothing
-      // landed to use; the caller refreshes on the new grant).
-      if (stampOf(row) !== seenEnc) return row.access_token_enc ? await tokenOf(row) : null;
+      // The credentials changed: a claimant wrote a pair (use it), a reconnect
+      // replaced the grant without caching a token yet, or the same token was
+      // encrypted again (nothing landed to use; the caller refreshes on what
+      // the row holds now).
+      if (stampOf(row) !== stampOf(seen)) return await newTokenIn(row, seen);
       if (typeof row.refresh_lease_until !== "number" || row.refresh_lease_until <= Date.now()) return null;
       await new Promise((r) => setTimeout(r, REFRESH_POLL_MS));
     }
@@ -239,12 +250,12 @@ async function refreshOnce(deps: RefreshDeps): Promise<RefreshResult> {
     const claim = await deps.claim(row._id, stampOf(row), Date.now());
     if (claim.ok) { lease = claim.lease; break; }
     if (claim.reason === "gone") return noConnection;
-    const landed = await waitForOther(stampOf(row));
+    const landed = await waitForOther(row);
     if (landed) return landed;
     const again = await deps.read();
     if (!again) return noConnection;
     row = again;
-    if (!needsRefresh(row, Date.now())) return await tokenOf(row);
+    if (!deps.force && !needsRefresh(row, Date.now())) return await tokenOf(row);
   }
   if (!lease) return { ok: false, error: `${deps.provider} refresh is held by another caller; retry`, kind: "held" };
   const mine = row;
@@ -255,7 +266,7 @@ async function refreshOnce(deps: RefreshDeps): Promise<RefreshResult> {
    *  for it; the pair we fetched is never handed out. */
   const deferToOwner = async (reason: WriteResult["reason"]): Promise<RefreshResult> => {
     if (reason === "gone") return noConnection;
-    const landed = await waitForOther(stamp);
+    const landed = await waitForOther(mine);
     if (landed) return landed;
     // Nobody is refreshing and the row holds a refresh token but no cached
     // access token (a reconnect just replaced the grant): refresh once more
