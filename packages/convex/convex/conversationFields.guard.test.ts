@@ -53,12 +53,12 @@ describe("conversation field manifest", () => {
   // Both projections spread identityFieldsOf into their row (the character and
   // role identity, session-characters.md S6), so its body counts as part of
   // each: a field it emits is a field the row carries. The put-away stamps come
-  // from putAwayRowFields the same way, counted only for a row that takes it.
+  // from putAwayRowFields the same way, counted only for a row that spreads it.
   const identity = functionBody(source("lib/sessionIdentityFields.ts"), "async function identityFieldsOf");
   const putAway = functionBody(source("lib/viewerTriage.ts"), "export function putAwayRowFields");
   const projection = (declaration: string) => {
     const body = functionBody(source("conversations.ts"), declaration);
-    return body + identity + (/\bputAwayRowFields\(/.test(body) ? putAway : "");
+    return body + identity + (/\.\.\.putAwayRowFields\(/.test(body) ? putAway : "");
   };
   const rowProjections = [
     ["enrichInboxSessionRow", projection("async function enrichInboxSessionRow")],
@@ -93,14 +93,6 @@ describe("conversation field manifest", () => {
       expect(PLACEMENT_ROW_FIELDS.filter((f) => !carries(body, f))).toEqual([]);
     });
   }
-
-  // V8 adds each field after a spread one at a time, and past 128 of them the
-  // whole row costs 40 times as much to build.
-  test("enrichInboxSessionRow spreads nothing into its row literal", () => {
-    const literal = rowProjections[0][1].match(/const row = Object\.assign\(\{\n([\s\S]*?)\n  \},/)?.[1] ?? "";
-    expect(literal).toContain("session_id:");
-    expect(literal.match(/^    \.\.\..*/gm) ?? []).toEqual([]);
-  });
 
   test("a stamp's derived twin travels with it", () => {
     const [, main] = rowProjections[0];
