@@ -73,3 +73,31 @@ test('no report anywhere: no report line and no flag named', async () => {
 test('the empty list reads as before', async () => {
   expect(await ls(['--long'], [])).toContain('No triggers yet.');
 });
+
+// A paused trigger whose run is still going says so, and is found by --status paused and --status running alike.
+const NOW = Date.now();
+const lease = { lease_holder: 'dev-a', lease_expires_at: NOW + 4 * 60_000 };
+const marked = [
+  { _id: 'd'.repeat(32), short_id: 'tr-4', status: 'paused', title: 'Invented four', prompt: 'p4', schedule_type: 'once', ...lease },
+  { _id: 'e'.repeat(32), short_id: 'tr-5', status: 'paused', title: 'Invented five', prompt: 'p5', schedule_type: 'once' },
+  { _id: 'f'.repeat(32), short_id: 'tr-6', status: 'paused', title: 'Invented six', prompt: 'p6', schedule_type: 'once', lease_holder: 'dev-a', lease_expires_at: NOW - 60_000 },
+  { _id: '1'.repeat(32), short_id: 'tr-7', status: 'running', title: 'Invented seven', prompt: 'p7', schedule_type: 'once', ...lease },
+  { _id: '2'.repeat(32), short_id: 'tr-8', status: 'scheduled', title: 'Invented eight', prompt: 'p8', schedule_type: 'once' },
+];
+const wordOf = (out: string, id: string) => out.split('\n').find((l) => l.includes(id))?.trim().split(/\s{2,}/)[1];
+
+test('ls says "paused, running" for a paused trigger with a run going, and nothing else changes', async () => {
+  const out = await ls([], marked);
+  expect(['tr-4', 'tr-5', 'tr-6', 'tr-7', 'tr-8'].map((id) => wordOf(out, id))).toEqual(['paused, running', 'paused', 'paused', 'running', 'scheduled']); // a lapsed lease is no run
+});
+
+test('--status paused and --status running both find it, and running finds the running one too', async () => {
+  const ids = (out: string) => [...out.matchAll(/tr-\d/g)].map((m) => m[0]);
+  expect(ids(await ls(['--status', 'paused'], marked))).toEqual(['tr-4', 'tr-5', 'tr-6']);
+  expect(ids(await ls(['--status', 'running'], marked))).toEqual(['tr-4', 'tr-7']);
+});
+
+test('--json stays the row as it is, with the lease an agent reads', async () => {
+  const out = JSON.parse(await ls(['--json'], marked));
+  expect(out[0]).toMatchObject({ short_id: 'tr-4', status: 'paused', lease_holder: 'dev-a', lease_expires_at: NOW + 4 * 60_000 });
+});

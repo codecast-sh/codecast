@@ -73,3 +73,10 @@ test('log --json leaves the text out unless --report asks for it', async () => {
   expect(plain.last_run_report).toEqual({ length: REPORT.length, at: AT });
   expect(JSON.parse(await run('log', ['--json', '--report'], {})).last_run_summary).toBe(REPORT);
 });
+
+test('show says "paused, running" for a paused trigger whose run is still going, and plain paused once its lease has lapsed', async () => {
+  const first = (out: string) => out.split('\n')[0];
+  expect(first(await show([], { status: 'paused', lease_holder: 'dev-a', lease_expires_at: Date.now() + 4 * 60_000 }))).toContain('tr-7  paused, running  Invented check');
+  expect(first(await show([], { status: 'paused', lease_holder: 'dev-a', lease_expires_at: Date.now() - 60_000 }))).toContain('tr-7  paused  Invented check');
+  expect(first(await show([], { status: 'paused' }))).toContain('tr-7  paused  Invented check');
+});
