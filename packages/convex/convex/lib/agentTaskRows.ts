@@ -309,7 +309,7 @@ export function olderRunReport(task: Pick<Doc<"agent_tasks">, "let_go_runs" | "s
 }
 
 /** What the end of a parked run takes from the row, and what it leaves: the parked thread and the block's mark go, and the run is
- *  one the trigger let go. A stop ends the firing too, wherever it lands, or a firing that comes after it would put its frame into
+ *  one the trigger let go. A stop in the middle of the run ends the firing too, or a firing that comes after it would put its frame into
  *  the run the person stopped, and that run's late report or an older switch's continue would land beside the new one. A pause
  *  does not end one (the run's thread may go on, and the next claim looks at it before it sends anything). */
 export function givenUpPark(task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "parked_run_at" | "last_run_session_uuid" | "let_go_runs">): { parked_run_session_uuid?: undefined; parked_run_at?: undefined; let_go_runs?: Doc<"agent_tasks">["let_go_runs"] } {

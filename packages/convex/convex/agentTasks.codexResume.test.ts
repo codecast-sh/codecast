@@ -8,7 +8,8 @@ import { RESUME_TEXT } from "./pendingMessageWrites";
 import { T0, TOKEN } from "./pinWorld.testkit";
 import { applyReactivate, cancelTasksBoundToConversation, reactivateTasksCanceledOnKill, cancelTasksOriginatingFrom } from "./lib/agentTaskRows";
 import { internal } from "./_generated/api";
-import { THREAD, claim, parked, recover, report, resetClock, sends, wentOn } from "./agentTasks.parkedOwner.testkit";
+import { enqueuePendingMessage } from "./pendingMessages";
+import { THREAD, claim, limited, parked, recover, report, resetClock, sends, wentOn } from "./agentTasks.parkedOwner.testkit";
 
 setDefaultTimeout(60_000);
 afterEach(resetClock);
@@ -290,11 +291,61 @@ describe("a stop ends the firing of a Codex profile run, and takes its park", ()
     expect(await lateContinue()).toBeNull();
   });
 
-  test("a cancel while the run waits at its limit takes the park too, whatever the status was", async () => {
+  const startAgain = [["reactivate", (p: any) => p.w.t.run(async (ctx: any) => applyReactivate(ctx, await ctx.db.get(p.id)))], ["Run now", (p: any) => p.w.t.mutation(api.agentTasks.runTaskNow, { api_token: TOKEN, task_id: p.id })]] as const;
+  test.each(startAgain)("a cancel while the run waits at its limit keeps the park, and %s takes up the same thread", async (_name, start) => {
     const p = await parked("codex", { mode: "off", conv: { codex_profile: "work" }, task: recurring });
-    expect(await parkOf(p)).not.toEqual([undefined, undefined]);
+    const park = await parkOf(p);
     await p.w.t.mutation(api.agentTasks.cancelTask, { api_token: TOKEN, task_id: p.id });
-    expect(await parkOf(p)).toEqual([undefined, undefined]);
+    expect(await parkOf(p)).toEqual(park);
+    expect((await p.w.row(p.id)).let_go_runs).toBeUndefined();
+    await start(p);
+    await due(p);
+    expect(await claim(p.w, p.id, resumes)).toMatchObject({ parked_run_session_uuid: THREAD });
+  });
+
+  describe.each(["claude", "codex", "profile"])("%s: a trigger stopped while its run waits at the limit, and started again", (kind) => {
+    const waits = (mode: string) => kind === "profile" ? parked("codex", { mode, conv: { codex_profile: "work" }, task: recurring }) : parked(kind as any, { mode, task: { ...recurring, codex_profile: undefined } });
+    const continueOf = (p: any, fields: Record<string, unknown> = {}) => p.w.t.run(async (ctx: any) => {
+      const id = await enqueuePendingMessage(ctx, await ctx.db.get(p.conv), p.w.ids.user, { content: RESUME_TEXT, client_id: `continue-blocked-${p.conv}` });
+      await ctx.db.patch(id, fields);
+      return id;
+    });
+    const open = async (p: any) => (await sends(p.w)).filter((m: any) => m.status === "pending" || m.status === "injected");
+
+    test.each(startAgain)("%s: recovery's continue never runs beside the new firing, queued before the stop or after it", async (_name, start) => {
+      for (const queued of ["before", "after"]) {
+        const p = await waits("resume");
+        if (queued === "before") await continueOf(p);
+        await p.w.t.mutation(api.agentTasks.cancelTask, { api_token: TOKEN, task_id: p.id });
+        if (queued === "after") await recover(p.w);
+        await start(p);
+        await due(p);
+        expect(await claim(p.w, p.id, resumes)).not.toBeNull();
+        await recover(p.w);
+        expect(await open(p)).toEqual([]);
+      }
+    });
+
+    test.each(startAgain)("%s: waits for a continue a machine picked up right before the stop", async (_name, start) => {
+      const p = await waits("off");
+      const id = await continueOf(p, { claimed_at: Date.now() - 1000, retry_count: 1 });
+      await p.w.t.mutation(api.agentTasks.cancelTask, { api_token: TOKEN, task_id: p.id });
+      await start(p);
+      await due(p);
+      expect(await claim(p.w, p.id, resumes)).toBeNull();
+      expect((await p.w.row(id)).status).toBe("pending");
+    });
+  });
+
+  test("a cancel in the middle of a run that met its limit again leaves recovery nothing to continue beside the next firing", async () => {
+    const p = await parked("claude", { mode: "resume", task: { ...recurring, codex_profile: undefined } });
+    await claim(p.w, p.id);
+    await beat(p.w, p.id);
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.conv, { ...limited, pending_api_error_at: Date.now() - 60_000 }));
+    await p.w.t.mutation(api.agentTasks.cancelTask, { api_token: TOKEN, task_id: p.id });
+    await recover(p.w);
+    expect(await sends(p.w)).toEqual([]);
+    expect(await p.w.row(p.conv)).toMatchObject({ pending_api_error: false });
   });
 
   test("a failure reported after the stop does not bring the park or the firing back", async () => {

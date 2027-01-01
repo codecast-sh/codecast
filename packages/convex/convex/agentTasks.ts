@@ -167,7 +167,9 @@ export async function applyRunNow(ctx: TaskCtx, task: Doc<"agent_tasks">, focus?
 
 export async function applyCancel(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   // One a stop had already taken loses that mark, so bringing the session back leaves it cancelled.
-  await patchTask(ctx, task, { status: "completed", canceled_on_kill_at: undefined, canceled_on_kill_from: undefined, ...givenUpPark(task) });
+  const midRun = task.status === "running"; // a run that waits at its limit keeps its park, as through a kill: started again, the trigger looks at that run first and never starts another beside it
+  await patchTask(ctx, task, { status: "completed", canceled_on_kill_at: undefined, canceled_on_kill_from: undefined, ...(midRun ? givenUpPark(task) : {}) });
+  if (midRun) await releaseReplacedRun(ctx, task);
   return true;
 }
 
