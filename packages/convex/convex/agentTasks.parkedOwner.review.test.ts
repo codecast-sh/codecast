@@ -1,14 +1,15 @@
 // The maintainer's review of a trigger parked at a usage limit: a run that went on and ended with no report is not a finished
 // run, a machine's clock is compared with the machine's, the two late continues, and a row that says one thing while it waits.
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api, internal } from "./_generated/api";
 import { RESUME_TEXT } from "./pendingMessageWrites";
 import { H, T0, TOKEN } from "./pinWorld.testkit";
-import { CONTINUED_BY_RECOVERY, parkedRunLook } from "./lib/roleRouteUp";
+import { RUN_WENT_ON_WITHOUT_REPORT, parkedRunLook } from "./lib/roleRouteUp";
 import { listBlockedConversations } from "./lib/recoveryParks";
-import { THREAD, claim, limitAgain, limited, parked, wentOn, kinds } from "./agentTasks.parkedOwner.testkit";
+import { resetClock, THREAD, claim, limitAgain, limited, parked, wentOn, kinds } from "./agentTasks.parkedOwner.testkit";
 
 setDefaultTimeout(60_000);
+afterEach(resetClock);
 
 const creatorHears = (p: any) => p.w.t.run(async (ctx: any) => (await ctx.db.query("pending_messages").collect()).filter((m: any) => String(m.conversation_id) === String(p.owner)));
 const bell = (p: any) => p.w.t.run(async (ctx: any) => (await ctx.db.query("notifications").collect()).filter((n: any) => n.entity_id === String(p.id)));
@@ -19,8 +20,8 @@ describe.each(kinds)("%s: a run that went on and ended without a report is not a
     await wentOn(p, "idle", Date.now() - 6 * 60_000); // "what did you find so far? don't do anything yet", and the answer
     expect(await claim(p.w, p.id)).toBeNull();
     const row = await p.w.row(p.id);
-    expect(row).toMatchObject({ status: "completed", last_run_summary: CONTINUED_BY_RECOVERY, last_run_failed: false });
-    expect(CONTINUED_BY_RECOVERY).toContain("without a report");
+    expect(row).toMatchObject({ status: "completed", last_run_summary: RUN_WENT_ON_WITHOUT_REPORT, last_run_failed: false });
+    expect(RUN_WENT_ON_WITHOUT_REPORT).toContain("without a report");
     const told = await creatorHears(p);
     expect(told).toHaveLength(1);
     expect(told[0].content).toContain("ended without reporting");
@@ -28,15 +29,15 @@ describe.each(kinds)("%s: a run that went on and ended without a report is not a
 
   test("a run that dies a minute later ends the same way", async () => {
     const p = await parked(kind, { mode: "off" });
-    await wentOn(p, "stopped");
+    await wentOn(p, "stopped", Date.now() - 4 * 60_000);
     expect(await claim(p.w, p.id)).toBeNull();
-    expect(await p.w.row(p.id)).toMatchObject({ status: "completed", last_run_summary: CONTINUED_BY_RECOVERY });
+    expect(await p.w.row(p.id)).toMatchObject({ status: "completed", last_run_summary: RUN_WENT_ON_WITHOUT_REPORT });
     expect((await creatorHears(p))[0].content).toContain("ended without reporting");
   });
 
   test("a trigger with no creator tells the person instead", async () => {
     const p = await parked(kind, { mode: "off", task: { created_by_conversation_id: undefined, wake_creator: undefined } });
-    await wentOn(p, "stopped");
+    await wentOn(p, "stopped", Date.now() - 4 * 60_000);
     expect(await claim(p.w, p.id)).toBeNull();
     expect(await creatorHears(p)).toEqual([]);
     const notes = await bell(p);
@@ -108,7 +109,7 @@ describe("claude: a machine's clock that is off drops no run", () => {
 
   test("a frame that another task wrote is not this trigger's own", async () => {
     const p = await parked(kind, { mode: "off", task: { max_runtime_ms: 5 * 60_000 } });
-    await p.w.t.run((ctx: any) => ctx.db.insert("messages", { conversation_id: p.conv, role: "user", timestamp: Date.now() - 8 * 60_000, content: `<scheduled-task title="n" task-id="another-task">\nr\n</scheduled-task>` }));
+    await p.w.t.run((ctx: any) => ctx.db.insert("messages", { conversation_id: p.conv, role: "user", timestamp: Date.now() - 8 * 60_000, nav_prompt: true, content: `<scheduled-task title="n" task-id="another-task">\nr\n</scheduled-task>` }));
     await wentOn(p, "idle", Date.now() - 7 * 60_000, "tool");
     expect(await claim(p.w, p.id)).toBeNull();
     expect((await p.w.row(p.id)).status).toBe("completed");

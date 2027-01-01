@@ -2,7 +2,7 @@
 // written trigger run (a role's event, a project's source). A leaf apart from
 // agentTasks.ts, so the needs-input path (notifications, idleSummary, owner
 // waits) does not load the whole trigger module.
-import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, HEARTBEAT_ALIVE_MS, isRecoveryContinueClientId, isToolResultCarrier, triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, HEARTBEAT_ALIVE_MS, isLocalCommandLine, isMachineDeliveredMessage, isRecoveryContinueClientId, isScheduledTaskMessage, isToolResultCarrier, triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
 import { BLOCKED_FLAG_CLEAR, isBlockedConversation } from "../ccAccountsShared";
 import { withoutKeptNote } from "./blockedWorkers";
 import { type TaskCtx, messagesForFiring, patchTask, nextRecurringSlot, eventBatchAfterFiring, offCadence } from "./agentTaskRows";
@@ -469,7 +469,7 @@ export async function releaseReplacedRun(ctx: TaskCtx, task: Pick<Doc<"agent_tas
 
 /** The summary of a firing that ended because its run went on in its own session and ended without reporting (parkedRunLook). It
  *  says the report is missing, and a report that comes later is that run's and is counted once (completeTaskRun). */
-export const CONTINUED_BY_RECOVERY = "Ended without a report: the run went on in its own session after a usage limit";
+export const RUN_WENT_ON_WITHOUT_REPORT = "Ended without a report: the run went on in its own session after a usage limit";
 
 /** How soon a trigger looks again at a parked run that something else is working on. */
 export const LOOK_AGAIN_MS = 3 * 60_000;
@@ -523,24 +523,37 @@ export async function parkedConversation(ctx: TaskCtx, task: Pick<Doc<"agent_tas
 /** How many rows after the block continuedByOther reads. Past that it says no, which the look turns into "take", never into an end. */
 const LOOK_ROWS = 200;
 
-/** Whether somebody else continued the parked run: a user message after the block that is neither a tool result nor the
- *  trigger's own frame (`<scheduled-task ... task-id="<this task>">`). Every time in it is the machine's (the block, the
- *  messages), so no clock of the server's is compared with them: the trigger's own frame, however late it syncs and whatever the
- *  clocks say, is never another's continue. `last_user_message_at` is the cheap first check, then the few rows after the block
- *  are read by the index, oldest first, which is where a continue stands. A run with more than LOOK_ROWS rows after its block
- *  and none of them foreign is said not to have been continued by another: a second frame into it, not a lost run. */
-export async function continuedByOther(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">, "_id" | "parked_run_at">, conv: Pick<Doc<"conversations">, "_id" | "last_user_message_at">): Promise<boolean> {
+/** Whether somebody else continued the parked run, and when the newest such message reached the server (its `_creationTime`:
+ *  the server's own clock, so the cap and the restart window count server against server however the machine's clock stands;
+ *  a message that syncs late costs a wait only). Undefined: nobody did. A message counts when a person or codecast sent it
+ *  (recovery's continue, one from the app, one typed in the terminal): not a tool result, not a row the harness writes on its
+ *  own ("[Request interrupted by user]", a compaction summary, a task notification, local command output, a system reminder),
+ *  not a message another agent delivered, and not this task's own frame (`<scheduled-task ... task-id="<this task>">`), which
+ *  belongs to the run the trigger resumed. The block and the messages are the machine's, so `last_user_message_at` against the
+ *  block is the cheap first check, then the prompts after the block are read by the nav_prompt index (the flag every row a
+ *  person or codecast might have sent carries, none of the tool results and rows the agent writes by itself), newest first.
+ *  A run with more than LOOK_ROWS newer prompts of its own frames and none of them another's is said not to have been
+ *  continued by another: a second frame into it, not a lost run. */
+export async function continuedByOther(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">, "_id" | "parked_run_at">, conv: Pick<Doc<"conversations">, "_id" | "last_user_message_at">): Promise<number | undefined> {
   const block = task.parked_run_at;
-  if (block === undefined || (conv.last_user_message_at ?? 0) <= block) return false;
-  const rows: Doc<"messages">[] = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id).gt("timestamp", block)).take(LOOK_ROWS);
+  if (block === undefined || (conv.last_user_message_at ?? 0) <= block) return undefined;
+  const rows: Doc<"messages">[] = await ctx.db.query("messages").withIndex("by_conversation_nav_prompt", (q: any) => q.eq("conversation_id", conv._id).eq("nav_prompt", true).gt("timestamp", block)).order("desc").take(LOOK_ROWS);
   const own = `task-id="${task._id}"`;
-  return rows.some((m) => m.role === "user" && !isToolResultCarrier(m) && !(m.content?.includes("<scheduled-task") && m.content.includes(own)));
+  const sent = (m: Doc<"messages">) => {
+    if (isToolResultCarrier(m) || isLocalCommandLine(m.content)) return false; // the flag already leaves out the rest the agent writes itself
+    const text = m.content ?? "";
+    return !isMachineDeliveredMessage(text) || (isScheduledTaskMessage(text) && !text.includes(own)); // another task's frame is another driver's
+  };
+  const arrived = rows.filter(sent).map((m) => m._creationTime);
+  return arrived.length ? Math.max(...arrived) : undefined;
 }
 
-/** The run's agent works now: an active status its machine still beats for. Past the cap this, not the clock, says a run is not over. */
-async function agentWorks(ctx: TaskCtx, conv: Doc<"conversations">, now: number): Promise<boolean> {
+/** What the run's agent is doing now, while its machine still beats for it: "works" on an active status, "asks" on a permission
+ *  prompt only a person can answer. Neither ends with the cap, and a run that is neither (idle, stopped, a machine gone quiet) may. */
+async function agentNow(ctx: TaskCtx, conv: Doc<"conversations">, now: number): Promise<"works" | "asks" | undefined> {
   const m = await ctx.db.query("managed_sessions").withIndex("by_session_id", (q: any) => q.eq("session_id", conv.session_id)).first();
-  return !!m && ACTIVE_AGENT_STATUSES.has(m.agent_status ?? "") && now - (m.last_heartbeat ?? 0) <= HEARTBEAT_ALIVE_MS;
+  if (!m || now - (m.last_heartbeat ?? 0) > HEARTBEAT_ALIVE_MS) return undefined;
+  return m.agent_status === "permission_blocked" ? "asks" : ACTIVE_AGENT_STATUSES.has(m.agent_status ?? "") ? "works" : undefined;
 }
 
 /** What a trigger parked at a usage limit does when it is due, read off the run's own conversation. Nothing of recovery's is
@@ -558,7 +571,7 @@ async function agentWorks(ctx: TaskCtx, conv: Doc<"conversations">, now: number)
  *     The trigger stays parked and armed and looks again in LOOK_AGAIN_MS, which catches a second limit of that run.
  *   - "ended": somebody else continued the run and its agent then stopped, or sat idle, or its machine stopped beating, past
  *     the trigger's runtime cap, with no block standing. No report came, so the caller ends the firing as any run that exits
- *     without one (its creator hears it, or the person). The cap counts from the conversation's newest user-role message. */
+ *     without one (its creator hears it, or the person). The cap counts from the time the newest message of another's reached the server. */
 export async function parkedRunLook(ctx: TaskCtx, task: Doc<"agent_tasks">, now: number, capMs: number): Promise<"take" | "wait" | "ended"> {
   const conv = await parkedConversation(ctx, task);
   if (!conv) return "take"; // a run whose conversation has not synced yet is the trigger's own
@@ -569,12 +582,17 @@ export async function parkedRunLook(ctx: TaskCtx, task: Doc<"agent_tasks">, now:
   };
   const take = async () => (await messageOnItsWay(ctx, conv, now)) ? again("Parked at a usage limit; a message was just typed into it") : "take" as const;
   if (runIsLimitParked(conv)) return (await recoveryCommandOnItsWay(ctx, conv, now)) ? again("Parked at a usage limit; account recovery is moving it") : take();
-  const last = conv.last_user_message_at ?? 0;
-  if (task.parked_run_at === undefined || last <= task.parked_run_at) return take();
-  if (await agentWorks(ctx, conv, now)) return again(STILL_RUNNING);
-  if (!(await continuedByOther(ctx, task, conv))) return take();
-  if (!(now - last >= capMs || await runAgentStopped(ctx, conv, last))) return again(STILL_RUNNING);
+  if (task.parked_run_at === undefined || (conv.last_user_message_at ?? 0) <= task.parked_run_at) return take();
+  const agent = await agentNow(ctx, conv, now);
+  if (agent) return again(agent === "asks" ? ASKS : WORKS);
+  const arrived = await continuedByOther(ctx, task, conv);
+  if (arrived === undefined) return take();
+  // Server time against server time from here on. The agent's status may still read "stopped" from before, or not yet say it
+  // started, for a moment after a continue: nothing ends inside one look of it, whatever the stop stamp says.
+  const over = now - arrived >= LOOK_AGAIN_MS && (now - arrived >= capMs || await runAgentStopped(ctx, conv, arrived));
+  if (!over) return again(WORKS);
   return isBlockedConversation(conv) ? take() : "ended"; // stopped at another block (sign-in, ...): not a finished run
 }
 
-const STILL_RUNNING = "Continued in its own session after a usage limit, and still running";
+const WORKS = "The run stopped at a usage limit works again in its own session";
+const ASKS = "The run stopped at a usage limit waits for a permission in its own session";

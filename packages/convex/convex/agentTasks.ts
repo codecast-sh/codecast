@@ -43,7 +43,7 @@ import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { LIVE_TRIGGER_STATUSES, liveTasksOf } from "./dormancy";
 import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire, parkedRunDroppedBy } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
-import { parkedConversation, parkedRunLook, releaseReplacedRun, continuedByOther, runAgentStopped, runIsLimitParked, CONTINUED_BY_RECOVERY, firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
+import { parkedConversation, parkedRunLook, releaseReplacedRun, continuedByOther, runAgentStopped, runIsLimitParked, RUN_WENT_ON_WITHOUT_REPORT, firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, DEFAULT_MAX_RUNTIME_MS, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
 import { assertMayRewrite, claimView, CREATE_PIN_ARGS, DAEMON_SAYS_ARGS, dueFor, failureForArmingSession, copiedWithPins, PIN_ARGS, PIN_AND_AGENT_KEYS, PIN_FIELDS, pinPatchOf, pinSnapshotOf, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor, type PinArgs } from "./lib/agentTaskPins";
 import { accessibleConversationId, deleteTaskRow, firingRunConversation, leftoverMark, lostFiringFields, offCadence } from "./lib/agentTaskRows";
@@ -159,7 +159,7 @@ export async function applyRunNow(ctx: TaskCtx, task: Doc<"agent_tasks">, focus?
   // A parked run that went on without the trigger (and is not at a limit again) is not what a press resumes: the press is a new
   // firing. The old run is left to whoever drives it, and counted here, since no look will end its firing.
   const conv = task.parked_run_session_uuid ? await parkedConversation(ctx, task) : null;
-  const left = !!conv && !runIsLimitParked(conv) && await continuedByOther(ctx, task, conv);
+  const left = !!conv && !runIsLimitParked(conv) && (await continuedByOther(ctx, task, conv)) !== undefined;
   await patchTask(ctx, task, { status: "scheduled", ...offCadence(task, Date.now()), requested_run_source: "manual", requested_run_focus: focus, ...(left ? { parked_run_session_uuid: undefined, parked_run_at: undefined, run_count: task.run_count + 1 } : {}) });
   return true;
 }
@@ -986,7 +986,7 @@ export const getDueTasks = query({
 async function endWithoutReport(ctx: TaskCtx, task: Doc<"agent_tasks">, now: number): Promise<void> {
   const conv = await parkedConversation(ctx, task);
   const told = await settleRunConversation(ctx, task, conv, { daemon_id: "reclaim" }, now);
-  await patchTask(ctx, task, { ...completedTaskRunFields(task, now, { summary: CONTINUED_BY_RECOVERY, conversation_id: conv ? String(conv._id) : undefined, run_session_uuid: conv?.session_id }), requested_run_source: undefined });
+  await patchTask(ctx, task, { ...completedTaskRunFields(task, now, { summary: RUN_WENT_ON_WITHOUT_REPORT, conversation_id: conv ? String(conv._id) : undefined, run_session_uuid: conv?.session_id }), requested_run_source: undefined });
   if (!told) await notifyRunAttention(ctx, task, runNoticeConversationId(task, conv), "task_failed", `A run of ${task.short_id ?? task.title} ended without reporting. If the work is done, use its result; if the run died, run the trigger again.`, now);
 }
 
@@ -1266,7 +1266,7 @@ export const completeTaskRun = mutation({
     // The report of a run the trigger saw go on in its own session, after the trigger ended its firing (parkedRunLook): it
     // is the summary of that run, counted once already. While the trigger runs a firing of its own the report is dropped,
     // since it would end that one.
-    const afterContinued = task.last_run_summary === CONTINUED_BY_RECOVERY && !!args.summary && !!args.run_session_uuid && args.run_session_uuid === task.last_run_session_uuid;
+    const afterContinued = task.last_run_summary === RUN_WENT_ON_WITHOUT_REPORT && !!args.summary && !!args.run_session_uuid && args.run_session_uuid === task.last_run_session_uuid;
     if (afterContinued && task.status === "running") return false;
 
     if (

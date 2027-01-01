@@ -1,15 +1,16 @@
 // What counts as proof that a parked run went on, and the ways two drivers could still meet (agentTasks.parkedOwner.test.ts has the
 // look itself).
 
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { api, internal } from "./_generated/api";
 import { listBlockedConversations } from "./lib/recoveryParks";
 import { RESUME_TEXT } from "./pendingMessageWrites";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { H, T0, TOKEN } from "./pinWorld.testkit";
-import { THREAD, limited, claim, waiting, parked, running, wentOn, limitAgain, person, kinds, type Parked } from "./agentTasks.parkedOwner.testkit";
+import { resetClock, THREAD, limited, claim, waiting, parked, running, wentOn, limitAgain, person, kinds, type Parked } from "./agentTasks.parkedOwner.testkit";
 
 setDefaultTimeout(60_000);
+afterEach(resetClock);
 
 describe.each(kinds)("%s: only a message newer than the block is evidence that the run went on", (kind) => {
   for (const [name, task] of [["one-off", {}], ["repeating", { schedule_type: "recurring", interval_ms: H }]] as const) {
@@ -45,7 +46,7 @@ describe.each(kinds)("%s: only a message newer than the block is evidence that t
     await p.w.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: p.id, daemon_id: "d1", summary: "ok" });
     expect((await p.w.row(p.id)).parked_run_at).toBeUndefined();
     const ended = await parked(kind);
-    await wentOn(ended, "stopped");
+    await wentOn(ended, "stopped", Date.now() - 4 * 60_000);
     await claim(ended.w, ended.id);
     expect((await ended.w.row(ended.id)).parked_run_at).toBeUndefined();
   });
@@ -64,7 +65,7 @@ describe.each(kinds)("%s: a run that went on and then stopped at another block",
 
   test("once the agent has stopped it is not a finished run: the trigger takes it", async () => {
     const p = await parked(kind);
-    await wentOn(p, "stopped");
+    await wentOn(p, "stopped", Date.now() - 4 * 60_000);
     await block(p);
     expect(await claim(p.w, p.id)).not.toBeNull();
     expect(await p.w.row(p.id)).toMatchObject({ status: "running", run_count: 0 });
@@ -81,7 +82,7 @@ describe.each(kinds)("%s: a run that went on and then stopped at another block",
 describe("a run recovery owns is not held during the trigger's next slot", () => {
   test("it ended, hit a limit again, and then the trigger claimed its next slot", async () => {
     const p = await parked("claude", { task: { schedule_type: "recurring", interval_ms: H } });
-    await wentOn(p, "stopped");
+    await wentOn(p, "stopped", Date.now() - 4 * 60_000);
     expect(await claim(p.w, p.id)).toBeNull(); // the firing ends as the one run it is
     await limitAgain(p, Date.now() - 1000); // the continued run's own second limit, older than the next claim
     await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { run_at: T0 - 1 }));
@@ -138,8 +139,7 @@ describe("the trigger's own resume is not proof that the run went on", () => {
     await wentOn(p, "working", Date.now() + 2000); // the run goes on: its next user row is after the give-back
     expect(await again(p)).toBeNull();
     expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", parked_run_session_uuid: THREAD, run_count: 0 });
-    await wentOn(p, "stopped", Date.now() + 3000);
-    await p.w.t.run(async (ctx: any) => ctx.db.patch((await ctx.db.query("managed_sessions").first())._id, { agent_status_updated_at: Date.now() + 4000 })); // it stopped after that row
+    await wentOn(p, "stopped", Date.now() + 3000, "other", 4 * 60_000); // its next row reached the server four minutes ago, and it stopped after it
     expect(await again(p)).toBeNull();
     expect(await p.w.row(p.id)).toMatchObject({ status: "completed", run_count: 1 });
   });
@@ -162,7 +162,7 @@ describe.each(kinds)("%s: a message already handed to the agent is not one that 
     await p.w.t.run((ctx: any) => ctx.db.patch(id, { status: "delivered" }));
     await wentOn(p);
     expect(await claim(p.w, p.id)).toBeNull();
-    expect((await p.w.row(p.id)).last_run_summary).toContain("still running");
+    expect((await p.w.row(p.id)).last_run_summary).toContain("works again");
   });
 
   test("so is a person's own message just pasted into the parked session", async () => {
@@ -241,13 +241,18 @@ describe.each(kinds)("%s: a message already handed to the agent is not one that 
 describe.each(kinds)("%s: an old stop is not the end of a run that went on", (kind) => {
   const stampStop = (p: Pick<Parked, "w">, at: number, writeAt?: number) => p.w.t.run(async (ctx: any) => { const m = await ctx.db.query("managed_sessions").first(); await ctx.db.patch(m._id, { agent_status: "stopped", agent_status_updated_at: at, agent_status_write_at: writeAt }); });
 
-  test("a stop older than the message that went on says nothing: the trigger waits, and a newer one ends the firing", async () => {
+  const later = (ms: number) => setSystemTime(new Date(Date.now() + ms));
+
+  test("a stop older than the message that went on says nothing, and none ends the firing before the message is LOOK_AGAIN_MS old", async () => {
     const p = await parked(kind, { mode: "off" });
     await wentOn(p, "working", Date.now() - 1000);
     await stampStop(p, Date.now() - 60_000); // the old process's stop, not yet overwritten by the restarted session's status
     expect(await claim(p.w, p.id)).toBeNull();
     expect((await p.w.row(p.id)).status).toBe("scheduled");
-    await stampStop(p, Date.now());
+    await stampStop(p, Date.now()); // a real stop, but the row reached the server seconds ago: the session may be restarting
+    expect(await claim(p.w, p.id)).toBeNull();
+    expect((await p.w.row(p.id)).status).toBe("scheduled");
+    later(4 * 60_000);
     expect(await claim(p.w, p.id)).toBeNull();
     expect(await p.w.row(p.id)).toMatchObject({ status: "completed", run_count: 1 });
   });
@@ -255,7 +260,8 @@ describe.each(kinds)("%s: an old stop is not the end of a run that went on", (ki
   test("a stop the daemon wrote again keeps its status's time and moves its write time: the newer of the two counts", async () => {
     const p = await parked(kind, { mode: "off" });
     await wentOn(p, "working", Date.now() - 1000);
-    await stampStop(p, Date.now() - 60_000, Date.now());
+    later(4 * 60_000);
+    await stampStop(p, Date.now() - 5 * 60_000, Date.now());
     expect(await claim(p.w, p.id)).toBeNull();
     expect((await p.w.row(p.id)).status).toBe("completed");
   });
@@ -313,7 +319,7 @@ describe("a continue a switch owes that waits in the machine's room queue", () =
   test("an older slot's conversation of a repeating trigger is not the run the trigger took", async () => {
     const p = await parked("claude", { task: { schedule_type: "recurring", interval_ms: H } });
     const command = await switchOf(p);
-    await wentOn(p, "stopped"); // recovery continued it, the firing ended as the one run it is
+    await wentOn(p, "stopped", Date.now() - 4 * 60_000); // recovery continued it, the firing ended as the one run it is
     expect(await claim(p.w, p.id)).toBeNull();
     await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { run_at: T0 - 1 }));
     expect(await claim(p.w, p.id, { daemon_id: "d2" })).not.toBeNull(); // the next slot

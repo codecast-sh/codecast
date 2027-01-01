@@ -4,15 +4,16 @@
 //   2 it no longer stands at one and works: nothing starts, the trigger looks again a few minutes later
 //   3 it no longer stands at one and has stopped, or went on past the cap: the firing ends as the one run it is
 //   4 a command of recovery's is on its way: look again
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api, internal } from "./_generated/api";
 import { pinModelLimitParks } from "./lib/modelLimitPins";
 import { heldByTrigger, listBlockedConversations } from "./lib/recoveryParks";
-import { CONTINUED_BY_RECOVERY, LOOK_AGAIN_MS } from "./lib/roleRouteUp";
+import { RUN_WENT_ON_WITHOUT_REPORT, LOOK_AGAIN_MS } from "./lib/roleRouteUp";
 import { H, T0, TOKEN, profile, taskOf } from "./pinWorld.testkit";
-import { THREAD, codexSpent, claim, recover, sends, waiting, report, due, parked, running, wentOn, limitAgain, commandsOf, patchCommands, person, kinds } from "./agentTasks.parkedOwner.testkit";
+import { resetClock, THREAD, codexSpent, claim, recover, sends, waiting, report, due, parked, running, wentOn, limitAgain, commandsOf, patchCommands, person, kinds } from "./agentTasks.parkedOwner.testkit";
 
 setDefaultTimeout(60_000);
+afterEach(resetClock);
 
 
 describe.each(kinds)("%s: the conversation still stands at the limit, so the trigger takes the run", (kind) => {
@@ -114,7 +115,7 @@ describe.each(kinds)("%s: the run went on without the trigger, and works", (kind
     expect(await claim(p.w, p.id)).toBeNull();
     const row = await p.w.row(p.id);
     expect(row).toMatchObject({ status: "scheduled", parked_run_session_uuid: THREAD, run_count: 0, last_run_conversation_id: p.conv, last_run_failed: false });
-    expect(row.last_run_summary).toContain("still running");
+    expect(row.last_run_summary).toContain("works again");
     expect(row.run_at).toBeGreaterThanOrEqual(before + LOOK_AGAIN_MS);
     expect(row.run_at).toBeLessThan(before + LOOK_AGAIN_MS + 60_000);
     expect(await due(p.w)).toEqual([]); // moving run_at keeps the poll quiet
@@ -172,7 +173,7 @@ describe.each(kinds)("%s: the run went on without the trigger, and works", (kind
     const p = await parked(kind, { task: { max_runtime_ms: 5 * 60_000 } });
     await wentOn(p, "idle", Date.now() - 6 * 60_000);
     expect(await claim(p.w, p.id)).toBeNull();
-    expect(await p.w.row(p.id)).toMatchObject({ status: "completed", run_count: 1, last_run_summary: CONTINUED_BY_RECOVERY });
+    expect(await p.w.row(p.id)).toMatchObject({ status: "completed", run_count: 1, last_run_summary: RUN_WENT_ON_WITHOUT_REPORT });
     expect(await p.w.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: p.id, run_session_uuid: "some-other-run", summary: "not this run's" })).toBe(false); // only the run the trigger saw go on
     expect(await report(p.w, p.id, "ran long")).toBe(true);
     expect(await p.w.row(p.id)).toMatchObject({ status: "completed", run_count: 1, last_run_summary: "ran long" });
@@ -194,7 +195,7 @@ describe.each(kinds)("%s: the run went on without the trigger, and works", (kind
     await wentOn(p, "working", Date.now() - 6 * 60_000);
     await p.w.t.run(async (ctx: any) => { for (const m of await ctx.db.query("managed_sessions").collect()) await ctx.db.patch(m._id, { last_heartbeat: Date.now() - 60 * 60_000 }); });
     expect(await claim(p.w, p.id)).toBeNull();
-    expect(await p.w.row(p.id)).toMatchObject({ status: "completed", run_count: 1, last_run_summary: CONTINUED_BY_RECOVERY });
+    expect(await p.w.row(p.id)).toMatchObject({ status: "completed", run_count: 1, last_run_summary: RUN_WENT_ON_WITHOUT_REPORT });
   });
 
   test("a run inside the cap keeps the trigger waiting", async () => {
@@ -220,7 +221,7 @@ describe.each(kinds)("%s: the run went on without the trigger, and works", (kind
 
   test("run now after the run went on and finished starts a new firing too, with its focus", async () => {
     const p = await parked(kind);
-    await wentOn(p, "stopped");
+    await wentOn(p, "stopped", Date.now() - 4 * 60_000);
     expect(await p.w.t.mutation(api.agentTasks.runTaskNow, { api_token: TOKEN, task_id: p.id, focus: "goal_tree" })).toBe(true);
     const row = await p.w.row(p.id);
     expect(row).toMatchObject({ run_count: 1, requested_run_focus: "goal_tree" });
@@ -245,9 +246,9 @@ describe.each(kinds)("%s: the run went on without the trigger, and works", (kind
       await wentOn(p);
       expect(await p.w.t.mutation(api.agentTasks.resumeTask, { api_token: TOKEN, task_id: p.id })).toBe(true);
       expect(await claim(p.w, p.id)).toBeNull(); // it works: nothing starts
-      await wentOn(p, "stopped");
+      await wentOn(p, "stopped", Date.now() - 4 * 60_000);
       expect(await claim(p.w, p.id)).toBeNull();
-      expect(await p.w.row(p.id)).toMatchObject({ run_count: 1, last_run_summary: CONTINUED_BY_RECOVERY });
+      expect(await p.w.row(p.id)).toMatchObject({ run_count: 1, last_run_summary: RUN_WENT_ON_WITHOUT_REPORT });
     }
     const p = await parked(kind, { mode: "off" });
     await p.w.t.mutation(api.agentTasks.pauseTask, { api_token: TOKEN, task_id: p.id });
@@ -268,10 +269,10 @@ describe.each(kinds)("%s: the run went on and stopped", (kind) => {
       const p = await parked(kind, { task });
       const slot = (await p.w.row(p.id)).cadence_slot_at;
       await recover(p.w);
-      await wentOn(p, "stopped");
+      await wentOn(p, "stopped", Date.now() - 4 * 60_000);
       expect(await claim(p.w, p.id)).toBeNull();
       const row = await p.w.row(p.id);
-      expect(row).toMatchObject({ run_count: 1, retry_count: 0, last_run_summary: CONTINUED_BY_RECOVERY, last_run_failed: false, last_run_session_uuid: THREAD, last_run_conversation_id: p.conv });
+      expect(row).toMatchObject({ run_count: 1, retry_count: 0, last_run_summary: RUN_WENT_ON_WITHOUT_REPORT, last_run_failed: false, last_run_session_uuid: THREAD, last_run_conversation_id: p.conv });
       expect(row.parked_run_session_uuid).toBeUndefined();
       if (name === "one-off") expect(row.status).toBe("completed");
       else expect(row.status).toBe("scheduled");
@@ -287,7 +288,7 @@ describe.each(kinds)("%s: the run went on and stopped", (kind) => {
 
   test("a late report does not end the next slot's firing while that one runs", async () => {
     const p = await parked(kind, { task: { schedule_type: "recurring", interval_ms: H } });
-    await wentOn(p, "stopped");
+    await wentOn(p, "stopped", Date.now() - 4 * 60_000);
     await claim(p.w, p.id);
     await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { run_at: T0 - 1 }));
     await claim(p.w, p.id, { daemon_id: "d2" });
@@ -299,7 +300,7 @@ describe.each(kinds)("%s: the run went on and stopped", (kind) => {
 
   test("the next slot's run is a fresh one", async () => {
     const p = await parked(kind, { task: { schedule_type: "recurring", interval_ms: H } });
-    await wentOn(p, "stopped");
+    await wentOn(p, "stopped", Date.now() - 4 * 60_000);
     await claim(p.w, p.id);
     await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { run_at: T0 - 1 }));
     expect((await claim(p.w, p.id)).parked_run_session_uuid).toBeUndefined();
@@ -311,10 +312,10 @@ describe.each(kinds)("%s: the run went on and stopped", (kind) => {
     await claim(p.w, p.id);
     const row = async (status: string) => (await p.w.t.query(api.agentTasks.listTasks, { api_token: TOKEN, status })).find((t: any) => String(t._id) === String(p.id));
     expect(await row("scheduled")).toMatchObject({ last_run_conversation_id: p.conv });
-    await wentOn(p, "stopped");
+    await wentOn(p, "stopped", Date.now() - 4 * 60_000);
     await claim(p.w, p.id);
     const done = await row("completed");
-    expect(done).toMatchObject({ last_run_conversation_id: p.conv, last_run_summary: CONTINUED_BY_RECOVERY });
+    expect(done).toMatchObject({ last_run_conversation_id: p.conv, last_run_summary: RUN_WENT_ON_WITHOUT_REPORT });
     expect(done.last_run_conversation_title).toBeTruthy();
     expect(await p.w.as.query(api.agentTasks.webGet, { id: p.id })).toMatchObject({ last_run_conversation_id: p.conv });
   });
