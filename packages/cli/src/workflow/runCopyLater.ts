@@ -1,7 +1,7 @@
 /**
  * The second try at a run's own copy (workspace/ownCopy.ts). At a run's end one process whose open files are hidden, a
  * test under sudo for one, keeps every copy on the machine, and such a test runs for hours (16 of 35 copies on one
- * machine, Dec 31, ct-122920). So the run leaves a note, and the daemon's health tick tries the copy again until it
+ * machine, Dec 31, ct-122920); a busy machine's git can give no answer in time. So the run leaves a note, and the daemon's health tick tries the copy again until it
  * goes, something found in it keeps it, or TRY_DAYS are over.
  *
  * A run that stopped keeps its copy, since it can be resumed. The server may complete it later without a runner, as when

@@ -173,8 +173,8 @@ export function runOver(outcome: string | undefined, outcomes: Record<string, st
  * with it, and a runner that dies there is resumed, restoring the tree before
  * the next station that uses it (usesRunTree).
  * On a machine whose hold keeps every worktree, only the one this run made goes, once it is `over` for good and
- * nothing in it is lost (runOwnCopy.ts); `tell` gets the line that says what went, or why it stays. One that stays only
- * because a process could not be read is tried again later (runCopyLater.ts), whose line goes to the work in `about`.
+ * nothing in it is lost (runOwnCopy.ts); `tell` gets the line that says what went, or why it stays. One that stays for
+ * the moment, as when a process could not be read or git gave no answer, is tried again later (runCopyLater.ts), whose line goes to the work in `about`.
  * So is one of a run that `stopped`, should the server complete that run without a runner.
  */
 export async function releaseEndedRunTree(cwd: string, context: Record<string, string>, opts: { over?: boolean; stopped?: boolean; tell?: (text: string) => Promise<void>; about?: import("./runCopyLater.js").CopyAbout; checks?: Parameters<typeof import("./runOwnCopy.js").removeRunCopy>[3] } = {}): Promise<void> {
@@ -200,7 +200,7 @@ export async function releaseEndedRunTree(cwd: string, context: Record<string, s
       const { dropLaterCopy, noteLaterCopy, TRY_DAYS } = await import("./runCopyLater.js");
       const begins = noteLaterCopy(runCopyRecord(cwd, runId), opts.about);
       const done = (await removeRunCopy(cwd, runId, tree, { begins, ...opts.checks }))!;
-      const later = !done.removed && done.again === "process";
+      const later = !done.removed && !!done.again;
       if (!later) dropLaterCopy(runId);
       const text = done.removed ? done.line : done.partly ? done.why : `Kept the run's own copy ${tree}: ${done.why}. The machine: ${held}.${later ? ` It is tried again later, for ${TRY_DAYS} days.` : ""}`;
       console.log(`${c.dim}${text}${c.reset}`);

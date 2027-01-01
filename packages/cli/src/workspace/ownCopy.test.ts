@@ -191,6 +191,16 @@ describe("a run's own copy goes", () => {
     expect([fs.existsSync(tree), fs.existsSync(cast), fs.readFileSync(path.join(c.tree, "a.txt"), "utf-8"), git(c.tree, "status", "--porcelain")]).toEqual([false, false, "a\n", ""]);
   });
 
+  test("a commit GitHub has only further down some other branch is found there", async () => {
+    const c = setup();
+    git(c.tree, "commit", "-q", "--allow-empty", "-m", "own");
+    const own = git(c.tree, "rev-parse", "HEAD");
+    git(c.repo, "push", "-q", "origin", `${git(c.repo, "commit-tree", `${own}^{tree}`, "-p", own, "-m", "later")}:refs/heads/other`);
+    expect(git(c.repo, "ls-remote", "origin")).not.toContain(own);
+    await remove(c);
+    expect(fs.existsSync(c.tree)).toBe(false);
+  });
+
   test("a commit from before a rebase goes when GitHub has the same change", async () => {
     const c = setup();
     const own = rebased(c, "mine\n");
