@@ -27,7 +27,7 @@ const SUBSCRIBE = /(?<![\w$])(?:useQuery|useQueryNoThrow|usePaginatedQuery|useQu
 const FEEDS_STORE = /\b(?:useConvexSync|syncTable|syncRecord|applyCollectionFeed)\s*(?:<[^()\n]*>)?\(/;
 
 // The subscription primitives themselves.
-const PRIMITIVES = new Set(["web/hooks/useQueryNoThrow.ts", "web/hooks/useStoredQuery.ts", "web/hooks/useSyncCollection.ts"]);
+const PRIMITIVES = new Set(["web/hooks/useQueryNoThrow.ts", "web/hooks/useStoredQuery.ts", "web/hooks/useSyncCollection.ts", "web/hooks/useClockedQuery.ts"]);
 
 // In a hook or library file each call that feeds the store accounts for one
 // subscription, so a file that feeds one query may not read another directly.

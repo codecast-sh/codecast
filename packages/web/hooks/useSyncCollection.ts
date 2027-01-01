@@ -23,15 +23,14 @@
 // visitor (a share link resolving its own token, the community rooms) is not a
 // feeder in this sense — it calls useQueryNoThrow itself, as the guest
 // conversation path does.
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef } from "react";
 import type { FunctionArgs, FunctionReference } from "convex/server";
 import { getFunctionName } from "convex/server";
 import { captureError } from "../lib/analytics";
 import { useInboxStore, isConvexId } from "../store/inboxStore";
 import type { SyncOpts } from "../store/inboxStore";
 import { useConvexSync } from "./useConvexSync";
-import { useServerAuthSettled } from "./useServerAuthSettled";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useClockedQuery } from "./useClockedQuery";
 import { useWatchEffect } from "./useWatchEffect";
 
 /**
@@ -128,37 +127,6 @@ export function applyCollectionFeed(
   store.syncTable(key, rows, typeof syncOpts === "function" ? syncOpts(data) : syncOpts);
 }
 
-type ClockedRead = { of: string; answer: unknown };
-
-/**
- * The `every` clock: `resting` while an answer is in hand and its time is not up. An answer counts only for the account
- * it arrived in, and a refusal (`null`) never rests, so a caller the server does not know yet keeps asking.
- */
-function useReadClock(every: number | undefined, args: unknown) {
-  const account = useInboxStore((s) => (every ? `${s.syncLogFloorEpoch}|${s.currentUser?._id ?? ""}` : ""));
-  const of = `${account}|${every ? JSON.stringify(args) : ""}`;
-  const [read, setRead] = useState<ClockedRead | null>(null);
-  const [old, setOld] = useState<ClockedRead | null>(null);
-  const inHand = every && read?.of === of ? read : null;
-  const resting = !!inHand && old !== inHand;
-  useWatchEffect(() => {
-    if (!every || !resting) return;
-    const timer = setTimeout(() => setOld(inHand), every);
-    return () => clearTimeout(timer);
-  }, [every, resting, inHand]);
-  return { of, resting, answer: inHand?.answer, setRead };
-}
-
-/** Hands the clock each answer the subscription brings. */
-function useClockLanding(every: number | undefined, { of, setRead }: ReturnType<typeof useReadClock>, answer: unknown) {
-  const arrived = useRef<ClockedRead>({ of, answer: undefined });
-  if (arrived.current.answer !== answer) arrived.current = { of, answer };
-  const fromHere = arrived.current.of === of;
-  useWatchEffect(() => {
-    if (every && fromHere && answer !== undefined && answer !== null) setRead({ of, answer });
-  }, [every, fromHere, of, answer]);
-}
-
 export function useSyncCollection<Query extends FunctionReference<"query">>(
   key: string,
   query: Query,
@@ -166,13 +134,7 @@ export function useSyncCollection<Query extends FunctionReference<"query">>(
   opts?: SyncCollectionOpts,
 ): SyncCollectionResult {
   // Held at "skip" until the server has confirmed the caller — see the header.
-  // "skip" is the same mechanism a caller uses for a scope it does not have
-  // yet, so nothing downstream needs to know why this one is waiting.
-  const authSettled = useServerAuthSettled();
-  const clock = useReadClock(opts?.every, args);
-  const gatedArgs = authSettled && !clock.resting ? args : "skip";
-  const { data, error, retry } = useQueryNoThrow(query, gatedArgs, opts?.breakAfterMs ? { breakAfterMs: opts.breakAfterMs } : undefined);
-  useClockLanding(opts?.every, clock, data);
+  const { data, answer, error, retry } = useClockedQuery(query, args, opts);
   useFeederError(getFunctionName(query), error);
   const select = opts?.select;
   const syncOpts = opts?.syncOpts;
@@ -185,7 +147,6 @@ export function useSyncCollection<Query extends FunctionReference<"query">>(
     ),
     opts?.coalesceMs ? { coalesceMs: opts.coalesceMs } : undefined,
   );
-  const answer = data === undefined ? clock.answer : data;
   return { ready: answer !== undefined, error, refused: answer === null, retry, data: answer };
 }
 

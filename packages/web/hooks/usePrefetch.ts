@@ -1,5 +1,5 @@
 import { usePathname } from "next/navigation";
-import { useSyncTasksWithArgs } from "./useSyncTasks";
+import { ACTIVE_AGENTS_EVERY_MS, useSyncTasksWithArgs } from "./useSyncTasks";
 import { useSyncPlansWithArgs } from "./useSyncPlans";
 import { useWorkspaceArgs } from "./useWorkspaceArgs";
 
@@ -19,7 +19,7 @@ export function usePrefetch() {
   const isOnTasksPage = pathname === "/tasks" || pathname?.startsWith("/tasks/");
   const isOnProjectsPage = pathname === "/projects" || pathname?.startsWith("/projects/");
 
-  useSyncTasksWithArgs(isOnTasksPage || isOnProjectsPage ? "skip" : workspaceArgs);
+  useSyncTasksWithArgs(isOnTasksPage || isOnProjectsPage ? "skip" : workspaceArgs, { activeEvery: ACTIVE_AGENTS_EVERY_MS });
   // Plans the same way: a plan opened from the inbox lens, a hover card or the
   // palette paints its row from the store instead of the page loader. One
   // bootstrap read per workspace; the sync log keeps it fresh after that.
