@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { INBOX_SPLIT_HOT_MS, WIRE_MAP_PART_MAX, isHotRow, livenessMapOf, packLivenessResult, packWireMap, rebuildRows, rowHash, splitRows, stableStringify, unpackWireMap, type SplitCache } from "./inboxSplit";
+import { INBOX_SPLIT_HOT_MS, WIRE_MAP_PART_MAX, heldHashes, isHotRow, livenessMapOf, packLivenessResult, packWireMap, rebuildRows, rowHash, splitRows, stableStringify, unpackWireMap, type SplitCache } from "./inboxSplit";
 
 const NOW = 1_800_000_000_000;
 const old = (id: string, extra: Record<string, unknown> = {}) => [id, { _id: id, updated_at: NOW - 3 * INBOX_SPLIT_HOT_MS, n: 1, ...extra }] as [string, any];
@@ -53,6 +53,19 @@ describe("splitRows / rebuildRows", () => {
     const cache: SplitCache<any> = new Map();
     for (const [id, row] of [old("a"), old("c")]) cache.set(id, { row, hash: rowHash(row) });
     expect(rebuildRows(splitRows([old("a", { n: 2 }), old("c")], NOW), cache)).toBeNull();
+  });
+
+  it("told what a cache holds, ships the cold rows that differ or are missing, and the cache rebuilds", () => {
+    const cache: SplitCache<any> = new Map();
+    for (const [id, row] of [old("a"), old("c"), old("gone")]) cache.set(id, { row });
+    const rows = [old("a", { n: 2 }), recent("b"), old("c"), old("d")];
+    const push = splitRows(rows, NOW);
+    const have = heldHashes(push, new Set(push.hot.map(([id]) => id)), cache);
+    expect(have.map((h) => h.split(":")[0])).toEqual(["a", "c"]);
+    const answer = splitRows(rows, NOW, undefined, undefined, have);
+    expect(answer.hot.map(([id]) => id)).toEqual(["a", "b", "d"]);
+    expect(rebuildRows(answer, cache)).toEqual(rows);
+    expect([...cache.keys()].sort()).toEqual(["a", "b", "c", "d"]);
   });
 
   it("keeps a row that cooled off from its last hot push, and drops rows the result no longer lists", () => {

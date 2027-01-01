@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useConvex, type ConvexReactClient } from "convex/react";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { queryWithSignal } from "../lib/queryWithSignal";
-import { cacheRows, heldHash, livenessMapOf, rebuildRows, unpackWireMap, type SplitCache } from "@codecast/shared/contracts/inboxSplit";
+import { cacheRows, heldHash, heldHashes, livenessMapOf, rebuildRows, unpackWireMap, type SplitCache } from "@codecast/shared/contracts/inboxSplit";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useWatchEffect } from "./useWatchEffect";
 
@@ -93,7 +93,8 @@ async function rebuildHeld(kind: SplitKind, value: any, name: string): Promise<a
 // A server that predates the split argument rejects it; the feeder then
 // subscribes to the whole result for the rest of the page, as before.
 const unsupported = new Set<string>();
-const rejectsSplit = (e: unknown) => /split/.test(String((e as any)?.message ?? e)) && /ArgumentValidationError|extra field/i.test(String((e as any)?.message ?? e));
+const rejects = (e: unknown, field: RegExp) => { const said = String((e as any)?.message ?? e); return field.test(said) && /ArgumentValidationError|extra field/i.test(said); };
+const rejectsSplit = (e: unknown) => rejects(e, /split/);
 
 /** The whole result a split value stands for, or null when the cache cannot vouch for its cold rows. Unsplit values pass through. Pure; unit-tested. */
 export function rebuildSplitPayload(kind: SplitKind, value: any, cache: SplitCache<any>): any | null {
@@ -112,11 +113,43 @@ export function seedSplitCache(kind: SplitKind, whole: any, cache: SplitCache<an
   else cacheRows(cache, Object.entries(livenessMapOf(whole) ?? {}));
 }
 
+/** What `value`'s cold rows are held as, for a server to send only those that differ. */
+function haveFor(kind: SplitKind, value: any, cache: SplitCache<any>): string[] {
+  if (!value?.split) return [];
+  const hot = kind === "list" ? value.hot.map((r: any) => String(r._id)) : Object.keys(unpackWireMap(value.hot, value.hot_more) ?? {});
+  return heldHashes(value, new Set(hot), cache);
+}
+
+/**
+ * The whole result now, when the cache cannot vouch for a cold row of `value`. It says which versions it holds and gets
+ * the rows that differ: one changed cold row used to download the whole list, 8 MB four times a minute on the largest
+ * account (2027-01-01). Everything travels only when nothing is held, a row changed hands meanwhile, or the server
+ * refuses `have`.
+ */
+async function readWhole(kind: SplitKind, name: string, value: any, ask: (form: Record<string, unknown>) => Promise<any>): Promise<any> {
+  const cache = cacheFor(name);
+  const have = haveFor(kind, value, cache);
+  const refusesHave = `${name}:have`;
+  if (have.length && !unsupported.has(refusesHave)) {
+    try {
+      const whole = rebuildSplitPayload(kind, await ask({ split: true, have }), cache);
+      noteHeldChanged(name);
+      if (whole) return whole;
+    } catch (e) {
+      if (rejects(e, /\bhave\b/)) unsupported.add(refusesHave);
+    }
+  }
+  const whole = await ask({});
+  seedSplitCache(kind, whole, cache);
+  noteHeldChanged(name);
+  return whole;
+}
+
 /**
  * A one-shot read of a split-capable query's whole result (the recovery
  * polls). It asks for the split form and rebuilds it from the subscription's
  * cache, so a quiet inbox's poll moves the recent rows, not the whole list;
- * the whole result travels only when the cache cannot vouch for a cold row.
+ * readWhole covers a cold row the cache cannot vouch for.
  * `_probe` keeps each read a fresh round trip, never the live cache.
  */
 export async function querySplitWhole(
@@ -127,20 +160,18 @@ export async function querySplitWhole(
   signal: AbortSignal,
 ): Promise<any> {
   const name = getFunctionName(query);
-  const whole = () => queryWithSignal(convex, query, { ...args, _probe: Date.now() } as any, signal);
-  if (unsupported.has(name)) return whole();
-  const rebuilt = await rebuildHeld(kind, await queryWithSignal(convex, query, { ...args, split: true, _probe: Date.now() } as any, signal), name);
+  const ask = (form: Record<string, unknown>) => queryWithSignal(convex, query, { ...args, ...form, _probe: Date.now() } as any, signal);
+  if (unsupported.has(name)) return ask({});
+  const value = await ask({ split: true });
+  const rebuilt = await rebuildHeld(kind, value, name);
   noteHeldChanged(name);
-  if (rebuilt) return rebuilt;
-  const value = await whole();
-  seedSplitCache(kind, value, cacheFor(name));
-  return value;
+  return rebuilt ?? readWhole(kind, name, value, ask);
 }
 
 /**
  * The whole result a split push stands for when the cache cannot vouch for its
  * cold rows (first load, or one changed): rebuild with the rows saved by the
- * last launch, else fetch the whole result. Null when there is nothing to
+ * last launch, else read what it lacks (readWhole). Null when there is nothing to
  * deliver (a failed fetch; the subscription's next push retries) or a newer
  * push superseded this one.
  *
@@ -161,27 +192,16 @@ export async function settleSplitPush(
   superseded: () => boolean,
 ): Promise<any | null> {
   const name = getFunctionName(query);
-  const cache = cacheFor(name);
   const restored = await rebuildHeld(kind, value, name);
   noteHeldChanged(name);
   if (superseded()) return null;
   if (restored) return restored;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    let whole: any;
-    try {
-      whole = await convex.query(query, { ...args, _probe: Date.now() } as any);
-    } catch {
-      return null;
-    }
-    seedSplitCache(kind, whole, cache);
-    noteHeldChanged(name);
-    if (superseded()) return null;
-    const again = rebuildSplitPayload(kind, value, cache);
-    // The fetch read a different moment than the push (a cold row changed
-    // in between): try once more, then take the fetch, a whole snapshot.
-    if (again || attempt === 1) return again ?? whole;
+  try {
+    const whole = await readWhole(kind, name, value, (form) => convex.query(query, { ...args, ...form, _probe: Date.now() } as any));
+    return superseded() ? null : whole;
+  } catch {
+    return null;
   }
-  return null;
 }
 
 /** useQueryNoThrow for a split-capable inbox query: returns the whole result, rebuilt. */
