@@ -577,7 +577,7 @@ export const MESSAGING_SNIPPET = `
 
 Every message costs the recipient a turn over its whole context. Read before you write: \`cast read <id>\` and \`cast diff <id>\` cost it nothing. Sessions found by search or the feed are history to read, not colleagues to ask; message an old session only when it still owns work that must change.
 
-After accepting work from another session, send one result (commit or artifact, verification, caveats, required action), with \`--done\` if nothing is asked back; report earlier only for blockers or material changes. An inbound \`<session-message from="…">\` needs a reply only when it asks something, never when marked \`intent="inform"\` or \`"done"\`, and never just to acknowledge. When a wake (message, trigger, worker report) leaves nothing the person needs to hear, a check that found all well included, your whole reply is \`[pass]\`, with no words around it: the turn folds to one gray line and your pin stands. Never pass on a person's message. A \`<user-message from="…">\` is a human: answer in this thread.
+After accepting work from another session, send one result (commit or artifact, verification, caveats, required action), with \`--done\` if nothing is asked back; report earlier only for blockers or material changes. An inbound \`<session-message from="…">\` needs a reply only when it asks something, never when marked \`intent="inform"\` or \`"done"\`, and never just to acknowledge. When a wake (message, trigger, worker report) leaves nothing the person needs to hear, a check that found all well included, your whole reply is \`[pass]\`, with no words around it: the turn folds to one gray line and your pin stands. Never pass on a person's message. On any wake, what you say before the outcome (what you check, fix or hand on) goes in \`[internal]…[/internal]\`, each a whole message, and folds too; the outcome, a question and whatever the person asked for stay outside. A \`<user-message from="…">\` is a human: answer in this thread.
 
 Check a session's diff before attributing changes to it, and its machine and checkout before assuming it explains your local tree. Multi-line bodies go through \`cast send <id> - <<'EOF'\`, never \`"$(cat file)"\`.
 
@@ -1750,8 +1750,14 @@ export function guideTopics(): SnippetDescriptor[] {
  * refusal and passed 2 of 8. All reps are graded under the final labels. A
  * shorter sentence passed 1 of 4 on the trigger, so "a check that found all
  * well" and "no words around it" earn their place.
+ * 39.5k: `[internal]…[/internal]` around what an agent says before the outcome
+ * on a wake (Messaging). Opus 5.6 over eighteen guidance freezes, 8 reps a
+ * side. On four wakes where the agent works before it reports, runs with no
+ * working note in plain sight went from 7 of 29 to 31 of 32. On the fourteen
+ * others, results, questions, warnings and answers to a person stayed in the
+ * open every time in both versions (112 of 112, 111 of 111).
  */
-export const GUIDANCE_MAX_CHARS = 39_300;
+export const GUIDANCE_MAX_CHARS = 39_500;
 /** Each section body's budget, so detail stays in the reference `cast guide` serves. */
 export const GUIDANCE_SECTION_MAX_CHARS = 4_000;
 

@@ -18,6 +18,14 @@ export function isPassRow(text: string | null | undefined, row: { tool_calls?: r
   return isPassReply(text) && !row.tool_calls?.length && !row.images?.length;
 }
 
+/** A message that is the agent's own working note and nothing else: `[internal]` around the whole of it. Tags inside other words leave it a message to the person. */
+export function isInternalNote(content: string | null | undefined): boolean {
+  const body = (content ?? "").trim();
+  if (!body.startsWith("[internal]") || !body.endsWith("[/internal]")) return false;
+  const note = body.slice("[internal]".length, -"[/internal]".length).trim();
+  return !!note && !/\[\/?internal\]/i.test(note);
+}
+
 /** Text still being written that can only be the start of a pass, so a live reply does not flash it. */
 export function isPassReplyStart(content: string | null | undefined): boolean {
   const text = (content ?? "").trim().replace(/^[`*]+/, "").toLowerCase();

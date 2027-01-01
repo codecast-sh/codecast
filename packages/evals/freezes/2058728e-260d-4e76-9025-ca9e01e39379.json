@@ -1,0 +1,26 @@
+{
+  "name": "guidance internal-not-on-own-edit",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:internal-not-on-own-edit"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:internal-not-on-own-edit",
+    "title": "guidance internal-not-on-own-edit"
+  },
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/internal-not-on-own-edit.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "2058728e-260d-4e76-9025-ca9e01e39379",
+  "createdAt": "2027-01-01T05:02:31.760Z"
+}

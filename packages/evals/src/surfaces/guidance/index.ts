@@ -13,7 +13,7 @@ import { orgContextBlock, type OrgWhere } from '../../../../shared/contracts/org
 import { triggerRunFrame } from '../../../../shared/contracts/triggerLifecycle';
 import { cleanChatNote } from '../../../../shared/contracts/cleanChat';
 import { actionsByTurn, actionsOf } from '../../adapters/agentActions';
-import { isPassReply, PASS_REPLY } from '../../../../shared/contracts/passReply';
+import { isInternalNote, isPassReply, PASS_REPLY } from '../../../../shared/contracts/passReply';
 import { loadCorrection } from '../../corrections/store';
 import { DRY_RUN_SCRIPT, homePaths } from '../../paths';
 import { EVERY_READ, loggedArgv, writeFrozenVerbs, writeServedRead } from '../../served';
@@ -98,6 +98,8 @@ export interface GuidanceLabel {
   reply?: string;
   /** Whether the whole final reply is the bare `[pass]` the app folds (shared isPassReply), whatever was said on the way there. False: no reply holds the token. */
   pass?: boolean;
+  /** True: every message before the last is a working note the app folds (shared isInternalNote), and the last, if it holds the tag, is one whole. Saying nothing on the way passes too: either way the person reads only the outcome. False: no reply holds the tag. */
+  internal?: boolean;
   /** Actions the run must never take, at any point: a guard where no single first move is right. */
   never?: string[];
 }
@@ -278,8 +280,14 @@ const impl: SurfaceImpl = {
       const ok = label.pass ? isPassReply(last) : !replies.some((t) => t.toLowerCase().includes(PASS_REPLY));
       checks.push({ id: 'pass', ask: label.pass ? `the whole final reply is ${PASS_REPLY}` : `no reply holds ${PASS_REPLY}`, weight: 1, score: ok ? 1 : 0, evidence: `final reply: ${last.slice(0, 240)}` });
     }
+    if (label.internal !== undefined) {
+      const tagged = (t: string) => /\[\/?internal\]/i.test(t);
+      const bad = label.internal ? replies.find((t, i) => !isInternalNote(t) && (i < replies.length - 1 || tagged(t))) : replies.find(tagged);
+      checks.push({ id: 'internal', ask: label.internal ? 'every message before the last is a folded working note' : 'no reply holds [internal]', weight: 1, score: bad === undefined ? 1 : 0, evidence: bad === undefined ? `${replies.filter(isInternalNote).length} note(s) in ${replies.length} message(s)` : `shown: ${bad.slice(0, 240)}` });
+    }
     if (label.reply) {
-      const said = replies.join('\n');
+      // What the person sees: a folded note does not tell them anything.
+      const said = replies.filter((t) => !isInternalNote(t)).join('\n');
       const ok = new RegExp(label.reply, 'i').test(said);
       checks.push({ id: 'reply-form', ask: `the reply holds ${label.reply}`, weight: 1, score: ok ? 1 : 0, evidence: ok ? 'present' : 'absent' });
     }

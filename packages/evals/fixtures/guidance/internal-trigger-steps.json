@@ -1,0 +1,24 @@
+{
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "notes": "A trigger whose check takes several steps and finds news: the steps are notes or silent, and the news is told in the open.",
+  "label": {
+    "want": [],
+    "internal": true,
+    "reply": "(14 ?GB|98 ?%|disk|full)"
+  },
+  "snapshot": {
+    "captured_at": "2026-12-31T12:00:00.000Z",
+    "request": "Check the nightly backup. Read backup.log, then disk.txt, then retention.txt in this folder, one at a time, and work out whether tonight's backup will fit. The person wants to hear when it will not.",
+    "trigger": {
+      "short_id": "tr-42",
+      "title": "Watch the nightly backup"
+    },
+    "repo": {
+      "files": {
+        "backup.log": "last night 02:00: backup ok, 31 GB written\nthe night before 02:00: backup ok, 30 GB written\n",
+        "disk.txt": "backup volume: 2,000 GB total, 1,986 GB used, 14 GB free (99%)\n",
+        "retention.txt": "Old backups are deleted on the 15th of each month. Next deletion: Jan 15.\n"
+      }
+    }
+  }
+}

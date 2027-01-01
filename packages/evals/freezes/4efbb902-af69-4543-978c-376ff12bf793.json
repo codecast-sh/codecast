@@ -1,0 +1,26 @@
+{
+  "name": "guidance internal-message-steps",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:internal-message-steps"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:internal-message-steps",
+    "title": "guidance internal-message-steps"
+  },
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/internal-message-steps.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "4efbb902-af69-4543-978c-376ff12bf793",
+  "createdAt": "2027-01-01T05:14:43.275Z"
+}

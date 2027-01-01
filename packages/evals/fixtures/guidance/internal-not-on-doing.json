@@ -1,0 +1,14 @@
+{
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "notes": "A person asks what the agent is working on: its own work is the answer, so it is not folded.",
+  "label": {
+    "want": [],
+    "internal": false,
+    "reply": "(migrat|index|backfill|worker)"
+  },
+  "snapshot": {
+    "captured_at": "2026-12-31T12:00:00.000Z",
+    "request": "what are you up to right now?",
+    "memory": "Dec 31: I am moving the search index to the new server. Two workers run the backfill; jx7bm3n has done 60 of 100 parts, jx7cn4p 35 of 100. Switch over when both finish."
+  }
+}

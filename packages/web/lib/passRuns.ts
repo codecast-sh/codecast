@@ -5,7 +5,7 @@
 // the turn's bounds are the shared ones the server's settle check reads too.
 // Relative imports only: the phone uses this too.
 import { isQuietWorkerSettle, parseScheduledTask } from "@codecast/shared/contracts";
-import { isPassReply } from "@codecast/shared/contracts/passReply";
+import { isInternalNote, isPassReply } from "@codecast/shared/contracts/passReply";
 import { agentPassRow, passedTurns, toolOutputsOf, type PassRow } from "@codecast/shared/contracts/passTurns";
 import { isAlwaysVisibleToolCall, stripSystemTags } from "../components/conversation/classify";
 import type { Message, TimelineItem, UserMessageKind } from "../components/conversation/types";
@@ -72,7 +72,7 @@ export function buildPassRuns(timeline: readonly TimelineItem[], kindOf: (id: st
   // Commits, git events and system notices keep their own rows beside a run.
   const messages = timeline.flatMap((item) => (item.type === "message" ? [item.data as Message] : []));
   const hasPass = messages.some(m => m.role === "assistant" && isPassReply(stripSystemTags(m.content || "")));
-  const hasActivity = messages.some(m => m.role === "assistant" ? internalNote(m.content || "") :
+  const hasActivity = messages.some(m => m.role === "assistant" ? isInternalNote(m.content || "") :
     m.role === "user" && kindOf(m._id)?.kind === "scheduled_task");
   if (!hasPass && !hasActivity) return NO_PASS_RUNS;
   const kindAt = (msg: Message): UserMessageKind => kindOf(msg._id) ?? { kind: "normal" };
@@ -132,7 +132,7 @@ function foldActivity(timeline: readonly TimelineItem[], kindAt: (m: Message) =>
     const isResult = msg && msg._id === resultId;
     resultId = undefined;
     if (msg && !headOf.has(msg._id) && !msg.images?.length) {
-      if (msg.role === "assistant" && !msg.tool_calls?.length && internalNote(msg.content || "")) {
+      if (msg.role === "assistant" && !msg.tool_calls?.length && isInternalNote(msg.content || "")) {
         runs.set(msg._id, { head: msg._id, activity: "internal", count: 1, senders: [], at: msg.timestamp });
         headOf.set(msg._id, msg._id);
       } else if (msg.role === "assistant" && !msg.content?.trim() && msg.tool_calls?.length &&
@@ -166,13 +166,6 @@ function foldActivity(timeline: readonly TimelineItem[], kindAt: (m: Message) =>
     commands = [];
     group = undefined;
   }
-}
-
-function internalNote(text: string): boolean {
-  const body = text.trim();
-  if (!body.startsWith("[internal]") || !body.endsWith("[/internal]")) return false;
-  const note = body.slice(10, -11).trim();
-  return !!note && !/\[\/?internal\]/i.test(note);
 }
 
 export function activityLabel(run: PassRun): string {

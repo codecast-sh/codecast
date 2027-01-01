@@ -1,0 +1,26 @@
+{
+  "name": "guidance internal-worker-verify",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:internal-worker-verify"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:internal-worker-verify",
+    "title": "guidance internal-worker-verify"
+  },
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/internal-worker-verify.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "e46c6c62-2b98-416c-8d0b-08c31998fd68",
+  "createdAt": "2027-01-01T05:02:24.780Z"
+}
