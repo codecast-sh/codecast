@@ -155,6 +155,10 @@ describe("the fence and the command", () => {
   test("a cast flow run names the flow it ran and the run it started", () => {
     const out = "\x1b[1mCheck\x1b[0m started on ct-1: Verify\n  run th780qtq75txys5586ar1ma7fx8gre4b · cast workflow runs --task ct-1";
     expect(flowCommandTarget("run", 'check --title "Fix sum"', out, false)).toEqual({ flow: "check", runId: "th780qtq75txys5586ar1ma7fx8gre4b", dryRun: false });
+    // What follows a flag is the flag's, never the flow: a machine's id after --device drew "No flow 39fb0c… in the library".
+    expect(flowCommandTarget("run", "--branch codecast/pins --device 39fb0c61ff273cac --dry-run", "", false).flow).toBeNull();
+    expect(flowCommandTarget("run", '--change chg-7 --hold unattributed --summary "Pins stay put"', "", false).flow).toBeNull();
+    expect(flowCommandTarget("run", '--summary "Pins stay put" check', "", false).flow).toBe("check");
     expect(flowCommandTarget("run", "change --dry-run", "Nothing started", false)).toEqual({ flow: "change", runId: null, dryRun: true });
     expect(flowCommandTarget("run", "check", '{"run_id":"th7xyzxyzxyzxyzxyzxyzxyz","task":"ct-2"}', false).runId).toBe("th7xyzxyzxyzxyzxyzxyzxyz");
   });
