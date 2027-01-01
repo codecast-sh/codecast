@@ -28,6 +28,16 @@ const noteOf = (p: Place | null | undefined): LandingNote | null => {
   } catch { return null; }
 };
 
+/** The run's early commit in place of `tip`, when it is the same commits on the same `onto` and only their commit times
+ *  differ: the change flow's own rebase writes them anew. CI then answers on the run it has, finished or not; asked about
+ *  the new sha it began again (chg-192, 2027-01-01: 7 minutes more, with a run of the same tree 4 minutes in). */
+export function asAsked(o: { exec: Exec; at: string; early?: Early | null; onto: string; tip: string }): string {
+  if (!o.early || o.early.tip === o.tip || o.early.below !== o.onto) return o.tip;
+  const read = (tip: string) => o.exec("git", ["log", "--reverse", "--format=%T%n%an%n%ae%n%at%n%B%x00", `${o.onto}..${tip}`], o.at);
+  const mine = read(o.tip), asked = read(o.early.tip);
+  return mine.status === 0 && asked.status === 0 && mine.stdout.trim() && mine.stdout === asked.stdout ? o.early.tip : o.tip;
+}
+
 /** The tree to test `head` as, or null when it cannot be told: `head` is then tested as it stands. `byItself` leaves the
  *  landings ahead out: the change on the default branch as it is now, the commit it lands as when none of them does. */
 export async function trainFor(o: {
@@ -107,8 +117,16 @@ export async function judgeInLine(o: Omit<Parameters<typeof trainFor>[0], "byIts
   const over: CheckCi = { verdict: "none", line: "the wait in line ended" };
   const train = await trainFor({ ...o, sleep: ends(o.stopped) }).catch(() => null);
   if (o.stopped.aborted) return over;
-  if (train) o.trains.push(train);
-  if (!train || train.alone) return await judge(train?.tip ?? head, o.stopped);
+  // With nobody ahead, or where that cannot be told, the run beside the review answers when it is on this very tree.
+  const tip = train?.alone ? asAsked({ exec, at, early: o.early, onto: train.below, tip: train.tip }) : train?.tip;
+  if (train) o.trains.push({ ...train, tip: tip! });
+  if (!train || train.alone) {
+    if (o.early && (!train || tip === o.early.tip)) {
+      const found = await judge(o.early.tip, o.stopped, o.early.below, true);
+      if (found.verdict !== "none" || o.stopped.aborted) return found;
+    }
+    return await judge(train?.tip ?? head, o.stopped);
+  }
 
   const belowPassed = async () => passed(await post("/cli/ci/show", { repository, sha: train.below }).catch(() => ({})), o.runner);
   const itsOwn = (found: CheckCi): CheckCi => ({ ...found, line: `${found.line}\n\n${short(train.tip)} is this change (${short(head)}) on top of the landings ahead of it in line (${short(train.below)}), which CI passed without it.` });
