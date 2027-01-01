@@ -199,6 +199,49 @@ test("a command run through run-temp-folder.ts gets a folder too, and its exit c
   expect(fs.readdirSync(tmp)).toEqual([]);
 });
 
+// The process's folder is moved away and another one takes its path, down to the subfolder TMPDIR names.
+const REPLACES = 'whole=$(dirname "$TMPDIR"); mv "$whole" "$whole.moved"; mkdir -p "$TMPDIR"; echo x > "$TMPDIR/marker"; echo x > "$whole/marker"';
+
+test("a normal end leaves a folder that took the run's path: a command", () => {
+  const tmp = fs.mkdtempSync(path.join(dir, "cmd-"));
+  const run = spawnSync(process.execPath, [path.join(CI, "run-temp-folder.ts"), "sh", "-c", `${REPLACES}; echo "$TMPDIR"`], { env: { ...process.env, TMPDIR: tmp }, encoding: "utf8" });
+  expect(run.status).toBe(0);
+  const at = run.stdout.trim();
+  expect(fs.readdirSync(at)).toEqual(["marker"]);
+  expect(fs.readdirSync(path.dirname(at)).sort()).toEqual([path.basename(at), "marker"].sort());
+});
+
+test("a normal end leaves a folder that took the run's path: a test run", async () => {
+  const w = world([]);
+  fs.writeFileSync(path.join(w.cwd, "a.test.ts"), `
+    import { test } from "bun:test";
+    import { execFileSync } from "node:child_process";
+    import { writeFileSync } from "node:fs";
+    test("replaces", () => { execFileSync("sh", ["-c", ${JSON.stringify(REPLACES)}]); writeFileSync(process.env.READY + "/at", process.env.TMPDIR!); });
+  `);
+  expect(await start(w, "normal").exited).toBe(0);
+  const at = fs.readFileSync(path.join(w.ready, "at"), "utf8");
+  // Time for the waiter to do what it must not.
+  await Bun.sleep(300);
+  expect(fs.readdirSync(at)).toEqual(["marker"]);
+  expect(fs.readdirSync(path.dirname(at)).sort()).toEqual([path.basename(at), "marker"].sort());
+});
+
+test("cleanup opens the run's own folders and leaves a file it shares a hard link with as it was", () => {
+  const tmp = fs.mkdtempSync(path.join(dir, "cmd-"));
+  const outside = path.join(fs.mkdtempSync(path.join(dir, "outside-")), "file");
+  fs.writeFileSync(outside, "kept", { mode: 0o400 });
+  const closed = path.join(path.dirname(outside), "closed");
+  fs.mkdirSync(closed, { mode: 0o500 });
+  const script = 'mkdir -p "$TMPDIR/a/b"; ln "$1" "$TMPDIR/a/b/link"; ln -s "$2" "$TMPDIR/a/b/symlink"; chmod 0 "$TMPDIR/a/b"; chmod 500 "$TMPDIR/a"';
+  const run = spawnSync(process.execPath, [path.join(CI, "run-temp-folder.ts"), "sh", "-c", script, "sh", outside, closed], { env: { ...process.env, TMPDIR: tmp }, encoding: "utf8" });
+  expect(run.status).toBe(0);
+  expect(fs.readdirSync(tmp)).toEqual([]);
+  expect(fs.readFileSync(outside, "utf8")).toBe("kept");
+  expect(fs.statSync(outside).mode & 0o777).toBe(0o400);
+  expect(fs.statSync(closed).mode & 0o777).toBe(0o500);
+});
+
 test("children with a HOME of their own use the compile cache the run started with", () => {
   const home = fs.mkdtempSync(path.join(dir, "home-"));
   const { BUN_RUNTIME_TRANSPILER_CACHE_PATH: _run, XDG_CACHE_HOME: _xdg, ...env } = process.env;

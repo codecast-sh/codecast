@@ -9,7 +9,8 @@
 //
 // It removes one path: the one it was started with, if that is still the folder
 // it stands in. It starts only in a folder that holds nothing but the FIFO,
-// which is what a folder made a moment ago looks like.
+// which is what a folder made a moment ago looks like. The run itself removes
+// each file's folder as the file ends, after the same check.
 //
 // `bun test` runs get theirs from run-temp-folder-preload.ts, which every
 // package's bunfig.toml names first. For any other command:
@@ -23,21 +24,24 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 // Taken now: a test's mock.module("node:fs") also replaces the bindings of modules that loaded earlier.
-const { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync } = fs;
+const { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync } = fs;
 
 // The waiting half is started in the background by a shell that ends at once, so it is no child of the run: whoever
 // stops a run's process tree (scripts/ci/local.ts stopTree) leaves it to do its work. It ignores the signals a terminal
 // or a process group stop sends. `-ef` compares the folder itself, and standing in it keeps its inode from being reused.
+// What a first rm cannot enter it opens and tries again, folders only: a chmod of a file would reach every other name
+// of that file, outside the run too.
 export const WAITER = `
 cd -P -- "$1" && [ ! -L "$1" ] && [ -O . ] && [ -p .run ] && [ "$(ls -A .)" = .run ] || exit 1
 exec 3<&0
 (
   trap '' HUP INT TERM
   while read -r _ <&3; do :; done
-  for wait in 0 1 1 1 1; do
+  for wait in 0 0 1 1 1; do
     sleep $wait
     [ ! -L "$1" ] && [ "$1" -ef . ] || exit 0
-    rm -rf -- "$1" || { chmod -R u+rwx "$1"; rm -rf -- "$1"; } && exit 0
+    rm -rf -- "$1" && exit 0
+    find . -xdev -type d -user "$(id -u)" ! -perm -700 -exec chmod u+rwx {} ';'
   done
 ) &
 `;
@@ -55,6 +59,27 @@ function made(dir: string): boolean {
     if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
     throw err;
   }
+}
+
+/**
+ * A check that `dir` still names the folder it names now. Code under test can move a folder away and make another at its
+ * path, which is not the run's to remove. The open descriptor keeps the inode from being reused until `release`.
+ */
+function sameFolder(dir: string): { still(): boolean; release(): void } {
+  const was = lstatSync(dir, { bigint: true });
+  // Windows opens no folders.
+  const pin = process.platform === "win32" ? null : openSync(dir, constants.O_RDONLY);
+  return {
+    still() {
+      try {
+        const now = lstatSync(dir, { bigint: true });
+        return now.isDirectory() && now.ino === was.ino && now.dev === was.dev;
+      } catch {
+        return false;
+      }
+    },
+    release() { if (pin !== null) closeSync(pin); },
+  };
 }
 
 /** The descriptor this process holds on `dir`'s FIFO, or null. The FIFO's name says which one; its inode proves it. */
@@ -125,8 +150,10 @@ export interface RunTempFolder {
 export function enterRunTempFolder(): RunTempFolder {
   const keep = !!process.env.CODECAST_KEEP_TEST_TMP;
   const whole = processFolder(tmpdir(), keep);
+  const wholeIs = sameFolder(whole.dir);
   let dir: string;
   do dir = join(whole.dir, Math.random().toString(36).slice(2, 4).padEnd(2, "0")); while (!made(dir));
+  const dirIs = sameFolder(dir);
   process.env.TMPDIR = dir;
   const { HOME, XDG_CACHE_HOME } = process.env;
   process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH ??= XDG_CACHE_HOME ? join(XDG_CACHE_HOME, "bun", "@t@") : join(HOME || homedir(), ".bun", "install", "cache", "@t@");
@@ -135,11 +162,17 @@ export function enterRunTempFolder(): RunTempFolder {
     dir,
     remove(all = whole.held === null) {
       if (keep) return;
-      // What this cannot remove (a folder without write permission, a child still writing) is left to the waiter.
-      try { rmSync(all ? whole.dir : dir, { recursive: true, force: true }); } catch {}
-      if (!all || whole.held === null) return;
-      closeSync(whole.held);
-      for (let i = 0; i < 1000 && existsSync(whole.dir); i++) Bun.sleepSync(10);
+      if (all && whole.held !== null) {
+        // The waiter has the whole folder to remove, and its own check that it is still the same one.
+        closeSync(whole.held);
+        for (let i = 0; i < 1000 && wholeIs.still(); i++) Bun.sleepSync(10);
+      } else {
+        // What this cannot remove (a folder without write permission, a child still writing) is left to the waiter.
+        const [path, is] = all ? [whole.dir, wholeIs] : [dir, dirIs];
+        if (is.still()) try { rmSync(path, { recursive: true, force: true }); } catch {}
+      }
+      dirIs.release();
+      wholeIs.release();
     },
   };
 }
