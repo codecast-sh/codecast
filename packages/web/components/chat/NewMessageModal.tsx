@@ -17,7 +17,7 @@ import {
 } from "../presence/memberPresence";
 import { PresenceBadge } from "../presence/PresenceBadge";
 import { STRAY_WORKSPACE, isStrayWorkspace } from "../people/peopleRoster";
-import { channelDisplayName, chatViewRoomKey, memberHandles, memberName, type ChatMember } from "../../lib/chatViews";
+import { channelDisplayName, channelHuddle, chatViewRoomKey, memberHandles, memberName, type ChatMember } from "../../lib/chatViews";
 import { ringInto } from "../../lib/calls/callManager";
 import { requestHuddleStart } from "../../lib/calls/huddleStart";
 import { MAX_ROOM_MEMBERS, dmRoomKey } from "@codecast/shared/contracts";
@@ -42,10 +42,10 @@ import { meetingBotReviewHref } from "../../lib/meetingBots";
 //
 // The same field starts a huddle (`intent="huddle"`): the set of people IS the
 // huddle room too (dm room key), a group thread huddles in the room of its
-// members, a channel in its own. Picking people rings them; picking a room
-// joins it (a channel is an open door and rings nobody; a group thread rings
-// its members). Chat rooms only appear when the team has chat on — the rail
-// is empty otherwise and the field is people-only.
+// members, a channel in its own. Picking people rings them, a group thread
+// its members, and a channel everyone in it, as its header button does. Chat
+// rooms only appear when the team has chat on — the rail is empty otherwise
+// and the field is people-only.
 //
 // Everything commits local-first: openDmChannel returns a room id in the same
 // tick (an existing room's real id, or a stub the server row supersedes), so
@@ -201,13 +201,13 @@ export function NewMessageModal({
     } else if (huddle) {
       onClose();
       const c = cand.channel;
-      const roomKey = chatViewRoomKey(c, String(viewer), teamMembers);
       if (cand.type === "group") {
-        requestHuddleStart({ roomKey, toUserIds: c.dmMemberIds ?? [] });
+        requestHuddleStart({ roomKey: chatViewRoomKey(c, String(viewer), teamMembers), toUserIds: c.dmMemberIds ?? [] });
       } else {
         // A live room is joined at once; an empty one goes through the
-        // start dialog like every other huddle start.
-        requestHuddleStart({ roomKey });
+        // start dialog like every other huddle start. A community channel
+        // has no team to buzz (calls.invite refuses it).
+        requestHuddleStart({ ...channelHuddle(c, String(viewer), teamMembers), ringChannel: c.kind !== "community" });
       }
     } else {
       onClose();

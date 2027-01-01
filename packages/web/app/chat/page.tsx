@@ -52,12 +52,10 @@ import { ChatReturnButton } from "../../components/chat/ChatReturnButton";
 import { useChannelSlackLink } from "../../hooks/useChannelSlackLink";
 import { WalkiePttButton } from "../../components/calls/WalkiePtt";
 import { HuddleWithGuest, OccupancyChip } from "../../components/calls/OccupancyChip";
-import { chatViewRoomKey } from "../../lib/chatViews";
-import { channelBuzzOf } from "@codecast/shared/contracts";
 import { NewMessageModal } from "../../components/chat/NewMessageModal";
 import { ChatSearch } from "../../components/chat/ChatSearch";
 import { useShortcutAction } from "../../shortcuts";
-import { channelDisplayName, threadViewMarker } from "../../lib/chatViews";
+import { channelDisplayName, channelHuddle, chatViewRoomKey, threadViewMarker } from "../../lib/chatViews";
 import type { ChatMessageView } from "../../components/chat/chatTypes";
 import { useSwitchWorkspace } from "../../hooks/useSwitchWorkspace";
 import { useEnterChannelWorkspace } from "../../hooks/useEnterChannelWorkspace";
@@ -664,9 +662,7 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
               )}
               {activeChannel && activeChannel.kind !== "dm" && !community && (
                 <HuddleWithGuest
-                  roomKey={chatViewRoomKey(activeChannel, viewerId, teamMembers)}
-                  anchorTitle={`#${activeChannel.name}`}
-                  channelBuzz={channelBuzzOf(activeChannel.kind, activeChannel.memberIds, teamMembers)}
+                  {...channelHuddle(activeChannel, viewerId, teamMembers)}
                   className="shrink-0"
                   compact
                 />

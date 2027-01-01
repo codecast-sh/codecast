@@ -17,7 +17,7 @@ import type { ChatMessageRow, ChatReactionRow } from "../store/chatSlice";
 import type { IdentityRow } from "./sessionIdentity";
 import { attachmentKind, type ChatAuthor, type ChatChannelView, type ChatMessageView, type ChatReaction } from "../components/chat/chatTypes";
 import { botHandle } from "@codecast/convex/convex/chatText";
-import { chatRoomKey, titleLine } from "@codecast/shared/contracts";
+import { channelBuzzOf, chatRoomKey, titleLine, type ChannelBuzz } from "@codecast/shared/contracts";
 import { dmOtherIds, hiddenHandle, isClosedAgentPlaceholder, isSessionPartyId, mentionUserIds, threadFaceKey } from "@codecast/shared/chat";
 import { isAgentMember, isPerson } from "@codecast/shared/team/memberKind";
 
@@ -96,6 +96,20 @@ export function chatViewRoomKey(
     memberIds: view.kind === "dm" ? undefined : view.memberIds,
     teammateIds: teammates?.map((m) => String(m._id)),
   });
+}
+
+/** A channel's huddle as every start of it asks (the header button, the New
+ *  huddle picker): its room, its name, and who its buzz reaches. */
+export function channelHuddle(
+  view: { id: string; name: string; kind?: string; memberIds?: string[] },
+  viewerId: string,
+  teammates?: ChatMember[],
+): { roomKey: string; anchorTitle: string; channelBuzz: ChannelBuzz | undefined } {
+  return {
+    roomKey: chatViewRoomKey(view, viewerId, teammates),
+    anchorTitle: `#${view.name}`,
+    channelBuzz: channelBuzzOf(view.kind, view.memberIds, teammates),
+  };
 }
 
 /** The same key from RAW store rows (a chat_channels row + its rail row),
