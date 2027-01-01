@@ -17,7 +17,7 @@ import { internal } from "./_generated/api";
 import { NEEDS_INPUT_IDLE_CHECK_DELAY_MS, NEEDS_INPUT_PERMISSION_CHECK_DELAY_MS } from "./inboxFilters";
 import { statusForStatuslessWake } from "./lib/statuslessWake";
 import { arriveRefusal, holdRowOf, leaveRefusal } from "./lib/machineChange";
-import { isDaemonManagedRow } from "./lib/liveSessions";
+import { isDaemonManagedRow, managedRowsOf } from "./lib/liveSessions";
 import { isRegisterOnly } from "./lib/registerOnly";
 import { performListActiveSessions } from "./managedSessionsList";
 import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
@@ -610,10 +610,7 @@ export const listManagedSessionsForDaemon = query({
       throw new Error("Authentication required");
     }
 
-    const rows = await ctx.db
-      .query("managed_sessions")
-      .withIndex("by_user_id", (q: any) => q.eq("user_id", authUserId))
-      .collect();
+    const rows = await managedRowsOf(ctx, authUserId, Date.now());
 
     return rows.map((s) => ({
       session_id: s.session_id,

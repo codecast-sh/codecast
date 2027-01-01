@@ -98,3 +98,24 @@ export async function liveAgentsOf(ctx: { db: any }, userId: Id<"users">, convs:
         .flat().filter((s: any) => String(s.user_id) === String(userId) && s.last_heartbeat > since);
   return new Set(rows.filter((s: any) => s.conversation_id && isDaemonManagedRow(s)).map((s: any) => String(s.conversation_id)));
 }
+
+const DAY_MS = 86_400_000;
+const MANAGED_ROW_AGES_DAYS = [35, 20, 12, 7, 4, 2, 1];
+
+/** Every managed_sessions row of a user, oldest first, as one range would give
+ *  them. Convex reads one range page after page, about 0.5 ms a row: 1.35 s for
+ *  the 2,500 rows of the largest account (2027-01-01). Ranges by age run at the
+ *  same time. The ages are cut at whole days, so runs within a day read alike. */
+export async function managedRowsOf(ctx: { db: any }, userId: Id<"users">, now: number): Promise<Doc<"managed_sessions">[]> {
+  const today = Math.floor(now / DAY_MS) * DAY_MS;
+  const edges = MANAGED_ROW_AGES_DAYS.map((days) => today - days * DAY_MS);
+  const ranges = await Promise.all([undefined, ...edges].map((from, i) => ctx.db
+    .query("managed_sessions")
+    .withIndex("by_user_id", (q: any) => {
+      const mine = q.eq("user_id", userId);
+      const after = from === undefined ? mine : mine.gte("_creationTime", from);
+      return edges[i] === undefined ? after : after.lt("_creationTime", edges[i]);
+    })
+    .collect()));
+  return ranges.flat();
+}

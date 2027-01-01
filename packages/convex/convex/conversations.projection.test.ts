@@ -594,7 +594,8 @@ describe("overlay read budget", () => {
     const { ctx, ops } = countingCtx(db(tables));
     await computeSessionsLiveness(ctx, ME as any);
     const by = (prefix: string) => ops.filter((o) => o.startsWith(prefix)).length;
-    expect(by("managed_sessions")).toBe(1);
+    // The viewer's heartbeat rows, in the age ranges managedRowsOf reads at the same time.
+    expect(by("managed_sessions")).toBe(8);
     expect(by("session_decisions")).toBe(1);
     expect(by("decision_inbox")).toBe(1);
     expect(by("agent_tasks")).toBe(0);
@@ -610,7 +611,7 @@ describe("overlay read budget", () => {
     // in no team; a member also reads their own user row and one range per team.
     expect(by("team_memberships")).toBe(1);
     expect(by("get")).toBe(0);
-    expect(ops.length).toBe(22);
+    expect(ops.length).toBe(29);
   });
 });
 
