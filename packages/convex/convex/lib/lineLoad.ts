@@ -6,9 +6,10 @@ import type { Id } from "../_generated/dataModel";
 import { recordedRepoForFolder } from "./checkoutRepository";
 import { flowRepository } from "./flowRoute";
 import { graphOfVersion, versionToPin } from "./runGraph";
-import { findLinePool, flowNeeds as needsOfNodes, ROUND_NEED, seatTakesNoRounds, holdsSlot, poolCap, poolDeviceIds, poolFree, poolWorking, runsWaitingOnAPerson, takeSlot, WORKING_RUN_STATUSES, type LinePool, type LineSlot, type PoolGap } from "./linePlacement";
+import { findLinePool, flowNeeds as needsOfNodes, ROUND_NEED, seatRefuses, holdsSlot, poolCap, poolDeviceIds, poolFree, poolWorking, runsWaitingOnAPerson, takeSlot, WORKING_RUN_STATUSES, type LinePool, type LineSlot, type PoolGap } from "./linePlacement";
 import { readOnce } from "./ownDevice";
-import { poolGapWords } from "./poolGap";
+import { outWords, poolGapWords } from "./poolGap";
+import { PUSH_NEED } from "./pushAccess";
 import { recordsHoldOn } from "./recordsMachine";
 import { checkoutDevice } from "./runMachine";
 import { SEAT_RUNNER_LEFT, seatPlace, seatRunnerStands } from "./seatPlace";
@@ -41,17 +42,17 @@ export async function seatOf(ctx: Ctx, role: any): Promise<{ runner: string; pro
  *  same name (orgLine.flowOfStart), so it starts nowhere. */
 export type RunAsk = { needs?: readonly string[]; repository?: string; clash?: string };
 
-/** The agents and check-round place a run of `flow` needs: from the version it pins (runGraph.ts), never the row
+/** The agents, check-round place and push a run of `flow` needs: from the version it pins (runGraph.ts), never the row
  *  as another checkout last pushed it. Read once a read-only pass. */
 export const flowNeeds = (ctx: Ctx, flow: any): Promise<string[]> =>
   readOnce(ctx, `flow_needs:${flow._id}`, async () => needsOfNodes((await graphOfVersion(ctx, await versionToPin(ctx, flow._id)))?.nodes ?? flow.nodes));
 
 /** What a run of `flow` asks of its machines. With no repository it keeps the old agent admission, but a check round
- *  still asks for a machine that takes rounds, including when it stays where its role sits. */
+ *  still asks for a machine that takes rounds, and a landing for one that can push, including when it stays where its role sits. */
 export async function askOfFlow(ctx: Ctx, flow: any): Promise<RunAsk> {
   const repository = flowRepository(flow);
   const needs = flow ? await flowNeeds(ctx, flow) : [];
-  return repository ? { repository, needs } : { needs: needs.filter((n) => n === ROUND_NEED) };
+  return repository ? { repository, needs } : { needs: needs.filter((n) => n === ROUND_NEED || n === PUSH_NEED) };
 }
 
 /** The pool a role's runs take, or why it has none (linePlacement.findLinePool). */
@@ -105,7 +106,7 @@ async function countRunnerLoad(ctx: Ctx, runner: string, roles?: any[]): Promise
  * A pool's working runs live only on its slots, which a pass shares among every pool on the same machines, so a pool
  * load keeps no count of its own (loadWorking reads it); the runner's own machine keeps its count on the load.
  */
-export type LineLoad = { runner: string; cap: number; pool: LinePool } | (RunnerLoad & { pool: null; /** Why nothing takes a run, the runner's own machine included: its flow's machines are out (heldGap), its flow's name is taken twice, or the seat's person left the team. It waits. */ gap?: string; /** Why this role's runs may not start on the runner's own machine (ownMachineHold): they wait. */ closed?: string });
+export type LineLoad = { runner: string; cap: number; pool: LinePool } | (RunnerLoad & { pool: null; /** Why nothing takes a run, the runner's own machine included: its flow's machines are out (heldGap), its flow's name is taken twice, the repository refuses that machine's pushes, or the seat's person left the team. It waits. */ gap?: string; /** Why this role's runs may not start on the runner's own machine (ownMachineHold): they wait. */ closed?: string });
 export const loadWorking = (load: LineLoad): number => (load.pool ? poolWorking(load.pool) : load.working);
 /** Loads read once per pass and shared by every start in it, keyed by runner, folder and what the run asks. */
 export type LineLoads = Map<string, LineLoad>;
@@ -173,7 +174,8 @@ async function sharedLoad(ctx: Ctx, role: any, seat: Awaited<ReturnType<typeof s
     const own = `runner:${seat.runner}`;
     load = loads.get(own) ?? { ...await runnerLoad(ctx, seat.runner, roles), pool: null };
     loads.set(own, load);
-    if (await seatTakesNoRounds(ctx, seat, ask.needs ?? [], now)) load = { ...load, cap: 0 };
+    const refused = await seatRefuses(ctx, seat, ask.needs ?? [], now, ask.repository);
+    if (refused) load = { ...load, cap: 0, ...("no_push" in refused ? { working: 0, gap: outWords({ device: refused.no_push, missing: null, no_push: true }) } : {}) };
   }
   loads.set(key, load);
   return load;

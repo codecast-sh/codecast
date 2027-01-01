@@ -3,8 +3,11 @@
 // and each found out at Land, after its review; one stood 55 minutes in the landing line with nothing it could land.
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
 
-/** In a run's needs: a machine that can push to the repository, for a flow that lands a branch (cli landsBranch). */
+/** In a run's needs: a machine that can push to the repository, for a flow that lands a branch (cli landsBranch) or has a station that does (landsChange). */
 export const PUSH_NEED = "push";
+
+/** Whether a flow puts its change on the default branch, by the station the line, change and personal flows do it at, in a segment or out of one. */
+export const landsChange = (nodes: readonly { id?: string }[] | null | undefined): boolean => (nodes ?? []).some((n) => /(^|__)(ship|land|merge)$/.test(n.id ?? ""));
 
 type Reports = { git_plane?: ReadonlyArray<{ origin?: string | null; push_ok?: boolean }> | null };
 

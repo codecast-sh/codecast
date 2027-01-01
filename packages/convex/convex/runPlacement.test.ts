@@ -2,7 +2,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
-import { findLinePool } from "./lib/linePlacement";
+import { findLinePool, flowNeeds } from "./lib/linePlacement";
 import { poolGapWords } from "./lib/poolGap";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
@@ -209,10 +209,12 @@ test("a line run passes over a machine the repository refuses, and takes one tha
   const plane = (push_ok?: boolean) => ({ git_plane: [{ root: "/src/codecast", origin: ORIGIN, origin_ok: true, ...(push_ok === undefined ? {} : { push_ok }) }] });
   const slot = { line_slots: [{ root: "/slot/codecast", origin: "github.com/codecast-sh/codecast", runs: 2 }] };
   const { t, me } = await world({ ...slot, ...plane(false) });
-  const pool = () => t.run((ctx) => findLinePool(ctx, { runner: String(me), project_path: "/src/codecast", now: Date.now() }));
+  const pool = (needs = flowNeeds([{ id: "ship", type: "command" }])) => t.run((ctx) => findLinePool(ctx, { runner: String(me), project_path: "/src/codecast", now: Date.now(), needs }));
   const alone = await pool();
   expect(alone).toMatchObject({ gap: "all_out", out: [{ missing: null, no_push: true }] });
   expect(poolGapWords(alone as any, "the fix")).toBe("no line machine can run the fix now: Linux B cannot push to the repository");
+  // A flow that lands nothing needs no push.
+  expect(await pool(flowNeeds([{ id: "look", type: "command" }]))).toMatchObject({ slots: [{ device: "box" }] });
   for (const said of [true, undefined]) {
     const id = await t.run((ctx) => ctx.db.insert("devices", { user_id: me, device_id: "two", label: "Linux C", platform: "linux", last_seen: Date.now(), cli_version: "1.1.657", ...slot, ...plane(said) } as any));
     expect(await pool()).toMatchObject({ slots: [{ device: "two" }], out: [{ no_push: true }] });
