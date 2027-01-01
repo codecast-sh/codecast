@@ -14,6 +14,7 @@ import { devicesOf, readOnce } from "./ownDevice";
 import { fromConvexAgentType, isRecordsReservation, machineHoldRow, normalizeGitOrigin, pathUnderRoot, signedOutAgents, worktreeOfPath } from "@codecast/shared/contracts";
 import { claudeSignedOut, isDeviceOnline } from "../ccAccountsShared";
 import { pickOwnerDevice } from "../deviceRouting";
+import { pushAccess } from "./pushAccess";
 import { graphOfVersion, versionToPin } from "./runGraph";
 
 type Ctx = { db: any };
@@ -21,8 +22,8 @@ type Ctx = { db: any };
 /** `held`: an operator holds the machine from line runs (devices.line_hold), or it is reserved for its records, so its `runs` is 0. `no_rounds`: its owner
  *  set it to take no check rounds, so it is 0 for a flow that has one. */
 export type LineSlot = { device: string; user: string; root: string; runs: number; working: number; held?: true; no_rounds?: true };
-/** A machine that offers the checkout and takes no runs now: `missing` is the sign-in it lacks, null when it is offline. */
-export type MachineOut = { device: any; missing: { agent: string; login: string } | null };
+/** A machine that offers the checkout and takes no runs now: `missing` is the sign-in it lacks, `no_push` that the repository refuses its pushes; with neither it is offline. */
+export type MachineOut = { device: any; missing: { agent: string; login: string } | null; no_push?: true };
 export type LinePool = { origin: string; subpath: string; slots: LineSlot[]; out: MachineOut[] };
 
 // A run works while it is pending or running. A run paused at its card, or
@@ -210,7 +211,7 @@ export function checkoutOriginOf(device: { git_plane?: Array<{ root: string; ori
 export type RecordedRepo = { git_root?: string | null; git_remote_url: string };
 
 /** Why a role has no pool: nothing says which repository its folder holds, no machine offers that repository for line
- *  runs, or every machine that does is `out` (offline, or without the sign-in of an agent the flow needs). */
+ *  runs, or every machine that does is `out` (offline, without the sign-in of an agent the flow needs, or refused by the repository). */
 export type PoolGap =
   | { gap: "no_repository"; folder?: string }
   | { gap: "no_machines"; origin: string; /** The role's own folder is in that repository, so its runner's machine can take the run. */ seated?: true }
@@ -265,7 +266,11 @@ export async function findLinePool(ctx: Ctx, o: PoolAsk): Promise<LinePool | Poo
   const top = checkout && worktree && pathUnderRoot(worktree, checkout.root) ? worktree : checkout?.root;
   const subpath = top && seated === origin ? folder.slice(top.length).replace(/^\/+/, "") : "";
   const offers = (d: any) => (d.line_slots ?? []).some((s: any) => s.origin === origin);
-  const outOf = (ds: any[]) => ds.filter(offers).map((device) => ({ device, missing: isDeviceOnline(device, now) ? missingAgentOn(device, needs, now) : null })).filter((d) => d.missing || !isDeviceOnline(d.device, now));
+  const outOf = (ds: any[]): MachineOut[] => ds.filter(offers).flatMap((device): MachineOut[] => {
+    if (!isDeviceOnline(device, now)) return [{ device, missing: null }];
+    const missing = missingAgentOn(device, needs, now);
+    return missing ? [{ device, missing }] : pushAccess(device, origin) === false ? [{ device, missing: null, no_push: true }] : [];
+  });
   const own = await slotsFor(ctx, devices, origin, now, needs, o.known);
   if (own.length) return { origin, subpath, slots: own, out: outOf(devices) };
   const team: any[] = [];
@@ -286,7 +291,8 @@ async function slotsFor(ctx: Ctx, devices: any[], origin: string, now: number, n
   for (const row of devices) {
     // Kept for its records under any of its device ids (machineHoldRow), as the run's start asks (runMachine.queueRunOnDaemon).
     const d = { ...row, reserved_for: machineHoldRow(row, devices).reserved_for };
-    if (!isDeviceOnline(d, now) || missingAgentOn(d, needs, now)) continue;
+    // One the repository refuses could build the fix and never land it (ct-123524: approved, then held on a machine whose GitHub sign-in had ended).
+    if (!isDeviceOnline(d, now) || missingAgentOn(d, needs, now) || pushAccess(d, origin) === false) continue;
     // As a held machine is: in the pool with no room, for this flow alone, so what the pass knows of it stays as it is.
     const add = (s: LineSlot) => slots.push(takesNoRounds(d, needs) ? { ...s, runs: 0, no_rounds: true } : s);
     const seen = known?.get(`${d.device_id}|${origin}`);

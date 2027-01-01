@@ -36,7 +36,7 @@ describe("askPush", () => {
 
 describe("PushChecks", () => {
   const app = { root: "/src/app", origin: "github.com/a/app", url: "git@github.com:a/app.git" };
-  test("asks once a day, sooner after a no or no answer, and keeps the last answer through one", async () => {
+  test("asks once an hour, sooner after a no, and keeps the last answer through one", async () => {
     let answer: boolean | undefined = true;
     let asked = 0;
     const checks = new PushChecks(async () => { asked++; return answer; }, () => true);

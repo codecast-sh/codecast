@@ -1,13 +1,14 @@
 // Whether this machine may push to a repository, asked of the remote without pushing: `cast flow run --device auto` uses
 // only a machine that says it can, and no run that lands a branch starts on one that says it cannot (convex
-// lib/pushAccess.ts). Asked at start and then about once a day, or twice an hour after a no, for each
+// lib/pushAccess.ts). Asked at start and then about once an hour, or twice after a no, for each
 // repository this machine has a main checkout of, one at a time, and only once the server said it may: a machine kept
 // for its records is never told so, and asks nobody.
 import { gitRaw } from "./gitPlane.js";
 import { GIT_PUSH } from "./gitPush.js";
 import { gitEnvFor, isGitAuthError } from "./gitIdentity.js";
 
-export const PUSH_CHECK_EVERY_MS = 24 * 3600_000;
+/** A sign-in that ends is a yes gone stale, and every run started on it until the next question is built for nothing (ct-123524). */
+export const PUSH_CHECK_EVERY_MS = 60 * 60_000;
 /** The wait after a question nothing answered (offline, a timeout). */
 export const PUSH_CHECK_RETRY_MS = 60 * 60_000;
 /** The wait after a no, which refuses runs: a key given access is seen well before the refusal is an hour old. */

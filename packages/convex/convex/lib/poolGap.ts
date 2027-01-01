@@ -10,4 +10,4 @@ export function poolGapWords(pool: Exclude<PoolGap, { gap: "no_repository" }>, w
 }
 
 // A held machine is named as held too: signing in there, or bringing it back, does not make it take runs.
-export const outWords = ({ device, missing }: MachineOut) => `${placeName(device)} ${device.line_hold ? "is held by an operator and " : ""}${missing ? `has no ${agentDisplayName(missing.agent)} sign-in (\`${missing.login}\` there)` : "is offline"}`;
+export const outWords = ({ device, missing, no_push }: MachineOut) => `${placeName(device)} ${device.line_hold ? "is held by an operator and " : ""}${missing ? `has no ${agentDisplayName(missing.agent)} sign-in (\`${missing.login}\` there)` : no_push ? "cannot push to the repository" : "is offline"}`;

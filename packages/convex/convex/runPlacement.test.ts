@@ -3,6 +3,7 @@ import { convexTest } from "convex-test";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { findLinePool } from "./lib/linePlacement";
+import { poolGapWords } from "./lib/poolGap";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 
@@ -201,4 +202,20 @@ test("a line run for a folder in an unreported worktree goes to the same folder 
   // A flow of that same repository keeps the folder.
   const own = await t.run((ctx) => findLinePool(ctx, { runner: String(me), project_path: "/src/codecast/.codecast/worktrees/w1/packages/web", repository: "github.com/codecast-sh/codecast", now: Date.now() }));
   expect(own).toMatchObject({ subpath: "packages/web", slots: [{ root: "/slot/codecast" }] });
+});
+
+// ct-123524: a fix was built and approved on a machine whose GitHub sign-in had ended, and could not be landed from there.
+test("a line run passes over a machine the repository refuses, and takes one that says yes or has not said", async () => {
+  const plane = (push_ok?: boolean) => ({ git_plane: [{ root: "/src/codecast", origin: ORIGIN, origin_ok: true, ...(push_ok === undefined ? {} : { push_ok }) }] });
+  const slot = { line_slots: [{ root: "/slot/codecast", origin: "github.com/codecast-sh/codecast", runs: 2 }] };
+  const { t, me } = await world({ ...slot, ...plane(false) });
+  const pool = () => t.run((ctx) => findLinePool(ctx, { runner: String(me), project_path: "/src/codecast", now: Date.now() }));
+  const alone = await pool();
+  expect(alone).toMatchObject({ gap: "all_out", out: [{ missing: null, no_push: true }] });
+  expect(poolGapWords(alone as any, "the fix")).toBe("no line machine can run the fix now: Linux B cannot push to the repository");
+  for (const said of [true, undefined]) {
+    const id = await t.run((ctx) => ctx.db.insert("devices", { user_id: me, device_id: "two", label: "Linux C", platform: "linux", last_seen: Date.now(), cli_version: "1.1.657", ...slot, ...plane(said) } as any));
+    expect(await pool()).toMatchObject({ slots: [{ device: "two" }], out: [{ no_push: true }] });
+    await t.run((ctx) => ctx.db.delete(id));
+  }
 });
