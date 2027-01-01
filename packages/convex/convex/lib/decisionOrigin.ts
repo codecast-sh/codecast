@@ -41,6 +41,9 @@ type Words = { user_id: Id<"users">; text: string; at: number; message_id: Id<"m
 /** A person's words, null when there are none, or "capped" when the read stopped before it could say. */
 type Found = Words | null | "capped";
 
+/** The reads of one session's last words so far: what stood last by each moment asked about. */
+type WordReads = { by: number; found: Words | null }[];
+
 /** Words that ask for something, not a "go" or a "yes" that only keeps what was asked moving. */
 const asks = (f: Found): f is Words => !!f && f !== "capped" && !isBareNudge(f.text);
 
@@ -92,9 +95,16 @@ async function atTerminal(ctx: Ctx, conv: Conv, order: "asc" | "desc", after: nu
  * what stood last at one moment stood last at every moment since it was typed. `shared`: other cards came through this
  * session too, so read its newest words first, which serve most of them.
  */
-async function lastWords(ctx: Ctx, conv: Conv, terminal: boolean, before: number, shared: boolean, memo: OriginMemo): Promise<Found> {
+function lastWords(ctx: Ctx, conv: Conv, terminal: boolean, before: number, shared: boolean, memo: OriginMemo): Promise<Found> {
   const key = `${conv._id}|${terminal}`;
-  const reads = memo.words.get(key) ?? memo.words.set(key, []).get(key)!;
+  const held = memo.words.get(key) ?? memo.words.set(key, { reads: [], last: Promise.resolve() }).get(key)!;
+  // One card at a time per session: a batch resolves its cards together, and each looks at what the one before it read.
+  const found = held.last.then(() => wordsBy(ctx, conv, terminal, before, shared, held.reads));
+  held.last = found.catch(() => {});
+  return found;
+}
+
+async function wordsBy(ctx: Ctx, conv: Conv, terminal: boolean, before: number, shared: boolean, reads: WordReads): Promise<Found> {
   const held = () => reads.find((r) => before <= r.by && (!r.found || r.found.at <= before));
   const read = async (by: number): Promise<Found> => {
     const found = later(
@@ -171,7 +181,7 @@ export type OriginMemo = {
   walks: Map<string, Promise<Walk | null>>;
   briefs: Map<string, Promise<DecisionOriginBrief | undefined>>;
   readable: Map<string, Promise<boolean>>;
-  words: Map<string, { by: number; found: Words | null }[]>;
+  words: Map<string, { reads: WordReads; last: Promise<unknown> }>;
   turns: Map<string, Promise<number>>;
 };
 export const newOriginMemo = (): OriginMemo => ({ origins: new Map(), rows: new Map(), walks: new Map(), briefs: new Map(), readable: new Map(), words: new Map(), turns: new Map() });
