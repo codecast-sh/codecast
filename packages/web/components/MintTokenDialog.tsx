@@ -17,6 +17,7 @@ import { toast } from "sonner";
 import { KeyRound } from "lucide-react";
 import { MINT_FLOW_STALE_MS, profileHasSetupToken } from "@codecast/convex/convex/ccAccountsShared";
 import { useCoarseNow } from "../hooks/useCoarseNow";
+import { useLiveSettings } from "../hooks/useSyncSettings";
 import { profileLabel } from "@codecast/shared/contracts";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -159,6 +160,7 @@ export function Step({ n, state, children }: { n: number; state: "todo" | "activ
 }
 
 export function MintTokenDialog({ device, profile: initialProfile, onClose }: { device: MintDevice; profile: MintProfile; onClose: () => void }) {
+  useLiveSettings("accountProfiles");
   const [selectedProfile, setSelectedProfile] = useState(initialProfile.name);
   const profile = device.profiles?.find(p => p.name === selectedProfile) ?? initialProfile;
   const requestMint = useMutation(api.accountSwitch.requestMintToken);

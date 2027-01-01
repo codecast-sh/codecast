@@ -27,7 +27,7 @@ export function AccountRecoveryBanner({ conversationId }: { conversationId: stri
   const reviveAt = useInboxStore((s) => reviveStampsOf(s)[conversationId]);
   const limitFamily = useInboxStore((s) => parkedModelFamily(s.messages[conversationId]));
   const blocked = !!session && isBlockedConversation(session as any);
-  const { devices } = useAccountDevices();
+  const { devices } = useAccountDevices(blocked);
   const signIn = useClaudeSignIn();
   if (!blocked) return null;
 

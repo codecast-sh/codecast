@@ -21,7 +21,7 @@ import { KeyRound, Zap, ZapOff } from "lucide-react";
 import { ClaudeIcon, OpenAIIcon } from "./BrandIcons";
 import { Switch } from "./ui/switch";
 import { useCoarseNow } from "../hooks/useCoarseNow";
-import { useSettingsData } from "../hooks/useSyncSettings";
+import { useLiveSettings, useSettingsData } from "../hooks/useSyncSettings";
 import { useLocalDeviceId } from "../hooks/useLocalDeviceId";
 import { useAccountRecoveryToggles } from "../hooks/useAccountRecoveryToggles";
 import { RecoveryModeSelect, RecoveryDecisionNote } from "./RecoveryModeSelect";
@@ -155,6 +155,7 @@ export function AccountUsageChip() {
   // briefly exit the wrapper on its way into the panel, and an instant close
   // makes that read as a dropped hover.
   const [open, setOpen] = useState(false);
+  useLiveSettings("accountProfiles", open);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pointerInside = useRef(false);
   const openNow = () => {

@@ -1,4 +1,4 @@
-import { useSettingsData } from "../../../hooks/useSyncSettings";
+import { useLiveSettings, useSettingsData } from "../../../hooks/useSyncSettings";
 "use client";
 
 import { copyToClipboard } from "../../../lib/utils";
@@ -540,6 +540,7 @@ function DeviceAccountsSection({ device }: { device: DeviceAccounts }) {
 }
 
 export default function ClaudeAccountsSettings() {
+  useLiveSettings("accountProfiles");
   const { data } = useSettingsData("accountProfiles");
   useSyncAccountPool();
 

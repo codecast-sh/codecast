@@ -10,6 +10,8 @@ import { useCoarseNow } from "./useCoarseNow";
 import { accountProfilesOf } from "../lib/accountProfiles";
 import { peggedWindow } from "@codecast/shared/contracts";
 import { useInboxStore } from "../store/inboxStore";
+import { BLOCKED_REVIVE_TTL_MS } from "../store/inboxOverlays";
+import { useLiveSettings } from "./useSyncSettings";
 import { codexPoolDevice, codexActiveProfile, codexSessionLogin, isCodexAgent, meterSeenOpenAt } from "../lib/limitContinue";
 import { RESUMED_MATCH_MS, limitRecoveryAction, limitRecoveryPhase } from "../lib/limitRecovery";
 
@@ -39,6 +41,8 @@ export function useLimitRecovery(
   // opens, so a backend that cannot serve the roster costs the recovery
   // narration, never the park.
   const roster = useInboxStore((s) => (parkedAt != null && (live || recent) ? accountProfilesOf(s) : undefined));
+  // Someone pressed for this session: the machine's next report says what came of it.
+  useLiveSettings("accountProfiles", live && reviveRequestedAt != null && now - reviveRequestedAt < BLOCKED_REVIVE_TTL_MS);
   const devices = roster?.devices ?? [];
   const owner = devices.find((d) => d.device_id === ownerDeviceId);
   const device = codex && ownerDeviceId ? codexPoolDevice(owner, devices) : owner ?? devices.find((d) => !d.is_remote && d.online);

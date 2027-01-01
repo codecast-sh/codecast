@@ -13,6 +13,7 @@ import {
 import { DISPATCH_REFUSED, latestSessionCommand, requestAccountSwitchCommand, type SessionCommandRow } from "../lib/sessionCommands";
 import { useInboxStore } from "../store/inboxStore";
 import { useCoarseNow } from "./useCoarseNow";
+import { useLiveSettings } from "./useSyncSettings";
 
 export type MachineSwitchOutcome = {
   kind: "success" | "error";
@@ -56,6 +57,8 @@ export function useMachineSwitchState(opts: { deviceId?: string; codex?: boolean
   const now = useCoarseNow(settled ? 30_000 : 1_000);
   const resolved = machineSwitchStatus(row, fleet, now);
   const pending = !!row && isPendingPhase(resolved.phase);
+  // The machine's reported account is what settles the switch.
+  useLiveSettings("accountProfiles", pending);
   const profile = row?.profile ?? row?.email ?? "";
   const label = row?.email || profile;
 

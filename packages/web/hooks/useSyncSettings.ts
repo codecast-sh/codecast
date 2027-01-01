@@ -56,7 +56,18 @@ const HOST_FED: readonly SettingsDataName[] = [
 ];
 const HOST_FED_SET = new Set<SettingsDataName>(HOST_FED);
 
-function useSettingsFeed(name: SettingsDataName, requestedTeamId?: string | null) {
+/**
+ * Host-fed settings read on a clock. The machines' accounts query reads every machine the person has, and each machine's
+ * heartbeat re-ran it for every open window while nearly every answer was the same (2027-01-01: 210 runs a minute, 41
+ * seconds of database time). The feeder's clock is the only standing reader; a surface showing a sign-in or a switch in
+ * progress holds the query live for that long (useLiveSettings).
+ */
+export const CLOCKED: Partial<Record<SettingsDataName, number>> = { accountProfiles: 20_000 };
+
+/** `feed`: the window's standing feeder. `view`: a surface reading the store. `live`: a surface that must see each answer as it comes. */
+type FeedRole = "feed" | "view" | "live";
+
+function useSettingsFeed(name: SettingsDataName, requestedTeamId?: string | null, role: FeedRole = "view", on = true) {
   const userId = useInboxStore((s) => s.currentUser?._id);
   const activeTeamId = useInboxStore((s) => s.clientState.ui?.active_team_id);
   const teamId = requestedTeamId === undefined ? activeTeamId : requestedTeamId;
@@ -64,16 +75,19 @@ function useSettingsFeed(name: SettingsDataName, requestedTeamId?: string | null
   const key = settingsDataKey(name, userId, teamId);
   const teamQuery = TEAM_SCOPED_SETTINGS.has(name);
   const hostFeedsIt = HOST_FED_SET.has(name) && requestedTeamId === undefined;
-  const args = !key || (!isHost && hostFeedsIt) || (teamQuery && !isConvexId(String(teamId)))
+  const every = CLOCKED[name];
+  const fedElsewhere = hostFeedsIt && role !== "live" && (!isHost || (role === "view" && !!every));
+  const args = !on || !key || fedElsewhere || (teamQuery && !isConvexId(String(teamId)))
     ? "skip"
     : teamQuery ? { team_id: teamId }
       : name === "syncProjects" ? { limit: 100 } : {};
   const select = useCallback((value: unknown) => [{ _id: key, value }], [key]);
-  const result = useSyncCollection("settingsData", queries[name], args as any, { select });
+  const result = useSyncCollection("settingsData", queries[name], args as any, { select, every: role === "feed" ? every : undefined });
   return { key, error: result.error, ready: result.ready, refused: result.refused, retry: result.retry };
 }
 
-/** A setting as the store holds it, and how its feed stands: `ready` once this view has the server's own answer, `refused` when that answer is no. */
+/** A setting as the store holds it, and how its feed stands: `ready` once this view has the server's own answer, `refused` when that answer is no.
+ *  For a CLOCKED setting this only reads the store: `ready` stays false, and the answer may be that old. */
 export function useSettingsData<Name extends SettingsDataName>(name: Name, teamId?: string | null) {
   const { key, ...feed } = useSettingsFeed(name, teamId);
   const data = useInboxStore((s) => key ? s.settingsData[key]?.value : undefined) as
@@ -82,15 +96,20 @@ export function useSettingsData<Name extends SettingsDataName>(name: Name, teamI
   return { data, ...feed };
 }
 
+/** Holds a CLOCKED setting live while `on`, in whichever window asks: for the seconds someone waits on a sign-in or a switch. */
+export function useLiveSettings(name: SettingsDataName, on = true) {
+  useSettingsFeed(name, undefined, "live", on);
+}
+
 /** Feeds the person's machines and their restart queues, for an app that mounts
  *  no useSyncSettings (the phone): placement reads the queue (reviveStampsOf),
  *  so a cached one must never go unrefreshed. */
 export function useSyncAccountProfiles() {
-  useSettingsFeed("accountProfiles");
+  useSettingsFeed("accountProfiles", undefined, "feed");
 }
 
 export function useSyncSettings() {
   // A module constant, so the hook order never changes between renders.
   // eslint-disable-next-line react-hooks/rules-of-hooks
-  for (const name of HOST_FED) useSettingsFeed(name);
+  for (const name of HOST_FED) useSettingsFeed(name, undefined, "feed");
 }

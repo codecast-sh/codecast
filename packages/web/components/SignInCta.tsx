@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { LOGIN_FLOW_STALE_MS } from "@codecast/convex/convex/ccAccountsShared";
 import { useCoarseNow } from "../hooks/useCoarseNow";
+import { useLiveSettings } from "../hooks/useSyncSettings";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useInboxStore } from "../store/inboxStore";
 import { LoginCodePaste } from "./LoginCodePaste";
@@ -48,6 +49,7 @@ export function SignInCta({
   const requestLogin = useMutation(api.accountSwitch.requestLoginFlow);
   const [launching, setLaunching] = useState(false);
   const now = useCoarseNow(5_000);
+  useLiveSettings("accountProfiles");
   const flow = device.login_flow;
 
   // The moment the daemon confirms, mirror the server's revive locally: stamp
