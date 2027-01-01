@@ -2,6 +2,7 @@
 // names a session codecast does not know.
 import { presentToken } from "@platform/auth/tokenFormat";
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { earlierHolder } from "./lib/vaultTrail";
 import { ANA_TOKEN, STRIPE, api, seed, useVaultTestEnv } from "./secrets.testkit";
 
 setDefaultTimeout(60_000);
@@ -77,6 +78,10 @@ test("a read naming an id a session has since left is that session's, and never 
   await left(ana, "sess-shared", conv);
   await left(ana, "sess-shared", other);
   await left(ben, "sess-of-ben", conv);
+  // One session is recorded with this id more often than the lookup reads, and another comes after.
+  for (let i = 0; i < 16; i++) await left(ana, "sess-crowded", conv);
+  expect(await t.run((ctx: any) => earlierHolder(ctx, ana, "sess-crowded"))).toBe(conv);
+  await left(ana, "sess-crowded", other);
   const ask = async (conversation: string) => {
     const r = await t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["stripe-test"], purpose: "run", conversation });
     if (!r.secrets) return r.error ?? "held";
@@ -86,11 +91,12 @@ test("a read naming an id a session has since left is that session's, and never 
   expect(await ask("sess-before-switch")).toBe("jx7ana1");
   expect(await ask("sess-shared")).toBe("unknown");
   expect(await ask("sess-of-ben")).toBe("unknown");
+  expect(await ask("sess-crowded")).toBe("unknown");
 
   await t.run(async (ctx: any) => ctx.db.patch(ana, { staff: true }));
   await t.mutation(api.systemConfig.setVaultUnknownSession, { rule: "refuse", api_token: ANA_TOKEN });
   expect(await ask("sess-before-switch")).toBe("jx7ana1");
-  expect(await ask("sess-shared")).toMatch(/names a session codecast does not know/);
+  for (const id of ["sess-shared", "sess-crowded"]) expect(await ask(id)).toMatch(/names a session codecast does not know/);
 
   // Ask first goes by the id the session holds now: the old one is refused like a read with no session, and asks nobody.
   await as(ana).mutation(api.secrets.setAskFirst, { ref: "stripe-test", ask_first: true });
