@@ -10,6 +10,9 @@
 // counts as much as one at work. So does a worker that gave its slot up to
 // sleep, pinned dormant on a wake of its own (workerParksLead): that wake
 // runs it again, and its report reaches the session.
+// "worker_rest": only such sleepers stand, one of them behind an armed trigger.
+// Every write to that trigger restamps the worker and so the session, which
+// makes it exact where a held slot is not.
 // "priority": a priority's own session whose priority the person put to sleep:
 // set aside (a restore wakes it) or snoozed (wakeFromSnooze wakes it when the
 // snooze ends). "priority_rest": one whose priority the pass found quiet, or
@@ -44,7 +47,7 @@ import { priorityOfOwnSession } from "./prioritySessionRow";
 import { rowPinStale } from "@codecast/shared/contracts/inboxPlacement";
 import { ARMED_TRIGGER_STATUSES } from "@codecast/shared/contracts/armedTrigger";
 
-export type ParkedWakeKind = "none" | "run" | "blocker" | "worker" | "priority" | "priority_rest" | "spawn" | "wait";
+export type ParkedWakeKind = "none" | "run" | "blocker" | "worker" | "worker_rest" | "priority" | "priority_rest" | "spawn" | "wait";
 
 // LE1.4: a run that has not ended. Defined here, a leaf functions.ts can
 // import, and re-exported by workflow_runs.ts for its callers.
@@ -115,7 +118,8 @@ export async function parkedWakeOf(ctx: { db: any }, conv: Conv): Promise<{ kind
       .take(RUNS_PER_STATUS);
     if (runs.some((r) => runParksSpawner(r, conv))) return { kind: "run", repairs: held?.repairs ?? [], parkedOn };
   }
-  if ((await hasHeldWorker(ctx, conv._id)) || (await hasSleepingWorker(ctx, conv._id))) return { kind: "worker", repairs: held?.repairs ?? [], parkedOn };
+  const worker = (await hasHeldWorker(ctx, conv._id)) ? "worker" : await sleepingWorkerWake(ctx, conv._id);
+  if (worker) return { kind: worker, repairs: held?.repairs ?? [], parkedOn };
   if (await hasArmedSpawnTrigger(ctx, conv._id)) return { kind: "spawn", repairs: held?.repairs ?? [], parkedOn };
   return { kind: held || parkedOn.length || (await waitingOnOpen(ctx, conv)) || (await hasOpenCard(ctx, conv._id)) ? "wait" : "none", repairs: held?.repairs ?? [], parkedOn };
 }
@@ -164,25 +168,30 @@ async function hasHeldWorker(ctx: { db: any }, convId: Id<"conversations">): Pro
  *  "worker" first. */
 const SLEEPING_WORKER_SCAN = 50;
 
-/** A worker under this session gave its fleet slot up to sleep, pinned dormant
- *  on a wake of its own (workerParksLead). */
-async function hasSleepingWorker(ctx: { db: any }, convId: Id<"conversations">): Promise<boolean> {
+/** The wake of a worker under this session that gave its fleet slot up to sleep,
+ *  pinned dormant on a wake of its own (workerParksLead); null with none. */
+async function sleepingWorkerWake(ctx: { db: any }, convId: Id<"conversations">): Promise<"worker" | "worker_rest" | null> {
   const slotless: Doc<"conversations">[] = await ctx.db
     .query("conversations")
     .withIndex("by_parent_subagent_slot", (q: any) => q.eq("parent_conversation_id", convId).eq("subagent_slot", undefined))
     .order("desc")
     .take(SLEEPING_WORKER_SCAN);
-  return slotless.some(workerParksLead);
+  const wakes = slotless.map(sleeperWake);
+  return wakes.includes("worker_rest") ? "worker_rest" : wakes.includes("worker") ? "worker" : null;
 }
 
 /** A child session that keeps its lead parked: pinned dormant, the pin still
  *  its word on its latest turn, behind a wake the server sees on its own row
  *  (an armed trigger into it, or a park stamp of its own). Its lead is
  *  restamped whenever this flips (makeParkedWakeDb, stampParkedWake). */
-export function workerParksLead(c: any): boolean {
-  if (!c?.parent_conversation_id || c.inbox_killed_at || c.inbox_dismissed_at) return false;
-  if (c.thread_state_status !== "dormant" || rowPinStale(c)) return false;
-  return (c.armed_trigger_kind ?? "none") !== "none" || (c.parked_wake_kind ?? "none") !== "none";
+export const workerParksLead = (c: any): boolean => sleeperWake(c) !== null;
+
+/** What such a child's sleep is to its lead: "worker_rest" behind an armed trigger into it, "worker" behind a stamp alone. */
+function sleeperWake(c: any): "worker" | "worker_rest" | null {
+  if (!c?.parent_conversation_id || c.inbox_killed_at || c.inbox_dismissed_at) return null;
+  if (c.thread_state_status !== "dormant" || rowPinStale(c)) return null;
+  if ((c.armed_trigger_kind ?? "none") !== "none") return "worker_rest";
+  return (c.parked_wake_kind ?? "none") !== "none" ? "worker" : null;
 }
 
 /** An armed `--spawn` trigger this session created: it names the session only
@@ -482,7 +491,7 @@ export function makeParkedWakeDb(db: any, rawDb: any): any {
       } else if (triggerField) {
         if (isArmedSpawnTrigger(before) !== isArmedSpawnTrigger(after) || !same(before.created_by_conversation_id, after.created_by_conversation_id)) await triggerChanged([before.created_by_conversation_id, after.created_by_conversation_id]);
       } else {
-        if (workerParksLead(before) !== workerParksLead(after)) await restampIds([after.parent_conversation_id]);
+        if (sleeperWake(before) !== sleeperWake(after)) await restampIds([after.parent_conversation_id]);
         if (CONV_FIELDS.some((f) => !same(before[f], after[f]))) await restampIds([id]);
         if (!same(before.active_task_id, after.active_task_id)) await holderLeft(before.active_task_id);
         else if (HOLDER_FIELDS.some((f) => !same(before[f], after[f]))) await holderLeft(after.active_task_id);

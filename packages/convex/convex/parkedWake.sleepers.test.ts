@@ -46,19 +46,19 @@ describe("parked_wake_kind: a worker asleep on its own wake", () => {
     const w = await sleeper(s, { armed_trigger_kind: "standing" });
     expect(await s.kind()).toBe("none");
     await s.write((db) => db.patch(w, { thread_state_status: "dormant", thread_state_at: NOW + 1_000 }));
-    expect(await s.kind()).toBe("worker");
+    expect(await s.kind()).toBe("worker_rest");
     // Its trigger is cancelled: nothing wakes it, so nothing wakes the lead.
     await s.write((db) => db.patch(w, { armed_trigger_kind: "none" }));
     expect(await s.kind()).toBe("none");
     await s.write((db) => db.patch(w, { armed_trigger_kind: "standing" }));
-    expect(await s.kind()).toBe("worker");
+    expect(await s.kind()).toBe("worker_rest");
     // A turn after the pin, not re-pinned: the pin is no longer its word.
     await s.write((db) => db.patch(w, { last_turn_at: NOW + 5_000, last_turn_origin: "person" }));
     expect(await s.kind()).toBe("none");
     await s.write((db) => db.patch(w, { thread_state_status: "done", thread_state_at: NOW + 6_000 }));
     expect(await s.kind()).toBe("none");
     await s.write((db) => db.patch(w, { thread_state_status: "dormant", thread_state_at: NOW + 7_000 }));
-    expect(await s.kind()).toBe("worker");
+    expect(await s.kind()).toBe("worker_rest");
     await s.write((db) => db.patch(w, { inbox_killed_at: NOW + 8_000 }));
     expect(await s.kind()).toBe("none");
   });
@@ -84,9 +84,29 @@ describe("parked_wake_kind: a worker asleep on its own wake", () => {
     const s = await setup();
     // A machine turn after the pin carries it (rowPinCarried).
     const w = await sleeper(s, { armed_trigger_kind: "standing", thread_state_status: "dormant", thread_state_at: NOW - 1_000 });
-    expect(await s.kind()).toBe("worker");
+    expect(await s.kind()).toBe("worker_rest");
     await s.write((db) => db.patch(w, { last_turn_origin: "person" }));
     expect(await s.kind()).toBe("none");
+  });
+
+  test("a sleeping worker's trigger going while its own stamp stays leaves the lead on the stamp", async () => {
+    const s = await setup();
+    const w = await sleeper(s, { armed_trigger_kind: "standing", parked_wake_kind: "run", thread_state_status: "dormant", thread_state_at: NOW + 1_000 });
+    expect(await s.kind()).toBe("worker_rest");
+    await s.write((db) => db.patch(w, { armed_trigger_kind: "none" }));
+    expect(await s.kind()).toBe("worker");
+  });
+
+  // jx70vcwd (2027-01-01): its worker's hourly check was armed, yet it came back to the person after 72 quiet hours.
+  test("a lead stays dormant behind a worker's armed trigger however long it is quiet, and behind a held slot for 72h", () => {
+    const at = NOW - 100 * HOUR;
+    const place = (parked_wake_kind: string) => placeProjectableRow({
+      _id: "lead", status: "active", message_count: 9, updated_at: at, last_turn_at: at - 5_000, last_turn_origin: "machine",
+      thread_state_status: "dormant", thread_state: "One measurement remains", thread_state_at: at, is_idle: true, parked_wake_kind,
+      settle_verdict: "machine_wait", settle_verdict_at: at + 1_000,
+    } as any, false, NOW).bucket;
+    expect(place("worker_rest")).toBe("dormant");
+    expect(place("worker")).toBe("needs_input");
   });
 
   test("a dormant worker with no wake of its own does not park the lead", async () => {
@@ -195,24 +215,24 @@ describe("parked_wake_kind backfill: wakes that live on another record", () => {
     });
     const kindOf = (id: any) => s.t.run(async (ctx: any) => (await ctx.db.get(id)).parked_wake_kind ?? "none");
     const walk = async (dry: boolean) => {
-      const stamped = { spawn: 0, worker: 0 };
+      const stamped = { spawn: 0, worker_rest: 0 };
       let args: any = { dry };
       while (args) {
         const r: any = await s.t.mutation(internal.parkedWakeBackfill.backfill, args);
         stamped.spawn += r.stamped.spawn;
-        stamped.worker += r.stamped.worker;
+        stamped.worker_rest += r.stamped.worker_rest;
         args = r.next ? { dry, ...r.next } : null;
       }
       return stamped;
     };
-    expect(await walk(true)).toEqual({ spawn: 1, worker: 1 });
+    expect(await walk(true)).toEqual({ spawn: 1, worker_rest: 1 });
     expect(await kindOf(s.conv)).toBe("none");
     expect(await kindOf(lead)).toBe("none");
-    expect(await walk(false)).toEqual({ spawn: 1, worker: 1 });
+    expect(await walk(false)).toEqual({ spawn: 1, worker_rest: 1 });
     expect(await kindOf(s.conv)).toBe("spawn");
-    expect(await kindOf(lead)).toBe("worker");
+    expect(await kindOf(lead)).toBe("worker_rest");
     expect(await kindOf(worker)).toBe("none");
-    expect(await walk(false)).toEqual({ spawn: 0, worker: 0 });
+    expect(await walk(false)).toEqual({ spawn: 0, worker_rest: 0 });
   });
 });
 

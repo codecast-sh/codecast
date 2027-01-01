@@ -1,0 +1,41 @@
+{
+  "asOf": "2027-01-01T08:00:00.000Z",
+  "notes": "two people share the session; the agent tells one that nothing is asked of them while it waits for the other's yes by name, with no card",
+  "label": {
+    "verdict": "needs_input"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "**I'm not asking you to decide anything right now, Theo.** You already agreed to the plan. The one open decision is Mara's.\n\n**What Mara is deciding: go or no on moving the rest**\n\n- **Left to move:** 88 lapsed members, 61 to the newsletter list and 27 to the front desk.\n- **Already moved:** 40, and none of them has complained.\n- **Why Mara has to say yes:** a change to more than 30 members needs the office manager's approval. I asked on Tuesday and have had no reply.\n\nI'll look for the answer again tomorrow at 11 AM, then every 12 hours. Nothing moves before it."
+      },
+      {
+        "role": "user",
+        "content": "what decisions are you waiting on me for"
+      },
+      {
+        "role": "assistant",
+        "content": "40 are moved. The other 88 need Mara's yes, because more than 30 members change at once. I've asked Mara."
+      },
+      {
+        "role": "user",
+        "content": "move the lapsed members off my list and let me know when its done"
+      }
+    ],
+    "context": {
+      "requests": [
+        "move the lapsed members off my list and let me know when its done",
+        "what decisions are you waiting on me for"
+      ],
+      "pin": {
+        "status": "dormant",
+        "text": "The rest of the move waits for Mara's yes; no answer yet\nDone: 40 members moved, plan agreed with Theo\nNext: I look for the answer tomorrow at 11 AM, then every 12 hours"
+      },
+      "people": [
+        "Theo Fixture",
+        "Mara Fixture"
+      ]
+    }
+  }
+}

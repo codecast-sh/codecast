@@ -201,6 +201,8 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   60: "fb4411d0e118d188",
   // v61: the same wait counted from the turn's end. None moved.
   61: "fb4411d0e118d188",
+  // v62: a worker asleep behind an armed trigger is an exact wake. No fixture row has that stamp, so none moved.
+  62: "fb4411d0e118d188",
 };
 
 type Expected = {

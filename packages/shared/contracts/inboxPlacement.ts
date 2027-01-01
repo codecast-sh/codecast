@@ -105,12 +105,15 @@ export function rowLiveDeadlines(row: LiveFactsRow): Array<number | null> {
 // that ends it, so they are exact, as a blocker is.
 // "spawn", an armed `--spawn` trigger the session created, whose runs report to
 // it, is recomputed on every write to that trigger, so it is exact too.
+// "worker_rest", a worker asleep behind an armed trigger into it, is recomputed
+// on every write to that trigger, so it is exact where a held slot is not.
 export function rowParkedWakeLive(row: Pick<ProjectableInboxRow, "parked_wake_kind" | "updated_at">, epoch: number): boolean {
   const quiet = epoch - row.updated_at < PARKED_WAKE_TTL_MS;
   switch (row.parked_wake_kind) {
     case "blocker":
     case "priority":
     case "priority_rest":
+    case "worker_rest":
     case "spawn": return true;
     case "worker":
     case "wait":
@@ -118,6 +121,9 @@ export function rowParkedWakeLive(row: Pick<ProjectableInboxRow, "parked_wake_ki
     default: return false;
   }
 }
+
+/** A park stamp by what it waits on: the "_rest" kinds differ only in how long they are trusted. */
+export const parkKindOf = (kind: string | null | undefined) => (kind === "priority_rest" ? "priority" : kind === "worker_rest" ? "worker" : kind);
 
 // How much later than the pin a person's message must be to take the pin down
 // (convex lib/userSend personTurnAnswersPinPatch): the message's time is the
@@ -310,7 +316,7 @@ export function rowWakeInputs(
     // turn: a person who spoke last reads the answer under Done.
     // A worker at rest does not reopen what the agent declared done.
     parkedWakeLive: rowParkedWakeLive(row, epoch) && rowLastTurnAllowsPark(row) &&
-      !(row.parked_wake_kind === "worker" && row.thread_state_status === "done" && !pinPredatesTurn),
+      !(parkKindOf(row.parked_wake_kind) === "worker" && row.thread_state_status === "done" && !pinPredatesTurn),
     // The person put the session's priority to sleep: a snooze of their own,
     // which a person's turn ends as a send ends a snooze. A priority resting on
     // the system's word ("priority_rest") is only a wake: an ask still surfaces.

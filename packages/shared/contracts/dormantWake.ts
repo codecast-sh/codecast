@@ -10,7 +10,7 @@
 // row shape. The words for a wake stay with each surface (web
 // components/inbox/dormantWake.ts dormantWakeLabel).
 import { DORMANT_CLAIM_TTL_MS } from "./agentStatus";
-import { rowKeptForRecords, rowParkedWakeLive, rowRecoveryWaits } from "./inboxPlacement";
+import { parkKindOf, rowKeptForRecords, rowParkedWakeLive, rowRecoveryWaits } from "./inboxPlacement";
 import { MACHINE_WAIT_SHOWN_MS, queueWaitSince } from "./machineWait";
 import { threadStateHeadline, threadStateRows } from "./threadState";
 
@@ -220,9 +220,9 @@ export function sleepingWakeOf<T extends DormantTriggerRow>(session: DormantWake
  *  classifier's own rule (rowParkedWakeLive): a live one is named as a wake,
  *  one it dropped (quiet past its trust) is named unconfirmed rather than hidden. */
 export function serverParkOf(session: Pick<DormantWakeSession, "parked_wake_kind" | "updated_at">, now: number): ParkWake | null {
-  const kind = session.parked_wake_kind === "priority_rest" ? "priority" : session.parked_wake_kind;
+  const kind = parkKindOf(session.parked_wake_kind);
   if (kind !== "run" && kind !== "blocker" && kind !== "worker" && kind !== "priority" && kind !== "spawn" && kind !== "wait") return null;
-  const row = { parked_wake_kind: kind, updated_at: session.updated_at ?? now };
+  const row = { parked_wake_kind: session.parked_wake_kind, updated_at: session.updated_at ?? now };
   if (rowParkedWakeLive(row, now)) return { kind };
   return { kind: "unconfirmed", wake: kind === "run" ? "run" : "wait", since: row.updated_at };
 }
