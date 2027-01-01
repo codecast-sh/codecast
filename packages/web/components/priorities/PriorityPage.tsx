@@ -18,10 +18,9 @@ import { useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { AlertTriangle, ArrowLeft, ArrowRight, SquarePen, Target, X } from "lucide-react";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
-import { api as _api } from "@codecast/convex/convex/_generated/api";
-import { isOpenPriority, progressReset, type PriorityHistory } from "@codecast/shared/contracts/priorities";
+import { isOpenPriority, progressReset } from "@codecast/shared/contracts/priorities";
 import type { PriorityView } from "../../lib/priorityDetail";
-import { useStoredQuery } from "../../hooks/useStoredQuery";
+import { usePriorityHistory } from "../../hooks/usePriorityHistory";
 import { usePriorityDetail, useSyncPriorityDetail } from "../../hooks/usePriorityDetail";
 import { usePriorityShips } from "../../hooks/usePriorityShips";
 import { usePriorityModel } from "../../hooks/usePriorityModels";
@@ -51,7 +50,6 @@ import { useCanStartOrchestrator } from "../../hooks/useCanStartOrchestrator";
 import { useT } from "../../hooks/useI18n";
 import { usePriorityWrites } from "../../hooks/usePriorities";
 
-const api = _api as any;
 
 const shortDate = (at: number) => new Date(at).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 const HEAD = "mb-1.5 flex items-baseline gap-2 text-mark font-semibold uppercase tracking-wide text-sol-text-dim";
@@ -98,11 +96,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
   });
   const days = useMemo(() => lastDays(LIST_DAYS, now), [now]);
   const todayIndex = days.indexOf(localDayKey(now));
-  // Typing per day is computed on read from typed messages: the page paints without it. The same call as
-  // /priorities (every workspace), so beside the list it shares that subscription rather than adding one.
-  const history = useStoredQuery(
-    api.priorities.history,
-    { days: LIST_DAYS, tz_offset_minutes: new Date().getTimezoneOffset() }).data as PriorityHistory | undefined;
+  const history = usePriorityHistory();
   const model = usePriorityModel(row, history, days, "sidebar", useSidebarFocusId());
   const shellPath = useShellPathname();
   const corrections = row.corrections;

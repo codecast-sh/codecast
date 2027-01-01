@@ -13,9 +13,8 @@
 // rows down to a Daylight-sized list, the phone layout below it.
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, EyeOff, Loader2, Play, SearchX, Target } from "lucide-react";
-import { api as _api } from "@codecast/convex/convex/_generated/api";
 import type { PriorityHistory } from "@codecast/shared/contracts/priorities";
-import { useStoredQuery } from "../../hooks/useStoredQuery";
+import { usePriorityHistory } from "../../hooks/usePriorityHistory";
 import { useActiveWorkspaceKey } from "../../hooks/useWorkspaceCollection";
 import { CLEAR_ALL_FILTERS, PriorityFiltersProvider, usePriorities, usePriorityFiltersState, usePriorityListMeta, usePrioritiesView, usePriorityWrites, useRunPriorities } from "../../hooks/usePriorities";
 import { useSyncPriorities } from "../../hooks/usePriorityFeeds";
@@ -28,7 +27,6 @@ import { SkeletonRows } from "../ui/skeleton";
 import { PageFrame } from "../ui/page-header";
 import { PrioritiesHeader } from "./PrioritiesHeader";
 import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
-import { useServerAuthSettled } from "../../hooks/useServerAuthSettled";
 import { useInboxStore } from "../../store/inboxStore";
 import { behindLabel, nextPassLabel, passDue, type PriorityRow } from "../../lib/priorities";
 import { buildSections, pageControls, rankDraggable, sectionItems, showsFaces, visibleCount, type SectionItem, type Sections } from "../../lib/prioritySections";
@@ -54,18 +52,11 @@ import { DayCardHost } from "./parts";
 import { linkedSessionIds, usePriorityLiveStates, useRowModels } from "../../hooks/usePriorityModels";
 import { ShellPathCtx, useSidebarFocusId } from "../../hooks/useSidebarFocusId";
 
-const api = _api as any;
 
 export default function PrioritiesPage() {
   const [feed, setFeed] = useState<FeedState>(FEED_PENDING);
   const rows = usePriorities();
-  // Typing per day, every workspace's in one answer, is computed on read from
-  // typed messages (no table to mirror): an enrichment read beside the store,
-  // the rows paint without it.
-  const settled = useServerAuthSettled();
-  const history = useStoredQuery(
-    api.priorities.history,
-    settled ? { days: LIST_DAYS, tz_offset_minutes: new Date().getTimezoneOffset() } : "skip").data as PriorityHistory | undefined;
+  const history = usePriorityHistory();
   const meta = usePriorityListMeta();
   const pass = useRunPriorities(rows.length);
   const behind = behindLabel(meta.behind_by_ms);

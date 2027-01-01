@@ -31,19 +31,28 @@ import { useCallback, useRef, useState } from "react";
 // that shows a moment, over a query that re-runs on every message of any
 // session it lists. New args, a "skip" between, or `once` turned off ask
 // again; turned back on, it keeps the newest answer the live one gave.
+//
+// `every` is `once` on a clock: that many milliseconds after an answer it asks
+// again, drawing the answer in hand until the next one lands. For a figure
+// that may run a little behind, over a query whose rows move all the time.
 export function useStoredQuery<Query extends FunctionReference<"query">>(
   query: Query,
   args: FunctionArgs<Query> | "skip",
-  opts?: { breakAfterMs?: number; keep?: boolean; once?: boolean },
+  opts?: { breakAfterMs?: number; keep?: boolean; once?: boolean; every?: number },
 ): { data: FunctionReturnType<Query> | undefined; live: boolean; error: Error | undefined; retry: () => void } {
   const scope = useInboxStore(answerScope);
   const epoch = useInboxStore((s) => s.syncLogFloorEpoch);
   const key = args === "skip" ? null : answerKey(scope, query, args as Record<string, unknown>);
+  const every = opts?.every;
+  const once = !!opts?.once || !!every;
   // What `once` read, under the question and the account it was read for.
   const [read, setRead] = useState<{ of: string; answer: FunctionReturnType<Query> } | null>(null);
   const of = key && `${epoch}|${key}`;
   const inHand = read !== null && read.of === of ? read : null;
-  const done = !!opts?.once && inHand !== null;
+  // The read whose time is up: a newer one is a new object, so it starts fresh.
+  const [old, setOld] = useState<typeof read>(null);
+  const due = inHand !== null && old === inHand;
+  const done = once && inHand !== null && !due;
   const { data: answer, error, retry } = useQueryNoThrow(query, done ? "skip" : args, opts?.breakAfterMs ? { breakAfterMs: opts.breakAfterMs } : undefined);
   const signedIn = useServerAuthenticated();
   const keep = opts?.keep !== false;
@@ -69,12 +78,17 @@ export function useStoredQuery<Query extends FunctionReference<"query">>(
   );
   useWatchEffect(() => (key && keep ? pinDetailRows("queryAnswers", [key]) : undefined), [key, keep]);
 
-  const once = !!opts?.once;
   useWatchEffect(() => {
     if (!of) setRead(null);
     else if (settled && fromHere) setRead(once ? { of, answer: answer as FunctionReturnType<Query> } : null);
   }, [once, settled, of, fromHere, answer]);
 
+  useWatchEffect(() => {
+    if (!every || !done) return;
+    const timer = setTimeout(() => setOld(inHand), every);
+    return () => clearTimeout(timer);
+  }, [every, done, inHand]);
+
   const data = settled ? answer : inHand ? inHand.answer : held ?? answer;
-  return { data, live: settled || done, error: data === undefined ? error : undefined, retry };
+  return { data, live: settled || (once && inHand !== null), error: data === undefined ? error : undefined, retry };
 }

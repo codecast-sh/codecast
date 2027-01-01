@@ -44,8 +44,8 @@ const KEY = (scope = "personal") => answerKey(scope, QUERY, { id: "x" });
 let root: Root;
 let frames: any[];
 
-function Card({ keep, once, id = "x" }: { keep?: boolean; once?: boolean; id?: string }) {
-  const { data, live } = useStoredQuery(QUERY, { id }, { keep, once });
+function Card({ keep, once, every, id = "x" }: { keep?: boolean; once?: boolean; every?: number; id?: string }) {
+  const { data, live } = useStoredQuery(QUERY, { id }, { keep, once, every });
   frames.push([data, live]);
   return null;
 }
@@ -188,6 +188,47 @@ test("once: another account's read is never drawn", async () => {
   answer = undefined;
   await act(async () => { clearProtectedInboxMemory(); });
   expect(asked).toBe(1);
+  expect(frames.at(-1)[0]).toBeUndefined();
+  await act(async () => root.unmount());
+});
+
+test("every: lets go after each answer and asks again on its clock, drawing the last answer meanwhile", async () => {
+  const draw = () => act(async () => root.render(<Card every={60} />));
+  const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+  answer = { title: "First" };
+  await mount({ every: 60 } as any);
+  expect(asked).toBe(0);
+  expect(frames.at(-1)).toEqual([{ title: "First" }, true]);
+  // Nothing is asked before its time, whatever the server would say.
+  answer = { title: "Second" };
+  await draw();
+  expect(asked).toBe(0);
+  expect(frames.at(-1)).toEqual([{ title: "First" }, true]);
+  // Its time comes while the server is slow: the first answer stays drawn until the second lands.
+  answer = undefined;
+  await wait(120);
+  expect(asked).toBe(1);
+  expect(frames.at(-1)).toEqual([{ title: "First" }, true]);
+  answer = { title: "Second" };
+  await draw();
+  expect(asked).toBe(0);
+  expect(frames.at(-1)).toEqual([{ title: "Second" }, true]);
+  // And again, for as long as it is mounted.
+  answer = { title: "Third" };
+  await wait(120);
+  expect(frames.at(-1)).toEqual([{ title: "Third" }, true]);
+  expect(asked).toBe(0);
+  await act(async () => root.unmount());
+});
+
+test("every: another account's read is never drawn, and its clock dies with it", async () => {
+  answer = { title: "Mine" };
+  await mount({ every: 60 } as any);
+  expect(asked).toBe(0);
+  answer = undefined;
+  await act(async () => { clearProtectedInboxMemory(); });
+  expect(asked).toBe(1);
+  await act(async () => { await new Promise((r) => setTimeout(r, 120)); });
   expect(frames.at(-1)[0]).toBeUndefined();
   await act(async () => root.unmount());
 });

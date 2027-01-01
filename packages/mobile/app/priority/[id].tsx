@@ -22,9 +22,8 @@ import { useLocalSearchParams } from 'expo-router';
 import Feather from '@expo/vector-icons/Feather';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, Spacing, themedStyles, useTheme } from '@/constants/Theme';
-import { api as _api } from '@codecast/convex/convex/_generated/api';
-import { effectivePriorityOrder, progressReset, type PriorityHistory, type PriorityRow } from '@codecast/shared/contracts/priorities';
-import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
+import { effectivePriorityOrder, progressReset, type PriorityRow } from '@codecast/shared/contracts/priorities';
+import { usePriorityHistory } from '@codecast/web/hooks/usePriorityHistory';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useWorkspaceCollection } from '@codecast/web/hooks/useWorkspaceCollection';
 import { usePriorityModel } from '@codecast/web/hooks/usePriorityModels';
@@ -39,7 +38,6 @@ import { DayStrip, PendingMark, newSession, priorityMenuSheet, writes, type OwnO
 import { ItemList } from '@/components/priorities/Items';
 import { DiscussButton, GoalSection, OpenSessionButton, StartOrchestratorButton } from '@/components/priorities/PriorityGoalLine';
 
-const api = _api as any;
 
 const shortDate = (at: number) => new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 
@@ -78,12 +76,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
   const shipped = usePriorityShips(row.short_id);
   const days = useMemo(() => lastDays(LIST_DAYS, now), [now]);
   const todayIndex = days.indexOf(localDayKey(now));
-  // Typing per day is computed on read (no table to mirror): an enrichment beside the row. The same call as the
-  // Priorities screen (every workspace), so opened from it this shares that subscription rather than adding one.
-  const history = useStoredQuery(
-    api.priorities.history,
-    { days: LIST_DAYS, tz_offset_minutes: new Date().getTimezoneOffset() },
-  ).data as PriorityHistory | undefined;
+  const history = usePriorityHistory();
   // Needs you exactly when the phone's own inbox files a session under Needs You.
   const model = usePriorityModel(row, history, days, 'phone');
   // The owner's active priorities in this workspace, from the list the store holds: where a move, a merge or a session can go.
