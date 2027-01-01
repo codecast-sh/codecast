@@ -35,7 +35,7 @@ export function routesOnHandoff(node: WorkflowNode, graph: WorkflowGraph, option
 
 /** Whether the run's task stands handed off: in review, with how the hand ended. */
 export async function handedOff(options: RunOptions): Promise<boolean> {
-  const task = await cliCall(options, "/cli/work/get", { short_id: options.taskId });
+  const task = await cliCall(options, "/cli/work/get", { short_id: options.taskId, standing: true });
   return String(task?.status || "") === "in_review" && !!task?.execution_status;
 }
 
