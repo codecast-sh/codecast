@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bu
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
 import { hashToken } from "./apiTokens";
 import { liveFlowView } from "./liveFlows";
-import { lineQueueFor, sweepCore } from "./orgLine";
+import { lineQueueFor, planSweep, startPlanned, sweepCore } from "./orgLine";
 import { startLineCauseCore } from "./lineCause";
 import { HOST, NOW, ROLE, TEAM, fixtures, task } from "./orgLine.testkit";
 import { createFromCli } from "./workflow_runs";
@@ -61,6 +61,50 @@ describe("a run starts in its flow's repository", () => {
     const waiting = await seated([host("tool", TOOL), closed], flow);
     expect((await sweepCore(waiting.ctx, NOW)).started).toHaveLength(0);
     expect(placed(waiting.tables)).toEqual([]);
+  });
+
+  // ct-123524: a fix was built and approved on a machine whose GitHub sign-in had ended, and could not be landed from there.
+  describe("a flow that lands its change", () => {
+    const landing = { ...onefix, nodes: [{ id: "ship", type: "command", script: "true" }] };
+    const says = (d: any, url: string, push_ok: boolean) => ({ ...d, git_plane: [...(d.git_plane ?? []).filter((g: any) => g.origin !== url), { root: d.line_slots?.[0].root ?? "/srv", origin: url, origin_ok: true, push_ok }] });
+    const mine = { ...landing, repository: normalizeGitOrigin(TOOL)! };
+    const { repository: _r, ...unnamed } = mine;
+
+    test("goes to a machine that can push, and one that lands nothing still takes either", async () => {
+      const no = says(host("no", PRODUCT), PRODUCT, false);
+      const both = await seated([no, host("product", PRODUCT)], landing);
+      await sweepCore(both.ctx, NOW);
+      expect(placed(both.tables)).toEqual([["product", "/code/product"]]);
+      const looks = await seated([no]);
+      await sweepCore(looks.ctx, NOW);
+      expect(placed(looks.tables)).toEqual([["no", "/code/no"]]);
+    });
+
+    test("never falls back to its runner's own machine when that one cannot push, and says so", async () => {
+      const own = says(laptop, TOOL, false);
+      const slot = { ...own, line_slots: [{ root: "/srv", origin: normalizeGitOrigin(TOOL)!, runs: 2 }] };
+      for (const [device, flow] of [[own, mine], [own, unnamed], [slot, mine], [slot, unnamed]]) {
+        const { ctx, tables } = await seated([], flow, { devices: [device] });
+        expect((await sweepCore(ctx, NOW)).started).toEqual([]);
+        expect((await liveFlowView(ctx, tables.live_flows[0], NOW)).waiting).toContain("laptop cannot push to the repository");
+        expect(await byHand(ctx)).toMatchObject({ run_id: null, queued: expect.stringContaining("laptop cannot push to the repository") });
+        expect(placed(tables)).toEqual([]);
+      }
+      const can = await seated([], mine, { devices: [says(laptop, TOOL, true)] });
+      await sweepCore(can.ctx, NOW);
+      expect(placed(can.tables)).toEqual([[undefined, "/srv/growth"]]);
+    });
+
+    test("does not start where the repository began to refuse after the plan", async () => {
+      for (const [devices, flow, url] of [[[host("product", PRODUCT)], landing, PRODUCT], [[], mine, TOOL]] as const) {
+        const { ctx, tables } = await seated([...devices], flow);
+        const [start] = (await planSweep(ctx, NOW)).started;
+        const at = tables.devices.find((d) => d.device_id === (start.place?.device ?? "laptop"))!;
+        Object.assign(at, says(at, url, false));
+        expect(await startPlanned(ctx, start, NOW)).toBeNull();
+        expect(placed(tables)).toEqual([]);
+      }
+    });
   });
 
   test("so does a detached run started by hand", async () => {

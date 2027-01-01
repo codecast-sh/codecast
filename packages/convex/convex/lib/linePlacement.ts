@@ -14,7 +14,7 @@ import { devicesOf, readOnce } from "./ownDevice";
 import { fromConvexAgentType, isRecordsReservation, machineHoldRow, normalizeGitOrigin, pathUnderRoot, signedOutAgents, worktreeOfPath } from "@codecast/shared/contracts";
 import { claudeSignedOut, isDeviceOnline } from "../ccAccountsShared";
 import { pickOwnerDevice } from "../deviceRouting";
-import { pushAccess } from "./pushAccess";
+import { PUSH_NEED, cannotPush, landsChange } from "./pushAccess";
 import { graphOfVersion, versionToPin } from "./runGraph";
 
 type Ctx = { db: any };
@@ -128,9 +128,9 @@ export const ROUND_SLOT = "change_checks";
 /** In a flow's needs: a machine that takes check rounds. */
 export const ROUND_NEED = `slot:${ROUND_SLOT}`;
 
-/** What a flow needs of the machine its run goes to: a sign-in for each of its agents (flowAgents), and a place for a check round when one of its stations takes one. */
-export function flowNeeds(nodes: readonly { type?: string; agent?: string; machine_slot?: string }[] | null | undefined): string[] {
-  return [...flowAgents(nodes), ...((nodes ?? []).some((n) => n.machine_slot === ROUND_SLOT) ? [ROUND_NEED] : [])];
+/** What a flow needs of the machine its run goes to: a sign-in for each of its agents (flowAgents), a place for a check round when one of its stations takes one, and a push the repository takes when one lands the change. */
+export function flowNeeds(nodes: readonly { id?: string; type?: string; agent?: string; machine_slot?: string }[] | null | undefined): string[] {
+  return [...flowAgents(nodes), ...((nodes ?? []).some((n) => n.machine_slot === ROUND_SLOT) ? [ROUND_NEED] : []), ...(landsChange(nodes) ? [PUSH_NEED] : [])];
 }
 
 /** Whether a run with these needs would wait on `device` for a check round it never gets: its owner set it to none. */
@@ -146,13 +146,16 @@ export async function lineRoundNeeds(ctx: Ctx, runner: string, slug: string): Pr
   });
 }
 
-/** takesNoRounds of the machine a seat's runs go to when no pool takes them: the one its runner's folder is on (workflow_runs.queueRunOnDaemon). */
-export async function seatTakesNoRounds(ctx: Ctx, seat: { runner: string; project_path: string | undefined; standing: any }, needs: readonly string[], now: number): Promise<boolean> {
-  if (!needs.includes(ROUND_NEED) || !seat.project_path) return false;
+/** What keeps a run with these needs off the machine a seat's runs go to when no pool takes them, the one its runner's folder is on (workflow_runs.queueRunOnDaemon):
+ *  it takes no check rounds, or the repository of that folder (`recorded` where the machine does not report it) refuses its pushes. */
+export async function seatRefuses(ctx: Ctx, seat: { runner: string; project_path: string | undefined; standing: any }, needs: readonly string[], now: number, recorded?: string): Promise<{ no_rounds: true } | { no_push: any } | null> {
+  if (!(needs.includes(ROUND_NEED) || needs.includes(PUSH_NEED)) || !seat.project_path) return null;
   const devices: any[] = await devicesOf(ctx, seat.runner);
   const gitRoot = seat.standing?.project_path === seat.project_path ? seat.standing.git_root : undefined;
   const target = pickOwnerDevice(devices, { projectPath: seat.project_path, gitRoot, ownerDeviceId: seat.standing?.owner_device_id ?? null }, now);
-  return takesNoRounds(devices.find((d) => d.device_id === target), needs);
+  const device = devices.find((d) => d.device_id === target);
+  if (takesNoRounds(device, needs)) return { no_rounds: true };
+  return cannotPush(device, needs, checkoutOriginOf(device ?? null, seat.project_path) ?? recorded) ? { no_push: device } : null;
 }
 
 /**
@@ -269,7 +272,7 @@ export async function findLinePool(ctx: Ctx, o: PoolAsk): Promise<LinePool | Poo
   const outOf = (ds: any[]): MachineOut[] => ds.filter(offers).flatMap((device): MachineOut[] => {
     if (!isDeviceOnline(device, now)) return [{ device, missing: null }];
     const missing = missingAgentOn(device, needs, now);
-    return missing ? [{ device, missing }] : pushAccess(device, origin) === false ? [{ device, missing: null, no_push: true }] : [];
+    return missing ? [{ device, missing }] : cannotPush(device, needs, origin) ? [{ device, missing: null, no_push: true }] : [];
   });
   const own = await slotsFor(ctx, devices, origin, now, needs, o.known);
   if (own.length) return { origin, subpath, slots: own, out: outOf(devices) };
@@ -292,7 +295,7 @@ async function slotsFor(ctx: Ctx, devices: any[], origin: string, now: number, n
     // Kept for its records under any of its device ids (machineHoldRow), as the run's start asks (runMachine.queueRunOnDaemon).
     const d = { ...row, reserved_for: machineHoldRow(row, devices).reserved_for };
     // One the repository refuses could build the fix and never land it (ct-123524: approved, then held on a machine whose GitHub sign-in had ended).
-    if (!isDeviceOnline(d, now) || missingAgentOn(d, needs, now) || pushAccess(d, origin) === false) continue;
+    if (!isDeviceOnline(d, now) || missingAgentOn(d, needs, now) || cannotPush(d, needs, origin)) continue;
     // As a held machine is: in the pool with no room, for this flow alone, so what the pass knows of it stays as it is.
     const add = (s: LineSlot) => slots.push(takesNoRounds(d, needs) ? { ...s, runs: 0, no_rounds: true } : s);
     const seen = known?.get(`${d.device_id}|${origin}`);

@@ -23,7 +23,8 @@ import { lineSlugOf } from "./orgRoles";
 import { flowsOf, isLineRunSlug, lineRouteFor, liveFlowOn, workspaceFlows } from "./workflows";
 import { seatPlace, seatRunnerStands } from "./lib/seatPlace";
 import { knowsChanges } from "./lib/runChange";
-import { deviceWorking, runsWaitingOnAPerson, slotRuns } from "./lib/linePlacement";
+import { deviceWorking, runsWaitingOnAPerson, seatRefuses, slotRuns } from "./lib/linePlacement";
+import { cannotPush } from "./lib/pushAccess";
 import { readOnce, readOnlyPass } from "./lib/ownDevice";
 import { askOfFlow, claimSlot, freeSlots, LINE_RUNS_PER_RUNNER, lineLoadFor, loadWorking, ownMachineHold, ownMachineTakes, seatOf, shutWords, type LineLoad, type LineLoads, type RunAsk, type RunPlace } from "./lib/lineLoad";
 import { flowRepository } from "./lib/flowRoute";
@@ -541,8 +542,8 @@ export async function startPlanned(ctx: Ctx, p: { role_id: string; task_id: stri
   if (!task || task.status !== "open" || task.workflow_run_id || task.ephemeral) return null;
   const { workflow, clash } = await roleFlow(ctx, role, task);
   if (clash) return null;
-  const repository = flowRepository(workflow);
-  if (p.place ? !(await slotStillFree(ctx, role, p.place, repository)) : !(await ownMachineTakes(ctx, role, now, repository)) || !!(await ownMachineHold(ctx, role))) return null;
+  const { repository, needs = [] } = await askOfFlow(ctx, workflow);
+  if (p.place ? !(await slotStillFree(ctx, role, p.place, repository, needs)) : !(await ownMachineTakes(ctx, role, now, repository)) || !!(await ownMachineHold(ctx, role)) || !!(await seatRefuses(ctx, await seatOf(ctx, role), needs, now, repository))) return null;
   const runId = String(await startLineRun(ctx, role, task, now, p.place));
   if (flow) await ctx.db.patch(flow._id, { counters: { day: utcDay(now), hands: flowHands(flow, now) + 1 } });
   return runId;
@@ -556,10 +557,11 @@ export async function lineSlotOf(ctx: Ctx, role: any, place: RunPlace): Promise<
   return slot ? { user, device, slot } : null;
 }
 
-// The planned machine's slot, counted from the runs on that machine alone.
-export async function slotStillFree(ctx: Ctx, role: any, place: RunPlace, repository?: string): Promise<boolean> {
+// The planned machine's slot, counted from the runs on that machine alone. `needs`: what a new start asks, since the
+// repository can have refused the machine's pushes after the plan.
+export async function slotStillFree(ctx: Ctx, role: any, place: RunPlace, repository?: string, needs?: readonly string[]): Promise<boolean> {
   const at = await lineSlotOf(ctx, role, place);
-  if (!at || (repository && at.slot.origin !== repository)) return false;
+  if (!at || (repository && at.slot.origin !== repository) || cannotPush(at.device, needs, at.slot.origin)) return false;
   return (await deviceWorking(ctx, place.device, await runsWaitingOnAPerson(ctx, at.user))) < slotRuns({ ...at.device, reserved_for: (await holdRowOf(ctx, at.device)).reserved_for }, at.slot);
 }
 
