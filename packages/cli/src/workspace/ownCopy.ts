@@ -17,7 +17,7 @@
  *   - cast has a record of it, and no session worked in it
  *   - no process has anything open in it, and after that look nothing above has changed. A system service whose files
  *     only root may see is passed over by its name and the place it runs in (mayPassOver), and so is a
- *     `sudo systemd-run` that only waits for the service it started
+ *     `sudo` that only waits for the command it started, which is looked at itself
  *
  * Then a plain `git worktree remove`. Its branch stays. All of it, from the first look to cast's record moved aside, runs
  * under the workspace's operation lock, which an acquire, a heal and a destroy of the same name take too.
@@ -338,37 +338,44 @@ function requireCommitsOnGithub(marker: CopyMarker, admin: string, head: string)
   // Both as configured and as git resolves it.
   if (![line(marker.repo, "config", "--get", "remote.origin.url"), line(marker.repo, "ls-remote", "--get-url", "origin")].every((u) => GITHUB.test(u))) stays("its origin is not GitHub");
   const refs = lines(git(marker.repo, "ls-remote", "origin")).map((l) => l.split("\t"));
-  const held = (tips: string[]) => (tips.length ? lines(run("git", ["-C", marker.repo, ...HELD_COMMITS], { input: `${[...new Set(tips)].join("\n")}\n` }).stdout) : []);
+  const held = (tips: string[]) => (tips.length ? lines(run("git", ["-C", marker.repo, ...HELD_COMMITS], { input: `${[...new Set(tips)].join("\n")}\n`, timeout: 600_000 }).stdout) : []);
   /** The first commit it stood on that is not among these of GitHub's, or undefined. */
   const notIn = (there: string[]) => {
     const missing = lines(run("git", ["-C", marker.repo, "rev-list", "--stdin"], { input: `${[...stood].join("\n")}\n${there.map((t) => `^${t}`).join("\n")}\n` }).stdout);
     // The commit it stands on must be there itself; for one from before a rebase its change is enough.
     return missing.includes(head) ? head : missing.length ? changeMissing(marker.repo, missing, `${there.join("\n")}\n`) : undefined;
   };
-  // Its default branch and the branches that end on a commit it stood on hold nearly every finished change. Only what they
-  // lack is asked of all: with 17,000 branches and a busy machine git gave no answer in time (Jan 1, ct-123440).
-  const near = held(refs.filter(([id, name]) => name === "HEAD" || stood.has(id)).map(([id]) => id));
-  if (near.length && !notIn(near)) return;
-  const there = held(refs.map(([id]) => id));
-  if (!there.length) stays("GitHub has no commit this repository knows");
-  const only = notIn(there);
-  if (only) stays(`its commit ${only.slice(0, 12)} is not on GitHub`);
+  // All of GitHub's branches are asked last. Looking 32,380 of them up took git a minute and a half on a busy machine, as
+  // over half are not held here and each of those costs a look through every pack (Jan 1, ct-123440). Most finished
+  // changes are in the default branch or a branch that ends on a commit it stood on, and nearly all the rest in one that
+  // a local ref names.
+  const named = new Set(lines(git(marker.repo, "for-each-ref", "--format=%(objectname)")));
+  let only: string | undefined = head;
+  for (const ask of [([id, name]: string[]) => name === "HEAD" || stood.has(id), ([id]: string[]) => named.has(id), () => true]) {
+    const there = held(refs.filter(ask).map(([id]) => id));
+    if (there.length) only = notIn(there);
+    if (!only) return;
+  }
+  stays(`its commit ${only.slice(0, 12)} is not on GitHub`);
 }
 
 const code = (err: unknown) => (err as NodeJS.ErrnoException).code;
 const gone = (err: unknown) => ["ENOENT", "ESRCH"].includes(code(err) ?? "");
 
-export interface HiddenProcess { name: string; parent: string; uid: number | null; /** /proc/<pid>/cgroup, or null where it cannot be read. */ cgroup: string | null; /** What started it and what it started, where that can be read. */ kin?: { parent: string; parentUid: number | null; children: string[] } }
+export interface HiddenProcess { name: string; parent: string; uid: number | null; /** /proc/<pid>/cgroup, or null where it cannot be read. */ cgroup: string | null; /** What started it and what it started, where that can be read. */ kin?: { parent: string; parentUid: number | null; children: number } }
 
 /**
- * `sudo systemd-run ...` of this user, which waits for a service it had systemd start, as a test in a closed network is
- * (ct-123397: on Codecast Worker 7 such a pair was there at every look, and kept every copy for days). The work runs in
- * the service, whose processes are looked at like any other; the two that wait have only the folder and the output they
- * were started with. A sudo that runs anything else, or has not started it yet, is no such pair.
+ * A `sudo` of this user that waits for the command it started, and a `systemd-run` under one that waits for its service:
+ * tests in a closed network run that way for hours, and one such pair or another kept every copy on Codecast Worker 7
+ * for days (ct-123397). Both only wait, with the folder and the output they were started with, and a file that output
+ * goes to is judged with the copy's other files. What does the work is the command or the service, which is looked at
+ * like any other process: one that is hidden too, a root shell for one, keeps the copy by its own name. A sudo whose
+ * command is not among the processes looked at may be about to start it, and keeps the copy. In a terminal of its own
+ * sudo starts a second sudo, which starts the command.
  */
-function waitsForService(p: HiddenProcess, me: number): boolean {
-  if (p.name === "sudo") return p.uid === me && !!p.kin?.children.length && p.kin.children.every((name) => name === "systemd-run");
-  return p.name === "systemd-run" && p.uid === 0 && p.kin?.parent === "sudo" && p.kin.parentUid === me && !p.kin.children.length;
+function onlyWaits(p: HiddenProcess, me: number): boolean {
+  if (p.name === "sudo") return p.uid === me && !!p.kin?.children;
+  return p.name === "systemd-run" && p.uid === 0 && p.kin?.parent === "sudo" && p.kin.parentUid === me && !p.kin.children;
 }
 
 /**
@@ -380,7 +387,7 @@ function waitsForService(p: HiddenProcess, me: number): boolean {
 export function mayPassOver(p: HiddenProcess, me: number, services: Set<string> = SERVICES, own: Set<string> = OWN_BY_NAME): boolean {
   if (p.parent === "2" || (p.name === "kthreadd" && p.parent === "0")) return true;
   if (p.uid === me && own.has(p.name)) return true;
-  if (waitsForService(p, me)) return true;
+  if (onlyWaits(p, me)) return true;
   const at = lines(p.cgroup ?? "").find((l) => l.startsWith("0::"))?.slice(3) ?? "";
   if (p.uid === 0 && LOGIN.has(p.name) && new RegExp(`^/user\\.slice/user-${me}\\.slice/session-[^/]+\\.scope$`).test(at)) return true;
   if (IN_OWN_UNIT.has(p.name)) return at === IN_OWN_UNIT.get(p.name);
@@ -400,11 +407,11 @@ function requireNothingOpen(tree: string, passOver: (p: HiddenProcess) => boolea
   const uidOf = (status: string | null) => { const uid = /^Uid:\s+(\d+)/m.exec(status ?? "")?.[1]; return uid ? Number(uid) : null; };
   const nameOf = (stat: string) => stat.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")"));
   const parentOf = (stat: string) => stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1];
-  // Read now and not from `pids`: a child can be younger than that list.
+  // Only children in `pids` count, since those are looked at as well; a younger one is not.
   const kinOf = (pid: string, parent: string): HiddenProcess["kin"] => ({
     parent: nameOf(open(`/proc/${parent}/stat`)),
     parentUid: uidOf(open(`/proc/${parent}/status`)),
-    children: fs.readdirSync("/proc").filter((d) => /^\d+$/.test(d)).map((d) => open(`/proc/${d}/stat`)).filter((stat) => stat && parentOf(stat) === pid).map(nameOf),
+    children: pids.map((d) => open(`/proc/${d}/stat`)).filter((stat) => stat && parentOf(stat) === pid).length,
   });
   for (const pid of pids) {
     const at = `/proc/${pid}`;
