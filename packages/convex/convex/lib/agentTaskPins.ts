@@ -172,7 +172,10 @@ export async function claimView(ctx: TaskCtx, task: Doc<"agent_tasks">, from: Da
   const agent = task.agent_type ?? definition?.agent;
   const client = triggerClientOf(agent);
   const kept = client === "codex" && task.codex_profile ? await codexParkedKept(ctx, task, from) : await parkedRunKept(ctx, task, client);
-  return { row: { ...task, parked_run_session_uuid: kept ? task.parked_run_session_uuid : undefined, ...kept }, agent, definition };
+  // A row parked before parked_run_at existed gets its mark here, and the claim saves it: once the parked id goes, the mark alone says
+  // that this firing is a waiting run's (heldRun).
+  const parked_run_at = task.parked_run_at ?? (task.parked_run_session_uuid ? Date.now() : undefined);
+  return { row: { ...task, parked_run_at, parked_run_session_uuid: kept ? task.parked_run_session_uuid : undefined, ...kept }, agent, definition };
 }
 
 /** What a daemon says of itself when it polls or claims: `run_pins` that it keeps a trigger's account and Claude profile pins,
