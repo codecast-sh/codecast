@@ -16497,7 +16497,7 @@ trigger
       }
 
       if (filtered.length === 0) {
-        console.log(fmt.muted(query ? `No trigger matches "${options.query}"${options.all ? "" : "; --all includes finished ones"}.` : "No armed triggers. --all includes finished ones."));
+        console.log(fmt.muted(query ? `No trigger matches "${options.query}"${options.all ? "" : "; --all includes finished ones"}.` : options.status ? `No ${options.status} triggers.` : "No armed triggers. --all includes finished ones."));
         return;
       }
 

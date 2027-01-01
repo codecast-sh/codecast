@@ -15,7 +15,12 @@ const rows = [
 ];
 
 async function ls(args: string[], served: unknown[] = rows) {
-  const server = Bun.serve({ port: 0, fetch: () => Response.json(served) });
+  // Answers as the server does: the rows of the status asked for, else the armed ones (all of them with include_finished).
+  const finished = ['completed', 'failed', 'cancelled'];
+  const server = Bun.serve({ port: 0, fetch: async (req) => {
+    const body: any = await req.json();
+    return Response.json((served as any[]).filter((r) => (body.status ? r.status === body.status : body.include_finished || !finished.includes(r.status))));
+  } });
   const home = mkdtempSync(join(tmpdir(), 'trigger-ls-cli-'));
   mkdirSync(join(home, '.codecast'));
   writeFileSync(join(home, '.codecast', 'config.json'), JSON.stringify({ auth_token: 'test-token', convex_url: `http://127.0.0.1:${server.port}` }));
@@ -100,4 +105,10 @@ test('--status paused and --status running both find it, and running finds the r
 test('--json stays the row as it is, with the lease an agent reads', async () => {
   const out = JSON.parse(await ls(['--json'], marked));
   expect(out[0]).toMatchObject({ short_id: 'tr-4', status: 'paused', lease_holder: 'dev-a', lease_expires_at: NOW + 4 * 60_000 });
+});
+
+test('--status names what it found nothing of, and says nothing of "armed" when others are', async () => {
+  expect(await ls(['--status', 'running'], marked.filter((r: any) => r.status !== 'running' && !r.lease_holder))).toContain('No running triggers.');
+  expect(await ls(['--status', 'failed'], marked)).toContain('No failed triggers.');
+  expect(await ls(['--status', 'running'], [marked[1]!, marked[4]!])).not.toContain('armed');
 });
