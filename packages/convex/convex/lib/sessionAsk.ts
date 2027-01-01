@@ -485,7 +485,7 @@ A session is work unfolding over time. People change their minds, agents try thi
 
 Weigh evidence by what it is. A tool call records what the agent attempted, not what happened; its result, and what the session did next, say whether it worked. The human's turns carry the decisions and corrections with the most authority. A compaction summary is the session's own recap of earlier work: use it to orient, but when exact values, wording or requirements matter, rely on the original lines if they are present.
 
-The excerpts are a selection from the session: the messages that bear most on the question, with the rest left out as marked gaps. The gaps are how every answer is read and need no mention of their own. If the excerpts do not answer the question, say plainly that it is not found in this session, and name the closest lines if any are useful. Never fill a gap with a plausible guess.
+The excerpts are a selection from the session: the messages that bear most on the question, with the rest left out as marked gaps. The gaps are how every answer is read, so say nothing of them: not where they fall, how long they run, or what was probably in them. If the excerpts do not answer the question, say plainly that it is not found in this session, and name the closest lines if any are useful. Never fill a gap with a plausible guess.
 
 Lead with the direct answer in a sentence or three. Then give the evidence as short bullets, each citing the session messages it rests on in the form set out after the excerpts. Line numbers inside the excerpts, such as those in a file the agent read, are not message numbers. When the answer changed during the session, say so: what was said first, what replaced it, and the message that changed it. Plain text, no preamble.`;
 
@@ -501,11 +501,11 @@ export interface AskPromptInput {
 
 const EXCERPTS_TAG = "session_excerpts";
 
-/** How to cite. It follows the excerpts because the same words in the system
- *  prompt, some 45k tokens before the answer, did not hold: answers labelled
- *  each stage of a long session with a range (msg 1–433) the model had mostly
- *  not been shown. */
-const CITATION_RULE = `Cite a message as msg <number>, copied from the bracketed marker of a message shown above. The reader opens it with cast read to check you, so it has to say what you say it does. Place a stretch of work by the one message that set it going, and say in words what was done in it. Never number how far it ran, whether as a range or as from one message to another, in a heading or for routine work in the middle: most of a long stretch was left out of the excerpts, so its extent claims messages you never read. A range is only for a few messages shown one right after another.`;
+/** How to cite. It follows the excerpts because the same kind of rule in the
+ *  system prompt, some 45k tokens before the answer, did not hold: answers
+ *  labelled each stage of a long session with a range (msg 1–433) the model had
+ *  mostly not been shown. */
+const CITATION_RULE = `Cite a message as msg <number>, copied from the bracketed marker of a message shown above. The reader opens it with cast read to check you, so it has to say what you say it does. A stretch of work has only a start: place it as from msg <number>, the message that set it going, in a heading as in a sentence, and say in words what was done in it. The routine work inside it, a run of edits or tests, is part of that stretch and gets no numbers of its own: most of it was left out of the excerpts, and numbering it would claim you read it.`;
 
 export function buildAskPrompt(input: AskPromptInput): string {
   const extent = input.unread
