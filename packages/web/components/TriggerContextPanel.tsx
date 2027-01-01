@@ -23,7 +23,7 @@ import {
 import { describeTaskCadence, fmtClock, fmtDuration, isTaskOverdue, readableTimes, stoppedByCloseText, taskStateLabel } from "./triggerCadence";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import {
-  ARMED_STATUSES,
+  ARMED_STATUSES, runNowOffered,
   isLoopFresh,
   isSpawnTriggerTask,
   loopTaskRow,
@@ -34,8 +34,9 @@ import {
 import { isRunOf, liveTriggersFor, pillsShown, triggerTriageNote } from "./triggerStrip";
 import type { InboxSession } from "../store/inboxStore";
 import { TriggerRunRail, useTriggerRuns, type TriggerRun } from "./TriggerRunHistory";
-import { SchedFireBadge, SchedHealthDot } from "./TriggerRow";
-import { schedAccent } from "../lib/triggerAccent";
+import { ChipHealthDot, SchedFireBadge, SchedHealthDot } from "./TriggerRow";
+import { accentWhileRunning, schedAccent } from "../lib/triggerAccent";
+import { usePausedRunGoing } from "../hooks/usePausedRunGoing";
 import { useInboxStore, isConvexId } from "../store/inboxStore";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { useStoredQuery } from "../hooks/useStoredQuery";
@@ -271,6 +272,8 @@ function ProvenanceChip({ id, title }: { id: string; title?: string }) {
 
 // compact: the chip's word, the countdown without "next" and no age.
 function StatusWord({ task, now, compact = false }: { task: TaskRow; now: number; compact?: boolean }) {
+  // A paused trigger whose run is still going wears the running pulse beside the paused word: same dot, no new sentence.
+  const runLive = usePausedRunGoing(task);
   switch (task.status) {
     case "scheduled": {
       if (task.run_at === undefined) return <span className="text-sol-orange">armed</span>;
@@ -288,7 +291,12 @@ function StatusWord({ task, now, compact = false }: { task: TaskRow; now: number
         </span>
       );
     case "paused":
-      return <span className="text-sol-text-dim">paused</span>;
+      return (
+        <span className="flex items-center gap-1 text-sol-text-dim">
+          {runLive && <LivePulseDot className="w-1.5 h-1.5" />}
+          paused
+        </span>
+      );
     case "failed":
       return <span className="text-sol-red">failed</span>;
     default:
@@ -338,7 +346,7 @@ export function SingleHeader({
       <Clock className="w-3.5 h-3.5 text-sol-orange flex-shrink-0" />
       <span className="min-w-0 truncate font-medium text-sol-orange">{title}</span>
       {/* Health at a glance while collapsed: only bad outcomes earn a dot. */}
-      <SchedHealthDot accent={schedAccent(task) === "running" ? "normal" : schedAccent(task)} task={task} />
+      <ChipHealthDot task={task} />
       <span data-rail-full className="flex-shrink-0 text-sol-text-dim">{isLoop ? "self-paced loop" : describeTaskCadence(task)}</span>
       {isRun && <Tag>run</Tag>}
       {isLoop && <Tag>loop</Tag>}
@@ -414,7 +422,8 @@ export function SetHeader({
 }
 
 export function TriggerPill({ task, now, active, onClick }: { task: TaskRow; now: number; active: boolean; onClick: () => void }) {
-  const accent = schedAccent(task);
+  const runLive = usePausedRunGoing(task);
+  const accent = accentWhileRunning(schedAccent(task), runLive);
   const alert = task.status === "failed" || isTaskOverdue(task, now);
   const title = taskDisplayTitle(task);
   const cadenceHint = task.status === "scheduled" && task.run_at !== undefined
@@ -436,7 +445,7 @@ export function TriggerPill({ task, now, active, onClick }: { task: TaskRow; now
             : "border-sol-border/40 bg-sol-bg/40 text-sol-text-muted hover:border-sol-orange/40 hover:text-sol-text"
         } ${accent === "paused" ? "opacity-70" : ""}`}
       >
-        <SchedHealthDot accent={accent} task={task} />
+        <SchedHealthDot accent={accent} task={task} runLive={runLive} />
         <span className="min-w-0 truncate">{title}</span>
         <span
           className={`flex-shrink-0 tabular-nums ${
@@ -452,6 +461,23 @@ export function TriggerPill({ task, now, active, onClick }: { task: TaskRow; now
 
 // The expanded set with nothing focused: one row per trigger, enough to tell
 // them apart (what, when, how it last went) — a click drills into one.
+// The set row's leading mark: the clock (dim once paused), or the health dot. A paused trigger whose run is still going keeps
+// its dim clock and wears the running pulse at its corner.
+export function SetRowMark({ task }: { task: TaskRow }) {
+  const runLive = usePausedRunGoing(task);
+  const accent = accentWhileRunning(schedAccent(task), runLive);
+  return (
+    <span className="relative mt-[3px] flex h-3 w-3 flex-shrink-0 items-center justify-center">
+      {accent === "normal" || accent === "paused" ? (
+        <Clock className={`w-3 h-3 ${task.status === "paused" ? "text-sol-text-dim" : "text-sol-orange/80"}`} />
+      ) : (
+        <SchedHealthDot accent={accent} task={task} />
+      )}
+      {runLive && <span className="absolute -right-1 -top-1"><SchedHealthDot accent="paused" task={task} runLive /></span>}
+    </span>
+  );
+}
+
 function SetList({
   live,
   loopRow,
@@ -479,13 +505,7 @@ function SetList({
               onClick={() => onFocus(t)}
               className="w-full flex items-start gap-2 px-2 py-1.5 rounded-md text-left hover:bg-sol-bg-alt/60 transition-colors"
             >
-              <span className="mt-[3px] flex h-3 w-3 flex-shrink-0 items-center justify-center">
-                {schedAccent(t) === "normal" || schedAccent(t) === "paused" ? (
-                  <Clock className={`w-3 h-3 ${t.status === "paused" ? "text-sol-text-dim" : "text-sol-orange/80"}`} />
-                ) : (
-                  <SchedHealthDot accent={schedAccent(t)} task={t} />
-                )}
-              </span>
+              <SetRowMark task={t} />
               <span className="flex-1 min-w-0">
                 <span className="flex items-center gap-2 min-w-0">
                   <span className="truncate font-medium text-sol-text">{taskDisplayTitle(t)}</span>
@@ -534,7 +554,7 @@ function SetList({
 
 // -- One trigger's detail: briefing, prompt, cadence, last run, verbs --
 
-function TriggerDetail({
+export function TriggerDetail({
   task: primary,
   isLoop,
   now,
@@ -785,7 +805,7 @@ function TriggerDetail({
         )}
         {canManage && ARMED_STATUSES.has(primary.status) && (
           <>
-            <ShortcutTooltip label="Runs within a minute, without shifting the regular cadence">
+            {runNowOffered(primary) && <ShortcutTooltip label="Runs within a minute, without shifting the regular cadence">
               <button
                 onClick={() => act("runNow")}
                 className={`${actionBtn} border-sol-cyan/40 text-sol-cyan bg-sol-cyan/10 hover:bg-sol-cyan/20`}
@@ -794,7 +814,7 @@ function TriggerDetail({
                   <Play className="w-3 h-3" /> Run now
                 </span>
               </button>
-            </ShortcutTooltip>
+            </ShortcutTooltip>}
             {primary.status === "paused" ? (
               <ShortcutTooltip label="Re-arm the trigger — fires resume from now">
                 <button

@@ -1,3 +1,4 @@
+import { PausedRunDot } from "./PausedRunDot";
 import React, { useState, useCallback, useRef, useEffect, useContext, useMemo } from "react";
 import { useChangesRepository, useMentionedChange } from "../hooks/useMentionedChange";
 import { UnlistedBranch } from "./changes/UnlistedBranch";
@@ -472,7 +473,10 @@ function TriggerHoverContent({ trigger }: { trigger: any }) {
           <div className="flex items-center gap-2 mt-1">
             <span className={`text-meta font-medium ${stateColor}`}>{cadence}</span>
             <span className="text-sol-text-dim/60">·</span>
-            <span className="text-meta text-sol-text-muted">{state}</span>
+            <span className="inline-flex items-center gap-1 text-meta text-sol-text-muted">
+              <PausedRunDot task={trigger} />
+              {state}
+            </span>
           </div>
         </div>
       </div>
@@ -1416,6 +1420,7 @@ export function EntityIdPill({
             {((isSession && status === "active") || (isTrigger && status === "running")) && (
               <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-sol-green" />
             )}
+            {isTrigger && status === "paused" && entity && <PausedRunDot task={entity} className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-sol-green" />}
           </span>
           {/* The label, not the icon, gives the pill its baseline, so the
               text sits on the line with the words around it. */}
