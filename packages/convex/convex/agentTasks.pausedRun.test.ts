@@ -564,3 +564,70 @@ describe("an edit of a paused trigger whose run goes on", () => {
     expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", run_at: tomorrow, retry_count: 0 });
   });
 });
+
+describe("an event trigger paused with its project, with a time of its own to run at", () => {
+  const noEvents = { ...KINDS.event, pending_events: undefined };
+  const more = [{ event_type: "push", title: "pushed since", at: T0 }];
+
+  test.each([["no event waits", undefined], ["an event waits too", more]] as const)("the look again its run asked for holds after the project resumes, when %s", async (_what, pending_events) => {
+    const p = await pausedBy(await underWay({ task: noEvents }), "project");
+    const at = Date.now() + H;
+    expect(await complete(p, { rearm_at: at })).toBe(true);
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { pending_events }));
+    expect(await p.w.row(p.id)).toMatchObject({ status: "paused", run_at: at });
+    await resumeBy("project", p);
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", run_at: at });
+  });
+
+  test.each([["no event waits", undefined], ["an event waits too", more]] as const)("its run parked at a usage limit is taken up at the reset, when %s", async (_what, pending_events) => {
+    const p = await pausedBy(await underWay({ task: { ...noEvents, pending_events }, limit: true }), "project");
+    expect(await fail(p, "limit")).toBe(true);
+    const { run_at } = await p.w.row(p.id);
+    expect(run_at).toBeGreaterThan(Date.now());
+    await resumeBy("project", p);
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", run_at, parked_run_session_uuid: THREAD });
+    await due(p);
+    expect(await claim(p.w, p.id)).toMatchObject({ parked_run_session_uuid: THREAD });
+  });
+
+  test("one with nothing to run for stays disarmed, and a time that has passed means now", async () => {
+    const p = await pausedBy(await underWay({ task: noEvents }), "project");
+    await complete(p);
+    await resumeBy("project", p);
+    expect((await p.w.row(p.id)).run_at).toBeUndefined();
+    const q = await pausedBy(await underWay({ task: noEvents }), "project");
+    await complete(q, { rearm_at: Date.now() + H });
+    await due(q);
+    await resumeBy("project", q);
+    expect((await q.w.row(q.id)).run_at).toBeGreaterThanOrEqual(Date.now() - 1000);
+  });
+});
+
+describe("activating a paused routine whose run goes on", () => {
+  const activate = (p: any) => p.w.t.mutation((api as any).orgTemplates.activateRoutine, { api_token: TOKEN, task_id: p.id });
+
+  test("leaves the run its firing: its daemon keeps beating, its report is counted once, and the next run is the schedule's", async () => {
+    const p = await pausedBy(await underWay({ task: { precheck: "exit 1" } }), "role");
+    const { run_at } = await p.w.row(p.id);
+    expect(await activate(p)).toBe(true);
+    const row = await p.w.row(p.id);
+    expect(row).toMatchObject({ status: "running", lease_holder: "d1", run_at });
+    expect(row.precheck).toBeUndefined(); // the gate a template install left is lifted all the same
+    expect(row.paused_by_role_id).toBeUndefined();
+    expect(await beat(p)).toBe(true);
+    expect(await complete(p)).toBe(true);
+    const after = await p.w.row(p.id);
+    expect(after).toMatchObject({ status: "scheduled", run_count: 1, last_run_summary: "all done" });
+    expect(after.run_at).toBeGreaterThan(Date.now());
+    expect(after.lease_holder).toBeUndefined();
+  });
+
+  test("once its daemon is gone it arms the first run one interval out, as for any paused routine", async () => {
+    const p = await pausedBy(await underWay());
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { lease_expires_at: Date.now() - 1 }));
+    expect(await activate(p)).toBe(true);
+    const row = await p.w.row(p.id);
+    expect(row.status).toBe("scheduled");
+    expect(row.run_at).toBeGreaterThan(Date.now() + H - 60_000);
+  });
+});
