@@ -2471,8 +2471,14 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
 // One decision's page payload: the row with its live session, its context, its origin (lib/decisionOrigin) and
 // what replaced it. Unfiltered: a superseded decision's own page opens and says what replaced it (line-versions.md LV3).
 async function decisionDetail(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, memo?: LineMemo, agreementMemo?: Map<string, Promise<AgreementMap>>, originMemo?: OriginMemo) {
-  const [live] = await withLiveSession(ctx, [row]);
-  return { decision: { ...live, until: row.until ?? null, reexplain: row.status === "pending" ? await viewerReexplain(ctx, row, viewerId) : null }, ...(await decisionContext(ctx, row, viewerId, agreementMemo)), superseded: await decisionSuperseded(ctx, row, memo), origin: await decisionOrigin(ctx, row as any, viewerId, originMemo) };
+  const [[live], reexplain, context, superseded, origin] = await Promise.all([
+    withLiveSession(ctx, [row]),
+    row.status === "pending" ? viewerReexplain(ctx, row, viewerId) : null,
+    decisionContext(ctx, row, viewerId, agreementMemo),
+    decisionSuperseded(ctx, row, memo),
+    decisionOrigin(ctx, row as any, viewerId, originMemo),
+  ]);
+  return { decision: { ...live, until: row.until ?? null, reexplain }, ...context, superseded, origin };
 }
 
 // The document page (D4): the decision, its doc body, task title, stack,
@@ -2500,14 +2506,13 @@ export const getWithDocMany = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
     const memo = newLineMemo(), agreementMemo = new Map<string, Promise<AgreementMap>>(), originMemo = newOriginMemo();
-    const out = [];
-    for (const id of [...new Set(args.decision_ids)].slice(0, DETAIL_PREFETCH_CAP)) {
+    // All at once: one after another, the waits on the database added up to two thirds of a run (2027-01-01: 1.5 s p50).
+    const details = await Promise.all([...new Set(args.decision_ids)].slice(0, DETAIL_PREFETCH_CAP).map(async (id) => {
       const docId = ctx.db.normalizeId("session_decisions", id);
       const row: DecisionRow | null = docId ? await ctx.db.get(docId) : null;
-      if (!row || !(await userMayRead(ctx, userId, row))) continue;
-      out.push(await decisionDetail(ctx, row, userId, memo, agreementMemo, originMemo));
-    }
-    return out;
+      return row && (await userMayRead(ctx, userId, row)) ? decisionDetail(ctx, row, userId, memo, agreementMemo, originMemo) : null;
+    }));
+    return details.filter((d) => d !== null);
   },
 });
 
