@@ -11,7 +11,7 @@ import { decryptRefreshToken, encryptRefreshToken } from "./googleOAuth";
 import { fakeKms, type FakeKms } from "./keyService.testkit";
 import { forgetDataKeys, openOr, openToken } from "./lib/sealed";
 import { connectionPlace, githubInstallationPlace, githubUserPlace, googlePlace, modSecretPlace, slackBotPlace, slackUserPlace, webhookSecretPlace } from "./lib/sealedPlaces";
-import { stampOf } from "./lib/tokenRefresh";
+import { singleFlightRefresh, stampOf } from "./lib/tokenRefresh";
 import { decryptModSecret, MOD_SECRET_HKDF_INFO } from "./modSecrets";
 import { openWhiskToken } from "./whisk";
 import { decryptConnectionSecret, SIGNED_CONNECTION } from "./tokenConnectors";
@@ -538,6 +538,56 @@ describe("an app's own secret, replaced", () => {
     expect((await run(t, { dry: false })).counts).toMatchObject({ changed: 2, moved: 4 });
     await t.run((ctx: any) => ctx.db.patch(ids.google, { refresh_lease_id: undefined, refresh_lease_until: undefined }));
     expect((await run(t, { dry: false })).counts).toMatchObject({ changed: 0, moved: 2 });
+  });
+
+  describe("between a refresh's read and its claim", () => {
+    /** One caller's refresh of the Google sign-in over the real row; `beforeClaim` runs between its first read and its first claim. */
+    async function refreshing(access_expires_at: number, force: boolean, beforeClaim: (again: () => Promise<unknown>, t: any) => Promise<unknown>) {
+      const { t, ids, ana } = await stockedAll();
+      swap();
+      await t.run((ctx: any) => ctx.db.patch(ids.google, { access_expires_at }));
+      const spent: string[] = [];
+      const refresh = (meanwhile?: () => Promise<unknown>) => singleFlightRefresh({
+        provider: "Google",
+        read: () => t.query(api.googleOAuth.getOwnedConnection, { user_id: ana, installation_id: ids.google }),
+        claim: async (installation_id, expected_enc, now) => {
+          const first = meanwhile;
+          meanwhile = undefined;
+          await first?.();
+          return await t.mutation(api.googleOAuth.claimRefresh, { installation_id, expected_enc, now });
+        },
+        write: (installation_id, outcome) => t.mutation(api.googleOAuth.writeRefreshOutcome, { installation_id, ...outcome }),
+        decrypt: async (enc) => (await decryptRefreshToken(enc, APP_NEW)) ?? (await decryptRefreshToken(enc, OAUTH)),
+        encrypt: (plain) => encryptRefreshToken(plain, APP_NEW),
+        request: async (token) => {
+          spent.push(token);
+          return { ok: true, status: 200, tok: { access_token: `fresh-${spent.length}`, expires_in: 3600 } };
+        },
+        force,
+        errors: { noConnection: "none", undecryptable: "undecryptable", reconnect: "reconnect" },
+      });
+      const res = await refresh(() => beforeClaim(() => refresh(), t));
+      return { res, spent, stored: (await appTokens(t, APP_NEW)).slice(3, 5) };
+    }
+    const moveAll = async (_: unknown, t: any) => expect((await run(t, { dry: false })).counts.moved).toBe(6);
+    const HOUR = 3_600_000;
+
+    test.each([["an expired token", -HOUR, false], ["a token the provider just refused", HOUR, true]] as const)("%s is still refreshed, not handed out again", async (_, expires, force) => {
+      const { res, spent, stored } = await refreshing(Date.now() + expires, force, moveAll);
+      expect(res).toMatchObject({ ok: true, token: "fresh-1" });
+      expect(res.expires_at).toBeGreaterThan(Date.now());
+      expect(spent).toEqual(["google-refresh-ccc"]);
+      expect(stored).toEqual(["google-refresh-ccc", "fresh-1"]);
+    });
+
+    test.each([["expired", -HOUR, false], ["refused", HOUR, true]] as const)("%s: a token another caller fetched meanwhile is used, and the grant is spent once", async (_, expires, force) => {
+      const { res, spent } = await refreshing(Date.now() + expires, force, async (again, t) => {
+        await moveAll(again, t);
+        await again();
+      });
+      expect(res).toMatchObject({ ok: true, token: "fresh-1" });
+      expect(spent).toHaveLength(1);
+    });
   });
 
   test("works on a deployment that has no connection key", async () => {

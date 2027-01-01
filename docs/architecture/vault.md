@@ -723,20 +723,28 @@ and 5 are the whole replacement.
 A running action keeps the settings it started with for up to 30 minutes, which
 is why the steps wait, as in "Replacing the key".
 
+The counts below are an answer only once a run returns `done: true`. One that
+returns `done: false` stopped part way, perhaps before it reached any sign-in, so
+its zeros prove nothing. Run it again with the same `dry` and with `resume` set to
+the `next` it returned, until `done` is true. The counts carry on across those
+calls.
+
 1. Make the new secret at the provider and set `<NAME>_PREVIOUS` to it. Wait 35
-   minutes. Run `connectionKeyRotation:run` dry and note `dead`: sign-ins that
-   were lost before you began. A provider that ends the old secret at once leaves no
-   time for this step: start at step 2.
+   minutes. Run `connectionKeyRotation:run` dry to `done: true` and note `dead`:
+   sign-ins that were lost before you began. A provider that ends the old secret
+   at once leaves no time for this step: start at step 2.
 2. Swap both in one request, as in step 3 of "Replacing the key": `<NAME>` the
    new secret, `<NAME>_PREVIOUS` the old one. Wait 35 minutes.
 3. `connectionKeyRotation:run` is a dry run. `replacing_apps` must name the app,
    and `moved` is what will move. If `dead` is higher than in step 1, the previous
    secret is wrong: correct it before going on.
-4. `connectionKeyRotation:run` with `{"dry":false}`, until `moved` and `changed` are
-   both 0. `changed` counts sign-ins in the middle of a refresh: run it again after
-   half an hour. It also moves what `CONNECTION_SECRETS_KEY_PREVIOUS` still holds,
-   when that is set.
-5. End the old secret at the provider, then unset `<NAME>_PREVIOUS`.
+4. `connectionKeyRotation:run` with `{"dry":false}`, resumed to `done: true`. Then
+   start again without `resume`, until one whole pass ends `done: true` with
+   `moved` and `changed` both 0. `changed` counts sign-ins in the middle of a
+   refresh: run it again after half an hour. The run also moves what
+   `CONNECTION_SECRETS_KEY_PREVIOUS` still holds, when that is set.
+5. Only after that pass, end the old secret at the provider, then unset
+   `<NAME>_PREVIOUS`.
    Undo, at any step: put the old secret back as `<NAME>` with the new one as
    `<NAME>_PREVIOUS`, while the provider still takes it, and run step 4 again.
 
