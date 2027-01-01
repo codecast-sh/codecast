@@ -1,6 +1,10 @@
 # Linux memory limits
 
-Limits are **off by default**. To opt in on one host, put `{"enabled": true}`
+Two kinds of limits exist, both **off by default**. The hard limits below hold
+all agents and Local CI to a shared budget. [Limits of one session](#limits-of-one-session)
+work without them.
+
+To turn the hard limits on for one host, put `{"enabled": true}`
 in `~/.codecast/memory-limits.json` (under `CODECAST_DIR` when set).
 Missing or invalid files and values like `"true"` leave limits off. Start
 with offload-2 and observe it for a day before considering a wider rollout.
@@ -57,7 +61,8 @@ and Local CI start without limits, with a diagnostic, until enough is free.
 An agent gets up to 45% of RAM or 16 GiB. Local CI gets a third of the slice,
 at least 4 GiB and at most 32 GiB. Both are capped by the slice. The largest
 agent tree measured was 1.4 GiB and the one Local CI run 2.0 GiB. Swap is
-disabled for the slice and its workloads. There is no MemoryHigh.
+disabled for the slice and its workloads. The hard limits set no MemoryHigh.
+`agentSoftGiB` adds one to each agent session.
 
 The three size overrides in `memory-limits.json` are optional GiB values.
 `totalGiB` is used as written however busy the host is, so leave room for what
@@ -69,7 +74,8 @@ reserve free. A value outside that is ignored with a diagnostic.
 ```
 
 Set `enabled` to false to turn off limits for new launches without a restart.
-A launching process can also set `CAST_MEMORY_LIMITS=off`. The manager keeps
+A launching process can also set `CAST_MEMORY_LIMITS=off`. Both switch off
+only the hard limits. The manager keeps
 the active slice ceiling until the slice is recreated. New individual caps
 take effect at the next launch.
 
@@ -78,6 +84,67 @@ subtracting current agent usage and reserving room for other CI holders.
 The usual cancellation and slot timeout apply. An agent can grow after CI
 starts. At the shared limit Linux can select either workload. The agent
 scope allows a child to die alone. A CI kill ends its whole group.
+
+## Limits of one session
+
+Two optional settings in the same file hold back one agent session without
+touching the others. Each works alone, with or without `enabled`.
+
+- `agentThreads` is the number of threads a session may have, systemd's
+  TasksMax. It counts threads, so an agent client alone takes 21 to 23 and a
+  shell 1. At the limit new programs in the session fail with "cannot fork".
+  Nothing is killed. It must be a whole number of at least 128, which leaves an
+  agent client room for a shell and four programs of its own size.
+- `agentSoftGiB` is the memory in GiB above which Linux slows the session down
+  and takes memory back from it, systemd's MemoryHigh. Nothing is killed. It
+  must be at least 2, the floor of every size here, and below the host's
+  memory. With the hard limits on it must also be below the hard limit of an
+  agent session, which can shrink on a busy host.
+
+A missing value leaves that limit off. An invalid one does too, with a
+diagnostic. No default is given because the numbers are still being measured.
+
+With only these set, each new agent starts in a scope of its own under
+`codecastsessions.slice`. That slice has no limit, and the scope has no
+MemoryMax or MemorySwapMax. With the hard limits on, all limits sit on the one
+scope in `codecastwork.slice`. When the hard limits are on and the host has no
+room for their slice, the session still gets its own limits. `cast queue` shows only the
+hard limits, so its slice reads "inactive" when only these are set. Sessions in
+`codecastsessions.slice` have no hard memory limit and are not counted in the
+service, so let them end too before lowering the service ceiling.
+
+Local CI, releases, landings, watchers, dev servers and browsers started inside
+such a session leave its scope and do not count towards its limits.
+
+The conversation gets one line the first time a session reaches each limit
+after a start. For threads that is the first failed start (`max` in
+`pids.events`). Crossing the soft limit is not enough, because reading files
+fills the cache up to it in a healthy session. The line comes when `high` in
+`memory.events` is still rising and `full avg10` in `memory.pressure` is at
+least 25, so for a quarter of the last ten seconds everything in the session
+that had work was waiting for memory.
+
+Read the values of every running session, and what it has used at most:
+
+```sh
+cd /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service
+for s in codecast{sessions,work}.slice/cast-agent-*.scope; do
+  [ -d "$s" ] && echo "$s" && (cd "$s" && grep -H . pids.{max,current,peak,events} memory.{high,max,current,peak,events,pressure})
+done
+```
+
+`max` means no limit. Agents that have only the hard limits still show a number
+in `pids.max`, which is systemd's default for any unit.
+
+What these limits do not do:
+
+- They do not cover commands of Codex sessions on a shared app server, which
+  run outside any session's scope, or sessions started before the setting.
+- The thread limit does not limit memory. A few large programs can fill a host.
+- The soft limit is not a ceiling. A session can go above it slowly, and on a
+  host with swap its memory moves there first. Many sessions together can still
+  fill the host.
+- Linux counts slowed programs as waiting, so they raise the load average.
 
 ## Diagnostics and limits of coverage
 
@@ -105,4 +172,4 @@ remain outside per-session limits. Codex in a managed tmux pane is covered.
 The live Linux tests use disposable scopes. Run them from `packages/cli` with
 `CAST_SCOPE_TEST=1 bun test src/memoryScope.test.ts` on a test host with
 cgroup v2, a systemd user manager, kernel journal access, tmux and Python 3.
-They deliberately exhaust small test limits after checking the kernel values.
+They deliberately exhaust small memory and thread limits after checking the kernel values.

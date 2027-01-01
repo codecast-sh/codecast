@@ -1,13 +1,14 @@
 import { expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { osUserName } from "./agentEnv.js";
 import { execFileSync, spawn } from "./proc.js";
 import * as scopes from "./memoryScope.js";
-import { ciPlaces, memoryLimits, killedProcess, scopePane, spawnScoped, type Limits } from "./memoryScope.js";
+import { ciPlaces, configuredLimits, memoryLimits, killedProcess, scopePane, scopeProperties, sessionLimits, spawnScoped, type Limits } from "./memoryScope.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 
 const MiB = 1024 ** 2;
 const GiB = 1024 * MiB;
@@ -78,7 +79,194 @@ test("match a kernel victim only to its own scope", () => {
   expect(killedProcess(lines, "three.scope")).toBeUndefined();
 });
 
+test("a session's thread limit and soft memory limit each hold alone, and a wrong one is refused out loud", () => {
+  const refused: string[] = [];
+  const own = (config: Parameters<typeof sessionLimits>[0], hard?: number) => sessionLimits(config, 32 * GiB, hard, message => { refused.push(message); });
+  expect(own({})).toEqual({ soft: undefined, tasks: undefined });
+  expect(own({ agentThreads: 128 })).toEqual({ soft: undefined, tasks: 128 });
+  expect(own({ agentSoftGiB: 2.5 })).toEqual({ soft: 2.5 * GiB, tasks: undefined });
+  expect(own({ agentSoftGiB: 7.5, agentThreads: 900 }, 8 * GiB)).toEqual({ soft: 7.5 * GiB, tasks: 900 });
+  expect(refused).toEqual([]);
+  for (const agentThreads of [127, 0, -1, 200.5, "900", null, Infinity] as number[]) expect(own({ agentThreads, agentSoftGiB: 4 })).toEqual({ soft: 4 * GiB, tasks: undefined });
+  expect(refused.length).toBe(7);
+  expect(refused[0]).toBe("Ignoring agentThreads 127 in memory-limits.json. It must be a whole number of at least 128.");
+  refused.length = 0;
+  for (const agentSoftGiB of [1.9, 32, "4", null] as number[]) expect(own({ agentSoftGiB, agentThreads: 900 })).toEqual({ soft: undefined, tasks: 900 });
+  for (const agentSoftGiB of [8, 9]) expect(own({ agentSoftGiB }, 8 * GiB).soft).toBeUndefined();
+  expect(refused.length).toBe(6);
+  expect(refused[1]).toContain("below 32.00 GiB, the memory of this host.");
+  expect(refused[4]).toContain("below 8.00 GiB, the hard limit of an agent session.");
+});
+
+test("systemd is handed only the limits that are set", () => {
+  const slice = ["Slice", "s", "x.slice"];
+  const lives = ["OOMPolicy", "s", "continue"];
+  const tasks = ["TasksMax", "t", "900"];
+  const soft = ["MemoryHigh", "t", String(4 * GiB)];
+  const hard = [["MemoryMax", "t", String(8 * GiB)], ["MemorySwapMax", "t", "0"]];
+  const none = { slice: "x.slice", total: 0, limit: 0 };
+  const both = { ...none, total: 16 * GiB, limit: 8 * GiB };
+  expect(scopeProperties("agent", { ...none, tasks: 900 })).toEqual([slice, tasks, lives]);
+  expect(scopeProperties("agent", { ...none, soft: 4 * GiB })).toEqual([slice, soft, lives]);
+  expect(scopeProperties("agent", { ...none, soft: 4 * GiB, tasks: 900 })).toEqual([slice, soft, tasks, lives]);
+  expect(scopeProperties("agent", both)).toEqual([slice, ...hard, lives]);
+  expect(scopeProperties("agent", { ...both, soft: 4 * GiB, tasks: 900 })).toEqual([slice, ...hard, soft, tasks, lives]);
+  expect(scopeProperties("ci", both)).toEqual([slice, ...hard, ["OOMPolicy", "s", "kill"]]);
+  expect(scopeProperties("ci", none)).toEqual([slice, lives]);
+  expect(scopeProperties("shared", none)).toEqual([]);
+});
+
 const linux = test.skipIf(process.platform !== "linux");
+const userManager = test.skipIf(process.platform !== "linux" || !!scopes.managerProblem());
+
+/** Runs with this memory-limits.json as the machine's. */
+async function withSettings(config: object, run: (dir: string) => unknown) {
+  const dir = mkdtempSync(join(tmpdir(), "session-limits-"));
+  const old = { CODECAST_DIR: process.env.CODECAST_DIR, CAST_MEMORY_LIMITS: process.env.CAST_MEMORY_LIMITS };
+  try {
+    process.env.CODECAST_DIR = dir;
+    delete process.env.CAST_MEMORY_LIMITS;
+    writeFileSync(join(dir, "memory-limits.json"), JSON.stringify(config));
+    await run(dir);
+  } finally {
+    for (const [key, value] of Object.entries(old)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const service = "0::/system.slice/codecast-daemon.service";
+const limitedSession = "0::/user.slice/user-1000.slice/user@1000.service/codecastsessions.slice/cast-agent-1a.scope";
+
+linux("a session's own limits need no hard limits, and nothing takes them for hard ones", async () => {
+  for (const [config, own] of [[{ agentThreads: 900 }, { tasks: 900 }], [{ agentSoftGiB: 2 }, { soft: 2 * GiB }]] as const) {
+    await withSettings(config, () => {
+      const limits = configuredLimits("agent", service)!;
+      expect(limits).toMatchObject({ total: 0, limit: 0, ...own });
+      // `cast queue` and admission read this slice as the hard limits.
+      expect(limits.slice).not.toBe(basename(scopes.sliceDir));
+      expect(configuredLimits("ci", service)).toBeUndefined();
+      expect(ciPlaces()).toBe(Infinity);
+      process.env.CAST_MEMORY_LIMITS = "off"; // the switch of the hard limits
+      expect(configuredLimits("agent", service)).toMatchObject(own);
+    });
+  }
+  await withSettings({ enabled: true, totalGiB: 3, agentSoftGiB: 2, agentThreads: 900 }, () => {
+    expect(configuredLimits("agent", service)).toEqual({ slice: basename(scopes.sliceDir), total: 3 * GiB, limit: 3 * GiB, soft: 2 * GiB, tasks: 900 });
+    const ci = configuredLimits("ci", service)!;
+    expect([ci.soft, ci.tasks]).toEqual([undefined, undefined]);
+  });
+});
+
+linux("a host with no room for the shared slice keeps a session's own limits", async () => {
+  const warned = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await withSettings({ enabled: true, agentSoftGiB: 2, agentThreads: 900 }, () => {
+      expect(configuredLimits("agent", service, 4 * GiB)).toMatchObject({ total: 0, limit: 0, soft: 2 * GiB, tasks: 900 });
+      expect(configuredLimits("ci", service, 4 * GiB)).toBeUndefined();
+    });
+  } finally { warned.mockRestore(); }
+});
+
+linux("Local CI and shared watchers leave the scope of a session with limits of its own", async () => {
+  await withSettings({ agentThreads: 900 }, () => {
+    const ci = configuredLimits("ci", limitedSession)!;
+    expect(ci).toEqual({ slice: "app.slice", total: 0, limit: 0 });
+    expect(ciPlaces(ci)).toBe(Infinity);
+    expect(configuredLimits("shared", limitedSession)).toMatchObject({ total: 0, limit: 0 });
+    expect(configuredLimits("shared", service)).toBeUndefined();
+  });
+});
+
+userManager("the launch asks for one scope and no slice, and a refusal still starts the agent", () => withSettings({ agentThreads: 900, agentSoftGiB: 2 }, async dir => {
+  const asked = join(dir, "asked");
+  writeFileSync(join(dir, "busctl"), `#!/bin/sh\necho "$@" >> "${asked}"\nexit 1\n`);
+  chmodSync(join(dir, "busctl"), 0o755);
+  const oldPath = process.env.PATH;
+  const warned = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    process.env.PATH = dir + ":" + oldPath;
+    const child = spawnScoped("agent", "/bin/sh", ["-c", "echo $$"], { stdio: ["ignore", "pipe", "inherit"] }, undefined, configuredLimits("agent", service));
+    let output = "";
+    child.stdout!.on("data", data => { output += data; });
+    await once(child, "close");
+    expect(output).toBe(child.pid + "\n");
+    expect(await child.memoryResult).toBeUndefined();
+    const calls = readFileSync(asked, "utf8").trim().split("\n");
+    expect(calls.length).toBe(1);
+    expect(calls[0]).toMatch(/ cast-agent-[a-f0-9-]+\.scope fail 5 /);
+    expect(calls[0]).toEndWith(` PIDs au 1 ${child.pid} Slice s codecastsessions.slice MemoryHigh t ${2 * GiB} TasksMax t 900 OOMPolicy s continue 0`);
+    expect(String(warned.mock.calls)).toContain("Starting agent without isolation.");
+  } finally { process.env.PATH = oldPath; warned.mockRestore(); }
+}));
+
+/** A scope's files as the kernel writes them, with a process in it that counts as an agent unless `gone`. */
+async function fakeScope(run: (put: (file: string, text: string) => void, watch: (limits: Partial<Limits>) => () => Promise<string | undefined>, heard: unknown[][]) => Promise<void>, gone = false) {
+  const dir = mkdtempSync(join(tmpdir(), "fake-scope-"));
+  const agent = spawn("bash", ["-c", "exec -a claude sleep 60"], { stdio: "ignore" });
+  const heard: unknown[][] = [];
+  const put = (file: string, text: string) => writeFileSync(join(dir, file), text + "\n");
+  try {
+    await pollUntil(() => scopes.readProcess(agent.pid!)?.client === "claude", "the stand-in agent");
+    put("cgroup.events", "populated 1\nfrozen 0");
+    put("cgroup.procs", gone ? "" : String(agent.pid));
+    put("memory.events", "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0");
+    put("pids.events", "max 0");
+    await run(put, limits => scopes.observe(dir, "cast-agent-" + randomUUID() + ".scope", { slice: "x.slice", total: 0, limit: 0, ...limits }, (...args) => heard.push(args)), heard);
+  } finally { agent.kill("SIGKILL"); rmSync(dir, { recursive: true, force: true }); }
+}
+const pressure = (full: number) => `some avg10=99.00 avg60=9.00 avg300=1.00 total=1\nfull avg10=${full.toFixed(2)} avg60=0.00 avg300=0.00 total=1`;
+const threadLine = ["This session reached its limit of 900 threads. New programs in it fail with \"cannot fork\" until others in it end.", true];
+const softLine = ["This session is above its soft memory limit of 2.00 GiB, so Linux is slowing it down.", true];
+
+linux("a reached thread limit is one line however many starts fail", () => fakeScope(async (put, watch, heard) => {
+  put("pids.peak", "900");
+  const finish = watch({ tasks: 900 });
+  expect(heard).toEqual([]);
+  put("pids.events", "max 1");
+  await pollUntil(() => heard.length > 0, "the thread line");
+  put("pids.events", "max 4000");
+  expect(await finish()).toBeUndefined();
+  expect(heard).toEqual([threadLine]);
+}));
+
+linux("a limit further up, a scope without one, and a session whose agent left say nothing", async () => {
+  await fakeScope(async (put, watch, heard) => {
+    put("pids.events", "max 7");
+    put("pids.peak", "300");
+    await watch({ tasks: 900 })();
+    put("pids.peak", "900");
+    await watch({})();
+    expect(heard).toEqual([]);
+  });
+  const warned = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await fakeScope(async (put, watch, heard) => {
+      put("pids.events", "max 7");
+      await watch({ tasks: 900 })();
+      expect(heard).toEqual([]);
+      expect(String(warned.mock.calls)).toContain("limit of 900 threads");
+    }, true);
+  } finally { warned.mockRestore(); }
+});
+
+linux("a soft limit is reported once it costs time, and never for file cache alone", async () => {
+  await fakeScope(async (put, watch, heard) => {
+    put("memory.events", "high 5000\noom_kill 0");
+    put("memory.pressure", pressure(4)); // cache: the counter rises, hardly any time is lost
+    const finish = watch({ soft: 2 * GiB });
+    put("memory.pressure", pressure(80)); // pressure from elsewhere: the counter stands still
+    await finish();
+    expect(heard).toEqual([]);
+  });
+  await fakeScope(async (put, watch, heard) => {
+    put("memory.events", "high 5000\noom_kill 0");
+    put("memory.pressure", pressure(80));
+    const finish = watch({ soft: 2 * GiB });
+    put("memory.events", "high 9000\noom_kill 3"); // a kill by the whole machine is no limit of this session
+    expect(await finish()).toBeUndefined();
+    expect(heard).toEqual([softLine]);
+  });
+});
+
 linux("failed placement still executes the original command once, with the same pid and environment", async () => {
   const child = spawnScoped("agent", "/bin/sh", ["-c", 'echo "$$ $MARKER"'], {
     env: { MARKER: "ok" }, stdio: ["ignore", "pipe", "inherit"],
@@ -372,6 +560,11 @@ test("a release or a landing leaves the daemon's group only where the sessions s
   expect(scopes.shipsAmongSessions(daemon, true)).toBe(false);
   expect(scopes.shipsAmongSessions("0::/user.slice/user-1000.slice/session-3.scope", false)).toBe(false);
   expect(scopes.shipsAmongSessions("0::/user.slice/user-1000.slice/user@1000.service/codecastship.slice/cast-ship-1.scope", false)).toBe(false);
+  // A session's own limits must not hold back what it ships. Its hard limit still does.
+  for (const limitsOn of [false, true]) {
+    expect(scopes.shipsAmongSessions(limitedSession, limitsOn)).toBe(true);
+    expect(scopes.shipsAmongSessions(limitedSession.replace("codecastsessions", "codecastwork"), limitsOn)).toBe(false);
+  }
 });
 
 real("a release keeps running when a child of it is killed for memory, in a group with more CPU than the rest", async () => {
@@ -388,3 +581,69 @@ real("a release keeps running when a child of it is killed for memory, in a grou
   expect(await exit).toEqual([0, null]);
   expect(output.trim()).toBe("child 137");
 }, 15000);
+
+const ownLimits = (limits: Limits): Limits => ({ slice: limits.slice, total: 0, limit: 0 });
+// Prints what the kernel holds for this scope and its slice, then waits for a line.
+const showLimits = `dir=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
+  echo $(cat "$dir/pids.max" "$dir/memory.high" "$dir/memory.max" "$dir/memory.swap.max" "$dir/../memory.max" "$dir/../memory.high")
+  (exec -a claude sleep 60) &
+  read -r _
+`;
+function collect(child: ReturnType<typeof spawnScoped>) {
+  const out = { text: "" };
+  child.stdout!.on("data", data => { out.text += data; });
+  return out;
+}
+
+real("a loop that reaches its thread limit fails alone, and the session beside it still starts programs", () => isolated(async limits => {
+  const heard: unknown[][] = [];
+  const own = { ...ownLimits(limits), tasks: 40 };
+  const loop = spawnScoped("agent", "bash", ["-c", showLimits + `exec python3 -c '
+import os, time
+failed = 0
+for _ in range(200):
+    try:
+        if os.fork() == 0: time.sleep(60); os._exit(0)
+    except BlockingIOError: failed += 1
+print("failed", failed, flush=True)
+time.sleep(60)'`], { stdio: ["pipe", "pipe", "inherit"] }, (...args) => heard.push(args), own);
+  const seen = collect(loop);
+  loop.stdin!.write("go\n");
+  await pollUntil(() => /failed \d+/.test(seen.text), "the loop to fail");
+  expect(seen.text).toStartWith("40 max max max max max\n");
+  // 40 threads hold the loop, its stand-in agent and 38 children.
+  expect(seen.text).toContain("failed 162");
+  const beside = spawnScoped("agent", "bash", ["-c", "for i in $(seq 50); do /bin/true || exit 1; done; echo fine"], { stdio: ["ignore", "pipe", "inherit"] }, (...args) => heard.push(args), own);
+  const besideSeen = collect(beside);
+  expect((await once(beside, "close"))[0]).toBe(0);
+  expect(besideSeen.text).toBe("fine\n");
+  expect(loop.exitCode).toBeNull();
+  await pollUntil(() => heard.length > 0, "the thread line");
+  await Bun.sleep(500);
+  expect(heard.length).toBe(1);
+  expect(heard[0]![0]).toContain("limit of 40 threads");
+}), 30000);
+
+real("a loop above its soft limit is slowed and not killed, and the session beside it runs at normal speed", () => isolated(async limits => {
+  const heard: unknown[][] = [];
+  const own = { ...ownLimits(limits), soft: 64 * MiB };
+  const fill = `python3 -c 'x = [bytearray(b"x") * (1 << 20) for _ in range(300)]; print("filled", flush=True)'`;
+  const loop = spawnScoped("agent", "bash", ["-c", showLimits + fill], { stdio: ["pipe", "pipe", "inherit"] }, (...args) => heard.push(args), own);
+  const seen = collect(loop);
+  await pollUntil(() => seen.text.includes("\n"), "the loop's scope");
+  expect(seen.text).toMatch(new RegExp(`^\\S+ ${64 * MiB} max max max max\\n$`)); // the first is systemd's own default
+  // Without swap nothing but the slowing holds the loop back, on every host alike.
+  const unit = basename(readFileSync("/proc/" + loop.pid + "/cgroup", "utf8").trim());
+  execFileSync("systemctl", ["--user", "set-property", "--runtime", unit, "MemorySwapMax=0"], { env });
+  loop.stdin!.write("go\n");
+  await pollUntil(() => heard.length > 0, "the slowdown line", { ms: 40_000 });
+  const started = performance.now();
+  const beside = spawnScoped("agent", "bash", ["-c", fill], { stdio: ["ignore", "pipe", "inherit"] }, (...args) => heard.push(args), { ...own, soft: GiB });
+  const besideSeen = collect(beside);
+  expect((await once(beside, "close"))[0]).toBe(0);
+  expect(besideSeen.text).toBe("filled\n");
+  expect(performance.now() - started).toBeLessThan(10_000);
+  expect(loop.exitCode).toBeNull();
+  expect(seen.text).not.toContain("filled");
+  expect(heard).toEqual([["This session is above its soft memory limit of 0.06 GiB, so Linux is slowing it down.", true]]);
+}), 60000);
