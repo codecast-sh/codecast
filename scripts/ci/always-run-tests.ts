@@ -20,6 +20,7 @@
 // `bun scripts/ci/local.ts` runs them and the CI jobs a branch's changes gate on, on a laptop, before a push.
 
 import { join, relative } from "node:path";
+import { testsOnceMore } from "./tests-once-more";
 import { crossingTests, jobTestFiles, TREE_WIDE_TEST } from "./test-reach";
 
 const ROOT = join(import.meta.dir, "..", "..");
@@ -69,11 +70,7 @@ if (import.meta.main) {
     if (files.length === 0) continue;
     console.log(`::group::${suite.dir}: ${files.length} files`);
     const started = performance.now();
-    const proc = Bun.spawn(["bun", "test", ...suite.flags, ...files], {
-      cwd: join(ROOT, suite.dir),
-      stdio: ["inherit", "inherit", "inherit"],
-    });
-    const code = await proc.exited;
+    const code = await testsOnceMore(["bun", "test", ...suite.flags, ...files], join(ROOT, suite.dir));
     console.log("::endgroup::");
     console.log(`${suite.dir}: exit ${code} in ${Math.round((performance.now() - started) / 1000)}s`);
     if (code !== 0) failed.push(suite.dir);

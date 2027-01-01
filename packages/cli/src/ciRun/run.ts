@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { jobSecrets, type CiConfig } from "@codecast/shared/contracts/ciConfig";
-import { parseFailures, type CiFailure } from "@codecast/shared/contracts/ciFailures";
+import { flakyIn, parseFailures, PASSED_AGAIN, type CiFailure } from "@codecast/shared/contracts/ciFailures";
 import type { RunnerJobConclusion, RunnerVerdict, RunnerVerdictJob } from "@codecast/shared/contracts/ciVerdict";
 import {
   baseContext, condition, dispatchInputs, expandMatrix, ExprError, foldResults, jobDisplayName, jobOrder, jobStarts, needsContext, needsOf,
@@ -335,7 +335,8 @@ async function runJobs(
         await jl.close();
         const text = readFileSync(path.join(input.out, log), "utf-8");
         const failing = r.conclusion === "failure" ? (r.failing ?? parseFailures(name, text)) : [];
-        const note = [ownNote, r.note].filter(Boolean).join("; ") || undefined;
+        const flaky = flakyIn(text);
+        const note = [ownNote, r.note, flaky && `${PASSED_AGAIN}${flaky}`.slice(0, 300)].filter(Boolean).join("; ") || undefined;
         record({ job: id, order: index + k, name, counts, conclusion: r.conclusion, seconds: Math.round((Date.now() - t0) / 1000), failing, log, ...(note ? { note } : {}) });
         return r;
       } finally {

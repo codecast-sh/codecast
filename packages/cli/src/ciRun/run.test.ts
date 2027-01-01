@@ -65,6 +65,7 @@ jobs:
       - run: test "$(git rev-parse HEAD~1)" = "$BASE"
         env:
           BASE: \${{ github.event.pull_request.base.sha }}
+      - run: 'echo "flaky, passed when run again: src/a.test.ts > now and then"'
       # bun's package cache outlives the run's HOME, so a cut does not install into an empty one.
       - run: 'test -n "$BUN_INSTALL_CACHE_DIR" && case "$BUN_INSTALL_CACHE_DIR" in "$HOME"/*) exit 1;; esac'
       # A step that starts the installed cast in the run's HOME must not update the machine's own.
@@ -168,6 +169,8 @@ describe("a commit's CI, run from its own ci.yml", () => {
     if (!r.triggered) throw new Error(r.why);
     expect(r.verdict.kind).toBe("landing");
     expect(r.verdict.jobs.find((j) => j.name === "pr-only")!.conclusion).toBe("success");
+    // A test file that failed and passed when the job ran it once more is named on the job, green or not.
+    expect(r.verdict.jobs.find((j) => j.name === "pr-only")!.note).toBe("flaky, passed when run again: src/a.test.ts > now and then");
   }, 60_000);
 });
 
