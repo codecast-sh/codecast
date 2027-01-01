@@ -12,6 +12,9 @@ export const WAITING_READ = 500;
 /** Whether a running lease's holder is gone. */
 export const leaseExpired = (row: Pick<Lease, "status" | "heartbeat_at">, now: number) => row.status === "running" && (row.heartbeat_at ?? 0) < now - LEASE_TTL_MS;
 
+/** Since when any free host may claim a waiting lease: its queueing, or when its last host died or gave it back. */
+export const claimableSince = (r: Lease) => (r.status === "running" ? (r.heartbeat_at ?? r.queued_at) + LEASE_TTL_MS : r.attempts ? r.updated_at : r.queued_at);
+
 const line = (ctx: any, o: Line, status: Lease["status"], event?: Lease["event"]) => ctx.db.query("ci_leases").withIndex("by_workspace_repository_lane_status_event", (q: any) => {
   const at = q.eq("workspace", o.workspace).eq("repository", o.repository).eq("lane", o.lane).eq("status", status);
   return event ? at.eq("event", event) : at;

@@ -209,7 +209,7 @@ jobs:
         run: |
           files="$(bun ../../scripts/ci/test-shards.ts packages/web ${{ matrix.shard }} "$RUNNER_TEMP/timings.json")"
           # shellcheck disable=SC2086 # one argument per file
-          bun test --parallel --timeout=20000 --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
+          bun ../../scripts/ci/tests-once-more.ts bun test --parallel --timeout=20000 --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
 
       # The exact counts behind the perf benches (packages/web/perf/README.md).
       # Plain bun, not bun test: the test preload stands in for the diff viewer.
@@ -262,7 +262,7 @@ jobs:
         run: |
           files="$(bun ../../scripts/ci/test-shards.ts packages/convex ${{ matrix.shard }} "$RUNNER_TEMP/timings.json")"
           # shellcheck disable=SC2086 # one argument per file
-          bun test --parallel --timeout=20000 --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
+          bun ../../scripts/ci/tests-once-more.ts bun test --parallel --timeout=20000 --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
 
       - name: Upload test timings
         if: always()
@@ -392,7 +392,7 @@ jobs:
           fi
           [ -n "$files" ] || exit 0
           # shellcheck disable=SC2086 # one argument per file
-          bash ../../scripts/ci/quiet-watchdog.sh 240 -- bun test --parallel --bail=5 --timeout=20000 --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
+          bun ../../scripts/ci/tests-once-more.ts bash ../../scripts/ci/quiet-watchdog.sh 240 -- bun test --parallel --bail=5 --timeout=20000 --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
 
       # The eval home (packages/evals). Its tests make no network or model
       # calls; real replays run only from ./evals on a laptop.

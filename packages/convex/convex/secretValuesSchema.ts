@@ -97,7 +97,7 @@ export const secretValueTables = {
     .index("by_decision", ["decision_id"]),
 
   // How often a secret was read, and last when and from which session: at most
-  // one row per secret, written by secrets.tallyUse (lib/secretUses.ts). Apart
+  // one row per secret, written by secrets.tallyReads (lib/secretUses.ts). Apart
   // from the secret's row, which every read loads, so a count conflicts with no
   // read. The same fields on `secrets` are LEGACY: read until the first count here.
   secret_uses: defineTable({
@@ -106,6 +106,9 @@ export const secretValueTables = {
     last_used_by_conversation: v.optional(v.id("conversations")),
     use_count: v.number(),
   }).index("by_secret", ["secret_id"]),
+
+  // One row: the _creationTime of the last secret_events row folded into secret_uses, where secrets.tallyReads goes on from.
+  secret_tally_state: defineTable({ cursor: v.number() }),
 
   // Vault's audit trail: every create, change, reveal, agent read and request
   // of a secret, with who and from which session. Kept after the secret is

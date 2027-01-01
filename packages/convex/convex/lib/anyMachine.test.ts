@@ -106,6 +106,9 @@ describe("a change nobody named a machine for", () => {
     const busy = box("busy", { reserved_for: "load too high, new runs elsewhere until it is under 40" });
     const w = await world([busy, box("disk", { reserved_for: "short of disk, new runs elsewhere" })]);
     expect((await w.run(((await w.start()) as any).run_id)).runner_device).toBe("busy");
+    // So does one whose Claude account ran out: its Codex may have room.
+    const spent = await world([box("spent", { reserved_for: "its Claude account is used up, new runs elsewhere" }), box("disk", { reserved_for: "short of disk, new runs elsewhere" })]);
+    expect((await spent.run(((await spent.start()) as any).run_id)).runner_device).toBe("spent");
     const two = await world([busy, box("strained", { start_failed_at: Date.now() })]);
     expect((await two.run(((await two.start()) as any).run_id)).runner_device).toBe("strained");
     // Its old row says the machine is kept for its records, which the busy note never lifts.

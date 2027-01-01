@@ -22,7 +22,7 @@ import { resolveTeamForRepository } from "./githubWebhooks";
 import { normalizeRepository } from "./lib/gitRefs";
 import { BENCH_MS, LEASE_TTL_MS, MAX_ATTEMPTS, NO_RUN_MS, POOL_RUNS_PER_HOST, pullRequestQueue, pushQueue, pushedBranch, requestStatus, type QueuedCommit } from "@codecast/shared/contracts/ciQueue";
 import { askedAgain, closeDeletedLanding, closeOlderOfLanding, closeUnrun, onNextHead, postLeaseStatus, queueAfresh } from "./lib/ciClosing";
-import { leaseExpired, oldest, shownOf, waitingOn, WAITING_READ } from "./lib/ciWaiting";
+import { claimableSince, leaseExpired, oldest, shownOf, waitingOn, WAITING_READ } from "./lib/ciWaiting";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { kickAutoDeploy, teamKey } from "./deployTargetsCi";
@@ -447,6 +447,26 @@ export async function benchHost(ctx: any, pool: Doc<"ci_pools"> | null, host: st
   await ctx.db.patch(pool._id, { benched: at === undefined ? others : [...others, { host, at }] });
 }
 
+/**
+ * Hosts the pool found up and claiming nothing (ciPool.ts DEAF_MS) get no job until a restart had its chance. One that
+ * claimed since the pool looked works after all and is left alone. Returns the hosts benched: only those may be stopped.
+ */
+export const benchDeaf = internalMutation({
+  args: { repository: v.string(), hosts: v.array(v.string()) },
+  handler: async (ctx, args): Promise<string[]> => {
+    const now = Date.now();
+    const pools = await ctx.db.query("ci_pools").withIndex("by_repository", (q) => q.eq("repository", args.repository)).take(20);
+    const working = new Set<string | undefined>();
+    for (const lane of new Set(pools.flatMap((p) => p.lanes))) {
+      const running = await ctx.db.query("ci_leases").withIndex("by_repository_lane_status", (q) => q.eq("repository", args.repository).eq("lane", lane).eq("status", "running")).take(200);
+      for (const r of running) if (!leaseExpired(r, now)) working.add(r.host);
+    }
+    const deaf = args.hosts.filter((h) => !working.has(h));
+    for (const { _id } of pools) for (const host of deaf) await benchHost(ctx, await ctx.db.get(_id), host, now);
+    return deaf;
+  },
+});
+
 /** A lease's displaced runs once its present one is among them. */
 const displaced = (r: Doc<"ci_leases">) => (r.run_id ? { displaced: [...(r.displaced ?? []), r.run_id].slice(-20) } : {});
 
@@ -693,6 +713,8 @@ export const demand = internalQuery({
           repository: pool.repository, team_id: pool.team_id ?? null, lane: l, waiting: waiting.length, running: live.length,
           oldest_queued_at: waiting.length ? Math.min(...waiting.map((r) => r.queued_at)) : null,
           ...(benched.size ? { benched_hosts: [...benched] } : {}),
+          ...(pool.benched?.length ? { doubted_hosts: pool.benched.map((b) => b.host) } : {}),
+          ...(landings.length ? { landing_since: Math.min(...landings.map(claimableSince)) } : {}),
           busy_hosts: [...new Set(live.map((r) => r.host).filter(Boolean))],
         });
       }

@@ -64,6 +64,12 @@ export const FAST_TYPES = ["c8id.16xlarge"];
  * is the month's on-demand hours.
  */
 export const MAX_AWAKE = 8;
+/**
+ * A host up this long and on no run, while a landing has waited this long for one, takes no jobs: a healthy one claims
+ * within 30 seconds. Counted as free, codecast-ci-4 kept the pool from starting any other on 2027-01-01, and landings
+ * waited out their 25 minutes.
+ */
+export const DEAF_MS = 3 * 60_000;
 
 export type PoolHost = {
   id: string;
@@ -83,6 +89,10 @@ export type PoolDemand = {
   busy: string[];
   /** Host names that get no job now (ciLeases.benchedHosts). */
   benched?: string[];
+  /** Host names benched at some time and with no run shown since: they start only after every other. */
+  doubted?: string[];
+  /** Since when a landing any free host may claim has waited. */
+  landingSince?: number;
   /** Each host's last runner activity (ms). */
   lastActivity: Record<string, number>;
 };
@@ -109,6 +119,8 @@ export type PoolPlan = {
   stop: string[];
   /** The candidates that are on-demand (the fallback), when there are any. */
   onDemand?: string[];
+  /** Names of the hosts found deaf now (DEAF_MS): the caller benches them, so the next passes start others. */
+  deaf?: string[];
   /** Hosts wanted when none may start: every one is up, stopping, or on-demand past the month's hours. */
   none?: number;
 };
@@ -125,7 +137,10 @@ export function planCiPool(hosts: PoolHost[], demand: PoolDemand, now: number, s
   const spent = free.filter((h) => h.market === "on-demand" && !settings.onDemand && h.state === "running");
   const window = (h: PoolHost) => (h.market === "on-demand" ? Math.min(ON_DEMAND_IDLE_MS, settings.idleMs) : settings.idleMs);
   // A benched host takes no job, so it never stands for a free one: it stops, and a restart is its next chance.
-  const benched = (h: PoolHost) => !!demand.benched?.includes(h.name);
+  const waited = (since: number) => now - since >= DEAF_MS;
+  const deaf = demand.landingSince === undefined || !waited(demand.landingSince) ? []
+    : free.filter((h) => h.state === "running" && waited(idleSince(h)) && !demand.benched?.includes(h.name)).map((h) => h.name);
+  const benched = (h: PoolHost) => !!demand.benched?.includes(h.name) || deaf.includes(h.name);
   const stuck = free.filter((h) => benched(h) && !spent.includes(h) && h.state === "running");
   const usable = free.filter((h) => !spent.includes(h) && !benched(h));
   const stop = [...[...spent, ...stuck].map((h) => h.id), ...(demand.queued > usable.length ? [] : usable
@@ -138,12 +153,14 @@ export function planCiPool(hosts: PoolHost[], demand: PoolDemand, now: number, s
   // Spot before on-demand (cost); within each, the fastest type first (FAST_TYPES), whatever the hosts are named.
   const rank = (h: PoolHost) => (h.market === "spot" ? 0 : 1);
   const speed = (h: PoolHost) => (h.type && FAST_TYPES.includes(h.type) ? 0 : 1);
+  // A silent host was the first by name, so each landing that woke the pool lost DEAF_MS to it again once its bench ran out.
+  const doubted = (h: PoolHost) => (demand.doubted?.includes(h.name) ? 1 : 0);
   const candidates = want === 0 ? [] : hosts
     .filter((h) => h.state === "stopped" && !benched(h) && (h.market === "spot" || settings.onDemand))
-    .sort((a, b) => rank(a) - rank(b) || speed(a) - speed(b) || a.name.localeCompare(b.name))
+    .sort((a, b) => doubted(a) - doubted(b) || rank(a) - rank(b) || speed(a) - speed(b) || a.name.localeCompare(b.name))
     .map((h) => h.id);
   const onDemand = candidates.filter((id) => hosts.find((h) => h.id === id)?.market === "on-demand");
-  return { candidates, want: Math.min(want, candidates.length), stop, ...(onDemand.length ? { onDemand } : {}), ...(want && !candidates.length ? { none: want } : {}) };
+  return { candidates, want: Math.min(want, candidates.length), stop, ...(onDemand.length ? { onDemand } : {}), ...(deaf.length ? { deaf } : {}), ...(want && !candidates.length ? { none: want } : {}) };
 }
 
 /** The pool's hosts out of DescribeInstances XML: one chunk per <instanceId>, read for its own fields. */
@@ -252,13 +269,13 @@ export function passText(lines: string[], hosts: PoolHost[], busy: string[]): st
 }
 
 /** One pool lane's queue, as ciLeases.demand returns it. */
-export type LeaseDemand = { repository: string; lane: string; waiting: number; running: number; busy_hosts: string[]; benched_hosts?: string[] };
+export type LeaseDemand = { repository: string; lane: string; waiting: number; running: number; busy_hosts: string[]; benched_hosts?: string[]; doubted_hosts?: string[]; landing_since?: number };
 
 /** The lease queue replaces commit_ci's stand-in for the pool's linux lane; busy hosts from both count. Pure, for tests. */
 export function withLeaseDemand(base: PoolDemand, lanes: LeaseDemand[] | null): PoolDemand {
   const lane = lanes?.find((l) => l.repository === CI_POOL_REPOSITORY && l.lane === "linux");
   if (!lane) return base;
-  return { ...base, queued: lane.waiting, busy: [...new Set([...base.busy, ...lane.busy_hosts])], ...(lane.benched_hosts?.length ? { benched: lane.benched_hosts } : {}) };
+  return { ...base, queued: lane.waiting, busy: [...new Set([...base.busy, ...lane.busy_hosts])], ...(lane.benched_hosts?.length ? { benched: lane.benched_hosts } : {}), ...(lane.doubted_hosts?.length ? { doubted: lane.doubted_hosts } : {}), ...(lane.landing_since !== undefined ? { landingSince: lane.landing_since } : {}) };
 }
 
 /**
@@ -412,7 +429,7 @@ export const tick = internalAction({
     if (onDemandAwake) await ctx.runMutation(internal.ciPool.recordOnDemand, { month, awake: onDemandAwake });
     const used = await ctx.runQuery(internal.ciPool.onDemandUsage, { month });
     const settings = poolSettings(process.env, used, month);
-    const plan = planCiPool(hosts, want, Date.now(), settings);
+    let plan = planCiPool(hosts, want, Date.now(), settings);
     const on_demand_hours = Math.round(used / 36) / 100;
     const lines: string[] = [];
     // Every pass with work waiting is kept, one that wanted no host too: a host up and claiming nothing shows only here.
@@ -420,6 +437,13 @@ export const tick = internalAction({
     if (!plan.stop.length && !plan.want && !plan.none) {
       await keep();
       return { hosts: hosts.length, queued: want.queued, busy: want.busy, on_demand_hours };
+    }
+    if (plan.deaf) {
+      const benched: string[] = (await missingOk(() => ctx.runMutation((internal as any).ciLeases.benchDeaf, { repository: CI_POOL_REPOSITORY, hosts: plan.deaf }))) ?? [];
+      // One that claimed since the demand was read is busy, with one waiting job fewer: plan again, so it is never stopped.
+      const claimed = plan.deaf.filter((h) => !benched.includes(h));
+      if (claimed.length) plan = planCiPool(hosts, { ...want, queued: Math.max(0, want.queued - claimed.length), busy: [...want.busy, ...claimed] }, Date.now(), settings);
+      if (benched.length) lines.push(`${benched.join(", ")} up but claiming nothing: benched`);
     }
     const out = await applyPlan(plan, (p) => ec2(p), (m) => lines.push(m)).catch(failed((error) => passText([...lines, error], hosts, want.busy)));
     if (plan.none) lines.push(`wanted ${plan.none} more host(s): none is stopped and allowed to start`);

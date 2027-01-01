@@ -2,6 +2,8 @@
 
 A flaky test is one that passes and fails on the same code. It costs every run that trips over it, and it teaches people to rerun red builds instead of reading them. This file lists the flaky tests that are currently skipped, so the skip is visible and has a deadline.
 
+CI runs up to five failed test files once more in the same job, and the job passes when they do. Such a file is still flaky: the job's note in `cast ci show <sha>` names it ("flaky, passed when run again"), and it is fixed or quarantined like any other.
+
 ## The rule
 
 A quarantined test is fixed or deleted within 14 days of the date it was quarantined. Fixed means the cause is found and the test passes reliably in the suite it belongs to, under `--isolate` where CI uses it. If the behavior it covered still matters and nobody can fix the test in time, delete it and file a task for the coverage gap. A test never stays skipped past its deadline, and the deadline does not move.

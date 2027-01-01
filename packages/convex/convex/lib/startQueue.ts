@@ -17,7 +17,7 @@ import { opencodeProfileStart } from "../opencodeProfileLaunch";
 import { activeTokenProfile } from "../ccAccountsShared";
 import { accountOffStore } from "./spawnAccount";
 import { restartSlotClock } from "./fleetSlots";
-import { ownDevice } from "./ownDevice";
+import { devicesOf, ownDevice } from "./ownDevice";
 import { holdRowOf, leaveRefusal, takeRefusal } from "./machineChange";
 import { keepRefusedWords, RecordsRefusal, recordsRefusalOn, refuseNewWorkOn } from "./recordsMachine";
 
@@ -319,10 +319,7 @@ export async function resolveOwnerDevice(
     targetDeviceId?: string | null;
   },
 ): Promise<string | null> {
-  const devices = await ctx.db
-    .query("devices")
-    .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
-    .collect();
+  const devices = await devicesOf(ctx, userId);
   return pickOwnerDevice(devices as RoutableDevice[], opts, Date.now());
 }
 

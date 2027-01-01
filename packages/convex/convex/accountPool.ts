@@ -188,6 +188,11 @@ export class PoolReads {
     return this.once(`limit|${owner}|${email}`, () => this.ctx.db.query("account_limits").withIndex("by_user_email", (q: any) => q.eq("user_id", owner).eq("email", email)).first());
   }
 
+  /** A login's daily usage since a day: an account shared with two teams is two shares of one login. */
+  usageSince(email: string, day: number): Promise<Doc<"account_usage_daily">[]> {
+    return this.once(`usage|${email}|${day}`, () => this.ctx.db.query("account_usage_daily").withIndex("by_email_day", (q: any) => q.eq("email", email).gte("day_start", day)).collect());
+  }
+
   /** The user and everyone on a team with them. */
   teammates(userId: Id<"users">): Promise<string[]> {
     return this.once(`teammates|${userId}`, async () => {
@@ -693,31 +698,31 @@ export const listPool = query({
     if (!userId) return [];
     const memberships = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
     const cutoff = dayStartUtc(Date.now() - (POOL_SPLIT_DAYS - 1) * 24 * 3600_000);
-    const [namer, masks, reads] = [personNamer(ctx, userId), await poolMasks(ctx, userId), new PoolReads(ctx)];
-    const names = new Map<string, string>();
-    const nameOf = async (id: Id<"users">) => {
+    // Every share asks for its holder's whole devices list, rows of up to 70 KB: each list is read once, and the shares
+    // load together. One after another, each with its own read, a run took 0.93 s p50 and 16 MB in prod (2027-01-01).
+    const [namer, reads] = [personNamer(ctx, userId), new PoolReads(ctx)];
+    const masks = await poolMasks(ctx, userId, await reads.devices(userId));
+    const names = new Map<string, Promise<string>>();
+    const nameOf = (id: Id<"users">) => {
       const key = String(id);
-      if (!names.has(key)) {
-        const u = await ctx.db.get(id);
-        names.set(key, u ? await namer.name(u) : "Someone");
-      }
+      if (!names.has(key)) names.set(key, ctx.db.get(id).then((u) => (u ? namer.name(u) : "Someone")));
       return names.get(key)!;
     };
     const rowFor = async (share: Share, memberIds: Set<string>) => {
       const login = masks.shareLabel(share._id) ?? share.email; // a hider's own address is named by them, not shown
-      const holder = holderProfile(await holderDevice(ctx, share), share.email);
-      const copies = await ctx.db.query("account_pool_copies").withIndex("by_share", (q: any) => q.eq("share_id", share._id)).collect();
-      const days = await ctx.db
-        .query("account_usage_daily")
-        .withIndex("by_email_day", (q: any) => q.eq("email", share.email).gte("day_start", cutoff))
-        .collect();
+      const [devices, copies, days, limit] = await Promise.all([
+        reads.devices(share.user_id),
+        ctx.db.query("account_pool_copies").withIndex("by_share", (q: any) => q.eq("share_id", share._id)).collect(),
+        reads.usageSince(share.email, cutoff),
+        reads.limit(share.user_id, share.email),
+      ]);
+      const holder = holderProfile(sealerFor(share, devices, Date.now()), share.email);
       const byUser = new Map<string, number>();
       for (const d of days) {
         if (!memberIds.has(String(d.user_id))) continue;
         byUser.set(String(d.user_id), (byUser.get(String(d.user_id)) ?? 0) + d.tokens);
       }
-      const split = [];
-      for (const [uid, tokens] of byUser) split.push({ user_id: uid, name: await nameOf(uid as Id<"users">), tokens });
+      const split = await Promise.all([...byUser].map(async ([uid, tokens]) => ({ user_id: uid, name: await nameOf(uid as Id<"users">), tokens })));
       split.sort((a, b) => b.tokens - a.tokens);
       return {
         _id: share._id,
@@ -737,26 +742,24 @@ export const listPool = query({
         profile_name: holder?.name ? masks.profileLabel(String(share._id)) ?? holder.name : null, // a profile is named for a login the reader may not read, so it reads as its label
         tier: holder?.tier ?? null,
         subscription: holder?.subscription ?? null,
-        usage: withLimitMark(holder?.usage, await reads.limit(share.user_id, share.email), Date.now()) ?? null,
+        usage: withLimitMark(holder?.usage, limit, Date.now()) ?? null,
         machines: copies.filter((c: any) => memberIds.has(String(c.user_id))).length,
         shared_at: share.shared_at,
         split,
       };
     };
-    const rows = [];
-    for (const m of memberships) {
-      const members = await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", m.team_id)).collect();
-      const memberIds = new Set(members.map((x: any) => String(x.user_id)));
-      const shares: Share[] = await ctx.db.query("account_shares").withIndex("by_team", (q: any) => q.eq("team_id", m.team_id)).collect();
-      for (const share of shares) {
-        if (memberIds.has(String(share.user_id))) rows.push(await rowFor(share, memberIds));
-      }
-    }
-    const personal: Share[] = (await ctx.db
-      .query("account_shares")
-      .withIndex("by_user_email", (q: any) => q.eq("user_id", userId))
-      .collect()).filter((s: Share) => !s.team_id);
-    for (const share of personal) rows.push(await rowFor(share, new Set([String(userId)])));
-    return rows;
+    const teamRows = async (teamId: Id<"teams">) => {
+      const [members, shares] = await Promise.all([
+        ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", teamId)).collect(),
+        ctx.db.query("account_shares").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).collect(),
+      ]);
+      const memberIds = new Set<string>(members.map((x: any) => String(x.user_id)));
+      return Promise.all((shares as Share[]).filter((s) => memberIds.has(String(s.user_id))).map((s) => rowFor(s, memberIds)));
+    };
+    const personalRows = async () => {
+      const shares: Share[] = await ctx.db.query("account_shares").withIndex("by_user_email", (q: any) => q.eq("user_id", userId)).collect();
+      return Promise.all(shares.filter((s) => !s.team_id).map((s) => rowFor(s, new Set([String(userId)]))));
+    };
+    return (await Promise.all([...memberships.map((m: any) => teamRows(m.team_id)), personalRows()])).flat();
   },
 });

@@ -759,4 +759,7 @@ crons.interval("repair code changes", { hours: 24 }, internal.codeChangesSweep.r
 // A decision card stuck with its readers moves on: new readers, its asker, or the person it asks (cardRescue.ts).
 crons.interval("move stuck decision cards", { minutes: 10 }, internal.cardRescue.sweep, {});
 
+// How often each secret was used, counted together so the Vault's live list is re-sent once per pass (secrets.ts).
+crons.interval("count secret reads", { minutes: 5 }, internal.secrets.tallyReads, {});
+
 export default crons;

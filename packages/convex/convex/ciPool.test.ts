@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyPlan, BUSY_STALE_MS, withLeaseDemand, demandFromRows, IDLE_MS, MAX_AWAKE, ON_DEMAND_HOURS, parsePoolHosts, planCiPool, poolSettings, QUEUE_WINDOW_MS, type PoolHost } from "./ciPool";
+import { applyPlan, BUSY_STALE_MS, DEAF_MS, withLeaseDemand, demandFromRows, IDLE_MS, MAX_AWAKE, ON_DEMAND_HOURS, parsePoolHosts, planCiPool, poolSettings, QUEUE_WINDOW_MS, type PoolHost } from "./ciPool";
 import { Ec2Error } from "./lib/castMachineAws";
 
 const now = Date.parse("2026-11-28T21:00:00Z");
@@ -84,6 +84,26 @@ describe("planCiPool", () => {
     const benched = ["codecast-ci-od-1", "codecast-ci-4"];
     expect(planCiPool([stuck, asleep, benchedAsleep], { ...none, queued: 1, benched }, now)).toMatchObject({ candidates: [asleep.id], want: 1, stop: [stuck.id] });
     expect(planCiPool([stuck, asleep], { ...none, queued: 1, busy: ["codecast-ci-od-1"], benched }, now)).toMatchObject({ candidates: [asleep.id], stop: [] });
+  });
+
+  test("a host up on no run while a landing waits is deaf: it stops and another starts, and a healthy one is left alone", () => {
+    const up = host("codecast-ci-4", { state: "running" }), asleep = host("codecast-ci-6");
+    const waits = { ...none, queued: 1, landingSince: now - DEAF_MS };
+    expect(planCiPool([up, asleep], waits, now)).toEqual({ candidates: [asleep.id], want: 1, stop: [up.id], deaf: [up.name] });
+    const left = { candidates: [], want: 0, stop: [] };
+    expect(planCiPool([up, asleep], { ...waits, landingSince: now - DEAF_MS + 1 }, now)).toEqual(left);
+    expect(planCiPool([{ ...up, startedAt: now - DEAF_MS + 1 }, asleep], waits, now)).toEqual(left);
+    expect(planCiPool([up, asleep], { ...waits, lastActivity: { [up.name]: now - 30_000 } }, now)).toEqual(left);
+    expect(planCiPool([up, asleep], { ...none, queued: 1 }, now)).toEqual(left);
+    expect(planCiPool([up, asleep], { ...waits, busy: [up.name] }, now)).toMatchObject({ want: 1, stop: [] });
+  });
+
+  test("a host benched before, with no run shown since, starts only after every other, on-demand ones too", () => {
+    const silent = host("codecast-ci-4"), spot = host("codecast-ci-6"), od = host("codecast-ci-od-1", { market: "on-demand" });
+    const wakes = { ...none, queued: 1 };
+    expect(planCiPool([silent, spot, od], wakes, now).candidates).toEqual([silent.id, spot.id, od.id]);
+    expect(planCiPool([silent, spot, od], { ...wakes, doubted: [silent.name] }, now).candidates).toEqual([spot.id, od.id, silent.id]);
+    expect(planCiPool([silent], { ...wakes, doubted: [silent.name] }, now)).toMatchObject({ candidates: [silent.id], want: 1 });
   });
 
   test("a busy host does not count as free", () => {

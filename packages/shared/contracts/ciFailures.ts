@@ -12,6 +12,11 @@ export interface CiFailure {
   excerpt: string;
 }
 
+/** Opens the line that names test files which failed in a job and passed when it ran them once more (scripts/ci/tests-once-more.ts). */
+export const PASSED_AGAIN = "flaky, passed when run again: ";
+/** What those lines of a job's log name, or null when nothing was flaky. */
+export const flakyIn = (log: string): string | null => logLines(log).filter((l) => l.text.startsWith(PASSED_AGAIN)).map((l) => l.text.slice(PASSED_AGAIN.length).trim()).join("; ") || null;
+
 const EXCERPT_LINES = 40;
 const EXCERPT_CHARS = 4000;
 

@@ -78,57 +78,48 @@ export const recentForTeam = query({
       : await ctx.db.query("deploys").withIndex("by_workspace_created", (q) => q.eq("workspace", workspace)).order("desc").take(RECENT);
     // A session the viewer may read, with its owner and the priority it serves.
     const priorityOf = await sessionPriorityReader(ctx, userId, ws?.type === "team" ? ws.teamId : null);
-    const convs = new Map<string, { title: string | null; user_id: string; priority: SessionPriorityRef | null } | null>();
-    const tasks = new Map<string, { short_id: string | null; title: string | null } | null>();
-    const convOf = async (id: Id<"conversations">) => {
+    const convs = new Map<string, Promise<{ title: string | null; user_id: string; priority: SessionPriorityRef | null } | null>>();
+    const tasks = new Map<string, Promise<{ short_id: string | null; title: string | null } | null>>();
+    const convOf = (id: Id<"conversations">) => {
       const k = String(id);
       if (!convs.has(k)) {
-        const c = await ctx.db.get(id);
-        convs.set(k, c && (await canAccessConversation(ctx, userId, c))
+        convs.set(k, ctx.db.get(id).then(async (c) => (c && (await canAccessConversation(ctx, userId, c))
           ? { title: (c.title || c.subtitle || null) as string | null, user_id: String(c.user_id), priority: await priorityOf(c) }
-          : null);
+          : null)));
       }
-      return convs.get(k);
+      return convs.get(k)!;
     };
-    const taskOf = async (id: Id<"tasks">) => {
+    const taskOf = (id: Id<"tasks">) => {
       const k = String(id);
-      if (!tasks.has(k)) { const t = await ctx.db.get(id); tasks.set(k, t && (await canAccessTask(ctx, userId, t)) ? { short_id: t.short_id ?? null, title: t.title ?? null } : null); }
-      return tasks.get(k);
+      if (!tasks.has(k)) tasks.set(k, ctx.db.get(id).then(async (t) => (t && (await canAccessTask(ctx, userId, t)) ? { short_id: t.short_id ?? null, title: t.title ?? null } : null)));
+      return tasks.get(k)!;
     };
-    const out = [];
-    for (const d of rows) {
+    // All at once, each session and task read once through the maps above: one deploy after another, the waits on the
+    // database were two thirds of a run (2027-01-01: 1.05 s p50).
+    return await Promise.all(rows.map(async (d) => {
       const sessionIds = [...new Set((d.commits ?? []).flatMap((c) => (c.conversation_id ? [String(c.conversation_id)] : [])))];
       // A flow run's deploy names its run's task, and, when it knew no commit, the session that shipped it.
       const shipRun = d.ship_run ? await ctx.db.get(d.ship_run) : null;
       const shipper = !sessionIds.length && shipRun ? await runShipperConversation(ctx, shipRun) : null;
       if (shipper) sessionIds.push(String(shipper));
-      const sessions = [];
-      for (const id of sessionIds.slice(0, SESSION_ROWS)) {
+      const sessions = (await Promise.all(sessionIds.slice(0, SESSION_ROWS).map(async (id) => {
         const c = await convOf(id as Id<"conversations">);
-        if (!c) continue;
+        if (!c) return null;
         // The tasks this session's commits in the deploy name, every commit counted (not only the listed rows): how the
         // page credits a flow's station session ("Review · <task name>") to the session that pressed Ship.
         const taskIdsHere = String(shipper) === id
           ? (shipRun?.task_id ? [String(shipRun.task_id)] : [])
           : [...new Set((d.commits ?? []).flatMap((x) => (String(x.conversation_id) === id ? (x.task_ids ?? []).map(String) : [])))];
-        const task_short_ids: string[] = [];
-        for (const t of taskIdsHere) {
-          const short = (await taskOf(t as Id<"tasks">))?.short_id;
-          if (short) task_short_ids.push(short);
-        }
-        sessions.push({ conversation_id: id, short_id: id.slice(0, 7), title: c.title, user_id: c.user_id, priority: c.priority, task_short_ids });
-      }
+        const task_short_ids = (await Promise.all(taskIdsHere.map(async (t) => (await taskOf(t as Id<"tasks">))?.short_id))).filter((s): s is string => !!s);
+        return { conversation_id: id, short_id: id.slice(0, 7), title: c.title, user_id: c.user_id, priority: c.priority, task_short_ids };
+      }))).filter((s) => s !== null);
       const taskIds = [...new Set([
         ...d.carries.flatMap((c) => (c.task_id ? [String(c.task_id)] : [])),
         ...(d.commits ?? []).flatMap((c) => (c.task_ids ?? []).map(String)),
         ...(shipRun?.task_id ? [String(shipRun.task_id)] : []),
       ])];
-      const taskRows = [];
-      for (const id of taskIds.slice(0, 12)) {
-        const t = await taskOf(id as Id<"tasks">);
-        if (t?.short_id) taskRows.push(t);
-      }
-      out.push({
+      const taskRows = (await Promise.all(taskIds.slice(0, 12).map((id) => taskOf(id as Id<"tasks">)))).filter((t) => t?.short_id);
+      return {
         _id: String(d._id),
         ...(d.client_key ? { client_key: d.client_key } : {}),
         workspace,
@@ -162,9 +153,8 @@ export const recentForTeam = query({
         created_at: d.created_at,
         live_at: d.live_at ?? null,
         finished_at: d.finished_at ?? null,
-      });
-    }
-    return out;
+      };
+    }));
   },
 });
 

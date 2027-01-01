@@ -133,8 +133,11 @@ session of its own process, from its environment or the command line of the
 agent above it, and none when neither has one (`secrets/vaultSession.ts`). It
 sends its machine and, under a trigger's precheck, the trigger (`tr-N`) as
 headers; a token bound to a machine names that machine whatever the header says,
-and a trigger counts only when it is the caller's own. A read naming a session
-the server does not know is marked `unknown_session`. The staff setting
+and a trigger counts only when it is the caller's own. A read naming an id
+one of the caller's sessions held earlier (`left_session_ids`; a switch to another
+agent gives a session a new id) is written under that session, though Ask first
+takes only the id it holds now. One naming a session the server does not know, or
+an id several sessions used, is marked `unknown_session`. The staff setting
 `systemConfig.setVaultUnknownSession` decides what else happens to it: `mark`,
 the default, lets it through; `refuse`, followed by any triggers and device ids
 to spare, returns nothing. The spared list goes by what the caller says, so it

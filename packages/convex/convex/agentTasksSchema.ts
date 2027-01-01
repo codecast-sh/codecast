@@ -198,6 +198,12 @@ export const agentTaskTables = {
     // it (a completion, retries spent, a lease that lapsed with none left, a skipped precheck, an edit that drops the park) and a new
     // park overwrites it. A row parked before this field has none, and its trigger takes the run as it always did.
     parked_run_at: v.optional(v.number()),
+    // The runs this trigger let go, newest last (letGoRun): one that went on without it, or one it replaced (`replaced`: an edit
+    // or a claim that starts anew). Their late report never ends a newer firing (olderRunReport), and a switch made before `at`
+    // does not continue a replaced one (refusesTakenSwitchContinue).
+    let_go_runs: v.optional(v.array(v.object({ uuid: v.string(), at: v.number(), replaced: v.optional(v.boolean()) }))),
+    // When the first look in a row found a message on its way into the parked run (parkedRunLook): it bounds that wait.
+    parked_message_wait_at: v.optional(v.number()),
     // Denormalized newest precheck skip, same role as last_run_* above: the
     // trigger rows and `cast trigger log` read one row, not the skip history.
     last_precheck_skip_at: v.optional(v.number()),

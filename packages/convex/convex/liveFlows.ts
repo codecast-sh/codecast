@@ -16,7 +16,8 @@ import { SESSION_SHORT_ID_RE } from "@codecast/shared/chat";
 import { atCap } from "@codecast/shared/contracts/orgCapacity";
 import { lineStartsOn } from "@codecast/shared/contracts/roleAutonomy";
 import { utcDay } from "./lib/orgCaps";
-import { flowNeeds, flowRunsAt, readOnlyPass, WORKING_RUN_STATUSES } from "./lib/linePlacement";
+import { flowNeeds, flowRunsAt, WORKING_RUN_STATUSES } from "./lib/linePlacement";
+import { readOnce, readOnlyPass } from "./lib/ownDevice";
 import { barWords, byStartOrder, clearsBar, startValue, type FlowBar } from "./lib/linePriority";
 import { problemSourceOf, workspaceFlows } from "./workflows";
 import { isJudgeProblem } from "@codecast/shared/contracts/judgeReview";
@@ -25,6 +26,7 @@ import { flowRepository, flowRouteFor } from "./lib/flowRoute";
 import { graphOfVersion, versionToPin } from "./lib/runGraph";
 import { agentAssignee, isReadyCause, lineOwnerOf, takeAdmissible } from "./orgLine";
 import { askOfFlow, claimSlot, freeSlots, fullWords, lineLoadFor, loadWorking, type LineLoad, type LineLoads, type RunPlace } from "./lib/lineLoad";
+import { sampledReadSizes } from "./lib/livePoolBudget";
 
 type Ctx = { db: any };
 
@@ -77,22 +79,20 @@ export async function liveFlowCandidates(ctx: Ctx, flow: any, roles: any[], limi
   const team = flowRoles(flow, roles);
   const window = LIVE_FLOW_WINDOW;
   const head = (q: any) => q.eq("workspace", flow.workspace).eq("source", "signal").eq("status", "open").eq("readiness", "ready");
-  const rows: any[] = [
-    ...await ctx.db.query("tasks").withIndex("by_workspace_source_status_readiness_score", head).order("desc").take(window),
-    ...await ctx.db.query("tasks").withIndex("by_workspace_source_status_readiness_score", (q: any) => head(q).eq("cause.scored.score", undefined)).take(window),
-  ];
   // Each project a flow lead leads, as lineOwnerOf decides it, read the way that lead's own line reads it.
-  for (const p of await ctx.db.query("projects").withIndex("by_workspace", (q: any) => q.eq("workspace", flow.workspace)).collect()) {
-    if (projectLeadOf(p, team).kind !== "lead") continue;
-    rows.push(...await ctx.db.query("tasks")
+  const ledProjects = async () => {
+    const projects = await readOnce<any[]>(ctx, `projects:${flow.workspace}`, () => ctx.db.query("projects").withIndex("by_workspace", (q: any) => q.eq("workspace", flow.workspace)).collect());
+    return (await Promise.all(projects.filter((p) => projectLeadOf(p, team).kind === "lead").map((p) => readOnce<any[]>(ctx, `ready_in:${p._id}`, () => ctx.db.query("tasks")
       .withIndex("by_project_source_status_readiness", (q: any) => q.eq("project_id", p._id).eq("source", "signal").eq("status", "open").eq("readiness", "ready"))
-      .take(LIVE_FLOW_PER_PROJECT));
-  }
-  for (const r of team) {
-    for (const a of [agentAssignee(r), String(r._id)]) {
-      rows.push(...await ctx.db.query("tasks").withIndex("by_assignee_status", (q: any) => q.eq("assignee", a).eq("status", "open")).collect());
-    }
-  }
+      .take(LIVE_FLOW_PER_PROJECT))))).flat();
+  };
+  // At the same time, and joined in this order, which settles ties below. Flows of one workspace share each read in a pass.
+  const rows: any[] = (await Promise.all([
+    readOnce<any[]>(ctx, `ready_scored:${flow.workspace}`, () => ctx.db.query("tasks").withIndex("by_workspace_source_status_readiness_score", head).order("desc").take(window)),
+    readOnce<any[]>(ctx, `ready_unscored:${flow.workspace}`, () => ctx.db.query("tasks").withIndex("by_workspace_source_status_readiness_score", (q: any) => head(q).eq("cause.scored.score", undefined)).take(window)),
+    ledProjects(),
+    ...team.flatMap((r) => [agentAssignee(r), String(r._id)]).map((a) => readOnce<any[]>(ctx, `open_for:${a}`, () => ctx.db.query("tasks").withIndex("by_assignee_status", (q: any) => q.eq("assignee", a).eq("status", "open")).collect())),
+  ])).flat();
   const seen = new Set<string>();
   const ranked: LiveCandidate[] = [];
   for (const task of rows) {
@@ -214,11 +214,11 @@ export type LiveFlowRow = {
 
 /** One live flow as the web and the CLI read it: its row, its machines' load, its runs and the head of its queue. */
 export async function liveFlowView(ctx: Ctx, flow: any, now = Date.now()): Promise<LiveFlowRow & { entries: Array<LiveCandidate & { waiting: string | null }> }> {
-  const roles: any[] = await ctx.db.query("org_roles").collect();
-  const team = flowRoles(flow, roles);
-  const loads: LineLoads = new Map();
   // Every machine the flow's leads run on, counted once: its runs are read once in this pass, whatever seat or key asks.
   const pass = readOnlyPass(ctx);
+  const roles: any[] = await readOnce(pass, "org_roles", () => ctx.db.query("org_roles").collect());
+  const team = flowRoles(flow, roles);
+  const loads: LineLoads = new Map();
   const workflow = await ctx.db.get(flow.workflow_id);
   const repository = flowRepository(workflow);
   for (const r of team) if (r.status === "active") await lineLoadFor(pass, r, now, loads, roles, { repository });
@@ -279,7 +279,13 @@ export const forTeam = query({
     // Read by the workspace key, never team_id: team_id routes and grants nothing.
     const flows: any[] = await ctx.db.query("live_flows").withIndex("by_workspace", (q: any) => q.eq("workspace", `team:${team_id}`)).collect();
     const now = Date.now();
-    return Promise.all(flows.map(async (f) => plainRow(await liveFlowView(ctx, f, now))));
+    const sizes = sampledReadSizes(ctx, "liveFlows.forTeam");
+    // One pass for all of them: a team's flows share its roles, leads, machines and tasks, and each read them all again
+    // (2027-01-01: 8.2 of 8.9 MB of device rows in a run were repeats).
+    const pass = readOnlyPass(sizes.ctx);
+    const views = await Promise.all(flows.map(async (f) => plainRow(await liveFlowView(pass, f, now))));
+    sizes.log();
+    return views;
   },
 });
 

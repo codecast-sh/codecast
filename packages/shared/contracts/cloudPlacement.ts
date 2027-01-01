@@ -232,12 +232,14 @@ export function isOffReservation(d: { reserved_for?: string | null } | null | un
 }
 
 /**
- * A machine set aside only because it was overloaded ("load too high, new runs elsewhere until it is under 40", "busy").
+ * A machine set aside only because it was overloaded ("load too high, new runs elsewhere until it is under 40", "busy")
+ * or because an account there ran out ("its Claude account is used up, new runs elsewhere").
  * Work goes elsewhere while anywhere else can take it. A change's start still takes the machine when nowhere else can:
- * a busy machine is slow, and a refused start stands still.
+ * a busy machine is slow, one account used up leaves the other agent's, and a refused start stands still. On 2027-01-01
+ * no change could start for hours while the one open machine had its Codex week unused.
  */
 export function isBusyReservation(d: { reserved_for?: string | null } | null | undefined): boolean {
-  return /^(load|busy|overloaded)\b(?!\s+test)/i.test(d?.reserved_for?.trim() ?? "");
+  return /^((load|busy|overloaded)\b(?!\s+test)|(its |the )?(claude|codex) (account|login|usage) is (used up|spent)\b)/i.test(d?.reserved_for?.trim() ?? "");
 }
 
 /** What holds this machine, to follow its name in a sentence, or null: kept for its records, or switched off, with the

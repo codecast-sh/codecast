@@ -15,7 +15,7 @@ import { canAccessTask, computeWorkspaceKey, isTeamMember } from "./lib/access";
 import { flowBySlug, holdsFlow } from "./lib/flowOwner";
 import { gateProblems, workflowEdgeValidator, workflowNodeValidator } from "./lib/workflowGraphValidators";
 import { libraryOfFlow, recordWorkflowVersion } from "./flowVersions";
-import { readOnce } from "./lib/linePlacement";
+import { readOnce } from "./lib/ownDevice";
 import { flowRepositoryOf } from "@codecast/shared/contracts";
 import { flowRouteFor, type FlowRoute } from "./lib/flowRoute";
 import { isJudgeProblem } from "@codecast/shared/contracts/judgeReview";

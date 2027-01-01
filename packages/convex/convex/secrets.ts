@@ -32,7 +32,7 @@ import { readGate } from "./lib/secretReadGate";
 import { dropAccessAsks, fileAccessAsk } from "./lib/secretAccessAsks";
 import { bumpRedaction, recordSecretEvent, redactionCounter, refreshApprovalDecision } from "./lib/secretApprovals";
 import { renewalOf } from "./lib/secretRenewal";
-import { countUses, dropUses, usesOf } from "./lib/secretUses";
+import { dropUses, tallyReads as countReads, usesOf } from "./lib/secretUses";
 import { notifyAsked } from "./lib/secretAskNotice";
 import { mergeLogin, valueFieldValidators } from "./lib/secretFields";
 import { decryptSecret, digestText, encryptSecret, otherDigestsOf, sealRowOf, secretDigestOf } from "./lib/secretCrypto";
@@ -46,7 +46,7 @@ import { isConversationOwner } from "./privacy";
 import { pickOnlineLocalDevice } from "./cloud";
 import { isConvexId } from "@codecast/shared/entities";
 import { isValidDeviceId, splitPresentedToken } from "@platform/auth/tokenFormat";
-import { callersTrigger, trailRows } from "./lib/vaultTrail";
+import { callersTrigger, earlierHolder, trailRows } from "./lib/vaultTrail";
 import { refusesUnknownSession } from "./lib/systemConfigRead";
 import {
   bareSite,
@@ -1248,7 +1248,8 @@ export const readTargets = internalQuery({
     const asking = await resolveConversation(ctx, args.user_id, args.conversation);
     if ("error" in asking) return { error: asking.error };
     const { conversation } = asking;
-    return { rows, conversation_id: conversation?._id, unknown_session: !!args.conversation && !conversation };
+    const earlier = conversation ? undefined : await earlierHolder(ctx, args.user_id, args.conversation);
+    return { rows, conversation_id: conversation?._id, earlier_holder: earlier, unknown_session: !!args.conversation && !conversation && !earlier };
   },
 });
 
@@ -1262,6 +1263,8 @@ export const recordReads = internalMutation({
     device_id: v.optional(v.string()),
     trigger: v.optional(v.string()),
     unknown_session: v.optional(v.boolean()),
+    // The session that used to hold the id the read names: for the trail, never for Ask first.
+    earlier_holder: v.optional(v.id("conversations")),
     why: v.optional(v.string()),
     // revealed: the passkey grant string a passkey secret's reveal spends.
     grant: v.optional(v.string()),
@@ -1291,32 +1294,21 @@ export const recordReads = internalMutation({
       const kind = args.kind === "read" && args.purpose === "signin" ? "signed_in" : args.kind;
       // An Ask first value reaching this user's agents the first time joins their daemon's feed (redactionRows); a reveal reached only their screen.
       if (kind !== "revealed" && row.ask_first && !(await reachedUser(ctx, row, args.user_id))) await bumpRedaction(ctx, row.workspace);
-      await recordSecretEvent(ctx, row, kind, { actor: args.user_id, conversation_id: args.conversation_id, purpose: args.purpose, device_id: args.device_id, trigger, unknown_session: args.unknown_session });
-      if (args.kind === "read") await ctx.scheduler.runAfter(USE_TALLY_DELAY_MS, internal.secrets.tallyUse, { id: row._id, through: now });
+      await recordSecretEvent(ctx, row, kind, { actor: args.user_id, conversation_id: args.conversation_id ?? args.earlier_holder, purpose: args.purpose, device_id: args.device_id, trigger, unknown_session: args.unknown_session });
     }
     return null;
   },
 });
 
-/**
- * A read is counted later, and never on the secret's own row, which every
- * read of it loads: counting there, inside the read or after it, failed other
- * reads of a busy secret on write conflicts. The read's event is the record;
- * `tallyUse` runs USE_TALLY_DELAY_MS later and folds the events since the last
- * count into secret_uses (lib/secretUses.ts). By then every read that started
- * before the cutoff has committed, so nothing is counted twice or skipped, and
- * the first tally of a burst counts it all: the later ones write nothing.
- */
-const USE_TALLY_DELAY_MS = 10_000;
-const USE_TALLY_SETTLE_MS = 3_000;
-
-export const tallyUse = internalMutation({
-  args: { id: v.id("secrets"), through: v.number() },
-  handler: async (ctx, args) => {
-    const row = await ctx.db.get(args.id);
-    return row ? await countUses(ctx, row, Math.max(args.through, Date.now() - USE_TALLY_SETTLE_MS)) : 0;
-  },
+/** The cron's pass over new reads (lib/secretUses.ts). */
+export const tallyReads = internalMutation({
+  args: { through: v.optional(v.number()), page: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<number> => countReads(ctx, args),
 });
+
+/** What a read scheduled before tallyReads; the few still waiting when it deploys find this. Delete after that deploy. */
+export const tallyUse = internalMutation({ args: { id: v.id("secrets"), through: v.number() }, handler: async () => null });
+
 /** Decrypt rows whose read was already recorded; one that no longer decrypts refuses the whole read. */
 const openRows = (ctx: any, rows: SealedRow[]): Promise<{ payloads: SecretPayload[] } | { error: string }> => orKeyServiceError(() => openEach(ctx, rows));
 type SealedRow = { name: string; workspace: string; seal_row: string } & ValueRef;
@@ -1398,6 +1390,7 @@ export const cliRead = action({
       device_id,
       trigger: args.trigger,
       unknown_session: got.unknown_session,
+      earlier_holder: got.earlier_holder,
       why: args.why,
     });
     if (held) return held;
