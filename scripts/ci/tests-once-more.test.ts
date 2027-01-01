@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { flakyIn, parseFailures } from "../../packages/shared/contracts/ciFailures";
+import { flakyIn, parseFailures, secondRunNotes } from "../../packages/shared/contracts/ciFailures";
 import { reported, stillUnproven, unproven } from "./tests-once-more";
 
 const PASS = `import { test } from "bun:test"; test("fine", () => {});`;
@@ -46,6 +46,9 @@ describe("a test step whose files fail", () => {
     expect(r.code).not.toBe(0);
     expect(r.again).toEqual(["./src/bad.test.ts", "./src/now.test.ts"]);
     expect(flakyIn(r.out)).toBeNull();
+    // Only the test that failed both times is named as such: Land takes it as the run's answer.
+    expect(secondRunNotes(r.out)).toHaveLength(1);
+    expect(secondRunNotes(r.out)[0]).toMatch(/^failed again when run once more: \S*src\/bad\.test\.ts > broken$/);
     // The report recorded times are read from is the whole first run's.
     expect([...r.junit.keys()].sort()).toEqual(["src/a.test.ts", "src/bad.test.ts", "src/now.test.ts"]);
   });
@@ -64,6 +67,7 @@ const first = !existsSync("./gone.ran"); writeFileSync("./gone.ran", "1"); ${res
     const r = wrapped({ a: PASS, gone, ...(beside ? { now: once("now", "fail") } : {}) });
     expect(r.code).not.toBe(0);
     expect(r.again).toContain("./src/gone.test.ts");
+    expect(secondRunNotes(r.out)).toEqual([]);
     expect(r.out).toContain("not seen passing in the second run: ./src/gone.test.ts");
     expect(flakyIn(r.out)).toBeNull();
   });
