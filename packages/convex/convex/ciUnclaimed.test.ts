@@ -7,7 +7,7 @@ import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
-import { LEASE_TTL_MS } from "./ciLeases";
+import { benchDeaf, LEASE_TTL_MS } from "./ciLeases";
 import { poolSettings, recordLook } from "./ciPool";
 import { HANDOFF_MS, UNCLAIMED_ALERT_MS } from "./ciUnclaimed";
 
@@ -347,6 +347,30 @@ describe("the alert says what the pool controller last saw", () => {
     expect(text).toContain("last pass, 1 minute ago: stopped codecast-ci-4 (idle); wanted 1 more host(s)");
     expect(text).toContain("hosts it found: codecast-ci-4 (spot) running, on no run");
     expect(text).not.toContain("it is off");
+  });
+
+  // Found in review of ct-123187: the bench and the stop hit a host that claimed after the pool read the queue.
+  for (const [name, claims] of [["one that claims as the pool finds it deaf keeps its run", true], ["with no claim both stop", false]] as const) test(`of two silent hosts, ${name}`, async () => {
+    for (const [k, v] of Object.entries({ CI_POOL_ENABLED: "1", CI_POOL_ON_DEMAND_HOURS: "0", CAST_MACHINES_AWS_ACCESS_KEY_ID: "AKIATEST", CAST_MACHINES_AWS_SECRET_ACCESS_KEY: "secret" })) process.env[k] = v;
+    const up = [4, 6].map((n) => instance(`i-000000000000000${n}`, `codecast-ci-${n}`, true, "running")).join("");
+    const stopped: string[] = [];
+    globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
+      const body = new URLSearchParams(String(init?.body ?? ""));
+      if (body.get("Action") === "StopInstances") stopped.push(body.get("InstanceId.1")!);
+      return new Response(`<DescribeInstancesResponse><instancesSet>${up}</instancesSet></DescribeInstancesResponse>`);
+    }) as unknown as typeof fetch;
+    const w = await world();
+    const lease = await w.lease("a", T0);
+    setSystemTime(new Date(T0 + 4 * MIN));
+    const bench = benchDeaf as any, real = bench._handler;
+    bench._handler = async (ctx: any, args: unknown) => {
+      if (claims) await ctx.db.patch(lease, w.running("codecast-ci-4", Date.now(), Date.now()));
+      return await real(ctx, args);
+    };
+    try { await w.t.action(internal.ciPool.tick, {}); } finally { bench._handler = real; }
+    const benched = await w.t.run(async (ctx: any) => (await ctx.db.query("ci_pools").first()).benched.map((b: any) => b.host));
+    expect(benched).toEqual(claims ? ["codecast-ci-6"] : ["codecast-ci-4", "codecast-ci-6"]);
+    expect(stopped).toEqual(claims ? ["i-0000000000000006"] : ["i-0000000000000004", "i-0000000000000006"]);
   });
 
   test("an AWS error that ends the pass is kept, with what the pass did first, and still thrown", async () => {
