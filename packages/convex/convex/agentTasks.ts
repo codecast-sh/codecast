@@ -1042,7 +1042,7 @@ export const claimTask = mutation({
     // The parked session uuid rides out on the claimed task (the daemon resumes it) and stays on the row until the run
     // is alive (renewLease) or ended: a launch that fails, or a daemon that dies before it, leaves it for the retry.
     await patchTask(ctx, task, {
-      ...claim,
+      ...claim, parked_run_at: view.row.parked_run_at,
       ...(task.parked_run_session_uuid && !view.row.parked_run_session_uuid ? { parked_run_session_uuid: undefined, ...letGoRun(task, task.parked_run_session_uuid, true) } : {}), // its client is no longer claude. The block's mark stays for the firing: it names the run this one replaced (triggerOwnsRun)
       // A message belongs to the run its precheck woke; this firing's gate
       // writes its own (passTaskPrecheck), an ungated one carries none, and a

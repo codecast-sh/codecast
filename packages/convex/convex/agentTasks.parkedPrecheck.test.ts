@@ -70,6 +70,22 @@ describe.each(kindsOfRun)("%s: a run that waits at its limit", (_name, kind, pin
     expect(await fires(p, says)).toMatchObject({ precheck: "" });
   });
 
+  // A row parked before parked_run_at existed names its run by the id alone, which a claim that replaces the run drops.
+  test.each([["one-off", { schedule_type: "once" }], ["repeating", {}]])("%s, parked before the block had a mark: poll, claim, a repeated claim and a lost machine all go on", async (_n, schedule) => {
+    const p = await make(kind, pins, schedule);
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { parked_run_at: undefined }));
+    expect(await fires(p, says)).toMatchObject({ precheck: "" });
+    expect(await claim(p.w, p.id, says)).toMatchObject({ precheck: "" });
+    await beat(p);
+    await overLimit(p);
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { lease_expires_at: Date.now() - 1 }));
+    await p.w.t.mutation(internal.agentTasks.reclaimStaleTasks, {});
+    expect(await fires(p, says)).toMatchObject({ precheck: "" });
+    expect(await skip(p)).toBe(true); // one that arrives all the same does not complete it
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", run_count: 0 });
+    expect(await skipsOf(p)).toEqual([]);
+  });
+
   test("the firing after it is the precheck's again", async () => {
     const p = await make(kind, pins);
     const { parked_run_session_uuid = NEXT } = await fires(p, says) as any; // the run that waited, or the one in its place
