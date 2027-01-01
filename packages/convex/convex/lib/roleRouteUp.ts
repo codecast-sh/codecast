@@ -82,7 +82,7 @@ async function hasAcceptedInject(ctx: TaskCtx, task: Doc<"agent_tasks">): Promis
 /** A lost send reply must not turn its accepted message into another firing. */
 export async function completeAcceptedInject(ctx: TaskCtx, task: Doc<"agent_tasks">, now: number): Promise<boolean> {
   if (!task.originating_conversation_id || !(await hasAcceptedInject(ctx, task))) return false;
-  await patchTask(ctx, task, completedTaskRunFields(task, now, {}, false));
+  await patchTask(ctx, task, completedTaskRunFields(task, now, {}, task.status === "paused")); // a paused trigger stays paused
   return true;
 }
 
@@ -627,3 +627,31 @@ export async function parkedRunLook(ctx: TaskCtx, task: Doc<"agent_tasks">, now:
 const TYPED = "Parked at a usage limit; a message was just typed into it";
 const WORKS = "The run stopped at a usage limit works again in its own session";
 const ASKS = "The run stopped at a usage limit waits for a permission in its own session";
+
+// A firing whose retries ran out. A one-shot or an event trigger had its
+// firing and ends failed. A recurring trigger loses only this slot: the run
+// counts as failed and it takes its next slot with fresh retries, until
+// FAILED_SLOTS_TO_STOP slots in a row have failed, when it ends failed.
+// Ending it at the first bad slot stopped a role's daily check for good, and
+// nothing re-armed it (ct-95585); never ending it would page the owner every
+// slot of a trigger that cannot work. The owner hears the first failed slot
+// of a streak and the stop, nothing between.
+export const FAILED_SLOTS_TO_STOP = 3;
+/** What the owner is told of a failed firing: the trigger stopped, stays armed at its next slot, or was paused when its run failed. */
+export type SpentNotice = "stopped" | "first_slot" | "paused" | null;
+export function retriesSpentFields(task: Pick<Doc<"agent_tasks">, "schedule_type" | "interval_ms" | "run_at" | "cadence_slot_at" | "run_count"> & Partial<Pick<Doc<"agent_tasks">, "cadence" | "failed_slots">>, now: number): { fields: Record<string, any>; notice: Exclude<SpentNotice, "paused"> } {
+  if (task.schedule_type !== "recurring") return { fields: { status: "failed", precheck_message: undefined }, notice: "stopped" };
+  const failed_slots = (task.failed_slots ?? 0) + 1;
+  if (failed_slots >= FAILED_SLOTS_TO_STOP) return { fields: { status: "failed", failed_slots, last_run_at: now, precheck_message: undefined }, notice: "stopped" };
+  return {
+    fields: { ...nextArmingAfterRun(task, now), retry_count: 0, run_count: task.run_count + 1, last_run_at: now, failed_slots, precheck_message: undefined },
+    notice: failed_slots === 1 ? "first_slot" : null,
+  };
+}
+
+/** The first words of the notice a spent firing sends its owner. */
+export function retriesSpentLead(task: Pick<Doc<"agent_tasks">, "schedule_type">, notice: Exclude<SpentNotice, null>): string {
+  if (notice === "paused") return "This run failed while the trigger was paused; it stays paused and did not run again.";
+  if (notice === "first_slot") return "This run failed after its retries; the trigger stays armed and runs again at its next slot.";
+  return task.schedule_type === "recurring" ? `Stopped after ${FAILED_SLOTS_TO_STOP} failed runs in a row.` : "Stopped after retries.";
+}

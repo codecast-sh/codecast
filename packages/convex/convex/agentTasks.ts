@@ -43,7 +43,7 @@ import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { LIVE_TRIGGER_STATUSES, liveTasksOf } from "./dormancy";
 import { type TaskCtx, recordPrecheckSkip, letGoRun, olderRunReport, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire, parkedRunDroppedBy } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
-import { parkedConversation, parkedRunLook, releaseReplacedRun, continuedByOther, runAgentStopped, runIsLimitParked, RUN_WENT_ON_WITHOUT_REPORT, firingClaimReply, LOOK_AGAIN_MS, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
+import { parkedConversation, parkedRunLook, releaseReplacedRun, continuedByOther, runAgentStopped, runIsLimitParked, RUN_WENT_ON_WITHOUT_REPORT, firingClaimReply, LOOK_AGAIN_MS, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun, retriesSpentFields, retriesSpentLead, FAILED_SLOTS_TO_STOP, type SpentNotice } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, DEFAULT_MAX_RUNTIME_MS, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
 import { assertMayRewrite, claimView, CREATE_PIN_ARGS, DAEMON_SAYS_ARGS, dueFor, failureForArmingSession, copiedWithPins, PIN_ARGS, PIN_AND_AGENT_KEYS, PIN_FIELDS, pinPatchOf, pinSnapshotOf, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor, type PinArgs } from "./lib/agentTaskPins";
 import { accessibleConversationId, deleteTaskRow, firingRunConversation, givenUpPark, heldRun, lostFiringFields, offCadence } from "./lib/agentTaskRows";
@@ -340,7 +340,7 @@ async function parkRunAtLimit(
   const runAt = (resetAt ?? now + LIMIT_PARK_FALLBACK_MS) + LIMIT_PARK_GRACE_MS;
   const when = new Date(runAt).toISOString();
   await patchTask(ctx, task, {
-    status: "scheduled",
+    status: task.status === "paused" ? "paused" : "scheduled", // a paused trigger's run that parks stays paused: resuming it goes on in the run
     ...offCadence(task, runAt),
     lease_holder: undefined,
     lease_expires_at: undefined,
@@ -391,7 +391,9 @@ async function wakeRunOwner(
   const read = runRef ? ` Read it with cast read ${runRef}.` : "";
   const body =
     outcome === "failed"
-      ? spent === "first_slot"
+      ? spent === "paused"
+        ? `${run} failed while the trigger was paused${detail ? `: ${detail}` : ""}.${read} The trigger stays paused and did not run again. It is yours: resume it when you want it to run again.`
+      : spent === "first_slot"
         ? `${run} failed after its retries${detail ? `: ${detail}` : ""}.${read} The trigger stays armed and runs again at its next slot; after ${FAILED_SLOTS_TO_STOP} failed runs in a row it stops. It is yours: fix its brief or what it depends on before then. Do not arm a second one.`
         : `${run} failed and the trigger stopped${task.schedule_type === "recurring" ? ` after ${FAILED_SLOTS_TO_STOP} failed runs in a row` : ""}${detail ? `: ${detail}` : ""}.${read} This trigger is yours: re-arm it with a better brief, or file what the run found. Nobody else will act on it.`
       : outcome === "unreported_exit"
@@ -1117,32 +1119,6 @@ export const renewLease = mutation({
   },
 });
 
-// A firing whose retries ran out. A one-shot or an event trigger had its
-// firing and ends failed. A recurring trigger loses only this slot: the run
-// counts as failed and it takes its next slot with fresh retries, until
-// FAILED_SLOTS_TO_STOP slots in a row have failed, when it ends failed.
-// Ending it at the first bad slot stopped a role's daily check for good, and
-// nothing re-armed it (ct-95585); never ending it would page the owner every
-// slot of a trigger that cannot work. The owner hears the first failed slot
-// of a streak and the stop, nothing between.
-export const FAILED_SLOTS_TO_STOP = 3;
-export type SpentNotice = "stopped" | "first_slot" | null;
-export function retriesSpentFields(task: Pick<Doc<"agent_tasks">, "schedule_type" | "interval_ms" | "run_at" | "cadence_slot_at" | "run_count"> & Partial<Pick<Doc<"agent_tasks">, "cadence" | "failed_slots">>, now: number): { fields: Record<string, any>; notice: SpentNotice } {
-  if (task.schedule_type !== "recurring") return { fields: { status: "failed", precheck_message: undefined }, notice: "stopped" };
-  const failed_slots = (task.failed_slots ?? 0) + 1;
-  if (failed_slots >= FAILED_SLOTS_TO_STOP) return { fields: { status: "failed", failed_slots, last_run_at: now, precheck_message: undefined }, notice: "stopped" };
-  return {
-    fields: { ...nextArmingAfterRun(task, now), retry_count: 0, run_count: task.run_count + 1, last_run_at: now, failed_slots, precheck_message: undefined },
-    notice: failed_slots === 1 ? "first_slot" : null,
-  };
-}
-
-/** The first words of the notice a spent firing sends its owner. */
-function retriesSpentLead(task: Pick<Doc<"agent_tasks">, "schedule_type">, notice: Exclude<SpentNotice, null>): string {
-  if (notice === "first_slot") return "This run failed after its retries; the trigger stays armed and runs again at its next slot.";
-  return task.schedule_type === "recurring" ? `Stopped after ${FAILED_SLOTS_TO_STOP} failed runs in a row.` : "Stopped after retries.";
-}
-
 // What a finished run does to the conversations around it.
 //
 // 1. The run's own conversation takes the completion as its DECLARATION. A
@@ -1269,19 +1245,21 @@ export const completeTaskRun = mutation({
     // The report of a run the trigger saw go on in its own session, after the trigger ended its firing (parkedRunLook): it
     // is the summary of that run, counted once already. Once a newer firing runs, is parked or has ended, the report is dropped.
     const older = olderRunReport(task, args.run_session_uuid), afterContinued = older === "late";
+    const inFlight = task.status === "paused" && !!task.lease_holder; // paused while its firing ran: the lease is that firing's, and the first report takes it
     if (older === "drop" || (afterContinued && !(args.summary && task.last_run_summary === RUN_WENT_ON_WITHOUT_REPORT))) return false; // nor is it taken twice
 
     if (
       task.status !== "running" &&
       task.status !== "scheduled" &&
       !isLateSummary &&
-      !afterContinued
+      !afterContinued &&
+      !inFlight
     ) {
       return false;
     }
 
     const now = Date.now();
-    const updates = completedTaskRunFields(task, now, args, isLateSummary || afterContinued);
+    const updates = completedTaskRunFields(task, now, args, isLateSummary || afterContinued || inFlight); // a paused trigger stays paused: the result is recorded, nothing is counted or armed again
 
     // Keep the run conversation attributable to its schedule even after a
     // later run overwrites last_run_*. This is the backfill for the daemon's
@@ -1298,7 +1276,7 @@ export const completeTaskRun = mutation({
 
     // The daemon reporting the process gone while the run's transcript ends
     // on a limit banner is a park, not a completion: nothing ran.
-    if (args.daemon_id && runConv && runIsLimitParked(runConv) && task.status === "running") {
+    if (args.daemon_id && runConv && runIsLimitParked(runConv) && (task.status === "running" || inFlight)) {
       await parkRunAtLimit(ctx, task, runConv, now);
       return true;
     }
@@ -1336,6 +1314,18 @@ export const completeTaskRun = mutation({
   },
 });
 
+/** The failure of a run whose trigger was paused while it ran (its lease is the firing's, and the report takes it, so a second one
+ *  finds none). It is recorded on the trigger and told once, as a firing that ended is, and the trigger stays paused: no retry is
+ *  booked, none is counted as one to come, and nothing is armed. A run that stood at a usage limit is parked before this (parkRunAtLimit). */
+async function failedWhilePaused(ctx: TaskCtx, task: Doc<"agent_tasks">, runConv: Doc<"conversations"> | null, error: string | undefined, runUuid: string | undefined): Promise<true> {
+  const now = Date.now();
+  await patchTask(ctx, task, { lease_holder: undefined, lease_expires_at: undefined, last_run_at: now, last_run_summary: error ? `Failed: ${error}` : "Failed", last_run_failed: true, last_run_session_uuid: runUuid, ...(runUuid ? { parked_run_session_uuid: undefined, parked_run_at: undefined } : {}) });
+  if (!(await wakeRunOwner(ctx, task, runConv, "failed", error, now, "paused"))) {
+    await notifyRunAttention(ctx, task, runNoticeConversationId(task, runConv), "task_failed", `${retriesSpentLead(task, "paused")} ${error || "Review the run before resuming it."}`, now);
+  }
+  return true;
+}
+
 export const failTaskRun = mutation({
   args: {
     api_token: v.string(),
@@ -1354,7 +1344,7 @@ export const failTaskRun = mutation({
 
     const task = await ctx.db.get(args.task_id);
     if (!task || task.user_id !== auth.userId) return false;
-    if (task.status !== "running" || task.lease_holder !== args.daemon_id) return false; // a stopped trigger is no firing: its late failure parks and retries nothing
+    if ((task.status !== "running" && task.status !== "paused") || task.lease_holder !== args.daemon_id) return false; // a stopped trigger is no firing; a paused one holds the lease of the firing it was paused in
     if (args.firing_generation !== undefined && args.firing_generation !== task.firing_generation) return false;
     // One whose message is already in the session has run, whatever its sender heard.
     if (await completeAcceptedInject(ctx, task, Date.now())) return true;
@@ -1377,6 +1367,7 @@ export const failTaskRun = mutation({
       return true;
     }
 
+    if (task.status === "paused") return await failedWhilePaused(ctx, task, runConv, args.error, runUuid);
     if (newRetryCount < maxRetries) {
       await patchTask(ctx, task, {
         status: "scheduled",
