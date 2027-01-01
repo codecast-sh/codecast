@@ -73,18 +73,18 @@ export const JOB_AREAS: Record<string, Area[]> = {
   // reach the browser extension, which the CLI carries for cloud hosts
   // (browser/hostExtension.ts reads packages/browser-extension/shipped.mjs).
   "test-cli": ["cli", "evals", "convex", "docs", "shared", "platform", "extension"],
+  // The mobile guards, which walk the native bundle's import graph with cli's
+  // bench walker, run in test-always on every change.
+  "test-mobile": ["mobile", "web", "convex", "electron", "shared", "platform"],
   // The mirror's own job: its package tests, and the drift check. Every other
   // job lists "platform" too, because the mirror is a dependency of all of
   // them and is its own area, not part of "shared".
-  "test-mobile": ["mobile", "web", "convex", "electron", "shared", "platform"],
   "test-platform": ["platform"],
   // The shell requires @platform/desktop. The installed-apps tests read their
   // contracts from the other side: tiers.json is generated from
   // shared/contracts/pageApp.ts, and the sandboxed preload test runs convex's
   // castData client in a real Electron renderer, which test-always cannot host.
   "test-electron": ["electron", "convex", "shared", "platform"],
-  // The mobile guards, which walk the native bundle's import graph with cli's
-  // bench walker, run in test-always on every change.
   // The head of people prompt test reads its spec from docs/. The suite's
   // tree-wide files (the doc references guard and the max lines ratchet) run
   // in test-always on every change.
