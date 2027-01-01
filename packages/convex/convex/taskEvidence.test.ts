@@ -181,7 +181,7 @@ describe("L6 tasks.evidence (taskEvidence.get)", () => {
     expect(Object.fromEntries(ev.pages.map((p: any) => [p.slug, p.thumbnail_url]))).toEqual({ locked1: null, locked2: null, openpic: "https://storage/st_o1" });
   });
 
-  test("pages grouped by station with thumbnails, docs naming the task, session images, handoff fields, PR and verdict", async () => {
+  test("pages grouped by station with thumbnails, session images, handoff fields, PR and verdict", async () => {
     const { ctx } = await fixtures();
     const ev = (await (get as any)._handler(ctx, { api_token: TOKEN_OWNER, task_id: "ct-1" }))!;
     expect(ev.task).toEqual({ id: T1, short_id: "ct-1", station: "in_progress" });
@@ -189,8 +189,7 @@ describe("L6 tasks.evidence (taskEvidence.get)", () => {
     expect(ev.pages[1]).toMatchObject({ title: "Analysis", version: 1, station: "open", thumbnail_url: "https://storage/thumb_a", href: "/a/pagea" });
     expect(ev.pages[0].thumbnail_url).toBeNull();
     expect(ev.stations.map((s: any) => [s.station, s.pages.map((p: any) => p.slug)])).toEqual([["in_progress", ["pageb"]], ["open", ["pagea"]]]);
-    expect(ev.docs.map((d: any) => d.id)).toEqual(["docs_d1"]);
-    expect(ev.docs[0]).toMatchObject({ title: "Design", href: "/docs/docs_d1" });
+    expect(ev.docs).toEqual([]);
     expect(ev.images.map((i: any) => i.url)).toEqual(["https://storage/st_img2", "https://img/1.png"]);
     expect(ev.files_changed).toEqual(["a.ts", "b.ts"]);
     expect(ev.verification_evidence).toBe("bun test green");
@@ -260,6 +259,16 @@ describe("L6 tasks.evidence (taskEvidence.get)", () => {
     const task = await ctx.db.get(T1);
     const ev = await computeTaskEvidence(ctx, OWNER, task);
     expect(ev).toMatchObject({ pages: [], stations: [], docs: [], images: [], files_changed: [], verification_evidence: null, pr_url: null, review_verdict: null, execution_status: null });
+  });
+
+  // ct-123524: each doc came whole, body included, from four places around the task, past the memory a query may hold.
+  test("opening a task reads no doc, however many its project, plan, sessions and workspace hold", async () => {
+    const { ctx } = await fixtures();
+    const read: string[] = [];
+    const db = new Proxy(ctx.db, { get: (on, key) => (key === "query" ? (table: string) => { read.push(table); return on.query(table); } : Reflect.get(on, key)) });
+    expect(await (get as any)._handler({ ...ctx, db }, { api_token: TOKEN_OWNER, task_id: "ct-1" })).toMatchObject({ docs: [] });
+    expect(read).toContain("artifacts");
+    expect(read).not.toContain("docs");
   });
 
   test("the PR is the newest handoff comment's PR line", () => {

@@ -18,7 +18,7 @@ Nine words, each with one meaning and one table behind it.
 | run | one task's passage through a flow | `workflow_runs` |
 | gate | a workflow node where a person decides. A gate IS a decision | `session_decisions` with `workflow_run_id` |
 | hold | a pending blocking decision bound to a task keeps it at its station | `session_decisions.task_id` + `station` |
-| evidence | what a station produced: pages, images, docs, files, a PR, verification text | `artifacts.task_id`, `tasks.*` |
+| evidence | what a station produced: pages, images, files, a PR, verification text | `artifacts.task_id`, `tasks.*` |
 | stack | a person's ordered set of decisions (decisions-as-documents.md D5) | `decision_stacks` |
 | hand | a session a run or a role starts for bounded work | `conversations.org_role_id` |
 
@@ -198,8 +198,7 @@ the open decisions by `by_task`.
   it with a key of the card's that ends with the last reader's verdict, and
   after two hours at the latest (`readerKeyAdmits`).
 - `tasks.evidence({ task_id })` returns one object the task page and `cast
-  task show` render: pages by station (with thumbnail urls), docs with the
-  task in `task_ids`, images from bound sessions (`conversation_images`),
+  task show` render: pages by station (with thumbnail urls), images from bound sessions (`conversation_images`),
   `files_changed`, `verification_evidence`, the PR, `review_verdict`.
 - Images from `cast image` have no row and attach through the message that
   carries them; a bound session's images are the task's images.
