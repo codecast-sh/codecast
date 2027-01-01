@@ -2,6 +2,9 @@
 import type { FakeCodexRunHost } from "./codexRunHost.js";
 import { dir, makeScheduler, spawnTask } from "./taskSchedulerHarness.js";
 
+/** A Codex profile run parked at a usage limit, as its claim hands it over: the thread it stopped in, and the session of that thread. */
+export const parkedProfileTask = (id: string, extra: Record<string, unknown> = {}) => profileTask(id, { parked_run_session_uuid: "thread-parked", parked_run_conversation_id: "conv-parked", firing_generation: 3, ...extra });
+
 export const profileTask = (id: string, extra: Record<string, unknown> = {}) => ({ ...spawnTask(id, dir), agent_type: "codex", codex_profile: "work", ...extra });
 
 /** A scheduler on a fake daemon side. `sends` notes who was listening when each prompt went in. */
@@ -30,5 +33,9 @@ export function setup(f: FakeCodexRunHost, tasks: any[], opts: { register?: () =
       },
     },
   });
-  return { ...h, registered, sends, cancels };
+  /** The thread each failure named: none leaves a parked run's thread for the retry. */
+  const failedWith: Array<{ taskId: string; thread?: string }> = [];
+  const fail = h.syncService.failTaskRun;
+  h.syncService.failTaskRun = async (taskId: string, daemonId: string, error: string, thread?: string) => { failedWith.push({ taskId, thread }); return fail(taskId, daemonId, error); };
+  return { ...h, registered, sends, cancels, failedWith };
 }

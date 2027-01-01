@@ -20644,7 +20644,7 @@ async function codexRunHost(config: Config | null): Promise<import("./codexTrigg
   for (let waited = 0; !codexAppServerInstance && waited < 30_000; waited += 500) await new Promise((resolve) => setTimeout(resolve, 500));
   if (!codexAppServerInstance) throw new Error("the Codex app-server is not available on this machine");
   return {
-    thread: codexThreadStartDeps(config), bind: codexThreadBindDeps(), log, ready: readyCodexAppServer, serverOf: (id) => readyCodexAppServer(id), events: codexAppServerInstance, live: (id) => appServerConversations.has(id),
+    thread: codexThreadStartDeps(config), bind: codexThreadBindDeps(), log, ready: readyCodexAppServer, serverOf: (id) => readyCodexAppServer(id), events: codexAppServerInstance, live: (id) => appServerConversations.has(id), hasThread: (id) => appServerConversations.has(id) || persistedAppServerThreads.has(id),
     recoveredEnd: (id) => persistedAppServerThreads.get(id)?.recoveredEnd ?? null, lastTurn: codexThreadLastTurn, shuttingDown: () => appServerShuttingDown,
   };
 }

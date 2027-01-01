@@ -2,7 +2,7 @@
 // The scheduler keeps the lease, the heartbeat and the record on disk, and hands the Codex side to this.
 // Loaded by dynamic import, so the daemon's boot graph does not hold it.
 import { codexHomeOfKind } from "./codexProfileInventory.js";
-import { ProfileRunStartError, RunProgress, THREAD_BACK_MS, sendRunPrompt, startProfileRun, watchRun, withoutHome, type CodexRunHost, type ProfileRunRecord, type ProfileRunStart, type RunVerdict } from "./codexTriggerRun.js";
+import { ProfileRunStartError, RunProgress, THREAD_BACK_MS, resumeProfileRun, sendRunPrompt, startProfileRun, watchRun, withoutHome, type CodexRunHost, type ProfileRunRecord, type ProfileRunStart, type RunVerdict } from "./codexTriggerRun.js";
 import type { RegisterTriggerRun } from "./triggerRunRegister.js";
 import type { SyncService } from "./syncService.js";
 import { readRunPrompt, removeRunFiles, writeRunPrompt } from "./triggerRunFiles.js";
@@ -90,8 +90,9 @@ export class ProfileRuns {
   }
 
   /** Starts the run. True once it is held and its prompt is sent, or sent again at the next beat (an answer lost on the way).
-   *  Otherwise the firing is failed here with the reason, or let go when the server took it back. */
-  async start(task: { _id: string; max_runtime_ms?: number }, codex: NonNullable<import("./triggerRunLaunch.js").PreparedRunLaunch["codexProfile"]>, prompt: string, cwd: string, memory: ProfileRunStart["memory"]): Promise<boolean> {
+   *  Otherwise the firing is failed here with the reason, or let go when the server took it back. A run parked at a usage limit
+   *  continues in its own thread, and a thread that cannot be taken up fails the firing: it is never started over. */
+  async start(task: { _id: string; max_runtime_ms?: number; firing_generation?: number; parked_run_session_uuid?: string; parked_run_conversation_id?: string; parked_run_refusal?: string }, codex: NonNullable<import("./triggerRunLaunch.js").PreparedRunLaunch["codexProfile"]>, prompt: string, cwd: string, memory: ProfileRunStart["memory"]): Promise<boolean> {
     const taskId = String(task._id);
     const startedAt = Date.now();
     const maxRuntimeMs = task.max_runtime_ms || 10 * 60 * 1000;
@@ -107,7 +108,10 @@ export class ProfileRuns {
         send: (conversationId, text, clientId) => this.d.untilAnswered(`queue the prompt of task ${taskId}`, () => this.d.sync.sendMessageToSession(conversationId, text, "scheduler", clientId)),
         record: (rec) => { w ??= this.open({ taskId, startedAt, maxRuntimeMs, appServer: rec }, false, host); this.keep(w, rec); },
       };
-      await startProfileRun(host, run);
+      if (task.parked_run_refusal) throw new Error(task.parked_run_refusal);
+      const { parked_run_session_uuid: threadId, parked_run_conversation_id: conversationId } = task;
+      if (threadId && !conversationId) throw new ProfileRunStartError("The server did not say which session the run continues in, so it was not continued and nothing was started in its place");
+      await (threadId ? resumeProfileRun(host, run, { conversationId: conversationId!, threadId, generation: task.firing_generation }) : startProfileRun(host, run));
       if (lease.lost()) {
         this.d.log(`The firing of task ${taskId} was taken back while its run started, so its prompt was not sent`, "warn");
         removeRunFiles(taskId);
@@ -192,11 +196,13 @@ export class ProfileRuns {
     if (w.failure) return { kind: "fail", reason: w.failure };
     const { host } = w;
     if (!host) return { kind: "fail", reason: `The run could not be picked up after the daemon restarted (${w.noHost})` };
-    const over = host.recoveredEnd(w.appServer.conversationId);
+    // A resumed thread's turns before its own first one are the limit that parked it, not the run.
+    const ours = !w.appServer.resumed || !!w.progress.state().seen;
+    const over = ours ? host.recoveredEnd(w.appServer.conversationId) : null;
     if (over) this.learned(w, () => w.progress.settled(over));
     const read = () => w.progress.verdict(Date.now(), { maxRuntimeMs: w.maxRuntimeMs, confirmMs: this.d.confirmMs, live: host.live(w.appServer.conversationId) });
     const verdict = read();
-    if (verdict.kind !== "fail" || !verdict.unknown) return verdict;
+    if (verdict.kind !== "fail" || !verdict.unknown || !ours) return verdict;
     const last = await host.lastTurn(w.appServer.conversationId).catch(() => null);
     if (!last) return verdict;
     this.learned(w, () => w.progress.learn(last, Date.now()));
@@ -218,7 +224,9 @@ export class ProfileRuns {
       if (w.progress.undelivered() && !(await this.withdrawn(w))) return false;
       await this.quiet(w);
       this.d.log(`Task ${w.taskId} run failed: ${verdict.reason}`, "warn");
-      await this.d.sync.failTaskRun(w.taskId, this.d.daemonId, withoutHomes(verdict.reason, profile), threadId);
+      // A resume that saw no turn names no run, whether or not its frame could be taken back (it may have landed): the parked thread
+      // stays on the trigger for the retry, which may put a second frame into it. The thread reads its own history.
+      await this.d.sync.failTaskRun(w.taskId, this.d.daemonId, withoutHomes(verdict.reason, profile), w.appServer.resumed && !w.progress.state().seen ? undefined : threadId);
     }
     this.stop(w.taskId);
     return true;

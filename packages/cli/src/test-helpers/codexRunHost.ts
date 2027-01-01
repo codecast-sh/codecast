@@ -13,6 +13,8 @@ export interface FakeCodexRunHost {
   events: EventEmitter;
   /** The conversations this daemon holds a live thread for. */
   liveConversations: Set<string>;
+  /** The conversations whose thread this daemon has saved, live or not (a thread a restart left for its recovery). */
+  savedConversations: Set<string>;
   /** What the daemon's recovery found of a conversation's turn when it resumed the thread. */
   recoveredEnds: Map<string, CodexTurnEnd>;
   /** Ends the daemon's recovery of a conversation's turn. */
@@ -33,6 +35,7 @@ export function fakeCodexRunHost(over: { threadId?: string } = {}): FakeCodexRun
   const starts: unknown[] = [];
   const events = new EventEmitter();
   const liveConversations = new Set<string>();
+  const savedConversations = new Set<string>();
   const recoveredEnds: FakeCodexRunHost["recoveredEnds"] = new Map();
   const fail: FakeCodexRunHost["fail"] = {};
   const state = { last: null as FakeCodexRunHost["last"], shuttingDown: false };
@@ -75,12 +78,13 @@ export function fakeCodexRunHost(over: { threadId?: string } = {}): FakeCodexRun
     serverOf: async () => server as never,
     events: events as never,
     live: (id) => liveConversations.has(id),
+    hasThread: (id) => liveConversations.has(id) || savedConversations.has(id),
     shuttingDown: () => state.shuttingDown,
     recoveredEnd: (id) => recoveredEnds.get(id) ?? null,
     lastTurn: async (id) => { steps.push(`lastTurn ${id}`); return state.last; },
   };
   return {
-    host, steps, starts, events, liveConversations, recoveredEnds, fail,
+    host, steps, starts, events, liveConversations, savedConversations, recoveredEnds, fail,
     settle: async (id) => { steps.push(`settle ${id}`); },
     get shuttingDown() { return state.shuttingDown; },
     set shuttingDown(value) { state.shuttingDown = value; },
