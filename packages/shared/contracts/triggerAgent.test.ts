@@ -248,3 +248,16 @@ describe("triggerRefusalOf", () => {
     expect(triggerRefusalOf({ agent_type: "claude", cc_account: "work", mode: "propose" })).toBeNull();
   });
 });
+
+describe("pausedRunGoing", () => {
+  const lease = { lease_holder: "dev-a", lease_expires_at: 1_000 };
+  it("is a paused row whose lease has not lapsed, and no other row", async () => {
+    const { pausedRunGoing } = await import("./triggerAgent");
+    expect(pausedRunGoing({ status: "paused", ...lease }, 999)).toBe(true);
+    expect(pausedRunGoing({ status: "paused", ...lease }, 1_000)).toBe(false); // lapsed: a dead machine's old lease is no run
+    expect(pausedRunGoing({ status: "paused" }, 0)).toBe(false);
+    expect(pausedRunGoing({ status: "paused", lease_holder: "dev-a" }, 0)).toBe(false);
+    expect(pausedRunGoing({ status: "running", ...lease }, 999)).toBe(false); // a running row is not a paused one
+    expect(pausedRunGoing({ status: "scheduled", ...lease }, 999)).toBe(false);
+  });
+});

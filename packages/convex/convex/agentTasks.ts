@@ -1117,7 +1117,7 @@ export const renewLease = mutation({
     if (!firingUnderWay(task) || task.lease_holder !== args.daemon_id) return false; // a paused row's lease is its run's, kept for the daemon that watches it to its end
 
     await ctx.db.patch(args.task_id, {
-      lease_expires_at: Date.now() + LEASE_DURATION_MS, ...(task.parked_run_session_uuid && !task.codex_profile ? { parked_run_session_uuid: undefined } : {}), // alive: the resume took. A Codex profile run's thread stays for the whole firing, and only its end takes it
+      lease_expires_at: Date.now() + LEASE_DURATION_MS, ...(task.status === "paused" ? { touched_at: Date.now() } : {}), ...(task.parked_run_session_uuid && !task.codex_profile ? { parked_run_session_uuid: undefined } : {}), // alive: the resume took. A Codex profile run's thread stays for the whole firing, and only its end takes it
     });
     return true;
   },
