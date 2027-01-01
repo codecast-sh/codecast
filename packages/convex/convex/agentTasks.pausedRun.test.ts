@@ -239,14 +239,24 @@ describe("a paused trigger whose run is over, lost or cut short", () => {
     expect(await waiting.w.row(waiting.id)).toMatchObject({ status: "completed", parked_run_session_uuid: THREAD });
   });
 
-  test("run now on a paused trigger whose run goes on does what it does on a running row", async () => {
-    const asRunning = await underWay();
-    await asRunning.w.t.mutation(api.agentTasks.runTaskNow, { api_token: TOKEN, task_id: asRunning.id });
-    const paused = await pausedBy(await underWay());
-    await paused.w.t.mutation(api.agentTasks.runTaskNow, { api_token: TOKEN, task_id: paused.id });
-    const [a, b] = [await asRunning.w.row(asRunning.id), await paused.w.row(paused.id)];
-    expect(b).toMatchObject({ status: a.status, requested_run_source: a.requested_run_source, lease_holder: a.lease_holder });
-    expect(b.status).toBe("scheduled");
+  test.each(["once", "recurring", "event"] as const)("run now on a paused %s trigger whose run goes on: that run is the one, and no second starts beside it", async (kind) => {
+    const p = await pausedBy(await underWay({ task: KINDS[kind] }), "role");
+    expect(await p.w.t.mutation(api.agentTasks.runTaskNow, { api_token: TOKEN, task_id: p.id })).toBe(true);
+    const row = await p.w.row(p.id);
+    expect(row).toMatchObject({ status: "running", lease_holder: "d1" });
+    expect(row.paused_by_role_id).toBeUndefined();
+    expect(await beat(p)).toBe(true);
+    await due(p);
+    expect(await claim(p.w, p.id, { daemon_id: "d2" })).toBeNull();
+    expect(await complete(p)).toBe(true);
+    expect(await p.w.row(p.id)).toMatchObject({ run_count: 1, last_run_summary: "all done" });
+  });
+
+  test("run now on a paused trigger whose run is lost starts a new one", async () => {
+    const p = await pausedBy(await underWay());
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { lease_expires_at: Date.now() - 1 }));
+    await p.w.t.mutation(api.agentTasks.runTaskNow, { api_token: TOKEN, task_id: p.id });
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", requested_run_source: "manual" });
   });
 });
 
@@ -517,5 +527,40 @@ describe("a paused row whose lease nobody keeps any more", () => {
     const other = await paused(live, "claude");
     expect(await other.w.t.mutation(api.agentTasks.skipTaskRun, { api_token: TOKEN, task_id: other.id, daemon_id: "d2", command: "true", timed_out: false, duration_ms: 1, reason: "x" })).toBe(false); // not its daemon's
     expect((await other.w.row(other.id)).lease_holder).toBe("d1");
+  });
+});
+
+describe("an edit of a paused trigger whose run goes on", () => {
+  const edit = (p: any, fields: Record<string, unknown>) => p.w.t.mutation(api.agentTasks.updateTask, { api_token: TOKEN, task_id: p.id, ...fields } as any);
+  const tomorrow = T0 + 24 * H;
+
+  test.each([
+    ["the time of a one-off", "claude", KINDS.once, { schedule_type: "once", run_at: tomorrow }],
+    ["the agent", "claude", KINDS.recurring, { agent_type: "codex" }],
+    ["the account", "claude", KINDS.recurring, { cc_account: "fleet" }],
+    ["the model", "codex", KINDS.recurring, { model: "another" }],
+  ] as const)("%s is refused as on a running one, and the run's report is taken", async (_what, agent, task, fields) => {
+    const p = await pausedBy(await underWay({ agent, task }));
+    const before = await p.w.row(p.id);
+    expect(await edit(p, fields)).toEqual({ ok: false, changed: [], status: "running" });
+    expect(await p.w.row(p.id)).toEqual(before);
+    expect(await complete(p)).toBe(true);
+    expect(await p.w.row(p.id)).toMatchObject({ run_count: 1, last_run_summary: "all done" });
+  });
+
+  test("the prompt is taken, and the run goes on", async () => {
+    const p = await pausedBy(await underWay());
+    expect(await edit(p, { prompt: "look twice" })).toMatchObject({ ok: true, changed: ["prompt"] });
+    expect(await p.w.row(p.id)).toMatchObject({ status: "paused", lease_holder: "d1", prompt: "look twice" });
+    expect(await beat(p)).toBe(true);
+  });
+
+  test("once its daemon is gone every edit is taken, and the firing it replaces is over: the new time holds after the resume", async () => {
+    const p = await pausedBy(await underWay({ task: KINDS.once }));
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { lease_expires_at: Date.now() - 1 }));
+    expect(await edit(p, { schedule_type: "once", run_at: tomorrow })).toMatchObject({ ok: true });
+    expect(await resume(p)).toBe(true);
+    await p.w.t.mutation(internal.agentTasks.reclaimStaleTasks, {});
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", run_at: tomorrow, retry_count: 0 });
   });
 });

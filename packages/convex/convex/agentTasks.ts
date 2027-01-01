@@ -43,7 +43,7 @@ import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { LIVE_TRIGGER_STATUSES, liveTasksOf } from "./dormancy";
 import { type TaskCtx, recordPrecheckSkip, letGoRun, olderRunReport, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire, parkedRunDroppedBy } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
-import { parkedConversation, parkedRunLook, releaseReplacedRun, continuedByOther, runAgentStopped, runIsLimitParked, RUN_WENT_ON_WITHOUT_REPORT, firingClaimReply, LOOK_AGAIN_MS, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, completedFieldsKeepingPause, firingUnderWay, releasedPausedLease, nextArmingAfterRun, retriesSpentFields, retriesSpentLead, FAILED_SLOTS_TO_STOP, type SpentNotice } from "./lib/roleRouteUp";
+import { parkedConversation, parkedRunLook, releaseReplacedRun, continuedByOther, runAgentStopped, runIsLimitParked, RUN_WENT_ON_WITHOUT_REPORT, firingClaimReply, LOOK_AGAIN_MS, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, completedFieldsKeepingPause, firingDriven, firingUnderWay, releasedPausedLease, nextArmingAfterRun, retriesSpentFields, retriesSpentLead, FAILED_SLOTS_TO_STOP, type SpentNotice } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, DEFAULT_MAX_RUNTIME_MS, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
 import { assertMayRewrite, claimView, CREATE_PIN_ARGS, DAEMON_SAYS_ARGS, dueFor, failureForArmingSession, copiedWithPins, PIN_ARGS, PIN_AND_AGENT_KEYS, PIN_FIELDS, pinPatchOf, pinSnapshotOf, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor, type PinArgs } from "./lib/agentTaskPins";
 import { accessibleConversationId, deleteTaskRow, firingRunConversation, givenUpPark, heldRun, lostFiringFields, offCadence } from "./lib/agentTaskRows";
@@ -158,6 +158,7 @@ export async function applyActivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
  *  now clears a focus still waiting. */
 export async function applyRunNow(ctx: TaskCtx, task: Doc<"agent_tasks">, focus?: OrgReviewFocusKey) {
   if (task.status === "paused") await assertRoutineAllowed(ctx, { ...task, status: "scheduled" });
+  if (task.status === "paused" && firingDriven(task, Date.now())) { await patchTask(ctx, task, { status: "running", paused_by_project_id: undefined, paused_by_role_id: undefined }); return true; } // its run goes on, and no second one starts beside it
   // A parked run that went on without the trigger (and is not at a limit again) is not what a press resumes: the press is a new firing.
   // The old run is counted here and left as endWithoutReport leaves one, so its own report is dropped while the new firing runs.
   const conv = task.parked_run_session_uuid ? await parkedConversation(ctx, task) : null;
@@ -2270,13 +2271,13 @@ export async function applyTaskUpdate(
   actor: { userId: Id<"users">; source: "cli" | "web"; person?: boolean },
 ): Promise<{ ok: boolean; changed: string[]; status?: string }> {
   // `--every` restates the schedule type; one equal to the current one changes nothing.
-  const whileRunning = task.status === "running" && Object.entries(args).every(([k, value]) =>
+  const driven = firingDriven(task, Date.now()); // a paused trigger whose run goes on takes what a running one takes
+  const safeMidRun = Object.entries(args).every(([k, value]) =>
     value === undefined || RUNNING_SAFE_FIELDS.has(k) || (k === "schedule_type" && value === task.schedule_type));
   // The refusal names the status, so the CLI can say what the trigger takes:
   // a running one takes a few fields, an ended one takes nothing.
-  if (task.status !== "scheduled" && task.status !== "paused" && !whileRunning) return { ok: false, changed: [], status: task.status };
-
-  const patch: Record<string, unknown> = {};
+  if (driven ? !safeMidRun : task.status !== "scheduled" && task.status !== "paused") return { ok: false, changed: [], status: driven ? "running" : task.status };
+  const patch: Record<string, unknown> = !safeMidRun && firingUnderWay(task) ? { lease_holder: undefined, lease_expires_at: undefined } : {}; // the edit replaces the firing of a dead daemon
   if (args.title !== undefined) patch.title = args.title.trim() || task.title;
   const promptChanged =
     args.prompt !== undefined && !!args.prompt.trim() && args.prompt.trim() !== task.prompt;
