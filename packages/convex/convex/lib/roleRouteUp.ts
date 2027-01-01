@@ -488,19 +488,26 @@ async function recoveryCommandOnItsWay(ctx: TaskCtx, conv: Doc<"conversations">,
 }
 
 /** The message rows of `conv` the trigger must not run beside. One already handed to the agent cannot be taken back, and it may
- *  be a person's own as well as recovery's. That is an injected row (in the pane, its echo not in yet) while the healer still
- *  waits for the echo (planStuckMessageHeal, from the newest of when the row was made, a daemon took it and the paste was
- *  verified), and a pending row a daemon claimed within CLAIM_HOLD_MS. Both end by themselves: the healer re-pends or fails
- *  the first, the claim of the second goes stale or is handed back. The trigger waits for them. Every continue of codecast's own
- *  (a recovery client id, and no person's) that has not landed is cancelled, so none lands beside the run the trigger takes. A
- *  user row that echoes lifts a limit park in the same mutation that marks it delivered, so there is no moment with a
- *  delivered row and the banner up. */
+ *  be a person's own as well as recovery's. While such a row is on its FIRST way in, the trigger waits for it:
+ *   - an injected row (in the pane, its echo not in yet) while the healer still waits for the echo (planStuckMessageHeal),
+ *     counted from the newest of when the row was made, a daemon claimed it and the paste was verified;
+ *   - a pending row a daemon claimed within CLAIM_HOLD_MS.
+ *  A claim is renewed by every delivery attempt, so it proves a way in only for a row that is young (made within CLAIM_HOLD_MS)
+ *  and has never been handed back (no hold reason, no retry): a daemon that cannot deliver hands the row back on a clock of its
+ *  own, and the healer re-pends an unverified paste with neither mark, so a later claim of such a row says nothing. That bounds
+ *  every wait: a claim holds at most until the row is CLAIM_HOLD_MS old plus the ack grace (under 8 minutes, three looks), and
+ *  a verified paste holds one ack grace and then ends as delivered or failed (the healer never re-pends a verified one). A row
+ *  older than that that a daemon claims only now is pasted within seconds: the window is accepted, as it was before this rule.
+ *  Every continue of codecast's own (a recovery client id, and no person's) that has not landed is cancelled, so none lands
+ *  beside the run the trigger takes. A user row that echoes lifts a limit park in the same mutation that marks it delivered, so
+ *  there is no moment with a delivered row and the banner up. */
 async function messageOnItsWay(ctx: TaskCtx, conv: Doc<"conversations">, now: number): Promise<boolean> {
   const rows = async (status: "pending" | "injected") => ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", status)).take(50);
   const all = [...await rows("injected"), ...await rows("pending")];
+  const firstWayIn = (row: any) => row.delivery_disposition_reason === undefined && !(row.retry_count > 0) && now - row.created_at < CLAIM_HOLD_MS;
   const handedOver = (row: any) => row.status === "injected"
-    ? planStuckMessageHeal({ ...row, created_at: Math.max(row.created_at, row.claimed_at ?? 0) }, now).kind === "skip"
-    : now - (row.claimed_at ?? 0) < CLAIM_HOLD_MS;
+    ? planStuckMessageHeal({ ...row, created_at: firstWayIn(row) ? Math.max(row.created_at, row.claimed_at ?? 0) : row.created_at }, now).kind === "skip"
+    : firstWayIn(row) && now - (row.claimed_at ?? 0) < CLAIM_HOLD_MS;
   if (all.some(handedOver)) return true;
   for (const row of all) if (row.content === RESUME_TEXT && row.human !== true && isRecoveryContinueClientId(row.client_id)) await patchPendingMessageStatus(ctx, row, { status: "cancelled" });
   return false;

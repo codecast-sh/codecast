@@ -181,16 +181,44 @@ describe.each(kinds)("%s: a message already handed to the agent is not one that 
     expect((await person.w.row(own)).status).toBe("injected"); // a person's own text is the healer's, not ours to cancel
   });
 
-  test("a row a daemon took moments ago holds the claim, injected or still pending, and goes stale by itself", async () => {
+  test("a young row a daemon took moments ago holds the claim, injected or still pending, and ends by itself", async () => {
     for (const status of ["injected", "pending"]) {
       const p = await parked(kind, { mode: "off" });
-      const id = await typed(p, { status, ageMs: 60 * 60_000, claimedAgoMs: 30_000 });
+      const id = await typed(p, { status, ageMs: 2 * 60_000, claimedAgoMs: 1000 });
       expect(await claim(p.w, p.id)).toBeNull();
       expect((await p.w.row(id)).status).toBe(status); // left alone
       await p.w.t.run((ctx: any) => ctx.db.patch(id, { claimed_at: Date.now() - 6 * 60_000 })); // the claim went stale
       expect(await claim(p.w, p.id)).not.toBeNull();
       expect((await p.w.row(id)).status).toBe("cancelled");
     }
+  });
+
+  test("a row that was handed back is not on its way however fresh its claim: taken, and only codecast's own continue is cancelled", async () => {
+    for (const handedBack of [{ delivery_disposition_reason: "terminal is not scriptable" }, { retry_count: 2 }]) {
+      for (const status of ["pending", "injected"]) {
+        const p = await parked(kind, { mode: "off" });
+        const ageMs = 3 * 60_000; // past the ack grace, inside the first-way-in age: only the hand-back says it is not on its way
+        const own = await typed(p, { status, ageMs, claimedAgoMs: 1000 });
+        const byHand = await typed(p, { status, ageMs, claimedAgoMs: 1000, clientId: "web-typed-1" });
+        await p.w.t.run(async (ctx: any) => { for (const id of [own, byHand]) await ctx.db.patch(id, handedBack); });
+        expect(await claim(p.w, p.id)).not.toBeNull();
+        expect((await p.w.row(own)).status).toBe("cancelled");
+        expect((await p.w.row(byHand)).status).toBe(status); // a person's own is untouched
+      }
+    }
+  });
+
+  test("a claim-hold-claim cycle is taken at the first look, and a row claimed again and again holds only while it is young", async () => {
+    const p = await parked(kind, { mode: "off" });
+    const id = await typed(p, { status: "pending", ageMs: 4 * 60_000, claimedAgoMs: 1000 });
+    expect(await claim(p.w, p.id)).toBeNull(); // young and on its first way in
+    for (let look = 0; look < 3; look++) { // the daemon holds it back and claims it again before each look
+      await p.w.t.run((ctx: any) => ctx.db.patch(id, { status: "pending", claimed_at: Date.now() - 1000, delivery_disposition_reason: "terminal is not scriptable" }));
+      if (look === 0) expect(await claim(p.w, p.id)).not.toBeNull();
+    }
+    const old = await parked(kind, { mode: "off" });
+    await typed(old, { status: "injected", ageMs: 30 * 60_000, claimedAgoMs: 1000 }); // the healer re-pended it, the daemon claimed and pasted again
+    expect(await claim(old.w, old.id)).not.toBeNull();
   });
 
   test("a person's own continue is never cancelled, with or without a recovery id on it", async () => {
