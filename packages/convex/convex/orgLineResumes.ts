@@ -10,7 +10,7 @@ import { standsForTask } from "./flowStops";
 import { lineSlotOf, linesRunIn, MAX_STARTS_PER_SWEEP, slotStillFree } from "./orgLine";
 import { lineLoadFor, type LineLoads, type RunPlace } from "./lib/lineLoad";
 import { flowRepository } from "./lib/flowRoute";
-import { readOnce, readOnlyPass } from "./lib/readPass";
+import { readOnce, readOnlyPass } from "./lib/ownDevice";
 import { pathUnderRoot } from "@codecast/shared/contracts";
 
 type Ctx = { db: any };

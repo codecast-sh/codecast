@@ -7,7 +7,7 @@ import { recordedRepoForFolder } from "./checkoutRepository";
 import { flowRepository } from "./flowRoute";
 import { graphOfVersion, versionToPin } from "./runGraph";
 import { findLinePool, flowNeeds as needsOfNodes, ROUND_NEED, seatTakesNoRounds, holdsSlot, poolCap, poolDeviceIds, poolFree, poolWorking, runsWaitingOnAPerson, takeSlot, WORKING_RUN_STATUSES, type LinePool, type LineSlot, type PoolGap } from "./linePlacement";
-import { readOnce } from "./readPass";
+import { readOnce } from "./ownDevice";
 import { poolGapWords } from "./poolGap";
 import { recordsHoldOn } from "./recordsMachine";
 import { checkoutDevice } from "./runMachine";

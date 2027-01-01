@@ -17,7 +17,7 @@ import { atCap } from "@codecast/shared/contracts/orgCapacity";
 import { lineStartsOn } from "@codecast/shared/contracts/roleAutonomy";
 import { utcDay } from "./lib/orgCaps";
 import { flowNeeds, flowRunsAt, WORKING_RUN_STATUSES } from "./lib/linePlacement";
-import { readOnce, readOnlyPass } from "./lib/readPass";
+import { readOnce, readOnlyPass } from "./lib/ownDevice";
 import { barWords, byStartOrder, clearsBar, startValue, type FlowBar } from "./lib/linePriority";
 import { problemSourceOf, workspaceFlows } from "./workflows";
 import { isJudgeProblem } from "@codecast/shared/contracts/judgeReview";

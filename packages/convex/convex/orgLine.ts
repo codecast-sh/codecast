@@ -24,7 +24,7 @@ import { flowsOf, isLineRunSlug, lineRouteFor, liveFlowOn, workspaceFlows } from
 import { seatPlace, seatRunnerStands } from "./lib/seatPlace";
 import { knowsChanges } from "./lib/runChange";
 import { deviceWorking, runsWaitingOnAPerson, slotRuns } from "./lib/linePlacement";
-import { readOnce, readOnlyPass } from "./lib/readPass";
+import { readOnce, readOnlyPass } from "./lib/ownDevice";
 import { askOfFlow, claimSlot, freeSlots, LINE_RUNS_PER_RUNNER, lineLoadFor, loadWorking, ownMachineHold, ownMachineTakes, seatOf, shutWords, type LineLoad, type LineLoads, type RunAsk, type RunPlace } from "./lib/lineLoad";
 import { flowRepository } from "./lib/flowRoute";
 import { allRolesInBoundary, projectLeadRole, resolveRoleRef, userCanAccessRole } from "./lib/orgAccess";
