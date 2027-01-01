@@ -55,6 +55,16 @@ describe("a Codex profile run parked at a usage limit, claimed again", () => {
     s.scheduler.stop();
   });
 
+  it("a frame the server refuses after the resume was recorded fails the firing without naming the thread, so the retry goes on in it", async () => {
+    const f = withThread();
+    const s = setup(f, [parkedProfileTask("task-pr-1")], { reject: true });
+    await s.scheduler.poll();
+    expect(s.failedWith).toEqual([{ taskId: "task-pr-1", thread: undefined }]);
+    expect(s.calls.failed[0].error).toContain("could not be queued");
+    expect(f.starts).toEqual([]);
+    expect(s.scheduler.running.size).toBe(0);
+  });
+
   it("is not ended by the turn that hit the limit: the recovery's word on the old turn is not the run's end", async () => {
     const f = withThread();
     f.recoveredEnds.set("conv-parked", { status: "failed", message: "You've hit your usage limit" });
@@ -224,7 +234,7 @@ describe("a resumed Codex profile run and a daemon restart, at each step", () =>
     after.scheduler.stop();
   });
 
-  it("never withdraws a frame of a resume it adopted, and fails it without the thread when no turn came", async () => {
+  it("withdraws the frame of a resume it adopted that started no turn, and fails it without the thread", async () => {
     const f = withThread();
     const s = setup(f, [parkedProfileTask("task-pr-1", { max_runtime_ms: 3_600_000 })]);
     await s.scheduler.poll();

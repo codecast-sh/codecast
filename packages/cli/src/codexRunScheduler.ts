@@ -127,7 +127,7 @@ export class ProfileRuns {
       this.d.log(`Cannot launch task "${taskId}" under its Codex profile: ${reason}`, "error");
       removeRunFiles(taskId);
       this.stop(taskId);
-      await this.d.sync.failTaskRun(taskId, this.d.daemonId, reason, w?.appServer.threadId);
+      await this.d.sync.failTaskRun(taskId, this.d.daemonId, reason, w && this.namedThread(w));
       this.d.release(taskId);
       return false;
     } finally {
@@ -215,6 +215,13 @@ export class ProfileRuns {
     this.keep(w, { ...w.appServer, ...w.progress.state() });
   }
 
+  /** The thread a failure names, so the server parks the run again or retries it on a new one. A resume that saw no turn of its own
+   *  names none, whether or not its frame could be taken back (it may have landed, or been refused after the run was recorded): the
+   *  parked thread stays on the trigger for the retry, which may put a second frame into it (the thread reads its own history). */
+  private namedThread(w: Watch): string | undefined {
+    return w.appServer.resumed && !w.progress.state().seen ? undefined : w.appServer.threadId;
+  }
+
   private async end(w: Watch, verdict: Exclude<RunVerdict, { kind: "running" }>): Promise<boolean> {
     const { threadId, profile } = w.appServer;
     if (verdict.kind === "complete") {
@@ -224,9 +231,7 @@ export class ProfileRuns {
       if (w.progress.undelivered() && !(await this.withdrawn(w))) return false;
       await this.quiet(w);
       this.d.log(`Task ${w.taskId} run failed: ${verdict.reason}`, "warn");
-      // A resume that saw no turn names no run, whether or not its frame could be taken back (it may have landed): the parked thread
-      // stays on the trigger for the retry, which may put a second frame into it. The thread reads its own history.
-      await this.d.sync.failTaskRun(w.taskId, this.d.daemonId, withoutHomes(verdict.reason, profile), w.appServer.resumed && !w.progress.state().seen ? undefined : threadId);
+      await this.d.sync.failTaskRun(w.taskId, this.d.daemonId, withoutHomes(verdict.reason, profile), this.namedThread(w));
     }
     this.stop(w.taskId);
     return true;

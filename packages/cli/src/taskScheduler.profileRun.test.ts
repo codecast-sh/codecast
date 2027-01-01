@@ -500,6 +500,7 @@ describe("a Codex profile run that cannot start", () => {
     await s.scheduler.poll();
     expect(s.calls.failed[0].error).toContain("could not be queued");
     expect(isPinFailure(s.calls.failed[0].error)).toBe(true);
+    expect(s.failedWith[0].thread).toBeDefined(); // a first run names its thread: only a resume leaves its thread for the retry
     expect(s.scheduler.running.size).toBe(0);
     expect(f.events.listenerCount("turnStarted")).toBe(0);
   });
