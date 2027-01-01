@@ -46,7 +46,7 @@ import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRev
 import { parkedConversation, parkedRunLook, releaseReplacedRun, continuedByOther, runAgentStopped, runIsLimitParked, RUN_WENT_ON_WITHOUT_REPORT, firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, DEFAULT_MAX_RUNTIME_MS, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
 import { assertMayRewrite, claimView, CREATE_PIN_ARGS, DAEMON_SAYS_ARGS, dueFor, failureForArmingSession, copiedWithPins, PIN_ARGS, PIN_AND_AGENT_KEYS, PIN_FIELDS, pinPatchOf, pinSnapshotOf, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor, type PinArgs } from "./lib/agentTaskPins";
-import { accessibleConversationId, deleteTaskRow, firingRunConversation, lostFiringFields, offCadence } from "./lib/agentTaskRows";
+import { accessibleConversationId, deleteTaskRow, firingRunConversation, lostFiringFields, NO_PARK, offCadence } from "./lib/agentTaskRows";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
 export { isUnansweredClaimRetry } from "./lib/roleRouteUp";
 
@@ -167,7 +167,7 @@ export async function applyRunNow(ctx: TaskCtx, task: Doc<"agent_tasks">, focus?
 
 export async function applyCancel(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   // One a stop had already taken loses that mark, so bringing the session back leaves it cancelled.
-  await patchTask(ctx, task, { status: "completed", canceled_on_kill_at: undefined, canceled_on_kill_from: undefined });
+  await patchTask(ctx, task, { status: "completed", canceled_on_kill_at: undefined, canceled_on_kill_from: undefined, ...NO_PARK });
   return true;
 }
 
@@ -1353,7 +1353,7 @@ export const failTaskRun = mutation({
 
     const task = await ctx.db.get(args.task_id);
     if (!task || task.user_id !== auth.userId) return false;
-    if (task.lease_holder !== args.daemon_id) return false;
+    if (task.status !== "running" || task.lease_holder !== args.daemon_id) return false; // a stopped trigger is no firing: its late failure parks and retries nothing
     if (args.firing_generation !== undefined && args.firing_generation !== task.firing_generation) return false;
     // One whose message is already in the session has run, whatever its sender heard.
     if (await completeAcceptedInject(ctx, task, Date.now())) return true;

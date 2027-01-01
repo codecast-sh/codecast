@@ -286,6 +286,11 @@ export function runPinsOf(
   return patch;
 }
 
+/** What a firing's end takes from the row: the parked thread and the block's mark. A stop ends the firing too, wherever it
+ *  lands, or a firing that comes after it would put its frame into the run the person stopped. A pause does not end one (the run's
+ *  thread may go on, and the next claim looks at it before it sends anything). */
+export const NO_PARK = { parked_run_session_uuid: undefined, parked_run_at: undefined };
+
 /** What a trigger edit does to a run parked at a limit, and the one rule for it: the owner's change wins. An edit of the
  *  agent, account, profile or definition (and, for a Codex profile run, its model) drops the parked session and the block's mark (also when only the mark is left; the patch says so, in every path that edits them), and
  *  a claim whose trigger moved some other way (the definition's own client) drops it in parkedRunKept. */
@@ -399,7 +404,7 @@ export async function cancelTasksBoundToConversation(
 ): Promise<number> {
   const tasks = (await liveTasksOf(ctx, conversationId)).filter((task) => String(task.user_id) === String(userId));
   // A restore re-arms exactly what this kill stopped, not naturally finished work.
-  await patchTasks(ctx, tasks.map((task) => ({ task, patch: { status: "completed", canceled_on_kill_at: Date.now(), canceled_on_kill_from: task.status } })));
+  await patchTasks(ctx, tasks.map((task) => ({ task, patch: { status: "completed", canceled_on_kill_at: Date.now(), canceled_on_kill_from: task.status, ...(task.status === "running" ? NO_PARK : {}) } })));
   return tasks.length;
 }
 
@@ -487,7 +492,7 @@ export async function cancelTasksOriginatingFrom(ctx: TaskCtx, conversationId: I
     .withIndex("by_origin_status", (q: any) => q.eq("originating_conversation_id", conversationId).eq("status", "completed"))
     .collect()).filter((task: any) => task.canceled_on_kill_at !== undefined);
   const tasks = [...await liveTasksOf(ctx, conversationId), ...taken].filter((task) => !only || only(task));
-  await patchTasks(ctx, tasks.map((task) => ({ task, patch: { status: "cancelled", canceled_on_kill_at: undefined, canceled_on_kill_from: undefined, updated_at: now } })));
+  await patchTasks(ctx, tasks.map((task) => ({ task, patch: { status: "cancelled", canceled_on_kill_at: undefined, canceled_on_kill_from: undefined, updated_at: now, ...NO_PARK } })));
   return tasks.length;
 }
 

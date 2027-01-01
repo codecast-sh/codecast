@@ -5,6 +5,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api } from "./_generated/api";
 import { pinsForViewer } from "./lib/agentTaskPins";
 import { T0, TOKEN } from "./pinWorld.testkit";
+import { applyReactivate, cancelTasksBoundToConversation, reactivateTasksCanceledOnKill, cancelTasksOriginatingFrom } from "./lib/agentTaskRows";
 import { internal } from "./_generated/api";
 import { THREAD, claim, parked, recover, resetClock, sends, wentOn } from "./agentTasks.parkedOwner.testkit";
 
@@ -234,5 +235,101 @@ describe("account recovery and the parked Codex profile run", () => {
     await recover(w);
     expect(await sends(w)).toEqual([]);
     expect(await claim(w, id, resumes)).toMatchObject({ parked_run_session_uuid: THREAD });
+  });
+});
+
+describe("a stop ends the firing of a Codex profile run, and takes its park", () => {
+  const recurring = { codex_profile: "work", schedule_type: "recurring", interval_ms: 3_600_000 };
+  /** Claimed, alive (the beat leaves the thread on the row), and its turn stopped. */
+  const midRun = async () => {
+    const p = await parked("codex", { mode: "off", conv: { codex_profile: "work" }, task: recurring });
+    await claim(p.w, p.id, resumes);
+    await beat(p.w, p.id);
+    expect((await p.w.row(p.id)).parked_run_session_uuid).toBe(THREAD);
+    await wentOn(p, "stopped", Date.now() + 5000, "ownPlain");
+    return p;
+  };
+  const due = (p: any) => p.w.t.run((ctx: any) => ctx.db.patch(p.id, { run_at: Date.now() - 1 }));
+  const parkOf = async (p: any) => { const r = await p.w.row(p.id); return [r.parked_run_session_uuid, r.parked_run_at]; };
+
+  test("a cancel in the middle of the run, then reactivate: the next firing starts new and is sent no frame into the stopped thread", async () => {
+    const p = await midRun();
+    await p.w.t.mutation(api.agentTasks.cancelTask, { api_token: TOKEN, task_id: p.id });
+    expect(await parkOf(p)).toEqual([undefined, undefined]);
+    await p.w.t.run(async (ctx: any) => applyReactivate(ctx, await ctx.db.get(p.id)));
+    await due(p);
+    const claimed = await claim(p.w, p.id, resumes);
+    expect(claimed).not.toBeNull();
+    expect(claimed.parked_run_session_uuid).toBeUndefined();
+    expect(claimed.parked_run_refusal).toBeUndefined();
+  });
+
+  test("the same with Run now in place of reactivate", async () => {
+    const p = await midRun();
+    await p.w.t.mutation(api.agentTasks.cancelTask, { api_token: TOKEN, task_id: p.id });
+    expect(await p.w.t.mutation(api.agentTasks.runTaskNow, { api_token: TOKEN, task_id: p.id })).toBe(true);
+    const claimed = await claim(p.w, p.id, resumes);
+    expect(claimed).not.toBeNull();
+    expect(claimed.parked_run_session_uuid).toBeUndefined();
+  });
+
+  test("a cancel while the run waits at its limit takes the park too, whatever the status was", async () => {
+    const p = await parked("codex", { mode: "off", conv: { codex_profile: "work" }, task: recurring });
+    expect(await parkOf(p)).not.toEqual([undefined, undefined]);
+    await p.w.t.mutation(api.agentTasks.cancelTask, { api_token: TOKEN, task_id: p.id });
+    expect(await parkOf(p)).toEqual([undefined, undefined]);
+  });
+
+  test("a failure reported after the stop does not bring the park or the firing back", async () => {
+    const p = await midRun();
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.conv, { pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: Date.now() }));
+    await p.w.t.mutation(api.agentTasks.cancelTask, { api_token: TOKEN, task_id: p.id });
+    expect(await fail(p.w, p.id, "You've hit your usage limit", THREAD)).toBe(false);
+    expect(await p.w.row(p.id)).toMatchObject({ status: "completed" });
+    expect(await parkOf(p)).toEqual([undefined, undefined]);
+  });
+
+  describe("the kill of the session a trigger is bound to, and its undo", () => {
+    const bound = (p: any) => p.w.t.run((ctx: any) => ctx.db.patch(p.id, { originating_conversation_id: p.owner }));
+    const kill = (p: any) => p.w.t.run((ctx: any) => cancelTasksBoundToConversation(ctx, p.w.ids.user, p.owner));
+    const undo = (p: any) => p.w.t.run((ctx: any) => reactivateTasksCanceledOnKill(ctx, p.w.ids.user, p.owner));
+
+    test("a run in the middle of its firing loses the park at the kill, and the undo starts it new", async () => {
+      const p = await midRun();
+      await bound(p);
+      expect(await kill(p)).toBe(1);
+      expect(await p.w.row(p.id)).toMatchObject({ status: "completed", canceled_on_kill_from: "running" });
+      expect(await parkOf(p)).toEqual([undefined, undefined]);
+      expect(await undo(p)).toBe(1);
+      await due(p);
+      expect((await claim(p.w, p.id, resumes)).parked_run_session_uuid).toBeUndefined();
+    });
+
+    test("a run that waits at its limit keeps the park through the kill, because the undo reverses exactly that kill", async () => {
+      const p = await parked("codex", { mode: "off", conv: { codex_profile: "work" }, task: recurring });
+      await bound(p);
+      expect(await kill(p)).toBe(1);
+      expect(await p.w.row(p.id)).toMatchObject({ status: "completed", canceled_on_kill_from: "scheduled", parked_run_session_uuid: THREAD });
+      expect(await undo(p)).toBe(1);
+      await due(p);
+      expect(await claim(p.w, p.id, resumes)).toMatchObject({ parked_run_session_uuid: THREAD });
+    });
+
+    test("a retired seat's routines are cancelled with the park taken", async () => {
+      const p = await parked("codex", { mode: "off", conv: { codex_profile: "work" }, task: recurring });
+      await bound(p);
+      await p.w.t.run((ctx: any) => cancelTasksOriginatingFrom(ctx, p.owner));
+      expect(await p.w.row(p.id)).toMatchObject({ status: "cancelled" });
+      expect(await parkOf(p)).toEqual([undefined, undefined]);
+    });
+  });
+
+  test("a pause in the middle of the run is no end: the thread stays, and the next firing looks at it before it sends anything", async () => {
+    const p = await midRun();
+    await p.w.t.mutation(api.agentTasks.pauseTask, { api_token: TOKEN, task_id: p.id });
+    expect(await p.w.row(p.id)).toMatchObject({ status: "paused", parked_run_session_uuid: THREAD });
+    await p.w.t.mutation(api.agentTasks.resumeTask, { api_token: TOKEN, task_id: p.id });
+    await due(p);
+    expect(await claim(p.w, p.id, resumes)).toMatchObject({ parked_run_session_uuid: THREAD, parked_run_conversation_id: String(p.conv) });
   });
 });
