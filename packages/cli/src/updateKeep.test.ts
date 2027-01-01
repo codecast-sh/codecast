@@ -118,8 +118,8 @@ describe("the program file an update replaces", () => {
   it("takes the older kept ones with it, packed or not, and nothing else", async () => {
     hold(HELD);
     for (const v of ["1.1.914", "1.2.1", "1.2.1-2", "1.2.2.gz"]) install(v, `${exe}.backup-v${v}`);
-    // One from before updates kept anything, an unfinished copy, a copy somebody named, another program's, a folder and a link.
-    const others = ["codecast.backup-v1.1.739", "codecast.backup-v1.2.1.gz.part", "codecast.backup-v1.2.1-mine", "codecast.backup-old", "other.backup-v1.2.1"];
+    // One from before updates kept anything, the one that was never published, an unfinished copy, a copy somebody named, another program's, a folder and a link.
+    const others = ["codecast.backup-v1.1.739", "codecast.backup-v1.1.929.gz", "codecast.backup-v1.2.1.gz.part", "codecast.backup-v1.2.1-mine", "codecast.backup-old", "other.backup-v1.2.1"];
     for (const name of others) install("0", join(bin, name));
     mkdirSync(`${exe}.backup-v1.2.0`);
     symlinkSync(exe, `${exe}.backup-v1.1.999`);

@@ -76,10 +76,12 @@ export function compressKept(file: string, free: (file: string) => number = free
 
 /** The first version whose updates keep the program they replace. One from before it stays: a held machine's records were made with it. */
 const FIRST_KEPT = "1.1.914";
+/** Has no published file to download again (looked up Jan 1, 2027), so a kept copy stays. */
+const NOT_PUBLISHED = new Set(["1.1.929"]);
 
 /**
  * Deletes the programs earlier updates of `binary` kept, all but `newest`, and returns the versions that went. Every one
- * is a published release and can be downloaded again. Only a plain file with the exact name an update gives counts.
+ * that goes is a published release and can be downloaded again. Only a plain file with the exact name an update gives counts.
  */
 export function dropOlderKept(binary: string, newest: string): string[] {
   const dir = path.dirname(binary);
@@ -88,7 +90,7 @@ export function dropOlderKept(binary: string, newest: string): string[] {
   for (const name of nodeFs.readdirSync(dir)) {
     const version = name.startsWith(start) ? /^(\d+\.\d+\.\d+)(-\d+)?(\.gz)?$/.exec(name.slice(start.length))?.[1] : undefined;
     const file = path.join(dir, name);
-    if (!version || file === newest || compareVersions(version, FIRST_KEPT) < 0 || !nodeFs.lstatSync(file).isFile()) continue;
+    if (!version || file === newest || compareVersions(version, FIRST_KEPT) < 0 || NOT_PUBLISHED.has(version) || !nodeFs.lstatSync(file).isFile()) continue;
     nodeFs.unlinkSync(file);
     gone.push(version);
   }
