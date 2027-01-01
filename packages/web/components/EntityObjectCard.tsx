@@ -1,3 +1,4 @@
+import { PausedRunDot } from "./PausedRunDot";
 import React, { useCallback, useId, useRef, useState } from "react";
 import { PriorityCard } from "./priorities/PriorityRef";
 import { CarriedChange } from "./changes/CarriedChange";
@@ -178,7 +179,7 @@ export function CardMetaLine({ type, entity }: { type: EntityType; entity: any }
     const failing = entity.last_run_failed || entity.last_run_needs_attention;
     const color = entity.status === "paused" ? "text-sol-yellow" : failing ? "text-sol-red" : "text-sol-orange";
     push(<span className={`whitespace-nowrap font-medium ${color}`}>{describeTaskCadence(entity)}</span>, "cadence");
-    push(<span className="whitespace-nowrap">{stoppedByCloseText(entity) ?? taskStateLabel(entity, Date.now())}</span>, "state");
+    push(<span className="inline-flex items-center gap-1 whitespace-nowrap"><PausedRunDot task={entity} />{stoppedByCloseText(entity) ?? taskStateLabel(entity, Date.now())}</span>, "state");
   } else if (type === "pr") {
     const state = PR_STATE_META[prStateKey(entity)];
     push(<span className="whitespace-nowrap font-medium" style={{ color: accentVar(state.accent) }}>{state.label}</span>, "state");

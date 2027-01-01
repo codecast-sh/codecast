@@ -30,6 +30,7 @@ import { ShortcutTooltip } from "../../../components/KeyboardShortcutsHelp";
 import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { useInboxStore } from "../../../store/inboxStore";
+import { PausedRunDot } from "../../../components/PausedRunDot";
 import { useTriggers, useSyncTriggerHistory } from "../../../hooks/useSyncTriggers";
 import { TriggerRunList, useTriggerRuns } from "../../../components/TriggerRunHistory";
 import { TriggerPromptView } from "../../../components/TriggerPromptView";
@@ -43,7 +44,7 @@ import {
   taskStateLabel,
   triggerEventLabel,
 } from "../../../components/triggerCadence";
-import { ARMED_STATUSES, isTriggerTerminal, taskDisplayTitle, type TaskRow } from "../../../components/triggerTasks";
+import { ARMED_STATUSES, isTriggerTerminal, runNowOffered, taskDisplayTitle, type TaskRow } from "../../../components/triggerTasks";
 import { isTriggerEditable } from "../../../lib/triggerEditable";
 import { SwitchReview } from "../../../components/consequential/ConsequentialSwitch";
 import { useRunCost } from "../../../components/consequential/useRunCost";
@@ -96,7 +97,7 @@ function StatusChip({ task, now }: { task: TaskRow; now: number }) {
     case "paused":
       return (
         <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-sol-border bg-sol-bg-alt/60 text-sol-text-dim text-meta font-medium ${modernPill({ tone: "neutral" })}`}>
-          <Pause className="w-3 h-3" /> paused
+          <PausedRunDot task={task} className="w-1.5 h-1.5 rounded-full bg-sol-green animate-pulse" /><Pause className="w-3 h-3" /> paused
         </span>
       );
     case "failed":
@@ -387,7 +388,7 @@ export default function TriggerDetailPage() {
               <div className="mt-4 flex items-center gap-1.5 flex-wrap">
                 {isArmed && (
                   <>
-                    <ShortcutTooltip label="Runs within a minute, without shifting the regular cadence">
+                    {runNowOffered(t) && <ShortcutTooltip label="Runs within a minute, without shifting the regular cadence">
                       <button
                         onClick={() => setReviewing("runNow")}
                         aria-haspopup="dialog"
@@ -395,7 +396,7 @@ export default function TriggerDetailPage() {
                       >
                         <Play className="w-3.5 h-3.5" /> Run now
                       </button>
-                    </ShortcutTooltip>
+                    </ShortcutTooltip>}
                     {t.status === "paused" ? (
                       <ShortcutTooltip label="Re-arm the trigger — fires resume from now">
                         <button
@@ -562,7 +563,7 @@ export default function TriggerDetailPage() {
                 ) : t.status === "running" ? (
                   <span className="text-sol-green">running now</span>
                 ) : t.status === "paused" ? (
-                  "paused"
+                  <span className="inline-flex items-center gap-1.5"><PausedRunDot task={t} className="w-1.5 h-1.5 rounded-full bg-sol-green animate-pulse" />paused</span>
                 ) : eventLabel ? (
                   `on ${eventLabel}`
                 ) : (

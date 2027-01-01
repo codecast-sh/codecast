@@ -24,6 +24,10 @@ import type { WallCadence } from "@platform/assistant/cadence";
 
 export const ARMED_STATUSES = new Set(["scheduled", "running", "paused"]);
 
+/** Whether Run now is offered on a trigger: not while it is running, where a press would start a second run beside the first (the
+ *  web's rows hide it). A paused trigger whose run goes on is still a paused one: Run now puts it back to running and starts nothing. */
+export const runNowOffered = (task: { status: string }): boolean => task.status !== "running";
+
 /** A trigger that has finished: it ran out (completed) or gave up (failed). */
 export function isTriggerTerminal(status: string): boolean {
   return status === "completed" || status === "failed";

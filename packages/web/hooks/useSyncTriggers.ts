@@ -239,9 +239,10 @@ export function useSyncTriggerHistory() {
 }
 
 // The fields trigger surfaces render; a change to anything else on the row
-// (lease stamps, retry counters) doesn't wake them.
+// (lease expiry, retry counters) doesn't wake them. Whether a paused row HOLDS a lease is in it (a run goes on, or was handed
+// back), its expiry is not: a beat changes nothing here, and usePausedRunGoing reads the expiry from the store.
 export const triggerSig = (t: any) =>
-  `${t.status}|${t.canceled_on_kill_at ?? 0}|${t.run_at ?? 0}|${t.last_run_at ?? 0}|${t.run_count ?? 0}|${t.display_title ?? t.title}|${t.display_summary ?? ""}|${t.last_run_needs_attention ? 1 : 0}|${t.last_run_failed ? 1 : 0}|${t.last_run_summary ?? ""}|${t.last_run_conversation_id ?? ""}|${t.schedule_type}|${t.interval_ms ?? 0}|${t.mode}|${t.prompt}|${t.precheck ?? ""}|${t.watch ? 1 : 0}|${t.watch_alert_id ?? ""}|${t.last_precheck_skip_at ?? 0}|${t.last_precheck_skip_reason ?? ""}|${t.last_run_source ?? ""}|${t.requested_run_source ?? ""}|${t.requested_run_focus ?? ""}|${t.agent_type ?? ""}|${t.cc_account ?? ""}|${t.claude_profile ?? ""}|${t.codex_profile ?? ""}|${t.opencode_profile ?? ""}|${t.pinned ? 1 : 0}|${t.agent_definition ?? ""}|${t.project_path ?? ""}`;
+  `${t.status}|${t.canceled_on_kill_at ?? 0}|${t.run_at ?? 0}|${t.last_run_at ?? 0}|${t.run_count ?? 0}|${t.display_title ?? t.title}|${t.display_summary ?? ""}|${t.last_run_needs_attention ? 1 : 0}|${t.last_run_failed ? 1 : 0}|${t.last_run_summary ?? ""}|${t.last_run_conversation_id ?? ""}|${t.schedule_type}|${t.interval_ms ?? 0}|${t.mode}|${t.prompt}|${t.precheck ?? ""}|${t.watch ? 1 : 0}|${t.watch_alert_id ?? ""}|${t.last_precheck_skip_at ?? 0}|${t.last_precheck_skip_reason ?? ""}|${t.last_run_source ?? ""}|${t.requested_run_source ?? ""}|${t.requested_run_focus ?? ""}|${t.agent_type ?? ""}|${t.cc_account ?? ""}|${t.claude_profile ?? ""}|${t.codex_profile ?? ""}|${t.opencode_profile ?? ""}|${t.status === "paused" && t.lease_holder ? 1 : 0}|${t.pinned ? 1 : 0}|${t.agent_definition ?? ""}|${t.project_path ?? ""}`;
 const newestFirst = (a: any, b: any) => (b.created_at ?? 0) - (a.created_at ?? 0);
 
 // Which conversations the viewer sees carry an armed trigger their own roster

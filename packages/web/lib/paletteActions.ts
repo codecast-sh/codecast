@@ -9,6 +9,7 @@ import { canMoveSessionToMachine, sessionMoveVerbs } from "./sessionControl";
 import { sessionVerbAccess } from "./sessionVerbAccess";
 import { isSessionKilled, isSessionSetAside } from "./sessionRetirement";
 import { isTriggerEditable } from "./triggerEditable";
+import { runNowOffered } from "../components/triggerTasks";
 import { entityRoute, isOrgObjectKind, objectHref, personRefOf } from "./entityLinks";
 
 /** The entities a route or a collection names (paletteTarget). */
@@ -196,7 +197,7 @@ export function paletteActions(type: PaletteTargetType | null, targets: any[], u
   const armed = ["scheduled", "paused", "running"].includes(target.status);
   return [
     ...(armed ? [
-      row("trigger_runNow", "Run trigger now", Play, "r"),
+      ...(runNowOffered(target) ? [row("trigger_runNow", "Run trigger now", Play, "r")] : []),
       target.status === "paused" ? row("trigger_resume", "Resume trigger", Play, "p") : row("trigger_pause", "Pause trigger", Square, "p"),
       row("trigger_cancel", "Cancel trigger…", Trash2, "x"),
     ] : [row("trigger_reactivate", "Reactivate trigger", RefreshCw, "r")]),

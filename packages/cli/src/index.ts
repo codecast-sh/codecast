@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import "./bunIsolation.js";
+import { triggerHasStatus, triggerStatusWords } from "./triggerStatus";
 import { LOGIN_PATH_FILENAME, recordLoginShellPath, withLoginShellPath } from "./loginShellPath.js";
 import { DEFAULT_WEB_URL, readLocalConfig, signInUrls } from "./config/readLocalConfig.js";
 import { pickFields } from "./jsonFields.js";
@@ -16459,7 +16460,8 @@ trigger
           ...(options.neverRan ? { never_ran: true } : {}),
         };
       }
-      if (options.status) body.status = options.status;
+      // A paused trigger whose run is still going answers --status running too, and only the armed list holds it (triggerStatus.ts).
+      if (options.status && options.status !== "running") body.status = options.status;
       if (options.project) body.project_id = await resolveProjectId(options.project);
       body.include_finished = !!options.all; // always sent: the server reads its absence as a CLI from before the flag
 
@@ -16485,6 +16487,7 @@ trigger
       const query = typeof options.query === "string" ? options.query.toLowerCase() : "";
       const filtered = tasks
         .filter((t: any) => options.stopped ? triggerStoppedByClose(t) : options.all || options.status || !["completed", "failed", "cancelled"].includes(t.status))
+        .filter((t: any) => !options.status || options.stopped || triggerHasStatus(t, options.status))
         .filter((t: any) => !query || [t.title, t.display_title, t.prompt].some((v) => typeof v === "string" && v.toLowerCase().includes(query)));
 
       const { lsReportLine, showTriggerJson } = await import("./triggerShowReport.js");
@@ -16494,7 +16497,7 @@ trigger
       }
 
       if (filtered.length === 0) {
-        console.log(fmt.muted(query ? `No trigger matches "${options.query}"${options.all ? "" : "; --all includes finished ones"}.` : "No armed triggers. --all includes finished ones."));
+        console.log(fmt.muted(query ? `No trigger matches "${options.query}"${options.all ? "" : "; --all includes finished ones"}.` : options.status ? `No ${options.status} triggers.` : "No armed triggers. --all includes finished ones."));
         return;
       }
 
@@ -16506,11 +16509,13 @@ trigger
         failed: c.red,
       };
 
+      // "paused, running" is wider than any other status word, so the column grows for it and the rows still line up.
+      const statusWidth = Math.max(10, ...filtered.map((t: any) => triggerStatusWords(t).length));
       for (const t of filtered) {
         const shortId = t.short_id || t._id.slice(-8);
         const stopped = triggerStoppedText(t);
         const color = stopped ? c.yellow : statusColorMap[t.status] || "";
-        const statusStr = `${color}${(stopped ? "stopped" : t.status).padEnd(10)}${c.reset}`;
+        const statusStr = `${color}${(stopped ? "stopped" : triggerStatusWords(t)).padEnd(statusWidth)}${c.reset}`;
         // Prefer the haiku-distilled name (display_title, generated
         // server-side): the stored title is usually prompt.slice(0,60).
         console.log(`  ${c.cyan}${shortId.padEnd(8)}${c.reset}  ${statusStr}  ${t.display_title?.trim() || t.title}  ${fmt.muted(stopped ? `${stopped}, ${triggerStoppedDetail(t)}` : triggerScheduleText(t))}  ${fmt.muted(stopped && t.originating_conversation_id ? String(t.originating_conversation_id).slice(0, 7) : await triggerRunsIn(t))}`);
@@ -16552,7 +16557,7 @@ trigger
     }
     const shortId = t.short_id || t._id.slice(-8);
     const schedule = triggerScheduleText(t) || (t.schedule_type === "once" ? "once" : t.schedule_type);
-    console.log(`${c.cyan}${shortId}${c.reset}  ${triggerStoppedText(t) ?? t.status}  ${c.bold}${t.display_title?.trim() || t.title}${c.reset}`);
+    console.log(`${c.cyan}${shortId}${c.reset}  ${triggerStoppedText(t) ?? triggerStatusWords(t)}  ${c.bold}${t.display_title?.trim() || t.title}${c.reset}`);
     console.log(`  ${fmt.muted("when")}      ${schedule}${triggerStoppedByClose(t) ? `${schedule ? ", " : ""}${triggerStoppedDetail(t)}` : ""}`);
     if (triggerStoppedByClose(t)) console.log(`  ${fmt.muted("arm it")}    cast trigger resume ${shortId}`);
     const runs = t.originating_conversation_id

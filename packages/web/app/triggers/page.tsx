@@ -28,6 +28,7 @@ import { TriggerRowItem, TriggerHomeHeader } from "../../components/TriggerRow";
 import { HorizonRail } from "../../components/triggers/HorizonRail";
 import { EMPTY_FILTERS, filtersActive, matchesFilters, type Filters } from "./triggerFilters";
 import { useAgentDefinitions } from "../../hooks/useSyncAgentDefinitions";
+import { usePausedRunsGoing } from "../../hooks/usePausedRunGoing";
 import { useTriggers, fetchTriggerRuns, isHistoryCut, useSyncTriggerHistory } from "../../hooks/useSyncTriggers";
 import { openRunInStore } from "../../components/TriggerRunHistory";
 import { SelectBox } from "../../components/ui/select-box";
@@ -1084,7 +1085,9 @@ function TriggersContent() {
   }, [filtered]);
 
   const more = useMemo(() => (isHistoryCut(tasks ?? []) ? "+" : ""), [tasks]);
-  const stats = useMemo(() => computeStats(tasks ?? [], now), [tasks, now]);
+  // "Running now" also counts a paused trigger whose run is still going: its row wears the running dot beside the paused look.
+  const pausedRunning = usePausedRunsGoing(tasks ?? []);
+  const stats = useMemo(() => { const s = computeStats(tasks ?? [], now); return { ...s, running: s.running + pausedRunning }; }, [tasks, now, pausedRunning]);
   const failingActive = useMemo(
     () => (tasks ?? []).filter((t) => (t.status === "scheduled" || t.status === "running") && isTriggerFailing(t)),
     [tasks]

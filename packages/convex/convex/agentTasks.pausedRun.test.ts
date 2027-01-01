@@ -1,7 +1,9 @@
 // A pause stops new firings, not the run under way: the lease on a paused row is that run's (firingUnderWay). Its daemon keeps
 // beating and watches the run to its end, the run's report is taken as any report is, and only the pause survives it where there is
 // something left to pause. Resuming while the run goes on puts the row back as running, with the firing as it is.
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
+import { pausedRunGoing } from "@codecast/shared/contracts/triggerAgent";
+import { webListChanged } from "./triggerFeed";
 import { api, internal } from "./_generated/api";
 import { TOKEN, T0, H } from "./pinWorld.testkit";
 import { THREAD, claim, parked, resetClock, running } from "./agentTasks.parkedOwner.testkit";
@@ -629,5 +631,59 @@ describe("activating a paused routine whose run goes on", () => {
     const row = await p.w.row(p.id);
     expect(row.status).toBe("scheduled");
     expect(row.run_at).toBeGreaterThan(Date.now() + H - 60_000);
+  });
+});
+
+describe("the mark a paused trigger's run wears in the apps", () => {
+  const MIN = 60_000;
+  /** What the web's changes feed sends this account past the cursor, read as the browser's store would. */
+  const feed = (p: P, since: number) => p.w.t.run((ctx: any) => (webListChanged as any)._handler({ db: ctx.db, auth: { getUserIdentity: async () => ({ subject: `${p.w.ids.user}|session` }) } }, { since }));
+  const sent = async (p: P, since: number) => (await feed(p, since)).rows.find((r: any) => String(r._id) === String(p.id));
+  const at = (ms: number) => setSystemTime(new Date(ms));
+
+  test("a beat more than five minutes after the pause reaches the feed with its fresh lease, and the row still reads as going", async () => {
+    const p = await pausedBy(await underWay(), "person", 0);
+    const pausedAt = Date.now();
+    for (let i = 1; i <= 6; i++) {
+      at(pausedAt + i * MIN);
+      expect(await beat(p)).toBe(true);
+    }
+    const now = pausedAt + 6 * MIN;
+    const row = await sent(p, pausedAt + 5 * MIN); // the cursor a window holds: past the pause and the claim
+    expect(row).toBeDefined(); // red without the paused beat's touched_at: the feed would hold the lease as it was at the pause
+    expect(row.lease_expires_at).toBeGreaterThan(now + MIN);
+    expect(pausedRunGoing(row, now)).toBe(true);
+  });
+
+  test("the run's end takes the mark at once, with the row in the feed", async () => {
+    const p = await pausedBy(await underWay(), "person", 2);
+    const before = Date.now();
+    at(before + MIN);
+    expect(await complete(p, { daemon_id: "d1" })).toBe(true);
+    const row = await sent(p, before);
+    expect(row).toMatchObject({ status: "paused" });
+    expect(row.lease_holder).toBeUndefined();
+    expect(pausedRunGoing(row, Date.now())).toBe(false);
+  });
+
+  test("a daemon that died takes it when the lease lapses, by the clock, with nothing written", async () => {
+    const p = await pausedBy(await underWay(), "person", 0);
+    const pausedAt = Date.now();
+    at(pausedAt + MIN);
+    expect(await beat(p)).toBe(true);
+    const last = await p.w.row(p.id);
+    expect(pausedRunGoing(last, pausedAt + 2 * MIN)).toBe(true);
+    at(pausedAt + 20 * MIN);
+    const after = await p.w.row(p.id);
+    expect(after).toEqual(last); // no server write: reclaim looks at no paused row
+    expect(pausedRunGoing(after, Date.now())).toBe(false);
+    expect(after.lease_holder).toBe("d1"); // still the firing's (resume and the reports ask firingUnderWay), only nobody's drive
+  });
+
+  test("a row that is not paused, or that holds no lease, is never the mark", async () => {
+    const p = await pausedBy(await underWay(), "person", 0);
+    const row = await p.w.row(p.id);
+    expect(pausedRunGoing({ ...row, status: "running" }, Date.now())).toBe(false);
+    expect(pausedRunGoing({ ...row, lease_holder: undefined }, Date.now())).toBe(false);
   });
 });

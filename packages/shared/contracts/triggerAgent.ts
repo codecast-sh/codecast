@@ -280,6 +280,10 @@ export const firingUnderWay = (task: { status: string; lease_holder?: string | n
  *  beats, the reports, a cancel and a kill ask; this is what the readers that would otherwise wait on a dead daemon's run ask. */
 export const firingDriven = (task: { status: string; lease_holder?: string | null; lease_expires_at?: number | null }, now: number): boolean => task.status === "running" || (firingUnderWay(task) && (task.lease_expires_at ?? 0) > now);
 
+/** A paused trigger whose run is still being driven: what every screen asks to draw the running mark beside the paused one. It is
+ *  `firingDriven` on a paused row and nothing else, so a dead machine's old lease never reads as a run. */
+export const pausedRunGoing = (task: { status: string; lease_holder?: string | null; lease_expires_at?: number | null }, now: number): boolean => task.status === "paused" && firingDriven(task, now);
+
 /** The sentence a pin the machine cannot honor fails a run with. */
 export const PIN_NEVER_FALLS_BACK = "The run was not started on another account: a pin is a choice about who pays";
 
