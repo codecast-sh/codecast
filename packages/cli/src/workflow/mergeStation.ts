@@ -83,7 +83,7 @@ import { readGate } from "./landingCi";
 import type { CheckCi } from "./checkCi";
 import { fetchFailed } from "./fetchVisits.js";
 import { judgeInLine, type Train } from "./trainCi";
-import { dropEarly, earlyRed, earlyRun } from "./earlyCi";
+import { asAsked, dropEarly, earlyRed, earlyRun } from "./earlyCi";
 import { noteCommand } from "./runNoteCmd";
 import { LANDING_HOLDER, RUN_TRAILER, batchPass, batchWithdrawn, nameTop, runName, testedWaits, waitingLanding, withRunTrailer, type LineOutcome, type OwnCi, type ShipPassBatch, type StackedMate } from "./landBatch";
 
@@ -513,7 +513,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         const marked = withRunTrailer(exec, at, args.runId);
         if ("failed" in marked) return await fail(2, `the ${RUN_TRAILER} trailer could not be put on ${short(tip)}: ${marked.failed}`);
         if (marked.sha !== tip) unmarked = tip;
-        tip = marked.sha;
+        tip = asAsked({ exec, at, early: asked, onto, tip: marked.sha });
       }
       const files = lines(git(at, "diff", "--name-only", "--no-renames", onto, tip).stdout);
 

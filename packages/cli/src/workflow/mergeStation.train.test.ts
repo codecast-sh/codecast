@@ -289,6 +289,43 @@ describe("cast ship land tested while it waits in line", () => {
     } finally { s.done(); }
   }, T);
 
+  test("asked beside the review, rebased since with only its commit time new: it lands on that run, still going, with no other", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      let landing = false, shows = 0;
+      const w = whileInLine(s, () => { landing = true; return held(); }, () => (landing && ++shows > 6 ? "success" : "running"));
+      const tip = await early(s, w, head);
+      s.git(s.work, "checkout", "-q", "change");
+      const made = defaultExec("git", ["commit", "-q", "--amend", "--no-edit"], s.work, { GIT_COMMITTER_DATE: "2030-01-01T00:00:00Z" });
+      expect(made.status).toBe(0);
+      const rebased = s.git(s.work, "rev-parse", "HEAD");
+      expect(rebased).not.toBe(head);
+      s.git(s.work, "push", "-q", "--force", "origin", "change");
+      s.git(s.work, "checkout", "-q", "main");
+      const r = await s.land(rebased, w.args);
+      expect([r.code, r.line]).toEqual([0, tip]);
+      expect(new Set(w.asked)).toEqual(new Set([tip]));
+    } finally { s.done(); }
+  }, T);
+
+  test("asked beside the review, its message changed since: the commit that lands is its own, with a run of its own", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n"), w = whileInLine(s, () => held(), () => "success");
+      const tip = await early(s, w, head);
+      s.git(s.work, "checkout", "-q", "change");
+      s.git(s.work, "commit", "-q", "--amend", "-m", "a better message");
+      const reworded = s.git(s.work, "rev-parse", "HEAD");
+      s.git(s.work, "push", "-q", "--force", "origin", "change");
+      s.git(s.work, "checkout", "-q", "main");
+      const r = await s.land(reworded, w.args);
+      expect(r.code).toBe(0);
+      expect(r.line).not.toBe(tip);
+      expect(s.git(s.work, "log", "-1", "--format=%s", s.originMain())).toBe("a better message");
+    } finally { s.done(); }
+  }, T);
+
   test("asked beside the review and passed, main moved on and a landing ahead: a holder may stack it at once, with no run by itself", async () => {
     const s = setup();
     try {

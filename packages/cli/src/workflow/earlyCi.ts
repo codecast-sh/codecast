@@ -52,6 +52,17 @@ export function earlyRun(o: Omit<Where, "post" | "repository"> & { head: string 
   return "tip" in again && out("rev-parse", `${again.tip}^{tree}`) === out("rev-parse", `${tip}^{tree}`) ? { tip, below } : null;
 }
 
+/** The run's early commit in place of `tip`, when it is the same commits on the same `onto` and only their commit times
+ *  differ: the change flow's own rebase writes them anew. CI then answers on the run it has, finished or not; asked about
+ *  the new sha it began again (chg-192, 2027-01-01: 7 minutes more, with a run of the same tree 4 minutes in). */
+export function asAsked(o: Pick<Where, "exec" | "at"> & { early: Early | null; onto: string; tip: string }): string {
+  if (!o.early || o.early.tip === o.tip || o.early.below !== o.onto) return o.tip;
+  const read = (tip: string) => o.exec("git", ["log", "--reverse", "--format=%T%n%an%n%ae%n%at%n%B%x00", `${o.onto}..${tip}`], o.at);
+  const mine = read(o.tip), asked = read(o.early.tip);
+  if (mine.status !== 0 || asked.status !== 0 || !mine.stdout.trim() || mine.stdout !== asked.stdout) return o.tip;
+  return o.exec("git", ["checkout", "-q", "--detach", o.early.tip], o.at).status === 0 ? o.early.tip : o.tip;
+}
+
 /** CI's word on it when it is already red, or null: a red change goes back before it waits in line. */
 export async function earlyRed(o: Where & { early: Early; log: (line: string) => void }): Promise<CheckCi | null> {
   const last = landingRequest(await o.post("/cli/ci/show", { repository: o.repository, sha: o.early.tip }).catch(() => ({})));
