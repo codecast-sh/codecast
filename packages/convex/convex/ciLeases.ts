@@ -713,6 +713,7 @@ export const demand = internalQuery({
           repository: pool.repository, team_id: pool.team_id ?? null, lane: l, waiting: waiting.length, running: live.length,
           oldest_queued_at: waiting.length ? Math.min(...waiting.map((r) => r.queued_at)) : null,
           ...(benched.size ? { benched_hosts: [...benched] } : {}),
+          ...(pool.benched?.length ? { doubted_hosts: pool.benched.map((b) => b.host) } : {}),
           ...(landings.length ? { landing_since: Math.min(...landings.map(claimableSince)) } : {}),
           busy_hosts: [...new Set(live.map((r) => r.host).filter(Boolean))],
         });

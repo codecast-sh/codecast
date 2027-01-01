@@ -581,6 +581,11 @@ describe("a host of a pool that holds its hosts to their runs", () => {
     expect(await w.claim(SHA, "h2")).toMatchObject({ claimed: true });
     await w.ask(REPO, SHA2);
     expect(await w.claim(SHA2, "h1", REPO)).toMatchObject({ claimed: true });
+    // Past its bench it may have jobs again, and stays doubted until a run of it shows.
+    const doubted = async () => (await w.t.query(internal.ciLeases.demand, { repository: OURS }))[0].doubted_hosts;
+    await w.t.run(async (ctx) => { const p = (await ctx.db.query("ci_pools").collect()).find((r) => r.repository === OURS)!; await ctx.db.patch(p._id, { benched: p.benched!.map((b) => ({ ...b, at: 1 })) }); });
+    expect(await w.benched()).toEqual([]);
+    expect((await doubted())!.sort()).toEqual(["h1", "h3"]);
     // Given back, it waits from then, not from when it was queued.
     await w.t.run(async (ctx) => { await ctx.db.patch((await ctx.db.query("ci_leases").collect()).find((l) => l.sha === SHA)!._id, { queued_at: 1 }); });
     await w.release(SHA, "h2", false);
