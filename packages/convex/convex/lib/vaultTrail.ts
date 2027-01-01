@@ -48,15 +48,19 @@ export async function callersTrigger(ctx: any, userId: Id<"users">, ref?: string
   return task && String(task.user_id) === String(userId) ? ref : undefined;
 }
 
+/** Records of one left id that earlierHolder reads. */
+const LEFT_READ_CAP = 16;
+
 /**
  * The caller's conversation that used to hold this agent session id, when exactly one did. A session takes a new id
  * when it moves to another agent, and a job it started before goes on naming the old one. For the trail only: Ask
- * first goes by the id a session holds now.
+ * first goes by the id a session holds now. More records than it reads count as several holders.
  */
 export async function earlierHolder(ctx: any, userId: Id<"users">, ref?: string): Promise<Id<"conversations"> | undefined> {
   const id = (ref ?? "").trim();
   if (!id) return undefined;
-  const left = await ctx.db.query("left_session_ids").withIndex("by_user_session", (q: any) => q.eq("user_id", userId).eq("session_id", id)).take(16);
+  const left = await ctx.db.query("left_session_ids").withIndex("by_user_session", (q: any) => q.eq("user_id", userId).eq("session_id", id)).take(LEFT_READ_CAP + 1);
+  if (left.length > LEFT_READ_CAP) return undefined;
   const holders = [...new Set<string>(left.map((r: any) => r.conversation_id))];
   const held = holders.length === 1 ? await ctx.db.get(holders[0] as Id<"conversations">) : null;
   return held && (await isConversationOwner(ctx, userId, held)) ? held._id : undefined;
