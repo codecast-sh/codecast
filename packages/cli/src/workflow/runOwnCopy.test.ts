@@ -279,6 +279,15 @@ describe("a second try at a copy that stayed because a process could not be read
     expect(fs.existsSync(tree)).toBe(true);
   });
 
+  test("a copy that stayed because git gave no answer at the run's end is tried again", async () => {
+    const ssh = process.env.GIT_SSH_COMMAND;
+    process.env.GIT_SSH_COMMAND = "false";
+    expect((await ends(clear))[0]).toMatch(/git failed.* It is tried again later, for 7 days\.$/);
+    process.env.GIT_SSH_COMMAND = ssh;
+    expect(await due(1.1)).toEqual(["run-1"]);
+    expect(await again(1.1)).toContain("Removed the run's own copy");
+  });
+
   test("a run that failed leaves no note, nor does a copy something else keeps", async () => {
     await ends(hidden, false);
     write(tree, "note.txt");

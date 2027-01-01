@@ -337,13 +337,21 @@ function requireCommitsOnGithub(marker: CopyMarker, admin: string, head: string)
   }
   // Both as configured and as git resolves it.
   if (![line(marker.repo, "config", "--get", "remote.origin.url"), line(marker.repo, "ls-remote", "--get-url", "origin")].every((u) => GITHUB.test(u))) stays("its origin is not GitHub");
-  const tips = lines(git(marker.repo, "ls-remote", "origin")).map((l) => l.split("\t")[0]);
-  const there = lines(run("git", ["-C", marker.repo, ...HELD_COMMITS], { input: `${[...new Set(tips)].join("\n")}\n` }).stdout);
+  const refs = lines(git(marker.repo, "ls-remote", "origin")).map((l) => l.split("\t"));
+  const held = (tips: string[]) => (tips.length ? lines(run("git", ["-C", marker.repo, ...HELD_COMMITS], { input: `${[...new Set(tips)].join("\n")}\n` }).stdout) : []);
+  /** The first commit it stood on that is not among these of GitHub's, or undefined. */
+  const notIn = (there: string[]) => {
+    const missing = lines(run("git", ["-C", marker.repo, "rev-list", "--stdin"], { input: `${[...stood].join("\n")}\n${there.map((t) => `^${t}`).join("\n")}\n` }).stdout);
+    // The commit it stands on must be there itself; for one from before a rebase its change is enough.
+    return missing.includes(head) ? head : missing.length ? changeMissing(marker.repo, missing, `${there.join("\n")}\n`) : undefined;
+  };
+  // Its default branch and the branches that end on a commit it stood on hold nearly every finished change. Only what they
+  // lack is asked of all: with 17,000 branches and a busy machine git gave no answer in time (Jan 1, ct-123440).
+  const near = held(refs.filter(([id, name]) => name === "HEAD" || stood.has(id)).map(([id]) => id));
+  if (near.length && !notIn(near)) return;
+  const there = held(refs.map(([id]) => id));
   if (!there.length) stays("GitHub has no commit this repository knows");
-  const tipsThere = `${there.join("\n")}\n`;
-  const missing = lines(run("git", ["-C", marker.repo, "rev-list", "--stdin"], { input: `${[...stood].join("\n")}\n${there.map((t) => `^${t}`).join("\n")}\n` }).stdout);
-  // The commit it stands on must be there itself; for one from before a rebase its change is enough.
-  const only = missing.includes(head) ? head : missing.length ? changeMissing(marker.repo, missing, tipsThere) : undefined;
+  const only = notIn(there);
   if (only) stays(`its commit ${only.slice(0, 12)} is not on GitHub`);
 }
 
