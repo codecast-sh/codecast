@@ -262,6 +262,7 @@ export function answersFor(server: View["server"]): AcmeAnswers {
       return c?.reach ? { _id: a.ref, ref: a.ref, ...c.reach } : null;
     },
     "deployTargets:view": () => ({ team_id: TEAM_ID, targets: quiet ? [] : targets, productions: targets.map((x) => ({ repository: x.repository, pause: null, can_pause: true, can_lift: true })) }),
+    "deployRefs:recentStamp": () => "",
     "deployRefs:recentForTeam": () => [],
     "checkouts:forTeam": () => [],
     "workflow_runs:shippingRuns": () => ({ runs: quiet ? [] : runs.filter(({ c, r }) => !c.closed_at && (r.status === "running" || r.status === "paused" || (!c.landed_at && r.status !== "completed"))).map(runRow), shippers: runs.filter(({ c }) => c.landed_at).map(({ c, r }) => ({ run_id: r._id, user_id: c.user_id, spawner_conversation_id: null, merged_sha: c.landed_sha })) }),

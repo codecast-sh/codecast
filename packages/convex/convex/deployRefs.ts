@@ -4,12 +4,13 @@
 // and the inbox read the records whether or not the team declared targets, so
 // a team with deploys never sees an empty page.
 import { v } from "convex/values";
-import { query } from "./_generated/server";
+import { query, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { canAccessConversation, canAccessTask, workspaceGrantsAccess } from "./lib/access";
 import { commitBySha, commitFacts, pushSummary } from "./deployTargetsState";
 import { sessionPriorityReader } from "./lib/sessionPriority";
+import { hash64 } from "@codecast/shared/changes";
 import type { SessionPriorityRef } from "@codecast/shared/contracts/priorities";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { workspaceOfArgs } from "./lib/workspaceArg";
@@ -61,6 +62,62 @@ const COMMIT_ROWS = 40;
 /** The sessions a deploy row names: every one its commits carry, up to this. */
 const SESSION_ROWS = 80;
 
+type RecentArgs = { team_id?: Id<"teams">; workspace?: string };
+
+/** The workspace's deploys recentForTeam lists, or null for a caller who may not read them. */
+async function recentDeploys(ctx: QueryCtx, args: RecentArgs) {
+  const userId = await getAuthUserId(ctx);
+  if (!userId) return null;
+  const workspace = workspaceOfArgs(args);
+  if (!(await workspaceGrantsAccess(ctx, userId, workspace))) return null;
+  const ws = parseWorkspaceKey(workspace);
+  const rows: Doc<"deploys">[] = ws?.type === "personal"
+    ? await personalDeploys(ctx, workspace, Date.now())
+    : await ctx.db.query("deploys").withIndex("by_workspace_created", (q) => q.eq("workspace", workspace)).order("desc").take(RECENT);
+  return { userId, ws, rows };
+}
+
+/** What recentForTeam sends of a deploy from its own row, with no other row read. */
+const ownFields = (d: Doc<"deploys">) => ({
+  _id: String(d._id),
+  ...(d.client_key ? { client_key: d.client_key } : {}),
+  workspace: d.workspace,
+  target: d.target,
+  repository: d.repository ?? "",
+  short_id: d.short_id,
+  status: d.status,
+  trigger: d.trigger,
+  action: d.action ?? "deploy",
+  rollback_of: d.rollback_of ?? null,
+  sha: d.sha ?? null,
+  previous_sha: d.previous_sha ?? null,
+  version: d.version ?? null,
+  url: d.url ?? null,
+  source: d.source,
+  started_by: d.started_by?.name ?? null,
+  note: d.note ?? null,
+  // The targets view feeds the same store rows (teamDeploys) and a row is replaced whole: both send what the push was.
+  ...pushSummary(d),
+  commits: d.commits?.length ?? 0,
+  created_at: d.created_at,
+  live_at: d.live_at ?? null,
+  finished_at: d.finished_at ?? null,
+});
+
+/**
+ * A mark that moves when recentForTeam's answer would, as far as the deploys' own rows say: what a client holds live,
+ * reading the list once per change of it (useSyncTeamDeployRecords). The list itself reads the conversation of every
+ * session it names, so held live it re-ran on each message of any of them (2027-01-01: 7,197 runs an hour for 109 new
+ * answers, 0.48 s each). Empty for a caller who may not read the workspace.
+ */
+export const recentStamp = query({
+  args: { team_id: v.optional(v.id("teams")), workspace: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<string> => {
+    const recent = await recentDeploys(ctx, args);
+    return recent ? hash64(recent.rows.map((d) => JSON.stringify([ownFields(d), d.commits, d.carries, d.ship_run]))) : "";
+  },
+});
+
 /**
  * A workspace's deploys, every target, each with the sessions whose commits it carried and the tasks it took out: a
  * team's newest RECENT, a person's own by personalDeploys.
@@ -68,14 +125,9 @@ const SESSION_ROWS = 80;
 export const recentForTeam = query({
   args: { team_id: v.optional(v.id("teams")), workspace: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) return [];
-    const workspace = workspaceOfArgs(args);
-    if (!(await workspaceGrantsAccess(ctx, userId, workspace))) return [];
-    const ws = parseWorkspaceKey(workspace);
-    const rows: Doc<"deploys">[] = ws?.type === "personal"
-      ? await personalDeploys(ctx, workspace, Date.now())
-      : await ctx.db.query("deploys").withIndex("by_workspace_created", (q) => q.eq("workspace", workspace)).order("desc").take(RECENT);
+    const recent = await recentDeploys(ctx, args);
+    if (!recent) return [];
+    const { userId, ws, rows } = recent;
     // A session the viewer may read, with its owner and the priority it serves.
     const priorityOf = await sessionPriorityReader(ctx, userId, ws?.type === "team" ? ws.teamId : null);
     const convs = new Map<string, Promise<{ title: string | null; user_id: string; priority: SessionPriorityRef | null } | null>>();
@@ -120,26 +172,7 @@ export const recentForTeam = query({
       ])];
       const taskRows = (await Promise.all(taskIds.slice(0, 12).map((id) => taskOf(id as Id<"tasks">)))).filter((t) => t?.short_id);
       return {
-        _id: String(d._id),
-        ...(d.client_key ? { client_key: d.client_key } : {}),
-        workspace,
-        target: d.target,
-        repository: d.repository ?? "",
-        short_id: d.short_id,
-        status: d.status,
-        trigger: d.trigger,
-        action: d.action ?? "deploy",
-        rollback_of: d.rollback_of ?? null,
-        sha: d.sha ?? null,
-        previous_sha: d.previous_sha ?? null,
-        version: d.version ?? null,
-        url: d.url ?? null,
-        source: d.source,
-        started_by: d.started_by?.name ?? null,
-        note: d.note ?? null,
-        // The targets view feeds the same store rows (teamDeploys) and a row is replaced whole: both send what the push was.
-        ...pushSummary(d),
-        commits: d.commits?.length ?? 0,
+        ...ownFields(d),
         // What it took out, change by change: each commit with the session that wrote it and the tasks it names.
         commit_rows: await Promise.all((d.commits ?? []).slice(0, COMMIT_ROWS).map(async (c) => ({
           sha: c.sha,
@@ -150,9 +183,6 @@ export const recentForTeam = query({
         }))),
         sessions,
         tasks: taskRows,
-        created_at: d.created_at,
-        live_at: d.live_at ?? null,
-        finished_at: d.finished_at ?? null,
       };
     }));
   },

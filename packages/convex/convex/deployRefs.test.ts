@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
-import { deployLines, recentForTeam } from "./deployRefs";
+import { deployLines, recentForTeam, recentStamp } from "./deployRefs";
 
 // A team's deploy list names the sessions and tasks each deploy carried. A
 // commit's session can be private to its owner (team_id is routing), so each
@@ -177,5 +177,38 @@ describe("deployRefs.deployLines", () => {
     ctx.db._tables.deploys[0].commits = Array.from({ length: 45 }, (_, i) => ({ sha: i.toString(16).padStart(40, "0"), subject: `c${i}` }));
     const { rows } = await (deployLines as any)._handler(ctx, { deploy_id: "dep_1" });
     expect(rows).toHaveLength(40);
+  });
+});
+
+describe("deployRefs.recentStamp", () => {
+  const stamp = (ctx: any) => (recentStamp as any)._handler(ctx, { team_id: TEAM }) as Promise<string>;
+
+  test("holds still while only sessions and tasks move, and reads none of them", async () => {
+    const ctx = ctxAs(ANA);
+    const before = await stamp(ctx);
+    expect(before).toHaveLength(16);
+    const gets: string[] = [];
+    const base = ctx.db;
+    ctx.db = new Proxy(base, { get: (t: any, k) => (k === "get" ? (id: any) => { gets.push(String(id)); return t.get(id); } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
+    await base.patch("conv_open", { title: "Renamed", updated_at: 99 });
+    expect(await stamp(ctx)).toBe(before);
+    expect(gets.filter((id) => id.startsWith("conv_") || id.startsWith("task_"))).toEqual([]);
+  });
+
+  test("moves when a deploy starts, goes live or learns what it carried", async () => {
+    const ctx = ctxAs(ANA);
+    const seen = [await stamp(ctx)];
+    const first = (await ctx.db.query("deploys").collect())[0];
+    await ctx.db.patch(first._id, { status: "failed", finished_at: 7 });
+    seen.push(await stamp(ctx));
+    await ctx.db.patch(first._id, { commits: [{ ...first.commits[0], task_ids: ["task_team", "task_2"] }, ...first.commits.slice(1)] });
+    seen.push(await stamp(ctx));
+    await ctx.db.insert("deploys", { ...first, _id: undefined, short_id: "dp-2", created_at: 2 });
+    seen.push(await stamp(ctx));
+    expect(new Set(seen).size).toBe(4);
+  });
+
+  test("someone outside the team gets an empty stamp", async () => {
+    expect(await stamp(ctxAs(EVE))).toBe("");
   });
 });
