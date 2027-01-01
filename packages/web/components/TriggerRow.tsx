@@ -26,7 +26,7 @@ import { WAKE_BADGE, RUNNING_BADGE_TONE } from "../lib/triggerBadges";
 //     Finished one-times wear "done" / "failed" in the same slot.
 
 import { memo, useState } from "react";
-import { schedAccent, type SchedAccent } from "../lib/triggerAccent";
+import { accentWhileRunning, schedAccent, type SchedAccent } from "../lib/triggerAccent";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -110,6 +110,13 @@ export function SchedHealthDot({ accent, task, runLive = false }: { accent: Sche
     );
   }
   return null;
+}
+
+// The dot in a collapsed chip: only a bad outcome earns one (a run under way has its word beside it), and the run going comes
+// before a failed last run, as on a running row.
+export function ChipHealthDot({ task }: { task: TaskRow }) {
+  const accent = schedAccent(task);
+  return <SchedHealthDot accent={accentWhileRunning(accent === "running" ? "normal" : accent, usePausedRunGoing(task))} task={task} />;
 }
 
 // The next-fire badge — one tone function, one label function, so every
@@ -234,8 +241,8 @@ export const TriggerRowItem = memo(function TriggerRowItem({
   const terminal = endVerb === "delete";
   const editable = !isPseudo && !!onEdit && isTriggerEditable(task.status);
   const isActive = !!row.openId && row.openId === activeSessionId;
-  const accent = schedAccent(task);
   const runLive = usePausedRunGoing(task);
+  const accent = accentWhileRunning(schedAccent(task), runLive);
   const title = taskDisplayTitle(task);
   const gist = taskGist(task);
   const pagePath = `/triggers/${task.short_id ?? task._id}`;

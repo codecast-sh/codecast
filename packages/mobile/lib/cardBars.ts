@@ -18,6 +18,9 @@ export function cardTriggerRows(rows: readonly TriggerRow[], session: CardSessio
     || (!!session.agent_task_id && r.task._id === session.agent_task_id));
 }
 
+/** The accent a bar's bolt wears: the run going comes before a failed last run, as on a running row (lib/triggerAccent). */
+export const boltAccent = (accent: SchedAccent, runLive: boolean): SchedAccent => (runLive ? 'running' : accent);
+
 /** `tasks`: the triggers the line stands for, so the bar can ask whether one of them is paused with a run going. */
 export type CardBarLine = { key: string; title: string; accent: SchedAccent; tasks: readonly TaskRow[] };
 

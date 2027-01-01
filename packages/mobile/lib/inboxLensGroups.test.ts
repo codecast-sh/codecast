@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { BucketItem, InboxSession } from '@codecast/web/store/inboxStore';
 import type { TriggerRow } from '@codecast/web/components/triggerTasks';
 import { lensGroups } from './inboxLensGroups';
-import { cardBarLines, cardTriggerRows } from './cardBars';
+import { boltAccent, cardBarLines, cardTriggerRows } from './cardBars';
 
 const NOW = 1_700_000_000_000;
 const id = (tag: string) => tag.padEnd(32, '0');
@@ -84,6 +84,12 @@ describe('cardBars', () => {
     expect(cardBarLines(mine, 'strip').map(({ tasks, ...line }) => line)).toEqual([{ key: 'strip', title: '2 triggers · nightly · hourly', accent: 'normal' }]);
     expect(cardBarLines(mine, 'full').map((l) => l.title)).toEqual(['nightly', 'hourly']);
     expect(cardBarLines(mine, 'hidden')).toEqual([]);
+  });
+  test('the bolt wears the running accent while a run goes, before a failed last run, and the red is back when it ends', () => {
+    expect(boltAccent('attention', true)).toBe('running');
+    expect(boltAccent('paused', true)).toBe('running');
+    expect(boltAccent('attention', false)).toBe('attention');
+    expect(boltAccent('paused', false)).toBe('paused');
   });
   test('a line names the triggers it stands for, so the bar can ask which of them have a run going', () => {
     const mine = cardTriggerRows(rows, a);

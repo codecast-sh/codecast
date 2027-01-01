@@ -174,7 +174,7 @@ function RunningBadge({ label }: { label: string }) {
   );
 }
 
-const CardBarStrip = memo(function CardBarStrip({ session, rows, isActive, onOpen, onOpenSession }: {
+export const CardBarStrip = memo(function CardBarStrip({ session, rows, isActive, onOpen, onOpenSession }: {
   session: InboxSession;
   rows: TriggerRow[];
   isActive: boolean;
@@ -219,7 +219,7 @@ const CardBarStrip = memo(function CardBarStrip({ session, rows, isActive, onOpe
       {primary && (
         <>
           <Mark id="entity.trigger"><Zap className="w-2.5 h-2.5 shrink-0 text-sol-amber/70" fill="currentColor" strokeWidth={0} /></Mark>
-          <SchedHealthDot accent={schedAccent(primary.task)} task={primary.task} runLive={pausedRunLive && schedAccent(primary.task) !== "attention"} />
+          <SchedHealthDot accent={schedAccent(primary.task)} task={primary.task} runLive={pausedRunLive} />
           <span data-sched-title className={`text-meta text-sol-text-muted ${rows.length === 1 ? "truncate min-w-0" : "shrink-0 whitespace-nowrap"}`}>
             {rows.length === 1 ? taskDisplayTitle(primary.task) : `${rows.length} triggers`}
           </span>

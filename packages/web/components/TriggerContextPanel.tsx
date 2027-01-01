@@ -34,8 +34,8 @@ import {
 import { isRunOf, liveTriggersFor, pillsShown, triggerTriageNote } from "./triggerStrip";
 import type { InboxSession } from "../store/inboxStore";
 import { TriggerRunRail, useTriggerRuns, type TriggerRun } from "./TriggerRunHistory";
-import { SchedFireBadge, SchedHealthDot } from "./TriggerRow";
-import { schedAccent } from "../lib/triggerAccent";
+import { ChipHealthDot, SchedFireBadge, SchedHealthDot } from "./TriggerRow";
+import { accentWhileRunning, schedAccent } from "../lib/triggerAccent";
 import { usePausedRunGoing } from "../hooks/usePausedRunGoing";
 import { useInboxStore, isConvexId } from "../store/inboxStore";
 import { useCoarseNow } from "../hooks/useCoarseNow";
@@ -346,7 +346,7 @@ export function SingleHeader({
       <Clock className="w-3.5 h-3.5 text-sol-orange flex-shrink-0" />
       <span className="min-w-0 truncate font-medium text-sol-orange">{title}</span>
       {/* Health at a glance while collapsed: only bad outcomes earn a dot. */}
-      <SchedHealthDot accent={schedAccent(task) === "running" ? "normal" : schedAccent(task)} task={task} />
+      <ChipHealthDot task={task} />
       <span data-rail-full className="flex-shrink-0 text-sol-text-dim">{isLoop ? "self-paced loop" : describeTaskCadence(task)}</span>
       {isRun && <Tag>run</Tag>}
       {isLoop && <Tag>loop</Tag>}
@@ -422,8 +422,8 @@ export function SetHeader({
 }
 
 export function TriggerPill({ task, now, active, onClick }: { task: TaskRow; now: number; active: boolean; onClick: () => void }) {
-  const accent = schedAccent(task);
   const runLive = usePausedRunGoing(task);
+  const accent = accentWhileRunning(schedAccent(task), runLive);
   const alert = task.status === "failed" || isTaskOverdue(task, now);
   const title = taskDisplayTitle(task);
   const cadenceHint = task.status === "scheduled" && task.run_at !== undefined
@@ -463,9 +463,9 @@ export function TriggerPill({ task, now, active, onClick }: { task: TaskRow; now
 // them apart (what, when, how it last went) — a click drills into one.
 // The set row's leading mark: the clock (dim once paused), or the health dot. A paused trigger whose run is still going keeps
 // its dim clock and wears the running pulse at its corner.
-function SetRowMark({ task }: { task: TaskRow }) {
-  const accent = schedAccent(task);
+export function SetRowMark({ task }: { task: TaskRow }) {
   const runLive = usePausedRunGoing(task);
+  const accent = accentWhileRunning(schedAccent(task), runLive);
   return (
     <span className="relative mt-[3px] flex h-3 w-3 flex-shrink-0 items-center justify-center">
       {accent === "normal" || accent === "paused" ? (

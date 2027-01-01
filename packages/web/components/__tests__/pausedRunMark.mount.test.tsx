@@ -20,7 +20,8 @@ const { act } = React;
 const { createRoot } = await import("react-dom/client");
 const { MemoryRouter } = await import("react-router");
 const { TriggerRowItem } = await import("../TriggerRow");
-const { TriggerPill, SingleHeader } = await import("../TriggerContextPanel");
+const { TriggerPill, SingleHeader, SetRowMark } = await import("../TriggerContextPanel");
+const { CardBarStrip } = await import("../GlobalSessionPanel");
 const { PausedRunDot } = await import("../PausedRunDot");
 const { ConvexProvider } = await import("convex/react");
 const { offlineConvexClient } = await import("../../test-helpers/offlineConvex");
@@ -95,4 +96,39 @@ test("the dot on the trigger's page and its pill: drawn for the paused row with 
   const dots: Record<string, number> = {};
   for (const [k, t] of Object.entries(ROWS)) dots[k] = (await draw(React.createElement(PausedRunDot, { task: t }))).dot;
   expect(dots).toEqual({ scheduled: 0, running: 0, paused: 0, live: 1 });
+});
+
+// One rule for a failed last run: a run going comes before it, on a paused row as on a running one, and the red mark is back once the run ends.
+const FAILED = { last_run_failed: true, last_run_summary: "Failed: the invented step timed out" };
+const failing = { live: { ...ROWS.live, ...FAILED }, ended: { ...ROWS.paused, ...FAILED }, running: { ...ROWS.running, ...FAILED } };
+const marks = async (el: React.ReactElement) => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => root.render(React.createElement(ConvexProvider, { client: convex }, React.createElement(MemoryRouter, null, el))));
+  const out = { green: host.querySelectorAll(".bg-sol-green, .bg-sol-green\\/40").length > 0, red: host.querySelectorAll(".bg-sol-red, .border-l-sol-red").length > 0 };
+  await act(async () => root.unmount());
+  host.remove();
+  return out;
+};
+
+test("a failed last run: the run going wins on a paused row as on a running one, on every screen, and the red is back when the run ends", async () => {
+  setSystemTime(new Date(T));
+  put(Object.values(failing));
+  const screens: Record<string, (t: any) => React.ReactElement> = {
+    row: rowItem,
+    pill,
+    single,
+    setRow: (t) => React.createElement(SetRowMark, { task: t }),
+    strip: (t) => React.createElement(CardBarStrip, { session: { _id: "s1" } as any, rows: [{ task: t, openId: undefined } as any], isActive: false, onOpen: () => {}, onOpenSession: () => {} }),
+  };
+  for (const [name, el] of Object.entries(screens)) {
+    const live = await marks(el(failing.live));
+    const running = await marks(el(failing.running));
+    const ended = await marks(el(failing.ended));
+    // One mark for the paused row with a run going: green, never red beside it (the running row is the rule it follows).
+    expect({ name, green: live.green, red: live.red }).toEqual({ name, green: true, red: false });
+    expect({ name, red: running.red }).toEqual({ name, red: false });
+    expect({ name, green: ended.green, red: ended.red }).toEqual({ name, green: false, red: true });
+  }
 });

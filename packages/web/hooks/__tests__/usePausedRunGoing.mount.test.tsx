@@ -136,3 +136,31 @@ test("a teammate's trigger, held in the foreign collection: its beats keep the m
   await m.done();
   useInboxStore.setState({ foreignTriggers: {} } as any);
 });
+
+test("the wake signature holds whether a paused row has a lease, and a beat changes nothing in it", async () => {
+  const { triggerSig } = await import("../useSyncTriggers");
+  const live = row("live");
+  expect(triggerSig({ ...live, lease_expires_at: T + 99 * MIN })).toBe(triggerSig(live)); // a beat
+  expect(triggerSig({ ...live, lease_holder: undefined, lease_expires_at: undefined })).not.toBe(triggerSig(live)); // handed back, nothing else moved
+  expect(triggerSig({ ...row("paused", { lease_holder: undefined, lease_expires_at: undefined }), lease_holder: "dev-a", lease_expires_at: T + MIN })).not.toBe(triggerSig(row("paused", { lease_holder: undefined, lease_expires_at: undefined }))); // a lease gained, nothing else moved
+});
+
+test("the lease cleared with no other field changed takes the mark away at once, from the list's own wake", async () => {
+  const { useCollectionRows } = await import("../useCollectionRows");
+  const { triggerSig } = await import("../useSyncTriggers");
+  at(T + MIN);
+  stored([row("live")]);
+  const marks: boolean[] = [];
+  function List() {
+    const rows = useCollectionRows<any>("agentTasks", { sig: triggerSig });
+    return React.createElement(React.Fragment, null, rows.map((r) => React.createElement(Mark, { key: r._id, task: r })));
+  }
+  function Mark({ task }: { task: any }) { marks.push(usePausedRunGoing(task)); return null; }
+  const m = await mount(React.createElement(List));
+  expect(marks.at(-1)).toBe(true);
+  await act(async () => stored([row("live", { lease_holder: undefined, lease_expires_at: undefined })])); // a hand-back: no tick, nothing else changed
+  expect(marks.at(-1)).toBe(false);
+  await act(async () => stored([row("live")])); // a row that gains a lease alone shows the mark
+  expect(marks.at(-1)).toBe(true);
+  await m.done();
+});
