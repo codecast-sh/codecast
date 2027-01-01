@@ -166,6 +166,20 @@ test("once: reads the answer, lets the subscription go, and asks again for new a
   await act(async () => root.unmount());
 });
 
+test("once: turned back on, it keeps what the live answer last said, not what it read before", async () => {
+  const draw = (once: boolean) => act(async () => root.render(<Card once={once} keep={false} />));
+  answer = { title: "Folded" };
+  await mount({ keep: false });
+  await draw(true);
+  answer = { title: "Opened" };
+  await draw(false);
+  expect(frames.at(-1)).toEqual([{ title: "Opened" }, true]);
+  await draw(true);
+  expect(frames.at(-1)).toEqual([{ title: "Opened" }, true]);
+  expect(asked).toBe(0);
+  await act(async () => root.unmount());
+});
+
 test("once: another account's read is never drawn", async () => {
   answer = { title: "Mine" };
   await mount();

@@ -29,7 +29,8 @@ import { useCallback, useRef, useState } from "react";
 //
 // `once: true` reads the answer and lets the subscription go: for a surface
 // that shows a moment, over a query that re-runs on every message of any
-// session it lists. New args, or `once` turned off, ask again.
+// session it lists. New args, a "skip" between, or `once` turned off ask
+// again; turned back on, it keeps the newest answer the live one gave.
 export function useStoredQuery<Query extends FunctionReference<"query">>(
   query: Query,
   args: FunctionArgs<Query> | "skip",
@@ -70,7 +71,8 @@ export function useStoredQuery<Query extends FunctionReference<"query">>(
 
   const once = !!opts?.once;
   useWatchEffect(() => {
-    if (once && settled && of && fromHere) setRead({ of, answer: answer as FunctionReturnType<Query> });
+    if (!of) setRead(null);
+    else if (settled && fromHere) setRead(once ? { of, answer: answer as FunctionReturnType<Query> } : null);
   }, [once, settled, of, fromHere, answer]);
 
   const data = settled ? answer : inHand ? inHand.answer : held ?? answer;
