@@ -6,7 +6,7 @@ import { useConvexSync } from "./useConvexSync";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useServerAuthenticated } from "./useServerAuthSettled";
 import { useWatchEffect } from "./useWatchEffect";
-import { useCallback, useRef } from "react";
+import { useCallback, useRef, useState } from "react";
 
 // How a surface reads a query that feeds no collection of its own: the answer
 // is kept in the store (`queryAnswers`, on disk and capped), so the next time
@@ -26,20 +26,29 @@ import { useCallback, useRef } from "react";
 //
 // `keep: false` leaves the answer out of the store, for a caller whose row
 // already lives in a collection.
+//
+// `once: true` reads the answer and lets the subscription go: for a surface
+// that shows a moment, over a query that re-runs on every message of any
+// session it lists. New args, or `once` turned off, ask again.
 export function useStoredQuery<Query extends FunctionReference<"query">>(
   query: Query,
   args: FunctionArgs<Query> | "skip",
-  opts?: { breakAfterMs?: number; keep?: boolean },
+  opts?: { breakAfterMs?: number; keep?: boolean; once?: boolean },
 ): { data: FunctionReturnType<Query> | undefined; live: boolean; error: Error | undefined; retry: () => void } {
-  const { data: answer, error, retry } = useQueryNoThrow(query, args, opts?.breakAfterMs ? { breakAfterMs: opts.breakAfterMs } : undefined);
-  const signedIn = useServerAuthenticated();
   const scope = useInboxStore(answerScope);
+  const epoch = useInboxStore((s) => s.syncLogFloorEpoch);
   const key = args === "skip" ? null : answerKey(scope, query, args as Record<string, unknown>);
+  // What `once` read, under the question and the account it was read for.
+  const [read, setRead] = useState<{ of: string; answer: FunctionReturnType<Query> } | null>(null);
+  const of = key && `${epoch}|${key}`;
+  const inHand = read !== null && read.of === of ? read : null;
+  const done = !!opts?.once && inHand !== null;
+  const { data: answer, error, retry } = useQueryNoThrow(query, done ? "skip" : args, opts?.breakAfterMs ? { breakAfterMs: opts.breakAfterMs } : undefined);
+  const signedIn = useServerAuthenticated();
   const keep = opts?.keep !== false;
 
   // An answer is filed under the workspace and account it arrived in. Both can move while it is still in hand, a render
   // or more before the next one replaces it, and it must not be written under the new one's name.
-  const epoch = useInboxStore((s) => s.syncLogFloorEpoch);
   const place = `${epoch}|${scope}`;
   const arrived = useRef<{ answer: unknown; place: string }>({ answer: undefined, place });
   if (arrived.current.answer !== answer) arrived.current = { answer, place };
@@ -59,6 +68,11 @@ export function useStoredQuery<Query extends FunctionReference<"query">>(
   );
   useWatchEffect(() => (key && keep ? pinDetailRows("queryAnswers", [key]) : undefined), [key, keep]);
 
-  const data = settled ? answer : held ?? answer;
-  return { data, live: settled, error: data === undefined ? error : undefined, retry };
+  const once = !!opts?.once;
+  useWatchEffect(() => {
+    if (once && settled && of && fromHere) setRead({ of, answer: answer as FunctionReturnType<Query> });
+  }, [once, settled, of, fromHere, answer]);
+
+  const data = settled ? answer : inHand ? inHand.answer : held ?? answer;
+  return { data, live: settled || done, error: data === undefined ? error : undefined, retry };
 }

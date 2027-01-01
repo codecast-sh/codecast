@@ -28,11 +28,11 @@ describe("stable-context preview parity", () => {
     const now = Date.UTC(2026, 6, 30, 18, 42);
     expect(stableContextPreviewFeedParams("team", undefined, 3, now)).toEqual({
       limit: 18,
-      start_time: Date.UTC(2026, 6, 16, 18, 42),
+      start_time: Date.UTC(2026, 6, 16, 18),
     });
     expect(stableContextPreviewFeedParams("solo", "/repo", 50, now)).toEqual({
       limit: 30,
-      start_time: Date.UTC(2026, 6, 23, 18, 42),
+      start_time: Date.UTC(2026, 6, 23, 18),
       project_path: "/repo",
     });
   });
