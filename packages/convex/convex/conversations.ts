@@ -11772,7 +11772,7 @@ export async function collectInboxSessionsByIds(ctx: any, userId: Id<"users">, i
   return { sessions };
 }
 
-export async function viewerInboxRow(ctx: any, conv: any, viewerId: Id<"users">, myOwnerRow: any | null, now: number, getDoc: (id: any) => Promise<any>, listed: (child: any) => Promise<boolean>): Promise<any> {
+export async function viewerInboxRow(ctx: any, conv: any, viewerId: Id<"users">, myOwnerRow: any | null, now: number, getDoc: (id: any) => Promise<any>, listed: (child: any) => Promise<boolean>, skip: InboxEnrichSkip = { auq: true, adopted: true }): Promise<any> {
   // A child its parent owns comes back as the inbox read sends it, on its
   // parent's card (nestedOnParentCard): the slim child row, not the full one,
   // or the two feeders rewrite the row on every catch-up.
@@ -11783,7 +11783,7 @@ export async function viewerInboxRow(ctx: any, conv: any, viewerId: Id<"users">,
     stripInboxLiveness(childRow);
     return childRow;
   }
-  const { row } = await enrichInboxSessionRow(ctx, conv, EMPTY_INBOX_MAPS, now, false, { auq: true, adopted: true }, getDoc, listed);
+  const { row } = await enrichInboxSessionRow(ctx, conv, EMPTY_INBOX_MAPS, now, false, skip, getDoc, listed);
   await stampInboxViewerFields(row, conv, viewerId, myOwnerRow, getDoc);
   stripInboxLiveness(row);
   return row;
