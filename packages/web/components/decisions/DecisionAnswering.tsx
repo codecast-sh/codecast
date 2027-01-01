@@ -11,7 +11,7 @@ import { toast } from "sonner";
 import { AlertTriangle, ShieldCheck, Undo2 } from "lucide-react";
 import { autonomyOn } from "@codecast/shared/contracts/roleAutonomy";
 import { answerOpenToChange } from "@codecast/shared/contracts";
-import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, takesAnswerFrom, UNPASSED_LABEL, unpassedNote } from "@codecast/shared/contracts/decisionChecking";
+import { CHECKING_LABEL, checkingNote, isCheckingDecision, takesAnswerFrom, UNPASSED_LABEL, unpassedNote } from "@codecast/shared/contracts/decisionChecking";
 import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
 import { useInboxStore, useTrackedStore, type SessionDecisionItem, type DecisionDetailItem, type DecisionAnswerInput } from "../../store/inboxStore";
 import { answersForOthers, mayAnswerFromDocument } from "../../store/decisionAnswering";
@@ -181,10 +181,8 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
   // With its readers: only its own people may answer yet (the server refuses anyone else), so anyone else reads what
   // it waits on and gets no controls, and its people get the controls with a line saying the readers are not done.
   const checking = isCheckingDecision(decision) && !checkingForMe;
-  const banner: ReactNode = checking ? (
-    <span data-decision-checking><b className="font-semibold text-sol-text">{CHECKING_LABEL}.</b> {CHECKING_NEXT}</span>
-  ) : checkingForMe ? (
-    <span data-decision-checking><b className="font-semibold text-sol-text">{CHECKING_LABEL}.</b> {CHECKING_YOURS}</span>
+  const banner: ReactNode = checking || checkingForMe ? (
+    <span data-decision-checking><b className="font-semibold text-sol-text">{CHECKING_LABEL}.</b> {checkingNote(decision, checkingForMe)}</span>
   ) : decision.status === "pending" && detail.superseded ? (
     <span className="inline-flex flex-wrap items-center gap-3">
       <SupersededNote superseded={detail.superseded} runId={decision.workflow_run_id} />

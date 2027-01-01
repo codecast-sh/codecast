@@ -1678,7 +1678,7 @@ export type DecisionHop = { role_id: string; recommendation?: number; note?: str
 // `agent_tab`: the recorded route (convex lib/answerRoute.ts).
 export type DecisionParty = { kind: "user" | "role" | "policy"; id: string; via?: string; agent_tab?: boolean };
 
-export type SessionDecisionItem = PlanReviewMark & {
+export type SessionDecisionItem = PlanReviewMark & import("@codecast/shared/contracts/decisionChecking").CardReadMarks & {
   _id: string;
   short_id?: string;
   conversation_id: string;
@@ -1747,8 +1747,6 @@ export type SessionDecisionItem = PlanReviewMark & {
   /** A line decision's problem: the worst finding's severity, 1 to 10, when a judge scored one. */
   problem_severity?: number | null;
   asked_user_ids?: string[];
-  /** Shown to its people without its readers' pass, and what they found (convex cardRescue.ts). */
-  unpassed?: import("@codecast/shared/contracts/decisionChecking").Unpassed;
   /** The time it is good until (`cast decide --until`); null when it has none. */
   until?: import("@codecast/shared/contracts/decisionUntil").DecisionUntil | null;
   checks?: Array<{ angle: string; verdict: string; findings: string }>;

@@ -30,7 +30,7 @@ import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { heldForWords, isOwnWordsTalk, leadingBox, reviseAnswer, takesReviseNote, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { useOpenSessionAfterTalk } from '@/hooks/useOpenSessionAfterTalk';
 import { answerWords, unconfirmedWords } from '@codecast/shared/contracts/decisionForm';
-import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, takesAnswerFrom, UNPASSED_LABEL, unpassedNote } from '@codecast/shared/contracts/decisionChecking';
+import { CHECKING_LABEL, checkingNote, isCheckingDecision, takesAnswerFrom, UNPASSED_LABEL, unpassedNote } from '@codecast/shared/contracts/decisionChecking';
 import { appAlert } from '@/lib/popups';
 import { PLAN_OPEN_OPTIONS, planOfDecision, planPressRoute } from '@/lib/planReviewRoute';
 
@@ -44,7 +44,7 @@ function settledOf(row: SessionDecisionItem, forMe = false): string | null {
   return row.status === 'answered' ? answeredWords(row)
     : row.status === 'withdrawn' ? 'Withdrawn by the agent'
     : row.status === 'dismissed' ? 'Dismissed'
-    : isCheckingDecision(row) && !forMe ? `${CHECKING_LABEL}. ${CHECKING_NEXT}`
+    : isCheckingDecision(row) && !forMe ? `${CHECKING_LABEL}. ${checkingNote(row, false)}`
     : null;
 }
 
@@ -248,7 +248,7 @@ export function DecisionCard({ decisionRef, docked = false, question }: { decisi
         </View>
       ) : (
         <>
-          {isCheckingDecision(row) ? <Text style={styles.muted}>{`${CHECKING_LABEL}. ${CHECKING_YOURS}`}</Text> : null}
+          {isCheckingDecision(row) ? <Text style={styles.muted}>{`${CHECKING_LABEL}. ${checkingNote(row, true)}`}</Text> : null}
           <UntilNote row={row} />
           {row.unpassed ? <Text style={[styles.muted, { color: Theme.yellow }]}>{`${UNPASSED_LABEL}. ${unpassedNote(row.unpassed)}`}</Text> : null}
           {words && !row.report_slug ? (
