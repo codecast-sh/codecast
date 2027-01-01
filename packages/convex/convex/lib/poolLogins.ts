@@ -228,10 +228,11 @@ export class PoolMasks {
 }
 
 /** The masks for one viewer over ALL of their machines and every share they can see: the shares behind the copies on
- *  their machines and the shares of their teams, so a list of the pool and a list of their accounts number alike. */
-export async function poolMasks(ctx: Ctx, viewerId: Id<"users"> | null): Promise<PoolMasks> {
+ *  their machines and the shares of their teams, so a list of the pool and a list of their accounts number alike.
+ *  `devices`: their machines, when the caller already read them. */
+export async function poolMasks(ctx: Ctx, viewerId: Id<"users"> | null, devices?: Machine[]): Promise<PoolMasks> {
   if (!viewerId) return new PoolMasks();
-  return buildMasks(ctx, viewerId, viewerId, await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", viewerId)).collect());
+  return buildMasks(ctx, viewerId, viewerId, devices ?? await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", viewerId)).collect());
 }
 
 /** The masks a LIVE read of a session uses: enough to label the accounts it names, and nothing a heartbeat rewrites that

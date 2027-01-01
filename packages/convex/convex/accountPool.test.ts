@@ -331,6 +331,20 @@ describe("sharing an account into the team's pool", () => {
     expect(rows[0].split).toEqual([{ user_id: JASON, name: "Jason", tokens: 1000 }]);
   });
 
+  // Every share read its holder's whole devices list again, one share after another: 16 MB and 0.93 s p50 in prod (2027-01-01).
+  test("the pool list reads each holder's machines once, however many accounts they share, and keeps its order", async () => {
+    const db = fixture();
+    await share(db);
+    const first = db._tables.account_shares[0];
+    db._tables.account_shares.push({ ...first, _id: "account_shares_b", email: "claude7@x.com" }, { ...first, _id: "account_shares_c", email: "ashot@x.com" });
+    let devices = 0;
+    const counted = new Proxy(db, { get: (t: any, k) => k === "query" ? (table: string) => { if (table === "devices") devices++; return t.query(table); } : typeof t[k] === "function" ? t[k].bind(t) : t[k] });
+    const rows = await (listPool as any)._handler(as(counted, JASON), {});
+    expect(rows.map((r: any) => [r.email, r.contributor_name, r.usage.session.percent])).toEqual([["claude4@x.com", "Ashot", 12], ["claude7@x.com", "Ashot", 5], ["ashot@x.com", "Ashot", 40]]);
+    // The reader's own machines, for the names they may read, and the holder's.
+    expect(devices).toBe(2);
+  });
+
   test("a usage rebuild leaves the per-account rows as live counting wrote them", async () => {
     // The account is read as of now, so a rebuild of old turns cannot say
     // which account they ran on, and account_usage_daily is never wiped.
