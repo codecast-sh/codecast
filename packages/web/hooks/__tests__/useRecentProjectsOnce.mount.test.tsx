@@ -25,6 +25,8 @@ let queries = 0;
 let subscriptions = 0;
 let authed = true;
 let answer: () => Promise<unknown[]> = async () => [];
+/** What a subscription answers; a caller the server does not know gets an empty list. */
+let live: unknown;
 const convex = { ...(await import("convex/react")) };
 const client = { query: () => { queries++; return answer(); } };
 mock.module("convex/react", () => ({
@@ -32,13 +34,16 @@ mock.module("convex/react", () => ({
   useConvex: () => client,
   useConvexAuth: () => ({ isLoading: false, isAuthenticated: authed }),
   useQuery: () => { subscriptions++; return undefined; },
-  useQueries: () => { subscriptions++; return {}; },
+  useQueries: (asked: Record<string, unknown>) => {
+    subscriptions += Object.keys(asked).length;
+    return Object.fromEntries(Object.keys(asked).map((k) => [k, authed ? live : []]));
+  },
 }));
 
 const { createRoot } = await import("react-dom/client");
 const { useInboxStore } = await import("../../store/inboxStore");
 const { resetBootstrapFloors } = await import("../useBootstrapCollection");
-const { useRecentProjectsOnce } = await import("../useRecentProjectsFeed");
+const { useRecentProjectsFeed, useRecentProjectsOnce } = await import("../useRecentProjectsFeed");
 
 const CACHED = [{ path: "/u/a/code/codecast", count: 3, lastActive: 1, team_id: "tCC" }];
 const FRESH = [{ path: "/u/a/GitHub/meadowlark", count: 9, lastActive: 2, team_id: "tML" }];
@@ -144,4 +149,32 @@ test("the next account in the same window is read for itself, and the first one'
   await act(async () => { landA(FRESH); await new Promise((r) => setTimeout(r, 0)); });
   expect(useInboxStore.getState().recentProjects as unknown).toEqual(B_FRESH);
   expect(subscriptions).toBe(0);
+});
+
+// A picker asks when it opens and lets go: held live, the scan re-ran on every message of the viewer's sessions.
+test("the picker's feed asks once it shows and the server knows the caller, then holds no subscription until it shows again", async () => {
+  reset();
+  let fresh: unknown;
+  function Picker({ active }: { active: boolean }) { fresh = useRecentProjectsFeed(active); return null; }
+  const draw = (active: boolean) => act(async () => root!.render(<Picker active={active} />));
+  root = createRoot(host);
+  live = FRESH;
+  authed = false;
+  await draw(true);
+  expect(subscriptions).toBe(0);
+  expect(useInboxStore.getState().recentProjects as unknown).toEqual(CACHED);
+  authed = true;
+  await draw(true);
+  expect(fresh).toEqual(FRESH);
+  expect(useInboxStore.getState().recentProjects as unknown).toEqual(FRESH);
+  subscriptions = 0;
+  live = CACHED;
+  await draw(true);
+  expect(subscriptions).toBe(0);
+  expect(fresh).toEqual(FRESH);
+  await draw(false);
+  expect(subscriptions).toBe(0);
+  await draw(true);
+  expect(subscriptions).toBeGreaterThan(0);
+  expect(fresh).toEqual(CACHED);
 });
