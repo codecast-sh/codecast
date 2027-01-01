@@ -2,6 +2,7 @@
 // (enqueueStartSession). A leaf under devices.ts, workQueue.ts and
 // machineResources.ts, which import each other through it: without it the
 // three formed a cycle that every session writer loaded whole.
+import { devicesOf } from "./readPass";
 import type { QueryCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import { workspaceHasFeature } from "./teamFeatureGuard";
@@ -319,10 +320,7 @@ export async function resolveOwnerDevice(
     targetDeviceId?: string | null;
   },
 ): Promise<string | null> {
-  const devices = await ctx.db
-    .query("devices")
-    .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
-    .collect();
+  const devices = await devicesOf(ctx, userId);
   return pickOwnerDevice(devices as RoutableDevice[], opts, Date.now());
 }
 
