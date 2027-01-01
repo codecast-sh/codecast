@@ -565,11 +565,16 @@ describe("the sampled read sizes", () => {
       sizes.log();
       expect(sampled.sessions).toEqual(plain.sessions);
     } finally { log.mockRestore(); }
-    expect(logged.length).toBe(1);
-    const { reads, conversation_fields_kb } = JSON.parse(logged[0].replace("readSizes ", ""));
+    const marks = logged.filter((l) => l.startsWith("readMark ")).map((l) => JSON.parse(l.replace("readMark ", "")));
+    expect(marks.map(([, , answered]) => answered)).toEqual(marks.map((_, i) => (i + 1) * 40));
+    expect(marks.length).toBeGreaterThan(0);
+    for (const [, started, answered, name] of marks) { expect(started).toBeGreaterThanOrEqual(answered); expect(name).toMatch(/^[a-z_]+\.[a-z_]+$/); }
+    expect(logged.length).toBe(marks.length + 1);
+    const sizesLine = logged[logged.length - 1];
+    const { reads, conversation_fields_kb } = JSON.parse(sizesLine.replace("readSizes ", ""));
     const recent = reads.find(([k]: [string]) => k === "conversations.by_user_plain_updated");
     expect(recent[1]).toBeGreaterThan(0);
     expect(conversation_fields_kb.map(([k]: [string]) => k)).toContain("title");
-    expect(logged[0]).not.toContain("Session 1");
+    expect(logged.join("\n")).not.toContain("Session 1");
   });
 });
