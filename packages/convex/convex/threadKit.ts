@@ -15,20 +15,22 @@ export type ReadCtx = Pick<QueryCtx, "db"> | Pick<MutationCtx, "db">;
 
 /** Per-request memo: the same channel, conversation, task and author repeat
  *  across a page of rows, and a subscription read set should not grow with
- *  duplicates. */
+ *  duplicates. It holds the reads, not their answers: a page's rows load
+ *  together, and two asking for one document at once share its read. */
 export type PageCache = {
-  channels: Map<string, Doc<"chat_channels"> | null>;
-  roots: Map<string, Doc<"chat_messages"> | null>;
-  conversations: Map<string, Doc<"conversations"> | null>;
-  commentThreads: Map<string, ConversationComment[]>;
-  conversationComments: Map<string, ConversationComment[]>;
-  tasks: Map<string, Doc<"tasks"> | null>;
-  taskMembership: Map<string, TaskThreadMembership>;
-  taskComments: Map<string, Doc<"task_comments">[]>;
-  artifacts: Map<string, Doc<"artifacts"> | null>;
-  artifactComments: Map<string, Doc<"artifact_comments">[]>;
-  codeThreads: Map<string, Doc<"review_comments">[]>;
-  users: Map<string, Doc<"users"> | null>;
+  channels: Map<string, Promise<Doc<"chat_channels"> | null>>;
+  roots: Map<string, Promise<Doc<"chat_messages"> | null>>;
+  conversations: Map<string, Promise<Doc<"conversations"> | null>>;
+  commentThreads: Map<string, Promise<ConversationComment[]>>;
+  conversationComments: Map<string, Promise<ConversationComment[]>>;
+  tasks: Map<string, Promise<Doc<"tasks"> | null>>;
+  taskMembership: Map<string, Promise<TaskThreadMembership>>;
+  unreadTaskComments: Map<string, Promise<Doc<"task_comments">[]>>;
+  taskComments: Map<string, Promise<Doc<"task_comments">[]>>;
+  artifacts: Map<string, Promise<Doc<"artifacts"> | null>>;
+  artifactComments: Map<string, Promise<Doc<"artifact_comments">[]>>;
+  codeThreads: Map<string, Promise<Doc<"review_comments">[]>>;
+  users: Map<string, Promise<Doc<"users"> | null>>;
 };
 
 export function newPageCache(): PageCache {
@@ -40,6 +42,7 @@ export function newPageCache(): PageCache {
     conversationComments: new Map(),
     tasks: new Map(),
     taskMembership: new Map(),
+    unreadTaskComments: new Map(),
     taskComments: new Map(),
     artifacts: new Map(),
     artifactComments: new Map(),
@@ -48,9 +51,10 @@ export function newPageCache(): PageCache {
   };
 }
 
-export async function memo<T>(map: Map<string, T>, key: string, load: () => Promise<T>): Promise<T> {
-  if (!map.has(key)) map.set(key, await load());
-  return map.get(key)!;
+export function memo<T>(map: Map<string, Promise<T>>, key: string, load: () => Promise<T>): Promise<T> {
+  let read = map.get(key);
+  if (!read) map.set(key, (read = load()));
+  return read;
 }
 
 export async function userFor(ctx: ReadCtx, cache: PageCache, userId: Id<"users"> | undefined): Promise<Doc<"users"> | null> {
