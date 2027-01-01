@@ -5,7 +5,7 @@
 import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, HEARTBEAT_ALIVE_MS, isLocalCommandLine, isRecoveryContinueClientId, isToolResultCarrier, isTriggerFrameOf, triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
 import { BLOCKED_FLAG_CLEAR, isBlockedConversation } from "../ccAccountsShared";
 import { withoutKeptNote } from "./blockedWorkers";
-import { type TaskCtx, messagesForFiring, patchTask, nextRecurringSlot, eventBatchAfterFiring, offCadence } from "./agentTaskRows";
+import { type TaskCtx, messagesForFiring, patchTask, nextRecurringSlot, eventBatchAfterFiring, offCadence, parkedRunOf } from "./agentTaskRows";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
@@ -460,11 +460,14 @@ export function runIsLimitParked(runConv: Doc<"conversations"> | null): boolean 
   return runConv?.pending_api_error_kind === "limit";
 }
 
-/** A claim that does not resume the parked run starts another in its place: the old conversation's limit flag goes, so
- *  recovery never revives the run the trigger replaced. */
-export async function releaseReplacedRun(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">, "user_id" | "parked_run_session_uuid">): Promise<void> {
-  const conv = await parkedConversation(ctx, task);
-  if (conv?.pending_api_error) await ctx.db.patch(conv._id, { ...BLOCKED_FLAG_CLEAR, ...withoutKeptNote(conv) });
+/** A claim that does not resume the parked run starts another in its place, and an edit gives the run up: the old conversation's
+ *  limit flag goes, so recovery never revives the run the trigger replaced, and a continue of codecast's own that still waits
+ *  for its machine is withdrawn. A switch's later send is refused where it arrives (refusesTakenSwitchContinue). */
+export async function releaseReplacedRun(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">, "user_id" | "parked_run_session_uuid" | "parked_run_at" | "last_run_session_uuid">): Promise<void> {
+  const conv = await parkedConversation(ctx, { user_id: task.user_id, parked_run_session_uuid: parkedRunOf(task) });
+  if (!conv) return;
+  await withdrawContinues(ctx, await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "pending")).take(50));
+  if (conv.pending_api_error) await ctx.db.patch(conv._id, { ...BLOCKED_FLAG_CLEAR, ...withoutKeptNote(conv) });
 }
 
 /** The summary of a firing that ended because its run went on in its own session and ended without reporting (parkedRunLook). It
@@ -493,29 +496,38 @@ async function recoveryCommandOnItsWay(ctx: TaskCtx, conv: Doc<"conversations">,
   return ran.some((c) => !c.error && names(c));
 }
 
+/** How long in a row a trigger waits for messages that are retried or have waited in the queue. A paste that never echoes is
+ *  handed back and pasted again every couple of minutes, and without an end that cycle would hold the trigger for good. */
+export const MESSAGE_WAIT_MAX_MS = 30 * 60_000;
+
+/** Cancels codecast's own continues among `rows` (a recovery client id, and no person's), so none lands beside another run. */
+async function withdrawContinues(ctx: TaskCtx, rows: Doc<"pending_messages">[]): Promise<void> {
+  for (const row of rows) if (row.content === RESUME_TEXT && row.human !== true && isRecoveryContinueClientId(row.client_id)) await patchPendingMessageStatus(ctx, row, { status: "cancelled" });
+}
+
 /** The message rows of `conv` the trigger must not run beside. One already handed to the agent cannot be taken back, and it may
- *  be a person's own as well as recovery's. While such a row is on its FIRST way in, the trigger waits for it:
+ *  be a person's own as well as recovery's. The trigger waits for:
  *   - an injected row (in the pane, its echo not in yet) while the healer still waits for the echo (planStuckMessageHeal),
  *     counted from the newest of when the row was made, a daemon claimed it and the paste was verified;
- *   - a pending row a daemon claimed within CLAIM_HOLD_MS.
- *  A claim is renewed by every delivery attempt, so it proves a way in only for a row that is young (made within CLAIM_HOLD_MS)
- *  and has never been handed back (no hold reason, no retry): a daemon that cannot deliver hands the row back on a clock of its
- *  own, and the healer re-pends an unverified paste with neither mark, so a later claim of such a row says nothing. That bounds
- *  every wait: a claim holds at most until the row is CLAIM_HOLD_MS old plus the ack grace (under 8 minutes, three looks), and
- *  a verified paste holds one ack grace and then ends as delivered or failed (the healer never re-pends a verified one). A row
- *  older than that that a daemon claims only now is pasted within seconds: the window is accepted, as it was before this rule.
- *  Every continue of codecast's own (a recovery client id, and no person's) that has not landed is cancelled, so none lands
- *  beside the run the trigger takes. A user row that echoes lifts a limit park in the same mutation that marks it delivered, so
- *  there is no moment with a delivered row and the banner up. */
-async function messageOnItsWay(ctx: TaskCtx, conv: Doc<"conversations">, now: number): Promise<boolean> {
+ *   - a pending row a daemon claimed within CLAIM_HOLD_MS: it may paste from there, and a cancel no longer stops it.
+ *  A claim says so however old or retried the row is: a daemon's scan stamps none, and every hand-back clears it
+ *  (rependPendingMessage), so one that stands belongs to the attempt under way. A row on its first way in ends by itself. One
+ *  that is not (made longer than CLAIM_HOLD_MS ago, a hold reason, a retry) can be pasted again and again, so once the trigger
+ *  has waited MESSAGE_WAIT_MAX_MS in a row (`waitingSince`) it holds no longer. A verified paste holds one ack grace and then
+ *  ends as delivered or failed.
+ *  When nothing holds, every continue of codecast's own that has not landed is cancelled, so none lands beside the run the
+ *  trigger takes. A user row that echoes lifts a limit park in the same mutation that marks it delivered, so there is no moment
+ *  with a delivered row and the banner up. */
+async function messageOnItsWay(ctx: TaskCtx, conv: Doc<"conversations">, now: number, waitingSince: number): Promise<boolean> {
   const rows = async (status: "pending" | "injected") => ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", status)).take(50);
   const all = [...await rows("injected"), ...await rows("pending")];
   const firstWayIn = (row: any) => row.delivery_disposition_reason === undefined && !(row.retry_count > 0) && now - row.created_at < CLAIM_HOLD_MS;
+  const claimCounts = (row: any) => firstWayIn(row) || now - waitingSince < MESSAGE_WAIT_MAX_MS;
   const handedOver = (row: any) => row.status === "injected"
-    ? planStuckMessageHeal({ ...row, created_at: firstWayIn(row) ? Math.max(row.created_at, row.claimed_at ?? 0) : row.created_at }, now).kind === "skip"
-    : firstWayIn(row) && now - (row.claimed_at ?? 0) < CLAIM_HOLD_MS;
+    ? planStuckMessageHeal({ ...row, created_at: claimCounts(row) ? Math.max(row.created_at, row.claimed_at ?? 0) : row.created_at }, now).kind === "skip"
+    : claimCounts(row) && now - (row.claimed_at ?? 0) < CLAIM_HOLD_MS;
   if (all.some(handedOver)) return true;
-  for (const row of all) if (row.content === RESUME_TEXT && row.human !== true && isRecoveryContinueClientId(row.client_id)) await patchPendingMessageStatus(ctx, row, { status: "cancelled" });
+  await withdrawContinues(ctx, all);
   return false;
 }
 
@@ -584,11 +596,13 @@ export async function parkedRunLook(ctx: TaskCtx, task: Doc<"agent_tasks">, now:
   const conv = await parkedConversation(ctx, task);
   if (!conv) return "take"; // a run whose conversation has not synced yet is the trigger's own
   // The same words at each look: only the next look's time moves, so a row that waits says one thing for as long as it waits.
-  const again = async (summary: string) => {
-    await patchTask(ctx, task, { ...offCadence(task, now + LOOK_AGAIN_MS), ...(task.last_run_summary === summary && task.last_run_failed === false ? {} : { last_run_summary: summary, last_run_failed: false }) });
+  const again = async (summary: string, more: { parked_message_wait_at?: number } = {}) => {
+    await patchTask(ctx, task, { ...offCadence(task, now + LOOK_AGAIN_MS), ...more, ...(task.last_run_summary === summary && task.last_run_failed === false ? {} : { last_run_summary: summary, last_run_failed: false }) });
     return "wait" as const;
   };
-  const take = async () => (await messageOnItsWay(ctx, conv, now)) ? again("Parked at a usage limit; a message was just typed into it") : "take" as const;
+  // The wait goes on from the last look only when that look waited for a message too: any other outcome rewrote the summary.
+  const since = task.last_run_summary === TYPED ? task.parked_message_wait_at ?? now : now;
+  const take = async () => (await messageOnItsWay(ctx, conv, now, since)) ? again(TYPED, { parked_message_wait_at: since }) : "take" as const;
   if (runIsLimitParked(conv)) return (await recoveryCommandOnItsWay(ctx, conv, now)) ? again("Parked at a usage limit; account recovery is moving it") : take();
   // A run whose agent works is not ended or taken, whatever its messages' times say: a continue from a machine whose clock is
   // behind the block's, or an older row that synced last, must not start a second driver beside it.
@@ -604,5 +618,6 @@ export async function parkedRunLook(ctx: TaskCtx, task: Doc<"agent_tasks">, now:
   return isBlockedConversation(conv) ? take() : "ended"; // stopped at another block (sign-in, ...): not a finished run
 }
 
+const TYPED = "Parked at a usage limit; a message was just typed into it";
 const WORKS = "The run stopped at a usage limit works again in its own session";
 const ASKS = "The run stopped at a usage limit waits for a permission in its own session";

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } f
 import { api, internal } from "./_generated/api";
 import { listBlockedConversations } from "./lib/recoveryParks";
 import { RESUME_TEXT } from "./pendingMessageWrites";
+import { MESSAGE_WAIT_MAX_MS } from "./lib/roleRouteUp";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { H, T0, TOKEN } from "./pinWorld.testkit";
 import { resetClock, THREAD, limited, claim, waiting, parked, running, wentOn, limitAgain, person, kinds, type Parked } from "./agentTasks.parkedOwner.testkit";
@@ -203,11 +204,11 @@ describe.each(kinds)("%s: a message already handed to the agent is not one that 
     }
   });
 
-  test("a row that was handed back is not on its way however fresh its claim: taken, and only codecast's own continue is cancelled", async () => {
-    for (const handedBack of [{ delivery_disposition_reason: "terminal is not scriptable" }, { retry_count: 2 }]) {
+  test("a row that was handed back and not claimed since is not on its way: taken, and only codecast's own continue is cancelled", async () => {
+    for (const handedBack of [{ delivery_disposition_reason: "terminal is not scriptable", claimed_at: undefined }, { retry_count: 2, claimed_at: undefined }]) {
       for (const status of ["pending", "injected"]) {
         const p = await parked(kind, { mode: "off" });
-        const ageMs = 3 * 60_000; // past the ack grace, inside the first-way-in age: only the hand-back says it is not on its way
+        const ageMs = 3 * 60_000; // past the ack grace, and every hand-back clears the claim
         const own = await typed(p, { status, ageMs, claimedAgoMs: 1000 });
         const byHand = await typed(p, { status, ageMs, claimedAgoMs: 1000, clientId: "web-typed-1" });
         await p.w.t.run(async (ctx: any) => { for (const id of [own, byHand]) await ctx.db.patch(id, handedBack); });
@@ -218,17 +219,38 @@ describe.each(kinds)("%s: a message already handed to the agent is not one that 
     }
   });
 
-  test("a claim-hold-claim cycle is taken at the first look, and a row claimed again and again holds only while it is young", async () => {
+  const again: [string, { status: string; ageMs?: number }, Record<string, unknown>][] = [
+    ["retried", { status: "pending" }, { retry_count: 1 }],
+    ["held back before", { status: "pending" }, { delivery_disposition_reason: "terminal is not scriptable" }],
+    ["an hour old", { status: "pending", ageMs: 60 * 60_000 }, {}],
+    ["pasted again after a retry", { status: "injected", ageMs: 60 * 60_000 }, { retry_count: 1 }],
+  ];
+  test.each(again)("a row a daemon claimed right before the look holds the claim though it is %s, and is not cancelled", async (_what, row, fields) => {
     const p = await parked(kind, { mode: "off" });
-    const id = await typed(p, { status: "pending", ageMs: 4 * 60_000, claimedAgoMs: 1000 });
-    expect(await claim(p.w, p.id)).toBeNull(); // young and on its first way in
-    for (let look = 0; look < 3; look++) { // the daemon holds it back and claims it again before each look
-      await p.w.t.run((ctx: any) => ctx.db.patch(id, { status: "pending", claimed_at: Date.now() - 1000, delivery_disposition_reason: "terminal is not scriptable" }));
-      if (look === 0) expect(await claim(p.w, p.id)).not.toBeNull();
-    }
-    const old = await parked(kind, { mode: "off" });
-    await typed(old, { status: "injected", ageMs: 30 * 60_000, claimedAgoMs: 1000 }); // the healer re-pended it, the daemon claimed and pasted again
-    expect(await claim(old.w, old.id)).not.toBeNull();
+    const id = await typed(p, { ...row, claimedAgoMs: 1000 });
+    await p.w.t.run((ctx: any) => ctx.db.patch(id, fields));
+    expect(await claim(p.w, p.id)).toBeNull();
+    expect((await p.w.row(id)).status).toBe(row.status);
+    await p.w.t.run((ctx: any) => ctx.db.patch(id, { status: "pending", claimed_at: undefined })); // handed back
+    expect(await claim(p.w, p.id)).not.toBeNull();
+    expect((await p.w.row(id)).status).toBe("cancelled");
+  });
+
+  test("a row claimed again and again holds the trigger for MESSAGE_WAIT_MAX_MS in a row, and a later park waits anew", async () => {
+    const p = await parked(kind, { mode: "off" });
+    const id = await typed(p, { status: "pending", claimedAgoMs: 1000 });
+    const look = async () => {
+      await p.w.t.run(async (ctx: any) => { await ctx.db.patch(id, { retry_count: 3, claimed_at: Date.now() - 1000 }); await ctx.db.patch(p.id, { run_at: Date.now() - 1 }); });
+      return claim(p.w, p.id);
+    };
+    const from = Date.now();
+    for (let ms = 0; ms < MESSAGE_WAIT_MAX_MS; ms += 5 * 60_000) { setSystemTime(new Date(from + ms)); expect(await look()).toBeNull(); }
+    setSystemTime(new Date(from + MESSAGE_WAIT_MAX_MS));
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { last_run_summary: "Parked at a usage limit; resumes later" })); // what a new park writes
+    expect(await look()).toBeNull();
+    setSystemTime(new Date(from + 2 * MESSAGE_WAIT_MAX_MS));
+    expect(await look()).not.toBeNull();
+    expect((await p.w.row(id)).status).toBe("cancelled");
   });
 
   test("a person's own continue is never cancelled, with or without a recovery id on it", async () => {

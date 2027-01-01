@@ -41,7 +41,7 @@ import { hostedHomeStamp, hostedOwnerRefusal, hostedRoutineRefusal, hostedWallCa
 import { workspaceOrgEnabledBefore } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { LIVE_TRIGGER_STATUSES, liveTasksOf } from "./dormancy";
-import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire, parkedRunDroppedBy } from "./lib/agentTaskRows";
+import { type TaskCtx, recordPrecheckSkip, letGoRun, olderRunReport, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire, parkedRunDroppedBy } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
 import { parkedConversation, parkedRunLook, releaseReplacedRun, continuedByOther, runAgentStopped, runIsLimitParked, RUN_WENT_ON_WITHOUT_REPORT, firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, DEFAULT_MAX_RUNTIME_MS, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
@@ -161,7 +161,7 @@ export async function applyRunNow(ctx: TaskCtx, task: Doc<"agent_tasks">, focus?
   const conv = task.parked_run_session_uuid ? await parkedConversation(ctx, task) : null;
   const left = !!conv && !runIsLimitParked(conv) && (await continuedByOther(ctx, task, conv)) !== undefined;
   const now = Date.now();
-  await patchTask(ctx, task, { status: "scheduled", ...offCadence(task, now), requested_run_source: "manual", requested_run_focus: focus, ...(left ? { parked_run_session_uuid: undefined, parked_run_at: undefined, run_count: task.run_count + 1, last_run_at: now, last_run_failed: false, last_run_summary: RUN_WENT_ON_WITHOUT_REPORT } : {}) }); // the park already names the old run as the last one
+  await patchTask(ctx, task, { status: "scheduled", ...offCadence(task, now), requested_run_source: "manual", requested_run_focus: focus, ...(left ? { parked_run_session_uuid: undefined, parked_run_at: undefined, run_count: task.run_count + 1, last_run_at: now, last_run_failed: false, last_run_summary: RUN_WENT_ON_WITHOUT_REPORT, ...letGoRun(task, conv.session_id) } : {}) }); // the park already names the old run as the last one
   return true;
 }
 
@@ -987,7 +987,7 @@ export const getDueTasks = query({
 async function endWithoutReport(ctx: TaskCtx, task: Doc<"agent_tasks">, now: number): Promise<void> {
   const conv = await parkedConversation(ctx, task);
   const told = await settleRunConversation(ctx, task, conv, { daemon_id: "reclaim" }, now);
-  await patchTask(ctx, task, { ...completedTaskRunFields(task, now, { summary: RUN_WENT_ON_WITHOUT_REPORT, conversation_id: conv ? String(conv._id) : undefined, run_session_uuid: conv?.session_id }), requested_run_source: undefined });
+  await patchTask(ctx, task, { ...completedTaskRunFields(task, now, { summary: RUN_WENT_ON_WITHOUT_REPORT, conversation_id: conv ? String(conv._id) : undefined, run_session_uuid: conv?.session_id }), requested_run_source: undefined, ...letGoRun(task, conv?.session_id) });
   if (!told) await notifyRunAttention(ctx, task, runNoticeConversationId(task, conv), "task_failed", `A run of ${task.short_id ?? task.title} ended without reporting. If the work is done, use its result; if the run died, run the trigger again.`, now);
 }
 
@@ -1041,7 +1041,7 @@ export const claimTask = mutation({
     // is alive (renewLease) or ended: a launch that fails, or a daemon that dies before it, leaves it for the retry.
     await patchTask(ctx, task, {
       ...claim,
-      ...(task.parked_run_session_uuid && !view.row.parked_run_session_uuid ? { parked_run_session_uuid: undefined } : {}), // its client is no longer claude. The block's mark stays for the firing: it names the run this one replaced (triggerOwnsRun)
+      ...(task.parked_run_session_uuid && !view.row.parked_run_session_uuid ? { parked_run_session_uuid: undefined, ...letGoRun(task, task.parked_run_session_uuid, true) } : {}), // its client is no longer claude. The block's mark stays for the firing: it names the run this one replaced (triggerOwnsRun)
       // A message belongs to the run its precheck woke; this firing's gate
       // writes its own (passTaskPrecheck), an ungated one carries none, and a
       // retry or resumed run keeps the one it was woken with.
@@ -1265,10 +1265,9 @@ export const completeTaskRun = mutation({
       !!args.summary;
 
     // The report of a run the trigger saw go on in its own session, after the trigger ended its firing (parkedRunLook): it
-    // is the summary of that run, counted once already. While the trigger runs a firing of its own the report is dropped,
-    // since it would end that one.
-    const afterContinued = task.last_run_summary === RUN_WENT_ON_WITHOUT_REPORT && !!args.summary && !!args.run_session_uuid && args.run_session_uuid === task.last_run_session_uuid;
-    if (afterContinued && task.status === "running") return false;
+    // is the summary of that run, counted once already. Once a newer firing runs, is parked or has ended, the report is dropped.
+    const older = olderRunReport(task, args.run_session_uuid), afterContinued = older === "late";
+    if (older === "drop" || (afterContinued && !(args.summary && task.last_run_summary === RUN_WENT_ON_WITHOUT_REPORT))) return false; // nor is it taken twice
 
     if (
       task.status !== "running" &&

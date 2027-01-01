@@ -286,12 +286,34 @@ export function runPinsOf(
   return patch;
 }
 
+/** How many let-go runs a trigger remembers. */
+const LET_GO_RUNS = 10;
+
+/** The row's list with one more run the trigger let go (let_go_runs). */
+export function letGoRun(task: Pick<Doc<"agent_tasks">, "let_go_runs">, uuid: string | undefined, replaced = false): { let_go_runs?: Doc<"agent_tasks">["let_go_runs"] } {
+  return uuid ? { let_go_runs: [...(task.let_go_runs ?? []).filter((r) => r.uuid !== uuid), { uuid, at: Date.now(), ...(replaced ? { replaced } : {}) }].slice(-LET_GO_RUNS) } : {};
+}
+
+/** The run a trigger's park names: the parked id, or after a beat or a claim dropped that, the last run while the block's mark stands. */
+export const parkedRunOf = (task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "parked_run_at" | "last_run_session_uuid">): string | undefined =>
+  task.parked_run_session_uuid ?? (task.parked_run_at !== undefined ? task.last_run_session_uuid : undefined);
+
+/** What a report from `uuid` is when the trigger let that run go: "drop" while a newer firing runs, is parked or was the last to
+ *  end, since it would end or overwrite that one; "late" when the run is still the last one and was counted as it went on.
+ *  Undefined: any other report (a replaced run's included, while nothing newer has started). */
+export function olderRunReport(task: Pick<Doc<"agent_tasks">, "let_go_runs" | "status" | "parked_run_session_uuid" | "last_run_session_uuid">, uuid: string | undefined): "drop" | "late" | undefined {
+  const run = uuid ? task.let_go_runs?.find((r) => r.uuid === uuid) : undefined;
+  if (!run) return undefined;
+  if (task.status === "running" || task.parked_run_session_uuid || task.last_run_session_uuid !== uuid) return "drop";
+  return run.replaced ? undefined : "late";
+}
+
 /** What a trigger edit does to a run parked at a limit, and the one rule for it: the owner's change wins. An edit of the
  *  agent, account, profile or definition drops the parked session and the block's mark (also when only the mark is left; the patch says so, in every path that edits them), and
  *  a claim whose trigger moved some other way (the definition's own client) drops it in parkedRunKept. */
-export function parkedRunDroppedBy(task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "parked_run_at" | "agent_type">, patch: Record<string, unknown>, changed: readonly string[]): { parked_run_session_uuid?: undefined; parked_run_at?: undefined } {
+export function parkedRunDroppedBy(task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "parked_run_at" | "last_run_session_uuid" | "let_go_runs" | "agent_type">, patch: Record<string, unknown>, changed: readonly string[]): { parked_run_session_uuid?: undefined; parked_run_at?: undefined; let_go_runs?: Doc<"agent_tasks">["let_go_runs"] } {
   const moved = changed.some((k) => (k === "agent_type" ? ((patch.agent_type as string | undefined) ?? "claude") !== (task.agent_type ?? "claude") : ["cc_account", ...TRIGGER_PROFILE_FIELDS, "agent_definition"].includes(k)));
-  return (task.parked_run_session_uuid || task.parked_run_at !== undefined) && moved ? { parked_run_session_uuid: undefined, parked_run_at: undefined } : {};
+  return (task.parked_run_session_uuid || task.parked_run_at !== undefined) && moved ? { parked_run_session_uuid: undefined, parked_run_at: undefined, ...letGoRun(task, parkedRunOf(task), true) } : {};
 }
 
 /** Whether a run parked at a limit is still the one the trigger starts, and what its claim then carries (undefined: not
