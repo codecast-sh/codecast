@@ -559,7 +559,7 @@ describe("a user's heartbeat rows", () => {
     const now = Date.UTC(2027, 0, 1, 15);
     const today = Date.UTC(2027, 0, 1);
     // On each edge, either side of it, far past the oldest, and after `now`.
-    const times = [35, 20, 12, 7, 4, 2, 1].flatMap((d) => [today - d * DAY - 0.5, today - d * DAY, today - d * DAY + 0.5]).concat(today - 400 * DAY, now, now + 5_000);
+    const times = [35, 20, 12, 7, 4, 3, 2.5, 2, 1.5, 1, 0.5, 0, -0.5].flatMap((d) => [today - d * DAY - 0.5, today - d * DAY, today - d * DAY + 0.5]).concat(today - 400 * DAY, now, now + 5_000);
     const managed_sessions = times.reverse().flatMap((t, i) => [ME, OTHER].map((user_id) => ({ _id: `managed_sessions_${i}_${user_id}`, _creationTime: t, user_id })));
     const db = makeFakeDb({ managed_sessions }, { indexes: schemaIndexes(schema as any) });
     const one = await db.query("managed_sessions").withIndex("by_user_id", (q: any) => q.eq("user_id", ME)).collect();
