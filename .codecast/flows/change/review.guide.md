@@ -6,4 +6,4 @@ In codecast's own flow, these rules replace what is said above about which findi
 
 **Reject only what must not land at all**, whatever the session fixed: it stops the change for good.
 
-CI runs after you, so do not wait for it or run the whole test suite yourself.
+CI is already running every test and typecheck on this change, on faster machines, and nothing lands until it passes. Spend your time on what CI cannot see: whether the change does what it should, and what it breaks that no test covers. Run a test or a command yourself when you suspect a specific fault and the result would settle it. The change waits for your verdict, so give it once you have read the change and settled what you suspected, without a second round over what already held.
