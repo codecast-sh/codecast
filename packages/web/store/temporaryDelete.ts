@@ -127,21 +127,29 @@ const subscribe = (l: () => void) => { listeners.add(l); return () => { listener
 // A session this window just deleted stays "going" for a moment after the server accepted it: the answer arrives before the view has
 // moved on (leaveDeletedSession), and in between the session reads as an expired one whose message box offers to bring it back.
 const GONE_HOLD_MS = 3_000;
-const going = new Set<string>();
+// Each held session with the timer that ends its hold. A hold takes its timer with it when it is replaced or released: one left running
+// would end the session's next hold early (deleted, undone and deleted again within the three seconds).
+const going = new Map<string, ReturnType<typeof setTimeout>>();
 const holdGoing = (id: string) => {
-  going.add(id);
+  clearTimeout(going.get(id));
+  going.set(id, setTimeout(() => { going.delete(id); changed(); }, GONE_HOLD_MS));
   changed();
-  setTimeout(() => { going.delete(id); changed(); }, GONE_HOLD_MS);
 };
 /** Ends every hold now: the session came back (a Keep) or a test starts clean. */
 export function releaseGoingAway(): void {
-  if (going.size) { going.clear(); changed(); }
+  if (!going.size) return;
+  for (const timer of going.values()) clearTimeout(timer);
+  going.clear();
+  changed();
 }
+
+/** Whether a Delete now on this session waits for the server, or has just been accepted and the view is still leaving. */
+export const isGoingAway = (id: string) => awaited.has(id) || unanswered(id) || going.has(id);
 
 /** The message box's read of the same record: a Delete now waits for the server, or has just been accepted and the view is still leaving.
  *  Either way the session is going, so the box does not say sending brings it back. */
 export function useGoingAway(id: string | null | undefined): boolean {
-  return useSyncExternalStore(subscribe, () => !!id && (awaited.has(id) || unanswered(id) || going.has(id)), () => false);
+  return useSyncExternalStore(subscribe, () => !!id && isGoingAway(id), () => false);
 }
 
 /** Whether a press of Delete now on this session has no answer yet, waited for or not (one that gave up is still unanswered). The session
