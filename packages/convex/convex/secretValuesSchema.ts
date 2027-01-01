@@ -107,6 +107,9 @@ export const secretValueTables = {
     use_count: v.number(),
   }).index("by_secret", ["secret_id"]),
 
+  // One row: the _creationTime of the last secret_events row folded into secret_uses, where secrets.tallyReads goes on from.
+  secret_tally_state: defineTable({ cursor: v.number() }),
+
   // Vault's audit trail: every create, change, reveal, agent read and request
   // of a secret, with who and from which session. Kept after the secret is
   // deleted (secret_name says what it was). Only the secret's panel reads it.
