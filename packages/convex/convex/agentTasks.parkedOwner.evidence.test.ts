@@ -437,9 +437,11 @@ describe.each(kinds)("%s: the block's mark names the run a firing resumed or rep
     expect((await p.w.row(p.id)).parked_run_at).toBeUndefined();
   });
 
-  test("a skipped precheck clears it", async () => {
+  test("a skipped precheck ends no firing that took the run up, so the mark stays", async () => {
     const p = await marked();
     await p.w.t.mutation(api.agentTasks.skipTaskRun, { api_token: TOKEN, task_id: p.id, daemon_id: "d1", command: "true", timed_out: false, duration_ms: 1, reason: "nothing to do" });
-    expect((await p.w.row(p.id)).parked_run_at).toBeUndefined();
+    const row = await p.w.row(p.id);
+    expect(row.status).toBe("scheduled");
+    expect(row.parked_run_at).toBeDefined();
   });
 });

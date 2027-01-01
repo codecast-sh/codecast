@@ -298,6 +298,10 @@ export function letGoRun(task: Pick<Doc<"agent_tasks">, "let_go_runs">, uuid: st
 export const parkedRunOf = (task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "parked_run_at" | "last_run_session_uuid">): string | undefined =>
   task.parked_run_session_uuid ?? (task.parked_run_at !== undefined ? task.last_run_session_uuid : undefined);
 
+/** Whether the firing is that of a run that met a usage limit: it waits, or the claim resumed or replaced it and it has not ended. */
+export const heldRun = (task: { parked_run_session_uuid?: string; parked_run_at?: number }): boolean =>
+  !!task.parked_run_session_uuid || task.parked_run_at !== undefined;
+
 /** What a report from `uuid` is when the trigger let that run go: "drop" while a newer firing runs, is parked or was the last to
  *  end, since it would end or overwrite that one; "late" when the run is still the last one and was counted as it went on.
  *  Undefined: any other report (a replaced run's included, while nothing newer has started). */
@@ -772,7 +776,7 @@ export async function recordPrecheckSkip(
     retry_count: 0,
     lease_holder: undefined,
     lease_expires_at: undefined,
-    parked_run_session_uuid: undefined, parked_run_at: undefined, // the claim kept it for a launch, and this firing launched nothing: the next one starts new
+    ...givenUpPark(task), // a daemon's skip never gets here with a waiting run (skipTaskRun); the server's own refusal ends its firing
     ...fields,
   });
 }

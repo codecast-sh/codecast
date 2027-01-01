@@ -149,13 +149,15 @@ describe("a trigger written by any path", () => {
 });
 
 describe("a firing that launches nothing", () => {
-  test("a precheck skip drops the parked session, so the next firing starts new and unpinned triggers do not resume the old one", async () => {
+  test("a precheck skip keeps the parked session, which the next firing takes up", async () => {
     const w = await pinWorld([]);
     const id = await parkedTask(w, { schedule_type: "recurring", interval_ms: 86_400_000, precheck: "false" });
     await claim(w, id, { run_pins: true });
+    const parked = (await w.row(id)).parked_run_session_uuid;
+    expect(parked).toBeDefined();
     expect(await w.t.mutation(api.agentTasks.skipTaskRun, { api_token: TOKEN, task_id: id, daemon_id: "d1", command: "false", timed_out: false, duration_ms: 1, reason: "nothing to do" })).toBe(true);
-    expect((await w.row(id)).parked_run_session_uuid).toBeUndefined();
+    expect(await w.row(id)).toMatchObject({ status: "scheduled", parked_run_session_uuid: parked });
     await w.t.run((ctx: any) => ctx.db.patch(id, { run_at: T0 - 1 }));
-    expect((await claim(w, id, { run_pins: true })).parked_run_session_uuid).toBeUndefined();
+    expect((await claim(w, id, { run_pins: true })).parked_run_session_uuid).toBe(parked);
   });
 });

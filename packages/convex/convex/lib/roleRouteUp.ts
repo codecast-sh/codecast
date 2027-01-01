@@ -5,7 +5,7 @@
 import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, HEARTBEAT_ALIVE_MS, isLocalCommandLine, isRecoveryContinueClientId, isToolResultCarrier, isTriggerFrameOf, triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
 import { BLOCKED_FLAG_CLEAR, isBlockedConversation } from "../ccAccountsShared";
 import { withoutKeptNote } from "./blockedWorkers";
-import { type TaskCtx, messagesForFiring, patchTask, nextRecurringSlot, eventBatchAfterFiring, offCadence, parkedRunOf } from "./agentTaskRows";
+import { type TaskCtx, messagesForFiring, patchTask, nextRecurringSlot, eventBatchAfterFiring, offCadence, parkedRunOf, heldRun } from "./agentTaskRows";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
@@ -41,9 +41,13 @@ export function isUnansweredClaimRetry(
 }
 
 /** Existing clients use retry_count to recognize a passed gate. The reply
- * carries that continuation hint without spending the stored failure budget. */
-export function firingClaimReply<T extends { retry_count?: number; precheck_delivery_pending?: boolean }>(task: T): T {
-  return task.precheck_delivery_pending ? { ...task, retry_count: Math.max(task.retry_count ?? 0, 1) } : { ...task };
+ * carries that continuation hint without spending the stored failure budget.
+ * The firing of a run that waited at a usage limit also goes out without its precheck, whatever its mode: the precheck
+ * decides whether to start something new, this run passed it, and it may have used up the change that woke it. So the
+ * saved precheck state stays where the waking firing left it. Empty and not absent: daemons before 2026-12-31 fill an absent
+ * field in from the row they polled, and every daemon runs a firing with an empty precheck. */
+export function firingClaimReply<T extends { retry_count?: number; precheck_delivery_pending?: boolean; precheck?: string; parked_run_session_uuid?: string; parked_run_at?: number }>(task: T): T {
+  return { ...task, ...(task.precheck_delivery_pending ? { retry_count: Math.max(task.retry_count ?? 0, 1) } : {}), ...(heldRun(task) ? { precheck: "" } : {}) };
 }
 
 /** The stored claim and its reply carry the same identity, including retries by one daemon. */
