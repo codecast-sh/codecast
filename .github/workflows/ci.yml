@@ -55,9 +55,9 @@ jobs:
       run_build: ${{ steps.scope.outputs.run_build }}
       run_typecheck: ${{ steps.scope.outputs.run_typecheck }}
       run_test_cli: ${{ steps.scope.outputs.run_test_cli }}
+      run_test_mobile: ${{ steps.scope.outputs.run_test_mobile }}
       run_test_platform: ${{ steps.scope.outputs.run_test_platform }}
       run_test_electron: ${{ steps.scope.outputs.run_test_electron }}
-      run_test_mobile: ${{ steps.scope.outputs.run_test_mobile }}
       run_test_shared: ${{ steps.scope.outputs.run_test_shared }}
       run_lint: ${{ steps.scope.outputs.run_lint }}
       run_test_injection: ${{ steps.injection_scope.outputs.run_test_injection }}
