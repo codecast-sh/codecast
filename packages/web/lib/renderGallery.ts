@@ -510,6 +510,8 @@ export function renderGalleryMessages(now: number): Row[] {
   asst(PASS_REPLY);
   user(formatScheduledTask({ title: "Watch CI on main", trigger: "tr-42", body: "Check whether main is green." }));
   asst(PASS_REPLY);
+  user(formatSessionMessage("jx7bm3n", "The disk scan started.", { name: "iOS perf", intent: "inform" }));
+  asst(`[internal]The scan wakes me when it ends.[/internal]\n\n${PASS_REPLY}`);
   asst("[internal]Checking the release queue.[/internal]");
   tool("Bash", { command: "cast read jx7gal1" }, "Replay complete");
   user(formatScheduledTask({ title: "Worker finished", workers: [{ short_id: "jx7gal1", title: "Router replay", why: "done", since: now, state: "Replay finished." }], body: "Read the result." }));

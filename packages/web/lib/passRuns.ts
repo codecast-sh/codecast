@@ -5,7 +5,7 @@
 // the turn's bounds are the shared ones the server's settle check reads too.
 // Relative imports only: the phone uses this too.
 import { isQuietWorkerSettle, parseScheduledTask } from "@codecast/shared/contracts";
-import { isInternalNote, isPassReply } from "@codecast/shared/contracts/passReply";
+import { isInternalNote, isPassReply, noteBeforePass } from "@codecast/shared/contracts/passReply";
 import { agentPassRow, passedTurns, toolOutputsOf, type PassRow } from "@codecast/shared/contracts/passTurns";
 import { isAlwaysVisibleToolCall, stripSystemTags } from "../components/conversation/classify";
 import type { Message, TimelineItem, UserMessageKind } from "../components/conversation/types";
@@ -29,7 +29,7 @@ export type PassRuns = {
   runs: Map<string, PassRun>;
   /** Every row of a run, its head included, to that head. */
   headOf: Map<string, string>;
-  /** The `[pass]` replies, which never draw as text. */
+  /** The bare `[pass]` replies, which never draw as text. One that follows a working note in its message draws as the note. */
   replies: Set<string>;
 };
 
@@ -71,7 +71,8 @@ export function buildPassRuns(timeline: readonly TimelineItem[], kindOf: (id: st
   const replies = new Set<string>();
   // Commits, git events and system notices keep their own rows beside a run.
   const messages = timeline.flatMap((item) => (item.type === "message" ? [item.data as Message] : []));
-  const hasPass = messages.some(m => m.role === "assistant" && isPassReply(stripSystemTags(m.content || "")));
+  const noteOf = (m: Message) => noteBeforePass(stripSystemTags(m.content || ""));
+  const hasPass = messages.some(m => m.role === "assistant" && (isPassReply(stripSystemTags(m.content || "")) || !!noteOf(m)));
   const hasActivity = messages.some(m => m.role === "assistant" ? isInternalNote(m.content || "") :
     m.role === "user" && kindOf(m._id)?.kind === "scheduled_task");
   if (!hasPass && !hasActivity) return NO_PASS_RUNS;
@@ -82,10 +83,11 @@ export function buildPassRuns(timeline: readonly TimelineItem[], kindOf: (id: st
     let run: PassRun | null = null;
     for (const turn of passedTurns(messages.map((m) => passRowOf(m, kindAt(m), outputOf)))) {
       const pass = messages[turn.pass];
-      replies.add(pass._id);
+      const note = noteOf(pass);
+      if (!note) replies.add(pass._id);
       // A turn with something for the person stays on screen: only the pass itself becomes a line.
       if (!turn.whole) {
-        runs.set(pass._id, { head: pass._id, senders: [], count: 0, at: pass.timestamp });
+        runs.set(pass._id, { head: pass._id, ...(note ? { activity: "internal" as const } : {}), senders: [], count: note ? 1 : 0, at: pass.timestamp });
         headOf.set(pass._id, pass._id);
         continue;
       }
