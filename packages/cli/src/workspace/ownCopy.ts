@@ -16,7 +16,8 @@
  *     before, or the exact change of that one, under the commit a rebase made of it. No stash was made there
  *   - cast has a record of it, and no session worked in it
  *   - no process has anything open in it, and after that look nothing above has changed. A system service whose files
- *     only root may see is passed over by its name and the place it runs in (mayPassOver)
+ *     only root may see is passed over by its name and the place it runs in (mayPassOver), and so is a
+ *     `sudo systemd-run` that only waits for the service it started
  *
  * Then a plain `git worktree remove`. Its branch stays. All of it, from the first look to cast's record moved aside, runs
  * under the workspace's operation lock, which an acquire, a heal and a destroy of the same name take too.
@@ -349,7 +350,18 @@ function requireCommitsOnGithub(marker: CopyMarker, admin: string, head: string)
 const code = (err: unknown) => (err as NodeJS.ErrnoException).code;
 const gone = (err: unknown) => ["ENOENT", "ESRCH"].includes(code(err) ?? "");
 
-export interface HiddenProcess { name: string; parent: string; uid: number | null; /** /proc/<pid>/cgroup, or null where it cannot be read. */ cgroup: string | null }
+export interface HiddenProcess { name: string; parent: string; uid: number | null; /** /proc/<pid>/cgroup, or null where it cannot be read. */ cgroup: string | null; /** What started it and what it started, where that can be read. */ kin?: { parent: string; parentUid: number | null; children: string[] } }
+
+/**
+ * `sudo systemd-run ...` of this user, which waits for a service it had systemd start, as a test in a closed network is
+ * (ct-123397: on Codecast Worker 7 such a pair was there at every look, and kept every copy for days). The work runs in
+ * the service, whose processes are looked at like any other; the two that wait have only the folder and the output they
+ * were started with. A sudo that runs anything else, or has not started it yet, is no such pair.
+ */
+function waitsForService(p: HiddenProcess, me: number): boolean {
+  if (p.name === "sudo") return p.uid === me && !!p.kin?.children.length && p.kin.children.every((name) => name === "systemd-run");
+  return p.name === "systemd-run" && p.uid === 0 && p.kin?.parent === "sudo" && p.kin.parentUid === me && !p.kin.children.length;
+}
 
 /**
  * Whether a process that hides its open files may be passed over: a kernel thread, or one that carries a listed name and
@@ -360,6 +372,7 @@ export interface HiddenProcess { name: string; parent: string; uid: number | nul
 export function mayPassOver(p: HiddenProcess, me: number, services: Set<string> = SERVICES, own: Set<string> = OWN_BY_NAME): boolean {
   if (p.parent === "2" || (p.name === "kthreadd" && p.parent === "0")) return true;
   if (p.uid === me && own.has(p.name)) return true;
+  if (waitsForService(p, me)) return true;
   const at = lines(p.cgroup ?? "").find((l) => l.startsWith("0::"))?.slice(3) ?? "";
   if (p.uid === 0 && LOGIN.has(p.name) && new RegExp(`^/user\\.slice/user-${me}\\.slice/session-[^/]+\\.scope$`).test(at)) return true;
   if (IN_OWN_UNIT.has(p.name)) return at === IN_OWN_UNIT.get(p.name);
@@ -375,6 +388,16 @@ export function mayPassOver(p: HiddenProcess, me: number, services: Set<string> 
 function requireNothingOpen(tree: string, passOver: (p: HiddenProcess) => boolean): void {
   const inside = (at: string) => at === tree || at.startsWith(`${tree}/`) || at === `${tree} (deleted)`;
   const pids = fs.readdirSync("/proc").filter((d) => /^\d+$/.test(d));
+  const open = (file: string) => { try { return fs.readFileSync(file, "utf-8"); } catch { return ""; } };
+  const uidOf = (status: string | null) => { const uid = /^Uid:\s+(\d+)/m.exec(status ?? "")?.[1]; return uid ? Number(uid) : null; };
+  const nameOf = (stat: string) => stat.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")"));
+  const parentOf = (stat: string) => stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1];
+  // Read now and not from `pids`: a child can be younger than that list.
+  const kinOf = (pid: string, parent: string): HiddenProcess["kin"] => ({
+    parent: nameOf(open(`/proc/${parent}/stat`)),
+    parentUid: uidOf(open(`/proc/${parent}/status`)),
+    children: fs.readdirSync("/proc").filter((d) => /^\d+$/.test(d)).map((d) => open(`/proc/${d}/stat`)).filter((stat) => stat && parentOf(stat) === pid).map(nameOf),
+  });
   for (const pid of pids) {
     const at = `/proc/${pid}`;
     let hidden = false;
@@ -395,9 +418,9 @@ function requireNothingOpen(tree: string, passOver: (p: HiddenProcess) => boolea
     // One that ended and waits for its parent hides its files as well, and has none. The count is of its threads, which
     // can outlive the first one.
     if (state === "Z" && Number(more[15]) <= 1) continue;
-    const name = stat.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")"));
-    const uid = /^Uid:\s+(\d+)/m.exec(read(() => fs.readFileSync(`${at}/status`, "utf-8")) ?? "")?.[1];
-    const p = { name, parent, uid: uid ? Number(uid) : null, cgroup: read(() => fs.readFileSync(`${at}/cgroup`, "utf-8")) };
+    const name = nameOf(stat);
+    const uid = uidOf(read(() => fs.readFileSync(`${at}/status`, "utf-8")));
+    const p = { name, parent, uid, cgroup: read(() => fs.readFileSync(`${at}/cgroup`, "utf-8")), ...(name === "sudo" || name === "systemd-run" ? { kin: kinOf(pid, parent) } : {}) };
     // One that ended while it was read has nothing open.
     if (!passOver(p) && fs.existsSync(at)) stays(`process ${pid} (${name.replace(/[^\x20-\x7e]/g, "?")}) cannot be read and is not on the list of system services`, "process");
   }

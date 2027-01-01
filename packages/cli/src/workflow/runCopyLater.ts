@@ -6,11 +6,14 @@
  *
  * A run that stopped keeps its copy, since it can be resumed. The server may complete it later without a runner, as when
  * a later deploy takes its change live (convex deployCarries.ts completeLiveRuns; 6 of the 35). So it leaves a note too,
- * whose copy is not looked at until the server says completed. One that stays failed keeps its copy without a word.
+ * whose copy is not looked at until the server says completed, or until a newer run landed the same work: a resume takes
+ * up the newest run alone, so nobody comes back for this one's copy (18 of 25 such copies on one machine had a newer run,
+ * Jan 1, ct-123397). One that stays failed without either keeps its copy without a word.
  *
  *   - only a run that ends writes a note, right there. A copy whose run ended before this code has none, and nothing
  *     here looks for copies or markers: a pass reads the folder of notes alone
- *   - a try is every check of ownCopy.ts from the start, after the server says the run is still completed
+ *   - a try is every check of ownCopy.ts from the start, after the server says the run is still completed, or that its
+ *     work still stands landed by a newer one
  *   - it holds the run's own claim (runResume.ts claimRun), so no runner takes the run up meanwhile, and a second try of
  *     another process finds it held. An acquire, a heal and a destroy meet it at the workspace's operation lock
  *   - it runs in a process of its own: the checks take minutes, and a daemon that restarts must not cut a removal short
@@ -46,7 +49,7 @@ export interface LaterCopy {
   since: number;
   /** Not before this. */
   next: number;
-  /** The run had not completed when it ended here: until the server says it did, nothing is tried and nothing said. */
+  /** The run had not completed when it ended here: until the server says it did, or a newer run landed its work, nothing is tried and nothing said. */
   waits?: boolean;
   /** A removal began. Still set at the next try, it was cut short. */
   began?: boolean;
@@ -95,6 +98,23 @@ export function dropLaterCopy(run: string): void {
   fs.rmSync(noteFile(run), { force: true });
 }
 
+interface RunRow { _id?: string; status?: string; created_at?: number; merge?: { sha?: string }; node_statuses?: Array<{ node_id: string; outcome?: string }> }
+
+const isOver = (row: RunRow) => runOver(row.status, Object.fromEntries((row.node_statuses ?? []).flatMap((n) => (n.outcome ? [[n.node_id, n.outcome]] : []))));
+
+/**
+ * Whether the newest run of a failed run's work is a later one that landed it. A run still under way keeps every copy of
+ * the work, since it can stand in this very folder (a worktree is named after its work, not its run).
+ */
+async function landedLater(own: RunRow, about: CopyAbout, call: RunCall): Promise<boolean> {
+  const work = about.changeId ? { change_id: about.changeId } : about.taskId ? { task_id: about.taskId } : null;
+  if (!work || own.status !== "failed" || !own.created_at) return false;
+  const runs = (await call("/cli/workflow-runs/list", { ...work, limit: 50, slim: true }))?.runs as RunRow[] | undefined;
+  if (!Array.isArray(runs) || !runs.some((r) => r._id === own._id) || runs.some((r) => r.status !== "completed" && r.status !== "failed")) return false;
+  const newest = runs.reduce((a, b) => ((b.created_at ?? 0) > (a.created_at ?? 0) ? b : a));
+  return newest._id !== own._id && newest.created_at! > own.created_at && isOver(newest) && !!newest.merge?.sha;
+}
+
 type Checks = Parameters<typeof import("./runOwnCopy.js").removeRunCopy>[3];
 
 /** One try at the copy `run` left, by its note. Returns what came of it, for the daemon's log. */
@@ -127,20 +147,20 @@ export async function tryLaterCopy(run: string, call: RunCall, opts: { now?: num
     const stop = (why: string) => end(`The run's own copy ${note.tree} stays and is not tried again: ${why}.`);
 
     const listed = await call("/cli/workflow-runs/list", { run_id: run, limit: 1, slim: true });
-    const row = Array.isArray(listed?.runs) ? listed.runs[0] as { status?: string; node_statuses?: Array<{ node_id: string; outcome?: string }> } | undefined ?? {} : null;
+    const row = Array.isArray(listed?.runs) ? listed.runs[0] as RunRow | undefined ?? {} : null;
     const status = row && (row.status ?? "gone");
     const over = now - note.since >= (note.waits ? WAIT_DAYS : TRY_DAYS) * DAY;
     if (note.waits) {
-      const done = !!row && runOver(status!, Object.fromEntries((row.node_statuses ?? []).flatMap((n) => (n.outcome ? [[n.node_id, n.outcome]] : []))));
+      const done = !!row && (isOver(row) || (await landedLater(row, note.about, call)));
       if (!done && over) {
         dropLaterCopy(run);
-        return `${run}: it never completed, so its copy stays`;
+        return `${run}: it never completed and no newer run landed its work, so its copy stays`;
       }
       if (!done) return wait(status ? `the run is ${status}, and its copy waits` : "the server did not say how the run stands");
-      // From here on it is a completed run's copy, whose week begins now.
+      // From here on it is a finished change's copy, whose week begins now.
       note = { ...note, waits: undefined, since: now };
       save({ ...note, next: nextTry(now, now) });
-    } else if (status !== "completed") {
+    } else if (status !== "completed" && !(row && (await landedLater(row, note.about, call)))) {
       const why = status ? `the run is ${status}` : "the server did not say how the run stands";
       return over ? await stop(why) : wait(why);
     }
