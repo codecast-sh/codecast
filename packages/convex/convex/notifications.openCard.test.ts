@@ -22,3 +22,17 @@ test("beside an open card only a separate ask goes to its people, and not to one
   // Nor does a verdict that a person is needed: it may only be reading the card.
   expect(await look("u2", "Waiting for Sam", { settle_verdict: "needs_input", settle_ask: { need: "decision", text: "Answer the card" } })).toEqual(["later", []]);
 });
+
+test("a worker's block that asks nothing of the person stays with its lead, until the lead is gone", async () => {
+  const look = async (thread_state: string, lead: Rec = {}) => {
+    const { ctx, tables } = roleWorld(true);
+    tables.conversations.push({ _id: "lead", user_id: "u1", status: "active", message_count: 9, updated_at: Date.now(), ...lead });
+    Object.assign(tables.conversations[0], { thread_state, thread_state_status: "blocked", is_subagent: true, parent_conversation_id: "lead", spawned_by_conversation_id: "lead" });
+    const { hand_wake_notified_key } = tables.conversations[0];
+    return await performRaiseHeldAsk(ctx as any, { conversation_id: "conv1" as any, episode: hand_wake_notified_key, once: true });
+  };
+  const own = "No tests run: this machine refuses a closed network\nNext: the lead picks another machine";
+  expect(await look(own)).toBe("later");
+  expect(await look(own, { inbox_killed_at: Date.now() })).toBe("raised");
+  expect(await look("The rebase is stuck\nYou: name an account with room")).toBe("raised");
+});

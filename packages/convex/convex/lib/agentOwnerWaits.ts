@@ -55,6 +55,15 @@ export async function agentOwnerHears(ctx: any, conv: any, agent: InboxAgentOwne
 export const ownedWaitAdvice = (ref: string) =>
   `You own it, so its waits are yours to answer: read it with cast read ${ref} and answer with cast send ${ref}. If a person must decide, pass it up with cast own ${ref} --pass-up.`;
 
+/** A spawned worker's block that asks nothing of the person is its lead's to
+ *  clear, for as long as the lead is there. Three such blocks went up to their
+ *  person, one of them pinned "the lead session picks another machine" (jx77e27r). */
+export async function leadHoldsBlock(ctx: any, conv: any): Promise<boolean> {
+  if (!isSpawnedWorker(conv) || pinAsksPerson(conv)) return false;
+  const lead = await ctx.db.get(conv.parent_conversation_id);
+  return !!lead && !lead.inbox_killed_at && !isClosedSession(lead);
+}
+
 /** The wait goes to the session's people instead of the session that owns it
  *  (passed up, or that session cannot hear). The stamp keeps its count and
  *  drops its line: the next turn ends the escalation, and the same block then

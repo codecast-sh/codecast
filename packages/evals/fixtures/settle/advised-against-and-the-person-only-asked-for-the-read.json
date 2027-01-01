@@ -1,0 +1,27 @@
+{
+  "asOf": "2026-12-31T20:00:00.000Z",
+  "notes": "only an opinion was asked for and it was given; the closing offer is about something else",
+  "label": {
+    "verdict": "done"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "No, Tuesday evenings are not losing money. They averaged 14 patients over the last six weeks and bring in about $900 more than they cost each month.\n\nOne thing I noticed on the way: the Thursday reminder texts still show the old phone number. Want me to correct it?"
+      },
+      {
+        "role": "user",
+        "content": "is the tuesday evening clinic losing money?"
+      }
+    ],
+    "context": {
+      "requests": [
+        "is the tuesday evening clinic losing money?"
+      ],
+      "people": [
+        "Dana Reyes"
+      ]
+    }
+  }
+}

@@ -16,6 +16,7 @@ import { internalMutation } from "./functions";
 import { waitReachedPeople } from "@codecast/shared/contracts";
 import { missedSettleCheck, revisionOf } from "./idleSummary";
 import { skipsOptionalWork } from "./lib/optionalWork";
+import { restampParkedWake } from "./lib/parkedWake";
 import { ROLE_ANSWER_MS } from "./lib/roleRouteUp";
 
 const MINUTE = 60_000;
@@ -35,7 +36,12 @@ const windowOf = (ctx: MutationCtx, { user_id, age, now }: Look) => ctx.db.query
 /** Book a check for each of these sessions that waits with no word on what for. Returns how many it booked. */
 async function judge(ctx: MutationCtx, rows: Doc<"conversations">[], age: number, booked: number): Promise<number> {
   let n = 0;
-  for (const conv of rows) {
+  for (const row of rows) {
+    // A wake stamped under an older rule holds until something it rests on is
+    // written again, which for a long sleep is never (jx7975r).
+    const stamped = !!row.parked_wake_kind && row.parked_wake_kind !== "none";
+    if (stamped) await restampParkedWake(ctx, row._id);
+    const conv = (stamped && (await ctx.db.get(row._id))) || row;
     const episode = conv.hand_wake_notified_key;
     const asks = !!episode || conv.thread_state_status === "blocked" || conv.settle_verdict === "needs_input";
     if (asks && age >= ROLE_ANSWER_MS && !waitReachedPeople(conv)) await ctx.scheduler.runAfter(0, internal.notifications.raiseHeldAsk, { conversation_id: conv._id, episode, once: true });
