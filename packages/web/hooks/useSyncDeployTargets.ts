@@ -64,7 +64,7 @@ const recordReads = new Map<string, { of: string; landed: Promise<boolean> }>();
 /** Feeder: a workspace's deploys by their records, every target, declared or not, with what each carried. The Deploys
  *  page reads them so a workspace with deploys never reads as empty; inbox cards read them to say which sessions made it out.
  *
- *  Live is only the stamp of the deploys' own rows (deployRefs.recentStamp). The records are read once per change of it,
+ *  Live is only their stamp (deployRefs.recentStamp): the deploys' own rows, and who may read what they name. The records are read once per change of it,
  *  once for the whole window however many surfaces ask, and every RECORDS_REFRESH_MS: held live, each message of any
  *  session they name ran them again for the same answer (2027-01-01: 109 new answers in 7,197 runs). */
 export function useSyncTeamDeployRecords(workspace: StrictWorkspaceKey | null | undefined) {
