@@ -488,6 +488,36 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # Before the shorter jobs below: the pool runs sixteen at once and takes the rest in this order as they end, and
+  # this one, taken last, kept a run going half a minute past every other job.
+  # The mobile app's guard tests are what stand between an OTA update and a
+  # binary that cannot run it: nativeDeps.guard (no static import of a native
+  # package outside the frozen baseline), bundleGraph.guard (no unresolvable
+  # alias or web route on the native import graph) and metro.config.test.cjs
+  # (one copy of every package the bundle names). The lib tests ride along.
+  test-mobile:
+    needs: [code_paths]
+    if: needs.code_paths.outputs.run_test_mobile == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # canvasShell.test.ts renders the WebView document in jsdom under a real
+      # `node`, and jsdom 30 (through undici 8) needs Node 22; the runner's
+      # default Node is older and dies on load.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Unit and guard tests (mobile package)
+        working-directory: packages/mobile
+        # --isolate: identity.test.tsx replaces react-native with mock.module,
+        # which is permanent in one process, the same hazard test-web has.
+        run: bun test --isolate
+
   # platform/packages is the vendored mirror of the shared @platform/* packages,
   # and it is what Railway, the CLI release workflow and the desktop build ship
   # from. Until now nothing ran its tests and nothing checked it for drift, so a
@@ -564,34 +594,6 @@ jobs:
         # Electron the next test starts in that moment finds no display.
         run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" bun run test
 
-  # The mobile app's guard tests are what stand between an OTA update and a
-  # binary that cannot run it: nativeDeps.guard (no static import of a native
-  # package outside the frozen baseline), bundleGraph.guard (no unresolvable
-  # alias or web route on the native import graph) and metro.config.test.cjs
-  # (one copy of every package the bundle names). The lib tests ride along.
-  test-mobile:
-    needs: [code_paths]
-    if: needs.code_paths.outputs.run_test_mobile == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      # canvasShell.test.ts renders the WebView document in jsdom under a real
-      # `node`, and jsdom 30 (through undici 8) needs Node 22; the runner's
-      # default Node is older and dies on load.
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 22
-
-      - uses: ./.github/actions/setup-bun
-
-      - name: Unit and guard tests (mobile package)
-        working-directory: packages/mobile
-        # --isolate: identity.test.tsx replaces react-native with mock.module,
-        # which is permanent in one process, the same hazard test-web has.
-        run: bun test --isolate
-
   # The whole shared package. Its contracts are read by the CLI, the daemon,
   # Convex and the browser, so a regression here is a regression everywhere:
   # the capability layer, and the shared inbox projection with its golden hash
@@ -663,9 +665,9 @@ jobs:
       - build
       - typecheck
       - test-cli
+      - test-mobile
       - test-platform
       - test-electron
-      - test-mobile
       - test-shared
       - lint
     runs-on: ubuntu-latest

@@ -28,12 +28,12 @@ const TIMES_PATH = join(import.meta.dir, "test-times.json");
  * `firstShard` is how long shard 1's job spends on a step of its own (web's perf budgets), so it gets that much less.
  * `beside` is what a file costs the ones running with it: convex's moduleLoad starts a child for each of its modules, as
  * many at once as the runner has CPUs, and its own time leaves that out. Its shard took 309s beside 196s and 241s on
- * 2027-01-01, the excess being about 300s of one worker.
+ * 2027-01-01, and weighed at 300s of one worker still 352s beside 270s and 313s.
  */
 export const SUITES: Record<string, { roots: string[]; ignore: RegExp[]; workers: number; fileCost: number; firstShard?: number; beside?: Record<string, number> }> = {
   "packages/web": { roots: ["."], ignore: [], workers: 4, fileCost: 0.07, firstShard: 60 },
   "packages/cli": { roots: ["src"], ignore: [/^src\/computer\//], workers: 4, fileCost: 0.15 },
-  "packages/convex": { roots: ["convex", "scripts"], ignore: [], workers: 4, fileCost: 0.3, beside: { "convex/moduleLoad.test.ts": 300 } },
+  "packages/convex": { roots: ["convex", "scripts"], ignore: [], workers: 4, fileCost: 0.3, beside: { "convex/moduleLoad.test.ts": 500 } },
 };
 
 const TEST_FILE = /(\.test|_test|\.spec|_spec)\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;

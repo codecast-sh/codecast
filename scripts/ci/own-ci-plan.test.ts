@@ -71,7 +71,7 @@ describe("codecast's ci.yml, planned as GitHub runs it", () => {
     for (const event of ["push", "pull_request"] as const) {
       const { plan, names } = started(event, ["infra/artifact-edge/worker.js"]);
       expect(names).toEqual(["classify changed paths", "ci workflow contract", "guard, ratchet and cross-package tests", "verify"]);
-      expect(plan.jobs.filter((j) => !j.starts).map((j) => j.job)).toEqual(["test-web", "test-convex", "build", "typecheck", "test-cli", "test-platform", "test-electron", "test-mobile", "test-shared", "lint"]);
+      expect(plan.jobs.filter((j) => !j.starts).map((j) => j.job)).toEqual(["test-web", "test-convex", "build", "typecheck", "test-cli", "test-mobile", "test-platform", "test-electron", "test-shared", "lint"]);
     }
   });
 
