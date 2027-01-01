@@ -505,7 +505,10 @@ const EXCERPTS_TAG = "session_excerpts";
  *  system prompt, some 45k tokens before the answer, did not hold: answers
  *  labelled each stage of a long session with a range (msg 1–433) the model had
  *  mostly not been shown. */
-const CITATION_RULE = `Cite a message as msg <number>, copied from the bracketed marker of a message shown above. The reader opens it with cast read to check you, so it has to say what you say it does. A stretch of work has only a start: place it as from msg <number>, the message that set it going, in a heading as in a sentence, and say in words what was done in it. The routine work inside it, a run of edits or tests, is part of that stretch and gets no numbers of its own: most of it was left out of the excerpts, and numbering it would claim you read it.`;
+const CITATION_RULE = `Cite a message as msg <number>, copied from the bracketed marker of a message shown above. The reader opens it with cast read to check you, so it has to say what you say it does.`;
+const CITE_WHEN_ALL_SHOWN = `You were shown every message, so several that bear on one point together can share a range, as msg <from>–<to>.`;
+/** Says nothing of ranges: measured, naming them here, even to limit them, brought them back. */
+const CITE_WHEN_SOME_LEFT_OUT = `The routine work of a stretch, a run of edits or tests, is told in words and gets no numbers: some of it was left out of the excerpts, and numbering it would claim you read it all. The stretch itself has only a start: place it as (from msg <number>), the message shown above that set it going, in a heading as in a sentence. It needs no end, because the start of the next stretch shows the reader where it stopped.`;
 
 export function buildAskPrompt(input: AskPromptInput): string {
   const extent = input.unread
@@ -513,6 +516,7 @@ export function buildAskPrompt(input: AskPromptInput): string {
     : `Messages: ${input.totalLines} in all, ${input.shownLines} shown below.`;
   // A transcript can quote the closing tag; break it so the excerpts cannot end early.
   const excerpts = input.excerpts.replaceAll(`</${EXCERPTS_TAG}`, `<\\/${EXCERPTS_TAG}`);
+  const allShown = !input.unread && input.shownLines === input.totalLines;
   return `Session: ${input.title}
 ${extent}
 
@@ -525,7 +529,7 @@ ${excerpts}
 
 Question again: ${input.question}
 
-${CITATION_RULE}${input.unread ? `\nThe messages between msg ${input.unread.headLines} and msg -${input.unread.tailLines} were not read: end the answer by naming that stretch, since whatever it holds could change the answer and the reader cannot tell otherwise.` : ""}`;
+${CITATION_RULE} ${allShown ? CITE_WHEN_ALL_SHOWN : CITE_WHEN_SOME_LEFT_OUT}${input.unread ? `\nThe messages between msg ${input.unread.headLines} and msg -${input.unread.tailLines} were not read: end the answer by naming that stretch, since whatever it holds could change the answer and the reader cannot tell otherwise.` : ""}`;
 }
 
 // ── The two requests ──────────────────────────────────────────────────────

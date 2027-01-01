@@ -378,6 +378,18 @@ test("how to cite is said once, after the excerpts", () => {
   expect(ASK_SYSTEM_PROMPT).not.toContain("msg <");
 });
 
+test("a range is offered only when every message was shown", () => {
+  const cites = (input: Partial<Parameters<typeof buildAskPrompt>[0]>) =>
+    buildAskPrompt({ question: "q?", title: "T", totalLines: 60, shownLines: 60, excerpts: "x", ...input }).split("Question again: q?")[1];
+  expect(cites({})).toContain("You were shown every message");
+  expect(cites({})).toContain("msg <from>–<to>");
+  for (const partial of [cites({ shownLines: 59 }), cites({ unread: { headLines: 30, tailLines: 30 } })]) {
+    expect(partial).toContain("(from msg <number>)");
+    expect(partial).not.toContain("range");
+    expect(partial).not.toContain("every message");
+  }
+});
+
 test("the prompt asks for reversal checks, outcome over attempt, and an honest not found", () => {
   expect(ASK_SYSTEM_PROMPT).toContain("later line");
   expect(ASK_SYSTEM_PROMPT).toContain("not what happened");
