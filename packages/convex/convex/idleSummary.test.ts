@@ -436,6 +436,57 @@ describe("classifySettle gate", () => {
     expect(await run("idle", { is_subagent: true })).toEqual({ scheduled: false, reason: "subagent" });
     expect(await run("idle", { is_subagent: true, inbox_adopted_at: S0 })).toEqual({ scheduled: true });
   });
+
+  test("a nested worker that stands as a card of its own is judged (jx75s5t5, jx7fh44z, jx78gq7t)", async () => {
+    // Its wait reached its person, until a message follows.
+    expect(await run("idle", { is_subagent: true, wait_up_count: 3 })).toEqual({ scheduled: true });
+    expect(await run("idle", { is_subagent: true, wait_up_count: 2 })).toEqual({ scheduled: false, reason: "subagent" });
+    const t = convexTest(schema, allModules);
+    const ids = await t.run(async (ctx) => {
+      const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
+      const team_id = await ctx.db.insert("teams", { name: "Fixture", created_at: S0, invite_code: "x", features: { session_owners: true } } as any);
+      const add = async (name: string, extra: Record<string, unknown>) => {
+        const id = await ctx.db.insert("conversations", { user_id, team_id, agent_type: "claude_code", session_id: name, started_at: S0, updated_at: S0, message_count: 3, is_private: true, status: "active", ...extra } as any);
+        await ctx.db.insert("managed_sessions", { session_id: name, user_id, pid: 1, started_at: S0, last_heartbeat: S0, conversation_id: id, agent_status: "idle" } as any);
+        return id;
+      };
+      const lead = await add("lead", {});
+      const child = { is_subagent: true, parent_conversation_id: lead };
+      const owned = await add("owned", child);
+      await ctx.db.insert("session_owners", { conversation_id: owned, user_id, added_at: S0, added_by: user_id } as any);
+      return {
+        rides: await add("rides", child), owned,
+        released: await add("released", { ...child, parent_released_at: S0 }),
+        finished: await add("finished", { ...child, parent_released_at: S0, thread_state: "Done", thread_state_status: "done", thread_state_at: S0, last_turn_origin: "machine" }),
+      };
+    });
+    const check = (conversation_id: any) => t.mutation(internal.idleSummary.classifySettle, { conversation_id });
+    expect(await check(ids.rides)).toEqual({ scheduled: false, reason: "subagent" });
+    expect(await check(ids.owned)).toEqual({ scheduled: true });
+    expect(await check(ids.released)).toEqual({ scheduled: true });
+    expect(await check(ids.finished)).toEqual({ scheduled: false, reason: "subagent" });
+  });
+
+  test("a check is told whose answer each open card waits for: the session's own, and those it names in its team", async () => {
+    const t = convexTest(schema, allModules);
+    const conversation_id = await t.run(async (ctx) => {
+      const user_id = await ctx.db.insert("users", { name: "Theo" } as any);
+      const mara = await ctx.db.insert("users", { name: "Mara" } as any);
+      const team_id = await ctx.db.insert("teams", { name: "Fixture", created_at: S0, invite_code: "x" } as any);
+      const conv = (name: string, extra: Record<string, unknown> = {}) => ctx.db.insert("conversations", { user_id, team_id, agent_type: "claude_code", session_id: name, started_at: S0, updated_at: S0, message_count: 1, is_private: true, status: "active", ...extra } as any);
+      const id = await conv("asker", { thread_state: "Waits on sd-2, sd-3 and sd-4", thread_state_status: "dormant", thread_state_at: S0 });
+      const other = await conv("other");
+      const card = (short_id: string, extra: Record<string, unknown>) => ctx.db.insert("session_decisions", { conversation_id: other, session_id: "other", user_id, team_id, short_id, question: "q", options: [], blocking: true, status: "pending", created_at: S0, holder: { kind: "user", id: mara }, ...extra } as any);
+      await card("sd-1", { conversation_id: id, holder: { kind: "user", id: user_id } });
+      await card("sd-2", {});
+      await card("sd-3", { status: "answered" });
+      await card("sd-4", { user_id: mara, team_id: undefined });
+      await ctx.db.insert("messages", { conversation_id: id, role: "assistant", content: "Waiting on the cards.", timestamp: S0 } as any);
+      return id;
+    });
+    const read = await t.query(internal.idleSummary.getMessagesForSummary, { conversation_id });
+    expect(read!.context.cards).toEqual([{ id: "sd-1", holder: "Theo" }, { id: "sd-2", holder: "Mara" }]);
+  });
 });
 
 for (const status of ["waiting", "dormant"]) {
