@@ -594,8 +594,7 @@ describe("overlay read budget", () => {
     const { ctx, ops } = countingCtx(db(tables));
     await computeSessionsLiveness(ctx, ME as any);
     const by = (prefix: string) => ops.filter((o) => o.startsWith(prefix)).length;
-    // The viewer's heartbeat rows, in the age ranges managedRowsOf reads at the same time.
-    expect(by("managed_sessions")).toBe(8);
+    expect(by("managed_sessions")).toBe(8); // the age ranges of managedRowsOf
     expect(by("session_decisions")).toBe(1);
     expect(by("decision_inbox")).toBe(1);
     expect(by("agent_tasks")).toBe(0);
