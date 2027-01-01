@@ -564,6 +564,41 @@ describe("listMine", () => {
     expect((await inbox(ctx, { limit: 1, cursor: first.next_cursor })).older_unread).toBeUndefined();
   });
 
+  // One thread after another, each reading 50 comments for a one-line preview: 10 MB and 1.4 s on a busy account (2027-01-01).
+  test("listMineRows previews a long read task thread from its newest comment, and its unread ones as the full list does", async () => {
+    const ctx = await context(ALICE);
+    const bob = as(ctx, BOB);
+    await call(addConversationComment, bob, { conversation_id: CONVERSATION, content: "comment" });
+    for (let i = 0; i < 20; i++) await call(webAddComment, bob, { short_id: "ct-1", text: `note ${i}` });
+    const comments = ctx.db._tables.task_comments as any[];
+    const read = async () => {
+      let handed = 0;
+      const query = ctx.db.query.bind(ctx.db);
+      const counting = (q: any, table: string): any => new Proxy(q, { get: (t, k) => {
+        const f = t[k];
+        if (typeof f !== "function") return f;
+        return (...args: any[]) => {
+          const out = f.apply(t, args);
+          if (typeof out?.then !== "function") return counting(out, table);
+          return out.then((r: any) => { if (table === "task_comments") handed += Array.isArray(r) ? r.length : r ? 1 : 0; return r; });
+        };
+      } });
+      const db = new Proxy(ctx.db, { get: (t: any, k) => k === "query" ? (table: string) => counting(query(table), table) : typeof t[k] === "function" ? t[k].bind(t) : t[k] });
+      const list = await call(listMineRows, { ...ctx, db }, {});
+      return { list, handed };
+    };
+    // All unread: read once for the count, the badge and the preview.
+    const unread = await read();
+    expect(unread.list.entries).toEqual((await inbox(ctx)).entries);
+    expect(unread.list.entries.find((e: any) => e.kind === "task").last_reply.preview).toBe("note 19");
+    expect(unread.handed).toBe(comments.length);
+    await call(markRead, ctx, { kind: "task", root_key: String(TASK) });
+    const seen = await read();
+    expect(seen.list.entries).toEqual((await inbox(ctx)).entries);
+    expect(seen.list.entries.find((e: any) => e.kind === "task").last_reply.preview).toBe("note 19");
+    expect(seen.handed).toBe(1);
+  });
+
   test("listMineRows is listMine's first page and older_unread without the payload", async () => {
     const ctx = await context(ALICE);
     const bob = as(ctx, BOB);
