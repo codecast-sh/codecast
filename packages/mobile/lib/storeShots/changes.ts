@@ -233,6 +233,7 @@ const ANSWERS: AcmeAnswers = {
   "codeChanges:landedAs": (a) => CHANGES.filter((c) => c.landed_sha && (a.shas ?? []).includes(c.landed_sha)).map(rowOf),
   "deployReach:get": (a) => { const c = CHANGES.find((x) => x.landed_sha && String(a.ref).includes(x.landed_sha)); return c?.reach ? { ...c.reach, _id: a.ref, ref: a.ref } : null; },
   "deployTargets:view": () => ({ team_id: TEAM_ID, targets: [target("web"), target("worker"), target("mobile")], productions: [] }),
+  "deployRefs:recentStamp": () => "deploys",
   "deployRefs:recentForTeam": () => DEPLOYS,
   "deployRefs:whereIs": (a) => { const d = DEPLOYS.find((x) => x.short_id === a.ref); return d ? { team_id: TEAM_ID, target: d.target, repository: API } : null; },
   "deploys:get": (a) => DEPLOYS.find((d) => d.short_id === a.id || d._id === a.id || d.short_id === a.ref) ?? null,

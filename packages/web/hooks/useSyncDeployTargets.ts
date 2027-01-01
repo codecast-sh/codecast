@@ -5,10 +5,14 @@
 // repository, so a target's live and open deploy derive from it at read time;
 // each repository's production (its pause, DP17) goes to `deployProductions`
 // once, and every target of the repository reads it from there.
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { useConvex } from "convex/react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useConvexSync } from "./useConvexSync";
+import { principalOf } from "./useBootstrapCollection";
+import { useCoarseNow } from "./useCoarseNow";
+import { useWatchEffect } from "./useWatchEffect";
 import { useInboxStore } from "../store/inboxStore";
 import { useWorkspaceCollection } from "./useWorkspaceCollection";
 import { deployScopeArgs, type StrictWorkspaceKey } from "../lib/workspaceScope";
@@ -49,13 +53,57 @@ export function useSyncDeployTargets(workspace: StrictWorkspaceKey | null | unde
   return { ready: data !== undefined || recordsReady, /** The targets could not be read. */ failed: data === undefined && !!error };
 }
 
+/** How often the records are read again with no deploy changed: a session's title and its priority move without one. */
+export const RECORDS_REFRESH_MS = 5 * 60_000;
+/** How long after a failed read of the records it is tried again. */
+export const RECORDS_RETRY_MS = 15_000;
+
+/** The newest read of each workspace's records in this window: who and what it was for, and when it lands. */
+const recordReads = new Map<string, { of: string; landed: Promise<boolean> }>();
+
 /** Feeder: a workspace's deploys by their records, every target, declared or not, with what each carried. The Deploys
- *  page reads them so a workspace with deploys never reads as empty; inbox cards read them to say which sessions made it out. */
+ *  page reads them so a workspace with deploys never reads as empty; inbox cards read them to say which sessions made it out.
+ *
+ *  Live is only the stamp of the deploys' own rows (deployRefs.recentStamp). The records are read once per change of it,
+ *  once for the whole window however many surfaces ask, and every RECORDS_REFRESH_MS: held live, each message of any
+ *  session they name ran them again for the same answer (2027-01-01: 109 new answers in 7,197 runs). */
 export function useSyncTeamDeployRecords(workspace: StrictWorkspaceKey | null | undefined) {
-  const syncTable = useInboxStore((s) => s.syncTable);
-  const { data } = useQueryNoThrow(api.deployRefs.recentForTeam, workspace ? deployScopeArgs(workspace) : "skip");
-  useConvexSync(data, useCallback((rows: TeamDeployRow[] | null) => { syncTable("teamDeploys", withRecorded(rows), { isDelta: true }); }, [syncTable]));
-  return { ready: data !== undefined };
+  const convex = useConvex();
+  const { data: stamp } = useQueryNoThrow(api.deployRefs.recentStamp, workspace ? deployScopeArgs(workspace) : "skip") as { data: string | undefined };
+  const principal = useInboxStore(principalOf);
+  const epoch = useInboxStore((s) => s.syncLogFloorEpoch);
+  const refresh = useCoarseNow(RECORDS_REFRESH_MS);
+  const [tries, setTries] = useState(0);
+  const [landed, setLanded] = useState<string | null>(null);
+  const asker = `${principal}|${epoch}|${workspace}`;
+  useWatchEffect(() => {
+    if (!workspace || !principal || !stamp) return;
+    let gone = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const of = `${asker}|${stamp}|${refresh}`;
+    let read = recordReads.get(workspace);
+    if (read?.of !== of) {
+      const mine = { of, landed: Promise.resolve(false) };
+      mine.landed = convex.query(api.deployRefs.recentForTeam, deployScopeArgs(workspace)).then(
+        (rows: TeamDeployRow[] | null) => {
+          const s = useInboxStore.getState();
+          // Another account, a cleared store or a newer read: a late answer would put back what they replaced.
+          if (recordReads.get(workspace) === mine && s.syncLogFloorEpoch === epoch && principalOf(s) === principal) s.syncTable("teamDeploys", withRecorded(rows), { isDelta: true });
+          return true;
+        },
+        () => { if (recordReads.get(workspace) === mine) recordReads.delete(workspace); return false; },
+      );
+      recordReads.set(workspace, read = mine);
+    }
+    void read.landed.then((ok) => {
+      if (gone) return;
+      if (ok) setLanded(asker);
+      else timer = setTimeout(() => setTries((n) => n + 1), RECORDS_RETRY_MS);
+    });
+    return () => { gone = true; clearTimeout(timer); };
+  }, [convex, workspace, principal, epoch, asker, stamp, refresh, tries]);
+  // An empty stamp is the server's word that this caller reads no deploys here.
+  return { ready: stamp === "" || landed === asker };
 }
 
 /** Both feeds write the same rows: each keeps what the other gave a deploy and it lacks (mergeDeployRow). A feed that

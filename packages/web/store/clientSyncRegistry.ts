@@ -1149,6 +1149,7 @@ export const CLIENT_SYNC_REGISTRY = {
     hydration: { phase: "deferred" },
     indexes: "_id, workspace",
     sync: { isDelta: true, altKey: "client_key", deepFields: ["sessions", "steps", "tasks", "commit_rows", "after"] },
+    // recentForTeam is read once per change of deployRefs.recentStamp (useSyncTeamDeployRecords).
     feeds: ["deployTargets.view", "deployRefs.recentForTeam"],
   },
   // Each repository's pipeline (pipeline.md PL6, contracts/pipeline.ts): its

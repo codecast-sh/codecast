@@ -153,6 +153,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/priorityOrder.ts:labels": { shared: "interns a frozen-by-convention { rank, workspace } label per value pair, read from nothing but its key; every window would build the identical object" },
   "lib/recentProjectPaths.ts:keysFor": { shared: "the sessions collection ref keysOut was built from; another window's state has its own ref, so it misses and rebuilds" },
   "lib/recentProjectPaths.ts:keysOut": { shared: "read only when keysFor is the caller's own sessions ref, so another window never reads it" },
+  "hooks/useSyncDeployTargets.ts:recordReads": { shared: "the newest read of each workspace's deploy records, filled only by a React feeder; the sim mounts none" },
   "hooks/useSyncDecisionDetail.ts:openHeld": { shared: "keyed on the decision and doc rows refs it was built from; another window's state has its own refs, so it misses and rebuilds" },
   "store/workProjects.ts:memo": { shared: "keyed on the sessions, tasks and plans refs it was built from; another window's state has its own refs, so it misses and rebuilds" },
   "store/viewNav.ts:pendingSource": "window",

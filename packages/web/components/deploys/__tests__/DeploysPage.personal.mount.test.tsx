@@ -137,7 +137,7 @@ test("personal: a chip per project, newest activity first, each its face, state 
   expect(chip(host, "jasonbenn/dance").querySelector("[data-deploy-project-live]")!.textContent).toBe("0");
   expect(host.querySelector("[data-deploy-projects-all]")).toBeNull();
   // It asked for the workspace by its key, and fed its projects' faces.
-  const views = asked.filter((a) => a.fn === "deployTargets:view" || a.fn === "deployRefs:recentForTeam");
+  const views = asked.filter((a) => a.fn === "deployTargets:view" || a.fn === "deployRefs:recentStamp");
   expect(views.length).toBeGreaterThan(0);
   expect(views.every((a) => a.args.workspace === WS && !("team_id" in a.args))).toBe(true);
   expect(asked.some((a) => a.fn === "repoIcons:forWorkspace" && a.args.workspace === WS)).toBe(true);
@@ -230,7 +230,7 @@ test("personal, cold cache: nothing stored and nothing answered draws the waitin
 test("a team's page asks by team_id and draws its targets as before, with Personal in the picker", () => {
   seed({ personal: false });
   const { host, unmount } = mount();
-  const reads = asked.filter((a) => ["deployTargets:view", "deployRefs:recentForTeam", "workflow_runs:shippingRuns", "checkouts:forTeam"].includes(a.fn));
+  const reads = asked.filter((a) => ["deployTargets:view", "deployRefs:recentStamp", "workflow_runs:shippingRuns", "checkouts:forTeam"].includes(a.fn));
   expect(reads.length).toBeGreaterThan(0);
   expect(reads.every((a) => a.args.team_id === TEAM && !("workspace" in a.args))).toBe(true);
   expect(asked.some((a) => a.fn === "repoIcons:forWorkspace")).toBe(false);
