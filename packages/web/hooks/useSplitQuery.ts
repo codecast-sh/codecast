@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useConvex, type ConvexReactClient } from "convex/react";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { queryWithSignal } from "../lib/queryWithSignal";
@@ -204,17 +204,62 @@ export async function settleSplitPush(
   }
 }
 
-/** useQueryNoThrow for a split-capable inbox query: returns the whole result, rebuilt. */
+/**
+ * A subscription that rests while its answers come close together. An answer that differs from the last one and follows
+ * it within two rests lets go of the subscription for `rest` ms. The first change after a quiet spell still arrives at
+ * once, and a rest that missed nothing ends in a live subscription. Without `rest` it is useQueryNoThrow.
+ */
+function useRestingQuery(query: FunctionReference<"query">, args: Record<string, any> | "skip", rest: number | undefined) {
+  const [resting, setResting] = useState(false);
+  const [held, setHeld] = useState<unknown>(undefined);
+  const last = useRef<{ value: unknown; at: number; rested: boolean } | null>(null);
+  const skip = args === "skip";
+  const sub = useQueryNoThrow(query, skip || resting ? "skip" : (args as any));
+
+  useWatchEffect(() => {
+    if (!rest) return;
+    if (skip) {
+      last.current = null;
+      setHeld(undefined);
+      setResting(false);
+      return;
+    }
+    const value = sub.data;
+    const prev = last.current;
+    if (value === undefined || value === prev?.value) return;
+    const now = Date.now();
+    if (prev?.rested && JSON.stringify(value) === JSON.stringify(prev.value)) {
+      last.current = { value, at: now, rested: false };
+      return;
+    }
+    const busy = !!prev && now - prev.at < 2 * rest;
+    last.current = { value, at: now, rested: busy };
+    setHeld(value);
+    if (busy) setResting(true);
+  }, [rest, skip, sub.data]);
+
+  useWatchEffect(() => {
+    if (!rest || !resting) return;
+    const timer = setTimeout(() => setResting(false), rest);
+    return () => clearTimeout(timer);
+  }, [rest, resting]);
+
+  return { data: rest ? (held as any) : sub.data, error: sub.error };
+}
+
+/** useQueryNoThrow for a split-capable inbox query: returns the whole result, rebuilt. `rest`: see useRestingQuery. */
 export function useSplitQueryNoThrow<Q extends FunctionReference<"query">>(
   query: Q,
   args: Record<string, any> | "skip",
   kind: SplitKind,
+  opts?: { rest?: number },
 ): { data: any; error: Error | undefined } {
   const name = getFunctionName(query);
   const convex = useConvex();
   const [, rerender] = useState(0);
-  const splitOn = args !== "skip" && !unsupported.has(name);
-  const sub = useQueryNoThrow(query, args === "skip" ? "skip" : splitOn ? ({ ...args, split: true } as any) : (args as any));
+  const skip = args === "skip";
+  const splitOn = !skip && !unsupported.has(name);
+  const sub = useRestingQuery(query, args === "skip" ? "skip" : splitOn ? { ...args, split: true } : args, opts?.rest);
   const [data, setData] = useState<any>(undefined);
 
   useWatchEffect(() => {
@@ -226,7 +271,9 @@ export function useSplitQueryNoThrow<Q extends FunctionReference<"query">>(
 
   useWatchEffect(() => {
     const value = sub.data;
-    if (value === undefined || args === "skip") return;
+    // A window that stops feeding lets its last answer go, so it cannot hand it on when it feeds again.
+    if (skip) return setData(undefined);
+    if (value === undefined) return;
     const cache = cacheFor(name);
     const rebuilt = rebuildSplitPayload(kind, value, cache);
     if (rebuilt) {
@@ -243,7 +290,7 @@ export function useSplitQueryNoThrow<Q extends FunctionReference<"query">>(
     };
     // `args` is a constant per caller; its JSON is what the subscription keys on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sub.data, kind, name, convex]);
+  }, [sub.data, skip, kind, name, convex]);
 
   return { data: args === "skip" ? undefined : splitOn ? data : sub.data, error: splitOn && sub.error && rejectsSplit(sub.error) ? undefined : sub.error };
 }
