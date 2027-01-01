@@ -1,0 +1,26 @@
+{
+  "name": "guidance state-card-to-a-colleague",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:state-card-to-a-colleague"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:state-card-to-a-colleague",
+    "title": "guidance state-card-to-a-colleague"
+  },
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/state-card-to-a-colleague.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "19aeed35-1522-44c3-9736-7d7f20739664",
+  "createdAt": "2027-01-01T17:27:50.960Z"
+}
