@@ -80,6 +80,14 @@ async function hasAcceptedInject(ctx: TaskCtx, task: Doc<"agent_tasks">): Promis
     && (await messagesForFiring(ctx, task)).length > 0);
 }
 
+/** A daemon's hand-back or precheck skip of a firing whose trigger was paused since: the firing it held goes (its message, if it took one,
+ *  settles it first), and nothing else changes. True when the row was such a paused one. */
+export async function releasedPausedLease(ctx: TaskCtx, task: Doc<"agent_tasks">, daemonId: string): Promise<boolean> {
+  if (task.status !== "paused" || task.lease_holder !== daemonId) return false;
+  if (!(await completeAcceptedInject(ctx, task, Date.now()))) await patchTask(ctx, task, { lease_holder: undefined, lease_expires_at: undefined });
+  return true;
+}
+
 /** A lost send reply must not turn its accepted message into another firing. */
 export async function completeAcceptedInject(ctx: TaskCtx, task: Doc<"agent_tasks">, now: number): Promise<boolean> {
   if (!task.originating_conversation_id || !(await hasAcceptedInject(ctx, task))) return false;

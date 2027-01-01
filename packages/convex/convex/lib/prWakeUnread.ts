@@ -5,10 +5,10 @@
 // replaces it.
 
 import type { Doc } from "../_generated/dataModel";
-import { firingUnderWay } from "@codecast/shared/contracts/triggerAgent";
+import { firingDriven } from "@codecast/shared/contracts/triggerAgent";
 
 type PR = Doc<"pull_requests">;
-type Task = Pick<Doc<"agent_tasks">, "status" | "lease_holder" | "last_run_at">;
+type Task = Pick<Doc<"agent_tasks">, "status" | "lease_holder" | "lease_expires_at" | "last_run_at">;
 
 /**
  * Does `task` still hold the message this pull request's last wake put on it, with no run having read it?
@@ -19,6 +19,6 @@ type Task = Pick<Doc<"agent_tasks">, "status" | "lease_holder" | "last_run_at">;
  * price is that a comment the session did read may be listed once more there, or after a run that failed late.
  */
 export function holdsUnread(pr: Pick<PR, "shepherd_last_wake_at">, task: Task | null | undefined): boolean {
-  if (!task || firingUnderWay(task) || pr.shepherd_last_wake_at == null) return false;
+  if (!task || firingDriven(task, Date.now()) || pr.shepherd_last_wake_at == null) return false;
   return (task.last_run_at ?? 0) < pr.shepherd_last_wake_at;
 }

@@ -7,7 +7,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { armedTriggerKindFor, liveTasksOf, type ArmedTriggerKind } from "../dormancy";
 import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
-import { TRIGGER_PROFILE_FIELDS, firingUnderWay } from "@codecast/shared/contracts/triggerAgent";
+import { TRIGGER_PROFILE_FIELDS, firingDriven, firingUnderWay } from "@codecast/shared/contracts/triggerAgent";
 import { hostedHomeStamp } from "../assistant/routines";
 import { canAccessConversation } from "./access";
 import { makePermanent } from "./accessKeys";
@@ -305,10 +305,10 @@ export const heldRun = (task: { parked_run_session_uuid?: string; parked_run_at?
 /** What a report from `uuid` is when the trigger let that run go: "drop" while a newer firing runs, is parked or was the last to
  *  end, since it would end or overwrite that one; "late" when the run is still the last one and was counted as it went on.
  *  Undefined: any other report (a replaced run's included, while nothing newer has started). */
-export function olderRunReport(task: Pick<Doc<"agent_tasks">, "let_go_runs" | "status" | "lease_holder" | "parked_run_session_uuid" | "last_run_session_uuid">, uuid: string | undefined): "drop" | "late" | undefined {
+export function olderRunReport(task: Pick<Doc<"agent_tasks">, "let_go_runs" | "status" | "lease_holder" | "lease_expires_at" | "parked_run_session_uuid" | "last_run_session_uuid">, uuid: string | undefined, now = Date.now()): "drop" | "late" | undefined {
   const run = uuid ? task.let_go_runs?.find((r) => r.uuid === uuid) : undefined;
   if (!run) return undefined;
-  if (firingUnderWay(task) || task.parked_run_session_uuid || task.last_run_session_uuid !== uuid) return "drop";
+  if (firingDriven(task, now) || task.parked_run_session_uuid || task.last_run_session_uuid !== uuid) return "drop";
   return run.replaced ? undefined : "late";
 }
 

@@ -43,7 +43,7 @@ import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { LIVE_TRIGGER_STATUSES, liveTasksOf } from "./dormancy";
 import { type TaskCtx, recordPrecheckSkip, letGoRun, olderRunReport, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire, parkedRunDroppedBy } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
-import { parkedConversation, parkedRunLook, releaseReplacedRun, continuedByOther, runAgentStopped, runIsLimitParked, RUN_WENT_ON_WITHOUT_REPORT, firingClaimReply, LOOK_AGAIN_MS, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, completedFieldsKeepingPause, firingUnderWay, nextArmingAfterRun, retriesSpentFields, retriesSpentLead, FAILED_SLOTS_TO_STOP, type SpentNotice } from "./lib/roleRouteUp";
+import { parkedConversation, parkedRunLook, releaseReplacedRun, continuedByOther, runAgentStopped, runIsLimitParked, RUN_WENT_ON_WITHOUT_REPORT, firingClaimReply, LOOK_AGAIN_MS, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, completedFieldsKeepingPause, firingUnderWay, releasedPausedLease, nextArmingAfterRun, retriesSpentFields, retriesSpentLead, FAILED_SLOTS_TO_STOP, type SpentNotice } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, DEFAULT_MAX_RUNTIME_MS, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
 import { assertMayRewrite, claimView, CREATE_PIN_ARGS, DAEMON_SAYS_ARGS, dueFor, failureForArmingSession, copiedWithPins, PIN_ARGS, PIN_AND_AGENT_KEYS, PIN_FIELDS, pinPatchOf, pinSnapshotOf, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor, type PinArgs } from "./lib/agentTaskPins";
 import { accessibleConversationId, deleteTaskRow, firingRunConversation, givenUpPark, heldRun, lostFiringFields, offCadence } from "./lib/agentTaskRows";
@@ -101,8 +101,7 @@ export async function getArmableTask(
 
 export async function applyPause(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   if (task.status !== "scheduled" && task.status !== "running") return false;
-  // A pause by hand clears any role's or project's stamp; a role pause stamps after this.
-  // A paused row holding a lease is a firing still under way (firingUnderWay), so a scheduled one's is never carried into a pause.
+  // A pause by hand clears any role's or project's stamp; a role pause stamps after this. A scheduled row's lease is never carried into a pause (firingUnderWay).
   await patchTask(ctx, task, { status: "paused", paused_by_role_id: undefined, paused_by_project_id: undefined, ...(task.status === "scheduled" ? { lease_holder: undefined, lease_expires_at: undefined } : {}) });
   return true;
 }
@@ -119,8 +118,7 @@ export async function applyResume(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   }
   await assertRoutineAllowed(ctx, { ...task, status: "scheduled" });
   if (stopped) return await resumeStopped(ctx, task);
-  // The run the pause left under way goes on as the firing it is: a second one beside it is not started, and a lease that lapsed
-  // meanwhile (its daemon died) is taken by the reclaim of stale tasks as any running row's is.
+  // The run the pause left under way goes on as the firing it is (a lapsed lease, its daemon dead, is the reclaim's as any running row's).
   if (firingUnderWay(task)) { await patchTask(ctx, task, { status: "running", paused_by_project_id: undefined, paused_by_role_id: undefined }); return true; }
   // An event trigger stays disarmed until its event: a run_at here would
   // fire it once on resume with nothing behind it.
@@ -348,7 +346,7 @@ async function parkRunAtLimit(
     ...offCadence(task, runAt),
     lease_holder: undefined,
     lease_expires_at: undefined,
-    last_run_summary: `Parked at a usage limit; resumes ${when}`,
+    last_run_summary: task.status === "paused" ? "Parked at a usage limit; it goes on after the trigger is resumed" : `Parked at a usage limit; resumes ${when}`, // a paused trigger promises no time
     last_run_failed: true,
     last_run_session_uuid: runConv.session_id,
     last_run_conversation_id: runConv._id,
@@ -1090,8 +1088,9 @@ export const handBackFirings = mutation({
     for (const { task_id, claimed_at } of args.firings) {
       const task = await ctx.db.get(task_id);
       if (!task || task.user_id !== auth.userId) continue;
-      if (task.status !== "running" || task.lease_holder !== args.daemon_id) continue;
       if (claimed_at !== undefined && task.firing_claimed_at !== claimed_at) continue;
+      if (await releasedPausedLease(ctx, task, args.daemon_id)) continue;
+      if (task.status !== "running" || task.lease_holder !== args.daemon_id) continue;
       // One whose message is already in the session has run: it settles, and is not sent again.
       if (await completeAcceptedInject(ctx, task, now)) continue;
       if (await firingRunConversation(ctx, task)) continue;
@@ -1327,7 +1326,7 @@ async function failedWhilePaused(ctx: TaskCtx, task: Doc<"agent_tasks">, runConv
     await patchTask(ctx, task, { lease_holder: undefined, lease_expires_at: undefined }); // a real reason the session cannot be taken up comes back at the next firing, and is told then
     return true;
   }
-  await patchTask(ctx, task, { lease_holder: undefined, lease_expires_at: undefined, last_run_at: now, last_run_summary: error ? `Failed: ${error}` : "Failed", last_run_failed: true, last_run_session_uuid: runUuid, ...(runUuid ? { parked_run_session_uuid: undefined, parked_run_at: undefined } : {}) });
+  await patchTask(ctx, task, { lease_holder: undefined, lease_expires_at: undefined, last_run_at: now, last_run_summary: error ? `Failed: ${error}` : "Failed", last_run_failed: true, last_run_session_uuid: runUuid, ...(runUuid ? givenUpPark(task) : {}) });
   if (!(await wakeRunOwner(ctx, task, runConv, "failed", error, now, "paused"))) {
     await notifyRunAttention(ctx, task, runNoticeConversationId(task, runConv), "task_failed", `${retriesSpentLead(task, "paused")} ${error || "Review the run before resuming it."}`, now);
   }
@@ -1457,6 +1456,7 @@ export const skipTaskRun = mutation({
 
     const task = await ctx.db.get(args.task_id);
     if (!task || task.user_id !== auth.userId) return false;
+    if (await releasedPausedLease(ctx, task, args.daemon_id)) return true;
     if (task.status !== "running" || task.lease_holder !== args.daemon_id) return false;
     // A run that waited at a limit is no precheck's to refuse (firingClaimReply sends none; this daemon claimed before that): the
     // firing goes back with its run, and the new precheck state is not kept, so the next new firing still sees the change.

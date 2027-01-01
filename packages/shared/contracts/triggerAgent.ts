@@ -275,6 +275,11 @@ export function resumedFiringOf(clientId: string | null | undefined): { taskId: 
  *  the lease on a paused row is the run's). Ask this wherever "the trigger is running" means that a run holds it. */
 export const firingUnderWay = (task: { status: string; lease_holder?: string | null }): boolean => task.status === "running" || (task.status === "paused" && !!task.lease_holder);
 
+/** Whether somebody is driving the run now: a running row always (as on main, whatever its lease), a paused one only while its lease
+ *  has not lapsed. `firingUnderWay` says the row still belongs to a firing, whatever the age of its lease, and is what resume, the
+ *  beats, the reports, a cancel and a kill ask; this is what the readers that would otherwise wait on a dead daemon's run ask. */
+export const firingDriven = (task: { status: string; lease_holder?: string | null; lease_expires_at?: number | null }, now: number): boolean => task.status === "running" || (firingUnderWay(task) && (task.lease_expires_at ?? 0) > now);
+
 /** The sentence a pin the machine cannot honor fails a run with. */
 export const PIN_NEVER_FALLS_BACK = "The run was not started on another account: a pin is a choice about who pays";
 

@@ -9,6 +9,7 @@ import { cancelTasksBoundToConversation, syncProjectTriggers } from "./lib/agent
 import { heldByTrigger } from "./lib/recoveryParks";
 import { holdsUnread } from "./lib/prWakeUnread";
 import { refusesTakenSwitchContinue } from "./pendingMessageWrites";
+import { olderRunReport } from "./lib/agentTaskRows";
 
 setDefaultTimeout(60_000);
 afterEach(resetClock);
@@ -193,10 +194,11 @@ describe.each(["person", "role", "project"] as const)("paused by a %s, while its
 
   test.each(["once", "recurring", "event"] as const)("a %s trigger: its run ends while paused, and resuming runs it no more than the trigger's own schedule does", async (kind) => {
     const p = await pausedBy(await underWay({ task: KINDS[kind] as any }), by);
+    const before = await p.w.row(p.id);
     expect(await complete(p)).toBe(true);
     const row = await p.w.row(p.id);
     expect(row).toMatchObject({ run_count: 1, last_run_summary: "all done", status: kind === "once" ? "completed" : "paused" });
-    for (const [k, v] of Object.entries(p.stamp)) expect(String(row[k])).toBe(String(kind === "once" ? row[k] : v)); // the pause's own stamps are left as they were
+    for (const [k, v] of Object.entries(p.stamp)) { expect(String(row[k])).toBe(String(before[k])); expect(String(row[k])).toBe(String(v)); } // the pause's own stamps are left as they were
     if (kind === "once") { expect(await claim(p.w, p.id)).toBeNull(); return; }
     if (kind === "recurring") expect(row.run_at).toBeGreaterThan(Date.now());
     if (kind === "event") expect(row.pending_events).toHaveLength(1); // what came during the run is still owed its run
@@ -215,7 +217,8 @@ describe("a paused trigger whose run is over, lost or cut short", () => {
     await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { lease_expires_at: Date.now() - 1000 }));
     expect(await resume(p)).toBe(true);
     expect(await p.w.row(p.id)).toMatchObject({ status: "running", lease_holder: "d1" });
-    await p.w.t.mutation(internal.agentTasks.reclaimStaleTasks, {});
+    expect(await p.w.t.mutation(internal.agentTasks.reclaimStaleTasks, {})).toBe(1);
+    expect(await p.w.t.mutation(internal.agentTasks.reclaimStaleTasks, {})).toBe(0); // once
     const row = await p.w.row(p.id);
     expect(row.status).toBe("scheduled");
     expect(row.lease_holder).toBeUndefined();
@@ -408,11 +411,111 @@ describe("every place that asks whether a trigger has a run under way counts a p
     await p.w.t.run((ctx: any) => ctx.db.insert("daemon_commands", { user_id: p.w.ids.user, command: "switch_account", args: JSON.stringify({ client_ids: { [String(p.conv)]: id } }), created_at: row.firing_claimed_at - 10 }));
     expect(await p.w.t.run(async (ctx: any) => refusesTakenSwitchContinue(ctx, await ctx.db.get(p.conv), id))).toBe(true);
   });
+});
 
-  test("a wake's message is read by the run under way, paused or not", () => {
+describe("a run a paused trigger's failure names is given up, and a late report of it does not end the next firing", () => {
+  test("its thread is let go as every other failure path lets one go", async () => {
+    const p = await pausedBy(await underWay({ agent: "codex" }), "person", 1);
+    expect(await fail(p, "Exceeded max runtime (10min)", THREAD)).toBe(true);
+    const row = await p.w.row(p.id);
+    expect(row.parked_run_session_uuid).toBeUndefined();
+    expect(row.let_go_runs?.map((r: any) => r.uuid)).toEqual([THREAD]);
+    expect(await resume(p)).toBe(true);
+    await due(p);
+    expect(await claim(p.w, p.id, resumes)).not.toBeNull(); // the next firing, on a new run
+    expect(await complete(p, { run_session_uuid: THREAD })).toBe(false); // the late report of the old one
+    expect(await p.w.row(p.id)).toMatchObject({ status: "running", run_count: 0 });
+  });
+
+  test("a run that parks while its trigger is paused promises no time: it goes on after the resume", async () => {
+    const p = await pausedBy(await underWay({ limit: true }), "person", 1);
+    expect(await fail(p, "hit a limit")).toBe(true);
+    const summary = (await p.w.row(p.id)).last_run_summary as string;
+    expect(summary).toBe("Parked at a usage limit; it goes on after the trigger is resumed");
+    await resume(p);
+    expect((await p.w.row(p.id)).last_run_summary).toBe(summary);
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { status: "scheduled" }));
+    const unpaused = await underWay({ limit: true });
+    await fail(unpaused, "hit a limit");
+    expect((await unpaused.w.row(unpaused.id)).last_run_summary).toMatch(/^Parked at a usage limit; resumes 20\d\d-/);
+  });
+});
+
+describe("a paused row whose lease nobody keeps any more", () => {
+  const live = () => Date.now() + 120_000;
+  const lapsed = () => Date.now() - 1000;
+  const paused = async (leaseAt: () => number, agent: Agent = "codex") => {
+    const p = await pausedBy(await underWay({ agent, limit: agent === "codex" }), "person", 0);
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { lease_expires_at: leaseAt() }));
+    return p;
+  };
+
+  test("recovery's hold: a run its trigger drives holds it, one nobody drives does not, and a running row holds it whatever its lease", async () => {
+    const heldOf = async (p: any) => p.w.t.run(async (ctx: any) => { await ctx.db.patch(p.conv, { agent_task_id: p.id }); return [...(await heldByTrigger(ctx, [await ctx.db.get(p.conv)]))]; });
+    expect(await heldOf(await paused(live))).toHaveLength(1);
+    expect(await heldOf(await paused(lapsed))).toEqual([]);
+    const running = await underWay({ agent: "codex", limit: true });
+    await running.w.t.run((ctx: any) => ctx.db.patch(running.id, { lease_expires_at: lapsed() }));
+    expect(await heldOf(running)).toHaveLength(1);
+  });
+
+  test("an unread wake: a run driven reads it, one nobody drives leaves it unread", async () => {
     const pr = { shepherd_last_wake_at: T0 };
-    expect(holdsUnread(pr, { status: "paused", lease_holder: "d1", last_run_at: undefined })).toBe(false);
-    expect(holdsUnread(pr, { status: "paused", lease_holder: undefined, last_run_at: undefined })).toBe(true);
-    expect(holdsUnread(pr, { status: "running", lease_holder: "d1", last_run_at: undefined })).toBe(false);
+    const task = (status: string, at: number) => ({ status, lease_holder: "d1", lease_expires_at: at, last_run_at: undefined }) as any;
+    expect(holdsUnread(pr, task("paused", live()))).toBe(false);
+    expect(holdsUnread(pr, task("paused", lapsed()))).toBe(true);
+    expect(holdsUnread(pr, task("running", lapsed()))).toBe(false);
+  });
+
+  test("the report of a run the trigger let go: dropped while a firing is driven, taken as any when nobody drives it", () => {
+    const task = (status: string, at: number) => ({ status, lease_holder: "d1", lease_expires_at: at, let_go_runs: [{ uuid: "old", at: T0, replaced: true }], last_run_session_uuid: "old" }) as any;
+    expect(olderRunReport(task("paused", live()), "old")).toBe("drop");
+    expect(olderRunReport(task("paused", lapsed()), "old")).toBeUndefined();
+    expect(olderRunReport(task("running", lapsed()), "old")).toBe("drop");
+  });
+
+  test("a switch's continue that the trigger took: refused while its firing is driven, and not once nobody drives it", async () => {
+    const refused = async (p: any) => {
+      await p.w.t.run((ctx: any) => ctx.db.patch(p.conv, { agent_task_id: p.id }));
+      const row = await p.w.row(p.id);
+      const id = "acct-revive-1";
+      await p.w.t.run((ctx: any) => ctx.db.insert("daemon_commands", { user_id: p.w.ids.user, command: "switch_account", args: JSON.stringify({ client_ids: { [String(p.conv)]: id } }), created_at: row.firing_claimed_at - 10 }));
+      return p.w.t.run(async (ctx: any) => refusesTakenSwitchContinue(ctx, await ctx.db.get(p.conv), id));
+    };
+    expect(await refused(await paused(live))).toBe(true);
+    expect(await refused(await paused(lapsed))).toBe(false);
+  });
+
+  test("a resume of it goes to running, and the reclaim takes it once", async () => {
+    const p = await paused(lapsed, "claude");
+    expect(await resume(p)).toBe(true);
+    expect(await p.w.row(p.id)).toMatchObject({ status: "running", lease_holder: "d1" });
+    expect(await p.w.t.mutation(internal.agentTasks.reclaimStaleTasks, {})).toBe(1);
+    expect(await p.w.t.mutation(internal.agentTasks.reclaimStaleTasks, {})).toBe(0);
+  });
+
+  test("a machine that slept beats on it, and a daemon's hand-back or precheck skip takes its lease off and records nothing", async () => {
+    const slept = await paused(lapsed, "claude");
+    expect(await beat(slept)).toBe(true);
+    expect((await slept.w.row(slept.id)).lease_expires_at).toBeGreaterThan(Date.now());
+    const skipped = await paused(live, "claude");
+    const before = await skipped.w.row(skipped.id);
+    expect(await skipped.w.t.mutation(api.agentTasks.skipTaskRun, { api_token: TOKEN, task_id: skipped.id, daemon_id: "d1", command: "true", timed_out: false, duration_ms: 1, reason: "nothing to do" })).toBe(true);
+    const after = await skipped.w.row(skipped.id);
+    expect(after.lease_holder).toBeUndefined();
+    expect(after.status).toBe("paused");
+    for (const k of ["run_count", "last_run_summary", "last_run_failed", "run_at", "retry_count"] as const) expect(after[k]).toBe(before[k]); // nothing recorded, nothing armed
+    const back = await paused(live, "claude");
+    const claimedAt = (await back.w.row(back.id)).firing_claimed_at;
+    await back.w.t.mutation(api.agentTasks.handBackFirings, { api_token: TOKEN, daemon_id: "d1", firings: [{ task_id: back.id, claimed_at: claimedAt - 1 }] });
+    expect((await back.w.row(back.id)).lease_holder).toBe("d1"); // an earlier claim's hand-back is not this firing's
+    expect(await back.w.t.mutation(api.agentTasks.handBackFirings, { api_token: TOKEN, daemon_id: "d1", firings: [{ task_id: back.id, claimed_at: (await back.w.row(back.id)).firing_claimed_at }] })).toBe(0);
+    expect(await back.w.row(back.id)).toMatchObject({ status: "paused" });
+    expect((await back.w.row(back.id)).lease_holder).toBeUndefined();
+    expect(await resume(back)).toBe(true);
+    expect((await back.w.row(back.id)).status).toBe("scheduled");
+    const other = await paused(live, "claude");
+    expect(await other.w.t.mutation(api.agentTasks.skipTaskRun, { api_token: TOKEN, task_id: other.id, daemon_id: "d2", command: "true", timed_out: false, duration_ms: 1, reason: "x" })).toBe(false); // not its daemon's
+    expect((await other.w.row(other.id)).lease_holder).toBe("d1");
   });
 });
