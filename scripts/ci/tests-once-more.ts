@@ -10,12 +10,13 @@
 // `--bail` stopped before it). A zero exit does not clear those, since bun exits 0 on a file that ran no test: each
 // failed test must be in the second run's report as run and passed. More than MAX_RERUNS files is the change, so
 // nothing runs again. What passed only the second time is flaky (QUARANTINE.md): the line PASSED_AGAIN opens names it,
-// and `cast ci run` keeps that line as the job's note.
+// and `cast ci run` keeps that line as the job's note. So it does the one FAILED_AGAIN opens, which names the tests that
+// failed in both runs.
 
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
-import { PASSED_AGAIN } from "../../packages/shared/contracts/ciFailures";
+import { FAILED_AGAIN, PASSED_AGAIN } from "../../packages/shared/contracts/ciFailures";
 import { MAX_RERUNS, TEST_FILE } from "./local-flaky";
 
 const OUTFILE = "--reporter-outfile=";
@@ -93,8 +94,13 @@ export async function testsOnceMore(command: string[], cwd = process.cwd()): Pro
     const second = await run(flags.filter((a) => !a.startsWith("--timings=")), again, join(own, "second.xml"));
     const left = again.flatMap((f) => stillUnproven(first.report.get(plain(f)), second.report.get(plain(f))).map((why) => `${f} > ${why}`));
     if (left.length) console.log(`not seen passing in the second run: ${left.join("; ")}`);
-    if (second.code !== 0 || left.length) return second.code || first.code;
     const root = join(import.meta.dir, "..", "..");
+    if (second.code !== 0 || left.length) {
+      const before = (f: string) => failed(first.report.get(plain(f)) ?? []);
+      const twice = again.flatMap((f) => failed(second.report.get(plain(f)) ?? []).filter((c) => !UNNAMED.has(c.name) && before(f).some((b) => b.name === c.name && b.scope === c.scope)).map((c) => `${relative(root, resolve(cwd, f))} > ${c.name}`));
+      if (twice.length) console.log(`${FAILED_AGAIN}${[...new Set(twice)].join("; ")}`);
+      return second.code || first.code;
+    }
     const named = (f: string) => [relative(root, resolve(cwd, f)), ...failed(first.report.get(plain(f)) ?? []).map((c) => c.name).filter((n) => !UNNAMED.has(n)).slice(0, 1)].join(" > ");
     console.log(`${PASSED_AGAIN}${again.map(named).join("; ")}`);
     return 0;

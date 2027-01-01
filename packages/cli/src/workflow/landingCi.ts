@@ -12,13 +12,15 @@
 // tested the sha itself and counts the same.
 //
 // Only a failure is red: CI runs once more, and red twice is exit 7, its brief the session's next turn and the task's
-// blocker. infra, refused and not_triggered say nothing about the change, so the pool is asked again (a split's probes
+// blocker. A run whose job saw a test fail, and fail again when it ran that file once more, is red twice by itself
+// (provenRed): a second whole run held the line 7 minutes for a known answer (chg-166, 2027-01-01). infra, refused and not_triggered say nothing about the change, so the pool is asked again (a split's probes
 // as its top is), and never send the session a brief. The wait has a budget of its own: the stall detector reads the gap
 // between steps as idle, so a wait that never ended would hold the lease while every landing behind it waited. A pool
 // that gives no verdict within its asks or the budget is exit 4: nothing lands, the lease goes to the next in line and
 // the run keeps its place (landSplit.ts poolHold), since a broken host says nothing about the change.
 import { GIT_PUSH } from "../gitPush.js";
 import { jobFamily, realFailures } from "../ciFailures.js";
+import { FAILED_AGAIN } from "@codecast/shared/contracts/ciFailures";
 import type { Exec } from "../lineMerge.js";
 import { noteCommand } from "./runNoteCmd.js";
 
@@ -134,6 +136,9 @@ export function failingJobs(r: Show, kind = "landing"): any[] {
   const run = (r.runs ?? []).filter((x) => x.kind === "runner" && x.run_kind === kind && x.conclusion === "failure").sort((x, y) => y.started_at - x.started_at)[0];
   return (run?.jobs ?? []).filter((j: any) => j.conclusion === "failure");
 }
+
+/** Whether a red run holds a test that failed twice in it: one that failed again in its job's own second run of the file. */
+const provenRed = (r: Show): boolean => failingJobs(r).some((j: any) => j.counts !== false && typeof j.note === "string" && j.note.includes(FAILED_AGAIN));
 
 /** Each failing test, as `job: file test`; a job that names none counts as itself. */
 export const failureLabels = (jobs: any[]): string[] => jobs.flatMap((j: any) => (j.failing?.length ? j.failing.map((f: any) => `${j.name}: ${f.file ?? "?"} ${f.test ?? ""}`.trim()) : [j.name]));
@@ -290,7 +295,14 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
       }
       if (state.conclusion === "failure") {
         const r = topRed = await show().catch((): Show => ({}));
-        if (++reds >= 2 && probing) {
+        reds++;
+        if (reds < maxReds && provenRed(r)) {
+          reds = maxReds;
+          a.log(`CI (${runner}) failed on ${short(a.tip)}, and again when its job ran the failed tests once more (${failingTests(r)})`);
+          // The top needs no rerun, so its longer stacks go beside the holder's own at once.
+          if (a.prefixes?.length) { await startProbes(a.prefixes); longer(); }
+        }
+        if (reds >= 2 && probing) {
           a.log(`CI (${runner}) failed twice on the batch's top ${short(a.tip)}; its shorter stacks say which landing made it red`);
           await probing;
           return { split: { top: r, reds, probes: [...probes], runner } };

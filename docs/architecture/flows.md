@@ -712,7 +712,9 @@ What that CI passed is named to the before-merge steps as
 that commit without typechecking it a second time under the lease.
 
 A landing CI that fails runs once more; red twice lands
-nothing and exits 7 with the brief. A red batch is split beside that second
+nothing and exits 7 with the brief. A test that failed again when its own job
+ran the file once more (`scripts/ci/tests-once-more.ts`, "failed again when run
+once more" on the job) makes that one run count as both. A red batch is split beside that second
 run, so a split takes no round of its own: CI is asked for the holder's own
 stack first, then the top's second run, then the longer stacks: every one of
 them at once when at most seven are open, otherwise seven spread evenly over

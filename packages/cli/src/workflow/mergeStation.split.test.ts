@@ -21,13 +21,13 @@ describe("cast ship land holding the lease: a red batch split", () => {
    *  names the job a commit's failure is in. Every request and its sha is kept. */
   function pool(s: Setup, o: { red: (has: Has) => boolean; test?: (has: Has) => string; infra?: (has: Has) => boolean; queued?: (has: Has) => boolean;
     passedBefore?: (has: Has, sha: string) => boolean; stale?: (has: Has) => string | undefined; mainRed?: string;
-    slow?: { ms: (has: Has) => number; now: () => number }; noJobs?: (has: Has) => boolean; other?: (has: Has, run: number) => boolean; job?: (has: Has) => string }) {
+    slow?: { ms: (has: Has) => number; now: () => number }; noJobs?: (has: Has) => boolean; other?: (has: Has, run: number) => boolean; job?: (has: Has) => string; note?: string }) {
     const verdict = new Map<string, string>();
     const ready = new Map<string, number>();
     const asks: Array<{ sha: string; again: boolean }> = [];
     const hasAt = (sha: string) => hasIn(s, sha);
     const nth = (sha: string) => asks.filter((a) => a.sha === sha).length;
-    const job = (sha: string) => ({ name: o.job?.(hasAt(sha)) ?? "test-cli", conclusion: "failure", failing: [{ file: "src/x.test.ts", test: o.other?.(hasAt(sha), nth(sha)) ? "another" : o.test?.(hasAt(sha)) ?? "breaks" }] });
+    const job = (sha: string) => ({ name: o.job?.(hasAt(sha)) ?? "test-cli", conclusion: "failure", ...(o.note ? { note: o.note } : {}), failing: [{ file: "src/x.test.ts", test: o.other?.(hasAt(sha), nth(sha)) ? "another" : o.test?.(hasAt(sha)) ?? "breaks" }] });
     const run = (sha: string, conclusion: string, kind = "landing") => ({ kind: "runner", run_kind: kind, name: "acme-ci", status: "completed", conclusion, started_at: asks.length, url: `https://ci/${sha.slice(0, 7)}`, jobs: conclusion === "failure" && !o.noJobs?.(hasAt(sha)) ? [job(sha)] : [] });
     s.answers["/cli/ci/request"] = (b) => {
       asks.push({ sha: b.sha, again: !!b.again });
@@ -106,6 +106,21 @@ describe("cast ship land holding the lease: a red batch split", () => {
       expect(red.line).toContain("while those were green, so they land without it");
       expect(s.posts.filter((x) => x.path === "/cli/repo-lease").length).toBe(leases);
       expect(onOrigin(s, "refs/heads/land-red/run_3")).toBe("");
+    } finally { s.done(); }
+  }, T);
+
+  test("red on a test that failed twice inside the top's own run: the top is not run again, and the split goes the same way", async () => {
+    const s = setup();
+    try {
+      const w = three(s);
+      const p = pool(s, { red: w.isThree, note: "failed again when run once more: src/x.test.ts > breaks" });
+      const r = await s.land(w.head, fast);
+      expect(r.code).toBe(0);
+      expect(subjects(s, `${w.main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt"]);
+      // The top, then the holder alone and the first 2, each once.
+      expect(p.asks.length).toBe(3);
+      expect(new Set(p.asks).size).toBe(3);
+      expect(blockers(s)).toEqual(["ct-3"]);
     } finally { s.done(); }
   }, T);
 
