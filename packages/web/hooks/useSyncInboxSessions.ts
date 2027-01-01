@@ -15,7 +15,7 @@ import { INBOX_RECOVERY_STALE_MS, useRecoveryPoll } from "./useRecoveryPoll";
 import { useIsSyncHost } from "./useSyncRole";
 import { queryWithSignal } from "../lib/queryWithSignal";
 import { useEnsureDispatch } from "./useEnsureDispatch";
-import { useLiveInboxSessions, applyInboxListPayload, settleDisownClaims, LIST_INBOX_SESSIONS_ARGS } from "./useLiveInboxSessions";
+import { useLiveInboxSessions, applyInboxListPayload, settleDisownClaims, INBOX_LIST_REST_MS, LIST_INBOX_SESSIONS_ARGS } from "./useLiveInboxSessions";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { querySplitWhole, useSplitQueryNoThrow } from "./useSplitQuery";
 import { useFeederError } from "./useSyncCollection";
@@ -324,7 +324,9 @@ export function useSyncInboxSessions() {
   const favorites = useQueryNoThrow(api.conversations.listFavoriteSessions, isSyncHost ? { include_liveness: false } : "skip");
   useFeederError("conversations.listFavoriteSessions", favorites.error);
   const favoriteSessions = favorites.data;
-  const liveness = useSplitQueryNoThrow(api.conversations.sessionsLiveness, isSyncHost ? {} : "skip", "liveness");
+  // It rests between answers that come close together, as the list does (INBOX_LIST_REST_MS), for half as long: it says
+  // who is working and who asks. The largest account ran it back to back, 33 times a minute at 1.5 s each (2027-01-01).
+  const liveness = useSplitQueryNoThrow(api.conversations.sessionsLiveness, isSyncHost ? {} : "skip", "liveness", { rest: INBOX_LIST_REST_MS / 2 });
   useFeederError("conversations.sessionsLiveness", liveness.error);
   const sessionLiveness = liveness.data;
   const clientStateQ = useQueryNoThrow(api.client_state.get, {});
