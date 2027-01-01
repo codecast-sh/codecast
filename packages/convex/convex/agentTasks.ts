@@ -46,7 +46,7 @@ import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRev
 import { parkedConversation, parkedRunLook, releaseReplacedRun, continuedByOther, runAgentStopped, runIsLimitParked, RUN_WENT_ON_WITHOUT_REPORT, firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, DEFAULT_MAX_RUNTIME_MS, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
 import { assertMayRewrite, claimView, CREATE_PIN_ARGS, DAEMON_SAYS_ARGS, dueFor, failureForArmingSession, copiedWithPins, PIN_ARGS, PIN_AND_AGENT_KEYS, PIN_FIELDS, pinPatchOf, pinSnapshotOf, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor, type PinArgs } from "./lib/agentTaskPins";
-import { accessibleConversationId, deleteTaskRow, firingRunConversation, lostFiringFields, offCadence } from "./lib/agentTaskRows";
+import { accessibleConversationId, deleteTaskRow, firingRunConversation, givenUpPark, lostFiringFields, offCadence } from "./lib/agentTaskRows";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
 export { isUnansweredClaimRetry } from "./lib/roleRouteUp";
 
@@ -167,7 +167,7 @@ export async function applyRunNow(ctx: TaskCtx, task: Doc<"agent_tasks">, focus?
 
 export async function applyCancel(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   // One a stop had already taken loses that mark, so bringing the session back leaves it cancelled.
-  await patchTask(ctx, task, { status: "completed", canceled_on_kill_at: undefined, canceled_on_kill_from: undefined });
+  await patchTask(ctx, task, { status: "completed", canceled_on_kill_at: undefined, canceled_on_kill_from: undefined, ...givenUpPark(task) });
   return true;
 }
 
@@ -976,7 +976,7 @@ export const getDueTasks = query({
       if (await roleTriggerHeld(ctx, task)) continue;
       if (projectRunsInline(task) || await dueRefusedOnRecords(ctx, task, auth.boundDeviceId)) continue;
       window.set(device, taken + 1);
-      (due === "tell" ? toTell : dueTasks).push(task.parked_run_session_uuid ? (await claimView(ctx, task)).row : task); // a daemon that launches from this poll reads the claim's answer
+      (due === "tell" ? toTell : dueTasks).push(task.parked_run_session_uuid ? (await claimView(ctx, task, args)).row : task); // a daemon that launches from this poll reads the claim's answer
     }
     return [...dueTasks, ...toTell];
   },
@@ -1012,12 +1012,12 @@ export const claimTask = mutation({
     if (args.require_watch && !watchPrecheckDue(task)) return null;
     // The lease holder claiming again inside its first lease is retrying a claim whose answer it never got (a bad
     // link): the claim landed, so hand it the firing it holds, unchanged (ct-92447).
-    if (isUnansweredClaimRetry(task, args.daemon_id, Date.now())) return firingClaimReply((await claimView(ctx, task)).row);
+    if (isUnansweredClaimRetry(task, args.daemon_id, Date.now())) return firingClaimReply((await claimView(ctx, task, args)).row);
     if (task.status !== "scheduled") return null;
     if (await cloudTriggerConversation(ctx, task)) return null;
     if (await roleTriggerHeld(ctx, task)) return null;
     if (projectRunsInline(task) || await claimRefusedOnRecords(ctx, task, auth.boundDeviceId)) return null;
-    const view = await claimView(ctx, task); if (await refusedForOldDaemon(ctx, task, args, view)) return null;
+    const view = await claimView(ctx, task, args); if (await refusedForOldDaemon(ctx, task, args, view)) return null;
     // A role trigger whose session another account now runs: whatever moved
     // the session, the firing is that account's, so the trigger goes to it
     // and its daemon claims it on its next poll (roleTriggerRunnerOf).
@@ -1109,7 +1109,7 @@ export const renewLease = mutation({
     if (task.status !== "running" || task.lease_holder !== args.daemon_id) return false;
 
     await ctx.db.patch(args.task_id, {
-      lease_expires_at: Date.now() + LEASE_DURATION_MS, ...(task.parked_run_session_uuid ? { parked_run_session_uuid: undefined } : {}), // alive: the resume took
+      lease_expires_at: Date.now() + LEASE_DURATION_MS, ...(task.parked_run_session_uuid && !task.codex_profile ? { parked_run_session_uuid: undefined } : {}), // alive: the resume took. A Codex profile run's thread stays for the whole firing, and only its end takes it
     });
     return true;
   },
@@ -1352,7 +1352,7 @@ export const failTaskRun = mutation({
 
     const task = await ctx.db.get(args.task_id);
     if (!task || task.user_id !== auth.userId) return false;
-    if (task.lease_holder !== args.daemon_id) return false;
+    if (task.status !== "running" || task.lease_holder !== args.daemon_id) return false; // a stopped trigger is no firing: its late failure parks and retries nothing
     if (args.firing_generation !== undefined && args.firing_generation !== task.firing_generation) return false;
     // One whose message is already in the session has run, whatever its sender heard.
     if (await completeAcceptedInject(ctx, task, Date.now())) return true;

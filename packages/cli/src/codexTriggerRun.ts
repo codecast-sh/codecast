@@ -23,6 +23,8 @@ export interface CodexRunHost {
   events: Pick<CodexAppServer, "on" | "off">;
   /** The conversation has a live thread in this daemon. */
   live(conversationId: string): boolean;
+  /** This daemon holds the conversation's thread, live or saved for its recovery to resume. */
+  hasThread(conversationId: string): boolean;
   /** The daemon is shutting down: the turns its child reports as interrupted now are for its recovery to continue. */
   shuttingDown(): boolean;
   /** How the turn a restart cut off ended, when the daemon's recovery resumed the thread and found it over: no event says so. Null once another turn starts. */
@@ -46,6 +48,10 @@ export interface ProfileRunRecord {
   prompt: "created" | "queued";
   /** The queued prompt's message, to withdraw it when the run is failed before it was delivered. */
   messageId?: string;
+  /** The run continues a thread that stopped at a usage limit: its old turns are not the run's. */
+  resumed?: true;
+  /** The id the prompt is sent under, when it is not the first run's (a resume's, one for each firing). */
+  clientId?: string;
   /** A turn of the run was seen. */
   seen?: true;
   /** How the last turn ended, until another starts. A restart inside the confirm time then still finds it. */
@@ -54,6 +60,9 @@ export interface ProfileRunRecord {
 
 /** The run's own prompt message is the same row however often it is sent: the server answers a repeat with the first. */
 export const promptClientId = (taskId: string, threadId: string): string => `run-prompt:${taskId}:${threadId}`;
+
+/** A resume's frame is a new message of the same thread on each firing: the firing's generation is part of its id, so a repeat in the firing finds it and a later firing sends its own. */
+export const resumeClientId = (taskId: string, threadId: string, generation: number | undefined): string => `run-resume:${taskId}:${threadId}:${generation ?? 0}`;
 
 /** A failure that reached no agent: the pin was not honored, so the run did not start on another login. */
 export class ProfileRunStartError extends Error {
@@ -107,9 +116,25 @@ export async function startProfileRun(host: CodexRunHost, run: ProfileRunStart):
   return record;
 }
 
+/** What a run that continues a parked thread is given besides a fresh run's: the thread and conversation it stopped in, and the firing. */
+export interface ProfileRunResume { conversationId: string; threadId: string; generation?: number }
+
+/** Takes up the thread a run stopped in at a usage limit. Throws ProfileRunStartError (shown on the trigger's log) when it cannot
+ *  be: no thread of it on this machine, or no ready server of its profile. It never starts a thread in its place: the run
+ *  already did part of its work, and a new thread would do it twice. Nothing is sent to the thread until this returns. */
+export async function resumeProfileRun(host: CodexRunHost, run: Pick<ProfileRunStart, "taskId" | "profile" | "record">, parked: ProfileRunResume): Promise<ProfileRunRecord> {
+  const { conversationId, threadId } = parked;
+  if (!host.hasThread(conversationId)) throw new ProfileRunStartError("The run's thread is not on this machine, so it was not continued and nothing was started in its place");
+  const server = await host.ready(conversationId, run.profile).catch(() => null);
+  if (!server) throw new ProfileRunStartError("The run's thread could not be brought up in its Codex profile on this machine, so it was not continued and nothing was started in its place");
+  const record: ProfileRunRecord = { conversationId, threadId, profile: run.profile.id, prompt: "created", resumed: true, clientId: resumeClientId(run.taskId, threadId, parked.generation) };
+  await run.record(record);
+  return record;
+}
+
 /** Queues the run's prompt. Safe to repeat: the message has a fixed id on the conversation, so a second call finds the first. */
 export async function sendRunPrompt(run: Pick<ProfileRunStart, "taskId" | "send" | "record">, record: ProfileRunRecord, prompt: string): Promise<ProfileRunRecord> {
-  const id = await run.send(record.conversationId, prompt, promptClientId(run.taskId, record.threadId));
+  const id = await run.send(record.conversationId, prompt, record.clientId ?? promptClientId(run.taskId, record.threadId));
   if (!id) throw new ProfileRunStartError("The run's prompt could not be queued, so the run did not start");
   const queued = { ...record, prompt: "queued" as const, messageId: id };
   await run.record(queued);

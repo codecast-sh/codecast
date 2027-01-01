@@ -26,6 +26,11 @@ describe("the daemon hosts a trigger's Codex profile run", () => {
     expect(body).not.toContain("codexAccounts");
   });
 
+  test("a parked run's thread is there when the daemon holds it live or saved for its recovery, so a resume never starts another", () => {
+    const start = src.indexOf("function codexRunHost(");
+    expect(src.slice(start, src.indexOf("\n}\n", start))).toContain("hasThread: (id) => appServerConversations.has(id) || persistedAppServerThreads.has(id)");
+  });
+
   test("a failed run ends the daemon's recovery of its turn the way a remote Escape does, and waits for one already under way", () => {
     const start = src.indexOf("async function settleCodexRunRecovery(");
     const body = src.slice(start, src.indexOf("\n}\n", start));
@@ -57,6 +62,7 @@ describe("the daemon hosts a trigger's Codex profile run", () => {
 
   test("the poll and the claim say this daemon starts it", () => {
     expect(TRIGGER_DAEMON_ABILITIES.codex_profile_runs).toBe(true);
+    expect(TRIGGER_DAEMON_ABILITIES.codex_parked_resume).toBe(true);
     expect(sync.match(/\.\.\.TRIGGER_DAEMON_ABILITIES/g)).toHaveLength(2);
   });
 });

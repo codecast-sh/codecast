@@ -298,4 +298,6 @@ export const TRIGGER_DAEMON_ABILITIES = {
   profile_pins: true,
   /** And it starts a Codex run in its profile's app-server, which one with profile_pins alone refuses. */
   codex_profile_runs: true,
+  /** And a Codex run under a profile that stopped at a usage limit is taken up in its own thread, never started over. */
+  codex_parked_resume: true,
 } as const;

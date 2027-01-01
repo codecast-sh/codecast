@@ -262,13 +262,13 @@ describe("a trigger run under a Codex profile", () => {
     expect(s.calls.failed).toEqual([]);
   });
 
-  it("starts a new thread even when the claim carries a parked session: a profile run never resumes one", async () => {
+  it("never starts a new thread when the claim carries a parked session it is not told how to continue", async () => {
     const f = fakeCodexRunHost();
     const s = setup(f, [profileTask("task-cp-9", { parked_run_session_uuid: "7d0f7e2a-0000-4000-8000-000000000001" })]);
     await s.scheduler.poll();
-    expect(s.calls.failed).toEqual([]);
-    expect(f.starts).toHaveLength(1);
-    expect(s.registered).toEqual([expect.objectContaining({ sessionId: "thread-run-1" })]);
+    expect(s.calls.failed).toEqual([{ taskId: "task-cp-9", error: expect.stringContaining("nothing was started in its place") }]);
+    expect(f.starts).toEqual([]);
+    expect(s.registered).toEqual([]);
   });
 });
 
@@ -500,6 +500,7 @@ describe("a Codex profile run that cannot start", () => {
     await s.scheduler.poll();
     expect(s.calls.failed[0].error).toContain("could not be queued");
     expect(isPinFailure(s.calls.failed[0].error)).toBe(true);
+    expect(s.failedWith[0].thread).toBeDefined(); // a first run names its thread: only a resume leaves its thread for the retry
     expect(s.scheduler.running.size).toBe(0);
     expect(f.events.listenerCount("turnStarted")).toBe(0);
   });
