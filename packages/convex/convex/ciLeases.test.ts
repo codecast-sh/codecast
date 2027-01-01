@@ -313,7 +313,7 @@ describe("queueing from GitHub's webhooks, while every pool host sleeps", () => 
     const claim = await w.as(w.host).mutation(api.ciLeases.claim, { repository: REPO, sha: C3, lane: "linux", event: "pull_request", host: "codecast-ci-1", run_id: "r1" });
     expect(claim).toMatchObject({ claimed: true, lease: { event: "pull_request", landing: "ana/feature" } });
     const demand = await w.t.query(internal.ciLeases.demand, {});
-    expect(demand).toEqual([{ repository: REPO, team_id: w.team, lane: "linux", waiting: 2, running: 1, oldest_queued_at: expect.any(Number), busy_hosts: ["codecast-ci-1"] }]);
+    expect(demand).toEqual([{ repository: REPO, team_id: w.team, lane: "linux", waiting: 2, running: 1, oldest_queued_at: expect.any(Number), landing_since: expect.any(Number), busy_hosts: ["codecast-ci-1"] }]);
   });
 });
 
@@ -569,6 +569,23 @@ describe("a host of a pool that holds its hosts to their runs", () => {
       benched: async () => (await w.t.query(internal.ciLeases.demand, { repository: OURS }))[0].benched_hosts ?? [],
     };
   };
+
+  test("gets none once the pool found it deaf, and the pool hears since when a landing could be claimed", async () => {
+    const w = await world();
+    const since = async () => (await w.t.query(internal.ciLeases.demand, { repository: OURS }))[0]?.landing_since;
+    await w.ask(OURS, SHA);
+    expect(await since()).toBe((await w.row(SHA)).queued_at);
+    await w.t.mutation(internal.ciLeases.benchDeaf, { repository: OURS, hosts: ["h1", "h3"] });
+    expect((await w.benched()).sort()).toEqual(["h1", "h3"]);
+    expect(await w.claim(SHA, "h1")).toMatchObject({ claimed: false });
+    expect(await w.claim(SHA, "h2")).toMatchObject({ claimed: true });
+    await w.ask(REPO, SHA2);
+    expect(await w.claim(SHA2, "h1", REPO)).toMatchObject({ claimed: true });
+    // Given back, it waits from then, not from when it was queued.
+    await w.t.run(async (ctx) => { await ctx.db.patch((await ctx.db.query("ci_leases").collect()).find((l) => l.sha === SHA)!._id, { queued_at: 1 }); });
+    await w.release(SHA, "h2", false);
+    expect(await since()).toBe((await w.row(SHA)).updated_at);
+  });
 
   test("gets no second job while it holds one, whatever it counts; another pool's host does", async () => {
     const w = await world();

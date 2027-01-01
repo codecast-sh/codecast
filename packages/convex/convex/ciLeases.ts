@@ -22,7 +22,7 @@ import { resolveTeamForRepository } from "./githubWebhooks";
 import { normalizeRepository } from "./lib/gitRefs";
 import { BENCH_MS, LEASE_TTL_MS, MAX_ATTEMPTS, NO_RUN_MS, POOL_RUNS_PER_HOST, pullRequestQueue, pushQueue, pushedBranch, requestStatus, type QueuedCommit } from "@codecast/shared/contracts/ciQueue";
 import { askedAgain, closeDeletedLanding, closeOlderOfLanding, closeUnrun, onNextHead, postLeaseStatus, queueAfresh } from "./lib/ciClosing";
-import { leaseExpired, oldest, shownOf, waitingOn, WAITING_READ } from "./lib/ciWaiting";
+import { claimableSince, leaseExpired, oldest, shownOf, waitingOn, WAITING_READ } from "./lib/ciWaiting";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { kickAutoDeploy, teamKey } from "./deployTargetsCi";
@@ -447,6 +447,17 @@ export async function benchHost(ctx: any, pool: Doc<"ci_pools"> | null, host: st
   await ctx.db.patch(pool._id, { benched: at === undefined ? others : [...others, { host, at }] });
 }
 
+/** Hosts the pool found up and claiming nothing (ciPool.ts DEAF_MS) get no job until a restart had its chance. */
+export const benchDeaf = internalMutation({
+  args: { repository: v.string(), hosts: v.array(v.string()) },
+  handler: async (ctx, args) => {
+    for (const id of (await ctx.db.query("ci_pools").withIndex("by_repository", (q) => q.eq("repository", args.repository)).take(20)).map((p) => p._id)) {
+      for (const host of args.hosts) await benchHost(ctx, await ctx.db.get(id), host, Date.now());
+    }
+    return null;
+  },
+});
+
 /** A lease's displaced runs once its present one is among them. */
 const displaced = (r: Doc<"ci_leases">) => (r.run_id ? { displaced: [...(r.displaced ?? []), r.run_id].slice(-20) } : {});
 
@@ -693,6 +704,7 @@ export const demand = internalQuery({
           repository: pool.repository, team_id: pool.team_id ?? null, lane: l, waiting: waiting.length, running: live.length,
           oldest_queued_at: waiting.length ? Math.min(...waiting.map((r) => r.queued_at)) : null,
           ...(benched.size ? { benched_hosts: [...benched] } : {}),
+          ...(landings.length ? { landing_since: Math.min(...landings.map(claimableSince)) } : {}),
           busy_hosts: [...new Set(live.map((r) => r.host).filter(Boolean))],
         });
       }
