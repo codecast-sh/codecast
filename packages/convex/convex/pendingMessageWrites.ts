@@ -296,9 +296,18 @@ export function triggerOwnsRun(task: Pick<Doc<"agent_tasks">, "parked_run_sessio
  */
 export async function refusesTakenSwitchContinue(ctx: DbCtx, conv: Pick<Doc<"conversations">, "_id" | "session_id" | "agent_task_id">, clientId: string | null | undefined): Promise<boolean> {
   const [, commandRef, conversationRef] = clientId?.match(SWITCH_CONTINUE_ID_RE) ?? [];
-  if (!commandRef || conversationRef !== String(conv._id) || !conv.agent_task_id) return false;
+  const pressed = !!clientId?.startsWith("acct-revive-"); // a person's press on the web paints its own id, which the switch's args carry back (client_ids)
+  if (!conv.agent_task_id || !(pressed || (commandRef && conversationRef === String(conv._id)))) return false;
   const task = await ctx.db.get(conv.agent_task_id);
   if (task?.status !== "running" || task.firing_claimed_at === undefined || !triggerOwnsRun(task, conv)) return false;
+  if (pressed) { // the press is the switch command that names the id: made before the trigger took the run, or after (which goes through)
+    const asked = (c: any) => c.command === "switch_account" && c.created_at <= task.firing_claimed_at! && c.args?.includes(clientId) && JSON.parse(c.args).client_ids?.[String(conv._id)] === clientId;
+    const [waiting, ran] = await Promise.all([
+      ctx.db.query("daemon_commands").withIndex("by_user_pending", (q: any) => q.eq("user_id", task.user_id).eq("executed_at", undefined)).order("desc").take(200),
+      ctx.db.query("daemon_commands").withIndex("by_user_pending", (q: any) => q.eq("user_id", task.user_id).gt("executed_at", Date.now() - RESUME_MARK_MAX_AGE_MS)).order("desc").take(200),
+    ]);
+    return [...waiting, ...ran].some(asked);
+  }
   const commandId = ctx.db.normalizeId("daemon_commands", commandRef);
   const command = commandId ? await ctx.db.get(commandId) : null;
   return !!command && command.created_at <= task.firing_claimed_at;

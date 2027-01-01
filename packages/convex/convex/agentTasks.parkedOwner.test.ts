@@ -168,15 +168,33 @@ describe.each(kinds)("%s: the run went on without the trigger, and works", (kind
     expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", run_count: 1, run_at: slot + H, last_run_summary: "done" });
   });
 
-  test("the run goes past the trigger's runtime cap: the firing ends, and the run's report still records", async () => {
+  test("the run goes past the trigger's runtime cap and sits idle: the firing ends, and the run's report still records", async () => {
     const p = await parked(kind, { task: { max_runtime_ms: 5 * 60_000 } });
-    await wentOn(p, "working", Date.now() - 6 * 60_000);
+    await wentOn(p, "idle", Date.now() - 6 * 60_000);
     expect(await claim(p.w, p.id)).toBeNull();
     expect(await p.w.row(p.id)).toMatchObject({ status: "completed", run_count: 1, last_run_summary: CONTINUED_BY_RECOVERY });
     expect(await p.w.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: p.id, run_session_uuid: "some-other-run", summary: "not this run's" })).toBe(false); // only the run the trigger saw go on
     expect(await report(p.w, p.id, "ran long")).toBe(true);
     expect(await p.w.row(p.id)).toMatchObject({ status: "completed", run_count: 1, last_run_summary: "ran long" });
     expect(await report(p.w, p.id, "twice")).toBe(false);
+  });
+
+  test("the cap never ends a run whose agent still works, and the next look catches the limit it meets then", async () => {
+    const p = await parked(kind, { task: { max_runtime_ms: 5 * 60_000 }, mode: "off", conv: { pending_api_error_at: T0 - 60 * 60_000 } });
+    await wentOn(p, "working", Date.now() - 20 * 60_000);
+    expect(await claim(p.w, p.id)).toBeNull();
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", parked_run_session_uuid: THREAD, run_count: 0 });
+    await limitAgain(p); // it met its limit again, and stopped there
+    expect(await claim(p.w, p.id)).not.toBeNull();
+    expect(await p.w.row(p.id)).toMatchObject({ status: "running", run_count: 0 });
+  });
+
+  test("a machine that stopped beating ends the run past the cap as one that exited without a report", async () => {
+    const p = await parked(kind, { task: { max_runtime_ms: 5 * 60_000 } });
+    await wentOn(p, "working", Date.now() - 6 * 60_000);
+    await p.w.t.run(async (ctx: any) => { for (const m of await ctx.db.query("managed_sessions").collect()) await ctx.db.patch(m._id, { last_heartbeat: Date.now() - 60 * 60_000 }); });
+    expect(await claim(p.w, p.id)).toBeNull();
+    expect(await p.w.row(p.id)).toMatchObject({ status: "completed", run_count: 1, last_run_summary: CONTINUED_BY_RECOVERY });
   });
 
   test("a run inside the cap keeps the trigger waiting", async () => {
@@ -246,7 +264,7 @@ describe.each(kinds)("%s: the run went on and stopped", (kind) => {
     ["event", { schedule_type: "event", run_at: undefined, pending_events: [{ at: T0, after_claim: true, summary: "late" }] }],
   ];
   for (const [name, task] of variants) {
-    test(`${name}: the firing ends as the one run it is, nobody is woken, and a late report records`, async () => {
+    test(`${name}: the firing ends as the one run it is, its creator hears it ended without reporting, and a late report records`, async () => {
       const p = await parked(kind, { task });
       const slot = (await p.w.row(p.id)).cadence_slot_at;
       await recover(p.w);
@@ -260,7 +278,8 @@ describe.each(kinds)("%s: the run went on and stopped", (kind) => {
       if (name === "repeating" || name === "watch") expect(row).toMatchObject({ run_at: slot + H });
       if (name === "event") expect(row.pending_events).toHaveLength(1); // an event that came after the claim is still owed a run of its own
       const wakes = await p.w.t.run(async (ctx: any) => (await ctx.db.query("pending_messages").collect()).filter((m: any) => String(m.conversation_id) === String(p.owner)));
-      expect(wakes).toEqual([]);
+      expect(wakes).toHaveLength(1); // as any run that exits without a report: its creator is told
+      expect(wakes[0].content).toContain("ended without reporting");
       expect(await report(p.w, p.id, "late summary")).toBe(true);
       expect(await p.w.row(p.id)).toMatchObject({ run_count: 1, last_run_summary: "late summary" });
     });

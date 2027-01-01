@@ -43,10 +43,10 @@ import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { LIVE_TRIGGER_STATUSES, liveTasksOf } from "./dormancy";
 import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire, parkedRunDroppedBy } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
-import { parkedConversation, parkedRunLook, releaseReplacedRun, wentOnAfterPark, runAgentStopped, runIsLimitParked, CONTINUED_BY_RECOVERY, firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
+import { parkedConversation, parkedRunLook, releaseReplacedRun, continuedByOther, runAgentStopped, runIsLimitParked, CONTINUED_BY_RECOVERY, firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, DEFAULT_MAX_RUNTIME_MS, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
 import { assertMayRewrite, claimView, CREATE_PIN_ARGS, DAEMON_SAYS_ARGS, dueFor, failureForArmingSession, copiedWithPins, PIN_ARGS, PIN_AND_AGENT_KEYS, PIN_FIELDS, pinPatchOf, pinSnapshotOf, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor, type PinArgs } from "./lib/agentTaskPins";
-import { accessibleConversationId, deleteTaskRow, firingRunConversation, givenBackPark, lostFiringFields, offCadence } from "./lib/agentTaskRows";
+import { accessibleConversationId, deleteTaskRow, firingRunConversation, leftoverMark, lostFiringFields, offCadence } from "./lib/agentTaskRows";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
 export { isUnansweredClaimRetry } from "./lib/roleRouteUp";
 
@@ -159,7 +159,7 @@ export async function applyRunNow(ctx: TaskCtx, task: Doc<"agent_tasks">, focus?
   // A parked run that went on without the trigger (and is not at a limit again) is not what a press resumes: the press is a new
   // firing. The old run is left to whoever drives it, and counted here, since no look will end its firing.
   const conv = task.parked_run_session_uuid ? await parkedConversation(ctx, task) : null;
-  const left = !!conv && !runIsLimitParked(conv) && wentOnAfterPark(task, conv) !== undefined;
+  const left = !!conv && !runIsLimitParked(conv) && await continuedByOther(ctx, task, conv);
   await patchTask(ctx, task, { status: "scheduled", ...offCadence(task, Date.now()), requested_run_source: "manual", requested_run_focus: focus, ...(left ? { parked_run_session_uuid: undefined, parked_run_at: undefined, run_count: task.run_count + 1 } : {}) });
   return true;
 }
@@ -981,6 +981,15 @@ export const getDueTasks = query({
   },
 });
 
+/** A parked run that went on without the trigger and ended with no report ends the firing as any run that exits without one
+ *  (reclaimStaleTasks): its creator is told it "ended without reporting", and a trigger with no creator tells the person. */
+async function endWithoutReport(ctx: TaskCtx, task: Doc<"agent_tasks">, now: number): Promise<void> {
+  const conv = await parkedConversation(ctx, task);
+  const told = await settleRunConversation(ctx, task, conv, { daemon_id: "reclaim" }, now);
+  await patchTask(ctx, task, { ...completedTaskRunFields(task, now, { summary: CONTINUED_BY_RECOVERY, conversation_id: conv ? String(conv._id) : undefined, run_session_uuid: conv?.session_id }), requested_run_source: undefined });
+  if (!told) await notifyRunAttention(ctx, task, runNoticeConversationId(task, conv), "task_failed", `A run of ${task.short_id ?? task.title} ended without reporting. If the work is done, use its result; if the run died, run the trigger again.`, now);
+}
+
 export const claimTask = mutation({
   args: {
     require_watch: v.optional(v.boolean()),
@@ -1019,7 +1028,9 @@ export const claimTask = mutation({
     const now = Date.now();
     // A trigger parked at a limit looks at its run before it takes it again: it stands aside only for a run that went on,
     // and never clears the limit flag while it keeps the parked id, so a launch that fails is taken again at the next claim.
-    if (task.parked_run_session_uuid && await parkedRunLook(ctx, task, now, task.max_runtime_ms ?? DEFAULT_MAX_RUNTIME_MS) !== "take") return null;
+    const look = task.parked_run_session_uuid ? await parkedRunLook(ctx, task, now, task.max_runtime_ms ?? DEFAULT_MAX_RUNTIME_MS) : "take";
+    if (look === "ended") await endWithoutReport(ctx, task, now); // went on in its own session and ended, and nobody reported: as any run that exits without one
+    if (look !== "take") return null;
     const claim = nextFiringClaim(task, args.daemon_id, now, LEASE_DURATION_MS, args.delivery_protocol);
     const continues = triggerFiringContinues(firingClaimReply(task));
     // Through patchTask (scheduled → running are both armed statuses, so the
@@ -1029,7 +1040,7 @@ export const claimTask = mutation({
     // is alive (renewLease) or ended: a launch that fails, or a daemon that dies before it, leaves it for the retry.
     await patchTask(ctx, task, {
       ...claim,
-      ...(task.parked_run_session_uuid && !view.row.parked_run_session_uuid ? { parked_run_session_uuid: undefined, parked_run_at: undefined } : {}), // its client is no longer claude
+      ...(task.parked_run_session_uuid && !view.row.parked_run_session_uuid ? { parked_run_session_uuid: undefined } : {}), // its client is no longer claude. The block's mark stays for the firing: it names the run this one replaced (triggerOwnsRun)
       // A message belongs to the run its precheck woke; this firing's gate
       // writes its own (passTaskPrecheck), an ungated one carries none, and a
       // retry or resumed run keeps the one it was woken with.
@@ -1374,7 +1385,7 @@ export const failTaskRun = mutation({
         lease_expires_at: undefined,
         last_run_summary: args.error ? `Failed: ${args.error}` : "Failed",
         last_run_failed: true,
-        last_run_session_uuid: runUuid, ...(runUuid ? { parked_run_session_uuid: undefined, parked_run_at: undefined } : givenBackPark(task, Date.now())), // a failed launch has no run, and keeps the parked one
+        last_run_session_uuid: runUuid, ...(runUuid ? { parked_run_session_uuid: undefined, parked_run_at: undefined } : leftoverMark(task)), // a failed launch has no run, and keeps the parked one
       });
     } else {
       const spent = retriesSpentFields(task, Date.now());

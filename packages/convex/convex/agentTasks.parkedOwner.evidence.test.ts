@@ -39,9 +39,9 @@ describe.each(kinds)("%s: only a message newer than the block is evidence that t
     const p = await parked(kind, { mode: "off" });
     expect((await p.w.row(p.id)).parked_run_at).toBe(limited.pending_api_error_at);
     await claim(p.w, p.id);
-    expect((await p.w.row(p.id)).parked_run_at).toBe(kind === "claude" ? limited.pending_api_error_at : undefined); // a replaced run's goes at the claim
+    expect((await p.w.row(p.id)).parked_run_at).toBe(limited.pending_api_error_at); // also for a run the claim replaced: it names the run this firing replaced (triggerOwnsRun)
     await p.w.t.mutation(api.agentTasks.renewLease, { api_token: TOKEN, task_id: p.id, daemon_id: "d1" });
-    expect((await p.w.row(p.id)).parked_run_at).toBe(kind === "claude" ? limited.pending_api_error_at : undefined); // and a resumed one's stays while it runs
+    expect((await p.w.row(p.id)).parked_run_at).toBe(limited.pending_api_error_at); // and a resumed one's stays while it runs
     await p.w.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: p.id, daemon_id: "d1", summary: "ok" });
     expect((await p.w.row(p.id)).parked_run_at).toBeUndefined();
     const ended = await parked(kind);
@@ -72,7 +72,7 @@ describe.each(kinds)("%s: a run that went on and then stopped at another block",
 
   test("past the cap too", async () => {
     const p = await parked(kind, { task: { max_runtime_ms: 5 * 60_000 } });
-    await wentOn(p, "working", Date.now() - 6 * 60_000);
+    await wentOn(p, "idle", Date.now() - 6 * 60_000);
     await block(p);
     expect(await claim(p.w, p.id)).not.toBeNull();
   });
@@ -93,7 +93,8 @@ describe("a run recovery owns is not held during the trigger's next slot", () =>
 });
 
 describe("the trigger's own resume is not proof that the run went on", () => {
-  const frame = async (p: Pick<Parked, "w" | "conv">, status = "stopped", at = Date.now() - 1000) => { await wentOn(p, status as any, at); };
+  /** The trigger's own resume frame lands in the run's conversation: a user message, the machine's time on it. */
+  const frame = async (p: Pick<Parked, "w" | "conv" | "id">, status = "stopped", at = Date.now() - 1000) => { await wentOn(p, status as any, at, "own"); };
   const lapse = async (p: Pick<Parked, "w" | "id">) => { await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { lease_expires_at: Date.now() - 1 })); await p.w.t.mutation(internal.agentTasks.reclaimStaleTasks, {}); };
   const again = async (p: Pick<Parked, "w" | "id">) => { await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { run_at: Date.now() - 1 })); return claim(p.w, p.id, { daemon_id: "d2" }); };
 
@@ -104,7 +105,7 @@ describe("the trigger's own resume is not proof that the run went on", () => {
       await frame(p);
       await lapse(p);
       expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", parked_run_session_uuid: THREAD });
-      expect((await p.w.row(p.id)).parked_run_at).toBeGreaterThan(Date.now() - 5000);
+      expect((await p.w.row(p.id)).parked_run_at).toBe(limited.pending_api_error_at); // the block's time, which nothing moves
       expect(await again(p)).not.toBeNull();
       expect(await p.w.row(p.id)).toMatchObject({ status: "running", run_count: 0 });
     });

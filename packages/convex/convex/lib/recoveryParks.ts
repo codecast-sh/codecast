@@ -15,7 +15,8 @@ import { insertSwitchCommands } from "./switchCommands";
 import { triggerOwnsRun } from "../pendingMessageWrites";
 
 /** The ids of the conversations among `convs` whose trigger resumed the run on the banner it took: the trigger is running
- *  now, it is this conversation's, and the block stood when the trigger claimed. Such a run is the trigger's until it is
+ *  now, it is this conversation's, and the block is the one it parked for (the machine's time against the machine's: the block's own
+ *  time is not newer than the park's). Such a run is the trigger's until it is
  *  alive, and a second driver would work the same session twice. A block that came later is the resumed run's own second
  *  limit, which recovery handles as any other. A trigger that is parked, waiting or stopped holds nothing: recovery acts
  *  as it would on main, and the trigger looks at the run again when it is due (lib/roleRouteUp.ts parkedRunLook). */
@@ -25,7 +26,7 @@ export async function heldByTrigger(ctx: { db: any }, convs: Doc<"conversations"
     if (!conv.agent_task_id) continue;
     const task: Doc<"agent_tasks"> | null = await ctx.db.get(conv.agent_task_id);
     if (task?.status !== "running") continue;
-    if (triggerOwnsRun(task, conv) && blockedAt(conv) <= (task.firing_claimed_at ?? Infinity)) held.add(String(conv._id));
+    if (triggerOwnsRun(task, conv) && blockedAt(conv) <= (task.parked_run_at ?? task.firing_claimed_at ?? Infinity)) held.add(String(conv._id));
   }
   return held;
 }

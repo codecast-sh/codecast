@@ -48,10 +48,16 @@ export async function running(kind: Kind, o: { mode?: string; task?: Record<stri
   await w.t.run((ctx: any) => ctx.db.patch(w.ids.convs[0], { agent_task_id: id }));
   return { w, id, conv: w.ids.convs[0] };
 }
-/** Somebody continued the run (recovery, or a person): its continue landed, the banner is gone, and the agent works or has stopped. */
-export async function wentOn(p: Pick<Parked, "w" | "conv">, status: "working" | "stopped" = "working", at = Date.now()) {
+/** Somebody continued the run (recovery, or a person): its continue landed, the banner is gone, and the agent works or has stopped.
+ *  `by` says whose message it is: another's ("continue"), the trigger's own frame, or a tool result. */
+export async function wentOn(p: Pick<Parked, "w" | "conv"> & { id?: Id<"agent_tasks"> }, status: "working" | "stopped" | "idle" = "working", at = Date.now(), by: "other" | "own" | "tool" = "other") {
   await p.w.t.run(async (ctx: any) => {
     await ctx.db.patch(p.conv, { pending_api_error: false, pending_api_error_kind: undefined, pending_api_error_at: undefined, last_user_message_at: at, updated_at: at });
+    await ctx.db.insert("messages", {
+      conversation_id: p.conv, role: "user", timestamp: at,
+      content: by === "own" ? `<scheduled-task title="n" task-id="${p.id}">\nr\n</scheduled-task>` : by === "tool" ? "" : "continue",
+      ...(by === "tool" ? { tool_results: [{ tool_use_id: "t1", content: "ok" }] } : {}),
+    });
     for (const m of await ctx.db.query("pending_messages").collect()) if (m.content === "continue" && m.status !== "delivered") await ctx.db.patch(m._id, { status: "delivered" });
     const row = await ctx.db.query("managed_sessions").withIndex("by_session_id", (q: any) => q.eq("session_id", THREAD)).first();
     if (row) await ctx.db.patch(row._id, { agent_status: status, agent_status_updated_at: Date.now(), last_heartbeat: Date.now() });
