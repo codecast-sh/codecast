@@ -145,9 +145,9 @@ export async function applyActivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   await assertRoutineAllowed(ctx, { ...task, status: "scheduled" });
   const interval = task.interval_ms;
   await patchTask(ctx, task, {
-    status: "scheduled",
-    run_at: task.schedule_type === "recurring" && interval ? nextRecurringRun(task, Date.now()) : Date.now(),
-    cadence_slot_at: undefined,
+    // A run that goes on stays the firing it is, as in applyResume, and its end arms the next slot.
+    ...(firingDriven(task, Date.now()) ? { status: "running" as const, paused_by_project_id: undefined, paused_by_role_id: undefined }
+      : { status: "scheduled" as const, run_at: task.schedule_type === "recurring" && interval ? nextRecurringRun(task, Date.now()) : Date.now(), cadence_slot_at: undefined }),
     ...(!task.watch && task.precheck === "exit 1" ? { precheck: undefined } : {}),
   });
   return true;

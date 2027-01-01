@@ -691,14 +691,14 @@ export async function syncProjectTriggers(ctx: TaskCtx, projectId: Id<"projects"
       await patchTask(ctx, t, { status: "paused", paused_by_project_id: projectId, paused_by_role_id: undefined, ...(t.status === "scheduled" ? { lease_holder: undefined, lease_expires_at: undefined } : {}) }); // a scheduled row's lease is never carried into a pause (firingUnderWay)
       moved++;
     } else if (!projectQuiet(to) && t.status === "paused" && String(t.paused_by_project_id ?? "") === String(projectId)) {
-      // An event trigger stays disarmed until its next event, as applyResume
-      // leaves it, unless a window was open at the pause: its lines run now.
+      // An event trigger stays disarmed until its next event, as applyResume leaves it, unless it has a time to run at (an open
+      // window, a run that asked to look again, a run parked at a usage limit) or events that wait.
       const pause = await currentTriggerPause(ctx, t);
       if (pause) await patchTask(ctx, t, { status: "paused", ...pause });
       else if (firingUnderWay(t)) await patchTask(ctx, t, { status: "running", paused_by_project_id: undefined, paused_by_role_id: undefined }); // the run the pause left under way goes on
       else {
         const now = Date.now();
-        const run_at = t.schedule_type === "event" ? (t.pending_events?.length ? now : undefined) : Math.max(t.run_at ?? 0, now);
+        const run_at = t.schedule_type === "event" && t.run_at === undefined && !t.pending_events?.length ? undefined : Math.max(t.run_at ?? 0, now);
         await patchTask(ctx, t, { status: "scheduled", paused_by_project_id: undefined, paused_by_role_id: undefined, run_at });
       }
       moved++;
