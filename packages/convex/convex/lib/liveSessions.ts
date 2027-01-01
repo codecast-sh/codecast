@@ -100,7 +100,9 @@ export async function liveAgentsOf(ctx: { db: any }, userId: Id<"users">, convs:
 }
 
 const DAY_MS = 86_400_000;
-const MANAGED_ROW_AGES_DAYS = [35, 20, 12, 7, 4, 2, 1];
+// Half days where the rows are: the largest account adds 600 to 700 a day, and the
+// run waits for its longest range. The last edge lies ahead until noon UTC.
+const MANAGED_ROW_AGES_DAYS = [35, 20, 12, 7, 4, 3, 2.5, 2, 1.5, 1, 0.5, 0, -0.5];
 
 /** Every managed_sessions row of a user, oldest first, as one range would give
  *  them. Convex reads one range page after page, about 0.5 ms a row: 1.35 s for
