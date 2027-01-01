@@ -8855,14 +8855,16 @@ async function enrichInboxSessionRow(
   // maintains on the row — no per-row comments collect on this hot path.
   const open_comment_threads = conv.unresolved_comment_count ?? 0;
 
-  const row = {
+  // Merged at the end, never spread into the literal: V8 adds every field after a
+  // spread one at a time, and past 128 of them that took 40 times as long
+  // (2027-01-01: 130 ms of a run for 550 rows).
+  const row = Object.assign({
     _id: conv._id,
     session_id: conv.session_id,
     title: conv.title,
     subtitle: conv.subtitle,
     updated_at: conv.updated_at,
     started_at: conv.started_at,
-    ...(conv.history_import ? { history_import: true } : {}),
     project_path: conv.project_path,
     rewind_staged: conv.rewind_staged ?? null,
     priority_id: conv.priority_id ?? null,
@@ -8912,7 +8914,6 @@ async function enrichInboxSessionRow(
     // The raw stamp beside its twin: the defer action writes it on the row for
     // its dispatch, so the row carries the server's value back.
     inbox_deferred_at: conv.inbox_deferred_at ?? null,
-    ...dialogRowFields(conv),
     // The user's own rest verdict, current per userRestOf (the raw stamp rides
     // along so the client re-checks currency as updated_at moves), and the
     // settle classifier's verdict, current per isSettleVerdictCurrent — the
@@ -8926,8 +8927,6 @@ async function enrichInboxSessionRow(
     settle_ask: conv.team_summary_only ? null : currentSettleAsk(conv, isSettleVerdictCurrent(conv)),
     is_pinned: pinned,
     inbox_pinned_at: conv.inbox_pinned_at ?? null,
-    ...putAwayRowFields(conv),
-    ...processRowFields(conv),
     // The daemon's own status: every reader derives what it means at its own
     // clock (trustedStatusAt), since a verdict does not replay (ct-56054).
     agent_status: maps.agentStatusMap.get(conv._id.toString()) ?? null,
@@ -8968,8 +8967,6 @@ async function enrichInboxSessionRow(
     // The setup this session still waits on (contracts openToolBlocker): sent
     // only while open, so the next turn, whoever opens it, clears it everywhere.
     tool_blocker: toolBlockerRowField(conv),
-    // Size and last model call: what restarting it would cost (restart bar).
-    ...inboxFlatFieldsOf(conv),
     implementation_session: implementationSession,
     active_plan,
     active_task,
@@ -9024,7 +9021,6 @@ async function enrichInboxSessionRow(
     // reading pull_requests per card.
     // stampInboxViewerFields fills it for a viewer who reads that pull request.
     pr_status: null,
-    ...fleetRowFields(conv),
     // Set while it waits in the work queue (workQueue.ts): its messages are
     // held, so no client may read the wait as a stuck send and resume it.
     start_queue_key: conv.start_queue_key ?? null,
@@ -9033,11 +9029,6 @@ async function enrichInboxSessionRow(
     // armed trigger. Stopped loops are a server-side tombstone only.
     loop_state: conv.loop_state && conv.loop_state.status !== "stopped" ? conv.loop_state : null,
     forked_from: conv.forked_from?.toString() || null,
-    // Parent-link fields so a session emitted via THIS top-level scan self-identifies
-    // as a subagent and nests under its parent (a subagent active in the last 30d is
-    // pulled in here too — recentConversations has no subagent filter). Without them
-    // it renders as a loose flat card. See subagentLinkFields (ct-37439).
-    ...subagentLinkFields(conv),
     // Visible-child pointer + agent-team identity (see schema): links a
     // teammate/spawned session to its parent WITHOUT the subagent
     // nesting/hiding that parent_conversation_id implies.
@@ -9058,7 +9049,6 @@ async function enrichInboxSessionRow(
     parent_message_uuid: conv.parent_message_uuid || null,
     icon: conv.icon,
     icon_color: conv.icon_color,
-    ...(await identityFieldsOf(conv, getDoc)),
     team_id: conv.team_id ?? null,
     is_private: conv.is_private ?? false,
     // The team feed reads the viewer's own sharing level off this row
@@ -9072,9 +9062,6 @@ async function enrichInboxSessionRow(
     // author/owner display names are stamped by computeInboxSessions, which
     // caches the user docs across rows.
     owner_user_id: (conv as any).owner_user_id?.toString() ?? null,
-    // The owners model (lib/inboxOwners): its marker, implicit starter and
-    // owning session only where the model applies, which every placement reads.
-    ...(await inboxOwnerRowFields(ctx, conv)),
     user_id: conv.user_id,
     acting_user_id: (conv as any).acting_user_id ?? null,
     is_anchor: !!(conv as any).anchor_id,
@@ -9090,7 +9077,24 @@ async function enrichInboxSessionRow(
     // The page an agent offered as a pane; the card wears a small glyph while
     // the offer is unhandled (web lib/browserPaneOffer).
     browser_pane_offer: conv.browser_pane_offer ?? null,
-  };
+  },
+    conv.history_import ? { history_import: true } : {},
+    dialogRowFields(conv),
+    putAwayRowFields(conv),
+    processRowFields(conv),
+    // Size and last model call: what restarting it would cost (restart bar).
+    inboxFlatFieldsOf(conv),
+    fleetRowFields(conv),
+    // Parent-link fields so a session emitted via THIS top-level scan self-identifies
+    // as a subagent and nests under its parent (a subagent active in the last 30d is
+    // pulled in here too — recentConversations has no subagent filter). Without them
+    // it renders as a loose flat card. See subagentLinkFields (ct-37439).
+    subagentLinkFields(conv),
+    await identityFieldsOf(conv, getDoc),
+    // The owners model (lib/inboxOwners): its marker, implicit starter and
+    // owning session only where the model applies, which every placement reads.
+    await inboxOwnerRowFields(ctx, conv),
+  );
 
   return { row: spellAbsentAsNull(row), subagentChildren, dismissed, stashed, hidden };
 }
