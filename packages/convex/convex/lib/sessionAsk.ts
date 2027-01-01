@@ -495,6 +495,8 @@ export interface AskPromptInput {
   /** Lines read; with `unread`, the head and tail counts of an incomplete read. */
   totalLines: number;
   shownLines: number;
+  /** The `cast read` number of the earliest message shown. */
+  firstShown: number;
   excerpts: string;
   unread?: { headLines: number; tailLines: number };
 }
@@ -504,11 +506,14 @@ const EXCERPTS_TAG = "session_excerpts";
 /** How to cite. It follows the excerpts because the same kind of rule in the
  *  system prompt, some 45k tokens before the answer, did not hold: answers
  *  labelled each stage of a long session with a range (msg 1–433) the model had
- *  mostly not been shown. */
-const CITATION_RULE = `Cite a message as msg <number>, copied from the bracketed marker of a message shown above. The reader opens it with cast read to check you, so it has to say what you say it does.`;
-const CITE_WHEN_ALL_SHOWN = `You were shown every message, so several that bear on one point together can share a range, as msg <from>–<to>.`;
-/** Says nothing of ranges: measured, naming them here, even to limit them, brought them back. */
-const CITE_WHEN_SOME_LEFT_OUT = `The routine work of a stretch, a run of edits or tests, is told in words and gets no numbers: some of it was left out of the excerpts, and numbering it would claim you read it all. The stretch itself has only a start: place it as (from msg <number>), the message shown above that set it going, in a heading as in a sentence. It needs no end, because the start of the next stretch shows the reader where it stopped.`;
+ *  mostly not been shown. The rule for a partial read says nothing of ranges:
+ *  measured, naming them there, even to limit them, brought them back. */
+function citationRule(allShown: boolean, firstShown: number): string {
+  const form = allShown ? "msg <number>" : "(msg <number>), one number to a pair of brackets";
+  const rule = `Cite a message as ${form}, copied from the bracketed marker of a message shown above. The reader opens it with cast read to check you, so it has to say what you say it does.`;
+  if (allShown) return `${rule} You were shown every message, so several that bear on one point together can share a range, as msg <from>–<to>.`;
+  return `${rule} The routine work of a stretch, a run of edits or tests, is told in words and gets no numbers: some of it was left out of the excerpts, and numbering it would claim you read it all. The stretch itself has only a start: place it as (from msg <number>), the message shown above that set it going, in a heading as in a sentence. It needs no end, because the start of the next stretch shows the reader where it stopped. The earliest message you were shown is msg ${firstShown}, so the first stretch is placed from there.`;
+}
 
 export function buildAskPrompt(input: AskPromptInput): string {
   const extent = input.unread
@@ -529,7 +534,7 @@ ${excerpts}
 
 Question again: ${input.question}
 
-${CITATION_RULE} ${allShown ? CITE_WHEN_ALL_SHOWN : CITE_WHEN_SOME_LEFT_OUT}${input.unread ? `\nThe messages between msg ${input.unread.headLines} and msg -${input.unread.tailLines} were not read: end the answer by naming that stretch, since whatever it holds could change the answer and the reader cannot tell otherwise.` : ""}`;
+${citationRule(allShown, input.firstShown)}${input.unread ? `\nThe messages between msg ${input.unread.headLines} and msg -${input.unread.tailLines} were not read: end the answer by naming that stretch, since whatever it holds could change the answer and the reader cannot tell otherwise.` : ""}`;
 }
 
 // ── The two requests ──────────────────────────────────────────────────────
@@ -572,6 +577,7 @@ export function askAnswerRequest(input: AskAnswerInput): { context: AskContext; 
     title: input.title,
     totalLines: read.lines.length,
     shownLines: context.shownLines.length,
+    firstShown: context.shownLines[0],
     excerpts: context.text,
     unread,
   });
