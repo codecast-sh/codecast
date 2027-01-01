@@ -404,6 +404,19 @@ export function mayPassOver(p: HiddenProcess, me: number, services: Set<string> 
  * a process that hides these is passed over only by mayPassOver; any other keeps the copy, and its name is told.
  */
 function requireNothingOpen(tree: string, passOver: (p: HiddenProcess) => boolean): void {
+  // A program that is just starting or ending can hide its files for a moment. On a busy machine every other look met
+  // one (Jan 1, ct-123397), so the copy is kept only when look after look meets one. Each is a whole new look: what such
+  // a program started meanwhile, in the copy perhaps, is not among the processes seen before.
+  let why = hiddenNow(tree, passOver);
+  for (let n = 0; why && n < 10; n++) {
+    Bun.sleepSync(200);
+    why = hiddenNow(tree, passOver);
+  }
+  if (why) stays(why, "process");
+}
+
+/** One look at all processes: refuses for one that has the copy open, and returns why one that hides its files keeps it, if any. */
+function hiddenNow(tree: string, passOver: (p: HiddenProcess) => boolean): string | undefined {
   const inside = (at: string) => at === tree || at.startsWith(`${tree}/`) || at === `${tree} (deleted)`;
   const pids = fs.readdirSync("/proc").filter((d) => /^\d+$/.test(d));
   const open = (file: string) => { try { return fs.readFileSync(file, "utf-8"); } catch { return ""; } };
@@ -443,18 +456,12 @@ function requireNothingOpen(tree: string, passOver: (p: HiddenProcess) => boolea
     // One that ended while it was read has nothing open.
     if (!passOver(p) && fs.existsSync(at)) return `process ${pid} (${name.replace(/[^\x20-\x7e]/g, "?")}) cannot be read and is not on the list of system services`;
   };
-  for (const pid of pids) {
-    // A program that is just starting or ending can hide its files for a moment. On a busy machine every other look met
-    // one (Jan 1, ct-123397), so it is looked at again, in full, before it keeps the copy.
-    let why = hides(pid);
-    for (let n = 0; why && n < 5; n++) {
-      Bun.sleepSync(200);
-      why = hides(pid);
-    }
-    if (why) stays(why, "process");
-  }
+  // To the end, though one hides: another that has the copy open settles it.
+  let why: string | undefined;
+  for (const pid of pids) why = hides(pid) ?? why;
   // A machine can hide other users' processes altogether; then the first one is missing, and what was seen is not all.
   if (!pids.includes(String(process.pid)) || !pids.includes("1")) stays("the processes of this machine cannot be read");
+  return why;
 }
 
 export type OwnCopyResult = { removed: true; line: string } | { removed: false; why: string; partly?: true; again?: Again };

@@ -1,7 +1,7 @@
 // The one exception to a machine's hold on worktrees (ct-120191): a run removes the copy it made itself, and a test for
 // each condition that keeps it. Every case that stays also checks that nothing of the copy, its branch or its marker moved.
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -558,6 +558,21 @@ describe.skipIf(process.platform !== "linux")("a process keeps the copy", () => 
     }, 30_000);
   }
 
+  test.skipIf(!seesAll || process.getuid?.() === 0)("one started in it while another hid for a moment", async () => {
+    const c = setup();
+    const started: ChildProcess[] = [];
+    // The first hidden process keeps the copy for one look, and by the next a new one stands in it.
+    const passOver = () => {
+      if (started.length) return true;
+      started.push(spawn("sleep", ["60"], { cwd: c.tree, stdio: "ignore" }));
+      return false;
+    };
+    try { await expectStays(c, "a process has it open", () => act(c, passOver)); } finally {
+      const [p] = started;
+      if (p) { p.kill("SIGKILL"); await new Promise((done) => (p.exitCode !== null || p.signalCode ? done(0) : p.once("exit", done))); }
+    }
+    expect(started).toHaveLength(1);
+  });
   test("a process that ended and waits for its parent does not", async () => {
     const c = setup();
     const ended = path.join(root, "own-copy-ended");
