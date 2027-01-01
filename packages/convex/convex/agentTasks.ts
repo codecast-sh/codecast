@@ -43,7 +43,7 @@ import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { LIVE_TRIGGER_STATUSES, liveTasksOf } from "./dormancy";
 import { type TaskCtx, recordPrecheckSkip, letGoRun, olderRunReport, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire, parkedRunDroppedBy } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
-import { parkedConversation, parkedRunLook, releaseReplacedRun, continuedByOther, runAgentStopped, runIsLimitParked, RUN_WENT_ON_WITHOUT_REPORT, firingClaimReply, LOOK_AGAIN_MS, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, completedFieldsKeepingPause, nextArmingAfterRun, retriesSpentFields, retriesSpentLead, FAILED_SLOTS_TO_STOP, type SpentNotice } from "./lib/roleRouteUp";
+import { parkedConversation, parkedRunLook, releaseReplacedRun, continuedByOther, runAgentStopped, runIsLimitParked, RUN_WENT_ON_WITHOUT_REPORT, firingClaimReply, LOOK_AGAIN_MS, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, completedFieldsKeepingPause, firingUnderWay, nextArmingAfterRun, retriesSpentFields, retriesSpentLead, FAILED_SLOTS_TO_STOP, type SpentNotice } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, DEFAULT_MAX_RUNTIME_MS, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
 import { assertMayRewrite, claimView, CREATE_PIN_ARGS, DAEMON_SAYS_ARGS, dueFor, failureForArmingSession, copiedWithPins, PIN_ARGS, PIN_AND_AGENT_KEYS, PIN_FIELDS, pinPatchOf, pinSnapshotOf, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor, type PinArgs } from "./lib/agentTaskPins";
 import { accessibleConversationId, deleteTaskRow, firingRunConversation, givenUpPark, heldRun, lostFiringFields, offCadence } from "./lib/agentTaskRows";
@@ -102,7 +102,8 @@ export async function getArmableTask(
 export async function applyPause(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   if (task.status !== "scheduled" && task.status !== "running") return false;
   // A pause by hand clears any role's or project's stamp; a role pause stamps after this.
-  await patchTask(ctx, task, { status: "paused", paused_by_role_id: undefined, paused_by_project_id: undefined });
+  // A paused row holding a lease is a firing still under way (firingUnderWay), so a scheduled one's is never carried into a pause.
+  await patchTask(ctx, task, { status: "paused", paused_by_role_id: undefined, paused_by_project_id: undefined, ...(task.status === "scheduled" ? { lease_holder: undefined, lease_expires_at: undefined } : {}) });
   return true;
 }
 
@@ -118,6 +119,9 @@ export async function applyResume(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   }
   await assertRoutineAllowed(ctx, { ...task, status: "scheduled" });
   if (stopped) return await resumeStopped(ctx, task);
+  // The run the pause left under way goes on as the firing it is: a second one beside it is not started, and a lease that lapsed
+  // meanwhile (its daemon died) is taken by the reclaim of stale tasks as any running row's is.
+  if (firingUnderWay(task)) { await patchTask(ctx, task, { status: "running", paused_by_project_id: undefined, paused_by_role_id: undefined }); return true; }
   // An event trigger stays disarmed until its event: a run_at here would
   // fire it once on resume with nothing behind it.
   await patchTask(ctx, task, {
@@ -167,7 +171,7 @@ export async function applyRunNow(ctx: TaskCtx, task: Doc<"agent_tasks">, focus?
 
 export async function applyCancel(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   // One a stop had already taken loses that mark, so bringing the session back leaves it cancelled.
-  const midRun = task.status === "running"; // a run that waits at its limit keeps its park, as through a kill: started again, the trigger looks at that run first and never starts another beside it
+  const midRun = firingUnderWay(task); // a run that waits at its limit keeps its park, as through a kill: started again, the trigger looks at that run first and never starts another beside it
   await patchTask(ctx, task, { status: "completed", canceled_on_kill_at: undefined, canceled_on_kill_from: undefined, ...(midRun ? givenUpPark(task) : {}) });
   if (midRun) await releaseReplacedRun(ctx, task);
   return true;
@@ -397,7 +401,7 @@ async function wakeRunOwner(
         ? `${run} failed after its retries${detail ? `: ${detail}` : ""}.${read} The trigger stays armed and runs again at its next slot; after ${FAILED_SLOTS_TO_STOP} failed runs in a row it stops. It is yours: fix its brief or what it depends on before then. Do not arm a second one.`
         : `${run} failed and the trigger stopped${task.schedule_type === "recurring" ? ` after ${FAILED_SLOTS_TO_STOP} failed runs in a row` : ""}${detail ? `: ${detail}` : ""}.${read} This trigger is yours: re-arm it with a better brief, or file what the run found. Nobody else will act on it.`
       : outcome === "unreported_exit"
-        ? `${run} ended without reporting.${read} If the work is done, use or file its result; if the run died, re-arm the trigger.`
+        ? `${run} ended without reporting.${read} If the work is done, use or file its result.${task.status === "paused" ? (completedFieldsKeepingPause(task, now, {}).status === "paused" ? " The trigger stays paused." : "") : " If the run died, re-arm the trigger."}`
         : outcome === "attention"
           ? `${run} finished and needs attention:\n\n${detail ?? ""}`
           : `${run} finished:\n\n${detail ?? ""}`;
@@ -1110,7 +1114,7 @@ export const renewLease = mutation({
 
     const task = await ctx.db.get(args.task_id);
     if (!task || task.user_id !== auth.userId) return false;
-    if (task.status !== "running" || task.lease_holder !== args.daemon_id) return false;
+    if (!firingUnderWay(task) || task.lease_holder !== args.daemon_id) return false; // a paused row's lease is its run's, kept for the daemon that watches it to its end
 
     await ctx.db.patch(args.task_id, {
       lease_expires_at: Date.now() + LEASE_DURATION_MS, ...(task.parked_run_session_uuid && !task.codex_profile ? { parked_run_session_uuid: undefined } : {}), // alive: the resume took. A Codex profile run's thread stays for the whole firing, and only its end takes it
@@ -1276,7 +1280,7 @@ export const completeTaskRun = mutation({
 
     // The daemon reporting the process gone while the run's transcript ends
     // on a limit banner is a park, not a completion: nothing ran.
-    if (args.daemon_id && runConv && runIsLimitParked(runConv) && (task.status === "running" || inFlight)) {
+    if (args.daemon_id && runConv && runIsLimitParked(runConv) && firingUnderWay(task)) {
       await parkRunAtLimit(ctx, task, runConv, now);
       return true;
     }

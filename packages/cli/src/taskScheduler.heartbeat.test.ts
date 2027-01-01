@@ -51,4 +51,22 @@ describe("a run's lease renewal", () => {
       scheduler.stop();
     }
   });
+
+  // A pause stops new firings and not the run under way: the backend keeps answering true for it (a paused row's lease is the
+  // run's), so the daemon watches it to its end and looks at it on every beat, its end included.
+  it("keeps watching through every beat the backend answers true for, and looks at the run on each, until the lease is gone", async () => {
+    const answers: Array<boolean | null> = [true, true, true, true, false];
+    const scheduler = makeScheduler(async () => answers.shift() as boolean | null);
+    let looked = 0;
+    scheduler.checkTaskCompletion = async () => { looked++; };
+    try {
+      for (let beat = 0; beat < 4; beat++) await scheduler.heartbeat("t1");
+      expect(scheduler.running.has("t1")).toBe(true);
+      expect(looked).toBe(4);
+      await scheduler.heartbeat("t1");
+      expect(scheduler.running.has("t1")).toBe(false);
+    } finally {
+      scheduler.stop();
+    }
+  });
 });

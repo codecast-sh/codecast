@@ -20,7 +20,8 @@ import type { AreaChange } from "@codecast/shared/contracts/orgAreas";
 import { type RoleEventSpec, ROLE_NEEDS_INPUT_SPEC, findRoleEventTrigger, roleMachineAway } from "./orgRoutine";
 import { reachableRole, enqueuePendingMessage, patchPendingMessageStatus, planStuckMessageHeal } from "../pendingMessages";
 import { RESUME_TEXT } from "../pendingMessageWrites";
-import { resumedFiringOf } from "@codecast/shared/contracts/triggerAgent";
+import { firingUnderWay, resumedFiringOf } from "@codecast/shared/contracts/triggerAgent";
+export { firingUnderWay };
 import { CLAIM_HOLD_MS } from "./sendRows";
 import { runnerDeviceOf } from "./runnerDevice";
 import { standingSessionOf } from "./sessionTell";
@@ -70,7 +71,7 @@ export async function daemonCompletionAllowed(ctx: TaskCtx, task: Doc<"agent_tas
   if (task.lease_holder !== args.daemon_id) return false;
   // Old daemons complete even when send returned null. Only an accepted
   // message can complete an inject firing; a rejected send stays retryable.
-  return !task.originating_conversation_id || (task.status === "running"
+  return !task.originating_conversation_id || (firingUnderWay(task)
     && task.firing_claimed_at !== undefined && await hasAcceptedInject(ctx, task));
 }
 
