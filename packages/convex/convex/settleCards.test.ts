@@ -7,7 +7,7 @@ import { allModules } from "./testModules.testkit";
 const S0 = 1_000_000;
 
 /** Theo's session in a team, naming sd-2 to sd-5 of another session, and what the check is told of them. */
-async function told(opts: { asker?: Record<string, unknown>; other?: Record<string, unknown>; card?: Record<string, unknown>; coOwner?: boolean; otherTeam?: boolean } = {}) {
+async function told(opts: { asker?: Record<string, unknown>; other?: Record<string, unknown>; card?: Record<string, unknown>; coOwner?: boolean; holder?: "theo"; otherTeam?: boolean } = {}) {
   const t = convexTest(schema, allModules);
   const conversation_id = await t.run(async (ctx) => {
     const add = (table: string, row: Record<string, unknown>) => ctx.db.insert(table as any, row as any);
@@ -23,7 +23,7 @@ async function told(opts: { asker?: Record<string, unknown>; other?: Record<stri
     if (opts.coOwner) for (const user_id of [theo, lena]) await add("session_owners", { conversation_id: id, user_id, added_at: S0, added_by: theo });
     const card = (short_id: string, extra: Record<string, unknown>) => add("session_decisions", { conversation_id: other, session_id: "other", user_id: theo, asked_user_ids: [mara], team_id, short_id, question: "q", options: [], blocking: true, status: "pending", created_at: S0, holder: { kind: "user", id: mara }, ...extra });
     await card("sd-1", { conversation_id: id });
-    await card("sd-2", { ...opts.card });
+    await card("sd-2", { ...(opts.holder ? { holder: { kind: "user", id: theo } } : {}), ...opts.card });
     await card("sd-3", { status: "answered" });
     await add("messages", { conversation_id: id, role: "assistant", content: "Waiting on the cards.", timestamp: S0 });
     return id as any;
@@ -45,10 +45,18 @@ test("a card some reader of the session's summary may not read is never told", a
   expect(await told({ otherTeam: true })).toEqual(own);
   // A co-owner from outside the team reads this session, not the other one.
   expect(await told({ coOwner: true })).toEqual(own);
-  // Whoever holds this session's link reads its summary.
-  expect(await told({ asker: { share_token: "tok" } })).toEqual(own);
   // A priority card is its person's alone.
   expect(await told({ card: { priority_card: { kind: "x" } } })).toEqual(own);
   // The team reads this session's summary and none of its cards.
   expect(await told({ asker: { team_visibility: "summary" } })).toEqual(["sd-2 Mara"]);
+});
+
+test("a session with a link is told that another session's card waits for a colleague, never whom", async () => {
+  const asker = { share_token: "tok" };
+  expect(await told({ asker })).toEqual(["sd-1 Mara", "sd-2 a colleague"]);
+  // Nothing at all when the holder is one of its people, or when its team or an owner may not read the card.
+  expect(await told({ asker, holder: "theo" })).toEqual(["sd-1 Mara"]);
+  expect(await told({ asker, other: { is_private: true, team_visibility: "private" } })).toEqual(["sd-1 Mara"]);
+  expect(await told({ asker, coOwner: true })).toEqual(["sd-1 Mara"]);
+  expect(await told({ asker, card: { priority_card: { kind: "x" } } })).toEqual(["sd-1 Mara"]);
 });
