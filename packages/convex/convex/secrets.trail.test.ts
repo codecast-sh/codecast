@@ -62,6 +62,46 @@ test("a read naming an unknown session goes through until the rule says refuse; 
   expect(await ask()).toBe("read");
 });
 
+test("a read naming an id a session has since left is that session's, and never passes the rule or Ask first on a guess", async () => {
+  const { t, as, ana, ben, acme, conv } = await seed();
+  await as(ana).action(api.secrets.create, { name: "stripe-test", kind: "key", payload: { value: STRIPE }, team_id: acme });
+  const left = (user_id: string, session_id: string, conversation_id: string) =>
+    t.run(async (ctx: any) => ctx.db.insert("left_session_ids", { user_id, session_id, conversation_id, left_at: Date.now() }));
+  const other = await t.run(async (ctx: any) => {
+    const { _id, _creationTime, ...row } = await ctx.db.get(conv);
+    return ctx.db.insert("conversations", { ...row, session_id: "sess-ana-2", short_id: "jx7ana2" });
+  });
+  // The session moved from Claude to Codex; a job it started before still names the old id.
+  await left(ana, "sess-before-switch", conv);
+  // Two sessions used this one in turn, and this one is a teammate's record.
+  await left(ana, "sess-shared", conv);
+  await left(ana, "sess-shared", other);
+  await left(ben, "sess-of-ben", conv);
+  const ask = async (conversation: string) => {
+    const r = await t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["stripe-test"], purpose: "run", conversation });
+    if (!r.secrets) return r.error ?? "held";
+    const e = (await as(ana).query(api.secrets.events, { ref: "stripe-test" }))[0];
+    return e.unknown_session ? "unknown" : e.session_short_id;
+  };
+  expect(await ask("sess-before-switch")).toBe("jx7ana1");
+  expect(await ask("sess-shared")).toBe("unknown");
+  expect(await ask("sess-of-ben")).toBe("unknown");
+
+  await t.run(async (ctx: any) => ctx.db.patch(ana, { staff: true }));
+  await t.mutation(api.systemConfig.setVaultUnknownSession, { rule: "refuse", api_token: ANA_TOKEN });
+  expect(await ask("sess-before-switch")).toBe("jx7ana1");
+  expect(await ask("sess-shared")).toMatch(/names a session codecast does not know/);
+
+  // Ask first goes by the id the session holds now: the old one is refused like a read with no session, and asks nobody.
+  await as(ana).mutation(api.secrets.setAskFirst, { ref: "stripe-test", ask_first: true });
+  const decisions = () => t.run(async (ctx: any) => (await ctx.db.query("session_decisions").collect()).length);
+  const none = await t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["stripe-test"], purpose: "run" });
+  const old = await t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["stripe-test"], purpose: "run", conversation: "sess-before-switch" });
+  expect(old.secrets).toBeUndefined();
+  expect(old).toEqual(none);
+  expect(await decisions()).toBe(0);
+});
+
 test("a session that ran without memory is in the trail by its id alone when an agent asks, and by its title for a person", async () => {
   const { t, as, ana, acme } = await seed();
   await as(ana).action(api.secrets.create, { name: "stripe-test", kind: "key", payload: { value: STRIPE }, team_id: acme });

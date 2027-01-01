@@ -3,6 +3,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { canAccessConversation } from "./access";
 import { claimMachineName } from "./deployClaim";
+import { isConversationOwner } from "../privacy";
 import { wordOf, type sessionLeftOut } from "./searchSelf";
 
 export async function trailRows(ctx: any, userId: Id<"users">, evs: Doc<"secret_events">[], names: Map<string, string | undefined>, leftOut: ReturnType<typeof sessionLeftOut>) {
@@ -45,4 +46,18 @@ export async function callersTrigger(ctx: any, userId: Id<"users">, ref?: string
   if (!ref || !/^tr-\d+$/.test(ref)) return undefined;
   const task: Doc<"agent_tasks"> | null = await ctx.db.query("agent_tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", ref)).first();
   return task && String(task.user_id) === String(userId) ? ref : undefined;
+}
+
+/**
+ * The caller's conversation that used to hold this agent session id, when exactly one did. A session takes a new id
+ * when it moves to another agent, and a job it started before goes on naming the old one. For the trail only: Ask
+ * first goes by the id a session holds now.
+ */
+export async function earlierHolder(ctx: any, userId: Id<"users">, ref?: string): Promise<Id<"conversations"> | undefined> {
+  const id = (ref ?? "").trim();
+  if (!id) return undefined;
+  const left = await ctx.db.query("left_session_ids").withIndex("by_user_session", (q: any) => q.eq("user_id", userId).eq("session_id", id)).take(16);
+  const holders = [...new Set<string>(left.map((r: any) => r.conversation_id))];
+  const held = holders.length === 1 ? await ctx.db.get(holders[0] as Id<"conversations">) : null;
+  return held && (await isConversationOwner(ctx, userId, held)) ? held._id : undefined;
 }

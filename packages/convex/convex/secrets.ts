@@ -46,7 +46,7 @@ import { isConversationOwner } from "./privacy";
 import { pickOnlineLocalDevice } from "./cloud";
 import { isConvexId } from "@codecast/shared/entities";
 import { isValidDeviceId, splitPresentedToken } from "@platform/auth/tokenFormat";
-import { callersTrigger, trailRows } from "./lib/vaultTrail";
+import { callersTrigger, earlierHolder, trailRows } from "./lib/vaultTrail";
 import { refusesUnknownSession } from "./lib/systemConfigRead";
 import {
   bareSite,
@@ -1248,7 +1248,8 @@ export const readTargets = internalQuery({
     const asking = await resolveConversation(ctx, args.user_id, args.conversation);
     if ("error" in asking) return { error: asking.error };
     const { conversation } = asking;
-    return { rows, conversation_id: conversation?._id, unknown_session: !!args.conversation && !conversation };
+    const earlier = conversation ? undefined : await earlierHolder(ctx, args.user_id, args.conversation);
+    return { rows, conversation_id: conversation?._id, earlier_holder: earlier, unknown_session: !!args.conversation && !conversation && !earlier };
   },
 });
 
@@ -1262,6 +1263,8 @@ export const recordReads = internalMutation({
     device_id: v.optional(v.string()),
     trigger: v.optional(v.string()),
     unknown_session: v.optional(v.boolean()),
+    // The session that used to hold the id the read names: for the trail, never for Ask first.
+    earlier_holder: v.optional(v.id("conversations")),
     why: v.optional(v.string()),
     // revealed: the passkey grant string a passkey secret's reveal spends.
     grant: v.optional(v.string()),
@@ -1291,7 +1294,7 @@ export const recordReads = internalMutation({
       const kind = args.kind === "read" && args.purpose === "signin" ? "signed_in" : args.kind;
       // An Ask first value reaching this user's agents the first time joins their daemon's feed (redactionRows); a reveal reached only their screen.
       if (kind !== "revealed" && row.ask_first && !(await reachedUser(ctx, row, args.user_id))) await bumpRedaction(ctx, row.workspace);
-      await recordSecretEvent(ctx, row, kind, { actor: args.user_id, conversation_id: args.conversation_id, purpose: args.purpose, device_id: args.device_id, trigger, unknown_session: args.unknown_session });
+      await recordSecretEvent(ctx, row, kind, { actor: args.user_id, conversation_id: args.conversation_id ?? args.earlier_holder, purpose: args.purpose, device_id: args.device_id, trigger, unknown_session: args.unknown_session });
     }
     return null;
   },
@@ -1387,6 +1390,7 @@ export const cliRead = action({
       device_id,
       trigger: args.trigger,
       unknown_session: got.unknown_session,
+      earlier_holder: got.earlier_holder,
       why: args.why,
     });
     if (held) return held;
