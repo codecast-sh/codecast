@@ -4,6 +4,7 @@
 import type { UpdaterFs } from "@platform/cli-kit/update";
 import * as nodeFs from "node:fs";
 import { execFileSync } from "./proc.js";
+import { shrinkOlderKept } from "./updateKeepDelta.js";
 import { hostHeldReason } from "./workspace/treePolicy.js";
 
 const backupOf = (binary: string): string => `${binary}.backup`;
@@ -98,6 +99,11 @@ export function keepReplacedWhileHeld(
         log(`Kept the replaced program file as ${packed}: ${why}. To go back to it: gzip -dc ${packed} > ${binary}.back && chmod +x ${binary}.back && mv ${binary}.back ${binary}`);
       } catch (err) {
         log(`Kept the replaced program file as ${kept}: ${why}. It is not compressed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      try {
+        shrinkOlderKept(binary, log);
+      } catch (err) {
+        log(`An older kept version stays as it is: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
   };
