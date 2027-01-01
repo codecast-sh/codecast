@@ -123,7 +123,7 @@ export class ProfileRuns {
       return true;
     } catch (err) {
       const reason = withoutHome(err instanceof Error ? err.message : String(err), profile);
-      this.d.log(`Cannot launch task "${taskId}" under its Codex profile: ${reason}`, "error");
+      this.d.log(`Cannot launch task "${taskId}" under its Codex profile: ${reason}${err instanceof ProfileRunStartError && err.detail ? ` (${withoutHome(err.detail, profile)})` : ""}`, "error");
       removeRunFiles(taskId);
       this.stop(taskId);
       await this.d.sync.failTaskRun(taskId, this.d.daemonId, reason, w && this.namedThread(w));

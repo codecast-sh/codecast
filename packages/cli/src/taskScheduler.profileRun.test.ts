@@ -485,12 +485,13 @@ describe("a Codex profile run that cannot start", () => {
     expect(s.scheduler.running.size).toBe(0);
   });
 
-  it("keeps the profile's home out of the trigger's log whichever step quoted it", async () => {
+  it("keeps what a step quoted, the profile's home included, out of what the server is told: only the daemon's own words go", async () => {
     const f = fakeCodexRunHost();
     const s = setup(f, [profileTask("task-cp-14b")], { register: async () => { throw new Error(`cannot stat ${codexProfileHome("work")}/sessions`); } });
     s.scheduler.retryDelaysMs = [];
     await s.scheduler.poll();
-    expect(s.calls.failed[0].error).toContain("cannot stat <home>/sessions");
+    expect(s.calls.failed[0].error).toBe("The run's session could not be created on the server, so its prompt was not sent");
+    expect(s.calls.failed[0].error).not.toContain("cannot stat");
     expect(s.calls.failed[0].error).not.toContain(codexProfileHome("work"));
   });
 
@@ -499,7 +500,7 @@ describe("a Codex profile run that cannot start", () => {
     const s = setup(f, [profileTask("task-cp-15")], { reject: true });
     await s.scheduler.poll();
     expect(s.calls.failed[0].error).toContain("could not be queued");
-    expect(isPinFailure(s.calls.failed[0].error)).toBe(true);
+    expect(isPinFailure(s.calls.failed[0].error)).toBe(false); // no pin was refused: every reader gets the true reason
     expect(s.failedWith[0].thread).toBeDefined(); // a first run names its thread: only a resume leaves its thread for the retry
     expect(s.scheduler.running.size).toBe(0);
     expect(f.events.listenerCount("turnStarted")).toBe(0);

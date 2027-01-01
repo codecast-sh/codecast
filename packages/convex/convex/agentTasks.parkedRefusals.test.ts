@@ -3,7 +3,7 @@
 // still says only that the pin was not available.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { OLD_DAEMON_PIN_ERROR, PIN_NEVER_FALLS_BACK, isPinFailure, runSummaryForOthers } from "@codecast/shared/contracts/triggerAgent";
-import { resumeProfileRun } from "../../cli/src/codexTriggerRun";
+import { resumeProfileRun, sendRunPrompt, startProfileRun } from "../../cli/src/codexTriggerRun";
 import { fakeCodexRunHost } from "../../cli/src/test-helpers/codexRunHost";
 import { failureForArmingSession } from "./lib/agentTaskPins";
 import { claim, parked } from "./agentTasks.parkedOwner.testkit";
@@ -108,5 +108,52 @@ describe("the refusals an older daemon or server sends", () => {
     expect(failureForArmingSession(task, text)).toBe(text); // not "the account or profile this trigger is pinned to was not available"
     expect(runSummaryForOthers(text, task)).toBe(text); // the owner's and anyone else's view alike
     expect(text.toLowerCase()).not.toContain(PROFILE);
+  });
+});
+
+// The reasons a run does not start that name no pin: the session it runs in could not be made, or its prompt could not be queued.
+// They reach every reader as they are. A caught error's text, which can hold a path or a name from the system, is not in them.
+describe("the reasons a profile run does not start that refuse no pin", () => {
+  const CAUGHT = "ENOENT: no such file /home/nn/client-x/.secret-project";
+  const startOf = (over: Record<string, unknown>) => ({ taskId: "t1", profile: { id: PROFILE, model: undefined, home: "/h/work-home", homeKind: "profile" }, cwd: "/repo", prompt: "go", sandbox: "danger-full-access", approvalPolicy: "never", memory: { noMemory: false, config: (base: unknown) => (base ? { config: base } : {}) }, register: async () => "conv-1", send: async () => "m1", record: async () => {}, ...over }) as never;
+  const reasons = async () => [
+    (await startProfileRun(fakeCodexRunHost().host, startOf({ register: async () => undefined })).catch((e) => e)).message,
+    (await startProfileRun(fakeCodexRunHost().host, startOf({ register: async () => { throw new Error(CAUGHT); } })).catch((e) => e)).message,
+    (await sendRunPrompt(startOf({ send: async () => null }), { conversationId: "conv-1", threadId: "t", profile: PROFILE, prompt: "created" }, "go").catch((e) => e)).message,
+  ] as string[];
+
+  test("each reads as it is to the session that set the trigger and to anyone else, and none holds the caught error's text", async () => {
+    const texts = await reasons();
+    expect(texts).toEqual([
+      "The run's session could not be created (its folder is not synced on this machine), so its prompt was not sent",
+      "The run's session could not be created on the server, so its prompt was not sent",
+      "The run's prompt could not be queued, so the run did not start",
+    ]);
+    for (const text of texts) {
+      expect(isPinFailure(text)).toBe(false);
+      expect(failureForArmingSession(task, text)).toBe(text);
+      expect(runSummaryForOthers(`Failed: ${text}`, task)).toBe(`Failed: ${text}`);
+      expect(text).not.toMatch(/ENOENT|client-x|secret-project|\/home\//);
+    }
+  });
+
+  test("a start that did refuse the pin is still told as one", async () => {
+    const f = fakeCodexRunHost();
+    f.fail.noServer = true;
+    const text = (await startProfileRun(f.host, startOf({})).catch((e) => e)).message as string;
+    expect(text).toContain(PIN_NEVER_FALLS_BACK);
+    expect(isPinFailure(text)).toBe(true);
+    expect(failureForArmingSession(task, text)).toBe("the account or profile this trigger is pinned to was not available");
+  });
+
+  // What a daemon that is not updated writes today, word for word: it keeps reading as it did.
+  test.each([
+    `The run's session could not be created on the server (cannot read /x/y), so its prompt was not sent. ${PIN_NEVER_FALLS_BACK}`,
+    `The run's session could not be created (its folder is not synced on this machine), so its prompt was not sent. ${PIN_NEVER_FALLS_BACK}`,
+    `The run's prompt could not be queued, so the run did not start. ${PIN_NEVER_FALLS_BACK}`,
+  ])("an older daemon's %s", (text) => {
+    expect(isPinFailure(text)).toBe(true);
+    expect(failureForArmingSession(task, text)).toBe("the account or profile this trigger is pinned to was not available");
+    expect(runSummaryForOthers(text, task)).toContain("was not available");
   });
 });
