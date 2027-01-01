@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { flakyIn, parseFailures } from "../../packages/shared/contracts/ciFailures";
-import { reported, unproven } from "./tests-once-more";
+import { reported, stillUnproven, unproven } from "./tests-once-more";
 
 const PASS = `import { test } from "bun:test"; test("fine", () => {});`;
 const FAIL = `import { expect, test } from "bun:test"; test("broken", () => { expect(1).toBe(2); });`;
@@ -50,6 +50,30 @@ describe("a test step whose files fail", () => {
     expect([...r.junit.keys()].sort()).toEqual(["src/a.test.ts", "src/bad.test.ts", "src/now.test.ts"]);
   });
 
+  // Found in review of ct-123205: bun exits 0 on a file that ran no test, so a zero exit alone cleared these.
+  const vanish = (rest: string) => `import { beforeAll, describe, expect, test } from "bun:test"; import { existsSync, writeFileSync } from "node:fs";
+const first = !existsSync("./gone.ran"); writeFileSync("./gone.ran", "1"); ${rest}`;
+  const GONE = {
+    "registers no test": vanish(`if (first) test("seen", () => { expect(1).toBe(2); });`),
+    "skips it": vanish(`test.skipIf(!first)("seen", () => { expect(1).toBe(2); }); test("other", () => {});`),
+    "runs only its others": vanish(`if (first) test("seen", () => { expect(1).toBe(2); }); test("other", () => {});`),
+    "loads, with nothing in it": vanish(`if (first) throw new Error("no load");`),
+    "skips what a failed hook held": vanish(`describe("g", () => { beforeAll(() => { if (first) throw new Error("hook"); }); test.skipIf(!first)("held", () => {}); }); test("other", () => {});`),
+  };
+  for (const [how, gone] of Object.entries(GONE)) for (const beside of [false, true]) test(`a failed file whose second run ${how} stays red${beside ? ", beside one that passes again" : ""}`, () => {
+    const r = wrapped({ a: PASS, gone, ...(beside ? { now: once("now", "fail") } : {}) });
+    expect(r.code).not.toBe(0);
+    expect(r.again).toContain("./src/gone.test.ts");
+    expect(r.out).toContain("not seen passing in the second run: ./src/gone.test.ts");
+    expect(flakyIn(r.out)).toBeNull();
+  });
+
+  test("a hook that fails once clears when its tests then run", () => {
+    const r = wrapped({ a: PASS, gone: vanish(`describe("g", () => { beforeAll(() => { if (first) throw new Error("hook"); }); test("held", () => {}); });`) });
+    expect(r.code).toBe(0);
+    expect(flakyIn(r.out)).toContain("src/gone.test.ts");
+  });
+
   test("more than five files that did not pass are the change: nothing runs again", () => {
     expect(wrapped(Object.fromEntries("abcdef".split("").map((n) => [n, FAIL])))).toMatchObject({ code: 1, again: [] });
   });
@@ -66,7 +90,8 @@ test("a file is proven only by a report of it with no failure", () => {
     <testsuite name="src/bad.test.ts" file="src/bad.test.ts" failures="1"><testsuite name="group" file="src/bad.test.ts" failures="1"><testcase name="says &quot;no&quot;" file="src/bad.test.ts"><failure type="AssertionError" /></testcase></testsuite></testsuite>
     <testsuite name="src/died.test.ts" failures="1"><testcase name="(worker crashed)" ><failure message="worker process crashed"></failure></testcase></testsuite></testsuites>`;
   const files = ["ok", "bad", "died", "missing"].map((n) => `./src/${n}.test.ts`);
-  expect([...unproven(files, reported(xml))]).toEqual([["./src/bad.test.ts", ['says "no"']], ["./src/died.test.ts", ["(worker crashed)"]], ["./src/missing.test.ts", []]]);
+  expect(unproven(files, reported(xml))).toEqual(files.slice(1));
+  expect(reported(xml).get("src/bad.test.ts")).toEqual([{ scope: "", name: 'says "no"', how: "fail" }]);
 });
 
 test("the log's line is read through a runner's timestamps, and a job's failures leave out what passed again", () => {
@@ -75,4 +100,11 @@ test("the log's line is read through a runner's timestamps, and a job's failures
     `${t}bun test v1.3.14`, `${t}##[group]src/now.test.ts:`, `${t}(pass) now and then [1.00ms]`, `${t}##[endgroup]`, `${t}flaky, passed when run again: src/now.test.ts > now and then`, `${t}##[error]Process completed with exit code 1.`].join("\n");
   expect(flakyIn(log)).toBe("src/now.test.ts > now and then");
   expect(parseFailures("test-web", log).some((f) => f.test === "now and then")).toBe(false);
+});
+
+test("a name shared by several tests is proven only when as many pass as the first run listed", () => {
+  const c = (how: "pass" | "fail" | "skip", scope = "g") => ({ scope, name: "each", how });
+  expect(stillUnproven([c("pass"), c("fail")], [c("pass")])).toEqual(["each"]);
+  expect(stillUnproven([c("pass"), c("fail")], [c("pass"), c("pass", "h")])).toEqual(["each"]);
+  expect(stillUnproven([c("pass"), c("fail")], [c("pass"), c("pass")])).toEqual([]);
 });
