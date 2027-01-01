@@ -21341,7 +21341,7 @@ async function rehydratePersistedAppServerThreads(requestedConversations: Readon
     if (!record.activeTurnId && !requestedConversations.has(conversationId)) continue;
     if (persistedAppServerThreads.get(conversationId) !== record) continue;
     if (pendingAgentSwitches.has(conversationId)) continue;
-    if ((appServerRecoveryRetryAt.get(conversationId) ?? 0) > Date.now()) continue;
+    if ((appServerRecoveryRetryAt.get(conversationId) ?? 0) > Date.now() || (!codexAppServerInstance?.running && !record.profile && !codexProfilePool?.pinOf(conversationId))) continue; // a thread of the machine's own server waits for it, and nothing is read or settled for it meanwhile
     const service = syncServiceRef;
     if (service) {
       const switched = await service.getConversationLifecycle(conversationId);
@@ -21361,8 +21361,6 @@ async function rehydratePersistedAppServerThreads(requestedConversations: Readon
     }
     if (appServerConversations.has(conversationId) && (!record.activeTurnId || findActiveTurnForThread(record.threadId))) continue;
     try {
-      const target = await selectCodexServerFor(conversationId) ?? codexAppServerInstance; // the thread lives in its profile's home: only that profile's server can resume it
-      if (!target?.running) continue; // its own server is stopped: it comes back when that server does (ready asks for a recovery), whichever other server runs
       let hasPendingMessages = false;
       if (record.activeTurnId) {
         if (!service) continue;
@@ -21378,6 +21376,8 @@ async function rehydratePersistedAppServerThreads(requestedConversations: Readon
         hasPendingMessages = !!lifecycle.hasPendingMessages;
         if (hasPendingMessages && appServerConversations.has(conversationId)) continue;
       }
+      const target = await selectCodexServerFor(conversationId) ?? codexAppServerInstance; // the thread lives in its profile's home: only that profile's server can resume it
+      if (!target?.running) continue; // its profile's server is stopped: it comes back when that server does (ready asks for a recovery)
       const policy = record.approvalPolicy ?? resolveCodexPermissionDefaults(activeConfig).approvalPolicy;
       const memory = await (await import("./noMemoryLaunch.js")).gateNoMemory(service, conversationId, "codex", log);
       if (memory.refused) throw new Error(memory.refused);

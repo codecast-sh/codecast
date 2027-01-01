@@ -19,12 +19,15 @@ function fixture(opts: {
   loginChanged?: boolean;
   /** Profile servers the pool holds (default: one when the test brings a profile server or a pin). */
   profileServers?: number;
+  /** Fields the server's lifecycle answer carries for a conversation (a killed one: inboxKilledAt). */
+  lifecycle?: (conversationId: string) => Record<string, unknown>;
 } = {}) {
   const saved = new Map<string, { threadId: string; activeTurnId?: string; profile?: { id: string; home: "machine" | "profile" } }>();
   for (let i = 0; i < 50; i++) saved.set(`conversation-${i}`, { threadId: `thread-${i}` });
   const live = new Map<string, string>();
   const resumed: string[] = [];
   const queried: string[] = [];
+  const selected: string[] = [];
   const errors: unknown[] = [];
   const order: string[] = [];
   const registered: Array<[string, string]> = [];
@@ -53,6 +56,7 @@ function fixture(opts: {
     },
     // No profile server in these fixtures: the machine's own server serves every conversation.
     selectCodexServerFor: async (conversationId: string) => {
+      selected.push(conversationId);
       const picked = opts.select?.(conversationId);
       if (picked) { pins.set(conversationId, { id: "work", home: "profile" }); bound.set(conversationId, picked); }
       return picked ?? deps.codexAppServerInstance;
@@ -75,7 +79,7 @@ function fixture(opts: {
     syncServiceRef: {
       getConversationLifecycle: async (id: string) => {
         queried.push(id);
-        return { hideStateKnown: true, agentType: "codex", status: "active", hasPendingMessages: false };
+        return { hideStateKnown: true, agentType: "codex", status: "active", hasPendingMessages: false, ...opts.lifecycle?.(id) };
       },
       getConversationOwnerInfo: async () => ({ ownerDeviceId: "local" }),
       registerManagedSession: async (threadId: string, _pid: number, _tmux: undefined, conversationId: string) => {
@@ -98,7 +102,7 @@ function fixture(opts: {
   };
   const all = new Function(...Object.keys(deps), code + "\nreturn { ready: readyCodexAppServer, settle: settleCodexMain, recover: rehydratePersistedAppServerThreads };")(...Object.values(deps));
   functions = all;
-  return { ...functions, settle: all.settle as () => Promise<unknown>, pins, loginReads: () => loginReads, main: deps.codexAppServerInstance as Server, order, saved, live, resumed, queried, errors, queue, registered, appServerRecoveryRetryAt, persisted: () => persisted };
+  return { ...functions, settle: all.settle as () => Promise<unknown>, pins, loginReads: () => loginReads, main: deps.codexAppServerInstance as Server, order, saved, live, resumed, queried, selected, errors, queue, registered, appServerRecoveryRetryAt, persisted: () => persisted };
 }
 
 test("daemon boot leaves 50 idle saved Codex threads cold without querying or spawning them", async () => {
@@ -166,6 +170,31 @@ test("a profile's saved thread is brought back while the machine's own server is
   await f.queue.wait();
   await f.ready("conversation-4");
   expect(f.resumed).toEqual(["thread-4"]);
+});
+
+test("a killed conversation with a saved turn is dropped before any server is chosen for it, and a server that would fail to start costs nothing", async () => {
+  const f = fixture({ select: () => { throw new Error("the profile's server cannot start"); }, lifecycle: (id) => (id === "conversation-3" ? { inboxKilledAt: 1 } : {}) });
+  f.saved.get("conversation-3")!.profile = { id: "work", home: "profile" };
+  f.saved.get("conversation-3")!.activeTurnId = "interrupted";
+  f.queue.request(true);
+  await f.queue.wait();
+  expect(f.saved.has("conversation-3")).toBe(false); // forgotten, as before
+  expect(f.selected).toEqual([]); // no home settled, no server started for it
+  expect(f.errors).toEqual([]); // no status written, no session error every 30 seconds
+  expect(f.appServerRecoveryRetryAt.has("conversation-3")).toBe(false);
+});
+
+test("with the machine's own server stopped nothing is read or settled for its threads, and a profile thread is looked at as it always was", async () => {
+  const f = fixture({ select: (id) => (id === "conversation-3" ? profileServer() : undefined), lifecycle: () => ({ inboxKilledAt: 1 }) });
+  f.saved.get("conversation-3")!.profile = { id: "work", home: "profile" };
+  for (const id of ["conversation-3", "conversation-8"]) f.saved.get(id)!.activeTurnId = "interrupted";
+  f.main.running = false;
+  f.queue.request(true);
+  await f.queue.wait();
+  expect(f.queried).toEqual(["conversation-3", "conversation-3"]); // the profile thread's lifecycle only; the machine's own thread is not read
+  expect(f.saved.has("conversation-8")).toBe(true); // and not forgotten meanwhile
+  expect(f.selected).toEqual([]);
+  expect(f.errors).toEqual([]);
 });
 
 test("an interrupted turn on the machine's own server waits for it without an error while it is stopped", async () => {
