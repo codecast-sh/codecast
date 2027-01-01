@@ -373,8 +373,8 @@ test("the excerpts sit inside delimiters a transcript cannot close", () => {
 
 test("how to cite is said once, after the excerpts", () => {
   const prompt = buildAskPrompt({ question: "q?", title: "T", totalLines: 1, shownLines: 1, excerpts: "x" });
-  expect(prompt.split("msg <number>")).toHaveLength(2);
-  expect(prompt.indexOf("msg <number>")).toBeGreaterThan(prompt.indexOf("</session_excerpts>"));
+  expect(prompt.split("Cite a message as msg <number>")).toHaveLength(2);
+  expect(prompt.indexOf("Cite a message as msg <number>")).toBeGreaterThan(prompt.indexOf("</session_excerpts>"));
   expect(ASK_SYSTEM_PROMPT).not.toContain("msg <");
 });
 
