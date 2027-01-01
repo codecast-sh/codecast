@@ -391,11 +391,11 @@ export function withAskSource(tail: SettleTailMessage[], rowsThen: Parameters<ty
 }
 
 /** The names of the people whose inbox a session is in: its owners, else who started it. */
-async function settlePeople(ctx: any, conv: Doc<"conversations">): Promise<string[]> {
+async function settlePeople(ctx: any, conv: Doc<"conversations">): Promise<{ ids: string[]; names: string[] }> {
   const { rows, starter, user_id } = await sessionOwnerFactsOf(ctx, conv);
-  const ids = rows.length ? rows.map((r) => r.user_id) : [starter ?? String(user_id)];
+  const ids = rows.length ? rows.map((r) => String(r.user_id)) : [starter ?? String(user_id)];
   const people = await Promise.all(ids.map((id) => ctx.db.get(id)));
-  return people.flatMap((p) => (p?.name && !p.is_bot ? [p.name as string] : []));
+  return { ids, names: people.flatMap((p) => (p?.name && !p.is_bot ? [p.name as string] : [])) };
 }
 
 export const SETTLE_REQUESTS = 3;
@@ -434,12 +434,13 @@ export const getMessagesForSummary = internalQuery({
     const tail = withAskSource(shapeSettleTail(rows), rowsThen);
     const prompts = () => ctx.db.query("messages").withIndex("by_conversation_nav_prompt", (q) => q.eq("conversation_id", args.conversation_id).eq("nav_prompt", true));
     const pin: SettleContext["pin"] = conv.thread_state ? { status: conv.thread_state_status ?? null, text: conv.thread_state } : null;
+    const people = await settlePeople(ctx, conv);
     const context: SettleContext = {
       requests: settleRequests(await prompts().order("desc").take(SETTLE_REQUEST_SCAN), await prompts().order("asc").first()),
       pin,
       openAsk: unansweredAsk(conv),
-      people: await settlePeople(ctx, conv),
-      cards: await settleCards(ctx, conv, [pin?.text ?? "", unansweredAsk(conv) ?? "", ...tail.map((m) => m.content)]),
+      people: people.names,
+      cards: await settleCards(ctx, conv, people.ids, [pin?.text ?? "", unansweredAsk(conv) ?? "", ...tail.map((m) => m.content)]),
     };
     // Nothing but passes as far back as one read goes: the verdict reached among
     // them holds. An older one may precede a turn this read never saw.
