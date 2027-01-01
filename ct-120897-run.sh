@@ -6,8 +6,8 @@
 set -u
 BEFORE=a8565488a8d6ebfffaf73e4b1dcd4306d4b44e67
 AFTER=9d41849868592c54e9d150089b8ed7bb23a9268f
-START_UTC=2000
-END_UTC=2330
+START_UTC=${START_UTC:-2000}   # four digits, both on one UTC day
+END_UTC=${END_UTC:-2330}
 REPS=10
 MAX_LOAD=${MAX_LOAD:-14}
 MAX_5H=80
@@ -27,7 +27,7 @@ REAL="jx71t5ah5n6xgwnrxjxteyrx5d8mz58j:42 jx73rap96nkgvvab83qt6svde18mzatc:37 jx
 [ "$ONLY_MADE" = 1 ] && OLD= REAL=
 
 say() { echo "$(date -u +%H:%M:%S) $*" | tee -a "$LOG"; }
-die() { say "STOPPED: $*"; exit 1; }
+die() { say "STOPPED: $*"; case "$*" in "load is"*) exit 75;; esac; exit 1; }   # 75: only the load, so ct-120897-loop.sh goes on later
 originals() { for c in $OLD; do for f in "$SHARED/freezes/${c%%:*}.json" "$SHARED/snapshots/review-note/${c##*:}.json"; do stat -c '%n %s %y %i' "$f" || echo "missing $f"; done; done; }
 same() { originals | cmp -s - "$OWN/originals.before"; }
 # The five-hour window's percent of $ACCOUNT. An account that has not opened one lists none and counts as 0; a row that
@@ -94,8 +94,8 @@ fi
 
 check() { # check <name> <commit> <reps> <batch> <against or -> <ids...>
   local name=$1 commit=$2 reps=$3 batch=$4 against=$5 code left budget; shift 5
-  # Every step of a side shares its $60: what its earlier steps printed as their cost comes off first.
-  budget=$(cat "$OWN/spent-$batch" 2>/dev/null | awk '{s+=$1} END {print int(60-s)}'); [ "$budget" -gt 0 ] || die "$batch has spent its \$60"
+  # Every step of a side shares its $60: a step prints what its whole batch has cost so far, so the highest figure comes off.
+  budget=$(cat "$OWN/spent-$batch" 2>/dev/null | awk '$1>s {s=$1} END {print int(60-s)}'); [ "$budget" -gt 0 ] || die "$batch has spent its \$60"
   [ -e "$STOP" ] && die "$(cat "$STOP")"
   git switch -q --detach "$commit" || die "cannot switch to $commit"
   left=$(( ($(date -u -d "$(date -u +%F) ${END_UTC:0:2}:${END_UTC:2}" +%s) - $(date -u +%s)) / 60 )); [ "$left" -gt 2 ] || die "no time left"
