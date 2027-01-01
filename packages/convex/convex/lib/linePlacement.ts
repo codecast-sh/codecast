@@ -10,7 +10,7 @@
 // account's machine runs and bills as that account, the way any session placed
 // on a teammate's machine does, and the seat's person stays its owner, so its
 // cards reach who they reach on the seat's own machine (orgLine.startRoleRun).
-import { devicesOf, readOnce } from "./readPass";
+import { devicesOf, readOnce } from "./ownDevice";
 import { fromConvexAgentType, isRecordsReservation, machineHoldRow, normalizeGitOrigin, pathUnderRoot, signedOutAgents, worktreeOfPath } from "@codecast/shared/contracts";
 import { claudeSignedOut, isDeviceOnline } from "../ccAccountsShared";
 import { pickOwnerDevice } from "../deviceRouting";
