@@ -79,11 +79,11 @@ const remove = (c: Copy, run = "run-1", machine: string | null = LISTED, nothing
 const files = (dir: string): string[] => (fs.readdirSync(dir, { recursive: true }) as string[]).sort();
 
 /** The copy's own commit, then the same work put on a newer main as `text` and pushed. The first one's id. */
-function rebased(c: Copy, text: string, author = "t@t"): string {
-  const commit = (at: string, what: string, by: string) => git(at, "commit", "-q", "-m", what, `--author=t <${by}>`, "--date=2026-01-02T03:04:05Z");
+function rebased(c: Copy, text: string): string {
+  const commit = (at: string, what: string) => git(at, "commit", "-q", "-m", what, "--author=t <t@t>", "--date=2026-01-02T03:04:05Z");
   c.write("mine.txt", "mine\n");
   git(c.tree, "add", "mine.txt");
-  commit(c.tree, "mine", "t@t");
+  commit(c.tree, "mine");
   const own = git(c.tree, "rev-parse", "HEAD");
   fs.writeFileSync(path.join(c.repo, "a.txt"), "newer\n");
   git(c.repo, "commit", "-q", "-a", "-m", "newer");
@@ -91,7 +91,7 @@ function rebased(c: Copy, text: string, author = "t@t"): string {
   git(c.tree, "reset", "-q", "--hard", "main");
   c.write("mine.txt", text);
   git(c.tree, "add", "mine.txt");
-  commit(c.tree, "mine", author);
+  commit(c.tree, "mine");
   git(c.tree, "push", "-q", "origin", c.branch);
   return own;
 }
@@ -201,12 +201,41 @@ describe("a run's own copy goes", () => {
     expect(fs.existsSync(c.tree)).toBe(false);
   });
 
-  test("a commit from before a rebase goes when GitHub has the same change", async () => {
+  // A copy's own log is often all that names such a commit, and it goes with the copy.
+  const drafts = (c: Copy) => git(c.repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/codecast/drafts").split("\n").filter(Boolean);
+  test("what it stood on before and GitHub lacks stays under a ref, with its content", async () => {
+    for (const text of ["mine\n", "changed since\n"]) {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.mkdirSync(root, { recursive: true });
+      const c = setup();
+      const own = rebased(c, text);
+      expect(git(c.tree, "rev-parse", "HEAD")).not.toBe(own);
+      expect(await remove(c)).toMatchObject({ removed: true, line: expect.stringContaining("; 1 earlier commit GitHub lacks stays under refs/codecast/drafts/") });
+      expect(fs.existsSync(c.tree)).toBe(false);
+      expect(drafts(c)).toEqual([`refs/codecast/drafts/${path.basename(c.record, ".json")}/${own} ${own}`]);
+      git(c.repo, "reflog", "expire", "--expire=now", "--all");
+      git(c.repo, "gc", "-q", "--prune=now");
+      expect(git(c.repo, "show", `${own}:mine.txt`)).toBe("mine");
+    }
+  });
+  test("a merge that was done away with stays under a ref too", async () => {
     const c = setup();
-    const own = rebased(c, "mine\n");
-    expect(git(c.tree, "rev-parse", "HEAD")).not.toBe(own);
-    await remove(c);
-    expect(fs.existsSync(c.tree)).toBe(false);
+    git(c.tree, "checkout", "-q", "-b", "side");
+    c.write("side.txt", "side\n");
+    git(c.tree, "add", "side.txt");
+    git(c.tree, "commit", "-q", "-m", "side");
+    git(c.tree, "push", "-q", "origin", "side");
+    git(c.tree, "checkout", "-q", c.branch);
+    git(c.tree, "merge", "-q", "--no-ff", "-m", "both", "side");
+    const both = git(c.tree, "rev-parse", "HEAD");
+    git(c.tree, "reset", "-q", "--hard", "main");
+    expect(await remove(c)).toMatchObject({ removed: true });
+    expect(drafts(c).map((l) => l.split(" ")[1])).toEqual([both]);
+  });
+  test("a copy whose commits GitHub all has leaves no such ref", async () => {
+    const c = setup();
+    expect(await remove(c)).toMatchObject({ removed: true });
+    expect(drafts(c)).toEqual([]);
   });
 
   for (const [what, left] of [["empty, as vite leaves it", []], ["with a config a killed vite left", ["vite.config.ts.timestamp-1798720984768-a1b2c3d4e5f6.mjs", "vite.gallery.config.ts.timestamp-1798720984768-0f.mjs"]]] as Array<[string, string[]]>) {
@@ -380,42 +409,23 @@ describe("a run's own copy stays", () => {
     expect(fs.existsSync(path.join(tree, "a.txt"))).toBe(true);
   });
 
-  test("a commit that is not on GitHub, now or before", async () => {
+  test("a commit that is not on GitHub", async () => {
     const c = setup();
     git(c.tree, "commit", "-q", "--allow-empty", "-m", "own");
-    const own = git(c.tree, "rev-parse", "HEAD");
-    await expectStays(c, `its commit ${own.slice(0, 12)} is not on GitHub`);
-    // Moved off it again, only git's own record of the copy still names it.
-    git(c.tree, "reset", "-q", "--hard", "main");
-    await expectStays(c, `its commit ${own.slice(0, 12)} is not on GitHub`);
+    await expectStays(c, `its commit ${git(c.tree, "rev-parse", "HEAD").slice(0, 12)} is not on GitHub`);
   });
-  test("a commit rebased with another change, by so little as a space, or saved by another author", async () => {
-    for (const [text, author] of [["mine\n", "o@o"], ["mine \n", "t@t"]]) {
-      fs.rmSync(root, { recursive: true, force: true });
-      fs.mkdirSync(root, { recursive: true });
-      const c = setup();
-      const own = rebased(c, text, author);
-      await expectStays(c, `its commit ${own.slice(0, 12)} is not on GitHub`);
-    }
+  test("an earlier commit GitHub lacks that cannot be given a ref", async () => {
+    const c = setup();
+    rebased(c, "other\n");
+    // A ref of this name leaves no room for any below it.
+    git(c.repo, "update-ref", "refs/codecast/drafts", "main");
+    await expectStays(c, /^git failed/);
   });
   test("a commit it stands on now, though GitHub has the same change under another one", async () => {
     const c = setup();
     const own = rebased(c, "mine\n");
     git(c.tree, "reset", "-q", "--hard", own);
     await expectStays(c, `its commit ${own.slice(0, 12)} is not on GitHub`);
-  });
-  test("a merge that was rebased away", async () => {
-    const c = setup();
-    git(c.tree, "checkout", "-q", "-b", "side");
-    c.write("side.txt", "side\n");
-    git(c.tree, "add", "side.txt");
-    git(c.tree, "commit", "-q", "-m", "side");
-    git(c.tree, "push", "-q", "origin", "side");
-    git(c.tree, "checkout", "-q", c.branch);
-    git(c.tree, "merge", "-q", "--no-ff", "-m", "both", "side");
-    const both = git(c.tree, "rev-parse", "HEAD");
-    git(c.tree, "reset", "-q", "--hard", "main");
-    await expectStays(c, `its commit ${both.slice(0, 12)} is not on GitHub`);
   });
   test("a commit only this machine's bookmark of GitHub has", async () => {
     const c = setup();

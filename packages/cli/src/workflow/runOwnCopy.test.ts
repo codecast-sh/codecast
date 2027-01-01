@@ -106,7 +106,6 @@ describe("the copy a change run made", () => {
   for (const [what, act, why] of [
     ["a commit that is not on GitHub, though its own branch has it", () => git(tree, "commit", "-q", "--allow-empty", "-m", "own"), /is not on GitHub$/],
     ["a detached commit that is not on GitHub", () => { git(tree, "switch", "-q", "--detach"); git(tree, "commit", "-q", "--allow-empty", "-m", "own"); }, /is not on GitHub$/],
-    ["a commit it made on another local branch", () => { git(tree, "switch", "-q", "-c", "aside"); git(tree, "commit", "-q", "--allow-empty", "-m", "own"); git(tree, "switch", "-q", BRANCH); }, /is not on GitHub$/],
     ["a stash made in it", () => { write(tree, "a.txt", "half\n"); git(tree, "stash"); }, "a stash was made on a commit it stood on"],
     ["an edited file", () => write(tree, "a.txt", "edited"), "it holds files that are not committed"],
     ["an untracked file", () => write(tree, "note.txt"), "it holds files that are not committed"],

@@ -12,8 +12,8 @@
  *     packages later is not. Recordings, results, dumps and whatever kind
  *     of file comes next are not either. The setup log cast wrote there is copied beside the marker first
  *   - git hides nothing there but files its sparse-checkout leaves out one by one, and those are not on disk
- *   - the commit it stands on is on GitHub, asked now; a local branch is not enough. So is each commit it stood on
- *     before, or the exact change of that one, under the commit a rebase made of it. No stash was made there
+ *   - the commit it stands on is on GitHub, asked now; a local branch is not enough. A commit it stood on
+ *     before that GitHub lacks gets a ref in the repository first, so it stays when the copy goes. No stash was made there
  *   - cast has a record of it, and no session worked in it
  *   - no process has anything open in it, and after that look nothing above has changed. A system service whose files
  *     only root may see is passed over by its name and the place it runs in (mayPassOver), and so is a
@@ -301,35 +301,16 @@ function requireNothingWritten(tree: string, main: string, marker: CopyMarker, s
   return logs;
 }
 
-/** What a commit changed against its parent, as one id: a rebased commit has the same one, a changed one does not. Null for what cannot be told. */
-function changeOf(repo: string, commit: string): string | null {
-  const patch = git(repo, "diff-tree", "-p", "--root", "--no-commit-id", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", commit);
-  // Bytes that are no UTF-8 were lost in reading, so two different files could look the same.
-  if (!patch || patch.includes("\uFFFD")) return null;
-  return run("git", ["-C", repo, "patch-id", "--verbatim"], { input: patch }).stdout.split(" ")[0] || null;
-}
+/** Where a commit a copy stood on before, and GitHub lacks, stays in the repository once the copy is gone, by run. */
+const DRAFTS = "refs/codecast/drafts";
 
 /**
- * The first of these commits whose change GitHub does not have, or undefined. A run rebases its branch and pushes that,
- * so the commits from before are in no branch, while the same change by the same author at the same time is.
- * A merge has no change of its own that could be compared, so it counts as missing.
+ * The copy's commit is on GitHub, and no stash was made on one it stood on. Returns those it stood on before that GitHub
+ * is not known to have: drafts a rebase or an amend replaced, or a merge done anew. Only git's log of the copy may still
+ * name them, and that goes with it, so each needs a ref first. Kept for them, 42 finished copies filled one machine
+ * (Jan 1, ct-123490).
  */
-function changeMissing(repo: string, missing: string[], there: string): string | undefined {
-  const facts = missing.map((c) => { const [parents, author, made] = line(repo, "show", "-s", "--format=%P%x00%at %ae%x00%ct", c).split("\0"); return { c, merge: parents.includes(" "), author, made: Number(made) }; });
-  const since = Math.min(...facts.map((f) => f.made)) - 86_400;
-  const byAuthor = new Map<string, string[]>();
-  for (const l of lines(run("git", ["-C", repo, "log", "--stdin", "--no-merges", `--since=${since}`, "--format=%H %at %ae"], { input: there }).stdout)) {
-    const key = l.slice(41);
-    byAuthor.set(key, [...(byAuthor.get(key) ?? []), l.slice(0, 40)]);
-  }
-  return facts.find(({ c, merge, author }) => {
-    const change = merge ? null : changeOf(repo, c);
-    return !change || !(byAuthor.get(author) ?? []).some((other) => changeOf(repo, other) === change);
-  })?.c;
-}
-
-/** The copy's commit is on GitHub, and each it stood on before is too, itself or as the same change after a rebase. No stash was made on one. */
-function requireCommitsOnGithub(marker: CopyMarker, admin: string, head: string): void {
+function requireCommitsOnGithub(marker: CopyMarker, admin: string, head: string): string[] {
   const stood = stoodOn(admin, head);
   // A stash's first parent is the commit it was made on.
   if (run("git", ["-C", marker.repo, "rev-parse", "--verify", "-q", "refs/stash"], { ok: [0, 1] }).stdout.trim()) {
@@ -339,24 +320,18 @@ function requireCommitsOnGithub(marker: CopyMarker, admin: string, head: string)
   if (![line(marker.repo, "config", "--get", "remote.origin.url"), line(marker.repo, "ls-remote", "--get-url", "origin")].every((u) => GITHUB.test(u))) stays("its origin is not GitHub");
   const refs = lines(git(marker.repo, "ls-remote", "origin")).map((l) => l.split("\t"));
   const held = (tips: string[]) => (tips.length ? lines(run("git", ["-C", marker.repo, ...HELD_COMMITS], { input: `${[...new Set(tips)].join("\n")}\n`, timeout: 600_000 }).stdout) : []);
-  /** The first commit it stood on that is not among these of GitHub's, or undefined. */
-  const notIn = (there: string[]) => {
-    const missing = lines(run("git", ["-C", marker.repo, "rev-list", "--stdin"], { input: `${[...stood].join("\n")}\n${there.map((t) => `^${t}`).join("\n")}\n` }).stdout);
-    // The commit it stands on must be there itself; for one from before a rebase its change is enough.
-    return missing.includes(head) ? head : missing.length ? changeMissing(marker.repo, missing, `${there.join("\n")}\n`) : undefined;
-  };
   // All of GitHub's branches are asked last. Looking 32,380 of them up took git a minute and a half on a busy machine, as
   // over half are not held here and each of those costs a look through every pack (Jan 1, ct-123440). Most finished
   // changes are in the default branch or a branch that ends on a commit it stood on, and nearly all the rest in one that
   // a local ref names.
   const named = new Set(lines(git(marker.repo, "for-each-ref", "--format=%(objectname)")));
-  let only: string | undefined = head;
   for (const ask of [([id, name]: string[]) => name === "HEAD" || stood.has(id), ([id]: string[]) => named.has(id), () => true]) {
     const there = held(refs.filter(ask).map(([id]) => id));
-    if (there.length) only = notIn(there);
-    if (!only) return;
+    if (!there.length) continue;
+    const missing = new Set(lines(run("git", ["-C", marker.repo, "rev-list", "--stdin"], { input: `${[...stood].join("\n")}\n${there.map((t) => `^${t}`).join("\n")}\n` }).stdout));
+    if (!missing.has(head)) return [...stood].filter((c) => missing.has(c));
   }
-  stays(`its commit ${only.slice(0, 12)} is not on GitHub`);
+  return stays(`its commit ${head.slice(0, 12)} is not on GitHub`);
 }
 
 const code = (err: unknown) => (err as NodeJS.ErrnoException).code;
@@ -505,7 +480,7 @@ export async function removeOwnCopy(record: string, runId: string, machines: rea
       if (deps.secondTry) nothingOpen(tree);
       const first = look();
       const { head } = first;
-      requireCommitsOnGithub(marker, first.admin, head);
+      const drafts = requireCommitsOnGithub(marker, first.admin, head);
       const size = run("du", ["-sk", tree]).stdout.split("\t")[0];
       // The logs, and later cast's record of the workspace, which would make the next copy of this name read as somebody
       // else's. One folder per copy, however often its removal is tried.
@@ -522,6 +497,7 @@ export async function removeOwnCopy(record: string, runId: string, machines: rea
       if (last.logs.join() !== first.logs.join() || last.logs.some((log) => !fs.readFileSync(path.join(tree, log)).equals(fs.readFileSync(path.join(beside, path.basename(log)))))) stays("its setup log changed meanwhile");
       // That look took a while, and this one is short.
       nothingOpen(tree);
+      for (const c of drafts) git(repo, "update-ref", `${DRAFTS}/${path.basename(record, ".json")}/${c}`, c);
       // Nothing cuts this short: half a copy is worse than a slow one. git refuses with 128 before it removes anything;
       // whatever else it ends with, it had begun.
       deps.begins?.();
@@ -541,7 +517,7 @@ export async function removeOwnCopy(record: string, runId: string, machines: rea
         if (fs.existsSync(castRecord(tree))) fs.renameSync(castRecord(tree), path.join(beside, "workspace"));
         fs.renameSync(record, path.join(beside, "marker.json"));
       } catch (err) { left = `; its records stay where they are: ${(err as Error).message}`; }
-      return { removed: true, line: `Removed the run's own copy ${tree} at ${head}, ${Math.round(Number(size) / 1024)} MB, ${new Date().toISOString()}${left}.` };
+      return { removed: true, line: `Removed the run's own copy ${tree} at ${head}, ${Math.round(Number(size) / 1024)} MB, ${new Date().toISOString()}${drafts.length ? `; ${drafts.length} earlier commit${drafts.length === 1 ? " GitHub lacks stays" : "s GitHub lacks stay"} under ${DRAFTS}/${path.basename(record, ".json")}` : ""}${left}.` };
     }
   } catch (err) {
     // What was done stands, even where giving the lock back failed.
