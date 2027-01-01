@@ -262,6 +262,15 @@ export function triggerAgentLabel(t: { agent_type?: string | null; model?: strin
   return `${agent}/${t.model || "default"}${pin ? ` (${pin})` : ""}`;
 }
 
+/** The id of the message that continues a parked Codex thread: it names the firing, so a retry sends its own and a firing that is
+ *  over can be told from the one under way (the server's endedRunResume). */
+export const resumeClientId = (taskId: string, threadId: string, generation: number | undefined): string => `run-resume:${taskId}:${threadId}:${generation ?? 0}`;
+/** The task and firing such an id names, or null for any other id. */
+export function resumedFiringOf(clientId: string | null | undefined): { taskId: string; generation: number } | null {
+  const m = clientId?.match(/^run-resume:([^:]+):.+:(\d+)$/);
+  return m ? { taskId: m[1]!, generation: Number(m[2]) } : null;
+}
+
 /** The sentence a pin the machine cannot honor fails a run with. */
 export const PIN_NEVER_FALLS_BACK = "The run was not started on another account: a pin is a choice about who pays";
 

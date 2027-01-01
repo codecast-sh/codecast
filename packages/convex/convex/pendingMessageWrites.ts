@@ -6,6 +6,7 @@ import { internal } from "./_generated/api";
 import { isHostedAgentType, isMachineWake, isRecoveryContinueClientId, DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import type { WakeCause } from "@codecast/shared/contracts/assistant";
 import { isConversationSafetyBlocked } from "./conversationSafety";
+import { resumedFiringOf } from "@codecast/shared/contracts/triggerAgent";
 import { hasSessionTagRefs } from "@codecast/shared/contracts/sessionTags";
 
 type DbCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> }; runMutation?: (fn: any, args: any) => Promise<any> };
@@ -285,6 +286,19 @@ export function refusesResume(conv: Pick<Doc<"conversations">, "inbox_killed_at"
  *  switch's late continue (refusesTakenSwitchContinue). */
 export function triggerOwnsRun(task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "parked_run_at" | "last_run_conversation_id">, conv: Pick<Doc<"conversations">, "_id" | "session_id">): boolean {
   return task.parked_run_session_uuid === conv.session_id || (task.parked_run_at !== undefined && String(task.last_run_conversation_id) === String(conv._id));
+}
+
+/**
+ * Whether a message continues a parked Codex thread for a firing that is over: stopped, paused, failed, or followed by another
+ * (resumeClientId names it). Delivered then, the old thread would work beside the run that took its place. Asked when a daemon
+ * sends one (also again, after a restart) and when one is claimed for delivery, so no way a firing ends has to find the message.
+ */
+export async function endedRunResume(ctx: DbCtx, clientId: string | null | undefined): Promise<boolean> {
+  const firing = resumedFiringOf(clientId);
+  if (!firing) return false;
+  const taskId = ctx.db.normalizeId("agent_tasks", firing.taskId);
+  const task = taskId ? await ctx.db.get(taskId) : null;
+  return task?.status !== "running" || task.firing_generation !== firing.generation;
 }
 
 /**
