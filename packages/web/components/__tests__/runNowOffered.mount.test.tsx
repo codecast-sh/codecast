@@ -89,3 +89,20 @@ test("the delivery-failed block's Run again", async () => {
     expect(text.includes("Run again") || labels.includes("Run again")).toBe(OFFERED[k as keyof typeof OFFERED]);
   }
 });
+
+test("the delivery-failed block's Run again on a teammate's trigger, which the store keeps apart from your own", async () => {
+  const own = useInboxStore.getState().agentTasks;
+  const row = { ...ROWS.running, _id: "theirs", short_id: "tr-9", is_own: false };
+  const message = formatScheduledTask({ title: "Inbox triage", task_id: row._id, trigger: row.short_id, event: "schedule", body: "Go." } as any);
+  const offered = async (status: string) => {
+    useInboxStore.setState({ agentTasks: {}, foreignTriggers: { theirs: { ...row, status } } } as any);
+    const { labels, text } = await draw(React.createElement(DeliveryFailedBlock, { notice: { writes: 3, submitted: false, message, complete: true }, conversationId: "c" }));
+    return text.includes("Run again") || labels.includes("Run again");
+  };
+  try {
+    expect(await offered("running")).toBe(false);
+    expect(await offered("scheduled")).toBe(true);
+  } finally {
+    useInboxStore.setState({ agentTasks: own, foreignTriggers: {} } as any);
+  }
+});
