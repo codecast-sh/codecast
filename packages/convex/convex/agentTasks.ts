@@ -43,7 +43,7 @@ import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { LIVE_TRIGGER_STATUSES, liveTasksOf } from "./dormancy";
 import { type TaskCtx, recordPrecheckSkip, letGoRun, olderRunReport, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire, parkedRunDroppedBy } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
-import { parkedConversation, parkedRunLook, releaseReplacedRun, continuedByOther, runAgentStopped, runIsLimitParked, RUN_WENT_ON_WITHOUT_REPORT, firingClaimReply, LOOK_AGAIN_MS, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun, retriesSpentFields, retriesSpentLead, FAILED_SLOTS_TO_STOP, type SpentNotice } from "./lib/roleRouteUp";
+import { parkedConversation, parkedRunLook, releaseReplacedRun, continuedByOther, runAgentStopped, runIsLimitParked, RUN_WENT_ON_WITHOUT_REPORT, firingClaimReply, LOOK_AGAIN_MS, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, completedFieldsKeepingPause, nextArmingAfterRun, retriesSpentFields, retriesSpentLead, FAILED_SLOTS_TO_STOP, type SpentNotice } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, DEFAULT_MAX_RUNTIME_MS, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
 import { assertMayRewrite, claimView, CREATE_PIN_ARGS, DAEMON_SAYS_ARGS, dueFor, failureForArmingSession, copiedWithPins, PIN_ARGS, PIN_AND_AGENT_KEYS, PIN_FIELDS, pinPatchOf, pinSnapshotOf, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor, type PinArgs } from "./lib/agentTaskPins";
 import { accessibleConversationId, deleteTaskRow, firingRunConversation, givenUpPark, heldRun, lostFiringFields, offCadence } from "./lib/agentTaskRows";
@@ -392,7 +392,7 @@ async function wakeRunOwner(
   const body =
     outcome === "failed"
       ? spent === "paused"
-        ? `${run} failed while the trigger was paused${detail ? `: ${detail}` : ""}.${read} The trigger stays paused and did not run again. It is yours: resume it when you want it to run again.`
+        ? `${run} failed while the trigger was paused${detail ? `: ${detail}` : ""}.${read} The trigger stays paused and did not run again. It runs again only after it is resumed.`
       : spent === "first_slot"
         ? `${run} failed after its retries${detail ? `: ${detail}` : ""}.${read} The trigger stays armed and runs again at its next slot; after ${FAILED_SLOTS_TO_STOP} failed runs in a row it stops. It is yours: fix its brief or what it depends on before then. Do not arm a second one.`
         : `${run} failed and the trigger stopped${task.schedule_type === "recurring" ? ` after ${FAILED_SLOTS_TO_STOP} failed runs in a row` : ""}${detail ? `: ${detail}` : ""}.${read} This trigger is yours: re-arm it with a better brief, or file what the run found. Nobody else will act on it.`
@@ -1259,7 +1259,7 @@ export const completeTaskRun = mutation({
     }
 
     const now = Date.now();
-    const updates = completedTaskRunFields(task, now, args, isLateSummary || afterContinued || inFlight); // a paused trigger stays paused: the result is recorded, nothing is counted or armed again
+    const updates = isLateSummary || afterContinued ? completedTaskRunFields(task, now, args, true) : completedFieldsKeepingPause(task, now, args); // a run that happened is counted and armed, and only a pause survives it
 
     // Keep the run conversation attributable to its schedule even after a
     // later run overwrites last_run_*. This is the backfill for the daemon's

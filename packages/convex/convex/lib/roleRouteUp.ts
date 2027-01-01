@@ -82,7 +82,7 @@ async function hasAcceptedInject(ctx: TaskCtx, task: Doc<"agent_tasks">): Promis
 /** A lost send reply must not turn its accepted message into another firing. */
 export async function completeAcceptedInject(ctx: TaskCtx, task: Doc<"agent_tasks">, now: number): Promise<boolean> {
   if (!task.originating_conversation_id || !(await hasAcceptedInject(ctx, task))) return false;
-  await patchTask(ctx, task, completedTaskRunFields(task, now, {}, task.status === "paused")); // a paused trigger stays paused
+  await patchTask(ctx, task, completedFieldsKeepingPause(task, now, {}));
   return true;
 }
 
@@ -395,6 +395,13 @@ export function completedTaskRunFields(
     Object.assign(updates, rearmedAfterRun(task, { status: task.status, run_at: task.run_at }, args.rearm_at));
   }
   return updates;
+}
+
+/** A completion that reaches a trigger paused while its firing ran: the run happened, so it is counted and armed as any run is
+ *  (a one-off ends completed), and only the pause survives it where something is left to pause. The pause's own stamps stay. */
+export function completedFieldsKeepingPause(task: Doc<"agent_tasks">, now: number, args: Parameters<typeof completedTaskRunFields>[2]): Record<string, any> {
+  const fields = completedTaskRunFields(task, now, args);
+  return task.status === "paused" && fields.status === "scheduled" ? { ...fields, status: "paused" } : fields;
 }
 
 // A run that asked to look again (`cast trigger complete --again-in`): the
