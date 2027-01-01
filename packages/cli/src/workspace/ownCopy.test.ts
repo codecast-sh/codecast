@@ -623,6 +623,21 @@ describe("a process whose open files are hidden", () => {
     for (const name of ["git", "bash", "cron", "sshd-x"]) expect(may({ name, uid: 0, cgroup: session })).toBe(false);
     for (const cgroup of ["0::/user.slice/user-1001.slice/session-1.scope\n", "0::/user.slice/user-1000.slice/session-1.scope/x\n", "0::/docker/ab\n", null]) expect(may({ name: "sshd-session", uid: 0, cgroup })).toBe(false);
   });
+  test("sudo and systemd-run that wait for a service they started are passed over, and no other sudo is", async () => {
+    const sudo = { name: "sudo", parent: "50", uid: 1000 as number | null, cgroup: "0::/system.slice/codecast-daemon.service\n", kin: { parent: "bash", parentUid: 1000 as number | null, children: ["systemd-run"] } };
+    const waits = { ...sudo, name: "systemd-run", parent: "60", uid: 0 as number | null, kin: { parent: "sudo", parentUid: 1000 as number | null, children: [] as string[] } };
+    const pass = (p: Parameters<typeof mayPassOver>[0]) => mayPassOver(p, 1000);
+    expect([pass(sudo), pass(waits)]).toEqual([true, true]);
+    for (const children of [[], ["bun"], ["systemd-run", "bash"], ["sudo"]]) expect(pass({ ...sudo, kin: { ...sudo.kin, children } })).toBe(false);
+    for (const p of [sudo, waits]) {
+      for (const uid of [1001, null]) expect(pass({ ...p, uid })).toBe(false);
+      expect(pass({ ...p, kin: undefined })).toBe(false);
+      for (const name of ["bun", "git", "bash"]) expect(pass({ ...p, name })).toBe(false);
+    }
+    expect(pass({ ...waits, kin: { ...waits.kin, parent: "bash" } })).toBe(false);
+    for (const parentUid of [0, 1001, null]) expect(pass({ ...waits, kin: { ...waits.kin, parentUid } })).toBe(false);
+    expect(pass({ ...waits, kin: { ...waits.kin, children: ["sh"] } })).toBe(false);
+  });
   // The list itself, against what a line machine hid from its user on Dec 28 with two people logged in (jx77maa's reading).
   test("on a line machine nothing that runs by itself keeps the copy", async () => {
     const user = "/user.slice/user-1000.slice";

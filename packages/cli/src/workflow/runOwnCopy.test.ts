@@ -197,9 +197,18 @@ describe("a second try at a copy that stayed because a process could not be read
   let stations: Array<{ node_id: string; outcome?: string }> = [];
   let said: string[] = [];
   let deaf = false;
-  beforeEach(() => { status = "completed"; stations = []; said = []; deaf = false; });
+  /** The other runs of the same work, as the server lists them; null where it does not answer. */
+  let others: Array<Record<string, unknown>> | null = [];
+  let asked: Array<Record<string, unknown>> = [];
+  beforeEach(() => { status = "completed"; stations = []; said = []; deaf = false; others = []; asked = []; });
   const call = async (route: string, body: Record<string, unknown>) => {
-    if (route === "/cli/workflow-runs/list") return status === null ? null : { runs: [{ _id: body.run_id, status, node_statuses: stations }] };
+    if (route === "/cli/workflow-runs/list") {
+      if (status === null) return null;
+      const own = { _id: "run-1", status, created_at: 100, node_statuses: stations };
+      if (body.run_id) return { runs: [own] };
+      asked.push(body);
+      return others && { runs: [...others, own] };
+    }
     if (route !== "/cli/work/comment") throw new Error(route);
     if (deaf) return null;
     said.push(`${body.short_id}: ${body.text}`);
@@ -369,6 +378,57 @@ describe("a second try at a copy that stayed because a process could not be read
     expect(fs.existsSync(tree)).toBe(false);
     expect(said).toEqual([expect.stringContaining("Removed the run's own copy")]);
   });
+
+  const landed = { _id: "run-2", status: "completed", created_at: 200, merge: { sha: "a".repeat(40) }, node_statuses: [{ node_id: "land__ship", outcome: "success" }] };
+
+  test("a failed run's copy goes once a newer run landed the same work, and a later try asks that again", async () => {
+    await stops();
+    status = "failed";
+    others = [{ ...landed, status: "running", merge: undefined }];
+    expect(await again(2)).toContain("the run is failed, and its copy waits");
+    others = [landed];
+    expect(await again(9, hidden)).toContain("cannot be read");
+    // The work was taken up again meanwhile, perhaps in this very folder.
+    others = [landed, { _id: "run-3", status: "running", created_at: 300 }];
+    expect(await again(16)).toContain("the run is failed");
+    expect(fs.existsSync(tree)).toBe(true);
+    others = [landed];
+    const head = git(tree, "rev-parse", "HEAD");
+    expect(await again(30)).toContain("Removed the run's own copy");
+    expect(fs.existsSync(tree)).toBe(false);
+    expect(git(repo, "rev-parse", BRANCH)).toBe(head);
+    expect(said).toEqual([expect.stringContaining("Removed the run's own copy")]);
+    expect(asked.every((b) => b.task_id === "ct-1")).toBe(true);
+  });
+
+  test("a newer run that landed does not take a failed run's copy with work in it", async () => {
+    await stops();
+    status = "failed";
+    others = [landed];
+    write(tree, "note.txt");
+    await again(2);
+    expect(fs.readFileSync(path.join(tree, "note.txt"), "utf-8")).toBe("x");
+    expect(said).toEqual([expect.stringContaining("not tried again: it holds files that are not committed")]);
+  });
+
+  for (const [what, list] of [
+    ["ran before it", [{ ...landed, created_at: 50 }]],
+    ["ended without landing anything", [{ ...landed, merge: undefined }]],
+    ["had its landing fail", [{ ...landed, node_statuses: [{ node_id: "ship", outcome: "failure" }] }]],
+    ["landed before yet another one that failed", [landed, { _id: "run-3", status: "failed", created_at: 300 }]],
+    ["landed while another still waits at a gate", [landed, { _id: "run-0", status: "paused", created_at: 20 }]],
+    ["cannot be told, as the server did not answer", null],
+  ] as Array<[string, typeof others]>) {
+    test(`a failed run keeps its copy when the other run ${what}`, async () => {
+      await stops();
+      status = "failed";
+      others = list;
+      const before = seen();
+      expect(await again(5)).toContain("its copy waits");
+      expect(seen()).toEqual(before);
+      expect(said).toEqual([]);
+    });
+  }
 
   test("a run the server completed keeps a copy with work in it, and says so once", async () => {
     await stops();
