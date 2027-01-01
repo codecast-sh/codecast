@@ -363,7 +363,7 @@ const ROWS = ["PrioritiesView", "PriorityBlock", "ItemRow", "DayStrip"];
 // never restyles the row itself. They also count one title span per priority (data-head-title): the box a mouse's ⋯
 // floats in, so a title runs to the row's edge.
 // And 5 per priority of the reader's own with no orchestrator: its goal line's Start orchestrator.
-await test("priorities-load", "/priorities mounts 112 active priorities with one history subscription beside the list", async () => {
+await test("priorities-load", "/priorities mounts 112 active priorities with one history read beside the list", async () => {
   await setup("priorities-load");
   for (const r of await twice()) {
     expect({ ...pick(r, ["commits", "storeWrites", "convexSubscribes", "convexQueries", "convexMutations", "priorities", "domNodes"]), rendered: renders(r, ROWS), radix: mounts(r, ["Popper", "HoverCard", "DropdownMenu"]) }).toEqual({
@@ -372,7 +372,9 @@ await test("priorities-load", "/priorities mounts 112 active priorities with one
       // answer, with empty commits between. Only the history gives the list
       // anything new (each strip's typing): the memoized list renders once
       // (was 3), every row once. ct-109737: the toolbar's "?" legend and its eager tooltip's measuring commits are gone (was 6).
-      commits: 4,
+      // ct-123329: one more commit, which draws nothing: the page lets go of the history once read (usePriorityHistory),
+      // where holding it live re-ran a 1.3 s query 27 times a minute for as long as the page stayed open (was 4).
+      commits: 5,
       // pl-1199: each row draws its first open items (the harness's rows hold 4, some fewer behind items_cut), was 299 milestone lines.
       rendered: { PrioritiesView: 1, PriorityBlock: 112, ItemRow: 384, DayStrip: 112 },
       storeWrites: 0,
