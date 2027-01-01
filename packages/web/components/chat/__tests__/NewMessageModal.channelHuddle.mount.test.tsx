@@ -25,9 +25,12 @@ const rail = [
   { id: "trio", name: "", kind: "dm", dmMemberIds: ["theo", "priya"] },
 ];
 let occupancy: Record<string, any[]> = {};
+let feed = { answered: true, caughtUp: true };
+let roster: any[] = team;
+let closed = 0;
 mockInboxStore(() => ({
-  currentUser: { _id: "me" }, teamMembers: team, clientState: { ui: { active_team_id: "t1" } }, teams: [{ _id: "t1" }],
-  call: { phase: "idle", roomKey: null }, callOccupancy: occupancy, liveRooms: [], callFeed: { answered: true, caughtUp: true },
+  currentUser: { _id: "me" }, teamMembers: roster, clientState: { ui: { active_team_id: "t1" } }, teams: [{ _id: "t1" }],
+  call: { phase: "idle", roomKey: null }, callOccupancy: occupancy, liveRooms: [], callFeed: feed,
 }));
 
 const stub = async (path: string, over: (real: any) => object) => {
@@ -55,7 +58,7 @@ const { renderToStaticMarkup } = await import("react-dom/server");
 const { NewMessageModal } = await import("../NewMessageModal");
 const { Heading } = await import("../../calls/HuddleStartDialog");
 const gate = await import("../../../lib/calls/huddleStart");
-const unregister = gate.registerHuddleStartHost();
+let unregister = gate.registerHuddleStartHost();
 
 const host = document.body.appendChild(document.createElement("div"));
 const root = createRoot(host);
@@ -69,12 +72,19 @@ beforeEach(() => {
   gate.closeHuddleStart();
   starts.length = joins.length = 0;
   occupancy = {};
+  feed = { answered: true, caughtUp: true };
+  roster = team;
+  closed = 0;
 });
 
-const pick = async (name: string) => {
-  await act(async () => root.render(<NewMessageModal key={name + Math.random()} intent="huddle" onClose={() => {}} />));
+const rowOf = async (name: string) => {
+  await act(async () => root.render(<NewMessageModal key={name + Math.random()} intent="huddle" onClose={() => { closed++; }} />));
   const row = [...host.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => el.textContent?.includes(name));
   if (!row) throw new Error(`no row for ${name}: ${host.textContent}`);
+  return row;
+};
+const pick = async (name: string) => {
+  const row = await rowOf(name);
   await act(async () => row.click());
   return gate.pendingHuddleStart();
 };
@@ -110,4 +120,39 @@ test("a community channel, which the server refuses to ring, is only joined", as
 test("a group conversation still rings its members", async () => {
   gate.runHuddleStart((await pick("Theo, Priya"))!);
   expect(starts.map((s) => [s.toUserIds, s.ringChannel])).toEqual([[["theo", "priya"], undefined]]);
+});
+
+test("with the device check off, the row has named the whole team before the pick rings it", async () => {
+  unregister();
+  try {
+    expect((await rowOf("design")).textContent).toContain("Buzzes the whole team: Theo and Priya");
+    expect((await rowOf("launch")).textContent).toContain("Buzzes Priya");
+    expect(starts).toEqual([]);
+    await pick("design");
+    expect(starts.map((s) => [s.roomKey, s.ringChannel])).toEqual([["channel:design", true]]);
+  } finally {
+    unregister = gate.registerHuddleStartHost();
+  }
+});
+
+test("a channel waits while who it buzzes, or whether it is live, is unknown", async () => {
+  for (const set of [() => { roster = []; }, () => { roster = team; feed = { answered: false, caughtUp: true }; }]) {
+    set();
+    expect((await rowOf("design")).getAttribute("aria-disabled")).toBe("true");
+    expect(await pick("design")).toBeNull();
+    // Enter on the highlighted row is the same pick.
+    const row = await rowOf("design");
+    await act(async () => { row.dispatchEvent(new dom.window.MouseEvent("mousemove", { bubbles: true })); });
+    const input = host.querySelector("input")!;
+    await act(async () => { input.dispatchEvent(new (dom.window as any).KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    expect([starts, joins, closed, gate.pendingHuddleStart()]).toEqual([[], [], 0, null]);
+  }
+});
+
+test("a live channel joins even before the member list has loaded", async () => {
+  roster = [];
+  occupancy = { "channel:design": [{ user_id: "theo" }] };
+  expect((await rowOf("design")).textContent).toContain("Huddle live");
+  await pick("design");
+  expect(joins).toEqual(["channel:design"]);
 });
