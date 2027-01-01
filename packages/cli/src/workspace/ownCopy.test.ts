@@ -601,6 +601,32 @@ describe.skipIf(process.platform !== "linux")("a process keeps the copy", () => 
   });
 });
 
+// The look itself, where sudo needs no password and all processes show, as on the line's machines.
+const maySudo = process.platform === "linux" && fs.existsSync("/proc/1") && process.getuid?.() !== 0 && spawnSync("sudo", ["-n", "true"]).status === 0;
+describe.skipIf(!maySudo)("a sudo that runs beside the copy", () => {
+  // Only what this test starts is judged by the rule; what else the machine hides is passed over.
+  const own = (h: { name: string; parent: string }) => h.name === "own-copy-waits" || (h.name === "sudo" && h.parent === String(process.pid));
+  const beside = async (c: Copy, ...words: string[]) => {
+    const p = spawn("sudo", ["-n", ...words], { cwd: "/", stdio: "ignore" });
+    const ended = new Promise((done) => p.once("exit", done));
+    try {
+      await pollUntil(() => spawnSync("pgrep", ["-P", String(p.pid)]).status === 0, "sudo to start its command");
+      await Bun.sleep(300);
+      return await removeOwnCopy(c.record, "run-1", [LISTED], { machine: () => LISTED, reservedFor: () => null, passOver: (h) => !own(h) || mayPassOver(h, process.getuid!()) });
+    } finally { spawnSync("sudo", ["-n", "pkill", "-P", String(p.pid)]); await ended; }
+  };
+  test("does not keep it when its command runs as this user elsewhere, and keeps it when that is hidden or in the copy", async () => {
+    const me = ["setpriv", `--reuid=${process.getuid!()}`, `--regid=${process.getgid!()}`, "--clear-groups"];
+    const c = setup();
+    const waits = path.join(root, "own-copy-waits");
+    fs.copyFileSync("/usr/bin/sleep", waits);
+    fs.chmodSync(waits, 0o755);
+    expect(await beside(c, waits, "61")).toMatchObject({ removed: false, why: expect.stringContaining("(own-copy-waits) cannot be read"), again: "process" });
+    expect(await beside(c, ...me, "env", "-C", c.tree, waits, "62")).toMatchObject({ removed: false, why: "a process has it open" });
+    expect(await beside(c, ...me, waits, "63")).toMatchObject({ removed: true });
+  });
+});
+
 describe("a process whose open files are hidden", () => {
   const may = (p: { name: string; parent?: string; uid?: number | null; cgroup?: string | null }) =>
     mayPassOver({ parent: "1", uid: 0, cgroup: "0::/system.slice/x.service\n", ...p }, 1000, new Set(["cron", "systemd"]), new Set(["sshd"]));
@@ -633,20 +659,22 @@ describe("a process whose open files are hidden", () => {
     for (const name of ["git", "bash", "cron", "sshd-x"]) expect(may({ name, uid: 0, cgroup: session })).toBe(false);
     for (const cgroup of ["0::/user.slice/user-1001.slice/session-1.scope\n", "0::/user.slice/user-1000.slice/session-1.scope/x\n", "0::/docker/ab\n", null]) expect(may({ name: "sshd-session", uid: 0, cgroup })).toBe(false);
   });
-  test("sudo and systemd-run that wait for a service they started are passed over, and no other sudo is", async () => {
-    const sudo = { name: "sudo", parent: "50", uid: 1000 as number | null, cgroup: "0::/system.slice/codecast-daemon.service\n", kin: { parent: "bash", parentUid: 1000 as number | null, children: ["systemd-run"] } };
-    const waits = { ...sudo, name: "systemd-run", parent: "60", uid: 0 as number | null, kin: { parent: "sudo", parentUid: 1000 as number | null, children: [] as string[] } };
+  test("a sudo that waits for its command and a systemd-run under one are passed over, and what they run is not", async () => {
+    const sudo = { name: "sudo", parent: "50", uid: 1000 as number | null, cgroup: "0::/system.slice/codecast-daemon.service\n", kin: { parent: "bash", parentUid: 1000 as number | null, children: 1 } };
+    const waits = { ...sudo, name: "systemd-run", parent: "60", uid: 0 as number | null, kin: { parent: "sudo", parentUid: 1000 as number | null, children: 0 } };
     const pass = (p: Parameters<typeof mayPassOver>[0]) => mayPassOver(p, 1000);
-    expect([pass(sudo), pass(waits)]).toEqual([true, true]);
-    for (const children of [[], ["bun"], ["systemd-run", "bash"], ["sudo"]]) expect(pass({ ...sudo, kin: { ...sudo.kin, children } })).toBe(false);
+    // As Codecast Worker 7 showed them: a sudo, the second one it starts in a terminal of its own, and systemd-run.
+    expect([sudo, { ...sudo, kin: { ...sudo.kin, parent: "sudo" } }, waits].map(pass)).toEqual([true, true, true]);
+    expect(pass({ ...sudo, kin: { ...sudo.kin, children: 0 } })).toBe(false);
     for (const p of [sudo, waits]) {
       for (const uid of [1001, null]) expect(pass({ ...p, uid })).toBe(false);
       expect(pass({ ...p, kin: undefined })).toBe(false);
-      for (const name of ["bun", "git", "bash"]) expect(pass({ ...p, name })).toBe(false);
     }
+    // The command itself, when it is hidden as well.
+    for (const name of ["bash", "unshare", "nsenter", "setsid", "bun", "git"]) expect(pass({ ...waits, name })).toBe(false);
     expect(pass({ ...waits, kin: { ...waits.kin, parent: "bash" } })).toBe(false);
     for (const parentUid of [0, 1001, null]) expect(pass({ ...waits, kin: { ...waits.kin, parentUid } })).toBe(false);
-    expect(pass({ ...waits, kin: { ...waits.kin, children: ["sh"] } })).toBe(false);
+    expect(pass({ ...waits, kin: { ...waits.kin, children: 1 } })).toBe(false);
   });
   // The list itself, against what a line machine hid from its user on Dec 28 with two people logged in (jx77maa's reading).
   test("on a line machine nothing that runs by itself keeps the copy", async () => {
