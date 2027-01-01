@@ -100,7 +100,7 @@ export const sendStatusRow = (row: any): SendStatusRow => ({
 
 // How long a daemon's claim holds a row it has not yet marked. An attempt that
 // gives up hands the row back (rependPendingMessage), which clears the claim.
-const CLAIM_HOLD_MS = 5 * 60_000;
+export const CLAIM_HOLD_MS = 5 * 60_000;
 
 // How a daemon asks for a row. "scan": its delivery scan, checking the row is
 // still its own before it decides whether to deliver. A scan that then skips

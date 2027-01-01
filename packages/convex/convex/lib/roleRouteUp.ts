@@ -2,8 +2,10 @@
 // written trigger run (a role's event, a project's source). A leaf apart from
 // agentTasks.ts, so the needs-input path (notifications, idleSummary, owner
 // waits) does not load the whole trigger module.
-import { triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
-import { type TaskCtx, messagesForFiring, patchTask, nextRecurringSlot, eventBatchAfterFiring } from "./agentTaskRows";
+import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, HEARTBEAT_ALIVE_MS, isLocalCommandLine, isRecoveryContinueClientId, isToolResultCarrier, isTriggerFrameOf, triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
+import { BLOCKED_FLAG_CLEAR, isBlockedConversation } from "../ccAccountsShared";
+import { withoutKeptNote } from "./blockedWorkers";
+import { type TaskCtx, messagesForFiring, patchTask, nextRecurringSlot, eventBatchAfterFiring, offCadence } from "./agentTaskRows";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
@@ -16,7 +18,9 @@ import { reportWaitsWords } from "@codecast/shared/contracts/personProfile";
 import { declaredStatus } from "@codecast/shared/contracts/inboxPlacement";
 import type { AreaChange } from "@codecast/shared/contracts/orgAreas";
 import { type RoleEventSpec, ROLE_NEEDS_INPUT_SPEC, findRoleEventTrigger, roleMachineAway } from "./orgRoutine";
-import { reachableRole, enqueuePendingMessage } from "../pendingMessages";
+import { reachableRole, enqueuePendingMessage, patchPendingMessageStatus, planStuckMessageHeal } from "../pendingMessages";
+import { RESUME_TEXT } from "../pendingMessageWrites";
+import { CLAIM_HOLD_MS } from "./sendRows";
 import { runnerDeviceOf } from "./runnerDevice";
 import { standingSessionOf } from "./sessionTell";
 import { isSpawnedWorker } from "./workerSettleTrigger";
@@ -375,7 +379,7 @@ export function completedTaskRunFields(
     requested_run_focus: undefined,
     precheck_message: undefined,
     precheck_delivery_pending: undefined,
-    parked_run_session_uuid: undefined, // the run ended: nothing is left to resume
+    parked_run_session_uuid: undefined, parked_run_at: undefined, // the run ended: nothing is left to resume
   };
   if (!isLateSummary) {
     updates.run_count = task.run_count + 1;
@@ -438,3 +442,167 @@ export async function claimedTriggerFrameFor(ctx: TaskCtx, task: Doc<"agent_task
   }));
   return frame.replace("<scheduled-task", `<scheduled-task claim-v1="${claim}"`);
 }
+
+// The run's agent process is gone: the daemon stamps the managed session "stopped" when the process it registered exits (its
+// conversation row keeps no such field). A run never registered is not known to be over.
+// `since`: a stop stamped before it is an older process's (registering a restarted session leaves the row "stopped" until its
+// next status), so it says nothing of a run that went on after it.
+export async function runAgentStopped(ctx: TaskCtx, runConv: Doc<"conversations">, since?: number): Promise<boolean> {
+  const managed = await ctx.db.query("managed_sessions").withIndex("by_session_id", (q: any) => q.eq("session_id", runConv.session_id)).first();
+  // The status's own time moves only when it changes: a write that kept it is stamped agent_status_write_at.
+  return managed?.agent_status === "stopped" && (since === undefined || Math.max(managed.agent_status_updated_at ?? 0, managed.agent_status_write_at ?? 0) >= since);
+}
+
+// A run's agent parked at a usage limit: the CLI wrote its limit banner and the process ended (a headless `claude -p` cannot
+// wait at the dialog an interactive session parks on). Stamped server-side from the banner, exactly like an interactive
+// session's park (pending_api_error_kind "limit").
+export function runIsLimitParked(runConv: Doc<"conversations"> | null): boolean {
+  return runConv?.pending_api_error_kind === "limit";
+}
+
+/** A claim that does not resume the parked run starts another in its place: the old conversation's limit flag goes, so
+ *  recovery never revives the run the trigger replaced. */
+export async function releaseReplacedRun(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">, "user_id" | "parked_run_session_uuid">): Promise<void> {
+  const conv = await parkedConversation(ctx, task);
+  if (conv?.pending_api_error) await ctx.db.patch(conv._id, { ...BLOCKED_FLAG_CLEAR, ...withoutKeptNote(conv) });
+}
+
+/** The summary of a firing that ended because its run went on in its own session and ended without reporting (parkedRunLook). It
+ *  says the report is missing, and a report that comes later is that run's and is counted once (completeTaskRun). */
+export const RUN_WENT_ON_WITHOUT_REPORT = "Ended without a report: the run went on in its own session after a usage limit";
+
+/** How soon a trigger looks again at a parked run that something else is working on. */
+export const LOOK_AGAIN_MS = 3 * 60_000;
+
+/** How long a conversation may be quiet behind an active status that a beating machine still reports before the status is taken
+ *  for frozen. A working agent can be silent a long while (one long tool call, a subagent writing to its own conversation, a
+ *  long Codex command), so the bound is long: a frozen status must end some time, and at this size no machine's clock matters. */
+export const STATUS_QUIET_MAX_MS = 6 * 60 * 60_000;
+
+/** Whether a restart, switch or reset-credit command of account recovery that names `conv` is on its way: waiting for its
+ *  machine and not yet expired, or run without error a moment ago (the machine sends its continue after it ran). A failed or
+ *  expired one is not: the banner still standing then means nobody took the run. */
+async function recoveryCommandOnItsWay(ctx: TaskCtx, conv: Doc<"conversations">, now: number): Promise<boolean> {
+  const names = (c: Doc<"daemon_commands">) => {
+    if (c.command !== "switch_account" || !c.args?.includes(String(conv._id))) return false;
+    try { return (JSON.parse(c.args).conversation_ids ?? []).includes(String(conv._id)); } catch { return false; }
+  };
+  const waiting: Doc<"daemon_commands">[] = await ctx.db.query("daemon_commands").withIndex("by_user_pending", (q: any) => q.eq("user_id", conv.user_id).eq("executed_at", undefined)).order("desc").take(200);
+  if (waiting.some((c) => now - c.created_at < DAEMON_COMMAND_TTL_MS && names(c))) return true;
+  const ran: Doc<"daemon_commands">[] = await ctx.db.query("daemon_commands").withIndex("by_user_pending", (q: any) => q.eq("user_id", conv.user_id).gt("executed_at", now - DAEMON_COMMAND_TTL_MS)).order("desc").take(200);
+  return ran.some((c) => !c.error && names(c));
+}
+
+/** The message rows of `conv` the trigger must not run beside. One already handed to the agent cannot be taken back, and it may
+ *  be a person's own as well as recovery's. While such a row is on its FIRST way in, the trigger waits for it:
+ *   - an injected row (in the pane, its echo not in yet) while the healer still waits for the echo (planStuckMessageHeal),
+ *     counted from the newest of when the row was made, a daemon claimed it and the paste was verified;
+ *   - a pending row a daemon claimed within CLAIM_HOLD_MS.
+ *  A claim is renewed by every delivery attempt, so it proves a way in only for a row that is young (made within CLAIM_HOLD_MS)
+ *  and has never been handed back (no hold reason, no retry): a daemon that cannot deliver hands the row back on a clock of its
+ *  own, and the healer re-pends an unverified paste with neither mark, so a later claim of such a row says nothing. That bounds
+ *  every wait: a claim holds at most until the row is CLAIM_HOLD_MS old plus the ack grace (under 8 minutes, three looks), and
+ *  a verified paste holds one ack grace and then ends as delivered or failed (the healer never re-pends a verified one). A row
+ *  older than that that a daemon claims only now is pasted within seconds: the window is accepted, as it was before this rule.
+ *  Every continue of codecast's own (a recovery client id, and no person's) that has not landed is cancelled, so none lands
+ *  beside the run the trigger takes. A user row that echoes lifts a limit park in the same mutation that marks it delivered, so
+ *  there is no moment with a delivered row and the banner up. */
+async function messageOnItsWay(ctx: TaskCtx, conv: Doc<"conversations">, now: number): Promise<boolean> {
+  const rows = async (status: "pending" | "injected") => ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", status)).take(50);
+  const all = [...await rows("injected"), ...await rows("pending")];
+  const firstWayIn = (row: any) => row.delivery_disposition_reason === undefined && !(row.retry_count > 0) && now - row.created_at < CLAIM_HOLD_MS;
+  const handedOver = (row: any) => row.status === "injected"
+    ? planStuckMessageHeal({ ...row, created_at: firstWayIn(row) ? Math.max(row.created_at, row.claimed_at ?? 0) : row.created_at }, now).kind === "skip"
+    : firstWayIn(row) && now - (row.claimed_at ?? 0) < CLAIM_HOLD_MS;
+  if (all.some(handedOver)) return true;
+  for (const row of all) if (row.content === RESUME_TEXT && row.human !== true && isRecoveryContinueClientId(row.client_id)) await patchPendingMessageStatus(ctx, row, { status: "cancelled" });
+  return false;
+}
+
+/** The parked run's conversation, or null while it has not synced. */
+export async function parkedConversation(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">, "user_id" | "parked_run_session_uuid">): Promise<Doc<"conversations"> | null> {
+  const uuid = task.parked_run_session_uuid;
+  return uuid ? ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", uuid)).filter((q: any) => q.eq(q.field("user_id"), task.user_id)).first() : null;
+}
+
+/** How many rows after the block continuedByOther reads. Past that it says no, which the look turns into "take", never into an end. */
+const LOOK_ROWS = 200;
+
+/** Whether somebody else continued the parked run, and when the newest such message reached the server (its `_creationTime`:
+ *  the server's own clock, so the cap and the restart window count server against server however the machine's clock stands;
+ *  a message that syncs late costs a wait only). Undefined: nobody did. Every prompt counts (recovery's continue, one from the
+ *  app or the terminal, another agent's message, a goal's round, a chat wake: each set the run going, and taking it then does the
+ *  work twice) except a tool result, a local command line, and this task's own frame in either form (isTriggerFrameOf), which
+ *  belongs to the run the trigger resumed. What the harness writes by itself (an interrupt notice, a compaction summary, a task
+ *  notification, command output, a reminder) is not flagged a prompt. The block and the messages are the machine's, so `last_user_message_at` against the
+ *  block is the cheap first check, then the prompts after the block are read by the nav_prompt index (the flag every row a
+ *  person or codecast might have sent carries, none of the tool results and rows the agent writes by itself), newest first.
+ *  A run with more than LOOK_ROWS newer prompts of its own frames and none of them another's is said not to have been
+ *  continued by another: a second frame into it, not a lost run. */
+export async function continuedByOther(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">, "_id" | "parked_run_at">, conv: Pick<Doc<"conversations">, "_id" | "last_user_message_at">): Promise<number | undefined> {
+  const block = task.parked_run_at;
+  if (block === undefined || (conv.last_user_message_at ?? 0) <= block) return undefined;
+  const rows: Doc<"messages">[] = await ctx.db.query("messages").withIndex("by_conversation_nav_prompt", (q: any) => q.eq("conversation_id", conv._id).eq("nav_prompt", true).gt("timestamp", block)).order("desc").take(LOOK_ROWS);
+  // Every prompt counts (another agent's message, a goal's round, a chat wake set a run going just as a person's does) except a
+  // tool result, a local command line and this task's own frame in either form (isTriggerFrameOf): that is the run the trigger
+  // resumed. What the harness writes by itself is not flagged a prompt.
+  const sent = (m: Doc<"messages">) => !isToolResultCarrier(m) && !isLocalCommandLine(m.content) && !isTriggerFrameOf(m.content, String(task._id));
+  const arrived = rows.filter(sent).map((m) => m._creationTime);
+  return arrived.length ? Math.max(...arrived) : undefined;
+}
+
+/** What the run's agent is doing now, while its machine still beats for it: "works" on an active status, "asks" on a permission
+ *  prompt only a person can answer. Neither ends with the cap, and a run that is neither (idle, stopped, a machine gone quiet) may.
+ *  An active status whose conversation has been quiet for STATUS_QUIET_MAX_MS is a status that froze: a daemon that beats writes a
+ *  working agent's status again every flush, and a frozen one just the same, so only the conversation's own activity tells the two
+ *  apart. */
+async function agentNow(ctx: TaskCtx, conv: Doc<"conversations">, now: number): Promise<"works" | "asks" | undefined> {
+  const m = await ctx.db.query("managed_sessions").withIndex("by_session_id", (q: any) => q.eq("session_id", conv.session_id)).first();
+  if (!m || now - (m.last_heartbeat ?? 0) > HEARTBEAT_ALIVE_MS) return undefined;
+  if (m.agent_status === "permission_blocked") return "asks";
+  return ACTIVE_AGENT_STATUSES.has(m.agent_status ?? "") && now - conv.updated_at < STATUS_QUIET_MAX_MS ? "works" : undefined;
+}
+
+/** What a trigger parked at a usage limit does when it is due, read off the run's own conversation. Nothing of recovery's is
+ *  written on the trigger: whoever continues the run does it without telling the trigger, and the trigger sees it here.
+ *  `parked_run_at` is the block's time and nothing moves it for the whole park. A banner that is merely gone proves nothing (a
+ *  person can dismiss it), and a row parked before parked_run_at existed has no evidence, so both are "take", as before, unless
+ *  the agent works or asks: that is read first, and waited for whatever the messages say.
+ *   - "take": the conversation still stands at a limit (the one it parked for, or a newer one), so nobody took the run, or
+ *     the take came to nothing, and no command of recovery's and no message just handed to the agent is on its way. Also a
+ *     run whose only message after the block is the trigger's own frame (a firing given back after its resume started) once
+ *     its agent stopped or went idle, a run that stopped at another block, and one whose rows past LOOK_ROWS hold no other's.
+ *     The caller starts or resumes the run, and a continue still waiting to land is cancelled here. Its claim keeps the parked
+ *     id and the limit flag until the run is alive (renewLease), so a launch that fails reads as "take" again.
+ *   - "wait": the agent works (any client, whoever continued it and however long ago: the cap never ends a working run), or a
+ *     command or a pasted message is on its way, or somebody else continued it and it has neither stopped nor passed the cap.
+ *     The trigger stays parked and armed and looks again in LOOK_AGAIN_MS, which catches a second limit of that run.
+ *   - "ended": somebody else continued the run and its agent then stopped, or sat idle, or its machine stopped beating, past
+ *     the trigger's runtime cap, with no block standing. No report came, so the caller ends the firing as any run that exits
+ *     without one (its creator hears it, or the person). The cap counts from the time the newest message of another's reached the server. */
+export async function parkedRunLook(ctx: TaskCtx, task: Doc<"agent_tasks">, now: number, capMs: number): Promise<"take" | "wait" | "ended"> {
+  const conv = await parkedConversation(ctx, task);
+  if (!conv) return "take"; // a run whose conversation has not synced yet is the trigger's own
+  // The same words at each look: only the next look's time moves, so a row that waits says one thing for as long as it waits.
+  const again = async (summary: string) => {
+    await patchTask(ctx, task, { ...offCadence(task, now + LOOK_AGAIN_MS), ...(task.last_run_summary === summary && task.last_run_failed === false ? {} : { last_run_summary: summary, last_run_failed: false }) });
+    return "wait" as const;
+  };
+  const take = async () => (await messageOnItsWay(ctx, conv, now)) ? again("Parked at a usage limit; a message was just typed into it") : "take" as const;
+  if (runIsLimitParked(conv)) return (await recoveryCommandOnItsWay(ctx, conv, now)) ? again("Parked at a usage limit; account recovery is moving it") : take();
+  // A run whose agent works is not ended or taken, whatever its messages' times say: a continue from a machine whose clock is
+  // behind the block's, or an older row that synced last, must not start a second driver beside it.
+  const agent = await agentNow(ctx, conv, now);
+  if (agent) return again(agent === "asks" ? ASKS : WORKS);
+  if (task.parked_run_at === undefined || (conv.last_user_message_at ?? 0) <= task.parked_run_at) return take();
+  const arrived = await continuedByOther(ctx, task, conv);
+  if (arrived === undefined) return take();
+  // Server time against server time from here on. The agent's status may still read "stopped" from before, or not yet say it
+  // started, for a moment after a continue: nothing ends inside one look of it, whatever the stop stamp says.
+  const over = now - arrived >= LOOK_AGAIN_MS && (now - arrived >= capMs || await runAgentStopped(ctx, conv, arrived));
+  if (!over) return again(WORKS);
+  return isBlockedConversation(conv) ? take() : "ended"; // stopped at another block (sign-in, ...): not a finished run
+}
+
+const WORKS = "The run stopped at a usage limit works again in its own session";
+const ASKS = "The run stopped at a usage limit waits for a permission in its own session";

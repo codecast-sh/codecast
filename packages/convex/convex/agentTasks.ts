@@ -33,7 +33,7 @@ import { enqueuePendingMessage } from "./pendingMessages";
 import { isHostedAgentType, triggerFiringSource, triggerFiringContinues, watchPrecheckDue, triggerFiringGated, describeTriggerPrecheckFailure, TRIGGER_PRECHECK_MESSAGE_CHARS, normalizeThreadState, runOwnerWakeOf, runParentOf, runResultThreadOf, formatScheduledTask, isChatTriggerEvent, isPageTriggerEvent, imessageFilterAdmits, type RunOutcome } from "@codecast/shared/contracts";
 import { isOrgReviewFocusKey, type OrgReviewFocusKey } from "@codecast/shared/contracts/orgReview";
 import { ROLE_NEEDS_INPUT_SPEC, roleEventSpecsFor } from "./lib/orgRoutine";
-import { listOnlineDevices, parkedAccountResetAt, recoveryModeOf } from "./ccAccountsShared";
+import { blockedAt, listOnlineDevices, parkedAccountResetAt, recoveryModeOf } from "./ccAccountsShared";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { canReadCall } from "./lib/callReadAccess";
 import { armedTriggers, channelTriggers, ownerTriggers, pageTriggers, triggerMatchArgs } from "./lib/triggerMatch";
@@ -43,8 +43,8 @@ import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { LIVE_TRIGGER_STATUSES, liveTasksOf } from "./dormancy";
 import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire, parkedRunDroppedBy } from "./lib/agentTaskRows";
 import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
-import { firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
-import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
+import { parkedConversation, parkedRunLook, releaseReplacedRun, continuedByOther, runAgentStopped, runIsLimitParked, RUN_WENT_ON_WITHOUT_REPORT, firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
+import { DEFAULT_MAX_RETRIES, DEFAULT_MAX_RUNTIME_MS, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
 import { assertMayRewrite, claimView, CREATE_PIN_ARGS, DAEMON_SAYS_ARGS, dueFor, failureForArmingSession, copiedWithPins, PIN_ARGS, PIN_AND_AGENT_KEYS, PIN_FIELDS, pinPatchOf, pinSnapshotOf, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor, type PinArgs } from "./lib/agentTaskPins";
 import { accessibleConversationId, deleteTaskRow, firingRunConversation, lostFiringFields, offCadence } from "./lib/agentTaskRows";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
@@ -156,7 +156,12 @@ export async function applyActivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
  *  now clears a focus still waiting. */
 export async function applyRunNow(ctx: TaskCtx, task: Doc<"agent_tasks">, focus?: OrgReviewFocusKey) {
   if (task.status === "paused") await assertRoutineAllowed(ctx, { ...task, status: "scheduled" });
-  await patchTask(ctx, task, { status: "scheduled", ...offCadence(task, Date.now()), requested_run_source: "manual", requested_run_focus: focus });
+  // A parked run that went on without the trigger (and is not at a limit again) is not what a press resumes: the press is a new firing.
+  // The old run is counted here and left as endWithoutReport leaves one, so its own report is dropped while the new firing runs.
+  const conv = task.parked_run_session_uuid ? await parkedConversation(ctx, task) : null;
+  const left = !!conv && !runIsLimitParked(conv) && (await continuedByOther(ctx, task, conv)) !== undefined;
+  const now = Date.now();
+  await patchTask(ctx, task, { status: "scheduled", ...offCadence(task, now), requested_run_source: "manual", requested_run_focus: focus, ...(left ? { parked_run_session_uuid: undefined, parked_run_at: undefined, run_count: task.run_count + 1, last_run_at: now, last_run_failed: false, last_run_summary: RUN_WENT_ON_WITHOUT_REPORT } : {}) }); // the park already names the old run as the last one
   return true;
 }
 
@@ -234,25 +239,6 @@ async function boundDeviceAway(ctx: TaskCtx, task: Doc<"agent_tasks">, now: numb
     .withIndex("by_user_device", (q: any) => q.eq("user_id", task.user_id).eq("device_id", task.created_device_id))
     .first();
   return isAwayDevice(device?.last_seen, now);
-}
-
-// The run's agent process is gone: the daemon stamps the managed session
-// "stopped" when the process it registered exits (its conversation row keeps
-// no such field). A run never registered is not known to be over.
-async function runAgentStopped(ctx: TaskCtx, runConv: Doc<"conversations">): Promise<boolean> {
-  const managed = await ctx.db
-    .query("managed_sessions")
-    .withIndex("by_session_id", (q: any) => q.eq("session_id", runConv.session_id))
-    .first();
-  return managed?.agent_status === "stopped";
-}
-
-// A run's agent parked at a usage limit: the CLI wrote its limit banner and
-// the process ended (a headless `claude -p` cannot wait at the dialog an
-// interactive session parks on). Stamped server-side from the banner, exactly
-// like an interactive session's park (pending_api_error_kind "limit").
-function runIsLimitParked(runConv: Doc<"conversations"> | null): boolean {
-  return runConv?.pending_api_error_kind === "limit";
 }
 
 // The conversation a run's notification opens: the schedule's home for an
@@ -361,6 +347,7 @@ async function parkRunAtLimit(
     last_run_session_uuid: runConv.session_id,
     last_run_conversation_id: runConv._id,
     parked_run_session_uuid: runConv.session_id,
+    parked_run_at: blockedAt(runConv),
     requested_run_source: task.last_run_source === "manual" ? "manual" : undefined,
   });
 }
@@ -995,6 +982,15 @@ export const getDueTasks = query({
   },
 });
 
+/** A parked run that went on without the trigger and ended with no report ends the firing as any run that exits without one
+ *  (reclaimStaleTasks): its creator is told it "ended without reporting", and a trigger with no creator tells the person. */
+async function endWithoutReport(ctx: TaskCtx, task: Doc<"agent_tasks">, now: number): Promise<void> {
+  const conv = await parkedConversation(ctx, task);
+  const told = await settleRunConversation(ctx, task, conv, { daemon_id: "reclaim" }, now);
+  await patchTask(ctx, task, { ...completedTaskRunFields(task, now, { summary: RUN_WENT_ON_WITHOUT_REPORT, conversation_id: conv ? String(conv._id) : undefined, run_session_uuid: conv?.session_id }), requested_run_source: undefined });
+  if (!told) await notifyRunAttention(ctx, task, runNoticeConversationId(task, conv), "task_failed", `A run of ${task.short_id ?? task.title} ended without reporting. If the work is done, use its result; if the run died, run the trigger again.`, now);
+}
+
 export const claimTask = mutation({
   args: {
     require_watch: v.optional(v.boolean()),
@@ -1031,6 +1027,11 @@ export const claimTask = mutation({
     }
 
     const now = Date.now();
+    // A trigger parked at a limit looks at its run before it takes it again: it stands aside only for a run that went on,
+    // and never clears the limit flag while it keeps the parked id, so a launch that fails is taken again at the next claim.
+    const look = task.parked_run_session_uuid ? await parkedRunLook(ctx, task, now, task.max_runtime_ms ?? DEFAULT_MAX_RUNTIME_MS) : "take";
+    if (look === "ended") await endWithoutReport(ctx, task, now); // went on in its own session and ended, and nobody reported: as any run that exits without one
+    if (look !== "take") return null;
     const claim = nextFiringClaim(task, args.daemon_id, now, LEASE_DURATION_MS, args.delivery_protocol);
     const continues = triggerFiringContinues(firingClaimReply(task));
     // Through patchTask (scheduled → running are both armed statuses, so the
@@ -1040,7 +1041,7 @@ export const claimTask = mutation({
     // is alive (renewLease) or ended: a launch that fails, or a daemon that dies before it, leaves it for the retry.
     await patchTask(ctx, task, {
       ...claim,
-      ...(task.parked_run_session_uuid && !view.row.parked_run_session_uuid ? { parked_run_session_uuid: undefined } : {}), // its client is no longer claude
+      ...(task.parked_run_session_uuid && !view.row.parked_run_session_uuid ? { parked_run_session_uuid: undefined } : {}), // its client is no longer claude. The block's mark stays for the firing: it names the run this one replaced (triggerOwnsRun)
       // A message belongs to the run its precheck woke; this firing's gate
       // writes its own (passTaskPrecheck), an ungated one carries none, and a
       // retry or resumed run keeps the one it was woken with.
@@ -1052,6 +1053,7 @@ export const claimTask = mutation({
         : {}),
     });
 
+    if (task.parked_run_session_uuid && !view.row.parked_run_session_uuid) await releaseReplacedRun(ctx, task); // the run is replaced, not resumed: recovery must not revive the old one as well
     // The claim's own time names this firing when a stopping daemon hands it back.
     return firingClaimReply({ ...view.row, ...claim, ...(continues ? {} : { precheck_message: undefined, precheck_delivery_pending: undefined }) });
   },
@@ -1262,16 +1264,23 @@ export const completeTaskRun = mutation({
       !task.last_run_summary &&
       !!args.summary;
 
+    // The report of a run the trigger saw go on in its own session, after the trigger ended its firing (parkedRunLook): it
+    // is the summary of that run, counted once already. While the trigger runs a firing of its own the report is dropped,
+    // since it would end that one.
+    const afterContinued = task.last_run_summary === RUN_WENT_ON_WITHOUT_REPORT && !!args.summary && !!args.run_session_uuid && args.run_session_uuid === task.last_run_session_uuid;
+    if (afterContinued && task.status === "running") return false;
+
     if (
       task.status !== "running" &&
       task.status !== "scheduled" &&
-      !isLateSummary
+      !isLateSummary &&
+      !afterContinued
     ) {
       return false;
     }
 
     const now = Date.now();
-    const updates = completedTaskRunFields(task, now, args, isLateSummary);
+    const updates = completedTaskRunFields(task, now, args, isLateSummary || afterContinued);
 
     // Keep the run conversation attributable to its schedule even after a
     // later run overwrites last_run_*. This is the backfill for the daemon's
@@ -1377,7 +1386,7 @@ export const failTaskRun = mutation({
         lease_expires_at: undefined,
         last_run_summary: args.error ? `Failed: ${args.error}` : "Failed",
         last_run_failed: true,
-        last_run_session_uuid: runUuid, ...(runUuid ? { parked_run_session_uuid: undefined } : {}), // a failed launch has no run, and keeps the parked one
+        last_run_session_uuid: runUuid, ...(runUuid ? { parked_run_session_uuid: undefined, parked_run_at: undefined } : {}), // a failed launch has no run, and keeps the parked one and its mark for the retry
       });
     } else {
       const spent = retriesSpentFields(task, Date.now());
@@ -1387,7 +1396,7 @@ export const failTaskRun = mutation({
         lease_expires_at: undefined,
         last_run_summary: args.error ? `Failed: ${args.error}` : "Failed (max retries)",
         last_run_failed: true,
-        last_run_session_uuid: runUuid, parked_run_session_uuid: undefined,
+        last_run_session_uuid: runUuid, parked_run_session_uuid: undefined, parked_run_at: undefined,
         ...spent.fields,
       });
 
@@ -1545,9 +1554,8 @@ export const linkRunConversation = mutation({
     const repeatingSpawn =
       (task.schedule_type === "recurring" || task.schedule_type === "event") &&
       !task.originating_conversation_id;
-    // A run that asked for attention declared itself blocked on the human
-    // (settleRunConversation); the next firing must not fold the ask away.
-    if (repeatingSpawn && !task.last_run_failed && !task.last_run_needs_attention) {
+    // A run that asked for attention declared itself blocked on the human (settleRunConversation); the next firing must not fold the ask away.
+    if (repeatingSpawn && !task.last_run_failed && !task.last_run_needs_attention && task.last_run_summary !== RUN_WENT_ON_WITHOUT_REPORT) { // a run that went on without the trigger is somebody's live session
       let prev: Doc<"conversations"> | null = task.last_run_conversation_id
         ? await ctx.db.get(task.last_run_conversation_id)
         : null;
@@ -2424,7 +2432,9 @@ export async function applyTaskUpdate(
 
   await appendRevision(ctx, task._id, snapshotEditable(task), actor, changed);
 
-  await patchTask(ctx, task, { ...patch, ...parkedRunDroppedBy(task, patch, changed) }); // the owner's change wins over a parked run
+  const dropped = parkedRunDroppedBy(task, patch, changed); // the owner's change wins over a parked run
+  await patchTask(ctx, task, { ...patch, ...dropped });
+  if ("parked_run_session_uuid" in dropped) await releaseReplacedRun(ctx, task); // and recovery does not revive the run the trigger gave up
   if (promptChanged) {
     await ctx.scheduler?.runAfter(0, internal.agentTasks.generateDisplaySummary, { task_id: task._id });
   }
@@ -2761,6 +2771,7 @@ export const reclaimStaleTasks = internalMutation({
             lease_expires_at: undefined,
             last_run_summary: "Lease expired, max retries exceeded",
             last_run_failed: true,
+            parked_run_session_uuid: undefined, parked_run_at: undefined, // the firing is over
             ...spent.fields,
           });
 

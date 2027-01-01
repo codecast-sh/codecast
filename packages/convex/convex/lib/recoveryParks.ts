@@ -12,6 +12,24 @@ import { isLiveStation, onClaudeAccount, parentsOf } from "./liveStations";
 import { keepsToBrief, keptLabels, keptStopped, recordsMachines, type RecoveryAsk } from "./recordsHold";
 import type { RecoveryDelivery } from "./recoveryPass";
 import { insertSwitchCommands } from "./switchCommands";
+import { triggerOwnsRun } from "../pendingMessageWrites";
+
+/** The ids of the conversations among `convs` whose trigger resumed the run on the banner it took: the trigger is running
+ *  now, it is this conversation's, and the block is the one it parked for (the machine's time against the machine's: the block's own
+ *  time is not newer than the park's). Such a run is the trigger's until it is
+ *  alive, and a second driver would work the same session twice. A block that came later is the resumed run's own second
+ *  limit, which recovery handles as any other. A trigger that is parked, waiting or stopped holds nothing: recovery acts
+ *  as it would on main, and the trigger looks at the run again when it is due (lib/roleRouteUp.ts parkedRunLook). */
+export async function heldByTrigger(ctx: { db: any }, convs: Doc<"conversations">[]): Promise<Set<string>> {
+  const held = new Set<string>();
+  for (const conv of convs) {
+    if (!conv.agent_task_id) continue;
+    const task: Doc<"agent_tasks"> | null = await ctx.db.get(conv.agent_task_id);
+    if (task?.status !== "running") continue;
+    if (triggerOwnsRun(task, conv) && blockedAt(conv) <= (task.parked_run_at ?? task.firing_claimed_at ?? Infinity)) held.add(String(conv._id));
+  }
+  return held;
+}
 
 // A revive targets the CURRENT incident, not history: pending_api_error flags
 // linger on sessions that died mid-banner weeks ago (first live run selected 51
@@ -91,7 +109,10 @@ export async function listBlockedConversations(
       q.eq("user_id", userId).eq("pending_api_error", true).gt("updated_at", now - BLOCKED_WINDOW_MS))
     .order("desc")
     .take(1000);
-  const current: Doc<"conversations">[] = recent.map(withSafetyBlock).filter((c: Doc<"conversations">) => isBlockedConversation(c) && isCurrentBlock(c, now));
+  const flagged: Doc<"conversations">[] = recent.map(withSafetyBlock).filter((c: Doc<"conversations">) => isBlockedConversation(c) && isCurrentBlock(c, now));
+  // A run its trigger resumed is the trigger's, whoever asks: a second driver would work the same session twice.
+  const heldRuns = await heldByTrigger(ctx, flagged);
+  const current = heldRuns.size ? flagged.filter((c) => !heldRuns.has(String(c._id))) : flagged;
   // The incident notice (includeSafety) starts nothing, so it still tells the person about these.
   const records = includeSafety ? new Map() : await recordsMachines(ctx, userId);
   const kept = current.filter((c) => keptStopped(records, c, ask));

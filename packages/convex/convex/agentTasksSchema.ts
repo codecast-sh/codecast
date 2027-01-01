@@ -189,6 +189,15 @@ export const agentTaskTables = {
     // firing stays one conversation and the agent continues where it stopped.
     // Set by agentTasks.parkRunAtLimit, consumed by the claim.
     parked_run_session_uuid: v.optional(v.string()),
+    // When the block that parked the run stood (blockedAt of its conversation: the machine's clock), kept beside the session id
+    // for the whole park and moved by nothing. The trigger stands aside for a run only on a user message in that conversation
+    // newer than this that is neither a tool result nor the trigger's own frame (parkedRunLook, continuedByOther), Run now drops
+    // the park on the same evidence, and recovery leaves a resumed run to its trigger while this is set (heldByTrigger,
+    // triggerOwnsRun). A claim that starts the run anew drops only the id, so this still names the run the firing resumed or replaced until
+    // that firing ends: a lost lease or a failed launch leaves it for the retry, which replaces the same run. Each end of a firing clears
+    // it (a completion, retries spent, a lease that lapsed with none left, a skipped precheck, an edit that drops the park) and a new
+    // park overwrites it. A row parked before this field has none, and its trigger takes the run as it always did.
+    parked_run_at: v.optional(v.number()),
     // Denormalized newest precheck skip, same role as last_run_* above: the
     // trigger rows and `cast trigger log` read one row, not the skip history.
     last_precheck_skip_at: v.optional(v.number()),
