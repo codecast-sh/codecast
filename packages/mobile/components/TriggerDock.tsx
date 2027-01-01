@@ -7,8 +7,9 @@ import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { usePausedRunGoing } from '@codecast/web/hooks/usePausedRunGoing';
-import { taskDisplayTitle, isTriggerFailing, runNowOffered, triggerEndWords, type TriggerRow, type TaskRow } from '@codecast/web/components/triggerTasks';
+import { taskDisplayTitle, runNowOffered, triggerEndWords, type TriggerRow, type TaskRow } from '@codecast/web/components/triggerTasks';
 import { describeTaskCadence, fmtClock, taskStateLabel } from '@codecast/web/components/triggerCadence';
+import { dockDot } from '@/lib/cardBars';
 
 // The phone's armed schedules — the twin of GlobalSessionPanel's TriggerDock.
 // The sessions those schedules quietly drive are absorbed behind them (see
@@ -80,8 +81,7 @@ export function TriggerRows({ rows }: { rows: TriggerRow[] }) {
             delayLongPress={350}
           >
             <RNView style={styles.rowMain}>
-              {isTriggerFailing(task) && <RNView style={styles.failDot} />}
-              <RunDot task={task} />
+              <StateDot task={task} />
               <RNText style={styles.rowTitle} numberOfLines={1}>
                 {taskDisplayTitle(task)}
               </RNText>
@@ -104,10 +104,10 @@ export function TriggerRows({ rows }: { rows: TriggerRow[] }) {
   );
 }
 
-/** The green dot of a trigger with a run going, a running one or a paused one whose run goes on, in the failure dot's place and size. */
-function RunDot({ task }: { task: TaskRow }) {
-  const pausedRunLive = usePausedRunGoing(task);
-  return task.status === 'running' || pausedRunLive ? <RNView style={styles.liveDot} /> : null;
+/** The dot before a trigger's name (lib/cardBars dockDot): green while a run goes, red after a failed one. */
+function StateDot({ task }: { task: TaskRow }) {
+  const dot = dockDot(task, usePausedRunGoing(task));
+  return dot ? <RNView style={dot === 'running' ? styles.liveDot : styles.failDot} /> : null;
 }
 
 const styles = themedStyles((Theme) => StyleSheet.create({

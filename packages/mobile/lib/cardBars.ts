@@ -3,7 +3,7 @@
 // session, folded to one line ("strip"), one line each ("full"), or none
 // ("hidden", the default; the ⋯ menu's "Triggers and runs on cards"). No
 // React Native here, so lib/cardBars.test.ts reads the lines.
-import { taskDisplayTitle, type TaskRow, type TriggerRow } from '@codecast/web/components/triggerTasks';
+import { isTriggerFailing, taskDisplayTitle, type TaskRow, type TriggerRow } from '@codecast/web/components/triggerTasks';
 import { schedAccent, type SchedAccent } from '@codecast/web/lib/triggerAccent';
 import type { CardBarsMode } from '@codecast/web/lib/uiPrefDefaults';
 
@@ -20,6 +20,10 @@ export function cardTriggerRows(rows: readonly TriggerRow[], session: CardSessio
 
 /** The accent a bar's bolt wears: the run going comes before a failed last run, as on a running row (lib/triggerAccent). */
 export const boltAccent = (accent: SchedAccent, runLive: boolean): SchedAccent => (runLive ? 'running' : accent);
+
+/** The dot a dock row wears: one, and a run going comes before a failed last run here too. */
+export const dockDot = (task: { status: string; last_run_failed?: boolean }, runLive: boolean): 'running' | 'failed' | null =>
+  task.status === 'running' || runLive ? 'running' : isTriggerFailing(task) ? 'failed' : null;
 
 /** `tasks`: the triggers the line stands for, so the bar can ask whether one of them is paused with a run going. */
 export type CardBarLine = { key: string; title: string; accent: SchedAccent; tasks: readonly TaskRow[] };

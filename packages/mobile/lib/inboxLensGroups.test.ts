@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { BucketItem, InboxSession } from '@codecast/web/store/inboxStore';
 import type { TriggerRow } from '@codecast/web/components/triggerTasks';
 import { lensGroups } from './inboxLensGroups';
-import { boltAccent, cardBarLines, cardTriggerRows } from './cardBars';
+import { boltAccent, cardBarLines, cardTriggerRows, dockDot } from './cardBars';
 
 const NOW = 1_700_000_000_000;
 const id = (tag: string) => tag.padEnd(32, '0');
@@ -90,6 +90,13 @@ describe('cardBars', () => {
     expect(boltAccent('paused', true)).toBe('running');
     expect(boltAccent('attention', false)).toBe('attention');
     expect(boltAccent('paused', false)).toBe('paused');
+  });
+  test('a dock row wears one dot: green while a run goes, red after a failed run', () => {
+    expect(dockDot({ status: 'running', last_run_failed: true }, false)).toBe('running');
+    expect(dockDot({ status: 'paused', last_run_failed: true }, true)).toBe('running');
+    expect(dockDot({ status: 'paused', last_run_failed: true }, false)).toBe('failed');
+    expect(dockDot({ status: 'scheduled', last_run_failed: true }, false)).toBe('failed');
+    expect(dockDot({ status: 'paused' }, false)).toBeNull();
   });
   test('a line names the triggers it stands for, so the bar can ask which of them have a run going', () => {
     const mine = cardTriggerRows(rows, a);
