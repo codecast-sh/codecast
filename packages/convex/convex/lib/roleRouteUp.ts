@@ -2,7 +2,7 @@
 // written trigger run (a role's event, a project's source). A leaf apart from
 // agentTasks.ts, so the needs-input path (notifications, idleSummary, owner
 // waits) does not load the whole trigger module.
-import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, HEARTBEAT_ALIVE_MS, isLocalCommandLine, isMachineDeliveredMessage, isRecoveryContinueClientId, isScheduledTaskMessage, isToolResultCarrier, triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, HEARTBEAT_ALIVE_MS, isLocalCommandLine, isRecoveryContinueClientId, isToolResultCarrier, isTriggerFrameOf, trustedAgentStatus, triggerFiringSource, type RoleCard, type WaitingSession, triggerRunFrame, isClosedSession } from "@codecast/shared/contracts";
 import { BLOCKED_FLAG_CLEAR, isBlockedConversation } from "../ccAccountsShared";
 import { withoutKeptNote } from "./blockedWorkers";
 import { type TaskCtx, messagesForFiring, patchTask, nextRecurringSlot, eventBatchAfterFiring, offCadence } from "./agentTaskRows";
@@ -525,11 +525,11 @@ const LOOK_ROWS = 200;
 
 /** Whether somebody else continued the parked run, and when the newest such message reached the server (its `_creationTime`:
  *  the server's own clock, so the cap and the restart window count server against server however the machine's clock stands;
- *  a message that syncs late costs a wait only). Undefined: nobody did. A message counts when a person or codecast sent it
- *  (recovery's continue, one from the app, one typed in the terminal): not a tool result, not a row the harness writes on its
- *  own ("[Request interrupted by user]", a compaction summary, a task notification, local command output, a system reminder),
- *  not a message another agent delivered, and not this task's own frame (`<scheduled-task ... task-id="<this task>">`), which
- *  belongs to the run the trigger resumed. The block and the messages are the machine's, so `last_user_message_at` against the
+ *  a message that syncs late costs a wait only). Undefined: nobody did. Every prompt counts (recovery's continue, one from the
+ *  app or the terminal, another agent's message, a goal's round, a chat wake: each set the run going, and taking it then does the
+ *  work twice) except a tool result, a local command line, and this task's own frame in either form (isTriggerFrameOf), which
+ *  belongs to the run the trigger resumed. What the harness writes by itself (an interrupt notice, a compaction summary, a task
+ *  notification, command output, a reminder) is not flagged a prompt. The block and the messages are the machine's, so `last_user_message_at` against the
  *  block is the cheap first check, then the prompts after the block are read by the nav_prompt index (the flag every row a
  *  person or codecast might have sent carries, none of the tool results and rows the agent writes by itself), newest first.
  *  A run with more than LOOK_ROWS newer prompts of its own frames and none of them another's is said not to have been
@@ -538,28 +538,31 @@ export async function continuedByOther(ctx: TaskCtx, task: Pick<Doc<"agent_tasks
   const block = task.parked_run_at;
   if (block === undefined || (conv.last_user_message_at ?? 0) <= block) return undefined;
   const rows: Doc<"messages">[] = await ctx.db.query("messages").withIndex("by_conversation_nav_prompt", (q: any) => q.eq("conversation_id", conv._id).eq("nav_prompt", true).gt("timestamp", block)).order("desc").take(LOOK_ROWS);
-  const own = `task-id="${task._id}"`;
-  const sent = (m: Doc<"messages">) => {
-    if (isToolResultCarrier(m) || isLocalCommandLine(m.content)) return false; // the flag already leaves out the rest the agent writes itself
-    const text = m.content ?? "";
-    return !isMachineDeliveredMessage(text) || (isScheduledTaskMessage(text) && !text.includes(own)); // another task's frame is another driver's
-  };
+  // Every prompt counts (another agent's message, a goal's round, a chat wake set a run going just as a person's does) except a
+  // tool result, a local command line and this task's own frame in either form (isTriggerFrameOf): that is the run the trigger
+  // resumed. What the harness writes by itself is not flagged a prompt.
+  const sent = (m: Doc<"messages">) => !isToolResultCarrier(m) && !isLocalCommandLine(m.content) && !isTriggerFrameOf(m.content, String(task._id));
   const arrived = rows.filter(sent).map((m) => m._creationTime);
   return arrived.length ? Math.max(...arrived) : undefined;
 }
 
 /** What the run's agent is doing now, while its machine still beats for it: "works" on an active status, "asks" on a permission
- *  prompt only a person can answer. Neither ends with the cap, and a run that is neither (idle, stopped, a machine gone quiet) may. */
+ *  prompt only a person can answer. Neither ends with the cap, and a run that is neither (idle, stopped, a machine gone quiet) may.
+ *  The status is read as the inbox reads it (trustedAgentStatus): one the conversation has been quiet behind for an hour is a
+ *  status that froze, not a run at work. A daemon that beats writes a working agent's status again every flush, and a frozen one
+ *  just the same, so only the conversation's own activity (its tool calls and replies syncing) tells the two apart. */
 async function agentNow(ctx: TaskCtx, conv: Doc<"conversations">, now: number): Promise<"works" | "asks" | undefined> {
   const m = await ctx.db.query("managed_sessions").withIndex("by_session_id", (q: any) => q.eq("session_id", conv.session_id)).first();
   if (!m || now - (m.last_heartbeat ?? 0) > HEARTBEAT_ALIVE_MS) return undefined;
-  return m.agent_status === "permission_blocked" ? "asks" : ACTIVE_AGENT_STATUSES.has(m.agent_status ?? "") ? "works" : undefined;
+  const status = trustedAgentStatus(m.agent_status, conv.updated_at, now, true);
+  return status === "permission_blocked" ? "asks" : ACTIVE_AGENT_STATUSES.has(status ?? "") ? "works" : undefined;
 }
 
 /** What a trigger parked at a usage limit does when it is due, read off the run's own conversation. Nothing of recovery's is
  *  written on the trigger: whoever continues the run does it without telling the trigger, and the trigger sees it here.
  *  `parked_run_at` is the block's time and nothing moves it for the whole park. A banner that is merely gone proves nothing (a
- *  person can dismiss it), and a row parked before parked_run_at existed has no evidence, so both are "take", as before.
+ *  person can dismiss it), and a row parked before parked_run_at existed has no evidence, so both are "take", as before, unless
+ *  the agent works or asks: that is read first, and waited for whatever the messages say.
  *   - "take": the conversation still stands at a limit (the one it parked for, or a newer one), so nobody took the run, or
  *     the take came to nothing, and no command of recovery's and no message just handed to the agent is on its way. Also a
  *     run whose only message after the block is the trigger's own frame (a firing given back after its resume started) once
@@ -582,9 +585,11 @@ export async function parkedRunLook(ctx: TaskCtx, task: Doc<"agent_tasks">, now:
   };
   const take = async () => (await messageOnItsWay(ctx, conv, now)) ? again("Parked at a usage limit; a message was just typed into it") : "take" as const;
   if (runIsLimitParked(conv)) return (await recoveryCommandOnItsWay(ctx, conv, now)) ? again("Parked at a usage limit; account recovery is moving it") : take();
-  if (task.parked_run_at === undefined || (conv.last_user_message_at ?? 0) <= task.parked_run_at) return take();
+  // A run whose agent works is not ended or taken, whatever its messages' times say: a continue from a machine whose clock is
+  // behind the block's, or an older row that synced last, must not start a second driver beside it.
   const agent = await agentNow(ctx, conv, now);
   if (agent) return again(agent === "asks" ? ASKS : WORKS);
+  if (task.parked_run_at === undefined || (conv.last_user_message_at ?? 0) <= task.parked_run_at) return take();
   const arrived = await continuedByOther(ctx, task, conv);
   if (arrived === undefined) return take();
   // Server time against server time from here on. The agent's status may still read "stopped" from before, or not yet say it

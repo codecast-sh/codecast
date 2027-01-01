@@ -68,11 +68,11 @@ describe("claude: a machine's clock that is off drops no run", () => {
   };
   for (const [clock, skew] of SKEWS) {
     for (const [loss, lose] of Object.entries(losses)) {
-      for (const status of ["stopped", "working"] as const) {
-        test(`${clock}, ${loss}, the agent ${status === "working" ? "works" : "stopped"}: the run is ${status === "working" ? "waited for" : "taken again"}, never ended`, async () => {
+      for (const [status, form] of [["stopped", "own"], ["working", "own"], ["stopped", "ownPlain"], ["working", "ownPlain"]] as const) {
+        test(`${clock}, ${loss}, ${form === "own" ? "a <scheduled-task> frame" : "the plain frame"}, the agent ${status === "working" ? "works" : "stopped"}: the run is ${status === "working" ? "waited for" : "taken again"}, never ended`, async () => {
           const p = await parked(kind, { mode: "off", conv: { pending_api_error_at: T0 - 40 * 60_000 } });
           const claimed = await claim(p.w, p.id);
-          await wentOn(p, status, Date.now() + skew, "own"); // the trigger's own frame, stamped by the machine's clock
+          await wentOn(p, status, Date.now() + skew, form); // the trigger's own frame, stamped by the machine's clock
           await lose(p, claimed);
           await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { run_at: Date.now() - 1 }));
           const again = await claim(p.w, p.id, { daemon_id: "d2" });
@@ -212,4 +212,35 @@ test("a look that says what the row already says writes no summary", async () =>
   expect(patches.length).toBeGreaterThan(0);
   for (const patch of patches) { expect(patch).not.toHaveProperty("last_run_summary"); expect(patch).not.toHaveProperty("last_run_failed"); }
   expect(patches.some((patch) => "run_at" in patch)).toBe(true); // only the next look's time moves
+});
+
+describe.each(kinds)("%s: Run now beside a run that went on and still works", (kind) => {
+  const pressed = async () => {
+    const p = await parked(kind, { mode: "off" });
+    await wentOn(p, "working", Date.now() - 1000, "other", 1000);
+    expect(await p.w.t.mutation(api.agentTasks.runTaskNow, { api_token: TOKEN, task_id: p.id })).toBe(true);
+    return p;
+  };
+  const report = (p: any) => p.w.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: p.id, summary: "the old run's report", run_session_uuid: THREAD });
+
+  test("the row is left as an ended-without-report firing leaves it, and the old run is counted once", async () => {
+    const p = await pressed();
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", run_count: 1, last_run_summary: RUN_WENT_ON_WITHOUT_REPORT, last_run_session_uuid: THREAD, last_run_conversation_id: p.conv, last_run_failed: false });
+    expect((await p.w.row(p.id)).parked_run_session_uuid).toBeUndefined();
+  });
+
+  test("the old run's report does not end the new firing while it runs", async () => {
+    const p = await pressed();
+    expect(await claim(p.w, p.id)).not.toBeNull();
+    expect(await report(p)).toBe(false);
+    expect(await p.w.row(p.id)).toMatchObject({ status: "running", run_count: 1 });
+  });
+
+  test("a report after the new firing ended is taken as a late one and counts nothing", async () => {
+    const p = await pressed();
+    await claim(p.w, p.id);
+    await p.w.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: p.id, daemon_id: "d1", summary: "the new run's report", run_session_uuid: "fresh" });
+    expect(await p.w.row(p.id)).toMatchObject({ status: "completed", run_count: 2, last_run_summary: "the new run's report" });
+    expect(await report(p)).toBe(false); // the row no longer names the old run
+  });
 });

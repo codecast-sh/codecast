@@ -25,13 +25,22 @@ describe.each(kinds)("%s: only a message newer than the block is evidence that t
 
   test("a banner that went with no message of the run's after the block is not evidence either", async () => {
     const p = await parked(kind);
-    await wentOn(p, "working", T0 - 20 * 60_000); // a message from before the block it parked for
+    await wentOn(p, "idle", T0 - 20 * 60_000); // a message from before the block it parked for
     expect(await claim(p.w, p.id)).not.toBeNull();
+  });
+
+  test("... but an agent that works is waited for whatever the times on the messages say, before any message is read", async () => {
+    const p = await parked(kind);
+    await wentOn(p, "working", T0 - 20 * 60_000);
+    expect(await claim(p.w, p.id)).toBeNull();
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", run_count: 0 });
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { parked_run_at: undefined })); // a row parked before the mark existed
+    expect(await claim(p.w, p.id)).toBeNull();
   });
 
   test("a row parked before the block time was kept has no evidence, and its trigger takes the run", async () => {
     const p = await parked(kind);
-    await wentOn(p);
+    await wentOn(p, "idle");
     await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { parked_run_at: undefined }));
     expect(await claim(p.w, p.id)).not.toBeNull();
   });
@@ -344,13 +353,63 @@ describe("a continue a switch owes that waits in the machine's room queue", () =
   });
 });
 
-test("a run whose resume went alive is not marked for the next firing that is given back", async () => {
-  const p = await parked("claude", { mode: "off" });
-  await claim(p.w, p.id);
-  await p.w.t.mutation(api.agentTasks.renewLease, { api_token: TOKEN, task_id: p.id, daemon_id: "d1" });
-  expect((await p.w.row(p.id)).parked_run_at).toBeDefined();
-  await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { lease_expires_at: Date.now() - 1 }));
-  await p.w.t.mutation(internal.agentTasks.reclaimStaleTasks, {});
-  expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled" });
-  expect((await p.w.row(p.id)).parked_run_at).toBeUndefined();
+describe.each(kinds)("%s: the block's mark names the run a firing resumed or replaced until that firing ends", (kind) => {
+  const marked = async (task: Record<string, unknown> = {}) => {
+    const p = await parked(kind, { mode: "off", task });
+    await claim(p.w, p.id);
+    if (kind === "claude") await p.w.t.mutation(api.agentTasks.renewLease, { api_token: TOKEN, task_id: p.id, daemon_id: "d1" }); // the resume went alive: the id is gone
+    expect((await p.w.row(p.id)).parked_run_at).toBeDefined();
+    return p;
+  };
+  // A run conversation of this firing, so a lapsed lease is judged by a run that began and not by a lost claim.
+  const began = (p: Awaited<ReturnType<typeof marked>>) => p.w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: p.w.ids.user, agent_type: "claude_code", session_id: "fresh", status: "active", started_at: Date.now(), updated_at: Date.now(), message_count: 1, agent_task_id: p.id }));
+
+  test("a lost lease and a failed launch leave it: the retry replaces the same run", async () => {
+    const p = await marked();
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { lease_expires_at: Date.now() - 1 }));
+    await p.w.t.mutation(internal.agentTasks.reclaimStaleTasks, {});
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled" });
+    expect((await p.w.row(p.id)).parked_run_at).toBeDefined();
+    await claim(p.w, p.id, { daemon_id: "d2" });
+    await p.w.t.mutation(api.agentTasks.failTaskRun, { api_token: TOKEN, task_id: p.id, daemon_id: "d2", error: "tmux is not installed" });
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", last_run_failed: true });
+    expect((await p.w.row(p.id)).parked_run_at).toBeDefined();
+  });
+
+  test("a completion clears it", async () => {
+    const p = await marked();
+    await p.w.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: p.id, daemon_id: "d1", summary: "done" });
+    expect((await p.w.row(p.id)).parked_run_at).toBeUndefined();
+  });
+
+  test("a failed run with its retries spent clears it", async () => {
+    const p = await marked({ max_retries: 1 });
+    await p.w.t.mutation(api.agentTasks.failTaskRun, { api_token: TOKEN, task_id: p.id, daemon_id: "d1", error: "tmux is not installed" });
+    expect(await p.w.row(p.id)).toMatchObject({ retry_count: 1 });
+    expect((await p.w.row(p.id)).parked_run_at).toBeUndefined();
+  });
+
+  test("a lapsed lease of a run that began, with its retries spent, clears it", async () => {
+    const p = await marked({ max_retries: 1 });
+    await began(p);
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { retry_count: 1, lease_expires_at: Date.now() - 1 }));
+    await p.w.t.mutation(internal.agentTasks.reclaimStaleTasks, {});
+    expect(await p.w.row(p.id)).toMatchObject({ last_run_summary: "Lease expired, max retries exceeded" });
+    expect((await p.w.row(p.id)).parked_run_at).toBeUndefined();
+  });
+
+  test("a lapsed lease of a run that began, with retries left, leaves it", async () => {
+    const p = await marked();
+    await began(p);
+    await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { lease_expires_at: Date.now() - 1 }));
+    await p.w.t.mutation(internal.agentTasks.reclaimStaleTasks, {});
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", retry_count: 1 });
+    expect((await p.w.row(p.id)).parked_run_at).toBeDefined();
+  });
+
+  test("a skipped precheck clears it", async () => {
+    const p = await marked();
+    await p.w.t.mutation(api.agentTasks.skipTaskRun, { api_token: TOKEN, task_id: p.id, daemon_id: "d1", command: "true", timed_out: false, duration_ms: 1, reason: "nothing to do" });
+    expect((await p.w.row(p.id)).parked_run_at).toBeUndefined();
+  });
 });

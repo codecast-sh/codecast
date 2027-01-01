@@ -1,7 +1,7 @@
 // The cap and the stop are read server against server, and only what a person or codecast sent is a continue (the look itself
 // is in agentTasks.parkedOwner.test.ts).
 
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { HEARTBEAT_ALIVE_MS } from "@codecast/shared/contracts";
 import { RUN_WENT_ON_WITHOUT_REPORT } from "./lib/roleRouteUp";
 import { T0 } from "./pinWorld.testkit";
@@ -46,8 +46,8 @@ describe.each(kinds)("%s: the cap and the stop count from the time the row reach
 });
 
 describe.each(kinds)("%s: what the agent writes by itself is its own run's, and what a person or recovery sends is a continue", (kind) => {
-  const mine: Row[] = ["own", "tool", "interrupt", "compaction", "reminder", "command", "commandName", "toolText", "notification"];
-  const sent: Row[] = ["other", "typed"];
+  const mine: Row[] = ["own", "ownPlain", "tool", "interrupt", "compaction", "reminder", "command", "commandName", "toolText", "notification"];
+  const sent: Row[] = ["other", "typed", "anotherTask", "anotherPlain", "sessionMessage", "goal"];
   for (const by of mine) {
     test(`${by}: after the trigger's own frame it is no other driver: the trigger takes the run`, async () => {
       const p = await parked(kind, opts);
@@ -96,6 +96,45 @@ describe.each(kinds)("%s: the newest prompts are read first", (kind) => {
     await wentOn(p, "stopped", Date.now() - 6 * MIN, "typed", 6 * MIN);
     expect(await claim(p.w, p.id)).toBeNull();
     expect((await p.w.row(p.id)).status).toBe("completed");
+  });
+});
+
+describe.each(kinds)("%s: a status that says working is read as the inbox reads it", (kind) => {
+  const beat = (p: any, conv: boolean) => p.w.t.run(async (ctx: any) => {
+    await ctx.db.patch((await ctx.db.query("managed_sessions").first())._id, { last_heartbeat: Date.now() }); // the daemon beats and writes the status again, frozen or not
+    if (conv) await ctx.db.patch(p.conv, { updated_at: Date.now() }); // a working agent's tool calls and replies sync
+  });
+  const hours = (n: number) => setSystemTime(new Date(Date.now() + n * 60 * MIN));
+
+  test("one the conversation has been quiet behind for hours is a frozen status: ended without a report once the cap passed", async () => {
+    const p = await parked(kind, opts);
+    await wentOn(p, "working", Date.now() - MIN, "other", MIN);
+    expect(await claim(p.w, p.id)).toBeNull();
+    expect((await p.w.row(p.id)).status).toBe("scheduled"); // inside the hour the agent is taken at its word
+    hours(2);
+    await beat(p, false);
+    expect(await claim(p.w, p.id)).toBeNull();
+    expect(await p.w.row(p.id)).toMatchObject({ status: "completed", last_run_summary: RUN_WENT_ON_WITHOUT_REPORT });
+  });
+
+  test("a run that really works for hours never decays: its conversation keeps syncing", async () => {
+    const p = await parked(kind, opts);
+    await wentOn(p, "working", Date.now() - MIN, "other", MIN);
+    for (let i = 0; i < 6; i++) {
+      hours(0.5);
+      await beat(p, true);
+      expect(await claim(p.w, p.id)).toBeNull();
+      expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", run_count: 0 });
+    }
+  });
+});
+
+describe.each(kinds)("%s: an agent that works is waited for before the messages are read", (kind) => {
+  test("a continue stamped by a machine 20 minutes behind the block's, and one whose row synced last, start no second driver", async () => {
+    const p = await parked(kind, opts);
+    await wentOn(p, "working", Date.now() - 20 * MIN - 10 * MIN, "other", 5000); // older than the block by its machine's clock
+    expect(await claim(p.w, p.id)).toBeNull();
+    expect(await p.w.row(p.id)).toMatchObject({ status: "scheduled", run_count: 0 });
   });
 });
 

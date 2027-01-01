@@ -728,11 +728,6 @@ export async function firingRunConversation(ctx: TaskCtx, task: Doc<"agent_tasks
   return runOfCurrentFiring(task, await latestRunConversation(ctx, task));
 }
 
-/** The mark a firing leaves behind when its parked id is gone (renewLease took it, or the claim dropped it): a firing lost or failed
- *  then drops it, since the run it belonged to is not what the next firing resumes. While the id stands the mark is the block's
- *  time for the whole park and nothing moves it. */
-export const leftoverMark = (task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "parked_run_at">): { parked_run_at?: undefined } => (!task.parked_run_session_uuid && task.parked_run_at !== undefined ? { parked_run_at: undefined } : {});
-
 /** A firing its daemon lost before any run began: due again at once, with no
  *  retry counted. A watch keeps the time it was owed, so its overdue alert
  *  still counts from there. */
@@ -743,7 +738,6 @@ export function lostFiringFields(task: Doc<"agent_tasks">, now: number) {
     requested_run_source: task.last_run_source === "manual" ? "manual" as const : undefined,
     lease_holder: undefined,
     lease_expires_at: undefined,
-    ...leftoverMark(task),
   };
 }
 

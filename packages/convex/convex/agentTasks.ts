@@ -46,7 +46,7 @@ import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRev
 import { parkedConversation, parkedRunLook, releaseReplacedRun, continuedByOther, runAgentStopped, runIsLimitParked, RUN_WENT_ON_WITHOUT_REPORT, firingClaimReply, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, DEFAULT_MAX_RUNTIME_MS, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
 import { assertMayRewrite, claimView, CREATE_PIN_ARGS, DAEMON_SAYS_ARGS, dueFor, failureForArmingSession, copiedWithPins, PIN_ARGS, PIN_AND_AGENT_KEYS, PIN_FIELDS, pinPatchOf, pinSnapshotOf, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor, type PinArgs } from "./lib/agentTaskPins";
-import { accessibleConversationId, deleteTaskRow, firingRunConversation, leftoverMark, lostFiringFields, offCadence } from "./lib/agentTaskRows";
+import { accessibleConversationId, deleteTaskRow, firingRunConversation, lostFiringFields, offCadence } from "./lib/agentTaskRows";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
 export { isUnansweredClaimRetry } from "./lib/roleRouteUp";
 
@@ -156,11 +156,12 @@ export async function applyActivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
  *  now clears a focus still waiting. */
 export async function applyRunNow(ctx: TaskCtx, task: Doc<"agent_tasks">, focus?: OrgReviewFocusKey) {
   if (task.status === "paused") await assertRoutineAllowed(ctx, { ...task, status: "scheduled" });
-  // A parked run that went on without the trigger (and is not at a limit again) is not what a press resumes: the press is a new
-  // firing. The old run is left to whoever drives it, and counted here, since no look will end its firing.
+  // A parked run that went on without the trigger (and is not at a limit again) is not what a press resumes: the press is a new firing.
+  // The old run is counted here and left as endWithoutReport leaves one, so its own report is dropped while the new firing runs.
   const conv = task.parked_run_session_uuid ? await parkedConversation(ctx, task) : null;
   const left = !!conv && !runIsLimitParked(conv) && (await continuedByOther(ctx, task, conv)) !== undefined;
-  await patchTask(ctx, task, { status: "scheduled", ...offCadence(task, Date.now()), requested_run_source: "manual", requested_run_focus: focus, ...(left ? { parked_run_session_uuid: undefined, parked_run_at: undefined, run_count: task.run_count + 1 } : {}) });
+  const now = Date.now();
+  await patchTask(ctx, task, { status: "scheduled", ...offCadence(task, now), requested_run_source: "manual", requested_run_focus: focus, ...(left ? { parked_run_session_uuid: undefined, parked_run_at: undefined, run_count: task.run_count + 1, last_run_at: now, last_run_failed: false, last_run_summary: RUN_WENT_ON_WITHOUT_REPORT } : {}) }); // the park already names the old run as the last one
   return true;
 }
 
@@ -1385,7 +1386,7 @@ export const failTaskRun = mutation({
         lease_expires_at: undefined,
         last_run_summary: args.error ? `Failed: ${args.error}` : "Failed",
         last_run_failed: true,
-        last_run_session_uuid: runUuid, ...(runUuid ? { parked_run_session_uuid: undefined, parked_run_at: undefined } : leftoverMark(task)), // a failed launch has no run, and keeps the parked one
+        last_run_session_uuid: runUuid, ...(runUuid ? { parked_run_session_uuid: undefined, parked_run_at: undefined } : {}), // a failed launch has no run, and keeps the parked one and its mark for the retry
       });
     } else {
       const spent = retriesSpentFields(task, Date.now());
@@ -2771,6 +2772,7 @@ export const reclaimStaleTasks = internalMutation({
             lease_expires_at: undefined,
             last_run_summary: "Lease expired, max retries exceeded",
             last_run_failed: true,
+            parked_run_session_uuid: undefined, parked_run_at: undefined, // the firing is over
             ...spent.fields,
           });
 

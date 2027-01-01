@@ -425,6 +425,21 @@ export function isScheduledTaskMessage(rawContent: string | null | undefined): b
   return !!rawContent && /^<scheduled-task[\s>]/.test(stripInjectionNoise(rawContent));
 }
 
+// The frame a trigger's run gets as its message, in either form it takes: the daemon's plain text for a run it spawns and for a
+// Codex thread it resumes (`[Codecast Task: <title>]`, `Task ID: <id>`, cli buildTriggerFrame), or the <scheduled-task> wrapper a
+// live Claude pane gets, whose opening tag names the task. True only for THIS task's frame, at the start of the text: another
+// task's frame, or one quoted further down a message, is not.
+const TRIGGER_FRAME_HEADER = /^\[Codecast Task: [^\n]*\]\nTask ID: ([^\n]+)\n/;
+export function isTriggerFrameOf(rawContent: string | null | undefined, taskId: string): boolean {
+  if (!rawContent || !taskId) return false;
+  const text = stripInjectionNoise(rawContent).trimStart();
+  if (/^<scheduled-task[\s>]/.test(text)) {
+    const tag = text.slice(0, text.indexOf(">") + 1);
+    return tag.includes(`task-id="${taskId}"`);
+  }
+  return TRIGGER_FRAME_HEADER.exec(text)?.[1].trim() === taskId;
+}
+
 export { WORKER_SETTLE_WORDS, isQuietWorkerSettle, formatScheduledTask, parseScheduledTask, type ScheduledTaskFrame, type WaitingSession } from "./roleCard";
 
 // The prompt convex/chatWakePrompts.ts buildAnchorWake hands the anchor session when a

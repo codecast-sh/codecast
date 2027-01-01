@@ -55,13 +55,19 @@ export async function running(kind: Kind, o: { mode?: string; task?: Record<stri
  *  says, which a machine with the right clock would show). `by` says whose message it is: another's ("continue"), the trigger's
  *  own frame, a tool result, or one of the rows the agent writes by itself. The agent's status is stamped when the message
  *  arrived. */
-export type Row = "other" | "own" | "tool" | "interrupt" | "compaction" | "reminder" | "command" | "notification" | "typed" | "toolText" | "commandName";
+export type Row = "other" | "own" | "tool" | "interrupt" | "compaction" | "reminder" | "command" | "notification" | "typed" | "toolText" | "commandName" | "ownPlain" | "anotherPlain" | "anotherTask" | "sessionMessage" | "goal";
+const plainFrame = (id: unknown) => `[Codecast Task: Sweep]\nTask ID: ${id}\nMode: apply\n\nLook at the queue.\n\n---\nInstructions:\n- When done, run: cast trigger complete tr-1 --summary -`;
 const ROWS: Record<Row, (id: unknown) => string> = {
   other: () => "continue", typed: () => "what did you find so far? don't do anything yet",
   own: (id) => `<scheduled-task title="n" task-id="${id}">\nr\n</scheduled-task>`, tool: () => "",
   interrupt: () => "[Request interrupted by user]", compaction: () => "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion.",
   reminder: () => "<system-reminder>\nThe task tools haven't been used recently.\n</system-reminder>", command: () => "<local-command-stdout>Set model to opus</local-command-stdout>",
   toolText: () => "the file has three lines and none of them is empty", commandName: () => "<command-name>/model</command-name>\n<command-message>model</command-message>",
+  // The frame the daemon gives a run it spawns or a Codex thread it resumes (cli buildTriggerFrame, pinned against isTriggerFrameOf by
+  // cli/src/triggerFrame.test.ts), and another task's, and what another driver sends a run.
+  ownPlain: (id) => plainFrame(id), anotherPlain: () => plainFrame("another-task"),
+  anotherTask: () => `<scheduled-task title="n" task-id="another-task">\nr\n</scheduled-task>`,
+  sessionMessage: () => `<session-message from="cc-1" from_id="abc">please pick this up</session-message>`, goal: () => "<codecast-goal>\nnext step\n</codecast-goal>",
   notification: () => "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>",
 };
 export async function wentOn(p: Pick<Parked, "w" | "conv"> & { id?: Id<"agent_tasks"> }, status: "working" | "stopped" | "idle" | "permission_blocked" | "resuming" = "working", at = Date.now(), by: Row = "other", arrivedAgoMs = Math.max(0, Date.now() - at)) {
