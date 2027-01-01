@@ -21,14 +21,25 @@ import { BASE, COLUMNS, CONN, SECRETS, TOKEN, fakeKaneo, task, type KaneoCall } 
 const KEY = "test-connection-secrets-key";
 const NOW = Date.parse("2026-10-13T12:00:00Z");
 const realFetch = globalThis.fetch;
+const realTimeout = globalThis.setTimeout;
+// A burst of deliveries schedules one more read, 5 s later on the real clock. Left running, it reads through whichever
+// test is on by then, so each test's timers end with it.
+const timers: ReturnType<typeof setTimeout>[] = [];
 const refs = () => (internal as any).kaneoWebhooks;
 const SECRET = ["whk", "secret", "0042"].join("-");
 
 beforeEach(() => {
+  globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+    const timer = realTimeout(...args);
+    timers.push(timer);
+    return timer;
+  }) as typeof setTimeout;
   process.env.CONNECTION_SECRETS_KEY = KEY;
   delete process.env.ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS;
 });
 afterEach(() => {
+  for (const timer of timers.splice(0)) clearTimeout(timer);
+  globalThis.setTimeout = realTimeout;
   setSystemTime();
   globalThis.fetch = realFetch;
   delete process.env.CONNECTION_SECRETS_KEY;

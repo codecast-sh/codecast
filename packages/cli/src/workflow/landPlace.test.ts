@@ -417,6 +417,27 @@ describe("b. a place with anything of somebody's in it stays exactly where it is
     await two.done();
   }, T);
 
+  test("a place left alone is asked about last: the next landing uses a free place without looking at it, and only then it", async () => {
+    const r = repository();
+    const at = r.land({ "a.txt": "1" });
+    const first = await landing(r.root, at);
+    await first.done();
+    fs.writeFileSync(path.join(r.place("land-place-1"), "left.txt"), "somebody's work");
+    const two = await landing(r.root, at);
+    expect(two.tree.path).toBe(r.place("land-place-2"));
+    expect(two.lines.some((l) => l.includes("land-place-1 where it is"))).toBe(true);
+    await two.done();
+    const three = await landing(r.root, at);
+    expect(three.tree.path).toBe(r.place("land-place-2"));
+    expect(three.lines.some((l) => l.includes("land-place-1"))).toBe(false);
+    // With land-place-2 taken and land-place-1 usable again, land-place-1 is used before a new one is made.
+    fs.rmSync(path.join(r.place("land-place-1"), "left.txt"));
+    const four = await landing(r.root, at);
+    expect(four.tree.path).toBe(r.place("land-place-1"));
+    await four.done();
+    await three.done();
+  }, T);
+
   test("a recorded commit only on a branch origin deleted keeps the place, though a bookmark here still names the branch", async () => {
     const r = repository();
     await (await landing(r.root, r.main())).done();
