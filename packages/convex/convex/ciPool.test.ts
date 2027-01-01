@@ -71,6 +71,9 @@ describe("planCiPool", () => {
     const fast = host("codecast-ci-od-2", { market: "on-demand", type: "c8id.16xlarge" });
     const spot = host("codecast-ci-3", { type: "c7i.16xlarge" });
     expect(planCiPool([slow, fast, spot], { ...none, queued: 1 }, now).candidates).toEqual([spot.id, fast.id, slow.id]);
+    // 2027-01-01: each landing woke the generation 5 host for its name, and waited 2 minutes longer than on the next one.
+    const [five, six, eight, unnamed] = [["5", "m5d"], ["6", "r6id"], ["7", "c8id"], ["1", ""]].map(([n, t]) => host(`codecast-ci-${n}`, { type: t ? `${t}.16xlarge` : undefined }));
+    expect(planCiPool([unnamed, five, six, eight], { ...none, queued: 1 }, now).candidates).toEqual([eight.id, six.id, five.id, unnamed.id]);
   });
 
   test("a free awake host takes the queued work: nothing starts, and it is not stopped", () => {

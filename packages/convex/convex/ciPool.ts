@@ -53,10 +53,11 @@ export const BUSY_STALE_MS = 45 * 60_000;
 /** A sha older than this with no runner row is no longer waited for. */
 export const QUEUE_WINDOW_MS = 60 * 60_000;
 /**
- * Types that run codecast's full CI in about 4 minutes (c8id.16xlarge: 3.8-4.0 min a run; c6id.16xlarge took 4.9-5.4,
- * ct-112575), woken before any other type of the same market.
+ * A machine type's generation (the 8 of c8id.16xlarge), 0 for none: of one size, the newest runs CI fastest. codecast's
+ * full CI took 3.8 to 4.0 min on c8id.16xlarge and 4.9 to 5.4 on c6id.16xlarge (ct-112575); on 2027-01-01 it took about
+ * 5.2 on a generation 6 host and 7.0 on m5d.16xlarge, which woke first by its name.
  */
-export const FAST_TYPES = ["c8id.16xlarge"];
+export const generation = (type?: string): number => Number(/^[a-z]+(\d+)/.exec(type ?? "")?.[1] ?? 0);
 /**
  * Hosts awake at once, whatever the queue: every host the pool has, with room for one more. It was 4 (sd-5197) until
  * six commits waited up to 12 minutes with stopped hosts to spare (2026-12-30; Ashot: "just autoscale up as needed").
@@ -150,14 +151,13 @@ export function planCiPool(hosts: PoolHost[], demand: PoolDemand, now: number, s
     .slice(0, usable.length - demand.queued)
     .map((h) => h.id))];
   const want = Math.max(0, Math.min(demand.queued - usable.length, MAX_AWAKE - up.length));
-  // Spot before on-demand (cost); within each, the fastest type first (FAST_TYPES), whatever the hosts are named.
+  // Spot before on-demand (cost); within each, the newest type first (generation), whatever the hosts are named.
   const rank = (h: PoolHost) => (h.market === "spot" ? 0 : 1);
-  const speed = (h: PoolHost) => (h.type && FAST_TYPES.includes(h.type) ? 0 : 1);
   // A silent host was the first by name, so each landing that woke the pool lost DEAF_MS to it again once its bench ran out.
   const doubted = (h: PoolHost) => (demand.doubted?.includes(h.name) ? 1 : 0);
   const candidates = want === 0 ? [] : hosts
     .filter((h) => h.state === "stopped" && !benched(h) && (h.market === "spot" || settings.onDemand))
-    .sort((a, b) => doubted(a) - doubted(b) || rank(a) - rank(b) || speed(a) - speed(b) || a.name.localeCompare(b.name))
+    .sort((a, b) => doubted(a) - doubted(b) || rank(a) - rank(b) || generation(b.type) - generation(a.type) || a.name.localeCompare(b.name))
     .map((h) => h.id);
   const onDemand = candidates.filter((id) => hosts.find((h) => h.id === id)?.market === "on-demand");
   return { candidates, want: Math.min(want, candidates.length), stop, ...(onDemand.length ? { onDemand } : {}), ...(deaf.length ? { deaf } : {}), ...(want && !candidates.length ? { none: want } : {}) };
