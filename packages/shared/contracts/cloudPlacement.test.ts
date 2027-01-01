@@ -126,8 +126,8 @@ describe("isCiReservation", () => {
 });
 
 test("a reservation that says only that the machine is overloaded is a busy one; a job, or another shortage, is not", () => {
-  for (const reserved_for of ["load too high, new runs elsewhere until it is under 40", " Busy", "overloaded: tests"]) expect(isBusyReservation({ reserved_for })).toBe(true);
-  for (const reserved_for of [undefined, null, "", "load tests", "loader builds", "business", "short of memory, new runs elsewhere", "records: load"]) expect(isBusyReservation({ reserved_for })).toBe(false);
+  for (const reserved_for of ["load too high, new runs elsewhere until it is under 40", " Busy", "overloaded: tests", "its Claude account is used up, new runs elsewhere", "Codex usage is spent"]) expect(isBusyReservation({ reserved_for })).toBe(true);
+  for (const reserved_for of [undefined, null, "", "load tests", "loader builds", "business", "short of memory, new runs elsewhere", "records: load", "records: its Claude account is used up", "needs-claude-login", "Claude account tests"]) expect(isBusyReservation({ reserved_for })).toBe(false);
 });
 
 describe("isRecordsReservation", () => {
