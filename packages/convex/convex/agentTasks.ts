@@ -1319,6 +1319,10 @@ export const completeTaskRun = mutation({
  *  booked, none is counted as one to come, and nothing is armed. A run that stood at a usage limit is parked before this (parkRunAtLimit). */
 async function failedWhilePaused(ctx: TaskCtx, task: Doc<"agent_tasks">, runConv: Doc<"conversations"> | null, error: string | undefined, runUuid: string | undefined): Promise<true> {
   const now = Date.now();
+  if (!runUuid && task.parked_run_session_uuid) { // a resumed firing the pause ended before its prompt was delivered (endedRunResume): nothing ran, and resuming goes on in the same thread
+    await patchTask(ctx, task, { lease_holder: undefined, lease_expires_at: undefined }); // a real reason the thread cannot be taken up comes back at the next firing, and is told then
+    return true;
+  }
   await patchTask(ctx, task, { lease_holder: undefined, lease_expires_at: undefined, last_run_at: now, last_run_summary: error ? `Failed: ${error}` : "Failed", last_run_failed: true, last_run_session_uuid: runUuid, ...(runUuid ? { parked_run_session_uuid: undefined, parked_run_at: undefined } : {}) });
   if (!(await wakeRunOwner(ctx, task, runConv, "failed", error, now, "paused"))) {
     await notifyRunAttention(ctx, task, runNoticeConversationId(task, runConv), "task_failed", `${retriesSpentLead(task, "paused")} ${error || "Review the run before resuming it."}`, now);
