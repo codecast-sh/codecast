@@ -2004,6 +2004,11 @@ export const listPage = query({
 });
 
 
+/** Where a task stands, off its own row. Each waiting run reads it every half minute or so; whole, with its comments,
+ *  history and sessions, that was 240 reads and 75 MB a minute, up to 2 MB a task (2027-01-01). */
+const taskStanding = ({ _id, short_id, status, execution_status, waiting_since, waits, blocked_by, review_verdict }: Doc<"tasks">) =>
+  ({ _id, short_id, status, execution_status, waiting_since, waits, blocked_by, review_verdict });
+
 export const get = query({
   args: {
     api_token: v.string(),
@@ -2012,6 +2017,8 @@ export const get = query({
     // An agent is asking (the request names its session): the sessions behind the task are left out as sessionLeftOut says (lib/noMemory.ts).
     agent_read: v.optional(v.boolean()),
     no_memory: v.optional(v.boolean()),
+    // Only where the task stands (taskStanding): what a flow run asks over and over while it waits.
+    standing: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
@@ -2032,6 +2039,7 @@ export const get = query({
 
     if (!task) return null;
     if (!(await canAccessTask(ctx, auth.userId, task))) return null;
+    if (args.standing) return taskStanding(task);
 
     const leftOut = sessionLeftOut(args);
     const comments = await taskCommentsWithSessionInfo(ctx, task!._id, auth.userId, undefined, leftOut);

@@ -29,7 +29,7 @@ export function heldVerdictOf(detail: Pick<CodeChangeDetail, "runs" | "notes">, 
 
 /** The run's review verdict now, `{ review_verdict }`: its own when it has a change, else its task's. Null when it cannot be read. */
 export async function readVerdict(call: RunCall, run: RunIdentity): Promise<{ review_verdict: HeldVerdict | null } | null> {
-  if (!run.changeId) return run.taskId ? call("/cli/work/get", { short_id: run.taskId }) : null;
+  if (!run.changeId) return run.taskId ? call("/cli/work/get", { short_id: run.taskId, standing: true }) : null;
   const detail = await call("/cli/code-changes/get", { change: run.changeId });
   return detail ? { review_verdict: heldVerdictOf(detail, run.runId) } : null;
 }
