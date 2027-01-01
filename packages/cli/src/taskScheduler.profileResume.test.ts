@@ -143,6 +143,7 @@ describe("a parked Codex profile run whose thread cannot be taken up", () => {
   const cases: Array<[string, (f: FakeCodexRunHost) => void, Record<string, unknown>, string]> = [
     ["the thread is not on this machine", () => {}, {}, "thread is not on this machine"],
     ["the profile's server is not ready", (f) => { f.fail.noServer = true; }, {}, "could not be brought up"],
+    ["the daemon's recovery does not bring the saved thread back", (f) => { f.fail.staysSaved = true; }, {}, "could not be resumed"],
     ["the server refuses it (the run's thread moved to another profile or machine)", () => {}, { parked_run_refusal: "The run's thread is on another machine, so it was not continued and nothing was started in its place. The run was not started on another account: a pin is a choice about who pays" }, "another machine"],
     ["the server did not name the session", () => {}, { parked_run_conversation_id: undefined }, "did not say which session"],
   ];
@@ -163,6 +164,21 @@ describe("a parked Codex profile run whose thread cannot be taken up", () => {
     expect(f.steps.some((x) => x.startsWith("interrupt") || x.startsWith("settle"))).toBe(false);
     expect(s.scheduler.running.size).toBe(0);
     expect(fs.existsSync(FILE()) ? JSON.parse(fs.readFileSync(FILE(), "utf8")).runs : []).toEqual([]);
+  });
+
+  it("a retry of the firing finds the thread once it came back, and resumes it then", async () => {
+    const f = withThread();
+    f.fail.staysSaved = true;
+    const s = setup(f, [parkedProfileTask("task-pr-3")]);
+    await s.scheduler.poll();
+    expect(s.failedWith).toEqual([{ taskId: "task-pr-3", thread: undefined }]);
+    expect(s.sends).toEqual([]);
+    expect(fs.existsSync(FILE()) ? JSON.parse(fs.readFileSync(FILE(), "utf8")).runs : []).toEqual([]);
+    f.fail.staysSaved = false; // the recovery's next try worked
+    await s.scheduler.poll();
+    expect(s.failedWith).toHaveLength(1);
+    expect(s.sends).toEqual([expect.objectContaining({ conv: "conv-parked", clientId: "run-resume:task-pr-3:thread-parked:3" })]);
+    s.scheduler.stop();
   });
 
   it("fails a profile the machine no longer has, the same way", async () => {

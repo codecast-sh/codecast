@@ -24,7 +24,7 @@ export interface FakeCodexRunHost {
   /** What the thread's server says its last turn is (null: it cannot say). */
   last: { status: string; message?: string } | null;
   /** Fails the thread start, or the profile's server. */
-  fail: { thread?: string; ready?: string; noServer?: boolean };
+  fail: { thread?: string; ready?: string; noServer?: boolean; /** The daemon's recovery does not bring a saved thread back (its resume is refused). */ staysSaved?: boolean };
   /** The turn events the thread of the run sends. */
   turnStarted(threadId: string, turnId: string): void;
   turnCompleted(threadId: string, turnId: string, status: string, message?: string): void;
@@ -73,6 +73,7 @@ export function fakeCodexRunHost(over: { threadId?: string } = {}): FakeCodexRun
     ready: async (conversationId) => {
       if (fail.noServer) return null;
       steps.push(`ready ${conversationId ?? "none"}`);
+      if (conversationId && savedConversations.has(conversationId) && !fail.staysSaved) liveConversations.add(conversationId); // the daemon waits for the recovery of a saved thread
       return server as never;
     },
     serverOf: async () => server as never,

@@ -117,13 +117,16 @@ export async function startProfileRun(host: CodexRunHost, run: ProfileRunStart):
 export interface ProfileRunResume { conversationId: string; threadId: string; generation?: number }
 
 /** Takes up the thread a run stopped in at a usage limit. Throws ProfileRunStartError (shown on the trigger's log) when it cannot
- *  be: no thread of it on this machine, or no ready server of its profile. It never starts a thread in its place: the run
+ *  be: no thread of it on this machine, no ready server of its profile, or a thread the server's recovery did not bring back. It never starts a thread in its place: the run
  *  already did part of its work, and a new thread would do it twice. Nothing is sent to the thread until this returns. */
 export async function resumeProfileRun(host: CodexRunHost, run: Pick<ProfileRunStart, "taskId" | "profile" | "record">, parked: ProfileRunResume): Promise<ProfileRunRecord> {
   const { conversationId, threadId } = parked;
   if (!host.hasThread(conversationId)) throw new ProfileRunStartError("The run's thread is not on this machine, so it was not continued and nothing was started in its place");
   const server = await host.ready(conversationId, run.profile).catch(() => null);
   if (!server) throw new ProfileRunStartError("The run's thread could not be brought up in its Codex profile on this machine, so it was not continued and nothing was started in its place");
+  // readyCodexAppServer waits for the recovery of a saved thread, so a thread that can come back is live now. One that is not
+  // was refused its resume (it is tried again on a clock, and at the retry of this firing): nothing is recorded or sent.
+  if (!host.live(conversationId)) throw new ProfileRunStartError("The run's thread could not be resumed on this machine, so it was not continued and nothing was started in its place");
   const record: ProfileRunRecord = { conversationId, threadId, profile: run.profile.id, prompt: "created", resumed: true, clientId: resumeClientId(run.taskId, threadId, parked.generation) };
   await run.record(record);
   return record;
