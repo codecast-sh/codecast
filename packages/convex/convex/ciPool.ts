@@ -89,6 +89,8 @@ export type PoolDemand = {
   busy: string[];
   /** Host names that get no job now (ciLeases.benchedHosts). */
   benched?: string[];
+  /** Host names benched at some time and with no run shown since: they start only after every other. */
+  doubted?: string[];
   /** Since when a landing any free host may claim has waited. */
   landingSince?: number;
   /** Each host's last runner activity (ms). */
@@ -151,9 +153,11 @@ export function planCiPool(hosts: PoolHost[], demand: PoolDemand, now: number, s
   // Spot before on-demand (cost); within each, the fastest type first (FAST_TYPES), whatever the hosts are named.
   const rank = (h: PoolHost) => (h.market === "spot" ? 0 : 1);
   const speed = (h: PoolHost) => (h.type && FAST_TYPES.includes(h.type) ? 0 : 1);
+  // A silent host was the first by name, so each landing that woke the pool lost DEAF_MS to it again once its bench ran out.
+  const doubted = (h: PoolHost) => (demand.doubted?.includes(h.name) ? 1 : 0);
   const candidates = want === 0 ? [] : hosts
     .filter((h) => h.state === "stopped" && !benched(h) && (h.market === "spot" || settings.onDemand))
-    .sort((a, b) => rank(a) - rank(b) || speed(a) - speed(b) || a.name.localeCompare(b.name))
+    .sort((a, b) => doubted(a) - doubted(b) || rank(a) - rank(b) || speed(a) - speed(b) || a.name.localeCompare(b.name))
     .map((h) => h.id);
   const onDemand = candidates.filter((id) => hosts.find((h) => h.id === id)?.market === "on-demand");
   return { candidates, want: Math.min(want, candidates.length), stop, ...(onDemand.length ? { onDemand } : {}), ...(deaf.length ? { deaf } : {}), ...(want && !candidates.length ? { none: want } : {}) };
@@ -265,13 +269,13 @@ export function passText(lines: string[], hosts: PoolHost[], busy: string[]): st
 }
 
 /** One pool lane's queue, as ciLeases.demand returns it. */
-export type LeaseDemand = { repository: string; lane: string; waiting: number; running: number; busy_hosts: string[]; benched_hosts?: string[]; landing_since?: number };
+export type LeaseDemand = { repository: string; lane: string; waiting: number; running: number; busy_hosts: string[]; benched_hosts?: string[]; doubted_hosts?: string[]; landing_since?: number };
 
 /** The lease queue replaces commit_ci's stand-in for the pool's linux lane; busy hosts from both count. Pure, for tests. */
 export function withLeaseDemand(base: PoolDemand, lanes: LeaseDemand[] | null): PoolDemand {
   const lane = lanes?.find((l) => l.repository === CI_POOL_REPOSITORY && l.lane === "linux");
   if (!lane) return base;
-  return { ...base, queued: lane.waiting, busy: [...new Set([...base.busy, ...lane.busy_hosts])], ...(lane.benched_hosts?.length ? { benched: lane.benched_hosts } : {}), ...(lane.landing_since !== undefined ? { landingSince: lane.landing_since } : {}) };
+  return { ...base, queued: lane.waiting, busy: [...new Set([...base.busy, ...lane.busy_hosts])], ...(lane.benched_hosts?.length ? { benched: lane.benched_hosts } : {}), ...(lane.doubted_hosts?.length ? { doubted: lane.doubted_hosts } : {}), ...(lane.landing_since !== undefined ? { landingSince: lane.landing_since } : {}) };
 }
 
 /**
