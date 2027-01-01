@@ -116,7 +116,7 @@ export const linearAdapter: IssueProviderAdapter = {
     // HMAC SHA-256 of the raw body under the secret, hex, in the `Linear-Signature` header.
     // The same check as linearWebhooks.verifyLinearSignature; that module defines
     // functions at load, so an adapter cannot import it without a cycle.
-    if (!(await verifyHmacHex(req.rawBody, req.header("linear-signature"), req.secret))) {
+    if (!(await verifyHmacHex(req.rawBody, req.header("linear-signature"), req.secret, req.previousSecret))) {
       return { ok: false, status: 401, error: "Invalid signature" };
     }
     let payload: any;

@@ -790,6 +790,7 @@ Each is off until its variables are set on the Convex deployment (`npx convex en
 | Shared MCP servers on a private network | `MCP_ALLOWED_PRIVATE_HOSTS` (unset by default: full refusal, see below) |
 | Gmail and other Google connectors | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` |
 | Token-based connections (stored API tokens) | `CONNECTION_SECRETS_KEY` (also encrypts the Vault, mod secrets and Kaneo webhook secrets; changing it on its own makes all of them unreadable, so replace it by the steps in [vault.md](architecture/vault.md#replacing-the-key)). `CONNECTION_SECRETS_KEY_PREVIOUS` is set only during a replacement. |
+| Replacing an app's secret without reconnecting | `GOOGLE_OAUTH_CLIENT_SECRET_PREVIOUS`, `LINEAR_OAUTH_CLIENT_SECRET_PREVIOUS`, `NOTION_OAUTH_CLIENT_SECRET_PREVIOUS`, `WHISK_APP_SECRET_CODECAST_PREVIOUS`, and for webhook signatures `LINEAR_WEBHOOK_SECRET_PREVIOUS`, `SLACK_SIGNING_SECRET_PREVIOUS`, `GITHUB_APP_WEBHOOK_SECRET_PREVIOUS`. Each is optional, is set only during a replacement and does nothing without the current secret. Follow the steps in [vault.md](architecture/vault.md#replacing-an-apps-secret): while `VAULT_KEY_SOURCE` is unset, changing one of the first four on its own makes every stored sign-in of that app unreadable. |
 | Sealing every stored credential | `VAULT_KEY_SOURCE` (see below) |
 | iOS push notifications | `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_AUTH_KEY`, `APNS_ENV` |
 | Published-page video and audio | `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` (default `codecast-media`), `MEDIA_PUBLIC_BASE` (the bucket's public URL, default `https://media.codecast.sh`) |
@@ -927,6 +928,7 @@ A backend on a raw `<name>.convex.cloud` URL answers HTTP actions on `<name>.con
 | `GITHUB_APP_PRIVATE_KEY` | For PR integration | GitHub App RSA private key (PKCS #8 PEM, base64) |
 | `GITHUB_APP_KEY_SOURCE`, `GITHUB_APP_KMS_KEY_ARN` | No | Sign as the App with an AWS KMS key instead ([vault.md](architecture/vault.md#the-github-apps-key)) |
 | `GITHUB_APP_WEBHOOK_SECRET` | For PR integration | Webhook signature verification |
+| `GITHUB_APP_WEBHOOK_SECRET_PREVIOUS` | No | A second secret whose signatures are also accepted, set only while the first is being replaced |
 | `GITHUB_APP_SLUG` | For PR integration | GitHub App install link |
 | `GITHUB_APP_CLIENT_ID` | For PR integration | Verifies who completes an install |
 | `GITHUB_APP_CLIENT_SECRET` | For PR integration | Verifies who completes an install |

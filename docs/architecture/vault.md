@@ -636,7 +636,8 @@ values (kept versions included), shared MCP server keys, mod secrets, pasted-tok
 connections with their endpoints, and Kaneo webhook secrets, and it keys the value
 digests. With `VAULT_KEY_SOURCE=env` it holds the Slack, GitHub and OAuth tokens
 too. While that is unset, OAuth tokens (Google, Linear, Notion, Whisk) derive from
-each app's own client secret and are not part of this.
+each app's own client secret and are not part of this
+([Replacing an app's secret](#replacing-an-apps-secret)).
 
 Reads try `CONNECTION_SECRETS_KEY`, then `CONNECTION_SECRETS_KEY_PREVIOUS` when
 it is set; writes use the first only. `connectionKeyRotation:run` moves what is
@@ -703,6 +704,46 @@ and why the steps wait.
 
 A database backup taken before step 5 holds ciphertexts under the old key, so
 restoring one needs that key as the previous one, then step 5 again.
+
+## Replacing an app's secret
+
+While `VAULT_KEY_SOURCE` is unset, the tokens of Google, Linear, Notion and Whisk
+are encrypted under `GOOGLE_OAUTH_CLIENT_SECRET`, `LINEAR_OAUTH_CLIENT_SECRET`,
+`NOTION_OAUTH_CLIENT_SECRET` and `WHISK_APP_SECRET_CODECAST`. Each takes a second
+setting, `<NAME>_PREVIOUS`. While it is set, a stored token or a login begun
+under it is still read. New tokens, new logins and every call to the provider use
+the current secret only. Nobody has to connect again.
+
+`LINEAR_WEBHOOK_SECRET`, `SLACK_SIGNING_SECRET`, `GITHUB_APP_WEBHOOK_SECRET` and
+Whisk's events, which its app secret signs, accept a signature under
+`<NAME>_PREVIOUS` the same way. Without the current secret they refuse
+everything. Nothing is stored under the three webhook secrets, so for those steps 1, 2
+and 5 are the whole replacement.
+
+A running action keeps the settings it started with for up to 30 minutes, which
+is why the steps wait, as in "Replacing the key".
+
+1. Make the new secret at the provider and set `<NAME>_PREVIOUS` to it. Wait 35
+   minutes. Run `connectionKeyRotation:run` dry and note `dead`: sign-ins that
+   were lost before you began. A provider that ends the old secret at once leaves no
+   time for this step: start at step 2.
+2. Swap both in one request, as in step 3 of "Replacing the key": `<NAME>` the
+   new secret, `<NAME>_PREVIOUS` the old one. Wait 35 minutes.
+3. `connectionKeyRotation:run` is a dry run. `replacing_apps` must name the app,
+   and `moved` is what will move. If `dead` is higher than in step 1, the previous
+   secret is wrong: correct it before going on.
+4. `connectionKeyRotation:run` with `{"dry":false}`, until `moved` and `changed` are
+   both 0. `changed` counts sign-ins in the middle of a refresh: run it again after
+   half an hour. It also moves what `CONNECTION_SECRETS_KEY_PREVIOUS` still holds,
+   when that is set.
+5. End the old secret at the provider, then unset `<NAME>_PREVIOUS`.
+   Undo, at any step: put the old secret back as `<NAME>` with the new one as
+   `<NAME>_PREVIOUS`, while the provider still takes it, and run step 4 again.
+
+`connectionKeyRotation:check` answers for the connection key. Its `safe_to_remove`
+says nothing about an app's previous secret, but its `needs_older` counts those
+sign-ins too. A database backup taken before step 4 needs the old secret as the
+previous one.
 
 ## Names across workspaces
 

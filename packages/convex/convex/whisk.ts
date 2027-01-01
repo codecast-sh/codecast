@@ -20,7 +20,7 @@
 // the table every other app connection lives in, keyed by the same
 // connectionRowFor rule. The token is sealed with googleOAuth's AES-GCM
 // helpers under a key derived from the app secret with its own HKDF info, so
-// rotating the secret means reconnecting, as with Google's client secret.
+// replacing the secret takes the same steps as Google's client secret.
 //
 // Env: WHISK_APP_SECRET_CODECAST and WHISK_CONVEX_URL (both required), with
 // WHISK_SITE_URL and WHISK_WEB_URL optional (lib/whisk.ts).
@@ -32,7 +32,8 @@ import { action, internalMutation, internalQuery, query } from "./functions";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { signStateWith, verifyStateWith } from "./lib/hmac";
 import { webBaseUrl } from "./lib/slackOAuth";
-import { decryptRefreshToken, encryptRefreshToken } from "./googleOAuth";
+import { decryptUnder, encryptRefreshToken } from "./googleOAuth";
+import { readUnder } from "./lib/previousSecret";
 import { KeyServiceError } from "./lib/keyService";
 import { openOr, sealOr, type KeyCtx } from "./lib/sealed";
 import { connectionPlace } from "./lib/sealedPlaces";
@@ -41,6 +42,7 @@ import {
   WHISK_APP_ID,
   WHISK_PROVIDER,
   WHISK_RETURN_PATH,
+  WHISK_SECRET_ENV,
   whiskAbilities,
   whiskConnectOpen,
   whiskEnv,
@@ -126,8 +128,8 @@ export function sealWhiskToken(ctx: KeyCtx, token: string, secret: string, userI
   return sealOr(ctx, token, connectionPlace(WHISK_PROVIDER, { scope_user_id: userId }, "access_token_enc"), () => encryptRefreshToken(token, secret, WHISK_TOKEN_HKDF_INFO));
 }
 
-export function openWhiskToken(enc: string, secret: string, userId: string): Promise<string | null> {
-  return openOr(enc, connectionPlace(WHISK_PROVIDER, { scope_user_id: userId }, "access_token_enc"), () => decryptRefreshToken(enc, secret, WHISK_TOKEN_HKDF_INFO));
+export function openWhiskToken(enc: string, userId: string): Promise<string | null> {
+  return openOr(enc, connectionPlace(WHISK_PROVIDER, { scope_user_id: userId }, "access_token_enc"), () => decryptUnder(enc, WHISK_SECRET_ENV, WHISK_TOKEN_HKDF_INFO));
 }
 
 /** The mailboxes a token reaches, for the Connections screen. Best effort:
@@ -240,7 +242,7 @@ export const finishConnect = action({
     const env = whiskEnv();
     const fallback = WHISK_RETURN_PATHS[0];
     if (!env) return { return_to: fallback, ok: false, reason: "whisk_not_configured" };
-    const st = args.state ? await verifyStateWith(env.secret, args.state, STATE_MAX_AGE_MS) : null;
+    const st = args.state ? await readUnder(WHISK_SECRET_ENV, (secret) => verifyStateWith(secret, args.state!, STATE_MAX_AGE_MS)) : null;
     // Only a verified state picks the landing page.
     const return_to = whiskReturnPath(st?.return_to) ?? fallback;
     if (!st) return { return_to, ok: false, reason: "bad_state" };
@@ -278,7 +280,7 @@ export const finishConnect = action({
     // is the same one (Whisk already drops a person's earlier token for this
     // app when it mints a new one; this covers a different Whisk account).
     if (stored.previous_enc) {
-      const previous = await openWhiskToken(stored.previous_enc, env.secret, who.user_id).catch(() => null);
+      const previous = await openWhiskToken(stored.previous_enc, who.user_id).catch(() => null);
       if (previous && previous !== grant.token) await endAtWhisk(whiskHttpCall(env.convexUrl, previous));
     }
     return { return_to, ok: true };
@@ -350,7 +352,7 @@ export const disconnect = action({
     const removed: { token_enc?: string } = await ctx.runMutation(internalApi.whisk.removeConnection, { user_id: who.user_id });
     const env = whiskEnv();
     if (removed.token_enc && env) {
-      const token = await openWhiskToken(removed.token_enc, env.secret, who.user_id).catch(() => null);
+      const token = await openWhiskToken(removed.token_enc, who.user_id).catch(() => null);
       if (token) await endAtWhisk(whiskHttpCall(env.convexUrl, token));
     }
     return { ok: true };
@@ -419,7 +421,7 @@ export async function whiskAccessFor(
   const connected = (call: WhiskCall): WhiskAccess => ({ state: "connected", call, can: whiskAbilities(row.scopes), ...(row.email ? { email: row.email } : {}) });
   let token: string | null;
   try {
-    token = await openWhiskToken(row.token_enc, env.secret, String(userId));
+    token = await openWhiskToken(row.token_enc, String(userId));
   } catch (error) {
     // The key service gave no answer: the mail tools say so when used, and the turn's others go on.
     if (error instanceof KeyServiceError) return connected(async () => { throw error; });

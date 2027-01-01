@@ -29,7 +29,8 @@ import {
   type AppConnectionScope,
   type AppId,
 } from "@codecast/shared/contracts";
-import { encryptRefreshToken, decryptRefreshToken } from "./googleOAuth";
+import { decryptUnder, encryptRefreshToken } from "./googleOAuth";
+import { previousSecret } from "./lib/previousSecret";
 import { connectionPlace } from "./lib/sealedPlaces";
 import { keySource, openOr, sealOr, type KeyCtx, type Place } from "./lib/sealed";
 import { KeyServiceError, orKeyServiceError } from "./lib/keyService";
@@ -58,9 +59,6 @@ export const TOKEN_CONNECTION_HKDF_INFO = "codecast-token-connection-v1";
  *  makes everything stored unreadable. */
 export const CONNECTION_SECRETS_KEY_ENV = "CONNECTION_SECRETS_KEY";
 
-/** A second key that reads fall back to while the first is being replaced. Nothing is ever written under it. */
-export const CONNECTION_SECRETS_KEY_PREVIOUS_ENV = "CONNECTION_SECRETS_KEY_PREVIOUS";
-
 export const TOKEN_CONNECTIONS_NOT_CONFIGURED = `Token connections not configured (${CONNECTION_SECRETS_KEY_ENV})`;
 
 export function connectionSecretsKey(): string | null {
@@ -74,21 +72,11 @@ export function connectionKey(feature: string): string {
   return key;
 }
 
-/** The second key, when one is set and differs from `key`. */
-export function previousConnectionKey(key: string): string | null {
-  const previous = process.env[CONNECTION_SECRETS_KEY_PREVIOUS_ENV] || null;
-  return previous === key ? null : previous;
-}
+/** A second key that reads fall back to while the first is being replaced. Nothing is ever written under it. */
+export const previousConnectionKey = (): string | null => previousSecret(CONNECTION_SECRETS_KEY_ENV);
 
-/** Decrypt what was stored under the deployment's connection key: under `key`, else under the previous one. Every read of such a ciphertext goes through here. */
-export async function decryptUnderConnectionKeys(enc: string, info: string): Promise<string | null> {
-  const key = connectionSecretsKey();
-  if (!key) return null;
-  const plain = await decryptRefreshToken(enc, key, info);
-  if (plain !== null) return plain;
-  const previous = previousConnectionKey(key);
-  return previous ? await decryptRefreshToken(enc, previous, info) : null;
-}
+/** Decrypt what was stored under the deployment's connection key, or under the previous one. Every read of such a ciphertext goes through here. */
+export const decryptUnderConnectionKeys = (enc: string, info: string): Promise<string | null> => decryptUnder(enc, CONNECTION_SECRETS_KEY_ENV, info);
 
 /** Whether this deployment can store a credential: with the key service, or with a key of its own. */
 export const canStoreCredentials = (): boolean => keySource() === "kms" || !!connectionSecretsKey();

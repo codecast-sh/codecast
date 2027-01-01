@@ -19,14 +19,25 @@ export async function hmacSha256(key: ArrayBuffer, value: string): Promise<Array
 export const timingSafeEqualHex = timingSafeEqual;
 
 /**
+ * Whether `signature` is `prefix` and the hex HMAC-SHA256 of `message` under
+ * `secret`, or under `previous` while the secret is being replaced
+ * (lib/previousSecret). Without a `secret` nothing matches, `previous` or not.
+ */
+export async function signedUnder(message: string, signature: string, secret: string | null | undefined, previous?: string | null, prefix = ""): Promise<boolean> {
+  if (!secret) return false;
+  if (timingSafeEqual(signature, prefix + (await hmacSha256Hex(secret, message)))) return true;
+  return !!previous && timingSafeEqual(signature, prefix + (await hmacSha256Hex(previous, message)));
+}
+
+/**
  * Whether `signature` is the lowercase hex HMAC-SHA256 of the raw `body`
  * under `secret`, the scheme Linear and Sentry webhooks use. Fails closed: no
  * secret or no signature is never a match. A sender's uppercase hex is
  * folded, since the digest is the same either way.
  */
-export async function verifyHmacHex(body: string, signature: string | null | undefined, secret: string | null | undefined): Promise<boolean> {
+export async function verifyHmacHex(body: string, signature: string | null | undefined, secret: string | null | undefined, previous?: string | null): Promise<boolean> {
   if (!secret || !signature) return false;
-  return timingSafeEqual(signature.trim().toLowerCase(), await hmacSha256Hex(secret, body));
+  return signedUnder(body, signature.trim().toLowerCase(), secret, previous);
 }
 
 export type GithubSignatureVerdict = "ok" | "no_secret" | "no_signature" | "bad_signature";
@@ -41,11 +52,11 @@ export async function verifyGithubSignature(
   secret: string | null | undefined,
   rawBody: string,
   signature: string | null | undefined,
+  previous?: string | null,
 ): Promise<GithubSignatureVerdict> {
   if (!secret) return "no_secret";
   if (!signature) return "no_signature";
-  const expected = "sha256=" + (await hmacSha256Hex(secret, rawBody));
-  return timingSafeEqual(signature, expected) ? "ok" : "bad_signature";
+  return (await signedUnder(rawBody, signature, secret, previous, "sha256=")) ? "ok" : "bad_signature";
 }
 
 // ── OAuth state ─────────────────────────────────────────────────────────────

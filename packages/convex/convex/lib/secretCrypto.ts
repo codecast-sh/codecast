@@ -37,7 +37,7 @@ export async function otherDigestsOf(kind: SecretKind, payload: SecretPayload, w
   const key = connectionSecretsKey();
   if (input === null || !key) return [];
   const source = keySource();
-  const previous = previousConnectionKey(key);
+  const previous = previousConnectionKey();
   const out: (string | undefined)[] = [];
   if (source !== "legacy") out.push(await valueDigest(kind, payload, key));
   if (source !== "env") out.push(await envDigest(key, input, workspace));

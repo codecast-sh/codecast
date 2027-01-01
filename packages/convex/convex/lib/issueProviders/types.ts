@@ -103,6 +103,8 @@ export type WebhookRequest = {
   header: (name: string) => string | null;
   /** The signing secret from the deployment; undefined when it is not configured. */
   secret: string | undefined;
+  /** A second secret also accepted while the first is being replaced (lib/previousSecret). */
+  previousSecret?: string | null;
   /** Epoch ms, for the replay window; tests pass a fixed one. */
   now?: number;
 };

@@ -21,11 +21,12 @@ import type { Id } from "./_generated/dataModel";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { convexSiteUrl, webBaseUrl } from "./lib/slackOAuth";
-import { encryptRefreshToken, decryptRefreshToken } from "./googleOAuth";
+import { decryptUnder, encryptRefreshToken } from "./googleOAuth";
 import { openOr, readyToSeal, sealOr, type KeyCtx } from "./lib/sealed";
 import { orKeyServiceError } from "./lib/keyService";
 import { connectionPlace, type ConnectionField } from "./lib/sealedPlaces";
 import { signStateWith, verifyStateWith } from "./lib/hmac";
+import { readUnder } from "./lib/previousSecret";
 import { claimRefreshOn, writeRefreshOutcomeOn, singleFlightRefresh, storedRefreshFailure } from "./lib/tokenRefresh";
 import { sha256Hex } from "./lib/hash";
 import { activeTeamMembershipFor } from "./lib/access";
@@ -260,7 +261,7 @@ export const callbackHandler = async (ctx: any, request: Request): Promise<Respo
   for (const candidate of Object.values(PROVIDERS)) {
     const e = providerEnv(candidate);
     if (!e) continue;
-    const verified = await verifyStateWith(e.clientSecret, state);
+    const verified = await readUnder(candidate.env.clientSecret, (secret) => verifyStateWith(secret, state));
     if (verified && verified.provider === candidate.id) {
       st = verified;
       p = candidate;
@@ -685,7 +686,7 @@ export const getFreshAccessToken = internalAction({
         ctx.runMutation(internal.oauthConnectors.claimRefresh, { installation_id, expected_enc, now }),
       write: (installation_id, outcome) =>
         ctx.runMutation(internal.oauthConnectors.updateStoredTokens, { installation_id, ...outcome }),
-      decrypt: (enc, field) => openOr(enc, connectionPlace(p.id, holder, field), () => decryptRefreshToken(enc, env.clientSecret)),
+      decrypt: (enc, field) => openOr(enc, connectionPlace(p.id, holder, field), () => decryptUnder(enc, p.env.clientSecret)),
       encrypt: (plain, field) => sealOAuth(ctx, p.id, holder, field, plain, env.clientSecret),
       ready: () => readyToSeal(ctx, connectionPlace(p.id, holder, "access_token_enc").scope),
       request: (refreshToken) => tokenRequest(p, env, { grant_type: "refresh_token", refresh_token: refreshToken }),

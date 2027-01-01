@@ -16,7 +16,8 @@ import { httpAction } from "./_generated/server";
 import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { WHISK_PROVIDER } from "./lib/whisk";
+import { previousSecret } from "./lib/previousSecret";
+import { WHISK_PROVIDER, WHISK_SECRET_ENV } from "./lib/whisk";
 import { REDACTED_MAIL_REF, mailEventRef, parseWhiskMailEnvelope, verifyWhiskSignature, type WhiskMailEnvelope } from "./lib/whiskEvents";
 import { hasArmedTrigger, scheduleTriggerMatch, type TriggerMatchArgs } from "./lib/triggerMatch";
 
@@ -89,7 +90,7 @@ function json(status: number, body: unknown): Response {
  * retries), and 200 otherwise, a duplicate included.
  */
 export const whiskEventsHttp = httpAction(async (ctx, request) => {
-  const secret = process.env.WHISK_APP_SECRET_CODECAST;
+  const secret = process.env[WHISK_SECRET_ENV];
   if (!secret) return json(503, { error: "whisk_not_configured" });
   const body = await request.text();
   const ok = await verifyWhiskSignature(
@@ -98,6 +99,7 @@ export const whiskEventsHttp = httpAction(async (ctx, request) => {
     request.headers.get("X-Whisk-Signature"),
     body,
     Date.now(),
+    previousSecret(WHISK_SECRET_ENV),
   );
   if (!ok) return json(401, { error: "bad_signature" });
   let parsed: unknown;

@@ -44,6 +44,7 @@ import { ENROLL_PATH, enrollHttp } from "./lib/enrollHttp";
 import { TEAM_SESSIONS_PATH, teamSessionsHttp } from "./lib/teamReadKeyHttp";
 import { isStoredAppEvent } from "./lib/githubAppEvents";
 import { verifyGithubSignature } from "./lib/hmac";
+import { previousSecret } from "./lib/previousSecret";
 import { slackWebhook } from "./lib/slackHttp";
 import { realtimeWebhook as recallRealtimeWebhook, statusWebhook as recallStatusWebhook } from "./meetingBotsHttp";
 import { RECALL_REALTIME_PATH, RECALL_STATUS_PATH } from "./lib/recall";
@@ -243,7 +244,7 @@ http.route({
     // Fail CLOSED. The old `if (webhookSecret && signature)` skipped verification
     // entirely when the secret was unconfigured or the signature header absent —
     // i.e. it processed unsigned payloads. A missing secret or signature must reject.
-    const verdict = await verifyGithubSignature(webhookSecret, body, signature);
+    const verdict = await verifyGithubSignature(webhookSecret, body, signature, previousSecret("GITHUB_APP_WEBHOOK_SECRET"));
     if (verdict === "no_secret") console.error("[github-app webhook] GITHUB_APP_WEBHOOK_SECRET not configured; refusing webhook");
     if (verdict !== "ok") {
       const [status, error] =
@@ -365,6 +366,7 @@ http.route({
       rawBody,
       header: (name) => request.headers.get(name),
       secret: process.env.LINEAR_WEBHOOK_SECRET,
+      previousSecret: previousSecret("LINEAR_WEBHOOK_SECRET"),
     });
     if (!verdict.ok) {
       if (verdict.status === 500) console.error("[linear webhook] LINEAR_WEBHOOK_SECRET not configured; refusing webhook");

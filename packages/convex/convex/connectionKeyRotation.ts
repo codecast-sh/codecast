@@ -1,8 +1,9 @@
 // Moving everything this deployment stores encrypted to what a write would
-// make now: from the previous deployment key to the current one, or into the
-// sealed format once VAULT_KEY_SOURCE is set (lib/sealed.ts), and counting
-// what is not there yet. The order of steps is in docs/architecture/vault.md
-// "Moving to the key service" and "Replacing the key".
+// make now: from the previous deployment key to the current one, from an OAuth
+// app's previous secret to its current one, or into the sealed format once
+// VAULT_KEY_SOURCE is set (lib/sealed.ts), and counting what is not there yet.
+// The order of steps is in docs/architecture/vault.md "Moving to the key
+// service", "Replacing the key" and "Replacing an app's secret".
 //
 // Every place a credential is stored is listed in `itemsOf`: a new column that
 // holds one is added there, or replacing a key loses it.
@@ -14,8 +15,9 @@ import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import type { SecretKind } from "@codecast/shared/contracts/secrets";
-import { decryptRefreshToken, encryptRefreshToken, googleEnv, REFRESH_TOKEN_HKDF_INFO } from "./googleOAuth";
+import { decryptRefreshToken, decryptUnder, encryptRefreshToken, GOOGLE_SECRET_ENV, googleEnv, REFRESH_TOKEN_HKDF_INFO } from "./googleOAuth";
 import { KeyServiceError, newDataKey, unwrapDataKey } from "./lib/keyService";
+import { previousSecret } from "./lib/previousSecret";
 import { trySigning } from "./lib/signInTokens";
 import { APP_KEY_ENV, tryAppKey } from "./lib/githubAppToken";
 import { isSealed, keySource, openAsNow, openOr, sealOr, type KeyCtx, type Place } from "./lib/sealed";
@@ -26,7 +28,7 @@ import { isConnectorId, providerEnv, PROVIDERS } from "./oauthConnectors";
 import { loadCiphertexts } from "./secrets";
 import { connectionKey, connectionSecretsKey, decryptUnderConnectionKeys, isTokenConnectorId, previousConnectionKey, SIGNED_CONNECTION, TOKEN_CONNECTION_HKDF_INFO } from "./tokenConnectors";
 import { WHISK_TOKEN_HKDF_INFO } from "./whisk";
-import { whiskEnv, WHISK_PROVIDER } from "./lib/whisk";
+import { whiskEnv, WHISK_PROVIDER, WHISK_SECRET_ENV } from "./lib/whisk";
 
 // Holders before secret_values: an inline value moved out meanwhile is still met there.
 const TABLES = [
@@ -111,21 +113,28 @@ async function itemsOf(ctx: { db: any }, table: Table, row: any): Promise<Item[]
   return out;
 }
 
-/** An OAuth app's own secret and derivation, under which its tokens were encrypted; null when the app is not set up here. */
-function appKey(app: string): { secret: string; info: string } | null {
-  const [secret, info] =
-    app === "google" ? [googleEnv()?.clientSecret, REFRESH_TOKEN_HKDF_INFO]
-    : app === WHISK_PROVIDER ? [whiskEnv()?.secret, WHISK_TOKEN_HKDF_INFO]
-    : isConnectorId(app) ? [providerEnv(PROVIDERS[app])?.clientSecret, REFRESH_TOKEN_HKDF_INFO]
-    : [undefined, ""];
-  return secret ? { secret, info } : null;
+/** An OAuth app's own secret, the setting it is in and its derivation, under which its tokens were encrypted; null when the app is not set up here. */
+function appKey(app: string): { name: string; secret: string; info: string } | null {
+  const [name, secret, info] =
+    app === "google" ? [GOOGLE_SECRET_ENV, googleEnv()?.clientSecret, REFRESH_TOKEN_HKDF_INFO]
+    : app === WHISK_PROVIDER ? [WHISK_SECRET_ENV, whiskEnv()?.secret, WHISK_TOKEN_HKDF_INFO]
+    : isConnectorId(app) ? [PROVIDERS[app].env.clientSecret, providerEnv(PROVIDERS[app])?.clientSecret, REFRESH_TOKEN_HKDF_INFO]
+    : ["", undefined, ""];
+  return secret ? { name, secret, info } : null;
 }
+
+/** Whether an app's secret is being replaced: its previous one is set too. */
+const replacingApp = (app: string): boolean => {
+  const key = appKey(app);
+  return !!key && previousSecret(key.name) !== null;
+};
+const APPS = ["google", WHISK_PROVIDER, ...Object.keys(PROVIDERS)];
 
 async function openBefore(stored: string, before: Before): Promise<string | null> {
   if (before.under === "nothing") return stored;
   if (before.under === "connection") return await decryptUnderConnectionKeys(stored, before.info);
   const key = appKey(before.app);
-  return key ? await decryptRefreshToken(stored, key.secret, key.info) : null;
+  return key ? await decryptUnder(stored, key.name, key.info) : null;
 }
 
 async function writeBefore(plain: string, before: Before): Promise<string> {
@@ -140,8 +149,10 @@ async function writeBefore(plain: string, before: Before): Promise<string> {
 async function isAsNow(item: Extract<Item, { place: Place }>): Promise<boolean> {
   if (keySource() !== "legacy") return (await openAsNow(item.stored, item.place)) !== null;
   if (isSealed(item.stored)) return false;
-  const key = connectionSecretsKey();
-  return item.before.under !== "connection" || (!!key && (await decryptRefreshToken(item.stored, key, item.before.info)) !== null);
+  const { before } = item;
+  if (before.under === "nothing") return true;
+  const key = before.under === "app" ? appKey(before.app) : { secret: connectionSecretsKey(), info: before.info };
+  return !!key?.secret && (await decryptRefreshToken(item.stored, key.secret, key.info)) !== null;
 }
 
 // A stored value runs to about 700 KB, so a page stays far under a query's 16 MiB.
@@ -210,14 +221,15 @@ async function judge(ctx: NonNullable<KeyCtx>, item: Item): Promise<"current" | 
   return next === item.stored ? "current" : { next };
 }
 
-/** While VAULT_KEY_SOURCE is unset, tokens under an app's own secret or under nothing are as a write leaves them, and no deployment key concerns them. */
-const concerns = (item: Item) => keySource() !== "legacy" || !("place" in item) || item.before.under === "connection" || isSealed(item.stored);
+/** While VAULT_KEY_SOURCE is unset, tokens under nothing are as a write leaves them, and so are those under an app's own secret unless that secret is being replaced. */
+const concerns = (item: Item) =>
+  keySource() !== "legacy" || !("place" in item) || item.before.under === "connection" || isSealed(item.stored) || (item.before.under === "app" && replacingApp(item.before.app));
 
 const countsValidator = v.object({ total: v.number(), current: v.number(), moved: v.number(), unreadable: v.number(), dead: v.number(), changed: v.number() });
 type Counts = { total: number; current: number; moved: number; unreadable: number; dead: number; changed: number };
 const resumeValidator = v.object({ table: tableValidator, cursor: v.union(v.string(), v.null()), places: v.record(v.string(), countsValidator) });
 type Resume = { table: Table; cursor: string | null; places: Record<string, Counts> };
-type Walk = { target: ReturnType<typeof keySource>; previous_key_set: boolean; done: boolean; counts: Counts; places: Record<string, Counts>; next?: Resume };
+type Walk = { target: ReturnType<typeof keySource>; previous_key_set: boolean; replacing_apps: string[]; done: boolean; counts: Counts; places: Record<string, Counts>; next?: Resume };
 
 const NONE: Counts = { total: 0, current: 0, moved: 0, unreadable: 0, dead: 0, changed: 0 };
 // Short of the 100 s a proxy in front of the backend may allow a call: a longer walk hands back `next`.
@@ -227,13 +239,15 @@ const ATTEMPTS = 3;
 /** Every item once: counted, and with `write` moved to what a write would make now. */
 async function walk(ctx: any, write: boolean, resume?: Resume): Promise<Walk> {
   const target = keySource();
-  const key = target === "kms" ? connectionSecretsKey() : connectionKey("Replacing the connection secrets key");
+  const replacing_apps = APPS.filter(replacingApp);
+  // An app's secret can be replaced on a deployment that never had a connection key.
+  const key = target === "kms" || (target === "legacy" && replacing_apps.length) ? connectionSecretsKey() : connectionKey("Replacing the connection secrets key");
   const started = Date.now();
   const places: Record<string, Counts> = { ...resume?.places };
   const finish = (next?: Resume): Walk => {
     const counts = { ...NONE };
     for (const c of Object.values(places)) for (const k of Object.keys(NONE) as (keyof Counts)[]) counts[k] += c[k];
-    return { target, previous_key_set: !!key && previousConnectionKey(key) !== null, done: !next, counts, places, ...(next ? { next } : {}) };
+    return { target, previous_key_set: !!key && previousConnectionKey() !== null, replacing_apps, done: !next, counts, places, ...(next ? { next } : {}) };
   };
 
   const judgeCtx = write ? ctx : { runQuery: ctx.runQuery, runMutation: null };
@@ -283,11 +297,13 @@ async function walk(ctx: any, write: boolean, resume?: Resume): Promise<Walk> {
  * will move. A value is written only once it was opened, sealed again and read
  * back the same, and only over the ciphertext it came from. Counts: `current`
  * were already there, `unreadable` open under no key and are left as they
- * are, `dead` are sign-ins their own app's secret no longer opens, `changed`
+ * are, `dead` are sign-ins their own app's secrets no longer open, `changed`
  * kept being written meanwhile or are being refreshed (run it again in half an
  * hour). A second run moves nothing. A key service that does not answer stops the run
  * with its error; what was moved stays moved. When `done` is false, call it
  * again with `resume` set to the `next` it returned: counts carry on.
+ * `replacing_apps` names the apps whose previous secret is set; while
+ * VAULT_KEY_SOURCE is unset, only their sign-ins are counted and moved.
  * `packages/convex/run.sh connectionKeyRotation:run '{"dry":false}'`.
  */
 export const run = internalAction({
@@ -306,7 +322,9 @@ export const run = internalAction({
  * own key, the previous one can (which has to be set, or nothing was
  * learned about it). An `unreadable` item keeps it false: it was either lost
  * before the move began (the count taken then says so) or a key is set to the
- * wrong value. Resumes like `run`.
+ * wrong value. It does not speak for an app's previous secret: that one can go
+ * when its app is in `replacing_apps`, `needs_older` is 0 and `dead` is what
+ * it was before the replacement. Resumes like `run`.
  */
 export const check = internalAction({
   args: { resume: v.optional(resumeValidator) },
