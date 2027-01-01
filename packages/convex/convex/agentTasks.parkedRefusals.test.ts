@@ -84,7 +84,29 @@ describe("a pin failure is still told as one", () => {
     expect(others).not.toContain(PROFILE);
   });
 
-  test("an older daemon's refusal reads as it did", () => {
-    expect(isPinFailure(OLD_DAEMON_PIN_ERROR)).toBe(OLD_DAEMON_PIN_ERROR.includes(PIN_NEVER_FALLS_BACK));
+  test("an older daemon's refusal of a trigger it cannot run reads as it did: its own words, to every reader", () => {
+    expect(isPinFailure(OLD_DAEMON_PIN_ERROR)).toBe(false);
+    expect(failureForArmingSession(task, OLD_DAEMON_PIN_ERROR)).toBe(OLD_DAEMON_PIN_ERROR);
+    expect(runSummaryForOthers(OLD_DAEMON_PIN_ERROR, task)).toBe(OLD_DAEMON_PIN_ERROR);
+  });
+});
+
+// The texts as the code on main writes them today, word for word: a daemon or a server that has not been updated still sends them,
+// whatever this code says, and every reader gets the true one. Each ends with the pin sentence, which is no pin failure here.
+describe("the refusals an older daemon or server sends", () => {
+  const PIN = "The run was not started on another account: a pin is a choice about who pays";
+  const MAIN_WRITES = [
+    `The run's thread is not on this machine, so it was not continued and nothing was started in its place. ${PIN}`,
+    `The run's thread could not be brought up in its Codex profile on this machine, so it was not continued and nothing was started in its place. ${PIN}`,
+    `The run's session is not on the server, so it was not continued and nothing was started in its place. ${PIN}`,
+    `The run's thread now runs under another Codex profile than the trigger's, so it was not continued and nothing was started in its place. ${PIN}`,
+    `The run's thread is on another machine, so it was not continued and nothing was started in its place. ${PIN}`,
+  ];
+  test.each(MAIN_WRITES)("%s", (text) => {
+    expect(PIN_NEVER_FALLS_BACK).toBe(PIN);
+    expect(isPinFailure(text)).toBe(false);
+    expect(failureForArmingSession(task, text)).toBe(text); // not "the account or profile this trigger is pinned to was not available"
+    expect(runSummaryForOthers(text, task)).toBe(text); // the owner's and anyone else's view alike
+    expect(text.toLowerCase()).not.toContain(PROFILE);
   });
 });
