@@ -13,8 +13,10 @@ const BASE = "BASE-NEVER-DELETE-cast-v";
 const SUMS = "SHA256SUMS";
 /** The newest kept versions stay whole, to go back to without a base. */
 const WHOLE = 2;
-/** The daemon waits for this, a few seconds for each version, so an update does a few and leaves the rest to the next. */
+/** The daemon waits for this, about two seconds for each version, so an update does a few and leaves the rest to the next. */
 const PER_UPDATE = 3;
+/** No version is begun after this long: ones that fail do not count as done. */
+const BUDGET_MS = 20_000;
 /** A difference over this says the base has grown old: the version becomes the next base. */
 const LARGE = 10 * 1024 * 1024;
 /** The first version whose updates keep the program they replace. One from before it stays whole: a machine's records were made with it. */
@@ -52,6 +54,7 @@ function sha256(file: string): string {
   return hash.digest("hex");
 }
 
+/** A file's bytes, or the names in a folder, are on the disk once this returns. */
 function toDisk(file: string): void {
   const fd = nodeFs.openSync(file, "r");
   try { nodeFs.fsyncSync(fd); } finally { nodeFs.closeSync(fd); }
@@ -74,10 +77,11 @@ const DIFF = 'zstd -q -T1 -3 --long=28 --patch-from="$1" "$2" -o "$3"';
 const UNDIFF = 'zstd -q -d -f --long=28 --memory=2048MB --patch-from="$1" "$2" -o "$3"';
 
 /**
- * Stores the older programs that updates of `binary` kept as differences, a few at a time, and says what it did. Throws
- * when one fails (no zstd, no room, a copy that does not match); that version's .gz is still there then.
+ * Stores the older programs that updates of `binary` kept as differences, a few at a time, and says what it did. One that
+ * fails (a damaged .gz, a copy that does not match) stays whole and is named, and the others go on. Throws when none can
+ * be done: no zstd, no room, a base that is not what it was.
  */
-export function shrinkOlderKept(binary: string, log: (line: string) => void, large = LARGE): void {
+export function shrinkOlderKept(binary: string, log: (line: string) => void, { large = LARGE, sync = toDisk } = {}): void {
   const folder = keptFolder(binary);
   if (!nodeFs.existsSync(folder)) return;
   let base = versionsIn(folder, BASE, ".gz").at(-1);
@@ -85,10 +89,16 @@ export function shrinkOlderKept(binary: string, log: (line: string) => void, lar
   const bin = path.dirname(binary);
   const start = `${path.basename(binary)}.backup-v`;
   const whole = [...versionsIn(bin, start, ""), ...versionsIn(bin, start, ".gz")].sort(byVersion).slice(-WHOLE);
-  const older = versionsIn(bin, start, ".gz").filter((v) => v !== base && !whole.includes(v) && compareVersions(v.split("-")[0]!, FIRST_KEPT) >= 0);
+  const older = versionsIn(bin, start, ".gz").filter((v) => v !== base && !whole.includes(v) && compareVersions(v.split("-")[0]!, FIRST_KEPT) >= 0)
+    // Newest first: whatever is wrong with an old one, the version each update adds still gets its turn.
+    .reverse();
   if (!older.length) return;
+  sh("zstd --version");
 
-  const work = nodeFs.mkdtempSync(path.join(folder, ".work-"));
+  // One update at a time runs here, so what lies there is from one a crash or a restart ended.
+  const work = path.join(folder, ".work");
+  nodeFs.rmSync(work, { recursive: true, force: true });
+  nodeFs.mkdirSync(work);
   try {
     const full = path.join(work, "base");
     const readBase = (v: string) => {
@@ -106,39 +116,54 @@ export function shrinkOlderKept(binary: string, log: (line: string) => void, lar
       if (sha256(back) !== sum) throw new Error(`${path.basename(difference)} does not give the same program back`);
     };
     readBase(base);
-    for (const v of older.slice(0, PER_UPDATE)) {
+    const store = (v: string) => {
       const gz = path.join(bin, `${start}${v}.gz`);
       const program = path.join(work, "program");
       const made = path.join(work, "difference");
+      // The only place a .gz goes: once what stands for it, and its name, are on the disk, which a crash leaves there.
+      const drop = (standsFor: string) => {
+        sync(standsFor);
+        sync(folder);
+        nodeFs.unlinkSync(gz);
+      };
+      nodeFs.rmSync(made, { force: true });
       sh('gzip -dc < "$1" > "$2"', gz, program);
       const sum = sha256(program);
       const stored = path.join(folder, `cast-v${v}.from-${base}.zst`);
-      if (!nodeFs.existsSync(stored)) {
+      if (nodeFs.existsSync(stored)) gives(stored, sum);
+      else {
         sh(DIFF, full, program, made);
         if (nodeFs.statSync(made).size > large) {
-          // Linked first, so the version is never without a name. The old base stays: older differences need it.
+          // The old base stays: older differences need it.
           const next = path.join(folder, `${BASE}${v}.gz`);
           nodeFs.linkSync(gz, next);
           noteSum(folder, `base-v${v}`, sum);
-          nodeFs.unlinkSync(gz);
-          nodeFs.rmSync(made);
+          drop(next);
           nodeFs.renameSync(program, full);
           base = v;
           log(`Kept ${v} whole as the new base for older versions: ${next}`);
-          continue;
+          return;
         }
         const { atime, mtime } = nodeFs.statSync(gz);
         nodeFs.utimesSync(made, atime, mtime);
         nodeFs.chmodSync(made, 0o644);
-        toDisk(made);
         gives(made, sum);
         nodeFs.linkSync(made, stored); // Never over a file that is there already.
-        nodeFs.rmSync(made);
-      } else gives(stored, sum);
+      }
       noteSum(folder, `cast-v${v}`, sum);
-      nodeFs.unlinkSync(gz);
-      nodeFs.rmSync(program);
+      drop(stored);
       log(`Kept ${v} as its difference to ${base}: ${stored}. To get it back: gzip -dc ${path.join(folder, `${BASE}${base}.gz`)} > cast-base && zstd -d --long=28 --memory=2048MB --patch-from=cast-base ${stored} -o cast-v${v} && chmod +x cast-v${v}`);
+    };
+    const until = Date.now() + BUDGET_MS;
+    let done = 0;
+    for (const v of older) {
+      if (done === PER_UPDATE || Date.now() > until) break;
+      try {
+        store(v);
+        done++;
+      } catch (err) {
+        log(`Kept ${v} whole, it could not be stored as a difference: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
   } finally {
     nodeFs.rmSync(work, { recursive: true, force: true });
