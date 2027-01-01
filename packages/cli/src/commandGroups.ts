@@ -482,10 +482,10 @@ Subcommands:
 
 --status answers WHO ACTS NEXT and files the session in the inbox at turn end:
   working   still moving (default)
-  blocked   the asked-for work cannot go on until a human acts → Needs You
+  blocked   its own person must act, or a colleague who cannot wake you → Needs You
   done      the asked-for work is delivered; offered follow-ups leave it done
             (a You: line is refused) → Done
-  dormant   a machine wakes you; name the wake in the text → Sleeping
+  dormant   a machine or an answer to your card wakes you; name it → Sleeping
 done and dormant cover exactly the turn that declares them: after the next
 wake, declare again or the session returns to Needs You.
 
