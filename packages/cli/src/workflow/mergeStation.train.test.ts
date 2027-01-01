@@ -289,6 +289,17 @@ describe("cast ship land tested while it waits in line", () => {
     } finally { s.done(); }
   }, T);
 
+  /** The change's commit written again with only its commit time new, as the change flow's rebase does. */
+  const newTime = (s: Setup, head: string) => {
+    s.git(s.work, "checkout", "-q", "change");
+    expect(defaultExec("git", ["commit", "-q", "--amend", "--no-edit"], s.work, { GIT_COMMITTER_DATE: "2030-01-01T00:00:00Z" }).status).toBe(0);
+    const rebased = s.git(s.work, "rev-parse", "HEAD");
+    expect(rebased).not.toBe(head);
+    s.git(s.work, "push", "-q", "--force", "origin", "change");
+    s.git(s.work, "checkout", "-q", "main");
+    return rebased;
+  };
+
   test("asked beside the review, rebased since with only its commit time new: it lands on that run, still going, with no other", async () => {
     const s = setup();
     try {
@@ -296,18 +307,29 @@ describe("cast ship land tested while it waits in line", () => {
       let landing = false, shows = 0;
       const w = whileInLine(s, () => { landing = true; return held(); }, () => (landing && ++shows > 6 ? "success" : "running"));
       const tip = await early(s, w, head);
-      s.git(s.work, "checkout", "-q", "change");
-      const made = defaultExec("git", ["commit", "-q", "--amend", "--no-edit"], s.work, { GIT_COMMITTER_DATE: "2030-01-01T00:00:00Z" });
-      expect(made.status).toBe(0);
-      const rebased = s.git(s.work, "rev-parse", "HEAD");
-      expect(rebased).not.toBe(head);
-      s.git(s.work, "push", "-q", "--force", "origin", "change");
-      s.git(s.work, "checkout", "-q", "main");
+      const rebased = newTime(s, head);
       const r = await s.land(rebased, w.args);
       expect([r.code, r.line]).toEqual([0, tip]);
       expect(new Set(w.asked)).toEqual(new Set([tip]));
     } finally { s.done(); }
   }, T);
+
+  for (const [what, ahead] of [["nobody ahead", true], ["who is ahead not known", false]] as const) {
+    test(`asked beside the review and green, rebased since and waiting in line with ${what}: no second run is asked that could turn it back`, async () => {
+      const s = setup();
+      try {
+        const head = s.branch("feature.txt", "new\n");
+        let tip = "", takes = 0;
+        const w: ReturnType<typeof whileInLine> = whileInLine(s, () => (++takes > 3 && w.seen.at(-1)!.ci === "answered" ? held() : inLine), (sha) => (sha === tip ? "success" : "failure"));
+        tip = await early(s, w, head);
+        const rebased = newTime(s, head);
+        if (ahead) s.answers["/cli/repo-lease/history"] = () => inTrain(s, rebased, [], null);
+        const r = await s.land(rebased, w.args);
+        expect([r.code, r.line]).toEqual([0, tip]);
+        expect(new Set(w.asked)).toEqual(new Set([tip]));
+      } finally { s.done(); }
+    }, T);
+  }
 
   test("asked beside the review, its message changed since: the commit that lands is its own, with a run of its own", async () => {
     const s = setup();
