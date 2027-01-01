@@ -43,7 +43,8 @@ export const run = (args: string[], opts: Opts = {}) => runIn(checkout(opts), (r
 export function runIn(root: string, command: (root: string) => [string, ...string[]], { env = {}, answer }: Opts = {}) {
   const TERMINAL = "import os,pty,sys\npid,fd=pty.fork()\nif pid==0: os.execvp(sys.argv[2],sys.argv[2:])\nos.write(fd,sys.argv[1].encode())\nout=b''\nwhile True:\n  try: b=os.read(fd,4096)\n  except OSError: break\n  if not b: break\n  out+=b\nsys.stdout.buffer.write(out)\nsys.exit(os.waitstatus_to_exitcode(os.waitpid(pid,0)[1]))";
   const [cmd, ...argv] = answer === undefined ? command(root) : ["python3", "-c", TERMINAL, `${answer}\n`, ...command(root)];
-  const r = spawnSync(cmd!, argv, { encoding: "utf-8", timeout: 20_000, env: { PATH: `${root}/bin:${process.env.PATH}`, HOME: root, ...env } });
+  // In the stand-in checkout: a bun started in packages/convex loads its .env.local, which on a person's machine holds the production key.
+  const r = spawnSync(cmd!, argv, { cwd: root, encoding: "utf-8", timeout: 20_000, env: { PATH: `${root}/bin:${process.env.PATH}`, HOME: root, ...env } });
   const calls = existsSync(join(root, "calls")) ? readFileSync(join(root, "calls"), "utf-8").trim().split("\n") : [];
   const read = (f: string, by: string) => (existsSync(join(root, f)) ? readFileSync(join(root, f), "utf-8").split(by).slice(0, -1) : []);
   return { code: r.status, started: read("started", "\n"), argv: read("npx-argv", "\0"), err: r.stderr, said: r.stdout + r.stderr, calls, held: existsSync(join(root, "held")), actor: calls.join("\n").match(/"actor":"([^"]*)"/)?.[1] };
