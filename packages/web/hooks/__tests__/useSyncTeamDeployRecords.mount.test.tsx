@@ -20,6 +20,7 @@ const WS = `team:${TEAM}` as const;
 let stamp: string | undefined;
 let clock = 1;
 let status = "running";
+let sessions: object[] = [];
 let fails = false;
 let gate: Promise<void> | undefined; // holds answers back until it settles
 const live: string[] = [];
@@ -28,7 +29,7 @@ const convex = {
   query: async (_q: unknown, args: unknown) => {
     asked.push(args);
     if (fails) throw new Error("server");
-    const rows = [{ _id: "d1", workspace: WS, target: "web", repository: "o/r", short_id: "dp-1", status, sessions: [], tasks: [], created_at: 1 }];
+    const rows = [{ _id: "d1", workspace: WS, target: "web", repository: "o/r", short_id: "dp-1", status, sessions, tasks: [], created_at: 1 }];
     await gate;
     return rows;
   },
@@ -63,7 +64,7 @@ beforeEach(() => {
   clearProtectedInboxMemory(); // another epoch: nothing read for the last test counts
   useInboxStore.setState({ teamDeploys: {} } as any);
   signIn("u1");
-  stamp = undefined; status = "running"; fails = false; gate = undefined;
+  stamp = undefined; status = "running"; sessions = []; fails = false; gate = undefined;
   asked.length = live.length = ready.length = 0;
 });
 
@@ -161,4 +162,16 @@ test("a failed read is tried again, and keeps the rows held", async () => {
     globalThis.setTimeout = realTimeout;
     await page.unmount();
   }
+});
+
+test("a session closed to the reader leaves the records held, with no deploy changed", async () => {
+  const page = mount();
+  sessions = [{ conversation_id: "c1", short_id: "c1", title: "Shared fix", user_id: "u2" }];
+  stamp = "a";
+  await page.draw();
+  expect(row().sessions.map((s: any) => s.title)).toEqual(["Shared fix"]);
+  sessions = []; stamp = "closed";
+  await page.draw();
+  expect(row().sessions).toEqual([]);
+  await page.unmount();
 });

@@ -7,7 +7,7 @@ import { v } from "convex/values";
 import { query, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { canAccessConversation, canAccessTask, workspaceGrantsAccess } from "./lib/access";
+import { accessStampFromDoc, canAccessConversation, canAccessTask, heldKeysFor, workspaceGrantsAccess } from "./lib/access";
 import { commitBySha, commitFacts, pushSummary } from "./deployTargetsState";
 import { sessionPriorityReader } from "./lib/sessionPriority";
 import { hash64 } from "@codecast/shared/changes";
@@ -104,17 +104,55 @@ const ownFields = (d: Doc<"deploys">) => ({
   finished_at: d.finished_at ?? null,
 });
 
+/** The sessions and tasks a deploy names, by its commits, what it carries, and the flow run it came from. */
+async function namedBy(ctx: QueryCtx, d: Doc<"deploys">) {
+  const sessionIds = [...new Set((d.commits ?? []).flatMap((c) => (c.conversation_id ? [String(c.conversation_id)] : [])))];
+  // A flow run's deploy names its run's task, and, when it knew no commit, the session that shipped it.
+  const shipRun = d.ship_run ? await ctx.db.get(d.ship_run) : null;
+  const shipper = !sessionIds.length && shipRun ? await runShipperConversation(ctx, shipRun) : null;
+  if (shipper) sessionIds.push(String(shipper));
+  const taskIds = [...new Set([
+    ...d.carries.flatMap((c) => (c.task_id ? [String(c.task_id)] : [])),
+    ...(d.commits ?? []).flatMap((c) => (c.task_ids ?? []).map(String)),
+    ...(shipRun?.task_id ? [String(shipRun.task_id)] : []),
+  ])];
+  return { sessionIds, shipRun, shipper, taskIds };
+}
+
 /**
- * A mark that moves when recentForTeam's answer would, as far as the deploys' own rows say: what a client holds live,
+ * A mark that moves when recentForTeam's answer would, a session's title and priority aside: what a client holds live,
  * reading the list once per change of it (useSyncTeamDeployRecords). The list itself reads the conversation of every
  * session it names, so held live it re-ran on each message of any of them (2027-01-01: 7,197 runs an hour for 109 new
- * answers, 0.48 s each). Empty for a caller who may not read the workspace.
+ * answers, 0.48 s each).
+ *
+ * Who may read a session still moves it at once, so a title leaves a reader's records when its session is closed to
+ * them. No conversation is read for that: every move of a session's visibility or owners writes an authority event in
+ * the same mutation (patchConversationVisibility, lib/ownersAudit), so the newest event of each session stands for it,
+ * beside the team's memberships and the teams the caller is on. Empty for a caller who may not read the workspace.
  */
 export const recentStamp = query({
   args: { team_id: v.optional(v.id("teams")), workspace: v.optional(v.string()) },
   handler: async (ctx, args): Promise<string> => {
     const recent = await recentDeploys(ctx, args);
-    return recent ? hash64(recent.rows.map((d) => JSON.stringify([ownFields(d), d.commits, d.carries, d.ship_run]))) : "";
+    if (!recent) return "";
+    const { userId, ws, rows } = recent;
+    const named = await Promise.all(rows.map((d) => namedBy(ctx, d)));
+    const sessions = [...new Set(named.flatMap((n) => n.sessionIds))];
+    const tasks = [...new Set(named.flatMap((n) => n.taskIds))];
+    const [events, taskRows, members, held] = await Promise.all([
+      Promise.all(sessions.map(async (id) => (await ctx.db.query("authority_events")
+        .withIndex("by_conversation_created", (q) => q.eq("conversation_id", id as Id<"conversations">)).order("desc").first())?._id ?? null)),
+      Promise.all(tasks.map((id) => ctx.db.get(id as Id<"tasks">))),
+      ws?.type === "team" ? ctx.db.query("team_memberships").withIndex("by_team_id", (q) => q.eq("team_id", ws.teamId)).collect() : [],
+      heldKeysFor(ctx, userId),
+    ]);
+    return hash64([
+      ...rows.map((d, i) => JSON.stringify([ownFields(d), d.commits, d.carries, d.ship_run, named[i].shipper])),
+      JSON.stringify(sessions.map((id, i) => [id, events[i]])),
+      JSON.stringify(taskRows.map((t) => t && [t._id, t.short_id, t.title, accessStampFromDoc("tasks", t)])),
+      JSON.stringify(members.map((m) => [m.user_id, m.visibility, m.visibility_history])),
+      JSON.stringify([...held].sort()),
+    ]);
   },
 });
 
@@ -149,11 +187,7 @@ export const recentForTeam = query({
     // All at once, each session and task read once through the maps above: one deploy after another, the waits on the
     // database were two thirds of a run (2027-01-01: 1.05 s p50).
     return await Promise.all(rows.map(async (d) => {
-      const sessionIds = [...new Set((d.commits ?? []).flatMap((c) => (c.conversation_id ? [String(c.conversation_id)] : [])))];
-      // A flow run's deploy names its run's task, and, when it knew no commit, the session that shipped it.
-      const shipRun = d.ship_run ? await ctx.db.get(d.ship_run) : null;
-      const shipper = !sessionIds.length && shipRun ? await runShipperConversation(ctx, shipRun) : null;
-      if (shipper) sessionIds.push(String(shipper));
+      const { sessionIds, shipRun, shipper, taskIds } = await namedBy(ctx, d);
       const sessions = (await Promise.all(sessionIds.slice(0, SESSION_ROWS).map(async (id) => {
         const c = await convOf(id as Id<"conversations">);
         if (!c) return null;
@@ -165,11 +199,6 @@ export const recentForTeam = query({
         const task_short_ids = (await Promise.all(taskIdsHere.map(async (t) => (await taskOf(t as Id<"tasks">))?.short_id))).filter((s): s is string => !!s);
         return { conversation_id: id, short_id: id.slice(0, 7), title: c.title, user_id: c.user_id, priority: c.priority, task_short_ids };
       }))).filter((s) => s !== null);
-      const taskIds = [...new Set([
-        ...d.carries.flatMap((c) => (c.task_id ? [String(c.task_id)] : [])),
-        ...(d.commits ?? []).flatMap((c) => (c.task_ids ?? []).map(String)),
-        ...(shipRun?.task_id ? [String(shipRun.task_id)] : []),
-      ])];
       const taskRows = (await Promise.all(taskIds.slice(0, 12).map((id) => taskOf(id as Id<"tasks">)))).filter((t) => t?.short_id);
       return {
         ...ownFields(d),

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { deployLines, recentForTeam, recentStamp } from "./deployRefs";
+import { patchConversationVisibility } from "./lib/conversationVisibility";
 
 // A team's deploy list names the sessions and tasks each deploy carried. A
 // commit's session can be private to its owner (team_id is routing), so each
@@ -182,17 +183,20 @@ describe("deployRefs.deployLines", () => {
 
 describe("deployRefs.recentStamp", () => {
   const stamp = (ctx: any) => (recentStamp as any)._handler(ctx, { team_id: TEAM }) as Promise<string>;
+  const titles = async (ctx: any) => (await (recentForTeam as any)._handler(ctx, { team_id: TEAM }))[0].sessions.map((s: any) => s.title);
 
-  test("holds still while only sessions and tasks move, and reads none of them", async () => {
+  test("holds still while its sessions talk, and reads none of their conversations", async () => {
     const ctx = ctxAs(ANA);
     const before = await stamp(ctx);
     expect(before).toHaveLength(16);
     const gets: string[] = [];
     const base = ctx.db;
     ctx.db = new Proxy(base, { get: (t: any, k) => (k === "get" ? (id: any) => { gets.push(String(id)); return t.get(id); } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
-    await base.patch("conv_open", { title: "Renamed", updated_at: 99 });
+    await base.patch("conv_open", { updated_at: 99, message_count: 12 });
+    await base.patch("task_team", { updated_at: 99 });
     expect(await stamp(ctx)).toBe(before);
-    expect(gets.filter((id) => id.startsWith("conv_") || id.startsWith("task_"))).toEqual([]);
+    expect(gets).toContain("task_team");
+    expect(gets.filter((id) => id.startsWith("conv_"))).toEqual([]);
   });
 
   test("moves when a deploy starts, goes live or learns what it carried", async () => {
@@ -201,11 +205,35 @@ describe("deployRefs.recentStamp", () => {
     const first = (await ctx.db.query("deploys").collect())[0];
     await ctx.db.patch(first._id, { status: "failed", finished_at: 7 });
     seen.push(await stamp(ctx));
-    await ctx.db.patch(first._id, { commits: [{ ...first.commits[0], task_ids: ["task_team", "task_2"] }, ...first.commits.slice(1)] });
+    await ctx.db.patch(first._id, { commits: [{ ...first.commits[0], task_ids: ["task_team", "task_private"] }, ...first.commits.slice(1)] });
     seen.push(await stamp(ctx));
     await ctx.db.insert("deploys", { ...first, _id: undefined, short_id: "dp-2", created_at: 2 });
     seen.push(await stamp(ctx));
     expect(new Set(seen).size).toBe(4);
+  });
+
+  test("moves when a session it names is made private, and again when it is shared", async () => {
+    const ctx = ctxAs(ANA);
+    const conv = () => ctx.db.get("conv_open");
+    const seen = [await stamp(ctx)];
+    expect(await titles(ctx)).toEqual(["Shared fix"]);
+    await patchConversationVisibility(ctx, await conv(), { is_private: true, team_visibility: "private" }, BEN as any);
+    seen.push(await stamp(ctx));
+    expect(await titles(ctx)).toEqual([]);
+    await patchConversationVisibility(ctx, await conv(), { is_private: false, team_visibility: "full" }, BEN as any);
+    seen.push(await stamp(ctx));
+    expect(await titles(ctx)).toEqual(["Shared fix"]);
+    expect(new Set(seen).size).toBe(3);
+  });
+
+  test("moves when a task it names leaves the team, and when a member shares less", async () => {
+    const ctx = ctxAs(ANA);
+    const seen = [await stamp(ctx)];
+    await ctx.db.patch("task_team", { workspace: `user:${BEN}` });
+    seen.push(await stamp(ctx));
+    await ctx.db.patch("m2", { visibility: "hidden" });
+    seen.push(await stamp(ctx));
+    expect(new Set(seen).size).toBe(3);
   });
 
   test("someone outside the team gets an empty stamp", async () => {
