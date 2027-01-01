@@ -25,6 +25,7 @@ import { flowRepository, flowRouteFor } from "./lib/flowRoute";
 import { graphOfVersion, versionToPin } from "./lib/runGraph";
 import { agentAssignee, isReadyCause, lineOwnerOf, takeAdmissible } from "./orgLine";
 import { askOfFlow, claimSlot, freeSlots, fullWords, lineLoadFor, loadWorking, type LineLoad, type LineLoads, type RunPlace } from "./lib/lineLoad";
+import { sampledReadSizes } from "./lib/livePoolBudget";
 
 type Ctx = { db: any };
 
@@ -77,22 +78,20 @@ export async function liveFlowCandidates(ctx: Ctx, flow: any, roles: any[], limi
   const team = flowRoles(flow, roles);
   const window = LIVE_FLOW_WINDOW;
   const head = (q: any) => q.eq("workspace", flow.workspace).eq("source", "signal").eq("status", "open").eq("readiness", "ready");
-  const rows: any[] = [
-    ...await ctx.db.query("tasks").withIndex("by_workspace_source_status_readiness_score", head).order("desc").take(window),
-    ...await ctx.db.query("tasks").withIndex("by_workspace_source_status_readiness_score", (q: any) => head(q).eq("cause.scored.score", undefined)).take(window),
-  ];
   // Each project a flow lead leads, as lineOwnerOf decides it, read the way that lead's own line reads it.
-  for (const p of await ctx.db.query("projects").withIndex("by_workspace", (q: any) => q.eq("workspace", flow.workspace)).collect()) {
-    if (projectLeadOf(p, team).kind !== "lead") continue;
-    rows.push(...await ctx.db.query("tasks")
+  const ledProjects = async () => {
+    const projects: any[] = await ctx.db.query("projects").withIndex("by_workspace", (q: any) => q.eq("workspace", flow.workspace)).collect();
+    return (await Promise.all(projects.filter((p) => projectLeadOf(p, team).kind === "lead").map((p) => ctx.db.query("tasks")
       .withIndex("by_project_source_status_readiness", (q: any) => q.eq("project_id", p._id).eq("source", "signal").eq("status", "open").eq("readiness", "ready"))
-      .take(LIVE_FLOW_PER_PROJECT));
-  }
-  for (const r of team) {
-    for (const a of [agentAssignee(r), String(r._id)]) {
-      rows.push(...await ctx.db.query("tasks").withIndex("by_assignee_status", (q: any) => q.eq("assignee", a).eq("status", "open")).collect());
-    }
-  }
+      .take(LIVE_FLOW_PER_PROJECT)))).flat();
+  };
+  // At the same time, and joined in this order, which settles ties below.
+  const rows: any[] = (await Promise.all([
+    ctx.db.query("tasks").withIndex("by_workspace_source_status_readiness_score", head).order("desc").take(window),
+    ctx.db.query("tasks").withIndex("by_workspace_source_status_readiness_score", (q: any) => head(q).eq("cause.scored.score", undefined)).take(window),
+    ledProjects(),
+    ...team.flatMap((r) => [agentAssignee(r), String(r._id)]).map((a) => ctx.db.query("tasks").withIndex("by_assignee_status", (q: any) => q.eq("assignee", a).eq("status", "open")).collect()),
+  ])).flat();
   const seen = new Set<string>();
   const ranked: LiveCandidate[] = [];
   for (const task of rows) {
@@ -279,7 +278,10 @@ export const forTeam = query({
     // Read by the workspace key, never team_id: team_id routes and grants nothing.
     const flows: any[] = await ctx.db.query("live_flows").withIndex("by_workspace", (q: any) => q.eq("workspace", `team:${team_id}`)).collect();
     const now = Date.now();
-    return Promise.all(flows.map(async (f) => plainRow(await liveFlowView(ctx, f, now))));
+    const sizes = sampledReadSizes(ctx, "liveFlows.forTeam");
+    const views = await Promise.all(flows.map(async (f) => plainRow(await liveFlowView(sizes.ctx, f, now))));
+    sizes.log();
+    return views;
   },
 });
 

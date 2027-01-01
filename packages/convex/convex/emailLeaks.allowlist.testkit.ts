@@ -191,7 +191,6 @@ export const ALLOWED = new Map<string, Allowed>([
   ["decisionThread.ts:personName", server(1, "a person who shows their address is named by the part before the @ when they have no name, a hider by the namer")],
   ["decisionThread.ts:mentionsIn", read(1, "the users field of a chat mention list holds ids")],
   ["deployCarries.ts:recordOutsideMerge", read(1, "a workflow_runs row")],
-  ["deployRefs.ts:recentForTeam", read(1, "deploys rows and task projections of short id and title")],
   ["deployTargetsState.ts:upsertMainCommits", git(1)],
   ["devices.ts:performReparentSessionToDevice", split(row(4, "a conversation row"), named(2))],
   ["emails/digest.ts:sweep", server(3, "the digest goes to the person's own address")],

@@ -13,14 +13,16 @@ test("concurrent reads of one secret never write its row, and one later tally co
   // The reads left the row as it was: concurrent reads have nothing to conflict on.
   expect(await t.run(async (ctx: any) => ctx.db.get(before._id))).toEqual(before);
   const id = before._id;
-  expect(await t.mutation(api.secrets.tallyUse, { id, through: Date.now() })).toBe(5);
-  // The burst's other scheduled tallies find nothing new and write nothing.
-  expect(await t.mutation(api.secrets.tallyUse, { id, through: Date.now() })).toBe(0);
+  // The read schedules nothing of its own: a count per read re-sent the Vault's list to every window about once a second.
+  expect((await t.run(async (ctx: any) => ctx.db.system.query("_scheduled_functions").collect())).filter((f: any) => /tally/.test(f.name))).toEqual([]);
+  expect(await tallyUses(t)).toBe(5);
+  // The next pass reads back over the same reads, finds nothing new and writes nothing.
+  expect(await tallyUses(t)).toBe(0);
   const uses = async () => t.run(async (ctx: any) => ctx.db.query("secret_uses").collect());
   expect(await uses()).toMatchObject([{ secret_id: id, use_count: 5, last_used_by_conversation: conv }]);
   // Counting leaves it as it was too: a count written there failed the reads running beside it.
   expect(await t.run(async (ctx: any) => ctx.db.get(id))).toEqual(before);
-  // The tally above ran at once, where production waits USE_TALLY_DELAY_MS for reads to commit, so a
+  // The tally above ran at once, where production stops USE_TALLY_SETTLE_MS short for reads to commit, so a
   // read in the same millisecond as the burst's last would sit at last_used_at and go uncounted.
   const tallied = (await uses())[0].last_used_at;
   while (Date.now() <= tallied) await new Promise((r) => setTimeout(r, 1));
@@ -28,9 +30,9 @@ test("concurrent reads of one secret never write its row, and one later tally co
   await tallyUses(t);
   expect((await as(ana).query(api.secrets.show, { ref: "plain" })).use_count).toBe(6);
   expect(await uses()).toHaveLength(1);
-  // Deleting the secret takes its counters, and a tally still scheduled brings none back.
+  // Deleting the secret takes its counters, and a later pass brings none back.
   await as(ana).mutation(api.secrets.remove, { ref: "plain" });
-  await t.mutation(api.secrets.tallyUse, { id, through: Date.now() });
+  expect(await tallyUses(t)).toBe(0);
   expect(await uses()).toEqual([]);
 });
 

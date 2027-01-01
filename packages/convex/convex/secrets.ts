@@ -32,7 +32,7 @@ import { readGate } from "./lib/secretReadGate";
 import { dropAccessAsks, fileAccessAsk } from "./lib/secretAccessAsks";
 import { bumpRedaction, recordSecretEvent, redactionCounter, refreshApprovalDecision } from "./lib/secretApprovals";
 import { renewalOf } from "./lib/secretRenewal";
-import { countUses, dropUses, usesOf } from "./lib/secretUses";
+import { countUses, dropUses, USE_KINDS, usesOf } from "./lib/secretUses";
 import { notifyAsked } from "./lib/secretAskNotice";
 import { mergeLogin, valueFieldValidators } from "./lib/secretFields";
 import { decryptSecret, digestText, encryptSecret, otherDigestsOf, sealRowOf, secretDigestOf } from "./lib/secretCrypto";
@@ -1292,31 +1292,45 @@ export const recordReads = internalMutation({
       // An Ask first value reaching this user's agents the first time joins their daemon's feed (redactionRows); a reveal reached only their screen.
       if (kind !== "revealed" && row.ask_first && !(await reachedUser(ctx, row, args.user_id))) await bumpRedaction(ctx, row.workspace);
       await recordSecretEvent(ctx, row, kind, { actor: args.user_id, conversation_id: args.conversation_id, purpose: args.purpose, device_id: args.device_id, trigger, unknown_session: args.unknown_session });
-      if (args.kind === "read") await ctx.scheduler.runAfter(USE_TALLY_DELAY_MS, internal.secrets.tallyUse, { id: row._id, through: now });
     }
     return null;
   },
 });
 
 /**
- * A read is counted later, and never on the secret's own row, which every
- * read of it loads: counting there, inside the read or after it, failed other
- * reads of a busy secret on write conflicts. The read's event is the record;
- * `tallyUse` runs USE_TALLY_DELAY_MS later and folds the events since the last
- * count into secret_uses (lib/secretUses.ts). By then every read that started
- * before the cutoff has committed, so nothing is counted twice or skipped, and
- * the first tally of a burst counts it all: the later ones write nothing.
+ * Reads are counted in one pass every few minutes (crons.ts), and never on the
+ * secret's own row, which every read of it loads: counting there, inside the
+ * read or after it, failed other reads of a busy secret on write conflicts.
+ * The read's event is the record; the pass folds the events since each
+ * secret's last count into secret_uses (lib/secretUses.ts). The counts ride
+ * `list`, which every open window holds live: counted ten seconds after each
+ * read, they re-sent the whole list about once a second (2027-01-01: 12,207
+ * counts and 10,364 runs of `list` in an hour, 626 kB each).
+ *
+ * It reads back over several passes, so a missed one is made up, and stops
+ * short of now: by then every read that started before the cutoff has
+ * committed, so nothing is counted twice or skipped.
  */
-const USE_TALLY_DELAY_MS = 10_000;
-const USE_TALLY_SETTLE_MS = 3_000;
+const USE_TALLY_WINDOW_MS = 15 * 60_000;
+const USE_TALLY_SETTLE_MS = 10_000;
 
-export const tallyUse = internalMutation({
-  args: { id: v.id("secrets"), through: v.number() },
+export const tallyReads = internalMutation({
+  args: { through: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    const row = await ctx.db.get(args.id);
-    return row ? await countUses(ctx, row, Math.max(args.through, Date.now() - USE_TALLY_SETTLE_MS)) : 0;
+    const through = args.through ?? Date.now() - USE_TALLY_SETTLE_MS;
+    const events = await ctx.db.query("secret_events").withIndex("by_creation_time", (q) => q.gt("_creationTime", through - USE_TALLY_WINDOW_MS).lte("_creationTime", through)).collect();
+    const ids = [...new Set(events.flatMap((e) => (e.secret_id && USE_KINDS.has(e.kind) ? [e.secret_id] : [])))];
+    const counted = await Promise.all(ids.map(async (id) => {
+      const row = await ctx.db.get(id);
+      return row ? countUses(ctx, row, through) : 0;
+    }));
+    return counted.reduce((sum, n) => sum + n, 0);
   },
 });
+
+/** What a read scheduled before tallyReads; the few still waiting when it deploys find this. Delete after that deploy. */
+export const tallyUse = internalMutation({ args: { id: v.id("secrets"), through: v.number() }, handler: async () => null });
+
 /** Decrypt rows whose read was already recorded; one that no longer decrypts refuses the whole read. */
 const openRows = (ctx: any, rows: SealedRow[]): Promise<{ payloads: SecretPayload[] } | { error: string }> => orKeyServiceError(() => openEach(ctx, rows));
 type SealedRow = { name: string; workspace: string; seal_row: string } & ValueRef;

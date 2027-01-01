@@ -60,6 +60,34 @@ function ctxAs(userId: string, o: { priorities?: boolean } = {}) {
 const run = (userId: string, o: { priorities?: boolean } = {}) => (recentForTeam as any)._handler(ctxAs(userId, o), { team_id: TEAM });
 
 describe("deployRefs.recentForTeam", () => {
+  // One after another, the list waited on the database once per deploy, session and task: 1.05 s p50 in prod (2027-01-01).
+  test("loads its deploys together, newest first, and reads each session and task once", async () => {
+    const ctx = ctxAs(ANA);
+    const first = (await ctx.db.query("deploys").collect())[0];
+    for (let i = 2; i <= 6; i++) await ctx.db.insert("deploys", { ...first, _id: undefined, short_id: `dp-${i}`, created_at: i, commits: [{ sha: SHA_A, subject: "one", conversation_id: `conv_${i}`, task_ids: ["task_team"] }, first.commits[0]] });
+    const base = ctx.db;
+    const gets: string[] = [];
+    let open = 0, most = 0;
+    ctx.db = new Proxy(base, {
+      get(target: any, prop) {
+        if (prop !== "get") return typeof target[prop] === "function" ? target[prop].bind(target) : target[prop];
+        return async (id: any) => {
+          gets.push(String(id));
+          most = Math.max(most, ++open);
+          await new Promise((r) => setTimeout(r, 1));
+          open--;
+          return target.get(id);
+        };
+      },
+    });
+    const out = await (recentForTeam as any)._handler(ctx, { team_id: TEAM });
+    expect(out.map((d: any) => d.short_id)).toEqual(["dp-6", "dp-5", "dp-4", "dp-3", "dp-2", "dp-1"]);
+    expect(out[0].sessions.map((c: any) => c.conversation_id)).toEqual(["conv_open"]);
+    expect(out[0].tasks.map((t: any) => t.short_id)).toEqual(["ct-1"]);
+    for (const id of ["conv_open", "task_team"]) expect(gets.filter((g) => g === id)).toHaveLength(1);
+    expect(most).toBeGreaterThanOrEqual(6);
+  });
+
   test("a teammate sees the team visible session and task, never the private ones", async () => {
     const [d] = await run(ANA);
     expect(d.sessions.map((s: any) => s.title)).toEqual(["Shared fix"]);

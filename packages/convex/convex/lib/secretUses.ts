@@ -6,7 +6,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 
 type SecretUses = Pick<Doc<"secret_uses">, "last_used_at" | "last_used_by_conversation" | "use_count">;
 
-const USE_KINDS = new Set(["read", "signed_in"]);
+export const USE_KINDS = new Set(["read", "signed_in"]);
 
 const usesRow = async (ctx: any, secretId: Id<"secrets">): Promise<Doc<"secret_uses"> | null> =>
   await ctx.db.query("secret_uses").withIndex("by_secret", (q: any) => q.eq("secret_id", secretId)).unique();

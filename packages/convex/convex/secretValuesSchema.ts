@@ -97,7 +97,7 @@ export const secretValueTables = {
     .index("by_decision", ["decision_id"]),
 
   // How often a secret was read, and last when and from which session: at most
-  // one row per secret, written by secrets.tallyUse (lib/secretUses.ts). Apart
+  // one row per secret, written by secrets.tallyReads (lib/secretUses.ts). Apart
   // from the secret's row, which every read loads, so a count conflicts with no
   // read. The same fields on `secrets` are LEGACY: read until the first count here.
   secret_uses: defineTable({
