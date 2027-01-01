@@ -1,11 +1,11 @@
 #!/bin/bash
-# ct-120897: the review-note evals, old review prompt against the new one, both on main d344247c99.
+# ct-120897: the review-note evals, old review prompt against the new one, both on main c1f70b1df1.
 # Fri Jan 1, once ct-114341 has ended (about 20:20) to 23:30 UTC, on Codecast Worker 7. Started as a file, with a saved account's name and a clean checkout:
 #   ACCOUNT=<name> TREE=<checkout> nice -n 10 bash ct-120897-run.sh
 # Reads the ten old cases through links, writes only under $OWN, and goes on where it stopped when run again.
 set -u
-BEFORE=6274a8a0bbd03b3052cf453bd2852a82c14c7946
-AFTER=b81a8887f8c47049d57af85f559055dd2f0a4174
+BEFORE=a8565488a8d6ebfffaf73e4b1dcd4306d4b44e67
+AFTER=9d41849868592c54e9d150089b8ed7bb23a9268f
 START_UTC=2000
 END_UTC=2330
 REPS=10
