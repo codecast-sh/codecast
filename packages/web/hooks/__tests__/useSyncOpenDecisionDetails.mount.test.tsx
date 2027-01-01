@@ -16,13 +16,16 @@ const restoreGlobals = replaceGlobals({
 let auth = { settled: false, identityLost: false };
 let clock = 1;
 let fails = false;
+let gate: Promise<void> | undefined; // holds answers back until it settles
 const asked: string[][] = [];
 const words: Record<string, string> = {};
 const convex = {
   query: async (_q: unknown, { decision_ids }: { decision_ids: string[] }) => {
     asked.push([...decision_ids].sort());
     if (fails) throw new Error("server");
-    return decision_ids.map((id) => ({ decision: card(id), doc: { _id: `doc-${id}`, content: words[id] ?? "first", updated_at: 5 }, ladder: [], asked_users: [] }));
+    const answer = decision_ids.map((id) => ({ decision: card(id), doc: { _id: `doc-${id}`, content: words[id] ?? "first", updated_at: 5 }, ladder: [], asked_users: [] }));
+    await gate;
+    return answer;
   },
 };
 const realConvex = { ...(await import("convex/react")) };
@@ -33,21 +36,35 @@ const realClock = { ...(await import("../useCoarseNow")) };
 mock.module("../useCoarseNow", () => ({ ...realClock, useCoarseNow: () => clock }));
 
 const { createRoot } = await import("react-dom/client");
-const { useInboxStore } = await import("../../store/inboxStore");
+const { useInboxStore, clearProtectedInboxMemory } = await import("../../store/inboxStore");
 const { useSyncOpenDecisionDetails } = await import("../useSyncDecisionDetail");
 afterAll(() => { closeDomWindow(dom); restoreGlobals(); mock.restore(); });
 
 const card = (id: string, more: object = {}) => ({ _id: id, conversation_id: `c-${id}`, status: "pending", question: id, options: [], created_at: 1, doc_id: `doc-${id}`, ...more }) as any;
 const setRows = (rows: any[]) => useInboxStore.setState({ sessionDecisions: Object.fromEntries(rows.map((r) => [r._id, r])) } as any);
 const Feeder = () => { useSyncOpenDecisionDetails(); return null; };
+const signIn = (id: string) => useInboxStore.setState({ currentUser: { _id: id } } as any);
+const store = (fn: () => void) => act(async () => fn());
+const since = () => asked.splice(0);
+const detail = (id: string) => (useInboxStore.getState().decisionDetails as any)[id];
+/** Mount on a fresh store with these rows, every answer held back until release(). */
+async function heldBack(rows: any[]) {
+  clearProtectedInboxMemory();
+  signIn("u1");
+  setRows(rows);
+  auth = { settled: true, identityLost: false };
+  let release!: () => void;
+  gate = new Promise((r) => { release = r; });
+  since();
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => { root.render(<Feeder />); });
+  return { root, release: () => act(async () => { release(); gate = undefined; }) };
+}
 
 test("reads each open decision once, and again only for what changed", async () => {
   const root = createRoot(document.body.appendChild(document.createElement("div")));
   const draw = () => act(async () => { root.render(<Feeder />); });
-  const store = (fn: () => void) => act(async () => fn());
-  const since = () => asked.splice(0);
-  const detail = (id: string) => (useInboxStore.getState().decisionDetails as any)[id];
-
+  signIn("u1");
   setRows([card("a"), card("b"), card("done", { status: "answered" })]);
   await draw();
   expect(since()).toEqual([]); // the server has not confirmed who is asking
@@ -93,4 +110,56 @@ test("reads each open decision once, and again only for what changed", async () 
   await draw();
   expect(since()).toEqual([]);
   await act(async () => root.unmount());
+});
+
+test("an answer on its way when the account's store is cleared never lands", async () => {
+  const { root, release } = await heldBack([card("a")]);
+  expect(since()).toEqual([["a"]]);
+  await store(() => clearProtectedInboxMemory());
+  await release();
+  expect(detail("a")).toBeUndefined();
+  expect(useInboxStore.getState().sessionDecisions).toEqual({});
+  // Nor in the next account's, though it lists the same decision: that account reads its own.
+  await act(async () => root.unmount());
+  const next = await heldBack([card("a")]);
+  since();
+  await store(() => signIn("u2"));
+  expect(since()).toEqual([["a"]]);
+  await store(() => useInboxStore.setState({ currentUser: null } as any));
+  await next.release();
+  expect(detail("a")).toBeUndefined();
+  await act(async () => next.root.unmount());
+});
+
+test("a late answer leaves a decision that closed or changed as it is, and the rest of its batch lands", async () => {
+  words.a = words.b = words.c = "old";
+  const { root, release } = await heldBack([card("a"), card("b"), card("c")]);
+  expect(since()).toEqual([["a", "b", "c"]]);
+  words.b = "new";
+  await store(() => setRows([card("a", { status: "answered", answer_index: 0 }), card("b", { updated_at: 9 }), card("c")]));
+  expect(since()).toEqual([["b"]]);
+  await release();
+  const rows = useInboxStore.getState().sessionDecisions as any;
+  expect(rows.a).toMatchObject({ status: "answered", answer_index: 0 });
+  expect(detail("a")).toBeUndefined();
+  expect(detail("b").doc.content).toBe("new");
+  expect(detail("c").doc.content).toBe("old");
+
+  // One that reopens is read again.
+  await store(() => setRows([card("a"), rows.b, rows.c]));
+  expect(since().flat()).toContain("a");
+  expect(detail("a").doc.content).toBe("old");
+  await act(async () => root.unmount());
+});
+
+test("of two reads of one decision, the older answer landing last changes nothing", async () => {
+  words.a = "old";
+  const first = await heldBack([card("a")]);
+  words.a = "new";
+  gate = undefined;
+  await store(() => setRows([card("a", { updated_at: 9 })]));
+  expect(detail("a").doc.content).toBe("new");
+  await first.release();
+  expect(detail("a").doc.content).toBe("new");
+  await act(async () => first.root.unmount());
 });
