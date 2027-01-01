@@ -155,8 +155,7 @@ export function landPlace(opts: LandPlaceOptions = {}): (repo: string, at: strin
     const records = placeRecords(repo);
     fs.mkdirSync(records, { recursive: true });
     const passed: string[] = [];
-    for (let n = 1; n <= MAX_PLACES; n++) {
-      const name = `${LAND_PLACE_PREFIX}${n}`;
+    for (const name of await placesInOrder(repo, records)) {
       const lock = takePlaceLock(path.join(records, `${name}.lock`));
       if ("heldBy" in lock) { passed.push(`${name} is in use by ${lock.heldBy}`); continue; }
       try {
@@ -164,9 +163,11 @@ export function landPlace(opts: LandPlaceOptions = {}): (repo: string, at: strin
         if ("why" in opened) {
           log(`left the land place ${name} where it is: ${opened.why}`);
           passed.push(`${name}: ${opened.why}`);
+          writeRecord(leftFile(records, name), opened.why);
           lock.release();
           continue;
         }
+        fs.rmSync(leftFile(records, name), { force: true });
         return heldPlace(repo, name, opened, records, lock.release, { ...opts, log });
       } catch (err) {
         lock.release();
@@ -175,6 +176,21 @@ export function landPlace(opts: LandPlaceOptions = {}): (repo: string, at: strin
     }
     throw new Error(`no land place could be used or made: ${passed.join("; ")}`);
   };
+}
+
+/** Why a landing last left the place `name` alone; gone once one uses it. */
+const leftFile = (records: string, name: string) => path.join(records, `${name}.left`);
+
+/**
+ * The places in the order a landing tries them: those made and last found usable, then those the last look left alone,
+ * then the free names. Finding that a place's commit is not on origin takes a fetch of about ten seconds, and a place
+ * left for that stays left, so a landing asks again only when no other place is free.
+ */
+async function placesInOrder(repo: string, records: string): Promise<string[]> {
+  const { readState } = await import("../workspace/contract.js");
+  const names = Array.from({ length: MAX_PLACES }, (_, i) => `${LAND_PLACE_PREFIX}${i + 1}`);
+  const rank = (name: string) => (!readState(repo, name) ? 2 : fs.existsSync(leftFile(records, name)) ? 1 : 0);
+  return names.map((name) => ({ name, at: rank(name) })).sort((a, b) => a.at - b.at).map((p) => p.name);
 }
 
 type Opened = { tree: string };
