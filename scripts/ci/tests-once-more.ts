@@ -5,11 +5,12 @@
 //
 //   bun scripts/ci/tests-once-more.ts <command... test files...>
 //
-// Exits 0 only when every file it was given passed in one of the two runs. The second run takes each file without a
-// clean report in the first one's junit: one with a failed test, and one bun lists nowhere (it did not load, its worker
-// crashed, `--bail` stopped before it). More than MAX_RERUNS of those is the change, so nothing runs again.
-// What passed only the second time is flaky (QUARANTINE.md): the line PASSED_AGAIN opens names it, and `cast ci run`
-// keeps that line as the job's note.
+// Exits 0 only when every file it was given has a clean junit report from one of the two runs. The second run takes
+// each file without one in the first: a failed test, or a file bun lists nowhere (it did not load, its worker crashed,
+// `--bail` stopped before it). A zero exit does not clear those, since bun exits 0 on a file that ran no test: each
+// failed test must be in the second run's report as run and passed. More than MAX_RERUNS files is the change, so
+// nothing runs again. What passed only the second time is flaky (QUARANTINE.md): the line PASSED_AGAIN opens names it,
+// and `cast ci run` keeps that line as the job's note.
 
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,50 +21,82 @@ import { MAX_RERUNS, TEST_FILE } from "./local-flaky";
 const OUTFILE = "--reporter-outfile=";
 const text = (s: string) => s.replace(/&(lt|gt|quot|apos|amp|#10);/g, (_, e) => ({ lt: "<", gt: ">", quot: '"', apos: "'", amp: "&", "#10": " " })[e as string]!);
 
-/** Each test file in bun's junit report, with the names of its failed tests. Paths as bun wrote them, without `./`. */
-export function reported(xml: string): Map<string, string[]> {
-  const files = new Map<string, string[]>();
+/** One test as bun reports it. `scope`: its describe blocks, innermost first, as bun writes them ("i > h"). */
+type Case = { scope: string; name: string; how: "pass" | "fail" | "skip" };
+/** A failure of no test bun can name: a hook's, or the whole worker's. */
+const CRASHED = "(worker crashed)", UNNAMED = new Set(["(unnamed)", CRASHED, ""]);
+const plain = (file: string) => file.replace(/^\.\//, "");
+const failed = (cases: Case[]) => cases.filter((c) => c.how === "fail");
+
+/** Each test file in bun's junit report with its tests. Paths as bun wrote them, without `./`. */
+export function reported(xml: string): Map<string, Case[]> {
+  const files = new Map<string, Case[]>();
   const attr = (tag: string, name: string) => text(new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1] ?? "");
-  let at = { file: "", name: "" };
-  for (const [tag] of xml.matchAll(/<(?:testsuite|testcase|failure|error)\b[^>]*>/g)) {
-    if (tag.startsWith("<testsuite")) {
-      const file = attr(tag, "file") || attr(tag, "name");
-      if (!TEST_FILE.test(file)) continue;
-      at = { file, name: "" };
-      // A count of failures alone makes the file unclean, whatever is listed under it.
-      if (!files.get(file)?.length) files.set(file, Number(attr(tag, "failures")) ? [""] : []);
-    } else if (tag.startsWith("<testcase")) at = { file: attr(tag, "file") || at.file, name: attr(tag, "name") };
-    else if (at.file) files.set(at.file, [...(files.get(at.file) ?? []).filter(Boolean), at.name]);
+  let file = "";
+  let last: Case | null = null;
+  for (const [tag] of xml.matchAll(/<(?:testsuite|testcase|failure|error|skipped)\b[^>]*>/g)) {
+    const named = attr(tag, "file") || (tag.startsWith("<testsuite") ? attr(tag, "name") : "");
+    if (tag.startsWith("<test")) {
+      if (TEST_FILE.test(named)) file = plain(named);
+      if (file && !files.has(file)) files.set(file, []);
+      last = null;
+      if (file && tag.startsWith("<testcase")) {
+        const name = attr(tag, "name");
+        files.get(file)!.push((last = { scope: name === CRASHED ? "" : attr(tag, "classname"), name, how: "pass" }));
+      }
+    } else if (file) {
+      // A failure under no test is the file's own.
+      if (!last) files.get(file)!.push((last = { scope: "", name: "", how: "fail" }));
+      last.how = tag.startsWith("<skipped") ? "skip" : "fail";
+    }
   }
   return files;
 }
 
-/** The files with no clean report, each with its failed tests by name (none when bun could not say). */
-export function unproven(files: string[], report: Map<string, string[]>): Map<string, string[]> {
-  const plain = (f: string) => f.replace(/^\.\//, "");
-  return new Map(files.filter((f) => report.get(plain(f))?.length !== 0).map((f) => [f, (report.get(plain(f)) ?? []).filter(Boolean)]));
+/** The files with no clean report. */
+export const unproven = (files: string[], report: Map<string, Case[]>): string[] =>
+  files.filter((f) => { const cases = report.get(plain(f)); return !cases || failed(cases).length > 0; });
+
+/**
+ * What of a file's first run its second leaves unproven, in words: a failed test that did not run and pass as often as
+ * the first run listed it, or, where bun named no test (a hook, a crash, no report at all), no test passed in its place.
+ */
+export function stillUnproven(first: Case[] | undefined, second: Case[] | undefined): string[] {
+  const passed = (second ?? []).filter((c) => c.how === "pass");
+  if (!second) return ["no report"];
+  if (failed(second).length) return failed(second).map((c) => c.name);
+  return (first?.length ? failed(first) : [{ scope: "", name: "", how: "fail" } as Case]).filter((f) => {
+    if (UNNAMED.has(f.name)) return !passed.some((c) => !f.scope || c.scope === f.scope || c.scope.endsWith(` > ${f.scope}`));
+    const same = (c: Case) => c.name === f.name && c.scope === f.scope;
+    return passed.filter(same).length < first!.filter(same).length;
+  }).map((f) => f.name || "no test passed");
 }
 
 /** Runs `command` in `cwd` and its failed files once more. Returns the exit code the step should have. */
 export async function testsOnceMore(command: string[], cwd = process.cwd()): Promise<number> {
   const files = command.filter((a) => TEST_FILE.test(a));
   const own = mkdtempSync(join(tmpdir(), "once-more-"));
-  const run = async (args: string[]) => await Bun.spawn(args, { cwd, stdio: ["inherit", "inherit", "inherit"] }).exited;
-  try {
-    const asked = command.find((a) => a.startsWith(OUTFILE))?.slice(OUTFILE.length);
-    const junit = asked ? resolve(cwd, asked) : join(own, "junit.xml");
+  const asked = command.find((a) => a.startsWith(OUTFILE))?.slice(OUTFILE.length);
+  const flags = command.filter((a) => !TEST_FILE.test(a) && !a.startsWith(OUTFILE) && a !== "--reporter=junit");
+  const run = async (args: string[], of: string[], junit: string) => {
     rmSync(junit, { force: true });
-    const at = command.findIndex((a) => TEST_FILE.test(a));
-    const code = await run(asked || at < 0 ? command : [...command.slice(0, at), "--reporter=junit", `${OUTFILE}${junit}`, ...command.slice(at)]);
-    if (code === 0) return 0;
-    const again = unproven(files, existsSync(junit) ? reported(readFileSync(junit, "utf8")) : new Map());
-    if (again.size === 0 || again.size > MAX_RERUNS) return code;
-    console.log(`\n${again.size} of ${files.length} test files did not pass; running them once more: ${[...again.keys()].join(" ")}`);
-    // The first run's report stays as it is: the recorded times come from it.
-    const second = await run([...command.filter((a) => !TEST_FILE.test(a) && !a.startsWith(OUTFILE) && a !== "--reporter=junit" && !a.startsWith("--timings=")), ...again.keys()]);
-    if (second !== 0) return second;
+    const code = await Bun.spawn([...args, "--reporter=junit", `${OUTFILE}${junit}`, ...of], { cwd, stdio: ["inherit", "inherit", "inherit"] }).exited;
+    return { code, report: existsSync(junit) ? reported(readFileSync(junit, "utf8")) : new Map<string, Case[]>() };
+  };
+  try {
+    const first = await run(flags, files, asked ? resolve(cwd, asked) : join(own, "first.xml"));
+    if (first.code === 0) return 0;
+    const again = unproven(files, first.report);
+    if (again.length === 0 || again.length > MAX_RERUNS) return first.code;
+    console.log(`\n${again.length} of ${files.length} test files did not pass; running them once more: ${again.join(" ")}`);
+    // Its report is its own: the recorded times come from the first run's.
+    const second = await run(flags.filter((a) => !a.startsWith("--timings=")), again, join(own, "second.xml"));
+    const left = again.flatMap((f) => stillUnproven(first.report.get(plain(f)), second.report.get(plain(f))).map((why) => `${f} > ${why}`));
+    if (left.length) console.log(`not seen passing in the second run: ${left.join("; ")}`);
+    if (second.code !== 0 || left.length) return second.code || first.code;
     const root = join(import.meta.dir, "..", "..");
-    console.log(`${PASSED_AGAIN}${[...again].map(([file, tests]) => [relative(root, resolve(cwd, file)), ...tests.slice(0, 1)].join(" > ")).join("; ")}`);
+    const named = (f: string) => [relative(root, resolve(cwd, f)), ...failed(first.report.get(plain(f)) ?? []).map((c) => c.name).filter((n) => !UNNAMED.has(n)).slice(0, 1)].join(" > ");
+    console.log(`${PASSED_AGAIN}${again.map(named).join("; ")}`);
     return 0;
   } finally {
     rmSync(own, { recursive: true, force: true });
