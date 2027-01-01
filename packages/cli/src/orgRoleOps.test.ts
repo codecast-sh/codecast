@@ -52,6 +52,29 @@ describe("cast role adopt", () => {
   });
 });
 
+describe("cast role rebrief", () => {
+  const tree = { roles: [{ _id: "role:@infra:", handle: "infra", anchor_id: "a1" }, { _id: "role:@bugs:", handle: "bugs", anchor_id: "a2" }, { _id: "role:@new:", handle: "new" }] };
+
+  test("sends each named role's session its opening once", async () => {
+    const { program, posts } = harness(tree);
+    const said = await run(program, ["role", "rebrief", "@infra", "@bugs", "@infra"]);
+    expect(posts.filter(([path]) => path === "/cli/anchor/brief")).toEqual([["/cli/anchor/brief", { anchor_id: "a1" }], ["/cli/anchor/brief", { anchor_id: "a2" }]]);
+    expect(said).toContain("sent @infra its current instructions");
+  });
+
+  test("a role with no session fails by name, and the others are still sent", async () => {
+    const { program, posts } = harness(tree);
+    const error = console.error;
+    const errors: string[] = [];
+    console.error = (...a: any[]) => { errors.push(a.join(" ")); };
+    try { await run(program, ["role", "rebrief", "@new", "@bugs"]); } finally { console.error = error; }
+    expect(errors).toEqual(["@new has no standing session to send them to"]);
+    expect(process.exitCode).toBe(1);
+    process.exitCode = 0;
+    expect(posts.at(-1)).toEqual(["/cli/anchor/brief", { anchor_id: "a2" }]);
+  });
+});
+
 describe("formatAdoptResult", () => {
   test("a repeat on the seat it already has says so", () => {
     expect(formatAdoptResult("@infra", { short_id: "jx7new1", already: true }, plain)).toBe("✓ @infra already runs in jx7new1");
