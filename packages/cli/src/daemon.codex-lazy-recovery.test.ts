@@ -149,6 +149,39 @@ test("a saved profile thread resumes on its profile's server and never on the ma
   expect(f.errors).toEqual([]);
 });
 
+test("a profile's saved thread is brought back while the machine's own server is stopped, and the machine's own threads wait for it", async () => {
+  const profile = profileServer();
+  const f = fixture({ select: (id) => (id === "conversation-3" ? profile : undefined) });
+  f.saved.get("conversation-3")!.profile = { id: "work", home: "profile" };
+  f.main.running = false; // the machine's own server is restarting
+  await f.ready("conversation-3");
+  await f.ready("conversation-4");
+  expect(profile.resumed).toEqual(["thread-3"]);
+  expect(f.live.get("conversation-3")).toBe("thread-3"); // live: a run that takes the thread up is not refused
+  expect(f.resumed).toEqual([]);
+  expect(f.live.has("conversation-4")).toBe(false);
+  expect(f.errors).toEqual([]); // the machine's own thread is left silently, not failed
+  f.main.running = true;
+  f.queue.request(true);
+  await f.queue.wait();
+  await f.ready("conversation-4");
+  expect(f.resumed).toEqual(["thread-4"]);
+});
+
+test("an interrupted turn on the machine's own server waits for it without an error while it is stopped", async () => {
+  const f = fixture();
+  f.saved.get("conversation-8")!.activeTurnId = "interrupted";
+  f.main.running = false;
+  f.queue.request(true);
+  await f.queue.wait();
+  expect(f.resumed).toEqual([]);
+  expect(f.errors).toEqual([]);
+  f.main.running = true;
+  f.queue.request(true);
+  await f.queue.wait();
+  expect(f.resumed).toEqual(["thread-8"]);
+});
+
 test("the machine's server is only restarted under a login after the profile servers were brought in step with it", async () => {
   const profile = profileServer();
   const f = fixture({ select: (id) => (id === "conversation-3" ? profile : undefined), loginChanged: true });

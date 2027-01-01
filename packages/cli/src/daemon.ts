@@ -21330,15 +21330,14 @@ function markAppServerConversationResumable(
 }
 
 async function rehydratePersistedAppServerThreads(requestedConversations: ReadonlySet<string> = new Set()): Promise<void> {
-  const server = codexAppServerInstance;
-  if (!server?.running || appServerShuttingDown || persistedAppServerThreads.size === 0) return;
+  if (appServerShuttingDown || persistedAppServerThreads.size === 0) return;
 
   const entries = [...persistedAppServerThreads.entries()];
   let resumed = 0;
   let dropped = 0;
 
   for (const [conversationId, record] of entries) {
-    if (!server.running || appServerShuttingDown) break;
+    if (appServerShuttingDown) break;
     if (!record.activeTurnId && !requestedConversations.has(conversationId)) continue;
     if (persistedAppServerThreads.get(conversationId) !== record) continue;
     if (pendingAgentSwitches.has(conversationId)) continue;
@@ -21362,6 +21361,8 @@ async function rehydratePersistedAppServerThreads(requestedConversations: Readon
     }
     if (appServerConversations.has(conversationId) && (!record.activeTurnId || findActiveTurnForThread(record.threadId))) continue;
     try {
+      const target = await selectCodexServerFor(conversationId) ?? codexAppServerInstance; // the thread lives in its profile's home: only that profile's server can resume it
+      if (!target?.running) continue; // its own server is stopped: it comes back when that server does (ready asks for a recovery), whichever other server runs
       let hasPendingMessages = false;
       if (record.activeTurnId) {
         if (!service) continue;
@@ -21378,8 +21379,6 @@ async function rehydratePersistedAppServerThreads(requestedConversations: Readon
         if (hasPendingMessages && appServerConversations.has(conversationId)) continue;
       }
       const policy = record.approvalPolicy ?? resolveCodexPermissionDefaults(activeConfig).approvalPolicy;
-      // The thread lives in its profile's home: only that profile's server can resume it.
-      const target = await selectCodexServerFor(conversationId) ?? server;
       const memory = await (await import("./noMemoryLaunch.js")).gateNoMemory(service, conversationId, "codex", log);
       if (memory.refused) throw new Error(memory.refused);
       const response = await target.threadResume(((p) => ({ ...p, ...memory.config(p.config) }))(codexResumeParams(record, policy)));
