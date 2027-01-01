@@ -12,11 +12,16 @@ mock.restore();
 
 let authenticated = true;
 let answer: unknown;
+/** Subscriptions the last render asked for. */
+let asked = 0;
 const convexReact = await import("convex/react");
 mock.module("convex/react", () => ({
   ...convexReact,
   useConvexAuth: () => ({ isAuthenticated: authenticated, isLoading: false }),
-  useQueries: (queries: Record<string, unknown>) => Object.fromEntries(Object.keys(queries).map((k) => [k, answer])),
+  useQueries: (queries: Record<string, unknown>) => {
+    asked = Object.keys(queries).length;
+    return Object.fromEntries(Object.keys(queries).map((k) => [k, answer]));
+  },
 }));
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true, url: "http://localhost/" });
@@ -39,8 +44,8 @@ const KEY = (scope = "personal") => answerKey(scope, QUERY, { id: "x" });
 let root: Root;
 let frames: any[];
 
-function Card({ keep }: { keep?: boolean }) {
-  const { data, live } = useStoredQuery(QUERY, { id: "x" }, { keep });
+function Card({ keep, once, id = "x" }: { keep?: boolean; once?: boolean; id?: string }) {
+  const { data, live } = useStoredQuery(QUERY, { id }, { keep, once });
   frames.push([data, live]);
   return null;
 }
@@ -139,5 +144,36 @@ test("an answer still in hand when the workspace or account moves is not filed u
   await act(async () => { clearProtectedInboxMemory(); team("team1"); });
   await act(async () => flushAnswers());
   expect(heldAnswer(KEY("team1"))).toBeUndefined();
+  await act(async () => root.unmount());
+});
+
+test("once: reads the answer, lets the subscription go, and asks again for new args or when turned live", async () => {
+  const draw = (props: { once?: boolean; id?: string }) => act(async () => root.render(<Card {...props} />));
+  answer = { title: "First" };
+  await mount();
+  await draw({ once: true });
+  expect(asked).toBe(0);
+  answer = { title: "Second" };
+  await draw({ once: true });
+  expect(frames.at(-1)).toEqual([{ title: "First" }, true]);
+  await draw({ once: true, id: "y" });
+  expect(frames.at(-1)).toEqual([{ title: "Second" }, true]);
+  expect(asked).toBe(0);
+  answer = undefined;
+  await draw({ once: false, id: "y" });
+  expect(asked).toBe(1);
+  expect(frames.at(-1)).toEqual([{ title: "Second" }, false]); // painted while the live one is on its way
+  await act(async () => root.unmount());
+});
+
+test("once: another account's read is never drawn", async () => {
+  answer = { title: "Mine" };
+  await mount();
+  await act(async () => root.render(<Card once />));
+  expect(asked).toBe(0);
+  answer = undefined;
+  await act(async () => { clearProtectedInboxMemory(); });
+  expect(asked).toBe(1);
+  expect(frames.at(-1)[0]).toBeUndefined();
   await act(async () => root.unmount());
 });

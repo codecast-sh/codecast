@@ -270,7 +270,9 @@ function StableContextPickerBody({ conversationId, trailing, className = "w-full
   const { data: feed, error: feedError } = useStoredQuery(
     api.conversations.feedForCLI,
     feedArgs,
-    { breakAfterMs: 20_000 },
+    // Folded, this is one line with a count: kept live it re-ran the feed on every message of any listed session,
+    // 14,000 times an hour (2027-01-01). The agent reads the feed for itself when it starts.
+    { breakAfterMs: 20_000, once: !open },
   );
 
   const items: StableContextItem[] = useMemo(() => {

@@ -27,6 +27,8 @@ export function stableContextPreviewFeedParams(
   exclusionCount: number,
   now = Date.now(),
 ) {
+  // To the hour, so the next new session asks the same question and paints the answer already held.
+  const hour = Math.floor(now / 3_600_000) * 3_600_000;
   const lookbackDays = mode === "team" ? 14 : 7;
   const normalLimit = stableContextLimit(mode);
   return {
@@ -34,7 +36,7 @@ export function stableContextPreviewFeedParams(
     // normal limit. Preview the same candidate set so crossed-out cards are
     // replaced by the exact pointers the agent will receive.
     limit: Math.min(normalLimit + Math.max(0, exclusionCount), 30),
-    start_time: now - lookbackDays * 24 * 60 * 60 * 1000,
+    start_time: hour - lookbackDays * 24 * 60 * 60 * 1000,
     ...(projectPath ? { project_path: projectPath } : {}),
   };
 }
