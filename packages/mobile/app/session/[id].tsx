@@ -124,7 +124,7 @@ import { openSelectText } from '@/components/SelectTextSheet';
 import { readableText } from '@/lib/markdown';
 import { offersDone, reviewedKill } from '@/lib/sessionVerbs';
 import type { TaskRow } from '@codecast/web/components/triggerTasks';
-import { useRerunnableTrigger } from '@/hooks/useRerunnableTrigger';
+import { useRerunnableTrigger } from '@codecast/web/hooks/useRerunnableTrigger';
 import { ComposeButton } from '@/components/session/ComposeButton';
 import { ScreenRecordingCard } from '@/components/ScreenRecordingCard';
 import { ComposerOwnerStrip } from '@/components/session/OwnerComposerLines';

@@ -23,7 +23,7 @@ import {
 import { describeTaskCadence, fmtClock, fmtDuration, isTaskOverdue, readableTimes, stoppedByCloseText, taskStateLabel } from "./triggerCadence";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import {
-  ARMED_STATUSES,
+  ARMED_STATUSES, runNowOffered,
   isLoopFresh,
   isSpawnTriggerTask,
   loopTaskRow,
@@ -554,7 +554,7 @@ function SetList({
 
 // -- One trigger's detail: briefing, prompt, cadence, last run, verbs --
 
-function TriggerDetail({
+export function TriggerDetail({
   task: primary,
   isLoop,
   now,
@@ -805,7 +805,7 @@ function TriggerDetail({
         )}
         {canManage && ARMED_STATUSES.has(primary.status) && (
           <>
-            <ShortcutTooltip label="Runs within a minute, without shifting the regular cadence">
+            {runNowOffered(primary) && <ShortcutTooltip label="Runs within a minute, without shifting the regular cadence">
               <button
                 onClick={() => act("runNow")}
                 className={`${actionBtn} border-sol-cyan/40 text-sol-cyan bg-sol-cyan/10 hover:bg-sol-cyan/20`}
@@ -814,7 +814,7 @@ function TriggerDetail({
                   <Play className="w-3 h-3" /> Run now
                 </span>
               </button>
-            </ShortcutTooltip>
+            </ShortcutTooltip>}
             {primary.status === "paused" ? (
               <ShortcutTooltip label="Re-arm the trigger — fires resume from now">
                 <button

@@ -45,7 +45,7 @@ import { sessionCardTitle } from "../lib/sessionCard";
 import { getLabelColor } from "../lib/labelColors";
 import { copyToClipboard } from "../lib/utils";
 import { fmtClock, fmtDuration, describeTaskCadence, isTaskOverdue, readableTimes, stoppedByCloseText, taskStateLabel } from "./triggerCadence";
-import { triggerEndVerb, triggerEndWords, taskDisplayTitle, taskGist, lastRunHeadline, triggerChildArrowLabel, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
+import { runNowOffered, triggerEndVerb, triggerEndWords, taskDisplayTitle, taskGist, lastRunHeadline, triggerChildArrowLabel, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
 import { TriggerRunList, useTriggerRuns, type TriggerRun } from "./TriggerRunHistory";
 import { isTriggerEditable } from "../lib/triggerEditable";
 import { usePausedRunGoing } from "../hooks/usePausedRunGoing";
@@ -440,7 +440,7 @@ export const TriggerRowItem = memo(function TriggerRowItem({
                   <RotateCcw className="w-3.5 h-3.5" />
                 </button>
               </ShortcutTooltip>
-            ) : task.status !== "running" && (
+            ) : runNowOffered(task) && (
               <ShortcutTooltip label="Run now" side="top">
                 <button aria-label="Run now" onClick={(e) => { stop(e); runNow(); }} className={`${VERB_BTN} text-sol-text-dim hover:text-sol-amber hover:bg-sol-amber/10`}>
                   <Play className="w-3.5 h-3.5" fill="currentColor" strokeWidth={0} />
@@ -500,7 +500,7 @@ export const TriggerRowItem = memo(function TriggerRowItem({
               <CtxHeader title={title} id={task.short_id} />
               {terminal ? (
                 <CtxItem icon={RotateCcw} onSelect={runAgain}>Run again</CtxItem>
-              ) : task.status !== "running" && (
+              ) : runNowOffered(task) && (
                 <CtxItem icon={Play} onSelect={runNow}>Run now</CtxItem>
               )}
               {!terminal && (

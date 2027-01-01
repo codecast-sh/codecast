@@ -44,7 +44,7 @@ import {
   taskStateLabel,
   triggerEventLabel,
 } from "../../../components/triggerCadence";
-import { ARMED_STATUSES, isTriggerTerminal, taskDisplayTitle, type TaskRow } from "../../../components/triggerTasks";
+import { ARMED_STATUSES, isTriggerTerminal, runNowOffered, taskDisplayTitle, type TaskRow } from "../../../components/triggerTasks";
 import { isTriggerEditable } from "../../../lib/triggerEditable";
 import { SwitchReview } from "../../../components/consequential/ConsequentialSwitch";
 import { useRunCost } from "../../../components/consequential/useRunCost";
@@ -388,7 +388,7 @@ export default function TriggerDetailPage() {
               <div className="mt-4 flex items-center gap-1.5 flex-wrap">
                 {isArmed && (
                   <>
-                    <ShortcutTooltip label="Runs within a minute, without shifting the regular cadence">
+                    {runNowOffered(t) && <ShortcutTooltip label="Runs within a minute, without shifting the regular cadence">
                       <button
                         onClick={() => setReviewing("runNow")}
                         aria-haspopup="dialog"
@@ -396,7 +396,7 @@ export default function TriggerDetailPage() {
                       >
                         <Play className="w-3.5 h-3.5" /> Run now
                       </button>
-                    </ShortcutTooltip>
+                    </ShortcutTooltip>}
                     {t.status === "paused" ? (
                       <ShortcutTooltip label="Re-arm the trigger — fires resume from now">
                         <button
