@@ -615,7 +615,11 @@ describe.skipIf(!maySudo)("a sudo that runs beside the copy", () => {
       await Bun.sleep(300);
       sudos.add(String(p.pid));
       return await removeOwnCopy(c.record, "run-1", [LISTED], { machine: () => LISTED, reservedFor: () => null, passOver: (h) => !own(h) || mayPassOver(h, process.getuid!()) });
-    } finally { spawnSync("sudo", ["-n", "pkill", "-P", String(p.pid)]); await ended; }
+    } finally {
+      // By the program's own path in this test's folder: an unshare that waits lets a plain end signal pass it by.
+      spawnSync("sudo", ["-n", "pkill", "-KILL", "-f", `^${path.join(root, "own-copy-waits")} `]);
+      await ended;
+    }
   };
   test("does not keep it when its command runs as this user elsewhere, and keeps it when that is hidden or in the copy", async () => {
     const me = ["setpriv", `--reuid=${process.getuid!()}`, `--regid=${process.getgid!()}`, "--clear-groups"];
