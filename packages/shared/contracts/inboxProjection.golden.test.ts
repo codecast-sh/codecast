@@ -203,8 +203,6 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   61: "fb4411d0e118d188",
   // v62: a worker asleep behind an armed trigger is an exact wake. No fixture row has that stamp, so none moved.
   62: "fb4411d0e118d188",
-  // v63: a blocked pin judged a machine wait after it was written rests behind a wake, "You:" line and all. The waits fixture's row of that shape moves to dormant.
-  63: "064a3e9f2f0e5cff",
 };
 
 type Expected = {

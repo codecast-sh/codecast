@@ -110,9 +110,9 @@
         "questions": 0,
         "pinned": 0,
         "new": 0,
-        "needs_input": 2,
+        "needs_input": 3,
         "done": 0,
-        "dormant": 4,
+        "dormant": 3,
         "working": 0,
         "idle": 0,
         "snoozed": 0,
@@ -135,7 +135,7 @@
         "hidden": 0
       }
     },
-    "set_digest": "de80d9bf416264a3",
+    "set_digest": "45659a5eaffbf926",
     "placements": {
       "hintedz6000000000000000000000000": [
         "dormant",
@@ -148,8 +148,8 @@
         false
       ],
       "questionz80000000000000000000000": [
-        "dormant",
-        "dormant",
+        "needs_input",
+        "needs_input",
         false
       ],
       "queuedz6000000000000000000000000": [
@@ -180,10 +180,10 @@
       "dormant": [
         "hintedz6000000000000000000000000",
         "limitedz700000000000000000000000",
-        "questionz80000000000000000000000",
         "watcherz700000000000000000000000"
       ],
       "needs_input": [
+        "questionz80000000000000000000000",
         "queuedz6000000000000000000000000",
         "reminderz80000000000000000000000"
       ]

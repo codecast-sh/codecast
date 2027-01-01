@@ -37,6 +37,7 @@ const CLASSIFIED: Record<string, Kind> = {
   "lib/agentOwnerWaits.ts:routeWaitToAgentOwner": { handles: "a card in the session does not count as its open question" },
   "lib/inboxOwners.ts:askingCard": { handles: "a card in a finished subagent's session does not list it" },
   "lib/agentOwnerWaits.ts:asksBesideCards": { handles: "a card in the session does not count as its open question" },
+  "lib/settleCards.ts:settleCards": { handles: "the settle check is never told of one: summaryReadersMayRead refuses it", via: "summaryReadersMayRead" },
   "sessionOwnership.ts:rehomeSessions": { handles: "a card in the session does not keep it in front" },
   "workflow_runs.ts:openDecisionOf": { handles: "a run's station card is never the priority card" },
   "workflow_runs.ts:withdrawOpenGate": { handles: "a run that ends never withdraws the card" },

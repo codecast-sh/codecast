@@ -310,8 +310,8 @@ export function rowWakeInputs(
     personAsk,
     verifiedBlockWait: verifiedWake && row.thread_state_status === "blocked" &&
       !!row.thread_state && !!row.thread_state_at && row.settle_verdict === "machine_wait" &&
-      // Judged after the pin and told whose answer each card waits for, so a "You:" line that names a colleague's card does not hold it.
-      current,
+      current &&
+      !pinAsks(),
     // Like every structural park, only while the machine delivered the last
     // turn: a person who spoke last reads the answer under Done.
     // A worker at rest does not reopen what the agent declared done.

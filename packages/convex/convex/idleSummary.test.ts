@@ -467,26 +467,7 @@ describe("classifySettle gate", () => {
     expect(await check(ids.finished)).toEqual({ scheduled: false, reason: "subagent" });
   });
 
-  test("a check is told whose answer each open card waits for: the session's own, and those it names in its team", async () => {
-    const t = convexTest(schema, allModules);
-    const conversation_id = await t.run(async (ctx) => {
-      const user_id = await ctx.db.insert("users", { name: "Theo" } as any);
-      const mara = await ctx.db.insert("users", { name: "Mara" } as any);
-      const team_id = await ctx.db.insert("teams", { name: "Fixture", created_at: S0, invite_code: "x" } as any);
-      const conv = (name: string, extra: Record<string, unknown> = {}) => ctx.db.insert("conversations", { user_id, team_id, agent_type: "claude_code", session_id: name, started_at: S0, updated_at: S0, message_count: 1, is_private: true, status: "active", ...extra } as any);
-      const id = await conv("asker", { thread_state: "Waits on sd-2, sd-3 and sd-4", thread_state_status: "dormant", thread_state_at: S0 });
-      const other = await conv("other");
-      const card = (short_id: string, extra: Record<string, unknown>) => ctx.db.insert("session_decisions", { conversation_id: other, session_id: "other", user_id, team_id, short_id, question: "q", options: [], blocking: true, status: "pending", created_at: S0, holder: { kind: "user", id: mara }, ...extra } as any);
-      await card("sd-1", { conversation_id: id, holder: { kind: "user", id: user_id } });
-      await card("sd-2", {});
-      await card("sd-3", { status: "answered" });
-      await card("sd-4", { user_id: mara, team_id: undefined });
-      await ctx.db.insert("messages", { conversation_id: id, role: "assistant", content: "Waiting on the cards.", timestamp: S0 } as any);
-      return id;
-    });
-    const read = await t.query(internal.idleSummary.getMessagesForSummary, { conversation_id });
-    expect(read!.context.cards).toEqual([{ id: "sd-1", holder: "Theo" }, { id: "sd-2", holder: "Mara" }]);
-  });
+
 });
 
 for (const status of ["waiting", "dormant"]) {

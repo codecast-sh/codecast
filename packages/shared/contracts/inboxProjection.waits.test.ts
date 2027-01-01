@@ -3,7 +3,7 @@ import { placeProjectableRow } from "./inboxPlacement";
 import { RECORDS_KEPT_NOTE } from "./machineWait";
 
 describe("who acts next when a session has a wake", () => {
-  test("a blocked pin rests only behind a verified wake and a machine verdict reached after it", () => {
+  test("a blocked pin needs a current machine verdict, a verified wake and no explicit ask", () => {
     const row = {
       _id: "waiting", updated_at: 5, message_count: 4, is_idle: true, agent_status: "waiting",
       thread_state: "The watcher starts the tests when load drops", thread_state_status: "blocked",
@@ -12,11 +12,7 @@ describe("who acts next when a session has a wake", () => {
     const state = (patch: Partial<typeof row> = {}) => placeProjectableRow({ ...row, ...patch }, false, 7).work_state;
     expect(state()).toBe("dormant");
     expect(state({ agent_status: "idle" })).toBe("dormant");
-    // Its "You:" line may name a colleague's card (jx79y09p2): the check, told whose each card is, has read it.
-    const ask = "Waiting\nYou: Theo or Mara, press Ship on sd-9";
-    expect(state({ thread_state: ask })).toBe("dormant");
-    expect(state({ thread_state: ask, settle_verdict: "needs_input" })).toBe("needs_input");
-    expect(state({ thread_state: ask, thread_state_at: 7 })).toBe("needs_input");
+    expect(state({ thread_state: "Waiting\nYou: approve access" })).toBe("needs_input");
     expect(state({ thread_state_at: 7 })).toBe("needs_input");
     expect(state({ updated_at: 7 })).toBe("needs_input");
     expect(state({ settle_verdict: "needs_input" })).toBe("needs_input");
