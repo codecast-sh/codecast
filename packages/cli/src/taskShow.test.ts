@@ -47,7 +47,6 @@ const evidence = (over: Partial<TaskEvidence> = {}): TaskEvidence => ({
   task: { id: "t1", short_id: "ct-51468", station: "in_review" },
   pages: [],
   stations: [],
-  docs: [],
   images: [],
   files_changed: [],
   verification_evidence: null,
@@ -117,12 +116,11 @@ describe("cast task show: runs", () => {
 });
 
 describe("cast task show: evidence", () => {
-  test("pages by station with /a/ urls, docs, files, PR, verification, verdict", () => {
+  test("pages by station with /a/ urls, files, PR, verification, verdict", () => {
     const page = { slug: "s1", title: "Header report", version: 2, kind: "html", station: "implement", href: "/a/s1", updated_at: now };
     const ev = evidence({
       pages: [page],
       stations: [{ station: "implement", pages: [page] }],
-      docs: [{ id: "doc1", title: "Handoff notes", doc_type: "note", updated_at: now, href: "/docs/doc1" }],
       files_changed: ["a.ts", "b.ts"],
       verification_evidence: "bun test taskShow: 6 pass\nscreenshot attached",
       pr_url: "https://github.com/x/y/pull/5",
@@ -132,7 +130,6 @@ describe("cast task show: evidence", () => {
     const out = formatTaskEvidence(ev, "https://codecast.sh/").join("\n");
     expect(out).toContain("Evidence");
     expect(out).toContain("implement  Header report  https://codecast.sh/a/s1");
-    expect(out).toContain("Handoff notes  https://codecast.sh/docs/doc1");
     expect(out).toContain("Images: 1");
     expect(out).toContain("Files changed: a.ts, b.ts");
     expect(out).toContain("PR: https://github.com/x/y/pull/5");

@@ -45,7 +45,6 @@ const doors = (w: World & { more: any }, who: Who): Record<string, () => Promise
     pinnedInProject: () => w.t.query(api.projectContext.forSession, { api_token, project_id: String(w.ids.project) }),
     projectTimeline: () => w.t.query(api.projectUpdates.timeline, { api_token, id: w.ids.project }),
     projectOutputs: () => w.t.query(api.projectOutputs.items, { api_token, project_id: String(w.ids.project), session_ids: [], elsewhere_ids: [], task_ids: [], plan_ids: [] }),
-    taskEvidence: () => w.t.query(api.taskEvidence.get, { api_token, task_id: "ct-7" }),
     planPage: () => q.query(api.plans.webGet, { id: w.more.plan } as any),
     planCommand: () => w.post(who, "/cli/plans/get", { short_id: "pl-7" }),
     ownersDocs: () => q.query(api.users.getUserDocs, { user_id: w.ids.owner }),

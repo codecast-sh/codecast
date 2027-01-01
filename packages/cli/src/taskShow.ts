@@ -49,7 +49,6 @@ export interface TaskEvidence {
   task: { id: string; short_id: string; station: string };
   pages: EvidencePage[];
   stations: Array<{ station: string; pages: EvidencePage[] }>;
-  docs: Array<{ id: string; title: string; doc_type: string; updated_at: number; href: string }>;
   images: Array<{ url: string; conversation_id: string; message_id: string; timestamp: number }>;
   files_changed: string[];
   verification_evidence: string | null;
@@ -132,7 +131,7 @@ export function formatTaskRuns(runs: RunRow[], now: number = Date.now()): string
 }
 
 const hasEvidence = (ev: TaskEvidence): boolean =>
-  ev.pages.length > 0 || ev.docs.length > 0 || ev.images.length > 0 || ev.files_changed.length > 0 ||
+  ev.pages.length > 0 || ev.images.length > 0 || ev.files_changed.length > 0 ||
   !!ev.verification_evidence || !!ev.pr_url || !!ev.review_verdict;
 
 // Pages print grouped by the station that produced them, each with its /a/
@@ -149,10 +148,6 @@ export function formatTaskEvidence(ev: TaskEvidence | null, webUrl: string): str
         lines.push(`    ${c.dim}${station}${c.reset}  ${p.title}  ${c.dim}${base}${p.href}${c.reset}`);
       }
     }
-  }
-  if (ev.docs.length > 0) {
-    lines.push(`  ${c.dim}Docs${c.reset}`);
-    for (const d of ev.docs) lines.push(`    ${d.title}  ${c.dim}${base}${d.href}${c.reset}`);
   }
   if (ev.images.length > 0) lines.push(`  ${c.dim}Images:${c.reset} ${ev.images.length}`);
   if (ev.files_changed.length > 0) lines.push(`  ${c.dim}Files changed:${c.reset} ${ev.files_changed.join(", ")}`);
