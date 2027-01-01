@@ -341,10 +341,11 @@ describe("the alert says what the pool controller last saw", () => {
     expect((await alertAfter({ instances: ON_DEMAND })).text).toContain("none is stopped and allowed to start");
   });
 
-  test("a host that is up and claims nothing is named, and the healthy controller is not blamed", async () => {
+  test("a host that is up and claims nothing is stopped and named, and the healthy controller is not blamed", async () => {
     const { text, threw } = await alertAfter({ instances: instance("i-0000000000000004", "codecast-ci-4", true, "running") });
     expect(threw).toBe(0);
-    expect(text).toContain("last pass, 1 minute ago: started nothing. hosts it found: codecast-ci-4 (spot) running, on no run");
+    expect(text).toContain("last pass, 1 minute ago: stopped codecast-ci-4 (idle); wanted 1 more host(s)");
+    expect(text).toContain("hosts it found: codecast-ci-4 (spot) running, on no run");
     expect(text).not.toContain("it is off");
   });
 
