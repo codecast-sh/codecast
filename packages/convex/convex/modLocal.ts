@@ -20,6 +20,16 @@ const MAX_VALUE = 200_000;
 const MAX_KEYS = 100;
 /** A call nobody claimed in this long has been given up on by its caller; it never runs late. */
 const CALL_EXPIRY_MS = 120_000;
+/**
+ * How far back the queue looks for a waiting call. A caller gives up at
+ * CALL_EXPIRY_MS, and every call ever claimed leaves its old "pending" index
+ * entry behind for days: read from the start, finding nothing took 1.1 s
+ * (2027-01-01). Past the expiry, so a call that just ran out still gets its
+ * answer.
+ */
+const CALL_LOOKBACK_MS = 10 * 60_000;
+const pendingCalls = (ctx: any, userId: Id<"users">) =>
+  ctx.db.query("mod_calls").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending").gt("_creationTime", Date.now() - CALL_LOOKBACK_MS));
 
 export async function tokenUser(ctx: any, api_token: string): Promise<Id<"users"> | null> {
   const result = await verifyApiToken(ctx, api_token);
@@ -151,7 +161,7 @@ export const cliPendingCall = query({
   handler: async (ctx, args) => {
     const userId = await tokenUser(ctx, args.api_token);
     if (!userId) return null;
-    const call = await ctx.db.query("mod_calls").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).first();
+    const call = await pendingCalls(ctx, userId).first();
     return call ? String(call._id) : null;
   },
 });
@@ -173,7 +183,7 @@ export const cliClaimCalls = mutation({
   handler: async (ctx, args) => {
     const userId = await tokenUser(ctx, args.api_token);
     if (!userId) return { error: "Unauthorized" };
-    const pending = await ctx.db.query("mod_calls").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).take(50);
+    const pending = await pendingCalls(ctx, userId).take(50);
     if (!pending.length) return { calls: [] };
     const names = new Map<string, string>();
     for (const name of args.names) {
