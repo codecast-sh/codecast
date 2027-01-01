@@ -195,6 +195,21 @@ describe("routine activity outside a passed turn", () => {
     failed.tool_results![0].is_error = true;
     expect(folded(fold([tool(), failed, report("done"), person(), report("blocked")]))).toEqual(["m2"]);
   });
+  test("a working note and a pass in one message fold the turn, and opening it shows the note", () => {
+    const note = "[internal]The scan is running.[/internal]";
+    const both = say(note + "\n\n[pass]");
+    const r = fold([wake(), tool(), result(), both, wake(), pass()]);
+    expect([...r.runs.keys()]).toEqual(["m0"]);
+    expect(folded(r)).toEqual(["m0", "m1", "m3", "m4", "m5"]);
+    expect([...r.replies]).toEqual(["m5"]);
+    expect(isHiddenStubMessage(both)).toBe(false);
+    expect(shownContent(both)).toBe(note);
+    // An answer the person was owed stays, and the note is a line of its own.
+    const owed = fold([person(), wake(), say("It is live."), both]);
+    expect(folded(owed)).toEqual(["m3"]);
+    expect(owed.runs.get("m3")).toMatchObject({ activity: "internal", count: 1 });
+    expect(folded(fold([wake(), say(note + "\n\nIt is live.\n\n[pass]")]))).toEqual([]);
+  });
   test("only a complete, standalone agent note folds", () => {
     const note = "[internal]Checking the release queue.[/internal]";
     const r = fold([person(note), say(note), say(note + " Answer"), say("[internal]Partial"), say(note + note)]);

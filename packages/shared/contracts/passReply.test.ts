@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { isInternalNote, isPassReply, isPassReplyStart } from "./passReply";
+import { isInternalNote, isPassReply, isPassReplyStart, noteBeforePass, saysNothingToPerson } from "./passReply";
 import { agentPassRow, passedTurns, type PassRow } from "./passTurns";
 
 const person: PassRow = { kind: "person" };
@@ -61,5 +61,25 @@ describe("isInternalNote", () => {
     const row = agentPassRow("[internal]Checking the queue.[/internal]", {}, () => undefined);
     expect(row).toMatchObject({ kind: "agent", says: false });
     expect(turns(person, wake, row, pass)).toEqual(["1,2,3"]);
+  });
+});
+
+describe("noteBeforePass", () => {
+  const note = "[internal]The scan is running.\n\nIt wakes me when it ends.[/internal]";
+
+  it("finds the note of a message that then passes, and nothing with words outside both", () => {
+    for (const text of [note + "\n\n[pass]", note + "[pass]", note + "\n`[pass]`."]) expect(noteBeforePass(text)).toBe(note);
+    for (const text of [note, "[pass]", note + "\n\nIt is live.\n\n[pass]", "It is live. " + note + "\n\n[pass]", note + "\n\n[pass] It is live.", "[internal]Open\n\n[pass]", "", null]) expect(noteBeforePass(text)).toBe(null);
+  });
+
+  it("passes the turn on, unless the row also works", () => {
+    const row = (over = {}) => agentPassRow(note + "\n\n[pass]", over, () => undefined);
+    expect(row()).toEqual({ kind: "pass" });
+    expect(row({ tool_calls: [{ id: "t", name: "Bash", input: "{}" }] })).toMatchObject({ kind: "agent", says: false, works: true });
+    expect(turns(wake, tool, row())).toEqual(["0,1,2"]);
+  });
+
+  it("has no words for the person", () => {
+    expect([note, "[pass]", note + "\n\n[pass]", "It is live.", note + " It is live."].map(saysNothingToPerson)).toEqual([true, true, true, false, false]);
   });
 });

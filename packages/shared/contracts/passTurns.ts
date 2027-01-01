@@ -3,7 +3,7 @@
 // of the contracts barrel: it carries the cast command parser, which the CLI's
 // boot must not load.
 import { mayDraw } from "./cleanThreadRows";
-import { isInternalNote, isPassReply, isPassRow } from "./passReply";
+import { isPassRow, noteBeforePass, saysNothingToPerson } from "./passReply";
 
 /** One transcript row, as far as a passed turn's bounds depend on it. */
 export type PassRow =
@@ -33,12 +33,12 @@ export function agentPassRow(
   row: { tool_calls?: readonly unknown[] | null; images?: readonly unknown[] | null; thinking?: string | null },
   outputOf: (id: string) => StoredResult | undefined,
 ): PassRow {
-  if (isPassRow(text, row)) return { kind: "pass" };
   const calls = (row.tool_calls ?? []) as StoredToolCall[];
+  if (isPassRow(text, row) || (noteBeforePass(text) && !calls.length && !row.images?.length)) return { kind: "pass" };
   if (!text && !calls.length && !row.images?.length && !row.thinking) return { kind: "quiet" };
   // A card that waits on the person (its output can be what draws it), or words or pictures sent to them.
   const card = !!row.images?.length || calls.some((tc) => mayDraw(tc, outputOf(tc.id)));
-  return { kind: "agent", says: !!text && !isPassReply(text) && !isInternalNote(text), works: !!calls.length, card };
+  return { kind: "agent", says: !!text && !saysNothingToPerson(text), works: !!calls.length, card };
 }
 
 export type PassedTurn = {

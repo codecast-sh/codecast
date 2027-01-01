@@ -2,7 +2,7 @@ import { parseGoalMessage } from "@codecast/shared/contracts/sessionGoal";
 import { isCommandMessage, isStrippedCommand, isSkillExpansion, isBackgroundAgentStoppedNotice, backgroundAgentStoppedName, parseBashInput, parseBashOutput, commandExpansionName, isCodexTurnAbortedMessage, isInterruptNotice } from "../../lib/conversationProcessor";
 import { hasAgentSetupMarker, isBootstrapPrompt, isPollResponsePayload, parseScreenRecordingMessage, parseWorkflowHarnessFrame, sessionMessageIntentOf } from "@codecast/shared/contracts";
 import { classifyApiErrorBanner, isNoResponseStub, CLIENT_ERROR_BANNER_PREFIX, parseDecisionAnswer, parseVaultReady, isSessionEscalationMessage, parseSessionEscalation, isAgentSwitchNotice, parseAgentSwitchNotice, isMachineSwitchNotice, parseMachineSwitchNotice, isModelSwitchCommandName, isModelSwitchStdout, modelSwitchStdoutLabel } from "@codecast/shared/contracts";
-import { isPassReply, isPassRow } from "@codecast/shared/contracts/passReply";
+import { isPassReply, isPassRow, noteBeforePass } from "@codecast/shared/contracts/passReply";
 import { isAskTool, isExitPlanTool, isPlanWriteToolCall, isShellTool } from "@codecast/shared/render";
 import { isBackgroundBashToolCall, parseTaskNotificationBlock } from "../monitorRows";
 import { isCompactionSummaryMessage, stripPastedContent } from "@codecast/shared/contracts";
@@ -31,9 +31,11 @@ export function isHiddenStubMessage(msg: AgentRow): boolean {
 
 type AgentRow = { role?: string; content?: string; tool_calls?: readonly unknown[] | null; images?: readonly unknown[] | null };
 
-/** A row's words as both apps draw them: a pass beside a tool call or a picture is dropped, and the rest of the row stays. */
+/** A row's words as both apps draw them: a pass beside a tool call, a picture or a working note is dropped, and the rest of the row stays. */
 export function shownContent(msg: AgentRow): string | undefined {
-  return msg.role === "assistant" && isPassReply(stripSystemTags(msg.content || "")) && !isHiddenStubMessage(msg) ? "" : msg.content;
+  if (msg.role !== "assistant") return msg.content;
+  const text = stripSystemTags(msg.content || "");
+  return isPassReply(text) && !isHiddenStubMessage(msg) ? "" : noteBeforePass(text) ?? msg.content;
 }
 
 // Can this message host branch chips? Only user/assistant blocks render a

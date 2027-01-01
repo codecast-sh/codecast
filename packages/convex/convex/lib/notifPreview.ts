@@ -1,4 +1,4 @@
-import { isInternalNote, isPassReply } from "@codecast/shared/contracts/passReply";
+import { saysNothingToPerson } from "@codecast/shared/contracts/passReply";
 
 export function notifPreview(text: string | undefined | null, max = 200): string | null {
   const cleaned = (text || "").replace(/\s+/g, " ").trim();
@@ -8,5 +8,5 @@ export function notifPreview(text: string | undefined | null, max = 200): string
 
 /** The agent's last message as an alert quotes it. A pass or a working note says nothing to quote. */
 export function agentWordsPreview(lastMsg: { role?: string; content?: string | null } | null | undefined, max?: number): string | null {
-  return lastMsg?.role === "assistant" && !isPassReply(lastMsg.content) && !isInternalNote(lastMsg.content) ? notifPreview(lastMsg.content, max) : null;
+  return lastMsg?.role === "assistant" && !saysNothingToPerson(lastMsg.content) ? notifPreview(lastMsg.content, max) : null;
 }

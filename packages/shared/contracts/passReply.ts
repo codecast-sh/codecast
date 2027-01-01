@@ -26,6 +26,19 @@ export function isInternalNote(content: string | null | undefined): boolean {
   return !!note && !/\[\/?internal\]/i.test(note);
 }
 
+const NOTE_THEN_PASS_RE = /^([\s\S]*\[\/internal\])[`*\s]*\[pass\][`*.\s]*$/i;
+
+/** The working note of a message that holds one and then passes: the turn is passed on, and the note is what the folded line opens to. */
+export function noteBeforePass(content: string | null | undefined): string | null {
+  const note = NOTE_THEN_PASS_RE.exec(content ?? "")?.[1].trim();
+  return note && isInternalNote(note) ? note : null;
+}
+
+/** A message with no words for the person: a pass, a working note, or both. */
+export function saysNothingToPerson(content: string | null | undefined): boolean {
+  return isPassReply(content) || isInternalNote(content) || !!noteBeforePass(content);
+}
+
 /** Text still being written that can only be the start of a pass, so a live reply does not flash it. */
 export function isPassReplyStart(content: string | null | undefined): boolean {
   const text = (content ?? "").trim().replace(/^[`*]+/, "").toLowerCase();

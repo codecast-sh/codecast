@@ -1,6 +1,6 @@
 // The turns an agent passed on (`[pass]`), as the settle check reads them (idleSummary.ts).
 import { isAgentMessage, isQuietWorkerSettle, isScheduledTaskMessage, isSessionMessage, isTaskNotificationMessage, isTeammateMessage, parseScheduledTask } from "@codecast/shared/contracts";
-import { isInternalNote, isPassReply } from "@codecast/shared/contracts/passReply";
+import { saysNothingToPerson } from "@codecast/shared/contracts/passReply";
 import { agentPassRow, passedTurns, toolOutputsOf, type PassRow } from "@codecast/shared/contracts/passTurns";
 import { stripContextTags } from "../userMessagesFilter";
 
@@ -35,7 +35,7 @@ export function readPasses<T extends TailRow>(newestFirst: T[]): { left: T[]; en
     endsInPass = (cut || !!turn.wakes.length) && kinds.slice(turn.pass + 1).every((k) => k.kind === "quiet");
   }
   // A pass beside a tool call or a picture is not words, and a working note is not for the person: the row stands without either.
-  const left = rows.filter((_, i) => !gone.has(i)).map((m) => (m.role === "assistant" && (isPassReply(m.content) || isInternalNote(m.content)) ? { ...m, content: "" } : m));
+  const left = rows.filter((_, i) => !gone.has(i)).map((m) => (m.role === "assistant" && saysNothingToPerson(m.content) ? { ...m, content: "" } : m));
   return { left: left.reverse(), endsInPass };
 }
 
