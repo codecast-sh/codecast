@@ -273,6 +273,7 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       const post = deployPost;
       const d = await apiPost(deps, "/cli/deploys/get", { ref }, { read: true });
       if (!d) { console.error(`No deploy ${ref}`); process.exit(1); }
+      if (d.status === "requested" && d.action) await (await import("./deployAtCommit.js")).warmKeptTrees(root, d.target, d.sha ?? null).catch(() => []);
       // A target's deploy (it names an action) runs the target's commands; a line's, the profile's [line.deploy].
       const { profile, root: profileRoot, why } = await deployProfileFor(d, root);
       if (!profile?.command) {

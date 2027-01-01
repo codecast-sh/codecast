@@ -22,3 +22,21 @@ test("beside an open card only a separate ask goes to its people, and not to one
   // Nor does a verdict that a person is needed: it may only be reading the card.
   expect(await look("u2", "Waiting for Sam", { settle_verdict: "needs_input", settle_ask: { need: "decision", text: "Answer the card" } })).toEqual(["later", []]);
 });
+
+test("a worker's block that asks nothing of the person stays with its lead, until the lead is gone, cannot hear or no longer has it", async () => {
+  const look = async (thread_state: string, lead: Rec = {}, worker: Rec = {}) => {
+    const { ctx, tables } = roleWorld(true);
+    tables.conversations.push({ _id: "lead", user_id: "u1", status: "active", message_count: 9, updated_at: Date.now(), ...lead });
+    Object.assign(tables.conversations[0], { thread_state, thread_state_status: "blocked", is_subagent: true, parent_conversation_id: "lead", spawned_by_conversation_id: "lead", ...worker });
+    tables.devices = [{ _id: "dv1", user_id: "u1", device_id: "off", last_seen: Date.now() - 5 * 86_400_000 }, { _id: "dv2", user_id: "u1", device_id: "on", last_seen: Date.now() }];
+    const { hand_wake_notified_key } = tables.conversations[0];
+    return await performRaiseHeldAsk(ctx as any, { conversation_id: "conv1" as any, episode: hand_wake_notified_key, once: true });
+  };
+  const own = "No tests run: this machine refuses a closed network\nNext: the lead picks another machine";
+  expect(await look(own)).toBe("later");
+  expect(await look(own, { inbox_killed_at: Date.now() })).toBe("raised");
+  expect(await look(own, { owner_device_id: "on" })).toBe("later");
+  expect(await look(own, { owner_device_id: "off" })).toBe("raised");
+  expect(await look(own, {}, { parent_released_at: Date.now() })).toBe("raised");
+  expect(await look("The rebase is stuck\nYou: name an account with room")).toBe("raised");
+});

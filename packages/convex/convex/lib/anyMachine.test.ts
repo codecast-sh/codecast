@@ -102,6 +102,18 @@ describe("a change nobody named a machine for", () => {
     }
   });
 
+  test("goes to a machine set aside only as overloaded when no other can take it, and to any other first", async () => {
+    const busy = box("busy", { reserved_for: "load too high, new runs elsewhere until it is under 40" });
+    const w = await world([busy, box("disk", { reserved_for: "short of disk, new runs elsewhere" })]);
+    expect((await w.run(((await w.start()) as any).run_id)).runner_device).toBe("busy");
+    const two = await world([busy, box("strained", { start_failed_at: Date.now() })]);
+    expect((await two.run(((await two.start()) as any).run_id)).runner_device).toBe("strained");
+    // Its old row says the machine is kept for its records, which the busy note never lifts.
+    const cloud_host = { provider: "aws", instance_id: "i-1", region: "us-west-2" };
+    const kept = await world([{ ...busy, cloud_host }, box("old-row", { cloud_host, reserved_for: "records", last_seen: 1 })]);
+    await expect(kept.start()).rejects.toThrow("no machine can take the change right now");
+  });
+
   test("is refused, making no run, when no machine can take it", async () => {
     const w = await world([box("laptop", { is_remote: false })]);
     await expect(w.start()).rejects.toThrow("no machine can take the change right now");

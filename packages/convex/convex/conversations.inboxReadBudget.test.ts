@@ -3,6 +3,7 @@ import schema from "./schema";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import { _resetChildAuqProbeCacheForTests, buildAskingParents, computeInboxSessions, computeSessionsLiveness, sessionMapsFromManagedRows } from "./conversations";
 import { CHILD_AUQ_PROBE_BUDGET, LIVE_POOL_HYDRATE_BUDGET, sampledReadSizes } from "./lib/livePoolBudget";
+import { managedRowsOf } from "./lib/liveSessions";
 import { INBOX_WINDOW_CAPS, shouldShowInInbox } from "../../shared/contracts/inboxProjection";
 import { AGENT_IDLE_GRACE_MS } from "../../shared/contracts/agentStatus";
 
@@ -552,6 +553,21 @@ describe("what the liveness overlay reads once", () => {
   });
 });
 
+describe("a user's heartbeat rows", () => {
+  test("ranges by age return each row once, in the order one range gives them", async () => {
+    const DAY = 86_400_000;
+    const now = Date.UTC(2027, 0, 1, 15);
+    const today = Date.UTC(2027, 0, 1);
+    // On each edge, either side of it, far past the oldest, and after `now`.
+    const times = [35, 20, 12, 7, 4, 2, 1].flatMap((d) => [today - d * DAY - 0.5, today - d * DAY, today - d * DAY + 0.5]).concat(today - 400 * DAY, now, now + 5_000);
+    const managed_sessions = times.reverse().flatMap((t, i) => [ME, OTHER].map((user_id) => ({ _id: `managed_sessions_${i}_${user_id}`, _creationTime: t, user_id })));
+    const db = makeFakeDb({ managed_sessions }, { indexes: schemaIndexes(schema as any) });
+    const one = await db.query("managed_sessions").withIndex("by_user_id", (q: any) => q.eq("user_id", ME)).collect();
+    expect(one.length).toBe(times.length);
+    expect(await managedRowsOf({ db } as any, ME as any, now)).toEqual(one);
+  });
+});
+
 describe("the sampled read sizes", () => {
   test("a sampled run answers the same as a plain one and logs sizes, never a value", async () => {
     const fixture = light();
@@ -565,11 +581,18 @@ describe("the sampled read sizes", () => {
       sizes.log();
       expect(sampled.sessions).toEqual(plain.sessions);
     } finally { log.mockRestore(); }
-    expect(logged.length).toBe(1);
-    const { reads, conversation_fields_kb } = JSON.parse(logged[0].replace("readSizes ", ""));
+    const marks = logged.filter((l) => l.startsWith("readMark ")).map((l) => JSON.parse(l.replace("readMark ", "")));
+    const every40th = marks.map(([, , answered]) => answered).filter((n) => n % 40 === 0);
+    expect(every40th).toEqual(every40th.map((_, i) => (i + 1) * 40));
+    expect(every40th.length).toBeGreaterThan(0);
+    for (const [, , answered, , rows] of marks) expect(answered % 40 === 0 || rows >= 100).toBe(true);
+    for (const [, started, answered, name] of marks) { expect(started).toBeGreaterThanOrEqual(answered); expect(name).toMatch(/^[a-z_]+\.[a-z_]+$/); }
+    expect(logged.length).toBe(marks.length + 1);
+    const sizesLine = logged[logged.length - 1];
+    const { reads, conversation_fields_kb } = JSON.parse(sizesLine.replace("readSizes ", ""));
     const recent = reads.find(([k]: [string]) => k === "conversations.by_user_plain_updated");
     expect(recent[1]).toBeGreaterThan(0);
     expect(conversation_fields_kb.map(([k]: [string]) => k)).toContain("title");
-    expect(logged[0]).not.toContain("Session 1");
+    expect(logged.join("\n")).not.toContain("Session 1");
   });
 });

@@ -30,7 +30,8 @@ const ROOT = join(import.meta.dir, "..", "..");
  */
 export const SUITES: Array<{ job: string; dir: string; roots: string[]; flags: string[] }> = [
   { job: "test-shared", dir: "packages/shared", roots: ["."], flags: [] },
-  { job: "test-convex", dir: "packages/convex", roots: ["convex", "scripts"], flags: [] },
+  // One at a time these took 4 of the job's 6 minutes (2026-12-31).
+  { job: "test-convex", dir: "packages/convex", roots: ["convex", "scripts"], flags: ["--parallel=4", "--timeout=20000"] },
   // test-cli runs --parallel, a fresh global per file: the boot graph guards
   // count the module registry, which earlier files in one process have filled.
   // --parallel=4 is a runner's four cores, so on CI the same as a bare

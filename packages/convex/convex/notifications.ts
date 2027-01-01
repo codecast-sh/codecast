@@ -8,7 +8,7 @@ import { sessionNotifyLevel } from "./lib/sessionWatch";
 import { focusHolds } from "./lib/priorityFocus";
 export { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn };
 import { ROLE_ANSWER_MS, roleWroteSincePin, routeUpHears, routeUpWaitingSession } from "./lib/roleRouteUp";
-import { agentOwnerFor, agentOwnerHears, asksBesideCards, routeWaitToAgentOwner, waitLeftOwner } from "./lib/agentOwnerWaits";
+import { agentOwnerFor, agentOwnerHears, leadHoldsBlock, asksBesideCards, routeWaitToAgentOwner, waitLeftOwner } from "./lib/agentOwnerWaits";
 import { askingCard, escalateWait, ownersModelOnMemo, rerouteEscalatedWait, standingWait } from "./lib/inboxOwners";
 import { declaredOver, liveProcess, reopened } from "./lib/pinReopened";
 import { sessionOwnerRow } from "./sessionOwners";
@@ -1207,7 +1207,7 @@ export async function performRaiseHeldAsk(ctx: any, args: { conversation_id: Id<
   const blocked = conv.thread_state_status === "blocked";
   const model = await agentOwnerFor(ctx, conv);
   if (model?.agent?.kind !== "role") return "over";
-  const asks = declaredBlocked(conv) || (pinAskStands(conv) && !(await roleWroteSincePin(ctx, model.agent.id, conv))) || (conv.settle_verdict === "needs_input" && !!conv.settle_ask?.need && isSettleVerdictCurrent(conv));
+  const asks = (declaredBlocked(conv) && !(await leadHoldsBlock(ctx, conv))) || (pinAskStands(conv) && !(await roleWroteSincePin(ctx, model.agent.id, conv))) || (conv.settle_verdict === "needs_input" && !!conv.settle_ask?.need && isSettleVerdictCurrent(conv));
   const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
   const raise = asks && !model.reachedPeople && (await asksBesideCards(ctx, conv)) && (await deriveConversationVerdict(ctx, conv, session, Date.now())).state === "needs_input";
   if (raise) {

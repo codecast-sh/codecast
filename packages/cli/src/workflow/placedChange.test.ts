@@ -62,6 +62,9 @@ describe("a default machine that cannot take the run", () => {
     expect(standInDevice(devices, runs, REPO)?.device_id).toBe("free");
     expect(standInDevice(devices.filter((d) => d.device_id !== "free"), runs, REPO)?.device_id).toBe("busy");
     expect(standInDevice([devices[0], devices[3]], runs, REPO)).toBeNull();
+    const loaded = box("free", { reserved_for: "load too high, new runs elsewhere until it is under 40" });
+    expect(standInDevice([loaded, box("busy")], runs, REPO)?.device_id).toBe("busy");
+    expect(standInDevice([loaded, devices[0], devices[5]], runs, REPO)?.device_id).toBe("free");
   });
 
   test("a machine with usage left stands in before a freer one without, and a run leaves a spent machine only for one with room", () => {
@@ -476,6 +479,19 @@ describe("a run nobody named a machine for", () => {
   test("runs here when none can, or the server cannot say", async () => {
     expect((await place(undefined, undefined, false, { refusal: "no machine" })).to).toBeNull();
     expect((await place(undefined, undefined, false, new Error("down"))).to).toBeNull();
+  });
+
+  test("goes to codecast's pick when the default machine cannot take it, and to a stand-in when codecast finds none", async () => {
+    const box = (id: string, o: Partial<RunDevice> = {}): RunDevice => ({ device_id: id, online: true, git_plane: [{ root: `/home/${id}/codecast`, origin: ORIGIN }], ...o });
+    const go = (kept: string | undefined, explicit: string | undefined, answer: unknown) => {
+      const row = box("kept", { reserved_for: kept });
+      return runDeviceFor(explicit, { device: "kept" }, repo(), false, async () => [{ status: "completed", runner_device: "other", project_path: "/home/other/codecast" }], async () => answer,
+        async () => ({ device_id: "kept", name: "Kept", online: true, knows_changes: true, row, devices: [row, box("other")] }));
+    };
+    expect(await go("records", undefined, { project_path: "/src/x" })).toMatchObject({ device_id: "any" });
+    expect(await go("records", undefined, { refusal: "no machine" })).toMatchObject({ device_id: "other" });
+    expect(await go(undefined, undefined, { project_path: "/src/x" })).toMatchObject({ device_id: "kept" });
+    expect(await go("records", "kept", { project_path: "/src/x" })).toMatchObject({ device_id: "kept" });
   });
 
   test("stays here, unasked, when told to: in the foreground, by --device or by the setting", async () => {

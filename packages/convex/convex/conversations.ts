@@ -176,7 +176,7 @@ import { READ_PAGE_SIZE, READ_STEP_BYTES, comparePosition, isCompactionRow, earl
 import { addEvidence, emptyEvidence, parseSearchTerms as parseFindTerms, parseSessionQuery, relevanceTier, snippetAround, stripWrapperTags, type SessionQuery } from "@codecast/shared/search";
 import { narrowByOperators, type OperatorCandidate, type OperatorScope } from "./sessionQuerySearch";
 import { requireUser } from "./lib/auth";
-import { isDaemonManagedRow, liveConversationIdSet } from "./lib/liveSessions";
+import { isDaemonManagedRow, liveConversationIdSet, managedRowsOf } from "./lib/liveSessions";
 import { isDeletedSession } from "./lib/deletedSessions";
 import { conversationMovedAwayFrom } from "./lib/movedSessions";
 import { touchDaemonLastSeen } from "./lib/daemonLiveness";
@@ -8369,11 +8369,7 @@ async function buildUserSessionMaps(
   userId: Id<"users">,
   now: number,
 ): Promise<InboxSessionMaps> {
-  const managedSessions = await ctx.db
-    .query("managed_sessions")
-    .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
-    .collect();
-  return sessionMapsFromManagedRows(managedSessions, now);
+  return sessionMapsFromManagedRows(await managedRowsOf(ctx, userId, now), now);
 }
 
 // Liveness maps for a NAMED set of conversations, for a caller that asked for

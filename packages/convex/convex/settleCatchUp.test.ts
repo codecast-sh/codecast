@@ -155,3 +155,25 @@ test("an ask is carried over until the person writes or the agent pins done, and
   expect(ask({ thread_state_status: "done", thread_state_at: 4 })).toBe("Approve the wording");
   expect(ask({ thread_state_status: "dormant", thread_state_at: 11 })).toBe("Approve the wording");
 });
+
+test("a wake stamped under an older rule is stamped again, so the ask it hid surfaces", async () => {
+  const t = convexTest(schema, allModules);
+  const now = Date.now();
+  const at = now - 24 * HOUR - 60_000;
+  const ids = await t.run(async (ctx) => {
+    const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
+    const add = async (name: string, status: string) => {
+      const session = await ctx.db.insert("conversations", { user_id, agent_type: "claude_code", session_id: name, started_at: at, updated_at: at, message_count: 3, is_private: true, status: "active", persistent: true, parked_wake_kind: "priority", settle_verdict: "needs_input", settle_verdict_at: at + 1, settle_verdict_wording: SETTLE_WORDING } as any);
+      const priority_id = await ctx.db.insert("priorities", { user_id, title: name, status, rank: 1, session_id: session, created_at: at, updated_at: at } as any);
+      await ctx.db.patch(session, { priority_id } as any);
+      await ctx.db.patch(session, { parked_wake_kind: "priority" } as any);
+      return session;
+    };
+    return { quiet: await add("quiet", "quiet"), setAside: await add("set aside", "set_aside") };
+  });
+  await t.mutation(internal.settleCatchUp.run, { now });
+  const kind = (id: any) => t.run(async (ctx) => ((await ctx.db.get(id)) as any).parked_wake_kind);
+  expect(await kind(ids.quiet)).toBe("priority_rest");
+  // The person put this one away themselves.
+  expect(await kind(ids.setAside)).toBe("priority");
+});

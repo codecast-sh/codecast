@@ -9,7 +9,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as fetches from "./gitFetch";
-import { hasCommit, stepCheckout } from "./deployAtCommit";
+import { hasCommit, stepCheckout, warmKeptTrees } from "./deployAtCommit";
 import { deployProfileFor, runDeployStep } from "./lineDeploy";
 import { stopSteps } from "./workflow/mergeScratch";
 import { pollUntil } from "./test-helpers/pollUntil";
@@ -130,6 +130,14 @@ describe("where a deploy step runs", () => {
     expect((await send(checkout, lock)).code).toBe(0);
     expect(setUpAt()).toBe(lock);
     expect(leftOver(checkout)).toEqual({ branches: "", worktrees: 2 });
+  }, T);
+
+  test("a deploy's start reads the target's kept tree ahead of its steps, only when the checkout lacks the commit", async () => {
+    expect(await warmKeptTrees(checkout, "cli", landed)).toEqual([kept()]);
+    // A commit the checkout has not fetched yet is one its HEAD lacks.
+    expect(await warmKeptTrees(checkout, "cli", "e".repeat(40))).toEqual([kept()]);
+    expect(await warmKeptTrees(checkout, "cli", old)).toEqual([]);
+    expect(await warmKeptTrees(checkout, "web", landed)).toEqual([]);
   }, T);
 
   test("each step copies the checkout's env files again, and a manifest that sets up differently makes the tree again", async () => {

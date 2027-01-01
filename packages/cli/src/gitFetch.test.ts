@@ -251,6 +251,20 @@ describe.skipIf(process.platform === "win32")("a fetch whose connection died wit
     expect(await hung).toMatchObject({ ok: false, timedOut: true, received: false, stderr: expect.stringContaining("origin sent nothing") });
   });
 
+  test("is told from a git that reads the repository's refs for longer than that before it downloads", async () => {
+    const r = behind();
+    r.release();
+    const real = git(r.clone, "config", "core.sshCommand"), ssh = path.join(dir, "reads");
+    fs.writeFileSync(ssh, `#!/bin/bash
+(exec -a "git reads-refs" perl -e 'open F, "/dev/zero"; sysread F, $b, 65536 while 1') &
+sleep 7; kill $!
+exec ${real} "$@"
+`, { mode: 0o755 });
+    git(r.clone, "config", "core.sshCommand", ssh);
+    expect(await fetchRemote(r.clone, ["origin", "--quiet"], { idleMs: 2_000 })).toMatchObject({ ok: true });
+    expect(r.upToDate()).toBe(true);
+  });
+
   test("settings for one fetch are part of what a joining caller must ask, and write nothing", async () => {
     const r = behind();
     const calls = dies(r, "before any data", 0); // every call reaches origin, and is counted

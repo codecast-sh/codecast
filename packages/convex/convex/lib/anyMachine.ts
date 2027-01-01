@@ -3,7 +3,7 @@
 // same transaction, so the session hears of a machine's fault only when no machine could start the change. On
 // 2026-12-29 four changes stopped on a full disk, a kept folder and a branch held elsewhere, each on the machine that
 // happened to start them, while others stood free.
-import { flowRepositoryOf, isReservedMachine } from "@codecast/shared/contracts";
+import { flowRepositoryOf, isBusyReservation, isReservedMachine, machineHoldRow } from "@codecast/shared/contracts";
 import { CHANGE_MIN_CLI } from "@codecast/shared/contracts/codeChange";
 import { compareVersions } from "@codecast/shared/contracts/orgTemplateManifest";
 import { outOfUsage } from "./deviceUsage";
@@ -48,7 +48,7 @@ export async function bindStart(ctx: Ctx, run: any, device: string | undefined, 
 export const onlyStarted = (run: { node_statuses?: ReadonlyArray<Station> | null }) => (run.node_statuses ?? []).every((n) => n.node_id === "start" || n.status === "pending");
 
 /** How little a machine should be chosen: no usage left (a run there waits hours, where a failed start moves on at once),
- *  a start it failed lately, then strain, then the runs it already carries. */
+ *  set aside as overloaded, a start it failed lately, then strain, then the runs it already carries. */
 async function reluctance(ctx: Ctx, device: any, now: number): Promise<number[]> {
   const runs = (status: string) => ctx.db.query("workflow_runs").withIndex("by_runner_device_status", (q: any) => q.eq("runner_device", device.device_id).eq("status", status));
   const [running, pending, failed, reading] = await Promise.all([
@@ -58,12 +58,13 @@ async function reluctance(ctx: Ctx, device: any, now: number): Promise<number[]>
   const failedStart = now - (device.start_failed_at ?? 0) < FAILED_START_MS || failed.some((r: any) => r.placed_change && now - r.updated_at < FAILED_START_MS && onlyStarted(r));
   const s = reading && now - reading.received_at < READING_MS ? reading.snapshot.sample : null;
   const strained = !!s && (s.pressure === "critical" || s.load1 >= 2 * Math.max(1, s.logicalCpus));
-  return [outOfUsage(device, now) ? 1 : 0, failedStart ? 1 : 0, strained ? 1 : 0, running.length + pending.length];
+  return [outOfUsage(device, now) ? 1 : 0, isBusyReservation(device) ? 1 : 0, failedStart ? 1 : 0, strained ? 1 : 0, running.length + pending.length];
 }
 
 /**
  * The person's cloud machine best placed to carry a change now, or why there is none. Their own computers are never
- * chosen, nor a machine set aside for something else: those stay the choice of whoever names them.
+ * chosen, nor a machine set aside for something else: those stay the choice of whoever names them. One set aside only as
+ * overloaded comes after every other with usage left.
  */
 export async function placeAnywhere(ctx: Ctx, userId: unknown, o: Ask): Promise<DevicePlace> {
   const none = { refusal: "no machine can take the change right now" };
@@ -71,7 +72,7 @@ export async function placeAnywhere(ctx: Ctx, userId: unknown, o: Ask): Promise<
   const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   const fit: Array<{ place: Extract<DevicePlace, { device: string }>; rank: number[] }> = [];
   for (const d of devices) {
-    if (!d.is_remote || isReservedMachine(d, devices) || d.line_hold || o.tried?.includes(d.device_id) || missingAgentOn(d, o.needs, o.now) || takesNoRounds(d, o.needs) || cannotPush(d, o.needs, o.origin)) continue;
+    if (!d.is_remote || (isReservedMachine(d, devices) && !isBusyReservation(machineHoldRow(d, devices))) || d.line_hold || o.tried?.includes(d.device_id) || missingAgentOn(d, o.needs, o.now) || takesNoRounds(d, o.needs) || cannotPush(d, o.needs, o.origin)) continue;
     const place = placeRunOnDevice({ devices, target: d.device_id, origin: o.origin, now: o.now });
     if ("refusal" in place || compareVersions(d.cli_version || d.version, ANY_MACHINE_MIN_CLI) < 0 || (o.change && compareVersions(d.cli_version || "0.0.0", CHANGE_MIN_CLI) < 0)) continue;
     fit.push({ place, rank: await reluctance(ctx, d, o.now) });
