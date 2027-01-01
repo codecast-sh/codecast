@@ -7,7 +7,7 @@ import { allModules } from "./testModules.testkit";
 const S0 = 1_000_000;
 
 /** Theo's session in a team, naming sd-2 to sd-5 of another session, and what the check is told of them. */
-async function told(opts: { asker?: Record<string, unknown>; other?: Record<string, unknown>; card?: Record<string, unknown>; coOwner?: boolean; holder?: "theo"; otherTeam?: boolean } = {}) {
+async function told(opts: { asker?: Record<string, unknown>; other?: Record<string, unknown>; card?: Record<string, unknown>; coOwner?: boolean; starter?: "mara" | "lena"; holder?: "theo"; otherTeam?: boolean } = {}) {
   const t = convexTest(schema, allModules);
   const conversation_id = await t.run(async (ctx) => {
     const add = (table: string, row: Record<string, unknown>) => ctx.db.insert(table as any, row as any);
@@ -18,7 +18,7 @@ async function told(opts: { asker?: Record<string, unknown>; other?: Record<stri
     const elsewhere = await add("teams", { name: "Elsewhere", created_at: S0, invite_code: "y" });
     for (const user_id of [theo, mara]) for (const team of [team_id, elsewhere]) await add("team_memberships", { user_id, team_id: team, role: "member", joined_at: S0, visibility: "full" });
     const conv = (name: string, extra: Record<string, unknown> = {}) => add("conversations", { user_id: theo, team_id, agent_type: "claude_code", session_id: name, started_at: S0, updated_at: S0, message_count: 1, is_private: false, team_visibility: "full", status: "active", ...extra });
-    const id = await conv("asker", { thread_state: "Waits on sd-2 and sd-3", thread_state_status: "dormant", thread_state_at: S0, ...opts.asker });
+    const id = await conv("asker", { thread_state: "Waits on sd-2 and sd-3", thread_state_status: "dormant", thread_state_at: S0, ...(opts.starter ? { author_user_id: { mara, lena }[opts.starter] } : {}), ...opts.asker });
     const other = await conv("other", { ...(opts.otherTeam ? { team_id: elsewhere } : {}), ...opts.other });
     if (opts.coOwner) for (const user_id of [theo, lena]) await add("session_owners", { conversation_id: id, user_id, added_at: S0, added_by: theo });
     const card = (short_id: string, extra: Record<string, unknown>) => add("session_decisions", { conversation_id: other, session_id: "other", user_id: theo, asked_user_ids: [mara], team_id, short_id, question: "q", options: [], blocking: true, status: "pending", created_at: S0, holder: { kind: "user", id: mara }, ...extra });
@@ -56,6 +56,11 @@ test("a session with a link is told that another session's card waits for a coll
   expect(await told({ asker })).toEqual(["sd-1 Mara", "sd-2 a colleague"]);
   // Nothing at all when the holder is one of its people, or when its team or an owner may not read the card.
   expect(await told({ asker, holder: "theo" })).toEqual(["sd-1 Mara"]);
+  // Mara started the session Theo's account runs, so she is the one it belongs to: her card is no colleague's.
+  expect(await told({ asker, starter: "mara" })).toEqual(["sd-1 Mara"]);
+  expect(await told({ asker, starter: "mara", holder: "theo" })).toEqual(["sd-1 Mara", "sd-2 a colleague"]);
+  // A starter from outside the team reads this session, not the other one.
+  expect(await told({ asker, starter: "lena" })).toEqual(["sd-1 Mara"]);
   expect(await told({ asker, other: { is_private: true, team_visibility: "private" } })).toEqual(["sd-1 Mara"]);
   expect(await told({ asker, coOwner: true })).toEqual(["sd-1 Mara"]);
   expect(await told({ asker, card: { priority_card: { kind: "x" } } })).toEqual(["sd-1 Mara"]);
