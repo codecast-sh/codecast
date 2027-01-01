@@ -32,7 +32,7 @@ import { readGate } from "./lib/secretReadGate";
 import { dropAccessAsks, fileAccessAsk } from "./lib/secretAccessAsks";
 import { bumpRedaction, recordSecretEvent, redactionCounter, refreshApprovalDecision } from "./lib/secretApprovals";
 import { renewalOf } from "./lib/secretRenewal";
-import { countUses, dropUses, USE_KINDS, usesOf } from "./lib/secretUses";
+import { dropUses, tallyReads as countReads, usesOf } from "./lib/secretUses";
 import { notifyAsked } from "./lib/secretAskNotice";
 import { mergeLogin, valueFieldValidators } from "./lib/secretFields";
 import { decryptSecret, digestText, encryptSecret, otherDigestsOf, sealRowOf, secretDigestOf } from "./lib/secretCrypto";
@@ -1297,35 +1297,10 @@ export const recordReads = internalMutation({
   },
 });
 
-/**
- * Reads are counted in one pass every few minutes (crons.ts), and never on the
- * secret's own row, which every read of it loads: counting there, inside the
- * read or after it, failed other reads of a busy secret on write conflicts.
- * The read's event is the record; the pass folds the events since each
- * secret's last count into secret_uses (lib/secretUses.ts). The counts ride
- * `list`, which every open window holds live: counted ten seconds after each
- * read, they re-sent the whole list about once a second (2027-01-01: 12,207
- * counts and 10,364 runs of `list` in an hour, 626 kB each).
- *
- * It reads back over several passes, so a missed one is made up, and stops
- * short of now: by then every read that started before the cutoff has
- * committed, so nothing is counted twice or skipped.
- */
-const USE_TALLY_WINDOW_MS = 15 * 60_000;
-const USE_TALLY_SETTLE_MS = 10_000;
-
+/** The cron's pass over new reads (lib/secretUses.ts). */
 export const tallyReads = internalMutation({
-  args: { through: v.optional(v.number()) },
-  handler: async (ctx, args) => {
-    const through = args.through ?? Date.now() - USE_TALLY_SETTLE_MS;
-    const events = await ctx.db.query("secret_events").withIndex("by_creation_time", (q) => q.gt("_creationTime", through - USE_TALLY_WINDOW_MS).lte("_creationTime", through)).collect();
-    const ids = [...new Set(events.flatMap((e) => (e.secret_id && USE_KINDS.has(e.kind) ? [e.secret_id] : [])))];
-    const counted = await Promise.all(ids.map(async (id) => {
-      const row = await ctx.db.get(id);
-      return row ? countUses(ctx, row, through) : 0;
-    }));
-    return counted.reduce((sum, n) => sum + n, 0);
-  },
+  args: { through: v.optional(v.number()), page: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<number> => countReads(ctx, args),
 });
 
 /** What a read scheduled before tallyReads; the few still waiting when it deploys find this. Delete after that deploy. */
