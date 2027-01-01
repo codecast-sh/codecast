@@ -364,10 +364,12 @@ const gone = (err: unknown) => ["ENOENT", "ESRCH"].includes(code(err) ?? "");
 
 export interface HiddenProcess { name: string; parent: string; uid: number | null; /** /proc/<pid>/cgroup, or null where it cannot be read. */ cgroup: string | null; /** What started it and what it started, where that can be read. */ kin?: { parent: string; parentUid: number | null; children: number } }
 
+const WAITERS = new Set(["sudo", "systemd-run", "unshare", "nsenter"]);
 /**
- * A `sudo` of this user that waits for the command it started, and a `systemd-run` under one that waits for its service:
- * tests in a closed network run that way for hours, and one such pair or another kept every copy on Codecast Worker 7
- * for days (ct-123397). Both only wait, with the folder and the output they were started with, and a file that output
+ * A `sudo` of this user that waits for the command it started, a `systemd-run` under one that waits for its service, and
+ * root's `unshare` or `nsenter` that waits for the program it put in a namespace (either becomes that program itself
+ * unless it has to wait): tests in a closed network run that way for hours, and one or another of these kept every copy on
+ * Codecast Worker 7 for days (ct-123397). They only wait, with the folder and the output they were started with, and a file that output
  * goes to is judged with the copy's other files. What does the work is the command or the service, which is looked at
  * like any other process: one that is hidden too, a root shell for one, keeps the copy by its own name. A sudo whose
  * command is not among the processes looked at may be about to start it, and keeps the copy. In a terminal of its own
@@ -375,6 +377,7 @@ export interface HiddenProcess { name: string; parent: string; uid: number | nul
  */
 function onlyWaits(p: HiddenProcess, me: number): boolean {
   if (p.name === "sudo") return p.uid === me && !!p.kin?.children;
+  if (p.name === "unshare" || p.name === "nsenter") return p.uid === 0 && !!p.kin?.children;
   return p.name === "systemd-run" && p.uid === 0 && p.kin?.parent === "sudo" && p.kin.parentUid === me && !p.kin.children;
 }
 
@@ -413,7 +416,8 @@ function requireNothingOpen(tree: string, passOver: (p: HiddenProcess) => boolea
     parentUid: uidOf(open(`/proc/${parent}/status`)),
     children: pids.map((d) => open(`/proc/${d}/stat`)).filter((stat) => stat && parentOf(stat) === pid).length,
   });
-  for (const pid of pids) {
+  /** Why this process keeps the copy for now, or undefined. */
+  const hides = (pid: string): string | undefined => {
     const at = `/proc/${pid}`;
     let hidden = false;
     const read = <T>(what: () => T): T | null => {
@@ -425,19 +429,29 @@ function requireNothingOpen(tree: string, passOver: (p: HiddenProcess) => boolea
     };
     const links = ["cwd", "root", "exe", ...(read(() => fs.readdirSync(`${at}/fd`)) ?? []).map((fd) => `fd/${fd}`)];
     if (links.some((l) => inside(read(() => fs.readlinkSync(`${at}/${l}`)) ?? "")) || read(() => fs.readFileSync(`${at}/maps`, "utf-8"))?.includes(`${tree}/`)) stays("a process has it open", "else");
-    if (!hidden) continue;
+    if (!hidden) return;
     // Everybody may read this file: "pid (name) state parent ...". Kernel threads are children of process 2.
     const stat = read(() => fs.readFileSync(`${at}/stat`, "utf-8"));
-    if (stat === null) { if (fs.existsSync(at)) stays(`process ${pid} cannot be read`, "process"); continue; }
+    if (stat === null) return fs.existsSync(at) ? `process ${pid} cannot be read` : undefined;
     const [state, parent, ...more] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
     // One that ended and waits for its parent hides its files as well, and has none. The count is of its threads, which
     // can outlive the first one.
-    if (state === "Z" && Number(more[15]) <= 1) continue;
+    if (state === "Z" && Number(more[15]) <= 1) return;
     const name = nameOf(stat);
     const uid = uidOf(read(() => fs.readFileSync(`${at}/status`, "utf-8")));
-    const p = { name, parent, uid, cgroup: read(() => fs.readFileSync(`${at}/cgroup`, "utf-8")), ...(name === "sudo" || name === "systemd-run" ? { kin: kinOf(pid, parent) } : {}) };
+    const p = { name, parent, uid, cgroup: read(() => fs.readFileSync(`${at}/cgroup`, "utf-8")), ...(WAITERS.has(name) ? { kin: kinOf(pid, parent) } : {}) };
     // One that ended while it was read has nothing open.
-    if (!passOver(p) && fs.existsSync(at)) stays(`process ${pid} (${name.replace(/[^\x20-\x7e]/g, "?")}) cannot be read and is not on the list of system services`, "process");
+    if (!passOver(p) && fs.existsSync(at)) return `process ${pid} (${name.replace(/[^\x20-\x7e]/g, "?")}) cannot be read and is not on the list of system services`;
+  };
+  for (const pid of pids) {
+    // A program that is just starting or ending can hide its files for a moment. On a busy machine every other look met
+    // one (Jan 1, ct-123397), so it is looked at again, in full, before it keeps the copy.
+    let why = hides(pid);
+    for (let n = 0; why && n < 5; n++) {
+      Bun.sleepSync(200);
+      why = hides(pid);
+    }
+    if (why) stays(why, "process");
   }
   // A machine can hide other users' processes altogether; then the first one is missing, and what was seen is not all.
   if (!pids.includes(String(process.pid)) || !pids.includes("1")) stays("the processes of this machine cannot be read");

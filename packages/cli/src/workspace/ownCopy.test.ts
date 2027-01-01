@@ -605,13 +605,15 @@ describe.skipIf(process.platform !== "linux")("a process keeps the copy", () => 
 const maySudo = process.platform === "linux" && fs.existsSync("/proc/1") && process.getuid?.() !== 0 && spawnSync("sudo", ["-n", "true"]).status === 0;
 describe.skipIf(!maySudo)("a sudo that runs beside the copy", () => {
   // Only what this test starts is judged by the rule; what else the machine hides is passed over.
-  const own = (h: { name: string; parent: string }) => h.name === "own-copy-waits" || (h.name === "sudo" && h.parent === String(process.pid));
+  const sudos = new Set<string>();
+  const own = (h: { name: string; parent: string }) => h.name === "own-copy-waits" || h.name === "unshare" && sudos.has(h.parent) || (h.name === "sudo" && h.parent === String(process.pid));
   const beside = async (c: Copy, ...words: string[]) => {
     const p = spawn("sudo", ["-n", ...words], { cwd: "/", stdio: "ignore" });
     const ended = new Promise((done) => p.once("exit", done));
     try {
       await pollUntil(() => spawnSync("pgrep", ["-P", String(p.pid)]).status === 0, "sudo to start its command");
       await Bun.sleep(300);
+      sudos.add(String(p.pid));
       return await removeOwnCopy(c.record, "run-1", [LISTED], { machine: () => LISTED, reservedFor: () => null, passOver: (h) => !own(h) || mayPassOver(h, process.getuid!()) });
     } finally { spawnSync("sudo", ["-n", "pkill", "-P", String(p.pid)]); await ended; }
   };
@@ -623,7 +625,10 @@ describe.skipIf(!maySudo)("a sudo that runs beside the copy", () => {
     fs.chmodSync(waits, 0o755);
     expect(await beside(c, waits, "61")).toMatchObject({ removed: false, why: expect.stringContaining("(own-copy-waits) cannot be read"), again: "process" });
     expect(await beside(c, ...me, "env", "-C", c.tree, waits, "62")).toMatchObject({ removed: false, why: "a process has it open" });
-    expect(await beside(c, ...me, waits, "63")).toMatchObject({ removed: true });
+    // A root unshare that waits is passed over as well, and what it waits for is looked at.
+    const closed = ["unshare", "--net", "--fork"];
+    expect(await beside(c, ...closed, waits, "64")).toMatchObject({ removed: false, why: expect.stringContaining("(own-copy-waits) cannot be read") });
+    expect(await beside(c, ...closed, ...me, waits, "65")).toMatchObject({ removed: true });
   });
 });
 
@@ -671,10 +676,17 @@ describe("a process whose open files are hidden", () => {
       expect(pass({ ...p, kin: undefined })).toBe(false);
     }
     // The command itself, when it is hidden as well.
-    for (const name of ["bash", "unshare", "nsenter", "setsid", "bun", "git"]) expect(pass({ ...waits, name })).toBe(false);
+    for (const name of ["bash", "setsid", "bun", "git"]) expect(pass({ ...waits, name })).toBe(false);
     expect(pass({ ...waits, kin: { ...waits.kin, parent: "bash" } })).toBe(false);
     for (const parentUid of [0, 1001, null]) expect(pass({ ...waits, kin: { ...waits.kin, parentUid } })).toBe(false);
     expect(pass({ ...waits, kin: { ...waits.kin, children: 1 } })).toBe(false);
+    // Root's, in a service of its own, with the test it put in a closed network under it.
+    for (const name of ["unshare", "nsenter"]) {
+      const closes = { name, parent: "1", uid: 0 as number | null, cgroup: "0::/system.slice/fence-1.service\n", kin: { parent: "systemd", parentUid: 0, children: 1 } };
+      expect(pass(closes)).toBe(true);
+      expect(pass({ ...closes, kin: { ...closes.kin, children: 0 } })).toBe(false);
+      for (const uid of [1000, 1001, null]) expect(pass({ ...closes, uid })).toBe(false);
+    }
   });
   // The list itself, against what a line machine hid from its user on Dec 28 with two people logged in (jx77maa's reading).
   test("on a line machine nothing that runs by itself keeps the copy", async () => {
