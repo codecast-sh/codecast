@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, jest, mock } from "bun:tes
 // connection is down, a wait with no connection says what it waits for, and a wait the server could no longer accept ends.
 const said: string[] = [];
 mock.module("sonner", () => ({ toast: Object.assign((m: string) => { said.push(m); }, { error: () => {}, success: () => {} }) }));
-const { DELETE_NOW_GIVE_UP_MS, DELETE_NOW_SLOW_MS, setDeleteNowRefusalReporter, settleDeleteNowAnswer, settledDeleteNow, stampOf, serverTimeNow } = await import("../temporaryDelete");
+const { DELETE_NOW_GIVE_UP_MS, DELETE_NOW_SLOW_MS, setDeleteNowRefusalReporter, isGoingAway, releaseGoingAway, settleDeleteNowAnswer, settledDeleteNow, stampOf, serverTimeNow } = await import("../temporaryDelete");
 
 const ID = "k57temporarywait000000000000000000";
 const NO_ANSWER = "No answer yet. The session is deleted only if the request got through";
@@ -56,6 +56,22 @@ describe("a Delete now that waits", () => {
     expect(await p).toEqual({ ok: { status: "expired", rev: 2 } });
     expect(settledWith).toEqual([]);
   });
+
+  for (const [between, release] of [["", () => {}], [", with every hold released in between", releaseGoingAway]] as const) {
+    it(`a session deleted again within three seconds is going for three seconds from the second answer${between}`, async () => {
+      releaseGoingAway();
+      const press = () => settledDeleteNow(storeOf(async () => ({ status: "expired" })), ID);
+      await press();
+      jest.advanceTimersByTime(2_000);
+      release();
+      await press();
+      // The first hold would have ended here.
+      jest.advanceTimersByTime(2_000);
+      expect(isGoingAway(ID)).toBe(true);
+      jest.advanceTimersByTime(1_000);
+      expect(isGoingAway(ID)).toBe(false);
+    });
+  }
 
   it("the answer that comes after the press gave up is told on its own, once per answer", async () => {
     const told: string[] = [];
