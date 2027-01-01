@@ -292,16 +292,21 @@ export function triggerOwnsRun(task: Pick<Doc<"agent_tasks">, "parked_run_sessio
  * was made. A machine keeps such a continue in its room queue up to six hours (cli switchContinues), so the trigger does not
  * wait for it: it takes the run, and the late send is refused where it arrives, asked as each one does and obeyed by every
  * installed cast. The machine takes the refusal as it takes refusesResume's and drops the entry. A switch made after the claim
- * (the resumed run met a second limit) goes through, and so does every other kind of continue.
+ * (the resumed run met a second limit) goes through, and so does every other kind of continue. The same for a run the trigger
+ * gave up (an edit, a claim that started anew), also once that firing is over: the trigger's own list says when (let_go_runs).
  */
 export async function refusesTakenSwitchContinue(ctx: DbCtx, conv: Pick<Doc<"conversations">, "_id" | "session_id" | "agent_task_id">, clientId: string | null | undefined): Promise<boolean> {
   const [, commandRef, conversationRef] = clientId?.match(SWITCH_CONTINUE_ID_RE) ?? [];
   const pressed = !!clientId?.startsWith("acct-revive-"); // a person's press on the web paints its own id, which the switch's args carry back (client_ids)
   if (!conv.agent_task_id || !(pressed || (commandRef && conversationRef === String(conv._id)))) return false;
   const task = await ctx.db.get(conv.agent_task_id);
-  if (task?.status !== "running" || task.firing_claimed_at === undefined || !triggerOwnsRun(task, conv)) return false;
+  if (!task) return false;
+  const gaveUp = task.let_go_runs?.find((r: { uuid: string; at: number; replaced?: boolean }) => r.replaced && r.uuid === conv.session_id)?.at;
+  const took = task.status === "running" && triggerOwnsRun(task, conv) ? task.firing_claimed_at : undefined;
+  if (gaveUp === undefined && took === undefined) return false;
+  const takenAt = Math.max(gaveUp ?? 0, took ?? 0);
   if (pressed) { // the press is the switch command that names the id: made before the trigger took the run, or after (which goes through)
-    const asked = (c: any) => c.command === "switch_account" && c.created_at <= task.firing_claimed_at! && c.args?.includes(clientId) && JSON.parse(c.args).client_ids?.[String(conv._id)] === clientId;
+    const asked = (c: any) => c.command === "switch_account" && c.created_at <= takenAt && c.args?.includes(clientId) && JSON.parse(c.args).client_ids?.[String(conv._id)] === clientId;
     const [waiting, ran] = await Promise.all([
       ctx.db.query("daemon_commands").withIndex("by_user_pending", (q: any) => q.eq("user_id", task.user_id).eq("executed_at", undefined)).order("desc").take(200),
       ctx.db.query("daemon_commands").withIndex("by_user_pending", (q: any) => q.eq("user_id", task.user_id).gt("executed_at", Date.now() - RESUME_MARK_MAX_AGE_MS)).order("desc").take(200),
@@ -310,7 +315,7 @@ export async function refusesTakenSwitchContinue(ctx: DbCtx, conv: Pick<Doc<"con
   }
   const commandId = ctx.db.normalizeId("daemon_commands", commandRef);
   const command = commandId ? await ctx.db.get(commandId) : null;
-  return !!command && command.created_at <= task.firing_claimed_at;
+  return !!command && command.created_at <= takenAt;
 }
 
 /**
