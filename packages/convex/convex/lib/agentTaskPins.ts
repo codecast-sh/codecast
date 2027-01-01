@@ -6,7 +6,7 @@ import { isHostedAgentType } from "@codecast/shared/contracts";
 import { OLD_DAEMON_PIN_ERROR, PIN_NEVER_FALLS_BACK, TRIGGER_PROFILE_FIELDS, definitionGoneReason, isPinFailure, type TriggerAgentChoice, type TriggerDefinitionLimits, type TriggerPins, runSummaryForOthers, triggerAgentRefusal, triggerClientOf, triggerHasNewProfile, triggerHasPin, triggerNeedsNewDaemon, triggerProfileFieldOf, triggerRefusalOf, triggerRunsInSession } from "@codecast/shared/contracts/triggerAgent";
 import type { Doc, Id } from "../_generated/dataModel";
 import { heldKeysFor, workspaceKey } from "./access";
-import { type TaskCtx, parkedRunKept, patchTask, rewriterOf } from "./agentTaskRows";
+import { type TaskCtx, patchTask, rewriterOf } from "./agentTaskRows";
 
 /** Throws the reason this agent, mode and pin cannot run. A hosted routine's agent is not a local client, and a row
  *  that sets none of them has nothing to check. */
@@ -119,6 +119,27 @@ export async function definitionOf(ctx: { db: any }, userId: Id<"users">, name: 
 /** The `agent` of the definition `name`, or undefined when it names none or does not exist. */
 export async function definitionClientOf(ctx: { db: any }, userId: Id<"users">, name: string): Promise<string | undefined> {
   return (await definitionOf(ctx, userId, name))?.agent;
+}
+
+/** Whether a run parked at a limit is still the one the trigger starts, and what its claim then carries (undefined: not
+ *  the same run, start fresh on the trigger's settings as they are now). `cc_pin_fixed` on the run's conversation says
+ *  whose pin it holds: true is the trigger's, kept only while it equals the trigger's pin now, and undefined is a run
+ *  that never had one. false is a person's: they moved the run off the pin (a switch, a profile pick), so it resumes
+ *  on the account and profile its own conversation holds, which the returned override puts on the claim in place of the
+ *  trigger's. A client that is not claude never resumes. A run whose conversation has not synced yet is the trigger's own. */
+async function parkedRunKept(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">, "user_id" | "parked_run_session_uuid" | "cc_account" | "claude_profile">, client: string | null): Promise<Record<string, unknown> | undefined> {
+  const uuid = task.parked_run_session_uuid;
+  if (!uuid || (client !== "claude" && client !== null)) return undefined;
+  const conv = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", uuid)).filter((q: any) => q.eq(q.field("user_id"), task.user_id)).first();
+  if (!conv) return {};
+  // A run holds an account or a profile, never both (the daemon refuses a claim that carries both). A profile on the
+  // conversation wins: it is what a person's pick left there, and an account beside it is only a restart's own pin.
+  const own = conv.claude_profile ? { cc_account: undefined, claude_profile: conv.claude_profile as string } : { cc_account: conv.cc_account || undefined, claude_profile: undefined };
+  if (conv.cc_pin_fixed === false) return own;
+  const same = (conv.cc_account || undefined) === (task.cc_account || undefined) && (conv.claude_profile || undefined) === (task.claude_profile || undefined);
+  if (conv.cc_pin_fixed === true) return same ? {} : undefined;
+  if (!task.cc_account && !task.claude_profile) return {};
+  return conv.cc_account && conv.cc_account_auto !== true ? own : undefined;
 }
 
 /** Why a Codex profile run parked at a limit cannot be taken up, in the words of the trigger's log. A pin is never moved to

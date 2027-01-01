@@ -308,38 +308,20 @@ export function olderRunReport(task: Pick<Doc<"agent_tasks">, "let_go_runs" | "s
   return run.replaced ? undefined : "late";
 }
 
-/** What a firing's end takes from the row: the parked thread and the block's mark. A stop ends the firing too, wherever it
- *  lands, or a firing that comes after it would put its frame into the run the person stopped. A pause does not end one (the run's
- *  thread may go on, and the next claim looks at it before it sends anything). */
-export const NO_PARK = { parked_run_session_uuid: undefined, parked_run_at: undefined };
+/** What the end of a parked run takes from the row, and what it leaves: the parked thread and the block's mark go, and the run is
+ *  one the trigger let go. A stop ends the firing too, wherever it lands, or a firing that comes after it would put its frame into
+ *  the run the person stopped, and that run's late report or an older switch's continue would land beside the new one. A pause
+ *  does not end one (the run's thread may go on, and the next claim looks at it before it sends anything). */
+export function givenUpPark(task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "parked_run_at" | "last_run_session_uuid" | "let_go_runs">): { parked_run_session_uuid?: undefined; parked_run_at?: undefined; let_go_runs?: Doc<"agent_tasks">["let_go_runs"] } {
+  return { parked_run_session_uuid: undefined, parked_run_at: undefined, ...letGoRun(task, parkedRunOf(task), true) };
+}
 
 /** What a trigger edit does to a run parked at a limit, and the one rule for it: the owner's change wins. An edit of the
  *  agent, account, profile or definition (and, for a Codex profile run, its model) drops the parked session and the block's mark (also when only the mark is left; the patch says so, in every path that edits them), and
- *  a claim whose trigger moved some other way (the definition's own client) drops it in parkedRunKept. */
-export function parkedRunDroppedBy(task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "parked_run_at" | "last_run_session_uuid" | "let_go_runs" | "agent_type" | "codex_profile">, patch: Record<string, unknown>, changed: readonly string[]): { parked_run_session_uuid?: undefined; parked_run_at?: undefined; let_go_runs?: Doc<"agent_tasks">["let_go_runs"] } {
+ *  a claim whose trigger moved some other way (the definition's own client) drops it in parkedRunKept (agentTaskPins.ts). */
+export function parkedRunDroppedBy(task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "parked_run_at" | "last_run_session_uuid" | "let_go_runs" | "agent_type" | "codex_profile">, patch: Record<string, unknown>, changed: readonly string[]): Partial<ReturnType<typeof givenUpPark>> {
   const moved = changed.some((k) => (k === "agent_type" ? ((patch.agent_type as string | undefined) ?? "claude") !== (task.agent_type ?? "claude") : ["cc_account", ...TRIGGER_PROFILE_FIELDS, "agent_definition", ...(task.codex_profile ? ["model"] : [])].includes(k))); // a Codex profile run keeps its thread's model, so a new one is a new run
-  return (task.parked_run_session_uuid || task.parked_run_at !== undefined) && moved ? { parked_run_session_uuid: undefined, parked_run_at: undefined, ...letGoRun(task, parkedRunOf(task), true) } : {};
-}
-
-/** Whether a run parked at a limit is still the one the trigger starts, and what its claim then carries (undefined: not
- *  the same run, start fresh on the trigger's settings as they are now). `cc_pin_fixed` on the run's conversation says
- *  whose pin it holds: true is the trigger's, kept only while it equals the trigger's pin now, and undefined is a run
- *  that never had one. false is a person's: they moved the run off the pin (a switch, a profile pick), so it resumes
- *  on the account and profile its own conversation holds, which the returned override puts on the claim in place of the
- *  trigger's. A client that is not claude never resumes. A run whose conversation has not synced yet is the trigger's own. */
-export async function parkedRunKept(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">, "user_id" | "parked_run_session_uuid" | "cc_account" | "claude_profile">, client: string | null): Promise<Record<string, unknown> | undefined> {
-  const uuid = task.parked_run_session_uuid;
-  if (!uuid || (client !== "claude" && client !== null)) return undefined;
-  const conv = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", uuid)).filter((q: any) => q.eq(q.field("user_id"), task.user_id)).first();
-  if (!conv) return {};
-  // A run holds an account or a profile, never both (the daemon refuses a claim that carries both). A profile on the
-  // conversation wins: it is what a person's pick left there, and an account beside it is only a restart's own pin.
-  const own = conv.claude_profile ? { cc_account: undefined, claude_profile: conv.claude_profile as string } : { cc_account: conv.cc_account || undefined, claude_profile: undefined };
-  if (conv.cc_pin_fixed === false) return own;
-  const same = (conv.cc_account || undefined) === (task.cc_account || undefined) && (conv.claude_profile || undefined) === (task.claude_profile || undefined);
-  if (conv.cc_pin_fixed === true) return same ? {} : undefined;
-  if (!task.cc_account && !task.claude_profile) return {};
-  return conv.cc_account && conv.cc_account_auto !== true ? own : undefined;
+  return (task.parked_run_session_uuid || task.parked_run_at !== undefined) && moved ? givenUpPark(task) : {};
 }
 
 // Resolve a spawned run's conversation (session_id IS the uuid the daemon
@@ -426,7 +408,7 @@ export async function cancelTasksBoundToConversation(
 ): Promise<number> {
   const tasks = (await liveTasksOf(ctx, conversationId)).filter((task) => String(task.user_id) === String(userId));
   // A restore re-arms exactly what this kill stopped, not naturally finished work.
-  await patchTasks(ctx, tasks.map((task) => ({ task, patch: { status: "completed", canceled_on_kill_at: Date.now(), canceled_on_kill_from: task.status, ...(task.status === "running" ? NO_PARK : {}) } })));
+  await patchTasks(ctx, tasks.map((task) => ({ task, patch: { status: "completed", canceled_on_kill_at: Date.now(), canceled_on_kill_from: task.status, ...(task.status === "running" ? givenUpPark(task) : {}) } })));
   return tasks.length;
 }
 
@@ -514,7 +496,7 @@ export async function cancelTasksOriginatingFrom(ctx: TaskCtx, conversationId: I
     .withIndex("by_origin_status", (q: any) => q.eq("originating_conversation_id", conversationId).eq("status", "completed"))
     .collect()).filter((task: any) => task.canceled_on_kill_at !== undefined);
   const tasks = [...await liveTasksOf(ctx, conversationId), ...taken].filter((task) => !only || only(task));
-  await patchTasks(ctx, tasks.map((task) => ({ task, patch: { status: "cancelled", canceled_on_kill_at: undefined, canceled_on_kill_from: undefined, updated_at: now, ...NO_PARK } })));
+  await patchTasks(ctx, tasks.map((task) => ({ task, patch: { status: "cancelled", canceled_on_kill_at: undefined, canceled_on_kill_from: undefined, updated_at: now, ...givenUpPark(task) } })));
   return tasks.length;
 }
 

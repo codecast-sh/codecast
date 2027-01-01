@@ -4,10 +4,11 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api } from "./_generated/api";
 import { pinsForViewer } from "./lib/agentTaskPins";
+import { RESUME_TEXT } from "./pendingMessageWrites";
 import { T0, TOKEN } from "./pinWorld.testkit";
 import { applyReactivate, cancelTasksBoundToConversation, reactivateTasksCanceledOnKill, cancelTasksOriginatingFrom } from "./lib/agentTaskRows";
 import { internal } from "./_generated/api";
-import { THREAD, claim, parked, recover, resetClock, sends, wentOn } from "./agentTasks.parkedOwner.testkit";
+import { THREAD, claim, parked, recover, report, resetClock, sends, wentOn } from "./agentTasks.parkedOwner.testkit";
 
 setDefaultTimeout(60_000);
 afterEach(resetClock);
@@ -273,6 +274,22 @@ describe("a stop ends the firing of a Codex profile run, and takes its park", ()
     expect(claimed.parked_run_session_uuid).toBeUndefined();
   });
 
+  test("the stopped run is one the trigger let go: its late report and an older switch's continue reach neither it nor the new run", async () => {
+    const p = await midRun();
+    const command = await p.w.t.run((ctx: any) => ctx.db.insert("daemon_commands", { user_id: p.w.ids.user, command: "switch_account", args: JSON.stringify({ conversation_ids: [String(p.conv)], continue_blocked: true }), created_at: Date.now() - 11 * 60_000, executed_at: Date.now() - 11 * 60_000 }));
+    const lateContinue = () => p.w.t.mutation(api.pendingMessages.sendMessageToSession, { conversation_id: p.conv, content: RESUME_TEXT, client_id: `acct-switch-${command}-${p.conv}`, api_token: TOKEN });
+    await p.w.t.mutation(api.agentTasks.cancelTask, { api_token: TOKEN, task_id: p.id });
+    expect((await p.w.row(p.id)).let_go_runs).toMatchObject([{ uuid: THREAD, replaced: true }]);
+    expect(await lateContinue()).toBeNull();
+    await p.w.t.run(async (ctx: any) => applyReactivate(ctx, await ctx.db.get(p.id)));
+    await due(p);
+    expect(await claim(p.w, p.id, resumes)).not.toBeNull();
+    const before = await p.w.row(p.id);
+    expect(await report(p.w, p.id, "the stopped run's")).toBe(false);
+    expect(await p.w.row(p.id)).toEqual(before);
+    expect(await lateContinue()).toBeNull();
+  });
+
   test("a cancel while the run waits at its limit takes the park too, whatever the status was", async () => {
     const p = await parked("codex", { mode: "off", conv: { codex_profile: "work" }, task: recurring });
     expect(await parkOf(p)).not.toEqual([undefined, undefined]);
@@ -310,6 +327,7 @@ describe("a stop ends the firing of a Codex profile run, and takes its park", ()
       await bound(p);
       expect(await kill(p)).toBe(1);
       expect(await p.w.row(p.id)).toMatchObject({ status: "completed", canceled_on_kill_from: "scheduled", parked_run_session_uuid: THREAD });
+      expect((await p.w.row(p.id)).let_go_runs).toBeUndefined();
       expect(await undo(p)).toBe(1);
       await due(p);
       expect(await claim(p.w, p.id, resumes)).toMatchObject({ parked_run_session_uuid: THREAD });
