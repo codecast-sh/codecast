@@ -425,7 +425,7 @@ export const tick = internalAction({
     if (onDemandAwake) await ctx.runMutation(internal.ciPool.recordOnDemand, { month, awake: onDemandAwake });
     const used = await ctx.runQuery(internal.ciPool.onDemandUsage, { month });
     const settings = poolSettings(process.env, used, month);
-    const plan = planCiPool(hosts, want, Date.now(), settings);
+    let plan = planCiPool(hosts, want, Date.now(), settings);
     const on_demand_hours = Math.round(used / 36) / 100;
     const lines: string[] = [];
     // Every pass with work waiting is kept, one that wanted no host too: a host up and claiming nothing shows only here.
@@ -435,8 +435,11 @@ export const tick = internalAction({
       return { hosts: hosts.length, queued: want.queued, busy: want.busy, on_demand_hours };
     }
     if (plan.deaf) {
-      await missingOk(() => ctx.runMutation((internal as any).ciLeases.benchDeaf, { repository: CI_POOL_REPOSITORY, hosts: plan.deaf }));
-      lines.push(`${plan.deaf.join(", ")} up but claiming nothing: benched`);
+      const benched: string[] = (await missingOk(() => ctx.runMutation((internal as any).ciLeases.benchDeaf, { repository: CI_POOL_REPOSITORY, hosts: plan.deaf }))) ?? [];
+      // One that claimed since the demand was read is busy, with one waiting job fewer: plan again, so it is never stopped.
+      const claimed = plan.deaf.filter((h) => !benched.includes(h));
+      if (claimed.length) plan = planCiPool(hosts, { ...want, queued: Math.max(0, want.queued - claimed.length), busy: [...want.busy, ...claimed] }, Date.now(), settings);
+      if (benched.length) lines.push(`${benched.join(", ")} up but claiming nothing: benched`);
     }
     const out = await applyPlan(plan, (p) => ec2(p), (m) => lines.push(m)).catch(failed((error) => passText([...lines, error], hosts, want.busy)));
     if (plan.none) lines.push(`wanted ${plan.none} more host(s): none is stopped and allowed to start`);

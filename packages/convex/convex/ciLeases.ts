@@ -447,14 +447,23 @@ export async function benchHost(ctx: any, pool: Doc<"ci_pools"> | null, host: st
   await ctx.db.patch(pool._id, { benched: at === undefined ? others : [...others, { host, at }] });
 }
 
-/** Hosts the pool found up and claiming nothing (ciPool.ts DEAF_MS) get no job until a restart had its chance. */
+/**
+ * Hosts the pool found up and claiming nothing (ciPool.ts DEAF_MS) get no job until a restart had its chance. One that
+ * claimed since the pool looked works after all and is left alone. Returns the hosts benched: only those may be stopped.
+ */
 export const benchDeaf = internalMutation({
   args: { repository: v.string(), hosts: v.array(v.string()) },
-  handler: async (ctx, args) => {
-    for (const id of (await ctx.db.query("ci_pools").withIndex("by_repository", (q) => q.eq("repository", args.repository)).take(20)).map((p) => p._id)) {
-      for (const host of args.hosts) await benchHost(ctx, await ctx.db.get(id), host, Date.now());
+  handler: async (ctx, args): Promise<string[]> => {
+    const now = Date.now();
+    const pools = await ctx.db.query("ci_pools").withIndex("by_repository", (q) => q.eq("repository", args.repository)).take(20);
+    const working = new Set<string | undefined>();
+    for (const lane of new Set(pools.flatMap((p) => p.lanes))) {
+      const running = await ctx.db.query("ci_leases").withIndex("by_repository_lane_status", (q) => q.eq("repository", args.repository).eq("lane", lane).eq("status", "running")).take(200);
+      for (const r of running) if (!leaseExpired(r, now)) working.add(r.host);
     }
-    return null;
+    const deaf = args.hosts.filter((h) => !working.has(h));
+    for (const { _id } of pools) for (const host of deaf) await benchHost(ctx, await ctx.db.get(_id), host, now);
+    return deaf;
   },
 });
 
