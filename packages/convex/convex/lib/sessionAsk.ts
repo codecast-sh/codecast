@@ -487,7 +487,7 @@ Weigh evidence by what it is. A tool call records what the agent attempted, not 
 
 The excerpts are a selection from the session: the messages that bear most on the question, with the rest left out as marked gaps. The gaps are how every answer is read and need no mention of their own. If the excerpts do not answer the question, say plainly that it is not found in this session, and name the closest lines if any are useful. Never fill a gap with a plausible guess.
 
-Lead with the direct answer in a sentence or three. Then give the evidence as short bullets, each citing the session messages it rests on as msg <number> (or msg <from>–<to>), the number from that message's bracketed marker, so the reader can open them with cast read. Every message number you write is a citation the reader will open, so write one only for a message whose text you were shown, and keep each range to the messages the point rests on. Line numbers inside the excerpts, such as those in a file the agent read, are not message numbers. When the answer changed during the session, say so: what was said first and where, and what replaced it. Plain text, no preamble.`;
+Lead with the direct answer in a sentence or three. Then give the evidence as short bullets, each citing the session messages it rests on in the form set out after the excerpts. Line numbers inside the excerpts, such as those in a file the agent read, are not message numbers. When the answer changed during the session, say so: what was said first, what replaced it, and the message that changed it. Plain text, no preamble.`;
 
 export interface AskPromptInput {
   question: string;
@@ -500,6 +500,12 @@ export interface AskPromptInput {
 }
 
 const EXCERPTS_TAG = "session_excerpts";
+
+/** How to cite. It follows the excerpts because the same words in the system
+ *  prompt, some 45k tokens before the answer, did not hold: answers labelled
+ *  each stage of a long session with a range (msg 1–433) the model had mostly
+ *  not been shown. */
+const CITATION_RULE = `Cite a message as msg <number>, copied from the bracketed marker of a message shown above. The reader opens it with cast read to check you, so it has to say what you say it does. Place a stretch of work by the one message that set it going, and say in words what was done in it. Never number how far it ran, whether as a range or as from one message to another, in a heading or for routine work in the middle: most of a long stretch was left out of the excerpts, so its extent claims messages you never read. A range is only for a few messages shown one right after another.`;
 
 export function buildAskPrompt(input: AskPromptInput): string {
   const extent = input.unread
@@ -517,7 +523,9 @@ Excerpts, oldest first:
 ${excerpts}
 </${EXCERPTS_TAG}>
 
-Question again: ${input.question}${input.unread ? `\nThe messages between msg ${input.unread.headLines} and msg -${input.unread.tailLines} were not read: end the answer by naming that stretch, since whatever it holds could change the answer and the reader cannot tell otherwise.` : ""}`;
+Question again: ${input.question}
+
+${CITATION_RULE}${input.unread ? `\nThe messages between msg ${input.unread.headLines} and msg -${input.unread.tailLines} were not read: end the answer by naming that stretch, since whatever it holds could change the answer and the reader cannot tell otherwise.` : ""}`;
 }
 
 // ── The two requests ──────────────────────────────────────────────────────
