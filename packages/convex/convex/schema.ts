@@ -3479,7 +3479,9 @@ export default defineSchema({
     folder_export_at: v.optional(v.array(v.number())),
   })
     .index("by_user_id", ["user_id"])
-    .index("by_user_device", ["user_id", "device_id"]),
+    .index("by_user_device", ["user_id", "device_id"])
+    // The machines a person can sit at, without the cloud ones (presencePolicy.inputDevices).
+    .index("by_user_remote", ["user_id", "is_remote"]),
 
   relay_heartbeats: defineTable({
     user_id: v.id("users"),

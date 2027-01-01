@@ -62,15 +62,22 @@ function createCtx(seed: Record<string, Rec[]> = {}) {
     },
     query(table: string) {
       const constraints: Array<{ field: string; val: any }> = [];
+      const below: Array<{ field: string; val: any }> = [];
       const q: any = {
         eq(field: string, val: any) {
           constraints.push({ field, val });
           return q;
         },
+        // Only devices.by_user_remote takes a range: below true is false or absent.
+        lt(field: string, val: any) {
+          below.push({ field, val });
+          return q;
+        },
       };
       const run = () =>
         (tables[table] ?? []).filter((r) =>
-          constraints.every((c) => String(r[c.field]) === String(c.val))
+          constraints.every((c) => String(r[c.field]) === String(c.val)) &&
+          below.every((c) => r[c.field] === undefined || r[c.field] < c.val)
         );
       const chain: any = {
         withIndex(name: string, builder?: (qq: any) => unknown) {

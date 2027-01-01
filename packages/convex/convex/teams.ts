@@ -24,6 +24,7 @@ import {
   bucketTs,
   derivePresenceState,
 } from "./presenceState";
+import { inputDevices } from "./presencePolicy";
 import { authorizeRoom, liveMembers } from "./callRooms";
 import { roomSeatClass, type SeatClass } from "./lib/callSeats";
 import { normalizeTeamTaskStatuses } from "@codecast/shared/tasks";
@@ -536,10 +537,7 @@ export const getTeamMembers = query({
         }
         const devices =
           surfaceAlive && (user.machine_wide_presence ?? true)
-            ? await ctx.db
-                .query("devices")
-                .withIndex("by_user_id", (q) => q.eq("user_id", user._id))
-                .collect()
+            ? await inputDevices(ctx, user._id)
             : [];
         const presenceState = derivePresenceState(
           {

@@ -24,6 +24,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { checkConversationAccess, getOwnerMembership, resolveVisibilityMode } from "./privacy";
 import { effectiveMembershipVisibility } from "./teamVisibility";
 import { derivePresenceState, PRESENCE_FRESH_MS } from "./presenceState";
+import { inputDevices } from "./presencePolicy";
 import { performSessionSend } from "./pendingMessages";
 import { composerSendContent, isSettledAnswer } from "./sendAttribution";
 import { formatUserMessage, isHostedAgentType, isPollResponsePayload, neutralizeFrameTags, type KeptTag } from "@codecast/shared/contracts";
@@ -138,7 +139,7 @@ export async function attendingOwner(ctx: Ctx, conversation: Doc<"conversations"
     if (!user || user.is_bot) continue;
     const machineWide = user.machine_wide_presence ?? true;
     const devices = machineWide
-      ? await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", row.user_id)).collect()
+      ? await inputDevices(ctx, row.user_id)
       : [];
     const state = derivePresenceState({ presence: row, devices, machineWide, daemonLastSeen: user.daemon_last_seen }, now);
     if (state === "active") return row.user_id;

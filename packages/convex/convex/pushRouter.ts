@@ -26,6 +26,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import {
   INPUT_ACTIVE_MS,
   PRESENCE_FRESH_MS,
+  inputDevices,
   isDesktopActivePresence,
   isMachineActivePresence,
   presenceReportPatch,
@@ -101,11 +102,7 @@ export async function readPresence(
   // Opted out: client presence is the whole story, and we skip the devices
   // read entirely. On by default — an absent flag means opted in.
   if ((user.machine_wide_presence ?? true) && clientAlive) {
-    const devices = await ctx.db
-      .query("devices")
-      .withIndex("by_user_id", (q: any) => q.eq("user_id", user._id))
-      .collect();
-    machineActive = isMachineActivePresence(devices, now);
+    machineActive = isMachineActivePresence(await inputDevices(ctx, user._id), now);
   }
   return { clientActive, machineActive, active: clientActive || machineActive };
 }

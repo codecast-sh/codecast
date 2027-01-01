@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { makeFakeDb } from "./testDb";
+import { makeFakeDb, schemaIndexes } from "./testDb";
+import schema from "./schema";
+import { inputDevices } from "./presencePolicy";
 import { getTeamMembers } from "./teams";
 import { reportPresence } from "./pushRouter";
 import { PRESENCE_BUCKET_MS, PRESENCE_FRESH_MS } from "./presenceState";
@@ -81,6 +83,30 @@ function stampOf(id: string) {
   const conv = tables().conversations.find((c) => c._id === id);
   return conv ? viewingAccessStamp(conv as any) : undefined;
 }
+
+describe("getTeamMembers machine presence", () => {
+  const machine = (id: string, is_remote: boolean | undefined) =>
+    ({ _id: id, user_id: ANN, device_id: id, last_seen: NOW, last_input_at: NOW, ...(is_remote === undefined ? {} : { is_remote }) });
+  // Ann's window is open, and she last touched it an hour ago.
+  const rowsWith = (...devices: any[]) => {
+    const rows = tables();
+    rows.user_presence.push({ ...presence(ANN, undefined), last_input_at: NOW - 60 * 60_000 });
+    rows.devices.push(...devices);
+    return rows;
+  };
+
+  test("her own machine makes her active, whether or not its row says it is local", async () => {
+    expect((await rosterRow(rowsWith(machine("d1", false)), CY, ANN)).presence_state).toBe("active");
+    expect((await rosterRow(rowsWith(machine("d1", undefined)), CY, ANN)).presence_state).toBe("active");
+  });
+
+  test("a cloud machine says nothing about her, and its row is never read", async () => {
+    const cloud = machine("d2", true);
+    expect((await rosterRow(rowsWith(cloud), CY, ANN)).presence_state).toBe("away");
+    const db = makeFakeDb(rowsWith(machine("d1", false), machine("d0", undefined), cloud) as any, { indexes: schemaIndexes(schema as any) });
+    expect((await inputDevices({ db }, ANN)).map((d: any) => d._id).sort()).toEqual(["d0", "d1"]);
+  });
+});
 
 describe("getTeamMembers viewing_conversation_id", () => {
   test("a team visible session is named to a teammate, with viewing_since bucketed", async () => {
