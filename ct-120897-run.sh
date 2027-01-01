@@ -93,23 +93,34 @@ FIRST=4d666bbf-69e5-4cc7-ab0d-b0a4767836a5
 fi
 
 check() { # check <name> <commit> <reps> <batch> <against or -> <ids...>
-  local name=$1 commit=$2 reps=$3 batch=$4 against=$5 code left; shift 5
+  local name=$1 commit=$2 reps=$3 batch=$4 against=$5 code left budget; shift 5
+  # Every step of a side shares its $60: what its earlier steps printed as their cost comes off first.
+  budget=$(cat "$OWN/spent-$batch" 2>/dev/null | awk '{s+=$1} END {print int(60-s)}'); [ "$budget" -gt 0 ] || die "$batch has spent its \$60"
   [ -e "$STOP" ] && die "$(cat "$STOP")"
   git switch -q --detach "$commit" || die "cannot switch to $commit"
   left=$(( ($(date -u -d "$(date -u +%F) ${END_UTC:0:2}:${END_UTC:2}" +%s) - $(date -u +%s)) / 60 )); [ "$left" -gt 2 ] || die "no time left"
-  local args=(check review-note --reps "$reps" --budget 60 --batch "$batch" --no-state --parallel 3 --stop-file "$STOP" --max-minutes "$left")
+  local args=(check review-note --reps "$reps" --budget "$budget" --batch "$batch" --no-state --parallel 3 --stop-file "$STOP" --max-minutes "$left")
   [ "$against" = - ] || args+=(--against "$against"); for id in "$@"; do args+=(--freeze "$id"); done
   say "$name: start, $# cases"; ./evals "${args[@]}" > "$OWN/check-$name.log" 2>&1; code=$?
-  say "$name: exit $code"; tail -25 "$OWN/check-$name.log" | tee -a "$LOG"
+  sed -nE 's/^review-note +pass .*\$([0-9.]+).*/\1/p' "$OWN/check-$name.log" >> "$OWN/spent-$batch"
+  say "$name: exit $code, budget was \$$budget"; tail -25 "$OWN/check-$name.log" | tee -a "$LOG"
   same || die "an original case changed during $name"
   grep -q "its snapshot is not on this machine" "$OWN/check-$name.log" && die "$name skipped a case"
   [ -e "$STOP" ] && die "$(cat "$STOP")"
   [ "$code" -ne 3 ] || die "$name stopped before its end"
+  grep -q "^refused" "$OWN/check-$name.log" && die "$name was refused"
+  return 0
+}
+# A side runs in steps, because the tool estimates each missing reply at $1.20 and refuses 110 at once; a step runs only the replies its batch lacks.
+side() { # side <name> <commit> <batch> <against or -> <ids...>
+  local name=$1 commit=$2 batch=$3 against=$4 n; shift 4
+  for n in 4 7 "$REPS"; do check "$name-$n" "$commit" "$n" "$batch" "$against" "$@"; done
+  grep -qE "^review-note +pass [0-9]+/$(( $# * REPS )) " "$OWN/check-$name-$REPS.log" || die "$name has fewer than $(( $# * REPS )) scored replies"
 }
 watch_run & WATCH=$!
 [ -e "$OWN/smoke.ok" ] || { check smoke "$BEFORE" 1 ct-120897-smoke - "$FIRST"; [ -n "$(ls -A "$OWN/runs" 2>/dev/null)" ] && ! grep -qiE "crash|refused" "$OWN/check-smoke.log" || die "the first case did not run cleanly"; touch "$OWN/smoke.ok"; }
-check new-before "$BEFORE" "$REPS" ct-120897-before - $NEW
-check new-after "$AFTER" "$REPS" ct-120897-after ct-120897-before $NEW
+side new-before "$BEFORE" ct-120897-before - $NEW
+side new-after "$AFTER" ct-120897-after ct-120897-before $NEW
 [ -z "$GUARDS" ] && { say "ALL DONE, made-up cases only"; exit 0; }
 check guards-before "$BEFORE" "$REPS" ct-120897-before - $GUARDS
 check guards-after "$AFTER" "$REPS" ct-120897-after ct-120897-before $GUARDS
