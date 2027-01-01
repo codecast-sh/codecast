@@ -5,6 +5,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api } from "./_generated/api";
 import { pinsForViewer } from "./lib/agentTaskPins";
 import { RESUME_TEXT } from "./pendingMessageWrites";
+import { resumeClientId, resumedFiringOf } from "@codecast/shared/contracts/triggerAgent";
 import { T0, TOKEN } from "./pinWorld.testkit";
 import { applyReactivate, cancelTasksBoundToConversation, reactivateTasksCanceledOnKill, cancelTasksOriginatingFrom } from "./lib/agentTaskRows";
 import { internal } from "./_generated/api";
@@ -334,6 +335,77 @@ describe("a stop ends the firing of a Codex profile run, and takes its park", ()
       await due(p);
       expect(await claim(p.w, p.id, resumes)).toBeNull();
       expect((await p.w.row(id)).status).toBe("pending");
+    });
+  });
+
+  describe("the prompt a firing queued for its parked thread", () => {
+    const idOf = (p: any, generation: number) => resumeClientId(String(p.id), THREAD, generation);
+    const send = (p: any, generation: number) => p.w.t.mutation(api.pendingMessages.sendMessageToSession, { conversation_id: p.conv, content: "the trigger's prompt", origin: "scheduler", client_id: idOf(p, generation), api_token: TOKEN });
+    const deliver = (p: any, id: any, use: "scan" | "paste" = "paste") => p.w.t.mutation(api.pendingMessages.claimPendingMessageForDelivery, { message_id: id, conversation_id: p.conv, api_token: TOKEN, device_id: "dev", use });
+    /** Claimed and alive, its prompt queued and not delivered yet. */
+    const queued = async () => {
+      const p = await parked("codex", { mode: "off", conv: { codex_profile: "work" }, task: recurring });
+      await claim(p.w, p.id, resumes);
+      await beat(p.w, p.id);
+      const generation = (await p.w.row(p.id)).firing_generation as number;
+      const message = await send(p, generation);
+      expect(message).not.toBeNull();
+      return { ...p, generation, message };
+    };
+    const statusOf = async (p: any, id: any) => (await p.w.row(id)).status;
+    const cancel = (p: any) => p.w.t.mutation(api.agentTasks.cancelTask, { api_token: TOKEN, task_id: p.id });
+
+    test("its id names the trigger and the firing, and no other id does", () => {
+      expect(resumedFiringOf(resumeClientId("task1", THREAD, 7))).toEqual({ taskId: "task1", generation: 7 });
+      for (const other of [undefined, null, "", "run-prompt:task1:thread", "web-typed-1", `continue-blocked-${THREAD}`]) expect(resumedFiringOf(other)).toBeNull();
+    });
+
+    test("is delivered while its firing runs, and a repeat finds the same message", async () => {
+      const p = await queued();
+      expect(await send(p, p.generation)).toBe(p.message);
+      expect(await deliver(p, p.message, "scan")).not.toBeNull();
+      expect(await deliver(p, p.message)).not.toBeNull();
+      expect(await statusOf(p, p.message)).toBe("pending");
+    });
+
+    test.each(startAgain)("a cancel before its delivery withdraws it: %s starts a new run, and neither the message nor a late send reaches the old thread", async (_name, start) => {
+      const p = await queued();
+      await cancel(p);
+      expect(await statusOf(p, p.message)).toBe("cancelled");
+      expect(await deliver(p, p.message)).toBeNull();
+      expect(await send(p, p.generation)).toBeNull(); // the daemon asks again, or a restarted one does
+      await start(p);
+      await due(p);
+      const next = await claim(p.w, p.id, resumes);
+      expect(next.parked_run_session_uuid).toBeUndefined();
+      expect((await p.w.row(p.id)).firing_generation).toBe(p.generation + 1);
+      expect(await send(p, p.generation)).toBeNull();
+      expect((await p.w.t.run((ctx: any) => ctx.db.query("pending_messages").collect())).filter((m: any) => String(m.conversation_id) === String(p.conv) && m.status !== "cancelled")).toEqual([]);
+    });
+
+    // Ways a firing ends that do not look for the message: it is refused where it is delivered.
+    test.each([
+      ["a pause", (p: any) => p.w.t.mutation(api.agentTasks.pauseTask, { api_token: TOKEN, task_id: p.id })],
+      ["a kill of the session the trigger is bound to", async (p: any) => { await p.w.t.run((ctx: any) => ctx.db.patch(p.id, { originating_conversation_id: p.owner })); await p.w.t.run((ctx: any) => cancelTasksBoundToConversation(ctx, p.w.ids.user, p.owner)); }],
+      ["a failure that could not take it back", (p: any) => fail(p.w, p.id, "The run's first turn did not start")],
+      ["a deleted trigger", (p: any) => p.w.t.run((ctx: any) => ctx.db.delete(p.id))],
+    ] as const)("%s before its delivery: the claim for delivery cancels it", async (_name, end) => {
+      const p = await queued();
+      await end(p);
+      expect(await deliver(p, p.message, "scan")).toBeNull();
+      expect(await statusOf(p, p.message)).toBe("cancelled");
+      expect(await send(p, p.generation)).toBeNull();
+    });
+
+    test("a retry of the firing sends its own prompt into the thread, and the earlier one never lands beside it", async () => {
+      const p = await queued();
+      await fail(p.w, p.id, "The run's first turn did not start");
+      await due(p);
+      expect(await claim(p.w, p.id, resumes)).toMatchObject({ parked_run_session_uuid: THREAD });
+      const own = await send(p, p.generation + 1);
+      expect(own).not.toBe(p.message);
+      expect(await deliver(p, p.message)).toBeNull();
+      expect(await deliver(p, own)).not.toBeNull();
     });
   });
 

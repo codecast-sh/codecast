@@ -34,7 +34,7 @@ import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { keepsLateContinue, noteKept } from "./lib/recordsHold";
 import { runLocalCommand } from "./localFirstCommands";
-import { switchOfResumeSend, type ResumeMark, DONE_SEND_REFUSAL, endedByDone, refusedAsDone, composerChannel, sameOptionalIds, insertEnqueuedPendingMessage, rearmTriggersOnWake, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, refusesResume, refusesTakenSwitchContinue, releaseQueuedRows, reviveConversationOnDelivery, triggerSendAdmission } from "./pendingMessageWrites";
+import { switchOfResumeSend, type ResumeMark, DONE_SEND_REFUSAL, endedByDone, refusedAsDone, composerChannel, sameOptionalIds, insertEnqueuedPendingMessage, rearmTriggersOnWake, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, refusesResume, endedRunResume, refusesTakenSwitchContinue, releaseQueuedRows, reviveConversationOnDelivery, triggerSendAdmission } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, opensFrame, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices, releaseUnreachableWorkerPark } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
@@ -248,6 +248,10 @@ export async function claimPendingMessageForDaemon(
   const conversation = await ctx.db.get(message.conversation_id);
   if (!conversation) return null;
   if (!canDaemonSeePendingMessage(claimView(message, use), conversation, userId, deviceId)) return null;
+  if (await endedRunResume(ctx, message.client_id)) {
+    if (message.status === "pending") await patchPendingMessageStatus(ctx, message, { status: "cancelled" });
+    return null;
+  }
   if (targetConversationId && targetConversationId !== message.conversation_id) {
     const target = await ctx.db.get(targetConversationId);
     if (!target || target.user_id !== userId || isConversationSafetyBlocked(target)) return null;
@@ -767,6 +771,7 @@ export const sendMessageToSession = mutation({
     // would reopen it, so it goes nowhere; the machine then drops it. A message someone sends still reopens it.
     // The same for a session held to its brief (lib/recordsHold.ts keepsToBrief).
     if (args.human !== true && (refusesResume(conversation, args.client_id) || await refusesTakenSwitchContinue(ctx, conversation, args.client_id))) return null;
+    if (await endedRunResume(ctx, args.client_id)) return null;
     // The same when its machine has become one kept for its records since the switch was asked for. A crash revive is no
     // such late send: its session was running.
     if (isRecoveryContinue(args) && !isReviveClientId(args.client_id) && await keepsLateContinue(ctx, conversation)) {

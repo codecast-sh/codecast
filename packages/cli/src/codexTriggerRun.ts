@@ -1,7 +1,7 @@
 // A trigger's run under a Codex profile: a thread in the profile's own app-server, never a pane (which would start codex on
 // the machine's own login). It starts through the session's thread start, its prompt is the first message of its
 // conversation, and it ends with its turn. The scheduler holds the lease and the record; this module knows the Codex side.
-import { PIN_NEVER_FALLS_BACK } from "@codecast/shared/contracts/triggerAgent";
+import { PIN_NEVER_FALLS_BACK, resumeClientId } from "@codecast/shared/contracts/triggerAgent";
 import type { ApprovalPolicy, CodexAppServer, SandboxMode } from "./codexAppServer.js";
 import type { ResolvedCodexProfile } from "./codexProfileLaunch.js";
 import type { CodexTurnEnd } from "./codexTurnRecovery.js";
@@ -60,9 +60,6 @@ export interface ProfileRunRecord {
 
 /** The run's own prompt message is the same row however often it is sent: the server answers a repeat with the first. */
 export const promptClientId = (taskId: string, threadId: string): string => `run-prompt:${taskId}:${threadId}`;
-
-/** A resume's frame is a new message of the same thread on each firing: the firing's generation is part of its id, so a repeat in the firing finds it and a later firing sends its own. */
-export const resumeClientId = (taskId: string, threadId: string, generation: number | undefined): string => `run-resume:${taskId}:${threadId}:${generation ?? 0}`;
 
 /** A failure that reached no agent: the pin was not honored, so the run did not start on another login. */
 export class ProfileRunStartError extends Error {

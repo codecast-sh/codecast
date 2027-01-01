@@ -20,6 +20,7 @@ import type { AreaChange } from "@codecast/shared/contracts/orgAreas";
 import { type RoleEventSpec, ROLE_NEEDS_INPUT_SPEC, findRoleEventTrigger, roleMachineAway } from "./orgRoutine";
 import { reachableRole, enqueuePendingMessage, patchPendingMessageStatus, planStuckMessageHeal } from "../pendingMessages";
 import { RESUME_TEXT } from "../pendingMessageWrites";
+import { resumedFiringOf } from "@codecast/shared/contracts/triggerAgent";
 import { CLAIM_HOLD_MS } from "./sendRows";
 import { runnerDeviceOf } from "./runnerDevice";
 import { standingSessionOf } from "./sessionTell";
@@ -500,9 +501,10 @@ async function recoveryCommandOnItsWay(ctx: TaskCtx, conv: Doc<"conversations">,
  *  handed back and pasted again every couple of minutes, and without an end that cycle would hold the trigger for good. */
 export const MESSAGE_WAIT_MAX_MS = 30 * 60_000;
 
-/** Cancels codecast's own continues among `rows` (a recovery client id, and no person's), so none lands beside another run. */
+/** Cancels codecast's own continues among `rows` (a recovery client id, and no person's) and the prompt of an earlier firing that
+ *  resumed the thread, so none lands beside another run. Called only while no firing of the trigger holds the thread. */
 async function withdrawContinues(ctx: TaskCtx, rows: Doc<"pending_messages">[]): Promise<void> {
-  for (const row of rows) if (row.content === RESUME_TEXT && row.human !== true && isRecoveryContinueClientId(row.client_id)) await patchPendingMessageStatus(ctx, row, { status: "cancelled" });
+  for (const row of rows) if (row.human !== true && (resumedFiringOf(row.client_id) || (row.content === RESUME_TEXT && isRecoveryContinueClientId(row.client_id)))) await patchPendingMessageStatus(ctx, row, { status: "cancelled" });
 }
 
 /** The message rows of `conv` the trigger must not run beside. One already handed to the agent cannot be taken back, and it may
