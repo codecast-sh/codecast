@@ -6,7 +6,7 @@ import { fakeCodexRunHost, type FakeCodexRunHost } from "./test-helpers/codexRun
 import { parkedProfileTask, profileTask, setup } from "./test-helpers/profileRunScheduler.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 import { FINISH_CONFIRM_MS } from "./taskScheduler.js";
-import { isPinFailure } from "@codecast/shared/contracts/triggerAgent";
+import { isPinFailure, runSummaryForOthers } from "@codecast/shared/contracts/triggerAgent";
 import { isTriggerFrameOf } from "@codecast/shared/contracts";
 
 // A trigger's Codex run under a profile that stopped at a usage limit goes on in its own thread. A thread that cannot be
@@ -143,6 +143,7 @@ describe("a parked Codex profile run whose thread cannot be taken up", () => {
   const cases: Array<[string, (f: FakeCodexRunHost) => void, Record<string, unknown>, string]> = [
     ["the thread is not on this machine", () => {}, {}, "thread is not on this machine"],
     ["the profile's server is not ready", (f) => { f.fail.noServer = true; }, {}, "could not be brought up"],
+    ["the daemon's recovery does not bring the saved thread back", (f) => { f.fail.staysSaved = true; }, {}, "could not be resumed"],
     ["the server refuses it (the run's thread moved to another profile or machine)", () => {}, { parked_run_refusal: "The run's thread is on another machine, so it was not continued and nothing was started in its place. The run was not started on another account: a pin is a choice about who pays" }, "another machine"],
     ["the server did not name the session", () => {}, { parked_run_conversation_id: undefined }, "did not say which session"],
   ];
@@ -155,7 +156,9 @@ describe("a parked Codex profile run whose thread cannot be taken up", () => {
     expect(s.failedWith).toEqual([{ taskId: "task-pr-3", thread: undefined }]);
     expect(s.calls.failed[0].error).toContain(reason);
     expect(s.calls.failed[0].error).toContain("nothing was started in its place");
-    expect(isPinFailure(s.calls.failed[0].error)).toBe(true);
+    // Where the thread is, not whose: no pin failure, so every reader gets the true reason as it stands.
+    expect(isPinFailure(s.calls.failed[0].error)).toBe(false);
+    expect(runSummaryForOthers(s.calls.failed[0].error, { codex_profile: "work", last_run_failed: true })).toBe(s.calls.failed[0].error);
     expect(s.calls.failed[0].error).not.toContain("work");
     expect(f.starts).toEqual([]);
     expect(s.registered).toEqual([]);
@@ -165,11 +168,27 @@ describe("a parked Codex profile run whose thread cannot be taken up", () => {
     expect(fs.existsSync(FILE()) ? JSON.parse(fs.readFileSync(FILE(), "utf8")).runs : []).toEqual([]);
   });
 
+  it("a retry of the firing finds the thread once it came back, and resumes it then", async () => {
+    const f = withThread();
+    f.fail.staysSaved = true;
+    const s = setup(f, [parkedProfileTask("task-pr-3")]);
+    await s.scheduler.poll();
+    expect(s.failedWith).toEqual([{ taskId: "task-pr-3", thread: undefined }]);
+    expect(s.sends).toEqual([]);
+    expect(fs.existsSync(FILE()) ? JSON.parse(fs.readFileSync(FILE(), "utf8")).runs : []).toEqual([]);
+    f.fail.staysSaved = false; // the recovery's next try worked
+    await s.scheduler.poll();
+    expect(s.failedWith).toHaveLength(1);
+    expect(s.sends).toEqual([expect.objectContaining({ conv: "conv-parked", clientId: "run-resume:task-pr-3:thread-parked:3" })]);
+    s.scheduler.stop();
+  });
+
   it("fails a profile the machine no longer has, the same way", async () => {
     const f = withThread();
     const s = setup(f, [parkedProfileTask("task-pr-3", { codex_profile: "gone" })]);
     await s.scheduler.poll();
     expect(s.failedWith).toEqual([{ taskId: "task-pr-3", thread: undefined }]);
+    expect(isPinFailure(s.calls.failed[0].error)).toBe(true); // this one names the profile: only its owner reads it
     expect(f.starts).toEqual([]);
     expect(s.sends).toEqual([]);
   });

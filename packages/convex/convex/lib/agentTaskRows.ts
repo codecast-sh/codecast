@@ -7,7 +7,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { armedTriggerKindFor, liveTasksOf, type ArmedTriggerKind } from "../dormancy";
 import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
-import { TRIGGER_PROFILE_FIELDS } from "@codecast/shared/contracts/triggerAgent";
+import { TRIGGER_PROFILE_FIELDS, firingDriven, firingUnderWay } from "@codecast/shared/contracts/triggerAgent";
 import { hostedHomeStamp } from "../assistant/routines";
 import { canAccessConversation } from "./access";
 import { makePermanent } from "./accessKeys";
@@ -305,10 +305,10 @@ export const heldRun = (task: { parked_run_session_uuid?: string; parked_run_at?
 /** What a report from `uuid` is when the trigger let that run go: "drop" while a newer firing runs, is parked or was the last to
  *  end, since it would end or overwrite that one; "late" when the run is still the last one and was counted as it went on.
  *  Undefined: any other report (a replaced run's included, while nothing newer has started). */
-export function olderRunReport(task: Pick<Doc<"agent_tasks">, "let_go_runs" | "status" | "parked_run_session_uuid" | "last_run_session_uuid">, uuid: string | undefined): "drop" | "late" | undefined {
+export function olderRunReport(task: Pick<Doc<"agent_tasks">, "let_go_runs" | "status" | "lease_holder" | "lease_expires_at" | "parked_run_session_uuid" | "last_run_session_uuid">, uuid: string | undefined, now = Date.now()): "drop" | "late" | undefined {
   const run = uuid ? task.let_go_runs?.find((r) => r.uuid === uuid) : undefined;
   if (!run) return undefined;
-  if (task.status === "running" || task.parked_run_session_uuid || task.last_run_session_uuid !== uuid) return "drop";
+  if (firingDriven(task, now) || task.parked_run_session_uuid || task.last_run_session_uuid !== uuid) return "drop";
   return run.replaced ? undefined : "late";
 }
 
@@ -412,7 +412,7 @@ export async function cancelTasksBoundToConversation(
 ): Promise<number> {
   const tasks = (await liveTasksOf(ctx, conversationId)).filter((task) => String(task.user_id) === String(userId));
   // A restore re-arms exactly what this kill stopped, not naturally finished work.
-  await patchTasks(ctx, tasks.map((task) => ({ task, patch: { status: "completed", canceled_on_kill_at: Date.now(), canceled_on_kill_from: task.status, ...(task.status === "running" ? givenUpPark(task) : {}) } })));
+  await patchTasks(ctx, tasks.map((task) => ({ task, patch: { status: "completed", canceled_on_kill_at: Date.now(), canceled_on_kill_from: task.status, ...(firingUnderWay(task) ? givenUpPark(task) : {}) } })));
   return tasks.length;
 }
 
@@ -688,13 +688,14 @@ export async function syncProjectTriggers(ctx: TaskCtx, projectId: Id<"projects"
   let moved = 0;
   for (const t of rows) {
     if (projectQuiet(to) && (t.status === "scheduled" || t.status === "running")) {
-      await patchTask(ctx, t, { status: "paused", paused_by_project_id: projectId, paused_by_role_id: undefined });
+      await patchTask(ctx, t, { status: "paused", paused_by_project_id: projectId, paused_by_role_id: undefined, ...(t.status === "scheduled" ? { lease_holder: undefined, lease_expires_at: undefined } : {}) }); // a scheduled row's lease is never carried into a pause (firingUnderWay)
       moved++;
     } else if (!projectQuiet(to) && t.status === "paused" && String(t.paused_by_project_id ?? "") === String(projectId)) {
       // An event trigger stays disarmed until its next event, as applyResume
       // leaves it, unless a window was open at the pause: its lines run now.
       const pause = await currentTriggerPause(ctx, t);
       if (pause) await patchTask(ctx, t, { status: "paused", ...pause });
+      else if (firingUnderWay(t)) await patchTask(ctx, t, { status: "running", paused_by_project_id: undefined, paused_by_role_id: undefined }); // the run the pause left under way goes on
       else {
         const now = Date.now();
         const run_at = t.schedule_type === "event" ? (t.pending_events?.length ? now : undefined) : Math.max(t.run_at ?? 0, now);

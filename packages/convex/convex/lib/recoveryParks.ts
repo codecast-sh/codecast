@@ -2,6 +2,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { withSafetyBlock } from "@codecast/shared/contracts";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
+import { firingDriven } from "@codecast/shared/contracts/triggerAgent";
 import {
   actedBlockedConversations, skippedBlockedWorkers, autoRecoveryEnabled,
   blockedAt, BLOCKED_FLAG_CLEAR, BLOCKED_WINDOW_MS, isBlockedConversation, isCurrentBlock,
@@ -25,7 +26,7 @@ export async function heldByTrigger(ctx: { db: any }, convs: Doc<"conversations"
   for (const conv of convs) {
     if (!conv.agent_task_id) continue;
     const task: Doc<"agent_tasks"> | null = await ctx.db.get(conv.agent_task_id);
-    if (task?.status !== "running") continue;
+    if (!task || !firingDriven(task, Date.now())) continue;
     if (triggerOwnsRun(task, conv) && blockedAt(conv) <= (task.parked_run_at ?? task.firing_claimed_at ?? Infinity)) held.add(String(conv._id));
   }
   return held;

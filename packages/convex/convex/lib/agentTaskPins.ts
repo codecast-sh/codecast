@@ -3,7 +3,7 @@
 // about who pays, so a run never starts on another account because a machine could not read it.
 import { type Infer, v } from "convex/values";
 import { isHostedAgentType } from "@codecast/shared/contracts";
-import { OLD_DAEMON_PIN_ERROR, PIN_NEVER_FALLS_BACK, TRIGGER_PROFILE_FIELDS, definitionGoneReason, isPinFailure, type TriggerAgentChoice, type TriggerDefinitionLimits, type TriggerPins, runSummaryForOthers, triggerAgentRefusal, triggerClientOf, triggerHasNewProfile, triggerHasPin, triggerNeedsNewDaemon, triggerProfileFieldOf, triggerRefusalOf, triggerRunsInSession } from "@codecast/shared/contracts/triggerAgent";
+import { OLD_DAEMON_PIN_ERROR, PARKED_THREAD_NOT_CONTINUED, PIN_NEVER_FALLS_BACK, TRIGGER_PROFILE_FIELDS, definitionGoneReason, isPinFailure, type TriggerAgentChoice, type TriggerDefinitionLimits, type TriggerPins, runSummaryForOthers, triggerAgentRefusal, triggerClientOf, triggerHasNewProfile, triggerHasPin, triggerNeedsNewDaemon, triggerProfileFieldOf, triggerRefusalOf, triggerRunsInSession } from "@codecast/shared/contracts/triggerAgent";
 import type { Doc, Id } from "../_generated/dataModel";
 import { heldKeysFor, workspaceKey } from "./access";
 import { type TaskCtx, patchTask, rewriterOf } from "./agentTaskRows";
@@ -144,7 +144,7 @@ async function parkedRunKept(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">, "user_
 
 /** Why a Codex profile run parked at a limit cannot be taken up, in the words of the trigger's log. A pin is never moved to
  *  another profile or machine to get around it, and nothing in them names the profile, so what a non-owner reads names none. */
-const parkedThreadRefusal = (why: string): { parked_run_refusal: string } => ({ parked_run_refusal: `${why}, so it was not continued and nothing was started in its place. ${PIN_NEVER_FALLS_BACK}` });
+const parkedThreadRefusal = (why: string): { parked_run_refusal: string } => ({ parked_run_refusal: `${why}, ${PARKED_THREAD_NOT_CONTINUED}. ${PIN_NEVER_FALLS_BACK}` });
 
 /** What a claim carries of a Codex run under a profile that stopped at a usage limit (undefined: the parked id is dropped and
  *  the run starts over, as for a daemon that does not say it takes the thread up). The run continues in its own thread, and

@@ -6,7 +6,7 @@ import { internal } from "./_generated/api";
 import { isHostedAgentType, isMachineWake, isRecoveryContinueClientId, DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import type { WakeCause } from "@codecast/shared/contracts/assistant";
 import { isConversationSafetyBlocked } from "./conversationSafety";
-import { resumedFiringOf } from "@codecast/shared/contracts/triggerAgent";
+import { firingDriven, resumedFiringOf } from "@codecast/shared/contracts/triggerAgent";
 import { hasSessionTagRefs } from "@codecast/shared/contracts/sessionTags";
 
 type DbCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> }; runMutation?: (fn: any, args: any) => Promise<any> };
@@ -316,7 +316,7 @@ export async function refusesTakenSwitchContinue(ctx: DbCtx, conv: Pick<Doc<"con
   const task = await ctx.db.get(conv.agent_task_id);
   if (!task) return false;
   const gaveUp = task.let_go_runs?.find((r: { uuid: string; at: number; replaced?: boolean }) => r.replaced && r.uuid === conv.session_id)?.at;
-  const took = task.status === "running" && triggerOwnsRun(task, conv) ? task.firing_claimed_at : undefined;
+  const took = firingDriven(task, Date.now()) && triggerOwnsRun(task, conv) ? task.firing_claimed_at : undefined;
   if (gaveUp === undefined && took === undefined) return false;
   const takenAt = Math.max(gaveUp ?? 0, took ?? 0);
   if (pressed) { // the press is the switch command that names the id: made before the trigger took the run, or after (which goes through)

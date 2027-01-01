@@ -54,16 +54,26 @@ describe("startProfileRun", () => {
 
   test("a conversation that cannot be created fails the run before any message goes", async () => {
     const sent: unknown[] = [];
-    for (const register of [async () => undefined, async () => { throw new Error("server down"); }]) {
+    for (const register of [async () => undefined, async () => { throw new Error("ENOENT /home/nn/client-x/.secret-project"); }]) {
       const f = fakeCodexRunHost();
       const recorded: ProfileRunRecord[] = [];
       const err = await startProfileRun(f.host, runOf({ register, sent, recorded })).catch((e) => e);
       expect(err).toBeInstanceOf(ProfileRunStartError);
       expect(err.message).toContain("its prompt was not sent");
+      expect(err.message).not.toContain(PIN_NEVER_FALLS_BACK); // no pin was refused
+      expect(isPinFailure(err.message)).toBe(false);
+      expect(err.message).not.toMatch(/ENOENT|client-x|secret-project/); // a caught error's text is the daemon's own to read
+      expect(err.message).not.toContain("work");
       expect(recorded).toEqual([]);
       expect(f.steps.some((s) => s.startsWith("register "))).toBe(false);
     }
     expect(sent).toEqual([]);
+  });
+
+  test("a caught error's text stays with the daemon: the error keeps it apart from the reason", async () => {
+    const err = await startProfileRun(fakeCodexRunHost().host, runOf({ register: async () => { throw new Error("ENOENT /home/nn/client-x"); } })).catch((e) => e);
+    expect(err.detail).toBe("ENOENT /home/nn/client-x");
+    expect(err.message).not.toContain("client-x");
   });
 
   test("a profile server that is gone after the thread started fails the run, and binds nothing", async () => {
@@ -77,8 +87,9 @@ describe("startProfileRun", () => {
 });
 
 describe("what a run's failure shows to people who do not own the trigger", () => {
-  test("every start failure is a pin failure, and the profile's name is scrubbed from it for others", async () => {
+  test("a start failure that refused the pin is read as one, and a reason that names none reaches every reader as it is", async () => {
     const texts: string[] = [];
+    const plain: string[] = [];
     for (const setup of [
       (f: ReturnType<typeof fakeCodexRunHost>) => { f.fail.ready = "signed out"; },
       (f: ReturnType<typeof fakeCodexRunHost>) => { f.fail.thread = "boom"; },
@@ -88,13 +99,19 @@ describe("what a run's failure shows to people who do not own the trigger", () =
       setup(f);
       texts.push((await startProfileRun(f.host, runOf()).catch((e) => e)).message);
     }
-    texts.push((await startProfileRun(fakeCodexRunHost().host, runOf({ register: async () => undefined })).catch((e) => e)).message);
-    texts.push((await sendRunPrompt(runOf({ send: async () => null }), record(), "x").catch((e) => e)).message);
-    expect(texts).toHaveLength(5);
+    plain.push((await startProfileRun(fakeCodexRunHost().host, runOf({ register: async () => undefined })).catch((e) => e)).message);
+    plain.push((await startProfileRun(fakeCodexRunHost().host, runOf({ register: async () => { throw new Error("down"); } })).catch((e) => e)).message);
+    plain.push((await sendRunPrompt(runOf({ send: async () => null }), record(), "x").catch((e) => e)).message);
+    expect(texts).toHaveLength(3);
+    expect(plain).toHaveLength(3);
     for (const text of texts) {
       expect(isPinFailure(text)).toBe(true);
       const shown = runSummaryForOthers(`Failed: ${text}`, { codex_profile: "work", last_run_failed: true });
       expect(shown).not.toContain("work");
+    }
+    for (const text of plain) {
+      expect(isPinFailure(text)).toBe(false);
+      expect(runSummaryForOthers(`Failed: ${text}`, { codex_profile: "work", last_run_failed: true })).toBe(`Failed: ${text}`);
     }
   });
 });
@@ -115,6 +132,8 @@ describe("sendRunPrompt", () => {
     const err = await sendRunPrompt(runOf({ send: async () => null, recorded }), record(), "do it").catch((e) => e);
     expect(err).toBeInstanceOf(ProfileRunStartError);
     expect(err.message).toContain("could not be queued");
+    expect(err.message).not.toContain(PIN_NEVER_FALLS_BACK);
+    expect(isPinFailure(err.message)).toBe(false);
     expect(recorded).toEqual([]);
   });
 });

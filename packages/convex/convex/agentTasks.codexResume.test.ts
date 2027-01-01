@@ -64,14 +64,14 @@ describe("the claim of a Codex profile run parked at a usage limit", () => {
     expect(await w.row(conv)).toMatchObject({ pending_api_error: true }); // the thread is left as it stands
   });
 
-  test("a person who is not the owner reads no profile's name in the failure", async () => {
+  test("a person who is not the owner reads the true failure, and no profile's name in it", async () => {
     const { w, id } = await profileRun({ conv: { codex_profile: "other" } });
     const claimed = await claim(w, id, resumes);
     await fail(w, id, claimed.parked_run_refusal);
     const row = await w.row(id);
     expect(row.last_run_summary).toContain("nothing was started in its place");
     const seen = pinsForViewer(row, false).last_run_summary ?? "";
-    expect(seen).not.toContain("nothing was started in its place");
+    expect(seen).toContain("nothing was started in its place"); // a refusal names no pin, so it is not hidden as one
     expect(JSON.stringify(pinsForViewer(row, false))).not.toMatch(/\b(work|other)\b/);
   });
 });

@@ -1,7 +1,7 @@
 // A trigger's run under a Codex profile: a thread in the profile's own app-server, never a pane (which would start codex on
 // the machine's own login). It starts through the session's thread start, its prompt is the first message of its
 // conversation, and it ends with its turn. The scheduler holds the lease and the record; this module knows the Codex side.
-import { PIN_NEVER_FALLS_BACK, resumeClientId } from "@codecast/shared/contracts/triggerAgent";
+import { PARKED_THREAD_NOT_CONTINUED, PIN_NEVER_FALLS_BACK, resumeClientId } from "@codecast/shared/contracts/triggerAgent";
 import type { ApprovalPolicy, CodexAppServer, SandboxMode } from "./codexAppServer.js";
 import type { ResolvedCodexProfile } from "./codexProfileLaunch.js";
 import type { CodexTurnEnd } from "./codexTurnRecovery.js";
@@ -61,11 +61,16 @@ export interface ProfileRunRecord {
 /** The run's own prompt message is the same row however often it is sent: the server answers a repeat with the first. */
 export const promptClientId = (taskId: string, threadId: string): string => `run-prompt:${taskId}:${threadId}`;
 
-/** A failure that reached no agent: the pin was not honored, so the run did not start on another login. */
+/** A failure that reached no agent. By default the pin was not honored, so the run did not start on another login: the reason names
+ *  the profile or what it could not read, and the trigger's owner alone reads it as it stands. With `pin: false` it is a reason that
+ *  names no account, profile or path: only this code's own words, never a caught error's text, so every reader gets it as it is.
+ *  `detail` (a caught error's text, which can hold a path or a name from the system) goes to the daemon's own log and nowhere else. */
 export class ProfileRunStartError extends Error {
-  constructor(reason: string) {
-    super(`${reason}. ${PIN_NEVER_FALLS_BACK}`);
+  readonly detail?: string;
+  constructor(reason: string, opts: { pin?: boolean; detail?: string } = {}) {
+    super(opts.pin === false ? reason : `${reason}. ${PIN_NEVER_FALLS_BACK}`);
     this.name = "ProfileRunStartError";
+    this.detail = opts.detail;
   }
 }
 
@@ -102,8 +107,8 @@ export async function startProfileRun(host: CodexRunHost, run: ProfileRunStart):
     throw new ProfileRunStartError(started.profileError ? withoutHome(started.profileError, profile).replace(/\.$/, "") : `Codex profile "${profile.id}" could not start a thread on this machine`);
   }
   // The conversation is named by its thread, so it exists only now. Without it nothing is sent: a turn nobody can see is spent for nothing.
-  const conversationId = await run.register(started.threadId).catch((err) => { throw new ProfileRunStartError(`The run's session could not be created on the server (${err instanceof Error ? err.message : String(err)}), so its prompt was not sent`); });
-  if (!conversationId) throw new ProfileRunStartError("The run's session could not be created (its folder is not synced on this machine), so its prompt was not sent");
+  const conversationId = await run.register(started.threadId).catch((err) => { throw new ProfileRunStartError("The run's session could not be created on the server, so its prompt was not sent", { pin: false, detail: err instanceof Error ? err.message : String(err) }); });
+  if (!conversationId) throw new ProfileRunStartError("The run's session could not be created (its folder is not synced on this machine), so its prompt was not sent", { pin: false });
   // The conversation now runs under the profile in the daemon too: its pin is bound to it, as a start_session binds it.
   const server = await host.ready(conversationId, profile).catch(() => null);
   if (!server) throw new ProfileRunStartError(`Codex profile "${profile.id}" could not be started on this machine`);
@@ -114,16 +119,20 @@ export async function startProfileRun(host: CodexRunHost, run: ProfileRunStart):
 }
 
 /** What a run that continues a parked thread is given besides a fresh run's: the thread and conversation it stopped in, and the firing. */
-export interface ProfileRunResume { conversationId: string; threadId: string; generation?: number }
+export interface ProfileRunResume { conversationId?: string; threadId: string; generation?: number }
 
 /** Takes up the thread a run stopped in at a usage limit. Throws ProfileRunStartError (shown on the trigger's log) when it cannot
- *  be: no thread of it on this machine, or no ready server of its profile. It never starts a thread in its place: the run
+ *  be: no thread of it on this machine, no ready server of its profile, or a thread the server's recovery did not bring back. It never starts a thread in its place: the run
  *  already did part of its work, and a new thread would do it twice. Nothing is sent to the thread until this returns. */
 export async function resumeProfileRun(host: CodexRunHost, run: Pick<ProfileRunStart, "taskId" | "profile" | "record">, parked: ProfileRunResume): Promise<ProfileRunRecord> {
   const { conversationId, threadId } = parked;
-  if (!host.hasThread(conversationId)) throw new ProfileRunStartError("The run's thread is not on this machine, so it was not continued and nothing was started in its place");
+  if (!conversationId) throw new ProfileRunStartError(`The server did not say which session the run continues in, ${PARKED_THREAD_NOT_CONTINUED}`);
+  if (!host.hasThread(conversationId)) throw new ProfileRunStartError(`The run's thread is not on this machine, ${PARKED_THREAD_NOT_CONTINUED}`);
   const server = await host.ready(conversationId, run.profile).catch(() => null);
-  if (!server) throw new ProfileRunStartError("The run's thread could not be brought up in its Codex profile on this machine, so it was not continued and nothing was started in its place");
+  if (!server) throw new ProfileRunStartError(`The run's thread could not be brought up in its Codex profile on this machine, ${PARKED_THREAD_NOT_CONTINUED}`);
+  // readyCodexAppServer waits for the recovery of a saved thread, so a thread that can come back is live now. One that is not
+  // was refused its resume (it is tried again on a clock, and at the retry of this firing): nothing is recorded or sent.
+  if (!host.live(conversationId)) throw new ProfileRunStartError(`The run's thread could not be resumed on this machine, ${PARKED_THREAD_NOT_CONTINUED}`);
   const record: ProfileRunRecord = { conversationId, threadId, profile: run.profile.id, prompt: "created", resumed: true, clientId: resumeClientId(run.taskId, threadId, parked.generation) };
   await run.record(record);
   return record;
@@ -132,7 +141,7 @@ export async function resumeProfileRun(host: CodexRunHost, run: Pick<ProfileRunS
 /** Queues the run's prompt. Safe to repeat: the message has a fixed id on the conversation, so a second call finds the first. */
 export async function sendRunPrompt(run: Pick<ProfileRunStart, "taskId" | "send" | "record">, record: ProfileRunRecord, prompt: string): Promise<ProfileRunRecord> {
   const id = await run.send(record.conversationId, prompt, record.clientId ?? promptClientId(run.taskId, record.threadId));
-  if (!id) throw new ProfileRunStartError("The run's prompt could not be queued, so the run did not start");
+  if (!id) throw new ProfileRunStartError("The run's prompt could not be queued, so the run did not start", { pin: false });
   const queued = { ...record, prompt: "queued" as const, messageId: id };
   await run.record(queued);
   return queued;

@@ -271,12 +271,25 @@ export function resumedFiringOf(clientId: string | null | undefined): { taskId: 
   return m ? { taskId: m[1]!, generation: Number(m[2]) } : null;
 }
 
+/** Whether a firing of the trigger is under way: its row is running, or paused while the run went on (a pause stops new firings, and
+ *  the lease on a paused row is the run's). Ask this wherever "the trigger is running" means that a run holds it. */
+export const firingUnderWay = (task: { status: string; lease_holder?: string | null }): boolean => task.status === "running" || (task.status === "paused" && !!task.lease_holder);
+
+/** Whether somebody is driving the run now: a running row always (as on main, whatever its lease), a paused one only while its lease
+ *  has not lapsed. `firingUnderWay` says the row still belongs to a firing, whatever the age of its lease, and is what resume, the
+ *  beats, the reports, a cancel and a kill ask; this is what the readers that would otherwise wait on a dead daemon's run ask. */
+export const firingDriven = (task: { status: string; lease_holder?: string | null; lease_expires_at?: number | null }, now: number): boolean => task.status === "running" || (firingUnderWay(task) && (task.lease_expires_at ?? 0) > now);
+
 /** The sentence a pin the machine cannot honor fails a run with. */
 export const PIN_NEVER_FALLS_BACK = "The run was not started on another account: a pin is a choice about who pays";
 
+/** What every reason a run parked at a usage limit is not continued ends with: the daemon's and the server's. None of them names
+ *  an account or a profile (they say where the thread is, not whose it is), so anyone may read them as they stand. */
+export const PARKED_THREAD_NOT_CONTINUED = "so it was not continued and nothing was started in its place";
+
 /** Whether a run failed because its pin could not be honored. The launch says so in its own words; an account's name in a
- *  summary says nothing about how the run ended. */
-export const isPinFailure = (summary: string): boolean => summary.includes(PIN_NEVER_FALLS_BACK) || summary.includes("(saved: ");
+ *  summary says nothing about how the run ended. A parked thread that was not continued is no pin failure: its reason is true and names no pin. */
+export const isPinFailure = (summary: string): boolean => !summary.includes(PARKED_THREAD_NOT_CONTINUED) && (summary.includes(PIN_NEVER_FALLS_BACK) || summary.includes("(saved: "));
 
 /** A run's summary as someone other than the trigger's owner reads it. Which account or profile it is pinned to, and what
  *  others the owner saved, is theirs to know. A failure of the pin says only that it was not available. Any other summary
