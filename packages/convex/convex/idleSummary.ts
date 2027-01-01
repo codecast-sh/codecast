@@ -433,12 +433,13 @@ export const getMessagesForSummary = internalQuery({
     const rowsThen = unverified ? await readSettleRows(ctx, args.conversation_id, conv.settle_verdict_at ?? 0) : [];
     const tail = withAskSource(shapeSettleTail(rows), rowsThen);
     const prompts = () => ctx.db.query("messages").withIndex("by_conversation_nav_prompt", (q) => q.eq("conversation_id", args.conversation_id).eq("nav_prompt", true));
+    const pin: SettleContext["pin"] = conv.thread_state ? { status: conv.thread_state_status ?? null, text: conv.thread_state } : null;
     const context: SettleContext = {
       requests: settleRequests(await prompts().order("desc").take(SETTLE_REQUEST_SCAN), await prompts().order("asc").first()),
-      pin: conv.thread_state ? { status: conv.thread_state_status ?? null, text: conv.thread_state } : null,
+      pin,
       openAsk: unansweredAsk(conv),
       people: await settlePeople(ctx, conv),
-      cards: await settleCards(ctx, conv, [conv.thread_state ?? "", unansweredAsk(conv) ?? "", ...tail.map((m) => m.content)]),
+      cards: await settleCards(ctx, conv, [pin?.text ?? "", unansweredAsk(conv) ?? "", ...tail.map((m) => m.content)]),
     };
     // Nothing but passes as far back as one read goes: the verdict reached among
     // them holds. An older one may precede a turn this read never saw.
