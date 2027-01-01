@@ -7,7 +7,7 @@ import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { usePausedRunGoing } from '@codecast/web/hooks/usePausedRunGoing';
-import { taskDisplayTitle, isTriggerFailing, triggerEndWords, type TriggerRow, type TaskRow } from '@codecast/web/components/triggerTasks';
+import { taskDisplayTitle, isTriggerFailing, runNowOffered, triggerEndWords, type TriggerRow, type TaskRow } from '@codecast/web/components/triggerTasks';
 import { describeTaskCadence, fmtClock, taskStateLabel } from '@codecast/web/components/triggerCadence';
 
 // The phone's armed schedules — the twin of GlobalSessionPanel's TriggerDock.
@@ -49,7 +49,7 @@ export function TriggerRows({ rows }: { rows: TriggerRow[] }) {
     const paused = task.status === 'paused';
     showActionSheet(taskDisplayTitle(task), [
       ...(openId ? [{ label: 'Open session', onPress: () => router.push(`/session/${openId}`) }] : []),
-      { label: 'Run now', onPress: () => act(task._id, 'runNow') },
+      ...(runNowOffered(task) ? [{ label: 'Run now', onPress: () => act(task._id, 'runNow') }] : []),
       { label: paused ? 'Resume' : 'Pause', onPress: () => act(task._id, paused ? 'resume' : 'pause') },
       {
         label: ending.label,

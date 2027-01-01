@@ -124,6 +124,7 @@ import { openSelectText } from '@/components/SelectTextSheet';
 import { readableText } from '@/lib/markdown';
 import { offersDone, reviewedKill } from '@/lib/sessionVerbs';
 import type { TaskRow } from '@codecast/web/components/triggerTasks';
+import { useRerunnableTrigger } from '@/hooks/useRerunnableTrigger';
 import { ComposeButton } from '@/components/session/ComposeButton';
 import { ScreenRecordingCard } from '@/components/ScreenRecordingCard';
 import { ComposerOwnerStrip } from '@/components/session/OwnerComposerLines';
@@ -191,10 +192,9 @@ import { leaveSessionScreen, SESSION_ROUTE_NAME } from '@/lib/leaveSessionScreen
 import { parseJointMessage } from '@codecast/shared/contracts/jointMessage';
 import { goalFrameLine, goalMessageBody } from '@codecast/shared/contracts/sessionGoal';
 import { isHiddenStubMessage, parseCommandInvocation, cleanCommandExpansion, parseCastCommand, parseApiErrorContent, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags as stripTagsShared } from '@codecast/web/components/conversation/classify';
-import type { ParsedContextBlock } from '@codecast/web/components/conversation/types';
+import type { ParsedContextBlock, ParsedApiError } from '@codecast/web/components/conversation/types';
 import { sayTextOf } from '@codecast/web/components/castCommand';
 import { useRecordConversationOpen } from '@/lib/accessLogOpen';
-import type { ParsedApiError } from '@codecast/web/components/conversation/types';
 import { compactionProgressMessage, type CompactionProgress } from '@codecast/web/lib/compactionProgress';
 import { CastCommandBlock } from '@/components/session/CastCommandBlock';
 import { openLink, webLink } from '@/lib/links';
@@ -1632,13 +1632,13 @@ function ThinkingBlock({ content }: { content: string }) {
 function DeliveryFailedRail({ notice, conversationId, timestamp }: { notice: ReturnType<typeof parseDeliveryFailedNotice> & {}; conversationId?: string; timestamp?: number }) {
   const Theme = useTheme();
   const [done, setDone] = useState(false);
-  const frame = parseScheduledTask(notice.message);
+  const { frame, rerunnable } = useRerunnableTrigger(notice.message);
   const neverReached = notice.submitted === false;
   const color = neverReached ? Theme.red : Theme.orange;
   const cause = neverReached ? 'never reached the agent' : 'may have run';
   const what = frame ? frame.title : notice.message.trim().split('\n')[0];
   const action = frame?.task_id
-    ? { label: 'Run again', doneLabel: 'Runs within a minute', run: () => useInboxStore.getState().triggerAction(frame.task_id!, 'runNow') }
+    ? rerunnable ? { label: 'Run again', doneLabel: 'Runs within a minute', run: () => useInboxStore.getState().triggerAction(frame.task_id!, 'runNow') } : null
     : notice.complete && conversationId
       ? { label: 'Send again', doneLabel: 'Sent', run: () => useInboxStore.getState().sendMessage(conversationId, notice.message) }
       : null;

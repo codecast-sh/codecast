@@ -28,7 +28,7 @@ import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { usePausedRunGoing } from '@codecast/web/hooks/usePausedRunGoing';
 import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { useTriggers, useTriggerRuns } from '@codecast/web/hooks/useSyncTriggers';
-import { ARMED_STATUSES, isTriggerTerminal, taskDisplayTitle, triggerEndWords, type TaskRow } from '@codecast/web/components/triggerTasks';
+import { ARMED_STATUSES, isTriggerTerminal, runNowOffered, taskDisplayTitle, triggerEndWords, type TaskRow } from '@codecast/web/components/triggerTasks';
 import { describeTaskCadence, fmtClock, fmtDuration, readableTimes, stoppedByCloseText, triggerEventLabel } from '@codecast/web/components/triggerCadence';
 import { triggerArmLedger, triggerRunNowLedger } from '@codecast/web/components/work/startLedgers';
 import { ledgerLines } from '@codecast/web/components/consequential/roleOnline';
@@ -164,7 +164,7 @@ export default function TriggerScreen() {
           <RNView style={styles.verbs}>
             {isArmed && (
               <>
-                <ActionButton icon="play" label="Run now" color={Theme.cyan} filled onPress={() => confirmStart('runNow')} />
+                {runNowOffered(t) && <ActionButton icon="play" label="Run now" color={Theme.cyan} filled onPress={() => confirmStart('runNow')} />}
                 {paused
                   ? <ActionButton icon="play-circle" label="Resume" color={Theme.orange} onPress={() => confirmStart('resume')} />
                   : <ActionButton icon="pause" label="Pause" color={Theme.textMuted} onPress={() => act('pause')} />}
