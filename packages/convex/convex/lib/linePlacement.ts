@@ -10,6 +10,7 @@
 // account's machine runs and bills as that account, the way any session placed
 // on a teammate's machine does, and the seat's person stays its owner, so its
 // cards reach who they reach on the seat's own machine (orgLine.startRoleRun).
+import { devicesOf, readOnce } from "./readPass";
 import { fromConvexAgentType, isRecordsReservation, machineHoldRow, normalizeGitOrigin, pathUnderRoot, signedOutAgents, worktreeOfPath } from "@codecast/shared/contracts";
 import { claudeSignedOut, isDeviceOnline } from "../ccAccountsShared";
 import { pickOwnerDevice } from "../deviceRouting";
@@ -27,31 +28,6 @@ export type LinePool = { origin: string; subpath: string; slots: LineSlot[]; out
 // A run works while it is pending or running. A run paused at its card, or
 // running but blocked on a person's answer, uses no machine.
 export const WORKING_RUN_STATUSES = ["pending", "running"] as const;
-
-// A read-only pass (the live flow's view, liveFlows.liveFlowView) counts each
-// machine's working runs, and each runner's own, once. Loads are keyed by seat
-// and by the agents a flow needs, so leads seated in different folders of one
-// checkout, and the view's own count beside its queue's, would each read every
-// run on the same machines and every run's task again: Union's view read past
-// the 100 MB a query may (Nov 22). A sweep plans through a pass, since its
-// planning writes nothing, but starts its runs outside one: each start's check
-// (orgLine slotStillFree) must count the runs started before it.
-const passes = new WeakMap<object, Map<string, Promise<unknown>>>();
-
-/** A ctx for one read-only pass: what readOnce reads through it is read once. */
-export function readOnlyPass<C extends object>(ctx: C): C {
-  const pass = Object.create(ctx) as C;
-  passes.set(pass, new Map());
-  return pass;
-}
-
-/** `read`, once per read-only pass and key, and every time outside one. */
-export function readOnce<T>(ctx: object, key: string, read: () => Promise<T>): Promise<T> {
-  const memo = passes.get(ctx);
-  if (!memo) return read();
-  if (!memo.has(key)) memo.set(key, read());
-  return memo.get(key) as Promise<T>;
-}
 
 /** Runs of `runner` that wait on a blocking decision: they hold no slot. */
 export async function runsWaitingOnAPerson(ctx: Ctx, runner: string): Promise<Set<string>> {
@@ -172,7 +148,7 @@ export async function lineRoundNeeds(ctx: Ctx, runner: string, slug: string): Pr
 /** takesNoRounds of the machine a seat's runs go to when no pool takes them: the one its runner's folder is on (workflow_runs.queueRunOnDaemon). */
 export async function seatTakesNoRounds(ctx: Ctx, seat: { runner: string; project_path: string | undefined; standing: any }, needs: readonly string[], now: number): Promise<boolean> {
   if (!needs.includes(ROUND_NEED) || !seat.project_path) return false;
-  const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", seat.runner)).collect();
+  const devices: any[] = await devicesOf(ctx, seat.runner);
   const gitRoot = seat.standing?.project_path === seat.project_path ? seat.standing.git_root : undefined;
   const target = pickOwnerDevice(devices, { projectPath: seat.project_path, gitRoot, ownerDeviceId: seat.standing?.owner_device_id ?? null }, now);
   return takesNoRounds(devices.find((d) => d.device_id === target), needs);
@@ -197,7 +173,7 @@ export const lineHeld = (device: { line_hold?: unknown; reserved_for?: string | 
 
 /** The runner's devices that offer any line checkout: their runs are counted by the pool, not the runner's own cap. */
 export async function poolDeviceIds(ctx: Ctx, runner: string): Promise<Set<string>> {
-  const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", runner)).collect();
+  const devices: any[] = await devicesOf(ctx, runner);
   return new Set(devices.filter((d) => d.line_slots?.length).map((d) => String(d.device_id)));
 }
 
@@ -268,7 +244,7 @@ type PoolAsk = {
 export async function findLinePool(ctx: Ctx, o: PoolAsk): Promise<LinePool | PoolGap> {
   const { project_path: folder = "", now, needs } = o;
   if (!folder && !o.repository) return { gap: "no_repository" };
-  const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", o.runner)).collect();
+  const devices: any[] = await devicesOf(ctx, o.runner);
   let checkout: { root: string; origin: string } | null = null;
   for (const d of devices) {
     for (const g of d.git_plane ?? []) {
@@ -295,7 +271,7 @@ export async function findLinePool(ctx: Ctx, o: PoolAsk): Promise<LinePool | Poo
   const team: any[] = [];
   for (const member of o.team_id ? await teamMemberIds(ctx, o.team_id) : []) {
     if (member === o.runner) continue;
-    team.push(...await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", member)).collect());
+    team.push(...await devicesOf(ctx, member));
   }
   const shared = await slotsFor(ctx, team, origin, now, needs, o.known);
   const out = [...outOf(devices), ...outOf(team)];
