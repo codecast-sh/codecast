@@ -6,7 +6,8 @@
 // account with forty live agents. Split, a result carries every row id in
 // order, the rows stamped inside the hot window in full, and one hash over all
 // the others. A replica that holds those others rebuilds the whole result and
-// checks it against the hash; one that cannot fetches the whole result once.
+// checks it against the hash; one that cannot sends the hash of each cold row it
+// holds (`have`) and gets the split form again with the rows that differ added.
 // A cold row that changes moves the hash, so the split form is exact: it
 // decides only how many bytes travel.
 //
@@ -90,21 +91,26 @@ export type SplitRows<R> = { ids: string[]; hot: Array<[string, R]>; cold_hash: 
 /**
  * Server side: the split form of an ordered set of rows. `alsoHot` names rows
  * the caller judged hot before it stripped their stamps; the client never
- * classifies, so the server may widen the hot set freely.
+ * classifies, so the server may widen the hot set freely. `have` is what the
+ * caller holds (heldHashes): a cold row it lacks or holds another version of
+ * ships too, so the answer rebuilds from that cache.
  */
-export function splitRows<R extends Record<string, unknown>>(entries: Array<[string, R]>, now: number, hotMs = INBOX_SPLIT_HOT_MS, alsoHot?: ReadonlySet<string>): SplitRows<R> {
+export function splitRows<R extends Record<string, unknown>>(entries: Array<[string, R]>, now: number, hotMs = INBOX_SPLIT_HOT_MS, alsoHot?: ReadonlySet<string>, have?: readonly string[]): SplitRows<R> {
   const ids: string[] = [];
   const hot: Array<[string, R]> = [];
   const hotIds = new Set<string>();
-  const cold = new Map<string, R>();
+  const cold = new Map<string, string>();
+  const held = have && new Set(have);
   for (const [id, row] of entries) {
     ids.push(id);
-    if (alsoHot?.has(id) || isHotRow(row, now, hotMs)) {
+    const isHot = alsoHot?.has(id) || isHotRow(row, now, hotMs);
+    const hash = isHot ? "" : rowHash(row);
+    if (isHot || (held && !held.has(heldEntry(id, hash)))) {
       hot.push([id, row]);
       hotIds.add(id);
-    } else cold.set(id, row);
+    } else cold.set(id, hash);
   }
-  const cold_hash = coldHashOf(ids, hotIds, (id) => rowHash(cold.get(id)))!;
+  const cold_hash = coldHashOf(ids, hotIds, (id) => cold.get(id))!;
   return { ids, hot, cold_hash };
 }
 
@@ -117,6 +123,18 @@ export type SplitCache<R> = Map<string, { row: R; hash?: string }>;
 export function heldHash<R>(held: { row: R; hash?: string } | undefined): string | undefined {
   if (!held) return undefined;
   return (held.hash ??= rowHash(held.row));
+}
+
+const heldEntry = (id: string, hash: string) => `${id}:${hash}`;
+
+/** Client side: the cold rows of `split` this cache holds, each with its hash, as `have` sends them. */
+export function heldHashes<R>(split: { ids: readonly string[] }, hot: ReadonlySet<string>, cache: SplitCache<R>): string[] {
+  const out: string[] = [];
+  for (const id of split.ids) {
+    const hash = hot.has(id) ? undefined : heldHash(cache.get(id));
+    if (hash !== undefined) out.push(heldEntry(id, hash));
+  }
+  return out;
 }
 
 export function cacheRows<R>(cache: SplitCache<R>, entries: Iterable<[string, R]>): void {

@@ -10218,6 +10218,8 @@ export const listInboxSessions = query({
     // asks for it, so a change re-sends the recent rows and a hash, not the
     // whole working set. One-shot fetches leave it off and get every row.
     split: v.optional(v.boolean()),
+    // With split: the cold rows the caller holds (heldHashes). Those that differ ship too.
+    have: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -10230,19 +10232,19 @@ export const listInboxSessions = query({
       splitHot: args.split,
     });
     sizes.log();
-    return args.split ? splitInboxList(result) : result;
+    return args.split ? splitInboxList(result, args.have) : result;
   },
 });
 
 // The split forms. `now` is the projection epoch, as every inbox clock is, so
 // two executions inside one minute stay byte identical (sync-convergence C2).
-export function splitInboxList(result: { sessions: any[]; hidden_count: number; truncated: InboxTruncation[]; hot_ids?: Set<string> }) {
-  const { ids, hot, cold_hash } = splitRows(result.sessions.map((r) => [r._id.toString(), r]), inboxEpoch(Date.now()), undefined, result.hot_ids);
+export function splitInboxList(result: { sessions: any[]; hidden_count: number; truncated: InboxTruncation[]; hot_ids?: Set<string> }, have?: string[]) {
+  const { ids, hot, cold_hash } = splitRows(result.sessions.map((r) => [r._id.toString(), r]), inboxEpoch(Date.now()), undefined, result.hot_ids, have);
   return { split: true as const, ids, hot: hot.map(([, r]) => r), cold_hash, hidden_count: result.hidden_count, truncated: result.truncated };
 }
 
-export function splitInboxLiveness(result: { liveness: Record<string, any>; projection?: any }) {
-  const { ids, hot, cold_hash } = splitRows(Object.entries(result.liveness), inboxEpoch(Date.now()));
+export function splitInboxLiveness(result: { liveness: Record<string, any>; projection?: any }, have?: string[]) {
+  const { ids, hot, cold_hash } = splitRows(Object.entries(result.liveness), inboxEpoch(Date.now()), undefined, undefined, have);
   // Hot rows are keyed by id, so they pack under the field limit like the whole map.
   const { head, more } = packWireMap(Object.fromEntries(hot));
   return { split: true as const, ids, hot: head, ...(more ? { hot_more: more } : {}), cold_hash, projection: result.projection };
@@ -11268,6 +11270,7 @@ export const sessionsLiveness = query({
     _probe: v.optional(v.number()),
     // The split wire form, as on listInboxSessions.
     split: v.optional(v.boolean()),
+    have: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -11275,7 +11278,7 @@ export const sessionsLiveness = query({
     const sizes = sampledReadSizes(ctx, "sessionsLiveness");
     const result = await computeSessionsLiveness(sizes.ctx, userId);
     sizes.log();
-    return args.split ? splitInboxLiveness(result) : packLivenessResult(result);
+    return args.split ? splitInboxLiveness(result, args.have) : packLivenessResult(result);
   },
 });
 
