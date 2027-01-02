@@ -135,6 +135,7 @@ export function TaskCommentItem({
   openLinkedSession,
   clamp,
   noTime,
+  aside,
 }: {
   comment: TaskCommentRow;
   openLinkedSession: (info: any) => void;
@@ -142,6 +143,8 @@ export function TaskCommentItem({
   clamp?: boolean;
   /** The surface prints the time itself (the task timeline's clock column). */
   noTime?: boolean;
+  /** One action that belongs to this comment, at the end of its head. */
+  aside?: React.ReactNode;
 }) {
   // The line's own notes (a run that stopped, a problem grounded) read in plain words, however old (shared lineWords).
   const body = <CommentMarkdown content={lineCommentWords(comment.text)} />;
@@ -164,6 +167,7 @@ export function TaskCommentItem({
           )}
           {comment.external && <CommentProvenance external={comment.external} />}
           {!noTime && <TimeAgo ts={comment.created_at} className="cc-cmt-time" />}
+          {aside}
         </div>
         <div className="cc-cmt-body">{clamp ? <Clamp>{body}</Clamp> : body}</div>
         {comment.delivered_to_info && (

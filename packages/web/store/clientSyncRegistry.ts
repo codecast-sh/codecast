@@ -12,6 +12,7 @@ import { ORG_SYNC_COLLECTIONS } from "./clientSyncRegistry.org";
 import { POOL_SYNC_COLLECTIONS } from "./clientSyncRegistry.pool";
 import { ANSWER_SYNC_COLLECTIONS } from "./clientSyncRegistry.answers";
 import { RECAP_SYNC_COLLECTIONS } from "./clientSyncRegistry.recap";
+import { TASK_SHEPHERD_SYNC_COLLECTIONS } from "./clientSyncRegistry.taskShepherd";
 import { PLAN_REVIEW_REPLICATION, PLAN_REVIEW_SYNC_COLLECTIONS } from "./clientSyncRegistry.planReview";
 import { MESSAGE_GIST_SYNC_COLLECTIONS } from "./clientSyncRegistry.messageGists";
 import { NARRATIVE_SYNC_COLLECTIONS } from "./clientSyncRegistry.narrative";
@@ -366,6 +367,7 @@ export const CLIENT_SYNC_REGISTRY = {
   ...ORG_SYNC_COLLECTIONS,
   ...POOL_SYNC_COLLECTIONS,
   ...RECAP_SYNC_COLLECTIONS,
+  ...TASK_SHEPHERD_SYNC_COLLECTIONS,
   ...PLAN_REVIEW_SYNC_COLLECTIONS,
   ...ANSWER_SYNC_COLLECTIONS,
   ...MESSAGE_GIST_SYNC_COLLECTIONS,
@@ -588,12 +590,6 @@ export const CLIENT_SYNC_REGISTRY = {
     hydration: { phase: "deferred" },
     sync: { isDelta: true },
     feeds: ["ship.forTarget"],
-  },
-  taskEvidence: {
-    persistence: { kind: "collection", key: "taskEvidence" },
-    hydration: { phase: "deferred" },
-    sync: { isDelta: true },
-    feeds: ["taskEvidence.get"],
   },
   // The newest model-written change guide per pull request (prGuides.forPr),
   // keyed by the pull request's Convex id. Delta: each PR page feeds its own
@@ -2515,6 +2511,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   messageGists: "shared",
   sessionNarratives: "shared",
   taskEvidence: "shared",
+  taskShepherds: "shared",
   prGuides: "shared",
   projectExpectations: "shared",
   projectOutputs: "shared",

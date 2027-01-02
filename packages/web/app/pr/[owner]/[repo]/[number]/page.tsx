@@ -516,8 +516,8 @@ export function PRContent({
         onOpenComments={openThreadStops.length ? () => jumpTo(openThreadStops[0].file, openThreadStops[0].key) : undefined}
         sessionChoices={sessionChoices}
         wakeLimits={wakeLimits}
-        onSetShepherd={(conversationId, enabled) =>
-          setPrShepherd(pr._id, conversationId, enabled)
+        onSetShepherd={(conversationId, enabled, wakes) =>
+          setPrShepherd(pr._id, conversationId, enabled, wakes)
         }
         actions={({ editTitle }) => (
           <>

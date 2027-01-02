@@ -1,6 +1,6 @@
 // The person's own settings writes behind dispatch (convex/dispatch.ts spreads
 // these into SIDE_EFFECTS): Settings › Voice, the dictation switch,
-// Settings › Phone, Handoff to Device and the controls of temporary sessions. Each store action paints the draft first; these are the
+// Settings › Phone, Handoff to Device, the controls of temporary sessions and the Shepherd line on a task. Each store action paints the draft first; these are the
 // server writes it reconciles against. No Convex functions here, so dispatch
 // can import it without a cycle.
 import { api } from "./_generated/api";
@@ -20,6 +20,14 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
   deleteMyVoiceprints: async (ctx) => ctx.runMutation!(api.voiceprints.deleteMyVoiceprints, {}),
   // The dictation switch (store setDictationEnabled).
   setDictationEnabled: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.dictation.setDictationEnabled, { enabled: !!enabled }),
+  // The Shepherd line on a task (store setTaskShepherd): a session of the person's hears the answer on it, or stops.
+  setTaskShepherd: async (ctx, _userId, [taskId, conversationId, enabled]: [string, string | undefined, boolean]) =>
+    ctx.runMutation!((api as any).taskShepherd.set, { task_id: taskId, ...(conversationId ? { conversation_id: conversationId } : {}), enabled: !!enabled }),
+  // The press that sends what the shepherd kept (store tellTaskShepherd): one comment, the kept changes, or all. Only the person whose shepherd it is.
+  tellTaskShepherd: async (ctx, _userId, [taskId, pick]: [string, { comment_id?: string; changes?: boolean }?]) =>
+    ctx.runMutation!((api as any).taskShepherd.tell, { task_id: taskId, ...(pick?.comment_id ? { comment_id: pick.comment_id } : {}), ...(pick?.changes ? { changes: true } : {}) }),
+  // A refused shepherd write put back (store restoreTaskShepherd): an action only so a follower window tells its host; the server has nothing to do.
+  restoreTaskShepherd: async () => null,
   // The Read aloud switch (store setReadAloud).
   setReadAloud: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.dictation.setReadAloud, { enabled: !!enabled }),
   // Read new replies (store setReadAloudReplies).

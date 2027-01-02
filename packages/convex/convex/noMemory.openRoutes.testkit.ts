@@ -254,4 +254,5 @@ export const NOT_SHOWN: Record<string, string> = {
   "/cli/deploys/targets": "noMemory.deploys.test.ts: the sweep world has no deploy target",
   "/cli/code-changes/get": "noMemory.changes.test.ts: the sweep world has no change",
   "/cli/sessions/owners": "noMemory.titles.test.ts: the title is the parent's, and the sweep world has no parent",
+  "/cli/work/shepherd": "taskShepherd.cli.test.ts: the title is the shepherding session's, and the sweep world has no shepherd",
 };

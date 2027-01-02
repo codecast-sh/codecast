@@ -619,6 +619,8 @@ base URL and optional extra request headers.
 `adapterFor(provider)` and never branches on a provider id (a test fails if it
 does).
 
+A comment's author, as the tracker names them, is also what a task's shepherd judges a wake by (`task-shepherd.md` T4): the adapters fill the optional `author_id`, `author_bot` and `author_role` of `NormalizedComment`, and an issue event's `actor_bot` and `actor_role`.
+
 An adapter provides: `connect` (the credential for a call), `normalizeIssue`
 and `normalizeComment`, `diff`, `pushTask`, `createIssue`, `pushComment`,
 `verifyWebhook`, `pull` (the reconcile and import fetch), `listCandidates`

@@ -180,6 +180,7 @@ export function Switchboard() {
           <p>
             <b style={{ color: SOL.base02 }}>Busy sessions are not interrupted.</b> If the shepherd is mid-run, the wake keeps
             trying, at most two minutes apart, for longer than a run can last, and collects the reasons as they pile up.
+            Events that land close together wait 30 seconds and go out as one message, with every pull request of the session that is waiting.
           </p>
           <p>
             <b style={{ color: SOL.base02 }}>The most urgent reason leads.</b> When several reasons wait, the briefing opens with the most urgent:

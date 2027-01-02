@@ -10,6 +10,7 @@ import { projectRepoLinkTables } from "./projectRepoLinksSchema";
 import { conversationPageTables } from "./conversationPagesSchema";
 import { temporarySessionTables } from "./temporarySessionsSchema";
 import { pullRequestAuthorFields } from "./lib/pullRequestAuthorFields";
+import { prStatusValidator, pullRequestShepherdWakeFields } from "./lib/pullRequestShepherdWakeFields";
 import { defineSchema, defineTable } from "convex/server";
 import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
@@ -62,6 +63,7 @@ import { stopRecordValidator } from "./stopRecordSchema";
 import { dataSyncTables } from "./dataSyncSchema";
 import { oauthConnectorTables } from "./oauthConnectorsSchema";
 import { issueSyncTables, taskExternalValidator, taskCommentExternalValidator } from "./issueSyncSchema";
+import { taskShepherdTables } from "./taskShepherdSchema";
 import { planVersionTables } from "./planVersionsSchema";
 import { agentTables } from "./agentSchema";
 import { expectationTables } from "./expectationsSchema";
@@ -1729,16 +1731,7 @@ export default defineSchema({
     // state mirrors pull_requests.shepherd_state.
     // A ship session (ship.ts): the target it lands, as ship_runs.target_key.
     ship_target_key: v.optional(v.string()),
-    pr_status: v.optional(v.object({
-      pr_id: v.id("pull_requests"),
-      repository: v.string(),
-      number: v.number(),
-      title: v.optional(v.string()),
-      state: v.string(),
-      at: v.number(),
-      // The pull request's team, which decides who reads it (lib/access).
-      team_id: v.optional(v.id("teams")),
-    })),
+    pr_status: v.optional(prStatusValidator),
     // Harness /loop state, folded from the message stream at ingest (see
     // loopState.ts): the agent scheduled its own wakeup (ScheduleWakeup) or is
     // mid-wakeup-turn. Lets the inbox trigger set treat a self-pacing loop
@@ -3866,6 +3859,7 @@ export default defineSchema({
     shepherd_pending_reasons: v.optional(v.array(v.string())),
     // The one live retry chain's mark: its deadline, which is also its identity. A wake that finds the run going joins only while it is in the future; a retry that carries a different number stops (lib/prWakeRetry).
     shepherd_wake_chain_until: v.optional(v.number()),
+    ...pullRequestShepherdWakeFields,
     // ct- ids parsed from title, body and head_ref.
     task_ids: v.optional(v.array(v.id("tasks"))),
     // Merged into a branch other than the repository's default, so its change is not on main (lib/unlandedChange).
@@ -10329,6 +10323,7 @@ export default defineSchema({
   }),
 
   ...issueSyncTables,
+  ...taskShepherdTables,
   ...planVersionTables,
   ...agentTables,
   ...expectationTables,

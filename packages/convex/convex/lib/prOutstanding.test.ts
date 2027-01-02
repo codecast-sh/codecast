@@ -28,12 +28,33 @@ describe("line threads", () => {
     expect(outstandingThreads([ask, reply], { prAuthor: "someone-else", owner: { login: "other" } })).toHaveLength(1);
   });
 
-  test("a reply written in codecast by the owner closes it by user id; a teammate's codecast reply is the author's, as before", () => {
+  test("a reply written in codecast by the owner closes it by user id, and so does an agent's", () => {
     const ask = row({ file_path: "a.ts" });
-    const reply = row({ file_path: "a.ts", github_in_reply_to_id: ask.github_comment_id, author_github_username: undefined, author_user_id: "user_1" });
-    expect(outstandingThreads([ask, reply], { owner: { userId: "user_1" } })).toEqual([]);
-    const viaCodecast = row({ file_path: "a.ts", github_in_reply_to_id: ask.github_comment_id, author_github_username: undefined, author_user_id: "user_9", codecast_origin: true });
-    expect(outstandingThreads([ask, viaCodecast], { owner: { userId: "user_1" } })).toEqual([]);
+    const reply = (over: Record<string, any>) => row({ file_path: "a.ts", github_in_reply_to_id: ask.github_comment_id, author_github_username: undefined, codecast_origin: true, ...over });
+    const owner = { userId: "user_1" };
+    expect(outstandingThreads([ask, reply({ author_user_id: "user_1", author_kind: "user" })], { owner })).toEqual([]);
+    expect(outstandingThreads([ask, reply({ author_user_id: "user_9", author_kind: "agent" })], { owner })).toEqual([]);
+    expect(outstandingThreads([ask, reply({})], { owner })).toEqual([]);
+  });
+
+  test("a teammate's words written in codecast are an ask on a line too: a new thread, and a reply to the session's answer", () => {
+    const owner = { userId: "user_1" };
+    const mate = { author_github_username: undefined, author_name: "Sam Vit", author_user_id: "user_9", author_kind: "user", codecast_origin: true };
+    const ask = row({ file_path: "a.ts", content: "this leaks", ...mate });
+    expect(outstandingThreads([ask], { owner })).toEqual([expect.objectContaining({ content: "this leaks", author: "Sam Vit", teammate: true })]);
+    const answer = row({ file_path: "a.ts", github_in_reply_to_id: ask.github_comment_id, codecast_origin: true, author_user_id: "user_1", author_kind: "agent" });
+    expect(outstandingThreads([ask, answer], { owner })).toEqual([]);
+    const again = row({ file_path: "a.ts", github_in_reply_to_id: ask.github_comment_id, ...mate });
+    expect(contents(outstandingThreads([ask, answer, again], { owner }))).toEqual(["this leaks"]);
+  });
+
+  test("a codecast reply GitHub has not named yet stays in its parent's thread, whether or not the parent is on GitHub", () => {
+    const owner = { userId: "user_1" };
+    for (const github_comment_id of [undefined, 777]) {
+      const ask = row({ file_path: "a.ts", github_comment_id });
+      const reply = row({ file_path: "a.ts", github_comment_id: undefined, parent_id: ask._id, codecast_origin: true, author_user_id: "user_1", author_kind: "agent" });
+      expect(outstandingThreads([ask, reply], { owner })).toEqual([]);
+    }
   });
 
   test("a resolved thread is left out", () => {

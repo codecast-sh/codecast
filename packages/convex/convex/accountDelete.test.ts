@@ -35,6 +35,8 @@ describe("purgeAccountPass", () => {
       // My "since you looked" notes go with my account; a teammate's note on the same session stays.
       session_recaps: [{ _id: "sr1", user_id: ME, conversation_id: "mateconv", created_at: 1 }, { _id: "sr2", user_id: MATE, conversation_id: "mateconv", created_at: 1 }],
       channel_messages: [{ _id: "cm1", user_id: ME, created_at: 1 }, { _id: "cm2", user_id: MATE, created_at: 1 }],
+      // The tasks I shepherded stop with my account; a teammate's shepherd on the same task stays.
+      task_shepherds: [{ _id: "ts1", user_id: ME, task_id: "t1", conversation_id: "conv1" }, { _id: "ts2", user_id: MATE, task_id: "t2", conversation_id: "mateconv" }],
       // Every text of my plans goes with my account; a teammate's stays.
       // My notes on a teammate's plan go with my account, sent or not; their notes on it stay, and so does the round.
       plan_notes: [note("pn1", ME, "mateconv"), { ...note("pn2", ME, "mateconv"), sent_at: 5 }, note("pn3", MATE, "mateconv")],
@@ -66,6 +68,7 @@ describe("purgeAccountPass", () => {
     expect(rows("session_recaps").map((r: any) => r._id)).toEqual(["sr2"]);
     expect(rows("phone_links").map((r: any) => r._id)).toEqual(["pl2"]);
     expect(rows("channel_messages").map((r: any) => r._id)).toEqual(["cm2"]);
+    expect(rows("task_shepherds").map((r: any) => r._id)).toEqual(["ts2"]);
     expect(rows("plan_versions").map((r: any) => r._id)).toEqual(["pv3"]);
     expect(rows("plan_notes").map((r: any) => r._id)).toEqual(["pn3"]);
     expect(rows("plan_rounds").map((r: any) => r._id)).toEqual(["pr1"]);

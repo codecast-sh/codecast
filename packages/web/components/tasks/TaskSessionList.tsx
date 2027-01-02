@@ -22,6 +22,7 @@ import { compactAge, threadStateView, THREAD_STATE_PIN_CLASS, THREAD_STATE_STATU
 import { getProjectName, useInboxStore } from "../../store/inboxStore";
 import { LivePulseDot } from "../SessionActivityLine";
 import { modernPill } from "../ui/modernLook";
+import { TaskShepherdMark } from "./ShepherdMark";
 
 export type TaskLinkedSession = {
   _id: string;
@@ -235,12 +236,15 @@ export function TaskSessionList({
   originId,
   onOpen,
   heading = "Sessions",
+  shepherdTaskId,
 }: {
   sessions: TaskLinkedSession[];
   originId?: string | null;
   /** "Other sessions" under a task whose owner heads the page. */
   heading?: string;
   onOpen: (conv: TaskLinkedSession) => void;
+  /** The task whose shepherd marks its session's row. */
+  shepherdTaskId?: string;
 }) {
   const now = useCoarseNow(30_000);
   const liveSig = useInboxStore((s) => sessions.map((c) => `${c._id}:${liveRowSig(s.sessions[c._id])}`).join("|"));
@@ -278,6 +282,7 @@ export function TaskSessionList({
             origin={!!originId && conv._id === originId}
             onOpen={onOpen}
             now={now}
+            badge={shepherdTaskId ? <TaskShepherdMark taskId={shepherdTaskId} sessionId={conv._id} /> : undefined}
           />
         ))}
       </div>

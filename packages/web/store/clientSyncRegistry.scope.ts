@@ -64,6 +64,7 @@ export const DATA_SCOPE = {
   sessionNarratives: "entity",
   shipTargets: "entity",
   taskEvidence: "entity",
+  taskShepherds: "entity",
   prGuides: "entity",
   runGraphs: "entity",
   projectExpectations: "entity",

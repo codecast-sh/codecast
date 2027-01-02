@@ -5,6 +5,7 @@ import { paginationOptsValidator } from "convex/server";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./functions";
 import { verifyApiToken } from "./apiTokens";
 import { patchTask } from "./lib/taskWrite";
+import { deleteTaskAndShepherds, shepherdNote } from "./lib/taskShepherdNote";
 import { unlandedChange } from "./lib/unlandedChange";
 import { releaseEndedRun, type RunEnd } from "./lib/runHold";
 import { projectFromPlan, sessionDefaultProject } from "./lib/planFiling";
@@ -529,7 +530,7 @@ export async function moveTaskStatus(
   }
   // The fake test db patches the row in place: afterStatusMove reads the old status.
   const before = { ...task };
-  await patchTask(ctx, task, updates);
+  await patchTask(ctx, task, updates, o.actorType === "system" ? undefined : { user_id: o.actorUserId, conversation_id: o.conversationId, agent: o.actorType === "agent" || !!o.conversationId }); // an agent's move wakes no shepherd
   await afterStatusMove(ctx, before, next, o.actorUserId, o.conversationId, o.runEnd);
   return moved;
 }
@@ -686,7 +687,7 @@ export async function handOpenTasksUpChain(ctx: any, role: any, actorUserId: Id<
  *  both go through here. */
 export async function handTask(ctx: any, task: any, to: string, actorUserId: Id<"users">, actorName: string, now = Date.now(), opts: { quiet?: boolean } = {}): Promise<void> {
   await recordTaskChange(ctx, task._id, byUser(actorUserId), [["assignee", task.assignee, to]], now);
-  await patchTask(ctx, task, { assignee: to, updated_at: now });
+  await patchTask(ctx, task, { assignee: to, updated_at: now }, { user_id: actorUserId, agent: true });
   await announceAssignment(ctx, { task, assignee: to, actorUserId, actorName, via: "human", quiet: opts.quiet });
 }
 
@@ -2466,7 +2467,7 @@ export const update = mutation({
       ...("assignee" in updates ? { assignee: updates.assignee ?? "" } : {}), ...(parentChanged ? { parent: updates.parent_id ?? "" } : {}),
     }), now);
 
-    await patchTask(ctx, task, updates);
+    await patchTask(ctx, task, updates, { user_id: auth.userId, conversation_id: conv?._id ?? linkedConvId, agent: !!args.conversation_id || actor.kind === "role" });
     // A run's verdict is on the run, whichever command its reviewer filed it with (changes.md CH11).
     if (args.review_verdict && conv && task.workflow_run_id && (await ctx.db.get(task.workflow_run_id))?.change_id) await ctx.runMutation(internal.orgLineMerge.taskVerdict, { run_id: task.workflow_run_id, user_id: auth.userId, session_id: String(conv._id), verdict: args.review_verdict, note: args.review_note });
     if (priorityNote) await insertTaskComment(ctx, task._id, { author: actor.name || "unknown", text: priorityNote, comment_type: "note", conversation_id: conv?._id }, auth.userId);
@@ -2657,6 +2658,8 @@ export async function insertTaskComment(
     if (actorId && !fields.conversation_id && !actor?.is_bot) {
       const deliveredTo = await deliverCommentToOwner(ctx, task, { commentId: id, actorId, from: fields.author, text: fields.text, imageIds: fields.image_storage_ids });
       if (deliveredTo) await ctx.db.patch(id, { delivered_to_conversation_id: deliveredTo });
+      // The task's shepherd hears it once: not when the session was handed it just now (taskShepherd.note reads the stamp).
+      await shepherdNote(ctx, taskId, { comment_id: id });
     }
     if (notify) {
       await ctx.runMutation(internal.notificationRouter.emit, {
@@ -3902,7 +3905,7 @@ export async function updateTaskAs(ctx: MutationCtx, userId: Id<"users">, args: 
     ...(args.assignee !== undefined ? { assignee: resolvedAssignee ?? "" } : {}), ...(parentChanged ? { parent: updates.parent_id ?? "" } : {}),
   }), now);
 
-  await patchTask(ctx, task, updates);
+  await patchTask(ctx, task, updates, { user_id: userId });
   await schedulePushKeptTask(ctx, task, updates);
   if (args.duplicate_of === "") await afterDuplicateCleared(ctx, userId, task, nextStatus ?? task.status);
   if (hold) await noteMovedPastHold(ctx, task, hold, nextStatus ?? task.status, (await ctx.db.get(userId))?.name || "unknown", userId);
@@ -4659,7 +4662,7 @@ export const batchAssign = mutation({
 
       await recordTaskChange(ctx, task._id, byUser(auth.userId), [["assignee", task.assignee, resolvedAssignee]], now);
 
-      await patchTask(ctx, task, { assignee: resolvedAssignee, updated_at: now });
+      await patchTask(ctx, task, { assignee: resolvedAssignee, updated_at: now }, { user_id: auth.userId });
       if (resolvedAssignee !== task.assignee) {
         await announceAssignment(ctx, { task, assignee: resolvedAssignee, actorUserId: auth.userId, via: "human" }, runnerChecks);
       }
@@ -4863,7 +4866,7 @@ export const adminDeleteTask = internalMutation({
         .collect();
       for (const row of rows) await ctx.db.delete(row._id);
     }
-    await ctx.db.delete(task._id);
+    await deleteTaskAndShepherds(ctx, task._id);
     return { found: true, title: task.title, user_id: task.user_id, created_from: task.created_from_conversation ?? null, conversation_ids: task.conversation_ids ?? [] };
   },
 });

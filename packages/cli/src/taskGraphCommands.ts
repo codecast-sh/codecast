@@ -483,6 +483,15 @@ export function planWorkspace(plan: { workspace?: string; team_id?: string } | u
 
 export function registerTaskGraphCommands(work: Command, plan: Command, deps: GraphDeps): void {
   work
+    .command("shepherd")
+    .description("Have a session hear the answer on a task: it wakes when a person comments, the task is reopened or reassigned, its title or description changes, or its last blocker finishes")
+    .argument("<task>", "Task short ID")
+    .argument("<action>", "on, off, status or tell (send what was kept now)")
+    .option("--for <session>", "The session that shepherds it (default: this one)")
+    .option("--json", "Output the answer as JSON")
+    .action(async (shortId: string, action: string, options: { for?: string; json?: boolean }) => (await import("./taskShepherdCommand.js")).runTaskShepherd(shortId, action, options, deps));
+
+  work
     .command("supersede")
     .description("Replace a task with another: the old one is dropped with a note, and whatever waited on it now waits on the replacement")
     .argument("<old_id>", "The task being replaced")
