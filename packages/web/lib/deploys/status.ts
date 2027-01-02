@@ -1,5 +1,5 @@
 // Why each change is where it is (deploys.md DP21): one kind, what it waits for, who acts next, what happens then and
-// since when, for a Ship run's card and an open pull request's. And what proves the version each service runs.
+// since when, for the changes page (lib/changes/stand), a Ship run's card and an open pull request's. And what proves the version each service runs.
 // A kind is read from recorded facts alone (a stop someone made, a blocker someone set, a place in line, what a session
 // at rest waits for); the words people and agents wrote are shown as they are, never read for meaning. Where the facts
 // are missing or could not be read the kind is "unknown": nothing here says a change moves without a sign that it does.
