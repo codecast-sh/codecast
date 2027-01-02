@@ -311,6 +311,13 @@ test("a shared checkout opens the session at it last and names it; with none the
   expect(closedOff.querySelector(".chl-meta")!.textContent).toContain("2 sessions");
 });
 
+test("on Track a checkout nobody is at says its machine, with the folder left to its title", async () => {
+  answers["checkouts:forTeam"] = [{ ...checkout([]), device_label: "Linux - builder-7" }];
+  await open("/changes?view=track");
+  const place = $("[data-change-card] .chl-place")!;
+  expect([place.textContent, place.getAttribute("title")]).toEqual(["Linux - builder-7", "app · Linux - builder-7"]);
+});
+
 test("the state is a link to the same page, out of the tab order, and a row says one time", async () => {
   const c = row(1, { branch: "b" });
   answers["codeChanges:list"] = [c, landed(2, NOW - DAY)];
