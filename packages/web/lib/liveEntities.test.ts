@@ -1,3 +1,4 @@
+import { entityQueryArgs } from "./entityReads";
 import { describe, expect, it, test } from "bun:test";
 import { isForeignSession, opensAsOwn, entityTypeInStore, findEntityInStore, heldSessionTitle, derivePeople, feedActorId, sessionOwnsTask, taskOwnerOf } from "./liveEntities";
 
@@ -132,6 +133,20 @@ describe("findEntityInStore", () => {
   it("finds a session by its 7-char short id, and by its full id", () => {
     expect(findEntityInStore(state, "session", "jx7c6zk")?.title).toBe("Fork flicker");
     expect(findEntityInStore(state, "session", CONV._id)?.title).toBe("Fork flicker");
+  });
+
+  // A reply named `jx79dqhp` and its card opened `jx79dqh5`, another session
+  // with the same seven characters: the eighth was cut before the lookup.
+  it("tells sessions that share a short id apart by the longer prefix", () => {
+    const TWIN = { _id: "jx7c6zk" + "0".repeat(25), short_id: "jx7c6zk", title: "Twin" };
+    const shared = { ...state, sessions: { [TWIN._id]: TWIN } };
+    expect(findEntityInStore(shared, "session", "jx7c6zkf")?.title).toBe("Fork flicker");
+    expect(findEntityInStore(shared, "session", "jx7c6zk0")?.title).toBe("Twin");
+    expect(findEntityInStore(shared, "session", "jx7c6zk")).toBeUndefined();
+    // The one meant is not held: the server answers, never its twin.
+    expect(findEntityInStore(state, "session", "jx7c6zk0")).toBeUndefined();
+    expect(entityQueryArgs("session", "JX7C6ZKF")).toEqual({ short_id: "jx7c6zkf" });
+    expect(entityQueryArgs("session", CONV._id)).toEqual({ id: CONV._id });
   });
 
   it("returns undefined for an object the client has never seen", () => {
