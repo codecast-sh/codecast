@@ -231,7 +231,7 @@ describe("the daemon's create", () => {
   test("a repository with starters never takes the legacy route, whatever failed (no free port included)", async () => {
     const repo = fresh(makeRepo());
     expect(legacyRouteRefusal(repo.root)).toContain("[setup.starter]");
-    const direct = createWorktreeLegacy(repo.root, "legacy", () => {});
+    const direct = await createWorktreeLegacy(repo.root, "legacy", () => {});
     expect("error" in direct).toBe(true);
     // Every port taken: the workspace route throws, and the daemon reports it rather than falling back.
     fs.appendFileSync(path.join(repo.root, ".codecast/workspace.toml"), `\n[ports.web]\nbase = 1\nrange = 1\n`);
@@ -258,7 +258,7 @@ describe("the daemon's create", () => {
   test("a repository without the table still takes the legacy route as before", async () => {
     const repo = fresh(makeRepo({ manifest: null }));
     expect(legacyRouteRefusal(repo.root)).toBeNull();
-    const r = createWorktreeLegacy(repo.root, "legacy", () => {});
+    const r = await createWorktreeLegacy(repo.root, "legacy", () => {});
     expect("error" in r).toBe(false);
   });
 });

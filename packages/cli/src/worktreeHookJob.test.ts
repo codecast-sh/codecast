@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createWorktreeLegacy, execFileSyncToFile, execFileToFile } from "./worktreeLegacy.js";
+import { createWorktreeLegacy, execFileToFile } from "./worktreeLegacy.js";
 import { acquireWorkspace, healWorkspace } from "./workspace/lifecycle.js";
 import { readState } from "./workspace/contract.js";
 
@@ -46,14 +46,14 @@ test("a post-checkout hook's background job does not hold any worktree add", asy
     expect(Date.now() - seededStart).toBeLessThan(5_000);
 
     const legacyStart = Date.now();
-    const legacy = createWorktreeLegacy(root, "legacy", () => {});
+    const legacy = await createWorktreeLegacy(root, "legacy", () => {});
     expect("error" in legacy).toBe(false);
     expect(Date.now() - legacyStart).toBeLessThan(5_000);
 
     // The branch exists already: the first add fails and the second form runs the hook.
     git("branch", "codecast/retry");
     const retryStart = Date.now();
-    const retry = createWorktreeLegacy(root, "retry", () => {});
+    const retry = await createWorktreeLegacy(root, "retry", () => {});
     expect("error" in retry).toBe(false);
     expect(Date.now() - retryStart).toBeLessThan(5_000);
 
@@ -69,18 +69,14 @@ test("a post-checkout hook's background job does not hold any worktree add", asy
   }
 }, 60_000);
 
-test("a failed command reports git's reason in the error's stderr and message, sync and async", async () => {
+test("a failed command reports git's reason in the error's stderr and message", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ws-hookjob-err-"));
   try {
     execFileSync("git", ["init", "-q", dir]);
     const bad = ["worktree", "add", path.join(dir, "x"), "no-such-branch"];
-    let sync: any;
-    try { execFileSyncToFile("git", bad, { cwd: dir }); } catch (err) { sync = err; }
-    const async_ = await execFileToFile("git", bad, { cwd: dir }).then(() => undefined, (err) => err);
-    for (const err of [sync, async_]) {
-      expect(err.stderr).toContain("fatal:");
-      expect(err.message).toContain("fatal:");
-      expect(err.status ?? err.code).toBeGreaterThan(0);
-    }
+    const err = await execFileToFile("git", bad, { cwd: dir }).then(() => undefined, (e) => e);
+    expect(err.stderr).toContain("fatal:");
+    expect(err.message).toContain("fatal:");
+    expect(err.status ?? err.code).toBeGreaterThan(0);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

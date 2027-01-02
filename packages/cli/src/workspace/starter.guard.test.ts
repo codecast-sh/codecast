@@ -15,7 +15,7 @@ const PATTERNS: Record<string, RegExp> = {
   ".wt-setup-files": /\.wt-setup-files/g,
   readManifestFile: /\breadManifestFile\(/g,
   "file copies past copyFiles": /\b(?:copyNew|copySetupEntry)\(/g,
-  "worktree add": /\bworktree["'`]?\s*,?\s*["'`]?add\b/g,
+  "worktree add": /\bworktree["'`]?\s*,?\s*["'`]?add\b|\baddWorktree\(/g,
 };
 
 /** Each use allowed today, per file, as a count. */
@@ -30,7 +30,7 @@ const ALLOWED: Record<string, Record<string, number>> = {
     "workflow/quickTests.ts": 1,
     "workflow/republishLanded.ts": 1,
     "workspace/lifecycle.ts": 6,
-    "workspace/worktreeAdd.ts": 1,
+    "workspace/worktreeAdd.ts": 3,
     "worktreeArchive.ts": 1,
     "worktreeLegacy.ts": 2,
   },

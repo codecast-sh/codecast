@@ -46,7 +46,7 @@ import { readTreeProcesses } from "./workspace/destroyGuard.js";
 import { branchTaken, folderIdentity, placeGitDir } from "./workspace/gitDirPlace.js";
 import { heldReason } from "./workspace/treePolicy.js";
 import { WORKTREES_DIR } from "./workspace/trash.js";
-import { withWorktreeAdd } from "./workspace/worktreeAdd.js";
+import { addWorktree } from "./workspace/worktreeAdd.js";
 import { releaseTree, type GcVerdict } from "./worktreeGc.js";
 import { blobOid, DAY_MS, eachBlob, freeBytes, git, gitStateOf, gitTry, hashFile, lastSignOfUse, lsTree, names, nestedTree, readDisk, stay, type StoredFile, type Survey, surveyTree, Unrecordable } from "./worktreeSurvey.js";
 
@@ -450,7 +450,7 @@ export async function restoreArchived(repoRoot: string, which: string, to?: stri
   await fsp.mkdir(path.dirname(target), { recursive: true });
   const noHooks = ["-c", "core.hooksPath=/dev/null"];
   // Forced: git may still list a tree here whose folder is gone, when the removal was cut short. Nothing stands at the target.
-  await withWorktreeAdd(repoRoot, () => git(repoRoot, [...noHooks, "worktree", "add", "--force", "--quiet", "--detach", target, m.head]));
+  await addWorktree(repoRoot, target, ["--force", "--quiet", "--detach", target, m.head], noHooks);
 
   // The checkout is most of it; what git's filters or the leftovers made different is written over it, byte for byte.
   const { files } = await readDisk(target, m.format, () => false);

@@ -109,3 +109,4 @@ jobs:
           src/syncService.uploadImageDownscale.test.ts
           src/tmuxSessionServer.e2e.test.ts
           src/workers/scanWatcher.test.ts
+          src/workspace/clonedCheckout.test.ts

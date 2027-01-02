@@ -20,7 +20,7 @@
  */
 
 import { execFileAsync } from "../proc.js";
-import { execFileSyncToFile, execFileToFile, halfMadeWorktree, ownCheckout } from "../worktreeLegacy.js";
+import { halfMadeWorktree, ownCheckout } from "../worktreeLegacy.js";
 import { makeWorktreesDir } from "./worktreesDir.js";
 import { materializing } from "./materializeSlot.js";
 import { DiskFullError, worktreeDiskRefusal } from "../diskFull.js";
@@ -56,7 +56,7 @@ import { describeStarters, healStarters, startersAtHand, treeStarters, withStart
 import { moveToTrash, sweepTrashDetached, trashWhile, worktreeRoots, WORKTREES_DIR, type TrashHooks } from "./trash.js";
 import { heldReason, refuseHeld } from "./treePolicy.js";
 import { freePort, ownPortBlock } from "../portBlock.js";
-import { withWorktreeAdd } from "./worktreeAdd.js";
+import { addWorktree } from "./worktreeAdd.js";
 import { madeTree, type MadeTree } from "./madeTree.js";
 import { branchExists, branchTip, clearLeftover, dropRecord, dropSeed, firstStderrLine, gitArgv, gitFailure, leftoverOf, pruneWorktrees, removeMade, resolveCommit } from "./acquireLeftovers.js";
 import type {
@@ -880,7 +880,7 @@ async function recreateSeededWorktree(repoRoot: string, name: string, branch: st
     gitArgv(worktreePath, ["reset", "-q", "--mixed", seedBase]);
     return;
   }
-  await withWorktreeAdd(repoRoot, () => execFileSyncToFile("git", ["worktree", "add", worktreePath, branch], { cwd: repoRoot }));
+  await addWorktree(repoRoot, worktreePath, [worktreePath, branch]);
   if (tip === seedBase) {
     gitArgv(worktreePath, ["read-tree", "-u", "--reset", startPoint]);
     gitArgv(worktreePath, ["reset", "-q", "--mixed", seedBase]);
@@ -917,7 +917,7 @@ async function createGitWorktree(repoRoot: string, name: string, branch: string,
 
   if (startPoint) {
     if (fs.existsSync(worktreePath)) throw new Error(`worktree directory ${worktreePath} already exists`);
-    const add = (b: string) => withWorktreeAdd(repoRoot, () => execFileToFile("git", ["worktree", "add", "--no-track", "-b", b, worktreePath, startPoint], { cwd: repoRoot }));
+    const add = (b: string) => addWorktree(repoRoot, worktreePath, ["--no-track", "-b", b, worktreePath, startPoint]);
     try {
       await add(branch);
       return { path: worktreePath, branch, made: true };
@@ -941,10 +941,10 @@ async function createGitWorktree(repoRoot: string, name: string, branch: string,
 
   // Try create-new-branch path first; fall back to attaching to existing branch.
   try {
-    await withWorktreeAdd(repoRoot, () => execFileToFile("git", ["worktree", "add", "--no-track", "-b", branch, worktreePath], { cwd: repoRoot }));
+    await addWorktree(repoRoot, worktreePath, ["--no-track", "-b", branch, worktreePath]);
   } catch {
     // Branch may already exist (e.g., from a previous broken attempt).
-    await withWorktreeAdd(repoRoot, () => execFileToFile("git", ["worktree", "add", worktreePath, branch], { cwd: repoRoot }));
+    await addWorktree(repoRoot, worktreePath, [worktreePath, branch]);
   }
   return { path: worktreePath, branch, made: true };
 }

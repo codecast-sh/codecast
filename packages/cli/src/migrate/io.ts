@@ -43,6 +43,7 @@ import { claudeProjectDirName } from "../projectPathResolver.js";
 import type { BeginResult, RunnerIo, Say, TransferResult } from "./runner.js";
 import { sessionFootprint, type Footprint } from "./footprint.js";
 import { withReservation } from "../remote/recordsHost.js";
+import { addWorktree } from "../workspace/worktreeAdd.js";
 import { makeWorktreesDir } from "../workspace/worktreesDir.js";
 import { hostLoginGap, hostResolver, hostRoom } from "./hosts.js";
 import { rehearsalNotice, rehearseMove } from "./rehearse.js";
@@ -373,10 +374,10 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
         makeWorktreesDir(dest.createIn);
         const noHooks = hooklessAdd(dest.createIn, ref);
         try {
-          execFileSync("git", ["-C", dest.createIn, ...noHooks, "worktree", "add", "-B", remoteBranch, worktree, ref], { stdio: "pipe" });
+          await addWorktree(dest.createIn, worktree, ["-B", remoteBranch, worktree, ref], noHooks);
         } catch {
           // The branch is checked out elsewhere locally: detach at the same commit.
-          execFileSync("git", ["-C", dest.createIn, ...noHooks, "worktree", "add", "--detach", worktree, ref], { stdio: "pipe" });
+          await addWorktree(dest.createIn, worktree, ["--detach", worktree, ref], noHooks);
         }
         const report = writeNewTreeStarters(worktree, dest.createIn);
         const made = [...report.written, ...report.replaced];

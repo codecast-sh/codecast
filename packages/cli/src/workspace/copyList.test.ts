@@ -100,11 +100,11 @@ describe("a written empty list", () => {
     expect(namedCopyEntries(root)).toEqual([".env"]);
   });
 
-  test("the daemon's fallback copies nothing when the manifest cannot be read, logging the file and not its contents", () => {
+  test("the daemon's fallback copies nothing when the manifest cannot be read, logging the file and not its contents", async () => {
     for (const bad of [`[setup]\ncopy = [".env"]\nINVENTED_MARKER = "zq9"\n[setup\n`, `[setup]\nINVENTED_MARKER = ["zq9"]\n`]) {
       const root = repo({ ".codecast/workspace.toml": bad, ".wt-setup-files": "extra.txt\n" }, { ".env": "A=1\n", "extra.txt": "x\n" });
       const logged: string[] = [];
-      const r = createWorktreeLegacy(root, "legacy", (l) => logged.push(l));
+      const r = await createWorktreeLegacy(root, "legacy", (l) => logged.push(l));
       if ("error" in r) throw new Error(r.error);
       expect(has(r.worktreePath, ".env")).toBe(false);
       expect(has(r.worktreePath, "extra.txt")).toBe(false);
@@ -114,20 +114,20 @@ describe("a written empty list", () => {
     }
   });
 
-  test("the daemon's fallback copies nothing when a folder sits at the manifest's path", () => {
+  test("the daemon's fallback copies nothing when a folder sits at the manifest's path", async () => {
     const root = repo({ ".wt-setup-files": "extra.txt\n" }, { ".env": "A=1\n", "extra.txt": "x\n" });
     fs.mkdirSync(path.join(root, ".codecast/workspace.toml"), { recursive: true });
     const logged: string[] = [];
-    const r = createWorktreeLegacy(root, "legacy", (l) => logged.push(l));
+    const r = await createWorktreeLegacy(root, "legacy", (l) => logged.push(l));
     if ("error" in r) throw new Error(r.error);
     expect(has(r.worktreePath, ".env")).toBe(false);
     expect(has(r.worktreePath, "extra.txt")).toBe(false);
     expect(logged.join("\n")).toContain(path.join(root, ".codecast/workspace.toml"));
   });
 
-  test("the daemon's fallback copies a written list whatever its length, and neither .wt-setup-files nor .env", () => {
+  test("the daemon's fallback copies a written list whatever its length, and neither .wt-setup-files nor .env", async () => {
     const root = repo({ ".codecast/workspace.toml": `[setup]\ncopy = ["kept.txt"]\n`, ".wt-setup-files": "extra.txt\n" }, { ".env": "A=1\n", "extra.txt": "x\n", "kept.txt": "k\n" });
-    const r = createWorktreeLegacy(root, "legacy", () => {});
+    const r = await createWorktreeLegacy(root, "legacy", () => {});
     if ("error" in r) throw new Error(r.error);
     expect(fs.readFileSync(path.join(r.worktreePath, "kept.txt"), "utf-8")).toBe("k\n");
     expect(has(r.worktreePath, ".env")).toBe(false);
@@ -153,9 +153,9 @@ describe("a written empty list", () => {
     }
   });
 
-  test("the daemon's fallback copies neither .wt-setup-files nor .env", () => {
+  test("the daemon's fallback copies neither .wt-setup-files nor .env", async () => {
     const root = repo({ ".codecast/workspace.toml": `[setup]\ncopy = []\n`, ".wt-setup-files": "extra.txt\n" }, { ".env": "A=1\n", "extra.txt": "x\n" });
-    const r = createWorktreeLegacy(root, "legacy", () => {});
+    const r = await createWorktreeLegacy(root, "legacy", () => {});
     if ("error" in r) throw new Error(r.error);
     expect(has(r.worktreePath, ".env")).toBe(false);
     expect(has(r.worktreePath, "extra.txt")).toBe(false);
