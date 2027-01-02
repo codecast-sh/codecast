@@ -16,7 +16,7 @@ describe("turning it on", () => {
     const [row] = await w.rows();
     expect(row).toMatchObject({ workspace: `user:${w.ids.ada.user_id}`, shepherd_enabled: true, shepherd_conversation_id: w.ids.ada.conversation });
     expect(row.team_id).toBeUndefined();
-    expect((await w.trigger("ada")).title).toBe("Shepherd PR #7");
+    expect((await w.trigger("ada")).title).toBe("Shepherd Fix the retry path");
   });
 
   test("a pull request that is over is refused, and nothing is made", async () => {
