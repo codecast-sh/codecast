@@ -38,5 +38,8 @@ export const repoReadTables = {
     // Failed rows stay (the page reads their reason), so a repository can hold
     // tens of thousands of them; the daemons' subscription reads only the
     // pending ones for their own team.
-    .index("by_repository_status_team", ["repository", "status", "team_id"]),
+    .index("by_repository_status_team", ["repository", "status", "team_id"])
+    // What waits for a team, whatever the repository. Staged: pendingLocalReads moves to it once it is built, so a
+    // daemon's subscription stops reading every checkout row its person has.
+    .index("by_status_team", { fields: ["status", "team_id"], staged: true }),
 };
