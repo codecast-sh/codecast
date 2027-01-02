@@ -89,12 +89,18 @@ test("with no stamp change they are read again once a minute", async () => {
   expect([unread(), reads]).toEqual([3, 2]);
 });
 
-test("a stamp that never comes, or that the server lacks, does not hold the badge back", async () => {
+test("a stamp that comes late, or that the server lacks, does not hold the badge back", async () => {
   stamp = undefined; rows = list(1);
   await draw();
   expect(reads).toBe(0);
   await pass(THREAD_STAMP_WAIT_MS);
-  expect([unread(), reads]).toEqual([1, 1]);
+  expect([unread(), reads, [...live]]).toEqual([1, 1, ["threads:mineStamp"]]);
+  stamp = "a"; rows = list(2);
+  await draw();
+  expect(unread()).toBe(2);
+  stamp = "b"; rows = list(3);
+  await draw();
+  expect(unread()).toBe(3);
   await act(async () => root.unmount());
   root = createRoot(dom.window.document.createElement("div"));
   stamp = new Error("no such function"); rows = list(4);
