@@ -8,7 +8,7 @@
 // Every path the browser sends goes through vaultScope.resolveVaultPath. Nothing
 // in this file may construct a filesystem path any other way. The one route
 // that takes a machine path rather than a vault-relative one, /vault/locate,
-// hands it whole to vaultRegistry.locateVault — it names a directory to
+// hands it whole to vaultLocate.locateVault — it names a directory to
 // register, the same thing `cast files add <dir>` accepts, and the token that
 // reaches it already spawns shells on /term/*.
 
@@ -39,7 +39,8 @@ import type {
 } from "@codecast/shared/contracts";
 import { createVaultFile, moveToTrash, withPathLock, writeVaultFile } from "./vaultFs.js";
 import { invalidateGitStatus } from "../code/codeGit.js";
-import { findVault, listVaults, locateVault, setVaultNoteCount } from "./vaultRegistry.js";
+import { findVault, listVaults, setVaultNoteCount } from "./vaultRegistry.js";
+import { locateVault } from "./vaultLocate.js";
 import {
   foldCase,
   isRepoVaultRoot,
