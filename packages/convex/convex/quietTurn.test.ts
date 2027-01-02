@@ -434,30 +434,33 @@ test("recovery checks the switch and the owning machine when the answer arrives"
   }
 }, 30_000);
 
-test("the continue is a plain one of codecast's own, and its echo never buys another", async () => {
-  const w = await quiet("idle");
-  await w.settle("stalled");
-  const [sent] = await w.queued();
-  expect(sent).toMatchObject({ content: "continue", origin: "scheduler", recovery: true, codecast_resume: true });
-  expect(sent!.human).toBeUndefined();
-  await w.t.run(ctx => ctx.db.patch(sent!._id, { status: "injected" }));
-  await transcript(w, "continue", w.now + 1000);
-  const row = await w.row();
-  expect(row.last_person_turn_at).toBe(w.at);
-  expect(row.last_turn_origin).toBe("machine");
-  const echo = await w.t.run(async ctx => {
-    const message = (await ctx.db.query("messages").collect()).find(m => m.content === "continue")!;
-    return isCodecastResume(ctx, message);
+for (const stamped of [true, false]) {
+  test(`the continue is a plain one of codecast's own, and ${stamped ? "its echo" : "an echo that lost its stamp"} never buys another`, async () => {
+    const w = await quiet("idle");
+    await w.settle("stalled");
+    const [sent] = await w.queued();
+    expect(sent).toMatchObject({ content: "continue", origin: "scheduler", recovery: true, codecast_resume: true });
+    expect(sent!.human).toBeUndefined();
+    const echoed = w.now + 1000;
+    await w.t.run(async ctx => {
+      await ctx.db.patch(sent!._id, { status: "injected" });
+      await writeMessageBatch(ctx, (await ctx.db.get(w.id))!, {
+        conversation_id: w.id, echo_ids: true, messages: [
+          { role: "user", content: "continue", timestamp: echoed, ...(stamped ? { delivery_ids: [sent!._id] } : {}) },
+          { role: "assistant", content: "Now running the second fix:", timestamp: echoed + 1 },
+        ],
+      });
+    });
+    expect((await w.row()).last_person_turn_at).toBe(stamped ? w.at : echoed);
+    const echo = await w.t.run(async ctx => (await ctx.db.query("messages").collect()).find(m => m.content === "continue")!);
+    expect(await w.t.run(ctx => isCodecastResume(ctx, echo))).toBe(stamped);
+    await w.t.run(async ctx => ctx.db.patch((await ctx.db.query("managed_sessions").first())!._id, { agent_status: "idle", agent_status_updated_at: echoed + 1 }));
+    await w.delivered();
+    await w.settle("stalled", { status_ts: echoed + 1 });
+    expect(await w.queued()).toHaveLength(1);
+    expect((await w.row()).settle_verdict).toBe("needs_input");
   });
-  expect(echo).toBe(true);
-  await w.t.run(async ctx => {
-    const session = (await ctx.db.query("managed_sessions").first())!;
-    await ctx.db.patch(session._id, { agent_status: "idle", agent_status_updated_at: w.now + 2000 });
-  });
-  await w.delivered();
-  await w.settle("stalled", { status_ts: w.now + 2000 });
-  expect(await w.queued()).toHaveLength(1);
-});
+}
 
 test("moving a queue row does not allow a second continuation", async () => {
   const w = await quiet("idle");

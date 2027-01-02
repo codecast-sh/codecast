@@ -1,6 +1,6 @@
 import { recoveryFor, type LiveCheck } from "./parkCheck";
 import { isDeviceOnline } from "../ccAccountsShared";
-import { isReservedDevice } from "@codecast/shared/contracts";
+import { isReservedDevice, stripPastedContent } from "@codecast/shared/contracts";
 import { rowVerifiedWake } from "@codecast/shared/contracts/inboxPlacement";
 import { userRestOf } from "../inboxFilters";
 import { deriveConversationVerdict } from "./conversationVerdict";
@@ -59,6 +59,11 @@ export async function recoverQuietTurn(ctx: MutationCtx, conv: Doc<"conversation
   const client_id = quietTurnClientId(conv.last_person_turn_at);
   if (await ctx.db.query("pending_messages").withIndex("by_conversation_client_id",
     q => q.eq("conversation_id", conv._id).eq("client_id", client_id)).first()) return false;
+  // An echo that lost its delivery stamp reads as the person typing "continue". Whoever sent the last one, a session
+  // that stalls again after it is not sent another.
+  const opener = await ctx.db.query("messages").withIndex("by_conversation_role_timestamp",
+    q => q.eq("conversation_id", conv._id).eq("role", "user").eq("timestamp", conv.last_person_turn_at!)).first();
+  if (stripPastedContent(opener?.content ?? "").trim().toLowerCase() === RESUME_TEXT) return false;
   await enqueuePendingMessage(ctx, conv, conv.user_id, {
     origin: "scheduler",
     client_id,
