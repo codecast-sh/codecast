@@ -7,9 +7,9 @@
 import { useT } from "../../hooks/useI18n";
 import { useShepherdWrite } from "../../hooks/useShepherdWrite";
 import { useTaskShepherd } from "../../hooks/useSyncTaskShepherd";
+import { trackerName } from "../../lib/trackerLook";
 import { useInboxStore } from "../../store/inboxStore";
-
-const PROVIDERS: Record<string, string> = { github: "GitHub", linear: "Linear", kaneo: "Kaneo" };
+import { ShortcutTooltip } from "../ShortcutTooltip";
 
 export function ShepherdKeptAction({ taskId, commentId }: { taskId: string; commentId: string }) {
   const t = useT();
@@ -17,16 +17,18 @@ export function ShepherdKeptAction({ taskId, commentId }: { taskId: string; comm
   const write = useShepherdWrite(taskId);
   const kept = line?.mine ? line.kept?.find((k) => k.comment_id === commentId) : undefined;
   if (!kept) return null;
-  const where = PROVIDERS[kept.where] ?? kept.where;
+  const where = trackerName(kept.where);
   const why = kept.why === "role" ? t("{where} did not say they may act on this task, so it did not wake the session", { where }) : t("{where} did not say who wrote it, so it did not wake the session", { where });
   return (
-    <button
-      type="button"
-      title={why}
-      className="ml-auto flex-shrink-0 rounded-full border border-sol-border/50 px-2 py-0.5 text-meta text-sol-text-muted hover:text-sol-cyan hover:border-sol-cyan/40 transition-colors"
-      onClick={() => write(() => useInboxStore.getState().tellTaskShepherd(taskId, { comment_id: commentId }))}
-    >
-      {t("Tell the session")}
-    </button>
+    <ShortcutTooltip label={why} eager>
+      <button
+        type="button"
+        aria-label={`${t("Tell the session")}. ${why}`}
+        className="ml-auto flex-shrink-0 rounded-full border border-sol-border/50 px-2 py-0.5 text-meta text-sol-text-muted hover:text-sol-cyan hover:border-sol-cyan/40 transition-colors"
+        onClick={() => write(() => useInboxStore.getState().tellTaskShepherd(taskId, { comment_id: commentId }))}
+      >
+        {t("Tell the session")}
+      </button>
+    </ShortcutTooltip>
   );
 }
