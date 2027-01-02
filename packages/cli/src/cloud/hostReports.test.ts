@@ -98,3 +98,19 @@ describe("HostReports", () => {
     expect(hostActionArgs("setup", "i-1")).toEqual(["hosts", "setup", "i-1", "--force"]);
   });
 });
+
+describe("a report pass that fails", () => {
+  const why = async (res: { code: number | null; stdout: string; stderr: string }) => {
+    const logs: string[] = [];
+    await new HostReports({ runCast: async () => res, report: async () => {}, hostIdForDevice: () => null, log: (l) => { logs.push(l); } }).refresh();
+    return logs;
+  };
+
+  test("says why, with or without words from the child", async () => {
+    expect(await why({ code: null, stdout: "", stderr: "" })).toEqual(["[HOSTS] report failed: stopped before it finished"]);
+    expect(await why({ code: 1, stdout: "half a li", stderr: "" })).toEqual(["[HOSTS] report failed: exit 1"]);
+    expect(await why({ code: 1, stdout: "", stderr: "warn\nno registry" })).toEqual(["[HOSTS] report failed: no registry"]);
+    expect(await why({ code: 0, stdout: "[]", stderr: "" })).toEqual([]);
+    expect(await why({ code: 0, stdout: "not json", stderr: "" })).toEqual(["[HOSTS] report failed: exit 0"]);
+  });
+});

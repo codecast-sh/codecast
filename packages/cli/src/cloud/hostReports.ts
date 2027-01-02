@@ -112,8 +112,12 @@ export class HostReports {
 
   private async refreshOnce(): Promise<void> {
     const r = await this.deps.runCast(["hosts", "report", "--json"], { timeoutMs: 3 * 60_000 });
-    let rows: Array<{ host_device_id: string; report?: CloudHostReport; error?: string }> = [];
-    try { rows = JSON.parse(r.stdout.trim().split("\n").pop() ?? "[]"); } catch { this.deps.log(`[HOSTS] report failed: ${r.stderr.trim().split("\n").pop() ?? `exit ${r.code}`}`); return; }
+    let rows: Array<{ host_device_id: string; report?: CloudHostReport; error?: string }>;
+    try { rows = JSON.parse(r.stdout.trim().split("\n").pop() ?? ""); } catch {
+      const why = r.stderr.trim().split("\n").pop();
+      this.deps.log(`[HOSTS] report failed: ${why || (r.code === null ? "stopped before it finished" : `exit ${r.code}`)}`);
+      return;
+    }
     for (const row of rows) {
       if (!row.report) { this.deps.log(`[HOSTS] report for ${row.host_device_id.slice(0, 8)} failed: ${row.error}`); continue; }
       this.lastReport.set(row.host_device_id, row.report);
