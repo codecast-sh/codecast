@@ -177,6 +177,18 @@ describe("parseChangeGuide", () => {
     expect(guide.steps[1].hunk).toContain("+forty-one");
   });
 
+  test("the location may stand alone on the line under the heading", () => {
+    const guide = parseChangeGuide("# The principle\nsrc/a.ts:3\n\nWhy it is there.\n\n## The reader\n\n`src/a.ts:42-43`\nReads it.\n### Note\nSee `src/a.ts:3` for more.", () => PATCH);
+    expect(guide.summary).toBeUndefined();
+    expect(guide.steps.map((s) => [s.title, s.file, s.start, s.end, s.why])).toEqual([
+      ["The principle", "src/a.ts", 3, 3, "Why it is there."],
+      ["The reader", "src/a.ts", 42, 43, "Reads it.\n### Note\nSee `src/a.ts:3` for more."],
+    ]);
+    expect(guide.steps[0].hunk).toContain("+THREE");
+    // A sentence, a lone word with a dot and a fenced path are not a location.
+    for (const under of ["Look at src/a.ts:3 first.", "e.g.", "```\nsrc/a.ts:3\n```"]) expect(() => parseChangeGuide(`## Title\n${under}`)).toThrow(/heading per step/);
+  });
+
   test("a step with no diff keeps its text and no hunk", () => {
     const guide = parseChangeGuide(md, () => null);
     expect(guide.steps[0].hunk).toBeUndefined();

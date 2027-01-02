@@ -41,8 +41,11 @@ const SERVICES = new Set([
   "networkd-dispat", "polkitd", "postgres", "rsyslogd", "snapd", "sshd", "systemd", "systemd-journal", "systemd-logind", "systemd-network",
   "systemd-resolve", "systemd-udevd", "udisksd", "unattended-upgr",
 ]);
-/** Services passed over in their own unit alone: earlyoom runs as a user systemd makes up for it, packagekitd as root. */
-const IN_OWN_UNIT = new Map([["earlyoom", "/system.slice/earlyoom.service"], ["packagekitd", "/system.slice/packagekit.service"]]);
+/** Services passed over in their own unit alone: earlyoom runs as a user systemd makes up for it, uuidd as its own user, the others as root. */
+const IN_OWN_UNIT = new Map([
+  ["earlyoom", "/system.slice/earlyoom.service"], ["packagekitd", "/system.slice/packagekit.service"],
+  ["uuidd", "/system.slice/uuidd.service"], ["iscsid", "/system.slice/iscsid.service"],
+]);
 /** Processes of this user that hide theirs as well, wherever they run. */
 const OWN_BY_NAME = new Set(["gpg-agent", "sshd"]);
 /** Root's half of an SSH login, which runs in the login's own session; newer systems use the second name. */
