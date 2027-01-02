@@ -88,5 +88,6 @@ test("a task wait wakes the session without speaking for its owner", () => {
   const wake = classifyUserMessage({ ...message, client_id: "task-wait:task:removed:dependency" });
   expect(wake).toEqual({ kind: "task_wait", body: content });
   expect(isStickyWorthy(wake)).toBe(false);
+  expect(classifyUserMessage({ ...message, client_id: "waiting-on:task:ct-8:closed:done:1" })).toEqual({ kind: "task_wait", body: content });
   expect(classifyUserMessage(message)).toEqual({ kind: "normal" });
 });

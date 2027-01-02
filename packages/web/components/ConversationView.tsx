@@ -4168,7 +4168,7 @@ const ConversationViewInner = (
         case 'role_brief':
           return <FoldedPromptBlock key={msg._id} label="Role brief" preview={stripSystemTags(msg.content!).trim().split("\n")[0].replace(/\*\*/g, "")} content={stripSystemTags(msg.content!).trim()} timestamp={msg.timestamp} />;
         case 'task_wait':
-          return <AutomationBlock key={msg._id} label="Automatic task update" body={kind.body} timestamp={msg.timestamp} />;
+          return <AutomationBlock key={msg._id} label="Automatic update" body={kind.body} timestamp={msg.timestamp} />;
         case 'workflow_frame':
           // The launching session's ask is context, folded; the computed task
           // is this agent's brief from the workflow script, not the person's words.

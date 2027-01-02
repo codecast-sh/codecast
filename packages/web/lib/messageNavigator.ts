@@ -4,7 +4,7 @@
 // the iOS session screen, so it must stay free of DOM and React imports. The
 // session title lookup is injected because each platform has its own store.
 
-import { isTurnInterruptionNotice } from "@codecast/shared/contracts";
+import { isProgramSent, isTurnInterruptionNotice } from "@codecast/shared/contracts";
 import { isCommandMessage, cleanContent } from "./conversationProcessor";
 import { isStickyEligible, stickyPromptContent, stickyEligibleIds, commandBodyInvocationIndex } from "./stickyPrompt";
 import {
@@ -20,9 +20,10 @@ import { resolveMessageSender, type SenderContext } from "./messageSender";
 
 export { isStickyEligible, stickyPromptContent, stickyEligibleIds };
 
-// Row kinds hidden behind the "other" chip: machine-delivered messages plus
+// Row kinds hidden behind the "other" chip: machine-delivered messages, the
+// server's own unwrapped lines ("update": a blocker cleared), plus
 // bare "continue" nudges the human typed — navigation noise either way.
-export type HiddenKind = MachineDeliveredKind | "continue";
+export type HiddenKind = MachineDeliveredKind | "update" | "continue";
 export type NavigatorRowKind = "user" | HiddenKind;
 
 export type NavigatorRow = {
@@ -49,13 +50,14 @@ export type NavigatorRow = {
   pending?: boolean;
 };
 
-export type NavigatorSourceMessage = { _id: string; content?: string; timestamp: number; images?: PromptImage[]; from_user_id?: string; pending?: boolean };
+export type NavigatorSourceMessage = { _id: string; content?: string; timestamp: number; images?: PromptImage[]; from_user_id?: string; pending?: boolean; queued?: string };
 
 export const MACHINE_KIND_LABEL: Record<HiddenKind, string> = {
   schedule: "trigger", // user-facing vocabulary is "trigger" (ct-38953); the kind key mirrors the wire tag
   session: "session",
   teammate: "teammate",
   chat: "chat",
+  update: "update",
   continue: "continue",
 };
 
@@ -259,6 +261,10 @@ export function buildNavigatorRows(
       continue;
     }
     const user = processUserMessage(content);
+    if (isProgramSent(m)) {
+      rows.push({ _id: m._id, display: user.display, isCmd: false, timestamp: m.timestamp, commentCount, kind: "update", originalIndex: -1, clipped });
+      continue;
+    }
     if (!user.isCmd && isBareNudge(user.display)) {
       rows.push({ _id: m._id, display: "", isCmd: false, timestamp: m.timestamp, commentCount, kind: "continue", originalIndex: -1, clipped: false });
       continue;
@@ -552,6 +558,8 @@ export function mergeNavigatorSources(
     tool_results?: FilterableMessage["tool_results"];
     subtype?: string;
     from_user_id?: string;
+    client_id?: string;
+    queued?: string;
     _isOptimistic?: boolean;
     _isQueued?: boolean;
   }> | null | undefined,
@@ -565,8 +573,15 @@ export function mergeNavigatorSources(
     const existing = byId.get(m._id);
     if (existing) {
       const loadedContent = m.content ?? "";
-      if (loadedContent.length > (existing.content?.length ?? 0)) {
-        byId.set(m._id, { ...existing, content: loadedContent, images: m.images ?? existing.images });
+      const longer = loadedContent.length > (existing.content?.length ?? 0);
+      // A list cached before rows said who sent them learns it from the loaded row.
+      const program = existing.queued !== "program" && isProgramSent(m);
+      if (longer || program) {
+        byId.set(m._id, {
+          ...existing,
+          ...(longer ? { content: loadedContent, images: m.images ?? existing.images } : {}),
+          ...(program ? { queued: "program" } : {}),
+        });
       }
       continue;
     }
@@ -579,6 +594,8 @@ export function mergeNavigatorSources(
       tool_results: m.tool_results,
       subtype: m.subtype,
       from_user_id: m.from_user_id,
+      client_id: m.client_id,
+      queued: m.queued,
     });
     if (m._isOptimistic || m._isQueued) pendingIds.add(m._id);
   }
@@ -586,6 +603,7 @@ export function mergeNavigatorSources(
     byId.set(m._id, {
       _id: m._id, content: m.content, timestamp: m.timestamp, images: m.images,
       ...(m.from_user_id ? { from_user_id: m.from_user_id } : {}),
+      ...(m.queued ? { queued: m.queued } : {}),
       ...(pendingIds.has(m._id) ? { pending: true } : {}),
     });
   }

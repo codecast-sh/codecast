@@ -3,6 +3,7 @@
 // what waits on them come from live records, so a line the model wrote earlier
 // never stands in for what is true now.
 import type { WorkState } from "@codecast/shared/contracts";
+import { isProgramSent } from "@codecast/shared/contracts/automaticWake";
 import { isTypedWords } from "@codecast/shared/contracts/staleCards";
 import type { SessionStatus } from "./sessionStatus";
 
@@ -67,7 +68,7 @@ export function overviewView(input: { row: NarrativeRow | null | undefined; work
   return { body: "ready", status, headline: n.headline, detail: n.detail, needs, now: n.now, about: n.goal, steps: n.steps.map((s) => ({ ...s, story: s.story ?? (s.outcome ? [{ ...s.shown, text: s.outcome }] : []) })), left: n.left ?? [], gap: skipped && { ...skipped, before: n.steps.filter((s) => s.asked.at <= skipped.from).length }, newAsks: input.newAsks };
 }
 
-type Row = { _id: string; role: string; content?: string | null; timestamp: number; tool_results?: unknown[] | null; queued?: string };
+type Row = { _id: string; role: string; content?: string | null; timestamp: number; tool_results?: unknown[] | null; queued?: string; client_id?: string };
 const NEW_ASKS = 20;
 
 /** What people typed after `after`, oldest first, from the messages the window holds. Walks from the newest, so a long transcript costs only its news. */
@@ -76,7 +77,7 @@ export function newAsksSince(messages: readonly Row[] | undefined, after: number
   const out: NewAsk[] = [];
   for (let i = messages.length - 1; i >= 0 && messages[i].timestamp > after && out.length < NEW_ASKS; i--) {
     const m = messages[i];
-    if (m.role !== "user" || m.tool_results?.length || m.queued === "program" || !isTypedWords(m.content ?? "")) continue;
+    if (m.role !== "user" || m.tool_results?.length || isProgramSent(m) || !isTypedWords(m.content ?? "")) continue;
     out.push({ id: m._id, at: m.timestamp, text: m.content!.trim() });
   }
   return out.reverse();
