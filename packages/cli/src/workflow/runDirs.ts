@@ -48,24 +48,35 @@ export function runTreeNames(root: string): Set<string> {
 
 /** The checkpoints under a checkout's run dirs, of the runs `runIds` or else every run: each with the run dir it sits
  *  in and the context it saved (empty while half written). */
-function runCheckpointsOf(cwd: string, runIds?: Iterable<string>): Array<{ dir: string; runId: string; context: Record<string, unknown> }> {
+export function* runCheckpointsOf(cwd: string, runIds?: Iterable<string>, strict = false): Generator<{ dir: string; runId: string; context: Record<string, unknown> }> {
   const root = lineRunsRoot(cwd);
   const wanted = runIds ? [...runIds].map((id) => `${id.replace(/[^\w-]/g, "")}.json`) : null;
-  const found: Array<{ dir: string; runId: string; context: Record<string, unknown> }> = [];
   let dirs: string[];
-  try { dirs = fs.readdirSync(root); } catch { return found; }
+  try { dirs = fs.readdirSync(root); } catch (err) { if (strict) throw err; return; }
   for (const dir of dirs) {
     let names = wanted;
-    if (!names) { try { names = fs.readdirSync(path.join(root, dir, "runs")).filter((n) => n.endsWith(".json")); } catch { continue; } }
+    if (!names) {
+      try {
+        names = fs.readdirSync(path.join(root, dir, "runs")).filter((n) => n.endsWith(".json"));
+      } catch (err) {
+        // The run root also holds scripts alongside the directories.
+        if (strict && !["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "")) throw err;
+        continue;
+      }
+    }
     for (const name of names) {
       const file = path.join(root, dir, "runs", name);
-      if (!fs.existsSync(file)) continue;
+      if (wanted && !fs.existsSync(file)) continue;
       let context: Record<string, unknown> = {};
-      try { context = JSON.parse(fs.readFileSync(file, "utf-8"))?.context ?? {}; } catch { /* half written: the dir names it */ }
-      found.push({ dir, runId: name.slice(0, -5), context });
+      const runId = name.slice(0, -5);
+      try {
+        const checkpoint = JSON.parse(fs.readFileSync(file, "utf-8"));
+        if (strict && (checkpoint?.run_id !== runId || !checkpoint.context)) throw new Error("incomplete run checkpoint");
+        context = checkpoint?.context ?? {};
+      } catch (err) { if (strict) throw err; /* half written: the dir names it */ }
+      yield { dir, runId, context };
     }
   }
-  return found;
 }
 
 /**
@@ -74,7 +85,7 @@ function runCheckpointsOf(cwd: string, runIds?: Iterable<string>): Array<{ dir: 
  * live run fails every read it makes after: ct-114604's session destroyed the checkout its run started from while Go
  * live waited there hours after Land, and the wait missed its deploy going live.
  */
-function treesOfRun(repo: string, dir: string, context: Record<string, unknown>): string[] {
+export function treesOfRun(repo: string, dir: string, context: Record<string, unknown>): string[] {
   const trees = [typeof context.worktree === "string" && context.worktree ? context.worktree : dir, dir];
   if (typeof context.project_path === "string") {
     const rel = path.relative(path.join(repo, ".codecast", "worktrees"), context.project_path);
@@ -93,7 +104,7 @@ export function runTreesOf(cwd: string, runIds: Iterable<string>): Set<string> {
 
 /** The runs with a checkpoint here that work in worktree `name` (treesOfRun), live or not, with the task each is on. */
 export function runsWorkingIn(cwd: string, name: string): Array<{ runId: string; taskId: string | null }> {
-  return runCheckpointsOf(cwd)
+  return [...runCheckpointsOf(cwd)]
     .filter(({ dir, context }) => treesOfRun(cwd, dir, context).includes(name))
     .map(({ runId, context }) => ({ runId, taskId: typeof context.task_id === "string" ? context.task_id : null }));
 }

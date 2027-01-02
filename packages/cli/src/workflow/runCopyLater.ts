@@ -10,18 +10,18 @@
  * up the newest run alone, so nobody comes back for this one's copy (18 of 25 such copies on one machine had a newer run,
  * Jan 1, ct-123397). One that stays failed without either keeps its copy without a word.
  *
- *   - only a run that ends writes a note, right there. A copy whose run ended before this code has none, and nothing
- *     here looks for copies or markers: a pass reads the folder of notes alone
+ *   - a run writes a note when it ends. oldRunCopies.ts can also queue a missed copy once, without notifying the task
  *   - a try is every check of ownCopy.ts from the start, after the server says the run is still completed, or that its
  *     work still stands landed by a newer one
  *   - it holds the run's own claim (runResume.ts claimRun), so no runner takes the run up meanwhile, and a second try of
  *     another process finds it held. An acquire, a heal and a destroy meet it at the workspace's operation lock
  *   - it runs in a process of its own: the checks take minutes, and a daemon that restarts must not cut a removal short
- *   - the work hears one line, when the copy went or when trying ends
+ *   - only a note left by the run itself sends its outcome to the task
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { codecastPath } from "../codecastDir.js";
+import { hostSweepSchedule } from "../hostSweepSchedule.js";
 import { writeFileAtomic } from "../fsAtomic.js";
 import type { CopyMarker } from "../workspace/ownCopy.js";
 import type { RunCall } from "./runChange.js";
@@ -33,6 +33,7 @@ export const TRY_DAYS = 7;
 const WAIT_DAYS = 15;
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
+export const BACKLOG_SPACING = 3 * 60_000;
 
 /** The work that hears how it ended (runChange.ts sayOnRun). */
 export interface CopyAbout { changeId?: string; taskId?: string; from?: string }
@@ -51,6 +52,7 @@ export interface LaterCopy {
   next: number;
   /** The run had not completed when it ended here: until the server says it did, or a newer run landed its work, nothing is tried and nothing said. */
   waits?: boolean;
+  backlog?: "first" | "retry";
   /** A removal began. Still set at the next try, it was cut short. */
   began?: boolean;
   /** All is over but this line, which the server did not take. */
@@ -58,11 +60,16 @@ export interface LaterCopy {
 }
 
 const notesDir = () => codecastPath("run-copies-later");
-const noteFile = (run: string) => path.join(notesDir(), `${run.replace(/[^\w-]/g, "")}.json`);
+export const noteFile = (run: string) => path.join(notesDir(), `${run.replace(/[^\w-]/g, "")}.json`);
 function save(note: LaterCopy): void {
   fs.mkdirSync(notesDir(), { recursive: true, mode: 0o700 });
   writeFileAtomic(noteFile(note.run), JSON.stringify(note), { mode: 0o600 });
 }
+/** A missed copy waits for the same landing proof as a stopped run. Only the daemon log hears its outcome. */
+export function queueOldCopy({ run, tree, repo, id, at }: CopyMarker, about: CopyAbout, since: number, next: number): void {
+  save({ run, tree, repo, id, at, about, since, next, waits: true, backlog: "first" });
+}
+
 function parse(text: string): LaterCopy | null {
   try {
     const n = JSON.parse(text) as LaterCopy;
@@ -138,7 +145,7 @@ export async function tryLaterCopy(run: string, call: RunCall, opts: { now?: num
     const end = async (text: string): Promise<string> => {
       const { sayOnRun } = await import("./runChange.js");
       const { changeId, taskId, from } = note.about;
-      const said = !(changeId || taskId) || (await sayOnRun(call, { runId: run, changeId, taskId }, { kind: "note", text, from }));
+      const said = !!note.backlog || !(changeId || taskId) || (await sayOnRun(call, { runId: run, changeId, taskId }, { kind: "note", text, from }));
       if (!said && now - note.since < 2 * TRY_DAYS * DAY) return wait(`not said yet: ${text}`, { say: text });
       dropLaterCopy(run);
       return `${run}: ${text}`;
@@ -203,9 +210,19 @@ export async function tryDueCopies(log: (line: string) => void, start: (run: str
   if (trying) return;
   trying = true;
   try {
+    let firstConsidered = false;
     for (const run of await dueCopies(now)) {
       // Put off here too: a process that dies before its own first word would be started again at every tick.
       const due = read(run);
+      // After downtime many first tries can be overdue at once. Keep their spacing across restarts too.
+      if (due?.backlog === "first") {
+        if (firstConsidered) continue;
+        firstConsidered = true;
+        const pace = hostSweepSchedule(codecastPath(), "old-run-copy-start.json", BACKLOG_SPACING);
+        if (!await pace.due(false, now)) continue;
+        await pace.mark(now);
+        due.backlog = "retry";
+      }
       if (due) save({ ...due, next: nextTry(due.since, now) });
       log(`[COPY] ${await start(run).catch((err) => `${run}: ${(err as Error).message}`)}`);
       // Every try that works settles a note before this.
@@ -234,4 +251,35 @@ async function tryInChild(run: string): Promise<string> {
     child.on("error", reject);
     child.on("close", (code) => resolve(last(out) || `${run}: the try ended with ${code} and said ${last(fs.readFileSync(errFile, "utf-8").slice(-2000)) || "nothing"}`));
   });
+}
+
+export async function heldRunCopyHost(machine?: () => string | null): Promise<boolean> {
+  const { thisMachine } = await import("../workspace/ownCopy.js");
+  const { RUN_COPY_MACHINES } = await import("./runOwnCopy.js");
+  const { readTreePolicy } = await import("../workspace/treePolicy.js");
+  const policy = readTreePolicy();
+  if ("unreadable" in policy || !policy.hold.host) return false;
+  try { return RUN_COPY_MACHINES.includes((machine ?? thisMachine)() ?? ""); }
+  catch { return false; } // No readable hardware binding.
+}
+
+let discovering = false;
+let schedule: ReturnType<typeof hostSweepSchedule> | undefined;
+
+/** The checkpoint reads and the calls to the server belong off the health tick. */
+export async function findOldCopiesIfDue(log: (line: string) => void): Promise<void> {
+  if (discovering) return;
+  discovering = true;
+  try {
+    schedule ??= hostSweepSchedule(codecastPath(), "old-run-copies.json", DAY);
+    if (!await schedule.due(false)) return;
+    if (!await heldRunCopyHost()) return;
+    await schedule.mark();
+    const { selfExecArgv } = await import("../selfExec.js");
+    const { execFileAsync } = await import("../proc.js");
+    const { stdout } = await execFileAsync("nice", ["-n", "19", ...selfExecArgv("workflow", "run-daemon", "backlog", "--find-old-copies")], { cwd: "/", encoding: "utf8" });
+    log(`[COPY] daily discovery ${String(stdout).trim()}`);
+  } finally {
+    discovering = false;
+  }
 }

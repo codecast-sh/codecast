@@ -22453,11 +22453,17 @@ workflow
   .description("Execute a workflow run from the daemon (internal)")
   .option("--automatic", "The daemon's resume of a runner that died, which nobody asked for")
   .option("--own-copy", "Only try again to remove the copy of the code this ended run left (runCopyLater.ts)")
-  .action(async (runId: string, cmdOpts: { automatic?: boolean; ownCopy?: boolean }) => {
+  .option("--find-old-copies", "Look for ended runs whose copies missed cleanup")
+  .action(async (runId: string, cmdOpts: { automatic?: boolean; ownCopy?: boolean; findOldCopies?: boolean }) => {
     const config = readConfig();
     if (!config?.auth_token || !config?.convex_url) {
       console.error("Not authenticated. Run: cast login");
       process.exit(1);
+    }
+    if (cmdOpts.findOldCopies) {
+      const { findOldCopies } = await import("./workflow/oldRunCopies.js");
+      console.log(JSON.stringify(await findOldCopies((route, body) => cliPost(route, body, { throwOnError: true }))));
+      return;
     }
     if (cmdOpts.ownCopy) {
       console.log(await (await import("./workflow/runCopyLater.js")).tryLaterCopy(runId, (route, body) => cliPost(route, body, { throwOnError: true }).catch(() => null)));
