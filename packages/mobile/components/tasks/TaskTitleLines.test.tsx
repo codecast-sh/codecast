@@ -5,9 +5,8 @@ import { beforeAll, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
 
 const host = (name: string) => name;
-const alerts: unknown[][] = [];
 mock.module('react-native', () => ({
-  View: host('View'), Pressable: host('Pressable'), Alert: { alert: (...a: unknown[]) => alerts.push(a) }, TouchableOpacity: host('TouchableOpacity'), Text: host('Text'),
+  View: host('View'), Pressable: host('Pressable'), TouchableOpacity: host('TouchableOpacity'), Text: host('Text'),
   StyleSheet: { create: <T,>(s: T) => s, flatten: (s: unknown) => s, hairlineWidth: 1 },
   Platform: { OS: 'ios', select: (o: Record<string, unknown>) => o.ios ?? o.default },
 }));
@@ -23,6 +22,7 @@ mock.module('./TaskPriorityLine', () => ({ TaskPriorityLine: host('PriorityLine'
 mock.module('./TrackerFieldRows', () => ({ TrackerFieldRows: host('FieldRows') }));
 
 let TestRenderer: typeof import('react-test-renderer');
+let usePopups: typeof import('@/lib/popups').usePopups;
 let TaskTitleLines: typeof import('./TaskTitleLines').TaskTitleLines;
 let CommentNotSent: typeof import('./TaskRestrictedMarks').CommentNotSent;
 
@@ -33,6 +33,7 @@ beforeAll(async () => {
   TestRenderer = await import('react-test-renderer');
   ({ TaskTitleLines } = await import('./TaskTitleLines'));
   ({ CommentNotSent } = await import('./TaskRestrictedMarks'));
+  ({ usePopups } = await import('@/lib/popups'));
 }, 120_000);
 
 function draw(task: unknown) {
@@ -62,9 +63,12 @@ describe('TaskTitleLines', () => {
     const presses = (root: import('react-test-renderer').ReactTestInstance, testID: string) => root.findAll((n) => n.type === ('Pressable' as never) && n.props.testID === testID);
     const [lock] = presses(draw({ short_id: 'ct-3', external: { provider: 'jira', identifier: 'PAY-1', url: 'https://x.test/browse/PAY-1', restricted: true } }), 'task-restricted');
     expect(lock.props.accessibilityLabel).toContain('Edits stay in Codecast');
-    alerts.length = 0;
+    // A touch target of about 44 pt around the 12 pt icon, kept off the issue link above it.
+    expect(lock.props.hitSlop).toBe(16);
+    expect(lock.props.style.marginTop).toBeGreaterThanOrEqual(16);
+    usePopups.setState({ queue: [] });
     TestRenderer.act(() => lock.props.onPress());
-    expect(alerts).toEqual([['Edits stay in Codecast', 'Restricted in Jira']]);
+    expect(usePopups.getState().queue).toMatchObject([{ kind: 'alert', title: 'Edits stay in Codecast', message: 'Restricted in Jira' }]);
     expect(presses(draw({ short_id: 'ct-4', external: { provider: 'jira', identifier: 'PAY-2', url: 'https://x.test/browse/PAY-2' } }), 'task-restricted')).toEqual([]);
   });
 
@@ -75,9 +79,10 @@ describe('TaskTitleLines', () => {
       return r.root.findAll((n) => n.type === ('Pressable' as never) && n.props.testID === 'comment-not-sent');
     };
     const [one] = mark({ provider: 'jira', not_sent: true, not_sent_why: 'failed' });
-    alerts.length = 0;
+    expect(one.props.hitSlop).toBe(16);
+    usePopups.setState({ queue: [] });
     TestRenderer.act(() => one.props.onPress());
-    expect(alerts).toEqual([['Not sent to Jira', 'Jira did not accept it']]);
+    expect(usePopups.getState().queue).toMatchObject([{ kind: 'alert', title: 'Not sent to Jira', message: 'Jira did not accept it' }]);
     expect(mark({ provider: 'jira', ours: true })).toEqual([]);
   });
 });
