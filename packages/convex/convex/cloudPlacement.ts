@@ -6,8 +6,8 @@ import { formatScheduledTask, isClosedSession, noRoomText, type CloudPlacementPr
  * LOCAL daemon prepares the host (wake, refresh the checkout, acquire a
  * worktree) and then places the row (cloud.placeConversation). Until then the
  * row is `cloud_placement: "pending"`, owned by the host, and no daemon may
- * deliver into it. This module owns: which laptop prepares (enqueueCloudSpawn),
- * the park itself with its idempotency and its per-park token
+ * deliver into it. This module owns: which laptop prepares, or that the host
+ * starts it alone (cloudStartRoute), the command that asks it (enqueueCloudSpawn), the park itself with its idempotency and its per-park token
  * (parkOnCloudHost), the ONE rule deciding whether a launch aimed at the host
  * needs preparing at all (cloudPlacementNeeded, on the shared
  * cloudPlacementFor predicate), and the catch-up a laptop runs when it comes
@@ -28,14 +28,18 @@ import { assertNotRegisterOnly } from "./lib/registerOnly";
 import { leaveRefusal } from "./lib/machineChange";
 import {
   CLOUD_START_RUN_MS,
+  STALE_MACHINE_MS,
   cloudHostManaged,
+  checkoutInUseMessage,
   cloudPlacementFor,
   deviceDisplayName,
   listedDeviceNames,
+  deviceLacksPath,
   deviceServesPath,
   deviceWakesOnUse,
   normalizeCloudStartFrom,
   normalizeCloudWorkspace,
+  posixRepoBasename,
   sharedCheckoutOccupant,
   type CheckoutMatch,
   type CheckoutOccupantRow,
@@ -173,6 +177,11 @@ export function cloudSpawnLive(c: any, now: number): boolean {
  */
 export async function liveCloudSpawnFor(ctx: Ctx, userId: Id<"users">, conversationId: Id<"conversations">): Promise<any | null> {
   const now = Date.now();
+  return (await recentCommands(ctx, userId, now)).find((c: any) =>
+    cloudSpawnLive(c, now) && parseArgs(c).conversation_id === conversationId) ?? null;
+}
+
+async function recentCommands(ctx: Ctx, userId: Id<"users">, now: number): Promise<any[]> {
   const pending = await ctx.db
     .query("daemon_commands")
     .withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).eq("executed_at", undefined))
@@ -181,8 +190,34 @@ export async function liveCloudSpawnFor(ctx: Ctx, userId: Id<"users">, conversat
     .query("daemon_commands")
     .withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).gte("executed_at", now - CLOUD_SPAWN_RUN_MS))
     .collect();
-  return [...pending, ...recent].find((c: any) =>
-    cloudSpawnLive(c, now) && parseArgs(c).conversation_id === conversationId) ?? null;
+  return [...pending, ...recent];
+}
+
+/** A cloud_spawn is found by its park's token, however long ago it was sent: a laptop can be away all night. */
+const spawnRequestId = (token: string): string => `cloud_spawn:${token}`;
+
+/** The last cloud_spawn sent for a park: the laptop it asked, and what it carried. */
+async function lastSpawnOf(ctx: Ctx, userId: Id<"users">, token: string | undefined): Promise<{ by?: string; args: any } | null> {
+  if (!token) return null;
+  const sent = await ctx.db
+    .query("daemon_commands")
+    .withIndex("by_user_request", (q: any) => q.eq("user_id", userId).eq("request_id", spawnRequestId(token)))
+    .order("desc")
+    .first();
+  return sent ? { by: sent.target_device_id, args: parseArgs(sent) } : null;
+}
+
+/**
+ * Who a start goes to now that the laptop it was sent to has refused it (cloudStartWrongLaptop): the options its next
+ * start takes, or null when it stays failed. Only once, and only to an online laptop that is right for it or to the
+ * host itself. Waiting for one that is away would hide why this one failed.
+ */
+export async function refusedStartNext(ctx: Ctx, userId: Id<"users">, conv: any): Promise<ParkOpts | null> {
+  const sent = await lastSpawnOf(ctx, userId, conv.cloud_placement_token);
+  if (!sent?.by || sent.args.refused_by) return null;
+  const { preparer, plain } = await cloudStartRouteFor(ctx, userId, conv.owner_device_id, pathsOf({ gitRoot: conv.git_root, projectPath: conv.project_path }), sent.by);
+  if (!plain && !(preparer && isOnline(preparer))) return null;
+  return { force: true, refusedBy: sent.by, leaveOut: sent.args.leave_out, machineDefault: conv.cloud_machine_default };
 }
 
 /** Retire every live cloud_spawn for a row (an un-park, a re-park). */
@@ -230,20 +265,71 @@ const sendsNoStart = (d: any): string | null => leaveRefusal(d) ?? recordsHold(d
 
 const byRecency = (a: any, b: any) => b.last_seen - a.last_seen;
 
+const isOnline = (d: any): boolean => Date.now() - d.last_seen < DEVICE_ONLINE_MS;
+
+const pathsOf = (opts: { gitRoot?: string | null; projectPath?: string | null }): string[] => [opts.gitRoot, opts.projectPath].filter((p): p is string => !!p);
+
+const reportersOf = (h: any): string[] => [...(h?.cloud_host_reporters ?? []), ...(h?.cloud_host ? [h.cloud_host.managed_by] : [])];
+
 /**
- * Which laptop prepares the host, and the cloud_spawn that asks it to.
+ * Is the host in this laptop's registry? `cast cloud start` refuses without it. Yes when the laptop has reported on
+ * the host, no when it has never reported on any host. Null when we cannot tell: nobody reports on this one, or the
+ * laptop has a registry we have only seen other hosts from.
+ */
+function managesHost(laptop: any, host: any, devices: any[]): boolean | null {
+  const reporters = reportersOf(host);
+  if (reporters.includes(laptop.device_id)) return true;
+  return reporters.length > 0 && !devices.some((h) => reportersOf(h).includes(laptop.device_id)) ? false : null;
+}
+
+/**
+ * Who starts a session of this folder on `host`: the laptop that prepares it, or the host itself (`plain`).
  *
- * Preparer order: an online local whose roots cover the path (it has the
- * checkout to seed from) → the online local the caller nominated (the
- * heartbeat re-issue names the laptop that just came back) → the online local
- * seen most recently → the local seen most recently even if OFFLINE. The last
- * case parks the row with a "waiting" session_error rather than failing the
- * create: that laptop's next heartbeat (users.daemonHeartbeat's offline→online
- * transition) re-issues the command, so a 5-minute command TTL cannot strand
- * the row. A laptop kept for its records or switched off sends nothing, so it
- * is never picked; `cast cloud start` asks again before it copies. Throws only
- * for an account with no local device that may send — nothing could prepare
- * the host.
+ * Only a laptop with the folder can prepare the host: one whose roots cover it, else one it serves by its home
+ * (deviceServesPath), which also stands in once the covering ones have been gone for a day. Of those, one known not to
+ * manage the host is left out, and an online one that manages it comes first. When they are all away the start waits
+ * for one of them: another online laptop could only refuse it. When no laptop is known to have the folder, one that may
+ * have it is asked: the one `nominated` (the heartbeat re-issue names the laptop that just came back), else the most
+ * recently seen. `except` is the laptop that just refused this start, and then such a guess is no better than it was.
+ *
+ * With no such laptop an online host takes the start as it is: its daemon maps a foreign folder onto its own checkout.
+ * A sleeping host cannot, so the start goes to the likeliest laptop, whose refusal says why on the session.
+ */
+export function cloudStartRoute(devices: any[], hostId: string, paths: string[], opts: { nominated?: string; except?: string } = {}): { preparer: any | null; plain: boolean } {
+  const all = preparers(devices).sort(byRecency);
+  const locals = all.filter((d) => d.device_id !== opts.except);
+  const host = devices.find((d) => d.device_id === hostId);
+  const covering = locals.filter((d) => (d.local_project_roots ?? []).some((r: string) => paths.some((p) => pathUnderRoot(p, r))));
+  const holders = covering.some((d) => Date.now() - d.last_seen < STALE_MACHINE_MS) ? covering : locals.filter((d) => deviceServesPath(d, paths));
+  const guesses = opts.except ? [] : locals.filter((d) => !deviceLacksPath(d, paths));
+  const able = (holders.length ? holders : guesses).filter((d) => managesHost(d, host, devices) !== false);
+  const online = able.filter(isOnline);
+  const preparer = (holders.length && online.find((d) => managesHost(d, host, devices)))
+    || online.find((d) => d.device_id === opts.nominated)
+    || online[0] || able[0] || null;
+  const plain = !preparer && all.length > 0 && paths.length > 0 && !!host && isOnline(host);
+  return { preparer: preparer ?? (plain || opts.except ? null : holders[0] ?? locals[0] ?? null), plain };
+}
+
+/** The laptop asked when cloudStartRoute names none: the most recently seen, never the one that refused this start. */
+const lastResort = (devices: any[], refusedBy?: string): any | undefined => preparers(devices).sort(byRecency).find((d) => d.device_id !== refusedBy);
+
+/** cloudStartRoute over the runner's own devices. */
+export async function cloudStartRouteFor(ctx: Ctx, userId: Id<"users">, hostId: string, paths: string[], except?: string) {
+  return cloudStartRoute(await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect(), hostId, paths, { except });
+}
+
+/**
+ * The cloud_spawn that asks a laptop to prepare the host (cloudStartRoute
+ * picks it).
+ *
+ * A laptop that is OFFLINE parks the row with a "waiting" session_error rather
+ * than failing the create: its next heartbeat (users.daemonHeartbeat's
+ * offline→online transition) re-issues the command, so a 5-minute command TTL
+ * cannot strand the row. A laptop kept for its records or switched off sends
+ * nothing, so it is never picked; `cast cloud start` asks again before it
+ * copies. Throws only for an account with no local device that may send —
+ * nothing could prepare the host.
  */
 export async function enqueueCloudSpawn(
   ctx: Ctx,
@@ -254,12 +340,10 @@ export async function enqueueCloudSpawn(
     projectPath?: string | null;
     gitRoot?: string | null;
     token?: string;
-    /**
-     * The laptop that just came online (the heartbeat re-issue). Preferred
-     * among the ONLINE locals once none holds the checkout: a laptop that has
-     * the repo can prepare, one that merely woke up may not.
-     */
+    /** The laptop that just came online (the heartbeat re-issue): cloudStartRoute's `nominated`. */
     preparerDeviceId?: string;
+    /** The laptop that refused this start before. It is not asked again; rides the args JSON so that the start is handed on once (cloud.reportPlacementFailure). */
+    refusedBy?: string;
     /** Isolated worktree (absent) or the host's main checkout; rides the args JSON to `cast cloud start --workspace`. */
     workspace?: CloudWorkspaceMode;
     /** What the worktree starts from; rides the args JSON to `cast cloud start --from`. */
@@ -278,15 +362,11 @@ export async function enqueueCloudSpawn(
     const held = sendsNoStart(devices.find((d: any) => !d.is_remote));
     throw new Error(held ? `No laptop can prepare the cloud host: ${held}` : "No laptop can prepare the cloud host — run the codecast daemon on a machine that has the repo");
   }
-  const online = locals.filter((d: any) => now - d.last_seen < DEVICE_ONLINE_MS).sort(byRecency);
-  const paths = [opts.gitRoot, opts.projectPath].filter((p): p is string => !!p);
-  const holdsCheckout = (d: any) => (d.local_project_roots ?? []).some((r: string) => paths.some((p) => pathUnderRoot(p, r)));
-  const preparer = online.find(holdsCheckout)
-    || (opts.preparerDeviceId && online.find((d: any) => d.device_id === opts.preparerDeviceId))
-    || online[0]
-    || [...locals].sort(byRecency)[0];
+  const route = cloudStartRoute(devices, opts.cloudDeviceId, pathsOf(opts), { nominated: opts.preparerDeviceId, except: opts.refusedBy });
+  const preparer = route.preparer ?? lastResort(devices, opts.refusedBy) ?? locals[0];
   const commandId = await ctx.db.insert("daemon_commands", {
     user_id: userId,
+    ...(opts.token ? { request_id: spawnRequestId(opts.token) } : {}),
     command: "cloud_spawn" as const,
     args: JSON.stringify({
       conversation_id: opts.conversationId,
@@ -295,11 +375,12 @@ export async function enqueueCloudSpawn(
       ...(opts.workspace ? { workspace: opts.workspace } : {}),
       ...(opts.startFrom ? { start_from: opts.startFrom } : {}),
       ...(opts.leaveOut?.length ? { leave_out: opts.leaveOut } : {}),
+      ...(opts.refusedBy ? { refused_by: opts.refusedBy } : {}),
     }),
     created_at: now,
     target_device_id: preparer.device_id,
   });
-  return { commandId, preparerOnline: now - preparer.last_seen < DEVICE_ONLINE_MS, preparer };
+  return { commandId, preparerOnline: isOnline(preparer), preparer };
 }
 
 /** What a person calls each of their machines, told apart where two would read the same. Null for a machine they do not have. */
@@ -315,6 +396,77 @@ export async function machineNamer(ctx: Ctx, userId: Id<"users">): Promise<(devi
 export function waitingForPreparerError(preparer: { label?: string; platform?: string; is_remote?: boolean }): string {
   const name = preparer.label ? deviceDisplayName({ label: preparer.label, platform: preparer.platform ?? "", is_remote: preparer.is_remote }) : "your laptop";
   return `Waiting for ${name} to come online to prepare the cloud host`;
+}
+
+export type ParkOpts = {
+  projectPath?: string | null;
+  gitRoot?: string | null;
+  force?: boolean;
+  workspace?: CloudWorkspaceMode;
+  startFrom?: CloudStartFrom;
+  leaveOut?: string[];
+  machineDefault?: boolean | "pool";
+  /** The laptop that just refused this start (enqueueCloudSpawn). */
+  refusedBy?: string;
+};
+
+/** What every start on a cloud host asks before it changes the row, prepared by a laptop or plain. */
+async function takeForCloudHost(ctx: Ctx, conv: any, cloudDeviceId: string): Promise<void> {
+  assertNotRegisterOnly(conv);
+  await requirePlaceable(ctx, conv, cloudDeviceId);
+  // Every cloud park passes here (web creates, dispatch, moves, re-parks).
+  await requireTeamPolicyAllows(ctx, { workspace: policyWorkspaceOf("conversations", conv) }, "cloud_hosts_disabled");
+  // Cloud placement never waits in the work queue (workQueue.ts): a queued
+  // row parked on a host leaves it, so placement's own start is not taken
+  // for a change to the queued one.
+  if (conv.start_queue_key !== undefined) await ctx.db.patch(conv._id, { start_queue_key: undefined, start_queue: undefined });
+}
+
+/**
+ * Give a row to a cloud host that starts it without a laptop, when cloudStartRoute says so: the host owns it, and no
+ * park is left on it; the caller then sends the start (lib/startQueue startOnCloudHost). "laptop", with nothing changed,
+ * when one should prepare the host (parkOnCloudHost). "busy" when it asked for the host's own checkout and another
+ * session holds that: no laptop claims it here (cloud.claimSharedCheckout), so this is where it is refused. The row then
+ * stays parked as a failed start, which says who has the checkout and can be tried again.
+ */
+export async function takePlainlyOnCloudHost(ctx: Ctx, userId: Id<"users">, conv: any, cloudDeviceId: string, opts: ParkOpts): Promise<"taken" | "busy" | "laptop"> {
+  const paths = pathsOf({ gitRoot: opts.gitRoot ?? conv.git_root, projectPath: opts.projectPath ?? conv.project_path });
+  if (!(await cloudStartRouteFor(ctx, userId, cloudDeviceId, paths, opts.refusedBy)).plain) return "laptop";
+  await takeForCloudHost(ctx, conv, cloudDeviceId);
+  await supersedeCloudSpawns(ctx, userId, conv._id);
+  const priorDeviceId: string | undefined = conv.owner_device_id;
+  const occupant = (opts.workspace ?? conv.cloud_workspace) === "shared" ? await hostCheckoutOccupant(ctx, userId, conv, cloudDeviceId, paths[0]) : null;
+  await ctx.db.patch(conv._id, occupant ? {
+    owner_device_id: cloudDeviceId,
+    cloud_workspace: "shared" as const,
+    cloud_placement: "pending" as const,
+    cloud_placement_token: undefined,
+    cloud_placement_failed_at: Date.now(),
+    cloud_placement_progress: undefined,
+    session_error: checkoutInUseMessage(occupant.cloud_checkout_path ?? occupant.project_path ?? paths[0], occupant),
+    updated_at: Date.now(),
+  } : {
+    ...CLOUD_UNPARK_PATCH,
+    owner_device_id: cloudDeviceId,
+    ...(opts.workspace ? { cloud_workspace: opts.workspace } : {}),
+    // It starts from the host's checkout: nothing of a laptop's goes along.
+    cloud_start_from: undefined,
+    cloud_context_too_large: undefined,
+    cloud_placement_progress: undefined,
+    cloud_machine_default: undefined,
+    session_error: undefined,
+    updated_at: Date.now(),
+  });
+  await releasePreviousOwner(ctx, { queueUserId: userId, conversationId: conv._id, sessionId: conv.session_id, priorDeviceId, newDeviceId: cloudDeviceId });
+  return occupant ? "busy" : "taken";
+}
+
+/** Who holds the host's checkout of this folder's repository, which its daemon maps the folder onto: the same answer as a laptop's claim gets. */
+async function hostCheckoutOccupant(ctx: Ctx, userId: Id<"users">, conv: any, hostId: string, folder: string): Promise<CheckoutOccupantRow | null> {
+  const host = await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", hostId)).first();
+  const repoBasename = posixRepoBasename(folder);
+  const projectPath = (host?.local_project_roots ?? []).find((r: string) => posixRepoBasename(r) === repoBasename);
+  return await findSharedCheckoutOccupant(ctx, userId, hostId, { repoBasename, projectPath, excludeId: conv._id.toString() });
 }
 
 /**
@@ -343,16 +495,9 @@ export async function parkOnCloudHost(
   userId: Id<"users">,
   conv: any,
   cloudDeviceId: string,
-  opts: { projectPath?: string | null; gitRoot?: string | null; force?: boolean; workspace?: CloudWorkspaceMode; startFrom?: CloudStartFrom; leaveOut?: string[]; machineDefault?: boolean | "pool" } = {},
+  opts: ParkOpts = {},
 ): Promise<Id<"daemon_commands"> | null> {
-  assertNotRegisterOnly(conv);
-  await requirePlaceable(ctx, conv, cloudDeviceId);
-  // Every cloud park passes here (web creates, dispatch, moves, re-parks).
-  await requireTeamPolicyAllows(ctx, { workspace: policyWorkspaceOf("conversations", conv) }, "cloud_hosts_disabled");
-  // Cloud placement never waits in the work queue (workQueue.ts): a queued
-  // row parked on a host leaves it, so placement's own start is not taken
-  // for a change to the queued one.
-  if (conv.start_queue_key !== undefined) await ctx.db.patch(conv._id, { start_queue_key: undefined, start_queue: undefined });
+  await takeForCloudHost(ctx, conv, cloudDeviceId);
   const projectPath = opts.projectPath ?? conv.project_path ?? null;
   const gitRoot = opts.gitRoot ?? conv.git_root ?? null;
   // The mode the row was created with rides every re-park (a folder re-pick,
@@ -413,6 +558,7 @@ export async function parkOnCloudHost(
     workspace,
     startFrom,
     leaveOut: opts.leaveOut,
+    refusedBy: opts.refusedBy,
   });
   await ctx.db.patch(conv._id, {
     owner_device_id: cloudDeviceId,
@@ -490,8 +636,8 @@ export async function cloudPlacementNeeded(
  * A laptop came back online (users.daemonHeartbeat's offline→online
  * transition): every row parked on one of the user's own cloud hosts that
  * nobody is preparing (pending, alive, token present, no live cloud_spawn)
- * gets a fresh cloud_spawn — preferably to THIS laptop, unless another online
- * one holds the checkout — reusing the row's token so an in-flight `cast
+ * gets a fresh cloud_spawn — from the laptop cloudStartRoute picks, and only
+ * once that one is online — reusing the row's token so an in-flight `cast
  * cloud start` (if any survived) still matches. Rows without a token are not
  * this loop's to re-issue: a pathless park, or an occupancy refusal, waits for
  * an explicit re-pick. Neither is a park whose `cast cloud start` already
@@ -520,7 +666,20 @@ export async function reissueStrandedCloudSpawns(ctx: Ctx, userId: Id<"users">, 
       if (conv.cloud_placement_failed_at) continue;
       if (!conv.project_path && !conv.git_root) continue;
       if (conv.inbox_killed_at || isClosedSession(conv) || conv.status === "completed") continue;
-      if (await liveCloudSpawnFor(ctx, userId, conv._id)) continue;
+      const live = await liveCloudSpawnFor(ctx, userId, conv._id);
+      if (live?.claimed_at !== undefined) continue;
+      // What the last command carried goes along again: the files left out of it, and the laptop that refused it.
+      const { leave_out: leaveOut, refused_by: refusedBy } = (await lastSpawnOf(ctx, userId, conv.cloud_placement_token))?.args ?? {};
+      const preparer = live
+        ? devices.find((d: any) => d.device_id === live.target_device_id)
+        : cloudStartRoute(devices, host.device_id, pathsOf({ gitRoot: conv.git_root, projectPath: conv.project_path }), { nominated: localDeviceId, except: refusedBy }).preparer ?? lastResort(devices, refusedBy);
+      if (!preparer) continue;
+      // Another laptop came online, not the one with the folder: the row keeps waiting, and says for whom.
+      const waits = !isOnline(preparer) ?waitingForPreparerError(preparer) : undefined;
+      if (live || waits) {
+        if (conv.session_error !== waits) await ctx.db.patch(conv._id, { session_error: waits, updated_at: Date.now() });
+        continue;
+      }
       await enqueueCloudSpawn(ctx, userId, {
         conversationId: conv._id,
         cloudDeviceId: host.device_id,
@@ -528,6 +687,8 @@ export async function reissueStrandedCloudSpawns(ctx: Ctx, userId: Id<"users">, 
         gitRoot: conv.git_root ?? null,
         token: conv.cloud_placement_token,
         preparerDeviceId: localDeviceId,
+        leaveOut,
+        refusedBy,
         workspace: conv.cloud_workspace === "shared" ? "shared" : undefined,
         // Only a row stamped with a choice carries one; an older row's
         // re-issue is byte-identical to before (absent = checkout).

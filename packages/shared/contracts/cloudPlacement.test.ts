@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { cloudHostRetired, cloudPlacementFor, deviceWakesOnUse, isBusyReservation, isCiReservation, isConditionReservation, isRecordsReservation, pathUnderRoot, platformCanOpenPath } from "./cloudPlacement";
+import { cloudHostRetired, cloudPlacementFor, deviceLacksPath, deviceWakesOnUse, isBusyReservation, isCiReservation, isConditionReservation, isRecordsReservation, pathUnderRoot, platformCanOpenPath } from "./cloudPlacement";
 
 const host = { platform: "linux", local_project_roots: ["/home/ubuntu/work/codecast"] };
 const mac = { platform: "darwin", local_project_roots: ["/Users/me/src/app"] };
@@ -76,6 +76,18 @@ describe("path helpers", () => {
     expect(platformCanOpenPath(undefined, "/Users/me")).toBe(true);
     expect(platformCanOpenPath("win32", "C:\\x")).toBe(true);
     expect(platformCanOpenPath("win32", "/home/x")).toBe(false);
+  });
+});
+
+describe("deviceLacksPath: only what a machine's projects prove", () => {
+  test("a folder in another home is lacking; its own home, no projects, or a path outside any home is not", () => {
+    const d = { local_project_roots: ["/Users/me/src/app"] };
+    expect(deviceLacksPath(d, ["/Users/other/src/app"])).toBe(true);
+    expect(deviceLacksPath(d, ["/Users/me/src/new"])).toBe(false);
+    expect(deviceLacksPath(d, ["/opt/app"])).toBe(false);
+    expect(deviceLacksPath(d, [])).toBe(false);
+    expect(deviceLacksPath({ local_project_roots: [] }, ["/Users/other/src/app"])).toBe(false);
+    expect(deviceLacksPath({}, ["/Users/other/src/app"])).toBe(false);
   });
 });
 

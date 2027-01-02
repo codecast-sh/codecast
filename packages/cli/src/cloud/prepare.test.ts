@@ -7,6 +7,7 @@ import { agentLoginsBundleFor, armInterruptGuard, fetchRootOccupant, freshWorktr
 
 import { checkoutRefusal, cloudSeedRef, CloudSeedNameError, finishSeededWorktree } from "./transfer";
 import { NODE_22_VERSION, type HostToolsReport } from "./hostTools";
+import { cloudStartWrongLaptop } from "@codecast/shared/contracts";
 import { cloudStartArgs, cloudStartHostArg, cloudStartSkipReason, launchModelKey, parkedRowStillPending, seedPlacementArg } from "./cli";
 
 const FREE = HOST_MIN_FREE_BYTES * 10;
@@ -82,6 +83,15 @@ describe("parkedRowStillPending — `cast cloud start` only places a row still w
     expect(cloudStartHostArg(hosts, { host: "i-02", deviceId: "c116" })).toEqual({ hostArg: "i-02" });
     expect(cloudStartHostArg([{ id: "i-new" }], { deviceId: "c116" })).toEqual({});
     expect(cloudStartHostArg(hosts, {})).toEqual({});
+  });
+
+  test("the server knows both wrong-laptop refusals by their words, and hands only those starts on", () => {
+    const refusal = cloudStartHostArg([], { deviceId: "c116" }) as { error: string };
+    expect(cloudStartWrongLaptop(`cloud host preparation failed (exit 1): ${refusal.error}`)).toBe(true);
+    const source = fs.readFileSync(path.join(import.meta.dir, "cli.ts"), "utf8");
+    const noFolder = source.match(/`(the conversation's project \(\$\{localPath\}\)[^`]*)`/)?.[1];
+    expect(cloudStartWrongLaptop(noFolder!.replace("${localPath}", "/Users/me/app"))).toBe(true);
+    expect(cloudStartWrongLaptop("cloud host preparation failed (exit 1): /Users/me/app is not a git repository with an origin")).toBe(false);
   });
 
   test("cloudStartSkipReason: a pathless park is a clean skip, not a failure to stamp on the row", () => {

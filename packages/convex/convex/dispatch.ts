@@ -36,7 +36,7 @@ import { performSetDeviceAppearance, type DeviceAppearanceChange } from "./devic
 import { performSetDeviceReservation } from "./deviceReservation";
 import { performAnswerLeavingLogin } from "./loginReports";
 import { performRemoveDevices, performSetDeviceShares, performSetDeviceSnippet, performRequestDeviceUpdate, performSetProviderKey } from "./devices";
-import { enqueueStartSession } from "./lib/startQueue";
+import { enqueueStartSession, startOnCloudHost } from "./lib/startQueue";
 import { killUnlessQueued, START_UNQUEUED } from "./workQueue";
 import { performJoinTeamHost, performRemoveTeamHostMember, performRenameTeamHost, performUnregisterTeamHost } from "./teamHosts";
 import { performSetAccountDevices, performSetAccountShares } from "./accountPool";
@@ -91,7 +91,7 @@ import { composerChannel } from "./pendingMessageWrites";
 import { performSetLocalMirror } from "./cloud";
 import { performCloudHostAction, performSetCloudAutoscale, performSetRoutingPool, poolSessionTeam } from "./lib/machineSettings";
 import type { CloudHostAction, LocalMirrorMode, LoginAnswerSays, MirrorResolve } from "@codecast/shared/contracts";
-import { effectiveStartFrom, enqueueCloudSpawn, findSharedCheckoutOccupant, parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
+import { effectiveStartFrom, enqueueCloudSpawn, findSharedCheckoutOccupant, resolveCloudDevice } from "./cloudPlacement";
 import { findConversationBySessionReference } from "./conversationSessionLookup";
 import { codexProfileCreate } from "./codexProfileLaunch";
 import { opencodeProfileCreate } from "./opencodeProfileLaunch";
@@ -1486,11 +1486,16 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
         }
       }
       const row = await ctx.db.get(conversationId);
-      await parkOnCloudHost(ctx, runnerUserId, row, opts.cloud_device_id, {
+      await startOnCloudHost(ctx, runnerUserId, row!, opts.cloud_device_id, {
         projectPath: resolvedProjectPath,
         gitRoot: resolvedGitRoot,
         workspace: cloudWorkspace,
         startFrom: cloudStartFrom, machineDefault: opts.target_pool ? "pool" : opts.target_picked === false,
+      }, {
+        ...launch,
+        ...(opts.stable_mode ? { stableMode: opts.stable_mode } : {}),
+        ...(opts.stable_exclude?.length ? { stableExclude: opts.stable_exclude } : {}),
+        ...(asDef.definition ? { definition: asDef.definition } : {}),
       });
       return conversationId;
     }

@@ -1,10 +1,12 @@
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
+import type { MutationCtx } from "./_generated/server";
 import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, MID_TURN_AGENT_STATUSES, START_STILL_ENDING, START_STOPPED, WORK_STARTING_DAEMON_COMMANDS, carryStartArgs, commandsSession, isClosedSession, localAgentTypeOf } from "@codecast/shared/contracts";
 import { enqueuePendingMessage, releaseQueuedForUser, resetConversationPendingMessages } from "./pendingMessages";
 import { cancelQuietTurn } from "./lib/cancelMessages";
-import { parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
+import { resolveCloudDevice } from "./cloudPlacement";
 import { personSendContent } from "./teamSuggestions";
-import { startQueuedForResume } from "./lib/startQueue";
+import { startOnCloudHost, startQueuedForResume } from "./lib/startQueue";
 import { claudeProfileResumeArgs } from "./lib/claudeProfileArgs";
 import { codexProfileResumeArgs } from "./codexProfileLaunch";
 import { opencodeProfileResumeArgs } from "./opencodeProfileLaunch";
@@ -372,7 +374,7 @@ export async function resumeConversationSession(
   // row that never started has no messages yet.
   if (conversation.cloud_placement === "pending" && conversation.cloud_placement_failed_at && conversation.owner_device_id) {
     const picked = opts.deviceId ? await resolveCloudDevice(ctx, conversation.user_id, opts.deviceId, conversation) : null;
-    await parkOnCloudHost(ctx, conversation.user_id, conversation, picked?.device_id ?? conversation.owner_device_id, {
+    await startOnCloudHost(ctx, conversation.user_id, conversation, picked?.device_id ?? conversation.owner_device_id, {
       force: true, leaveOut: opts.leaveOut, machineDefault: !picked && conversation.cloud_machine_default,
     });
     return { reparked: true };
@@ -707,4 +709,38 @@ export async function dropBrowseAnswer(ctx: Db, command: { _id: Id<"daemon_comma
 }
 
 /** Commands whose args are taken off the row when it is closed unanswered (the heartbeat's stale expiry): a sealed key, a typed folder path. */
-export const BLANKED_WHEN_CLOSED: ReadonlySet<string> = new Set(["set_provider_key", "browse_folders"]);
+const BLANKED_WHEN_CLOSED: ReadonlySet<string> = new Set(["set_provider_key", "browse_folders"]);
+
+/**
+ * Expire this user's commands that outlived the TTL, on a heartbeat. Only the stale range
+ * is read (the index ends in _creationTime): a heartbeat that read every
+ * pending command conflicted with each claim and result write on any of
+ * the user's machines, and failed on most beats once a user ran dozens.
+ * The commands themselves reach the daemon through getMyPendingCommands,
+ * a query, which the /cli/heartbeat route attaches to the beat's result.
+ */
+export async function expireStaleCommands(ctx: Pick<MutationCtx, "db" | "scheduler">, userId: Id<"users">, now: number): Promise<void> {
+  const staleCommands = await ctx.db
+    .query("daemon_commands")
+    .withIndex("by_user_pending", (q) =>
+      q.eq("user_id", userId).eq("executed_at", undefined).lt("_creationTime", now - DAEMON_COMMAND_TTL_MS)
+    )
+    .filter((q) => q.neq(q.field("waits_for_device"), true))
+    .take(50);
+  const unaskedHosts = new Set<string>();
+  for (const stale of staleCommands) {
+    if (!(now - stale._creationTime >= DAEMON_COMMAND_TTL_MS)) continue;
+    if (stale.command === "cloud_spawn" && stale.claimed_at === undefined) unaskedHosts.add(JSON.parse(stale.args ?? "{}").cloud_device_id);
+    await ctx.db.patch(stale._id, {
+      executed_at: now,
+      error: "expired_ttl",
+      // Never leave an unconsumed encrypted key ciphertext lying in the row
+      // (pl-207) — even expired, it's decryptable with the device's key file.
+      // A folder listing's typed path goes the same way.
+      ...(BLANKED_WHEN_CLOSED.has(stale.command) ? { args: undefined } : {}),
+    });
+  }
+  // A laptop that came back with a cloud_spawn still queued can be too slow to pick it up in time, and has no second
+  // return to wait for: its start is sent again. While it is away, nothing is sent until it returns (reissueStrandedCloudSpawns).
+  for (const device_id of unaskedHosts) await ctx.scheduler.runAfter(0, internal.deviceReservation.startParkedSessions, { user_id: userId, device_id });
+}
