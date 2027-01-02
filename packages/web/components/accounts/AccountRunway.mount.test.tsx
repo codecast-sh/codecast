@@ -80,6 +80,21 @@ test("an account not read for days is not room, and its week draws no number", a
   expect(row.textContent).toBe("old@x.com––");
 });
 
+test("full accounts beside one not read lately still warn, without calling it full or showing its old number", async () => {
+  const old = (week: number) => ({ ...usage(week, week), fetched_at: Date.now() - 2 * D });
+  seed([pool("claude", [account("full@x.com", { usage: usage(100) }), account("old@x.com", { usage: old(10) }), account("spent@x.com", { usage: old(100) })], 1)]);
+  await render(<><AccountRunways /><AccountRunwayWarning /></>);
+  const view = host.querySelector("[data-runway=claude]")!;
+  expect(view.getAttribute("data-runway-state")).toBe("empty");
+  expect(view.textContent).toContain("No known room0 of 3 accounts with room · 1 not read");
+  const row = (label: string) => [...view.querySelectorAll("[data-runway-account]")].find((r) => r.textContent!.includes(label))!.textContent;
+  expect(row("old@x.com")).toBe("old@x.com––");
+  expect(row("spent@x.com")).toContain("100%5d");
+  const warning = host.querySelector("[data-runway-warning]")!.textContent;
+  expect(warning).toContain("No Claude account is known to have room · 1 not read · next reset in 5d");
+  expect(button("Add account")).toBeTruthy();
+});
+
 test("the warning is silent while there is room or no reading, and offers Add account when it runs out", async () => {
   seed([pool("claude", [account("one@x.com")], 0.1), pool("codex", [account("gpt@x.com", { usage: null })], 1)]);
   await render(<AccountRunwayWarning />);

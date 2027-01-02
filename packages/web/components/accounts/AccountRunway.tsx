@@ -27,7 +27,7 @@ type T = ReturnType<typeof useT>;
 function headline(r: Runway, now: number, t: T): string {
   switch (r.state) {
     case "none": return t("No account signed in");
-    case "empty": return t("No room left");
+    case "empty": return r.unread ? t("No known room") : t("No room left");
     case "unknown": return t("Not read yet");
     case "short": return t("Runs out in {time}", { time: formatCountdown(r.dry_at! - now) });
     case "measuring": return t("Has room");
@@ -135,9 +135,9 @@ function AccountState({ provider, account }: { provider: AccountProvider; accoun
 function WindowCell({ usage, window, now, muted }: { usage?: CcUsage | null; window: "session" | "weekly"; now: number; muted: boolean }) {
   const t = useT();
   const w = usage?.[window];
-  // A window that has reset since an old reading has no known value, so it draws none.
-  if (!w || (isWindowRolled(w, now) && isOldReading(usage!, now))) return <span className="text-sol-text-dim">{"–"}</span>;
-  const used = livePercent(w, now);
+  const used = w && livePercent(w, now);
+  // An old reading still holds for a full window until its reset. Any other value has moved since, so it draws none.
+  if (!w || used === undefined || (used < 100 && isOldReading(usage!, now))) return <span className="text-sol-text-dim">{"–"}</span>;
   const resets = w.resets_at != null && !isWindowRolled(w, now) ? formatCountdown(w.resets_at - now) : null;
   return (
     <div className={muted ? "opacity-50" : undefined}>
@@ -165,9 +165,10 @@ export function AccountRunwayWarning() {
           <div className="min-w-0 text-meta leading-snug tabular-nums text-sol-text">
             <span className="font-medium">
               {runway.state === "empty"
-                ? t("No {provider} account has room", { provider: PROVIDER_NAME[pool.provider] })
+                ? t(runway.unread ? "No {provider} account is known to have room" : "No {provider} account has room", { provider: PROVIDER_NAME[pool.provider] })
                 : t("{provider} accounts run out in {time}", { provider: PROVIDER_NAME[pool.provider], time: formatCountdown(runway.dry_at! - now) })}
             </span>
+            {runway.unread > 0 && <span className="text-sol-text-muted"> · {t("{count} not read", { count: runway.unread })}</span>}
             {runway.room_at && <span className="text-sol-text-muted"> · {t("next reset in {time}", { time: formatCountdown(runway.room_at - now) })}</span>}
           </div>
           <AddAccountButton provider={pool.provider} prominent size="xs" />
