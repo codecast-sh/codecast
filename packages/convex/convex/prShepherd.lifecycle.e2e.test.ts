@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { withPrParts } from "./lib/prParts";
 import { getFunctionName } from "convex/server";
 import { hashToken } from "./apiTokens";
@@ -6,7 +6,7 @@ import { cancelTask, cancelTasksBoundToConversation, claimTask, completeTaskRun,
 import { insertTask } from "./lib/triggerInsert";
 import { matchPRToConversation, processCheckRunEvent, processPRClosedEvent, processReviewEvent, processReviewCommentEvent } from "./githubWebhooks";
 import { shepherd, watchPRs } from "./prCli";
-import { applyMergeState, bindPRToConversation, retire, wakeShepherd } from "./prShepherd";
+import { applyMergeState, bindPRToConversation, retire, wake, wakeShepherd } from "./prShepherd";
 import { syncPRFromGitHub, updatePRState, linkPRToSession, updatePRFiles } from "./pull_requests";
 import { makeFakeDb } from "./testDb";
 import { sendMessageToSession } from "./pendingMessages";
@@ -58,6 +58,13 @@ async function fixture() {
   const close = (merged: boolean) => deliver(processPRClosedEvent, "pull_request", "closed", {
     repository: { full_name: REPO }, pull_request: { id: 555, number: 12, merged },
   });
+  // An event stores its reason and waits a moment before the message goes out: run the wakes that were scheduled.
+  const settle = async () => {
+    for (let i = scheduled.findIndex((j) => j.name === "prShepherd:wake"); i >= 0; i = scheduled.findIndex((j) => j.name === "prShepherd:wake")) {
+      const [job] = scheduled.splice(i, 1);
+      await call(wake, ctx, job.args);
+    }
+  };
   const drainWatches = async () => {
     for (const job of scheduled.splice(0)) {
       if (job.name === "agentTasks:matchTaskTriggers") await call(matchTaskTriggers, ctx, job.args);
@@ -67,7 +74,7 @@ async function fixture() {
     user_id: USER, prompt: "Explicitly requested watch", status: "scheduled", schedule_type: "event",
     event_filter: { event_type: eventType, repository: REPO, pr_number: 12 },
   });
-  return { ctx, db, pr, toggle, deliver, check, close, drainWatches, watch };
+  return { ctx, db, pr, toggle, deliver, check, close, drainWatches, watch, settle };
 }
 
 // An inline completion follows the scheduler's accepted send, not just a claim.
@@ -105,6 +112,7 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
     expect((await task()).title).toBe(`Shepherd ${f.pr().title}`);
     expect((await task()).run_at).toBeUndefined();
     await f.check("failure");
+    await f.settle();
     expect((await task()).run_at).toBeGreaterThan(0);
     expect((await task()).prompt).toContain("a check failed");
     expect(f.pr().shepherd_wake_count).toBe(1);
@@ -127,6 +135,7 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
     await f.toggle("on");
     expect(f.pr().shepherd_task_id).not.toBe(taskId);
     await f.check("failure");
+    await f.settle();
     expect(f.pr().shepherd_wake_count).toBe(1);
   });
 
@@ -154,6 +163,7 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
     expect((await withPrParts(f.ctx, f.pr())).behind_by).toBe(3);
     expect(f.pr().checks_state).toBe("success");
     await call(applyMergeState, f.ctx, { pr_id: f.pr()._id, mergeable: false, mergeable_state: "dirty" });
+    await f.settle();
     expect(f.pr().shepherd_wake_count).toBe(1);
     expect((await f.db.get(f.pr().shepherd_task_id)).prompt).toContain("no longer merges cleanly");
   });
@@ -163,6 +173,7 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
     await f.toggle("on");
     await call(applyMergeState, f.ctx, { pr_id: f.pr()._id, mergeable: false, mergeable_state: "dirty", behind_by: 113 });
     expect(f.pr().shepherd_state).toBe("conflicts");
+    await f.settle();
     expect(f.pr().shepherd_wake_count).toBe(1);
 
     // A commit lands on main. GitHub answers null/"unknown" while it works out
@@ -261,6 +272,7 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
     await call(retire, f.ctx, { pr_id: f.pr()._id });
     expect((await f.db.get(taskId)).status).toBe("scheduled");
     await f.check("failure");
+    await f.settle();
     expect(f.pr().shepherd_wake_count).toBe(1);
   });
 
@@ -319,6 +331,7 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
         user: { login: "samvit", type: "User" }, author_association: "COLLABORATOR" },
     };
     await f.deliver(processReviewEvent, "pull_request_review", "submitted", payload);
+    await f.settle();
     await f.drainWatches();
     expect(f.pr().shepherd_wake_count).toBe(1);
     expect(f.pr().shepherd_last_wake_reason).toBe("review_submitted");
@@ -341,6 +354,7 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
       comment: { id: 88, body: "Please handle this case", path: "src/app.ts", line: 4,
         created_at: "2026-09-14T10:00:00Z", updated_at: "2026-09-14T10:00:00Z", user: { login }, author_association: "COLLABORATOR" },
     });
+    await f.settle();
     expect(f.db._tables.review_comments).toHaveLength(1);
     expect(f.pr().shepherd_wake_count).toBe(login === "samvit" ? 1 : 0);
   });
@@ -361,6 +375,7 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
 describe("a comment stays listed until the message that holds it was sent", () => {
   // Comment C wakes the session. Then its message is claimed or not, sent or not, the author answers, and D wakes it again.
   const DAEMON = "daemon_1";
+  afterEach(() => setSystemTime());
   const started = async () => {
     const f = await fixture();
     await f.toggle("on");
@@ -370,9 +385,11 @@ describe("a comment stays listed until the message that holds it was sent", () =
       codecast_origin: false, author_association: "MEMBER", author_github_username: login,
     });
     const wakeWith = async (body: string) => {
-      await new Promise((done) => setTimeout(done, 3));
+      // Past any retry's wait and the grace of a message handed over: nobody is about to pick the last one up.
+      setSystemTime(Date.now() + 2 * 60 * 60_000);
       await say("samvit", body);
       await wakeShepherd(f.ctx, f.pr()._id, "issue_comment_created");
+      await f.settle();
       return (await f.db.get(f.pr().shepherd_task_id)).prompt as string;
     };
     const run = { api_token: TOKEN, daemon_id: DAEMON };
@@ -445,6 +462,7 @@ describe("the pull request and its shepherd trigger stay in step", () => {
     await reactivateTasksCanceledOnKill(f.ctx, USER as any, CONV as any);
     expect(f.pr().shepherd_enabled).toBe(true);
     await f.check("failure");
+    await f.settle();
     expect(f.pr().shepherd_wake_count).toBe(1);
   });
 
@@ -485,6 +503,7 @@ describe("the pull request and its shepherd trigger stay in step", () => {
     expect((await f.db.get(OTHER)).armed_trigger_kind).not.toBe("none");
     expect(await cancelTasksBoundToConversation(f.ctx, USER as any, CONV as any)).toBe(0);
     await f.check("failure");
+    await f.settle();
     expect((await f.task()).run_at).toBeGreaterThan(0);
   });
 

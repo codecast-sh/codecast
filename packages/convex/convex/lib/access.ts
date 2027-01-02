@@ -123,26 +123,41 @@ export async function canAccessPullRequest(
   return await isTeamMember(ctx, userId, pullRequest.team_id);
 }
 
-// Who reads the pull request a session carries (conversations.pr_status, written by prShepherd). The line belongs to
-// the pull request, so its rule is canAccessPullRequest, asked for each reader. Every place that hands the field on
-// asks here; prStatusReaders.guard.test.ts fails on one that does not.
+// Who reads the pull requests a session carries (conversations.pr_status, written by prShepherd). A line belongs to
+// its pull request, so its rule is canAccessPullRequest, asked for each reader and each line: the card's own and every
+// one of `others` carries its team. A reader gets the lines they may open, the first of them as the card's own. Every
+// place that hands the field on asks here; prStatusReaders.guard.test.ts fails on one that does not.
 type StoredPrStatus = NonNullable<Doc<"conversations">["pr_status"]>;
-export type ReadPrStatus = Omit<StoredPrStatus, "team_id">;
+type StoredOther = NonNullable<StoredPrStatus["others"]>[number];
+type ReadLine = Omit<StoredOther, "team_id">;
+export type ReadPrStatus = ReadLine & { at: number; others?: ReadLine[] };
 type PrStatusSession = { user_id: unknown; pr_status?: StoredPrStatus | null };
 type InTeam = (team: Id<"teams">) => boolean | Promise<boolean>;
 
-const prLine = ({ team_id: _team, ...rest }: StoredPrStatus): ReadPrStatus => rest;
+const prLine = ({ team_id: _team, ...rest }: StoredOther): ReadLine => rest;
 
-/** A status written before it held its team goes to the session's own person alone (prStatusTeamBackfill fills the team in). */
-const ownPrOnly = (status: StoredPrStatus, viewer: unknown, person: unknown) => (!status.team_id && viewer != null && String(viewer) === String(person) ? prLine(status) : null);
+/** The lines of a status a reader may open. `reads` answers for one team; a line written before it held its team goes to
+ *  the session's own person alone (prStatusTeamBackfill fills the team in). */
+function readLines(status: StoredPrStatus, reads: (team: Id<"teams"> | undefined) => boolean): ReadPrStatus | null {
+  const { others, at, ...first } = status;
+  const open = [first, ...(others ?? [])].filter((line) => reads(line.team_id));
+  if (open.length === 0) return null;
+  const [lead, ...rest] = open;
+  return { ...prLine(lead), at, ...(rest.length ? { others: rest.map(prLine) } : {}) };
+}
 
-/** The session's pull request as this viewer may read it, else null. `inTeam` answers for a caller that already knows. */
+/** The session's pull requests as this viewer may read them, else null. `inTeam` answers for a caller that already knows. */
 export async function prStatusFor(ctx: { db: any }, viewer: Id<"users"> | null, session: PrStatusSession, inTeam?: InTeam): Promise<ReadPrStatus | null> {
   const status = session.pr_status;
   if (!status || !viewer) return null;
-  if (!status.team_id) return ownPrOnly(status, viewer, session.user_id);
-  const reads = inTeam ? await inTeam(status.team_id) : await canAccessPullRequest(ctx, viewer, { team_id: status.team_id });
-  return reads ? prLine(status) : null;
+  const teams = new Map<string, boolean>();
+  for (const line of [status, ...(status.others ?? [])]) {
+    if (line.team_id && !teams.has(String(line.team_id))) {
+      teams.set(String(line.team_id), inTeam ? await inTeam(line.team_id) : await canAccessPullRequest(ctx, viewer, { team_id: line.team_id }));
+    }
+  }
+  const own = String(viewer) === String(session.user_id);
+  return readLines(status, (team) => (team ? teams.get(String(team)) === true : own));
 }
 
 /** The same rule for a pull request known only by its name, as a workflow run records it. A team holds every pull request
@@ -182,7 +197,8 @@ export function prStatusCargo<C extends { patch?: Record<string, any>; unset?: s
   const status: StoredPrStatus | undefined = cargo.patch?.pr_status;
   if (!status) return cargo;
   const { pr_status: _status, ...patch } = cargo.patch!;
-  const shown = !status.team_id ? ownPrOnly(status, viewer?.userId, person) : viewer?.heldKeys.has(`team:${status.team_id}`) ? prLine(status) : null;
+  const own = viewer?.userId != null && String(viewer.userId) === String(person);
+  const shown = readLines(status, (team) => (team ? !!viewer?.heldKeys.has(`team:${team}`) : own));
   return shown ? { ...cargo, patch: { ...patch, pr_status: shown } } : { ...cargo, patch, unset: [...(cargo.unset ?? []), "pr_status"] };
 }
 

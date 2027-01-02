@@ -8,7 +8,6 @@ import { conversationForAccess } from "./conversations";
 const LISTED: Record<string, number> = {
   "schema.ts": 1,
   "prShepherd.ts": 4, // writes it
-  "prCli.ts": 1, // clears it on a rebind
   "prStatusTeamBackfill.ts": 2, // fills the team in, returns counts
   "conversations.ts": 2, // taken off the page's row; null on the inbox row until the stamp
   "lib/access.ts": 11, // the rule itself: a new use changes the count, but nothing here checks that it asks the rule

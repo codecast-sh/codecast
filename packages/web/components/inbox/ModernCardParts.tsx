@@ -14,6 +14,8 @@ import { workProjectChipKey } from "../../store/workProjects";
 import { clickProjectChip } from "../../store/chipFilterClicks";
 import { accentVar, prPath } from "../../lib/externalEvents";
 import { prFace } from "../../lib/prStateGlyph";
+import { prFaceKey } from "../../lib/prCardChoice";
+import type { LinkedPr } from "../../lib/sessionPullRequests";
 import { isDefaultBranch, sessionRepository } from "../../lib/repoNavigation";
 import { repoTreeHref } from "../../lib/repoView";
 import { cleanTitle } from "../../lib/conversationProcessor";
@@ -111,8 +113,9 @@ export function ModernFlowChip({ runId, name, className = "" }: { runId: string 
 /** Where the work sits in git: its pull request when it has one, else its
  *  worktree, else a branch that is not the default (with the branch setting
  *  on). The PR and the branch open their pages. */
-export function ModernBranchChip({ session, showBranch, className = "" }: { session: InboxSession; showBranch: boolean; className?: string }) {
-  const pr = session.pr_status;
+export function ModernBranchChip({ session, showBranch, lead, className = "" }: { session: InboxSession; showBranch: boolean; lead?: LinkedPr | null; className?: string }) {
+  // The card's one pull request chip is the one that most needs something (lib/prCardChoice); the fleet board passes none and shows the session's own.
+  const pr = lead === undefined ? session.pr_status : lead && { repository: lead.repository, number: lead.number, title: lead.title, state: prFaceKey(lead) };
   if (pr) {
     const href = prPath({ repository: pr.repository, number: pr.number });
     // The face every pull request wears (lib/prStateGlyph): what it waits on is a glyph after the number, the words its tooltip.

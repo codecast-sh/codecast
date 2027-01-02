@@ -323,12 +323,16 @@ async function fullRow(ctx: any, userId: Id<"users">, row: PR) {
       session_short_id: shepherdSession?.short_id ?? null,
       session_title: shepherdSession && (await canAccessConversation(ctx, userId, shepherdSession)) ? shepherdSession.title ?? null : null,
       enabled: pr.shepherd_enabled ?? false,
+      // What wakes it. An older server sends nothing here, which is how the CLI knows it was not heard.
+      wakes: pr.shepherd_wakes ?? "work",
       state: compact.shepherd_state,
       state_at: pr.shepherd_state_at ?? null,
       last_wake_at: pr.shepherd_last_wake_at ?? null,
       last_wake_reason: pr.shepherd_last_wake_reason ?? null,
       wake_count: pr.shepherd_wake_count ?? 0,
       trigger_short_id: trigger?.short_id ?? null,
+      // Paused from its own page: nothing wakes it until it is resumed. An older server sends none.
+      trigger_status: trigger?.status ?? null,
       // Only teammates with a linked GitHub account wake it until its owner links one (lib/prWakeAuthor).
       owner_unlinked: !!shepherdSession && !isLinked(await shepherdOwner(ctx, pr)),
     },
@@ -521,6 +525,8 @@ const shepherdArgs = {
   // The session to bind. A caller may point only their own agent at a pull
   // request, never somebody else's.
   bind_session: v.optional(v.string()),
+  // What wakes it: only what needs work, or everything. Left out keeps what is set.
+  wakes: v.optional(v.union(v.literal("work"), v.literal("everything"))),
 };
 
 export const shepherd = mutation({
@@ -544,13 +550,7 @@ export const shepherd = mutation({
 
     // prShepherd owns the binding: it arms or retires the standing trigger and
     // refreshes the session card in the same write.
-    const previous = pr.shepherd_conversation_id;
-    await bindShepherd(ctx, pr, conversationId, args.action === "on");
-    if (conversationId && previous && String(previous) !== String(conversationId)) {
-      // A pull request shepherds one session at a time, so a rebind has to
-      // clear the card it left behind.
-      await ctx.db.patch(previous, { pr_status: undefined });
-    }
+    await bindShepherd(ctx, pr, conversationId, args.action === "on", args.wakes);
 
     return { pull_request: await fullRow(ctx, userId, (await ctx.db.get(pr._id)) as PR), changed: true };
   },
