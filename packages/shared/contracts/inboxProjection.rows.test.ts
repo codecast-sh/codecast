@@ -63,7 +63,7 @@ describe("inboxSortTimeOfRow — the replicated fields the sort reads", () => {
       agent_status_updated_at: EPOCH - 2 * HOUR,
       turn_completed_at: EPOCH - HOUR,
     });
-    expect(inboxSortTimeOfRow(r, "needs_input", EPOCH).at).toBe(EPOCH - 2 * HOUR);
+    expect(inboxSortTimeOfRow(r, "needs_input", EPOCH).at).toBe(EPOCH - 3 * HOUR);
     expect(inboxSortTimeOfRow(r, "done", EPOCH).at).toBe(EPOCH - HOUR);
     expect(inboxSortTimeOfRow(r, "idle", EPOCH).at).toBe(EPOCH - 3 * HOUR);
   });

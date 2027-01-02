@@ -159,7 +159,7 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v32: a classifier machine_wait files dormant behind a verified wake, else needs_input.
 // v33: a refuted done claim needs input (doneClaimRefuted); an agent-held wait files dormant, a handed one done.
 // v34: a pinned block holds over the daemon's waiting (open background work), as over every structural park.
-export const INBOX_PROJECTION_VERSION = 63 as const; // v63: a machine kept for its records no longer parks a stopped session, so its stop is placed as on any other machine. v62: a worker asleep behind an armed trigger is a wake with no 72h end ("worker_rest"). v61: that wait counts from the latest turn's end, not its start. v60: a message a settled agent's terminal has not taken for 15 minutes needs the person (terminalHoldStallsAt). v59: a limit stop with a wake standing files dormant without a pin too, once judged a machine wait (limitWait). v58: a priority resting on the system's word (quiet, or evaluating with a check ahead) is a wake, never the person's snooze, so an ask under it surfaces ("priority_rest"). v57: an open terminal dialog asks until its process stops, however quiet its session (dialogAsks). v56: a settle judged done stays done when its process exits (isExitAfterDone). v55: a done pin stays done while a worker it started is at rest (ct-122690). v54: a subagent its parent's end released holds no nested seat once finished (finishedChild, ct-120153). v53: a session that was done when an account stop cut off a machine's turn stays done (stoppedAfterDone), and one stopped on a records machine files dormant. v52: a stop codecast continues by itself files dormant (recoveryWait). v51: a resume hint leaves a dormant pin carried while a wake stands. v50: a session with no messages whose start was refused needs input, whatever its queued brief says (ct-117011). v49: a limited automatic tick keeps the verified wake.
+export const INBOX_PROJECTION_VERSION = 64 as const; // v64: Needs You orders by last activity. v63: a machine kept for its records no longer parks a stopped session, so its stop is placed as on any other machine. v62: a worker asleep behind an armed trigger is a wake with no 72h end ("worker_rest"). v61: that wait counts from the latest turn's end, not its start. v60: a message a settled agent's terminal has not taken for 15 minutes needs the person (terminalHoldStallsAt). v59: a limit stop with a wake standing files dormant without a pin too, once judged a machine wait (limitWait). v58: a priority resting on the system's word (quiet, or evaluating with a check ahead) is a wake, never the person's snooze, so an ask under it surfaces ("priority_rest"). v57: an open terminal dialog asks until its process stops, however quiet its session (dialogAsks). v56: a settle judged done stays done when its process exits (isExitAfterDone). v55: a done pin stays done while a worker it started is at rest (ct-122690). v54: a subagent its parent's end released holds no nested seat once finished (finishedChild, ct-120153). v53: a session that was done when an account stop cut off a machine's turn stays done (stoppedAfterDone), and one stopped on a records machine files dormant. v52: a stop codecast continues by itself files dormant (recoveryWait). v51: a resume hint leaves a dormant pin carried while a wake stands. v50: a session with no messages whose start was refused needs input, whatever its queued brief says (ct-117011). v49: a limited automatic tick keeps the verified wake.
 // v45: a fire-and-forget session a person closed later is no longer under its birth hide (isFireAndForgetHidden). v44: a standing session with a person's message waiting in its queue is out of hidden before the turn starts (personTurn, ct-117726). v43: a session its machine does not serve keeps its dormant or done pin while only machines wait on it, for 72h from when the wait began (rowMachineWaitHeld, ct-116717). v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915). v40: a priority's own session its priority holds asleep is a wake ("priority", exact; ct-112911). v41: a run stamp counts for PARKED_WAKE_TTL_MS of quiet whether or not its session's pane still beats (ct-112910). v42: a priority's sleep files its session dormant over every soft verdict, like a snooze (prioritySleep, ct-113547); an armed --spawn trigger the session created is an exact wake ("spawn"), and a worker pinned dormant on its own wake counts as "worker" (ct-113548).
 
 export type InboxProjection = {
@@ -570,15 +570,15 @@ export function placeInboxRow(input: InboxPlacementInput): InboxPlacement {
 //
 // The bucket says which group a row is in; this says where it sits inside it.
 // The stamp is per class, because "recent" names a different event in each one:
-// a needs-input row is ranked by when it started needing you, a done row by
+// a needs-input row is ranked by its last activity, a done row by
 // when its turn ended, a working row by the last time it asked for or got
 // attention (so a session that just came back from a settle outranks one that
 // has been grinding for an hour), a dormant row by when it parked, and an
 // idle row — blank or retired — by plain recency.
 //
-// Every class but idle reads an EVENT stamp, never conversations.updated_at, so
-// a heartbeat or a streamed token can never reorder the inbox. An idle row is
-// blank or killed (classifyWorkState), so its updated_at does not churn either.
+// Done, working and dormant read an EVENT stamp, never conversations.updated_at,
+// so a streamed token can never reorder them. A needs-input row is settled and an
+// idle one is blank or killed (classifyWorkState), so their updated_at stands still.
 //
 // The stamp is direction free. A list that puts the freshest on top reads
 // `key`; a queue the reader clears top-down (Needs You, Done, Dormant) reads `at`
@@ -647,9 +647,9 @@ export function inboxSortTime(input: InboxSortTimeInput, now: number): InboxSort
   }
   let at: number;
   switch (input.work_state) {
-    // When the state started. Freshly blocked first.
+    // The last activity, as its card shows: a daemon restart moves the status stamp.
     case "needs_input":
-      at = status || activity;
+      at = activity || status;
       break;
     // done: when the turn ended. The stamp outlives later status writes, so it
     // names the delivery even for a session the harness keeps alive afterwards.

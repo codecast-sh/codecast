@@ -113,9 +113,9 @@ describe("inboxSortTime — one stamp per class", () => {
   // which one it falls back to as the ones above it go missing. Written as
   // (class, row facts) → the event the order must name.
   const CASES: Array<{ name: string; input: Partial<InboxSortTimeInput>; at: number }> = [
-    // needs_input: when the state started, whatever the last turn did.
-    { name: "needs_input reads the status start", input: { work_state: "needs_input", statusStartedAt: EPOCH - MIN, turnCompletedAt: EPOCH - HOUR, activityAt: EPOCH - 3 * HOUR }, at: EPOCH - MIN },
-    { name: "needs_input with no daemon falls back to activity", input: { work_state: "needs_input", activityAt: EPOCH - 3 * HOUR }, at: EPOCH - 3 * HOUR },
+    // needs_input: the last activity, whatever the status stamp did since.
+    { name: "needs_input reads the last activity", input: { work_state: "needs_input", statusStartedAt: EPOCH - MIN, turnCompletedAt: EPOCH - HOUR, activityAt: EPOCH - 3 * HOUR }, at: EPOCH - 3 * HOUR },
+    { name: "needs_input with no activity falls back to the status start", input: { work_state: "needs_input", statusStartedAt: EPOCH - HOUR }, at: EPOCH - HOUR },
     // done: when the turn ended — the stamp outlives later status writes.
     { name: "done reads the completed turn", input: { work_state: "done", turnCompletedAt: EPOCH - MIN, statusStartedAt: EPOCH - HOUR, activityAt: EPOCH - 3 * HOUR }, at: EPOCH - MIN },
     { name: "done without the turn stamp falls back to the status start", input: { work_state: "done", statusStartedAt: EPOCH - HOUR, activityAt: EPOCH - 3 * HOUR }, at: EPOCH - HOUR },
@@ -172,7 +172,7 @@ describe("inboxSortTime — one stamp per class", () => {
   // there — where a brand new row belongs anyway.
   test("the grace floors the key only, never the stamp", () => {
     const createdAt = EPOCH - MIN;
-    expect(sort({ work_state: "needs_input", statusStartedAt: EPOCH - 3 * HOUR, createdAt }, EPOCH).at).toBe(EPOCH - 3 * HOUR);
+    expect(sort({ work_state: "needs_input", activityAt: EPOCH - 3 * HOUR, createdAt }, EPOCH).at).toBe(EPOCH - 3 * HOUR);
   });
 
   test("the grace never applies to dormant, a section read oldest first", () => {

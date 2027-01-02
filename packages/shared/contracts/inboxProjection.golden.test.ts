@@ -204,6 +204,8 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // v62: a worker asleep behind an armed trigger is an exact wake. No fixture row has that stamp, so none moved.
   62: "fb4411d0e118d188",
   63: "fb4411d0e118d188",
+  // v64: Needs You orders by last activity, not the status stamp (nistale in sort-classes.json). No placement moved.
+  64: "5c80c9d0b443c988",
 };
 
 type Expected = {
