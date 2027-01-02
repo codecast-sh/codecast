@@ -5184,10 +5184,10 @@ export const scanConversationLines = internalQuery({
     newest_first: v.optional(v.boolean()),
     // Anchor on a message (its Convex _id, as in the web's `#msg-<id>` links).
     around_message_id: v.optional(v.string()),
-    // The first line the read wants, or "anchor" for the window around
+    // The first line the read wants, or "around" for the window around
     // around_message_id: the scan may start at a saved mark before it
     // (lib/lineMarks.ts) and then says how many lines it passed over.
-    from_line: v.optional(v.union(v.number(), v.literal("anchor"))),
+    from_line: v.optional(v.union(v.number(), v.literal("around"))),
     // Also return the conversation's materialized file changes (Edit/Write
     // calls plus disk-observed Bash changes); `cast diff` folds them into its tree.
     include_file_changes: v.optional(v.boolean()),

@@ -177,14 +177,14 @@ export async function streamMessageRows(
 }
 
 /** The saved mark a read from `from` can start at: before that line, or before the window around the anchor. */
-export async function markForRead(ctx: QueryCtx, conversationId: Id<"conversations">, from: number | "anchor", anchorId?: string): Promise<LineMark | undefined> {
+export async function markForRead(ctx: QueryCtx, conversationId: Id<"conversations">, from: number | "around", anchorId?: string): Promise<LineMark | undefined> {
   const marks = await lineMarks(ctx, conversationId);
   if (!marks.length) return undefined;
   const id = anchorId === undefined ? null : ctx.db.normalizeId("messages", anchorId);
   const anchor = id && (await ctx.db.get(id));
   // The scan must still meet the anchor, so it starts before it.
   const before = anchor?.conversation_id === conversationId ? anchor.timestamp : undefined;
-  if (from !== "anchor") return markBefore(marks, from - 1, before);
+  if (from !== "around") return markBefore(marks, from - 1, before);
   const nearest = before === undefined ? undefined : markBefore(marks, Infinity, before);
   return nearest && markBefore(marks, nearest.line - READ_PAGE_SIZE, before);
 }
@@ -198,7 +198,7 @@ type ReadSteps = {
     around_message_id?: string;
     include_file_changes?: boolean;
     grep?: string;
-    from_line?: number | "anchor";
+    from_line?: number | "around";
   }) => Promise<any>;
   /** Save line marks along a conversation whose read took a long scan. */
   mark?: (conversationId: string) => Promise<unknown>;
@@ -239,7 +239,7 @@ async function scanLines(
   args: ReadRangeArgs,
   newestFirst: boolean,
   enough: (ids: string[], anchorIndex: number | undefined, matches: number[], compaction: number[], offset: number) => boolean,
-  fromLine?: number | "anchor",
+  fromLine?: number | "around",
 ) {
   const ids: string[] = [];
   // Indexes into `ids` of the rows holding args.grep.
@@ -366,7 +366,7 @@ export async function readConversationRange(steps: ReadSteps, args: ReadRangeArg
 
   const anchorPending = (anchorIndex: number | undefined) => args.around_message_id !== undefined && anchorIndex === undefined;
   const noRange = args.start_line === undefined && args.end_line === undefined;
-  const fromLine = args.start_line !== undefined && args.start_line > 1 ? args.start_line : noRange && args.around_message_id !== undefined ? "anchor" : undefined;
+  const fromLine = args.start_line !== undefined && args.start_line > 1 ? args.start_line : noRange && args.around_message_id !== undefined ? "around" : undefined;
   const scan = await scanLines(steps, args, false, (ids, anchorIndex, _m, _c, offset) =>
     offset + ids.length >= readRange(Infinity, args, anchorIndex === undefined ? undefined : offset + anchorIndex + 1).lastLine && !anchorPending(anchorIndex), fromLine);
   if ("error" in scan) return scan.error;
