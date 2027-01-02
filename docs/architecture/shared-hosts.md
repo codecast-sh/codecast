@@ -92,6 +92,8 @@ keeps their daemons running.
 
 `--add-user` enables the path unit. The owner keeps `codecast-daemon.service`, which the update and restart paths already manage, with the same peer settings. A shared provision disables a hand-built `codecast-daemon-user@ubuntu` so the owner never runs two daemons.
 
+Ubuntu's daily security update runs needrestart, which restarts services that still use replaced libraries. It names the daemon because of programs the daemon started (shells, tmux, agents), and a restart leaves those running (`KillMode=process`), so it refreshes nothing for them. Where needrestart is installed, the Linux setup and the restart step of `cast hosts update` write `/etc/needrestart/conf.d/codecast.conf`, which keeps it from restarting `codecast-daemon.service` and `codecast-daemon-user@<user>.service` (`needrestartException.ts`). The updates themselves are still installed. Programs the daemon started load the new libraries when they are started again or the machine reboots, and the daemon does when codecast updates.
+
 ## Claude's first-run screens
 
 These are answered in configuration, with no login and no interactive accept (verified on Claude Code 2.1.301):

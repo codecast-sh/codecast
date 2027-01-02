@@ -378,6 +378,13 @@ describe("restartHostDaemon", () => {
     expect(restartHostDaemon(host, { force: true })).toEqual({ pid: "4242" });
   });
 
+  test("a needrestart exception that could not be written is said, and the restart goes on", () => {
+    const seen = scripted("91\n", "NEEDRESTART-EXCEPTION-OFF: perl -c refused the file\nprocess");
+    const said: string[] = [];
+    expect(restartHostDaemon(host, { log: (line) => said.push(line) })).toEqual({ pid: "4242" });
+    expect(said).toEqual(["needrestart: perl -c refused the file"]);
+    expect(seen).not.toContain(DAEMON_CGROUP_TMUX_SCRIPT);
+  });
 });
 
 describe("idle watchdog and the daemon's activity stamp", () => {
