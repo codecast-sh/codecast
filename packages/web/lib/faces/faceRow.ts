@@ -1,4 +1,5 @@
 import type { FaceState } from "./faceState";
+import type { FaceLiveRoom, FaceSeat } from "./roomSigs";
 import { memberKind } from "@codecast/shared/team/memberKind";
 import { teamMembersOf } from "../activeTeam";
 export type { FaceState } from "./faceState";
@@ -209,24 +210,7 @@ export type FaceMember = {
   bot_kind?: "anchor" | "slack";
 };
 
-/** A seat (calls.getRoomOccupancy / getLiveRooms members). */
-export type FaceSeat = {
-  user_id: unknown;
-  muted?: boolean;
-  camera?: boolean;
-  walkie_joined_at?: number;
-};
-
-export type FaceLiveRoom = {
-  room_key: string;
-  seat?: "call" | "walkie";
-  members: FaceSeat[];
-  /** Guests let in on a link (calls.getLiveRooms `guests`): no seat, no
-   *  roster row, a LiveKit identity (`guest:<id>`) and the name they typed. */
-  guests?: { identity: string; name: string; joined_at?: number }[];
-  /** Started private (calls.getLiveRooms `private`). */
-  private?: boolean;
-};
+export type { FaceLiveRoom, FaceSeat } from "./roomSigs";
 
 export type FaceRowInput = {
   viewer: { id: string; name?: string; image?: string } | null;

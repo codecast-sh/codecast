@@ -163,7 +163,7 @@ export default function VaultGroupsPage() {
   const t = useT();
   const teamId = useInboxStore((s) => activeTeamIdOf(s));
   useSyncVaultGroups(teamId);
-  useSyncTeamMembers(teamId);
+  useSyncTeamMembers(teamId, { live: true });
   const groups = useVaultGroups(teamId);
   const members = useInboxStore((s) => teamMembersOf(s));
   const roster = peopleOf(members).map((m: any) => ({ _id: String(m._id), name: m.name || m.github_username || m.email || "Someone" })).sort((a, b) => a.name.localeCompare(b.name));
