@@ -3,12 +3,14 @@
 // same transaction, so the session hears of a machine's fault only when no machine could start the change. On
 // 2026-12-29 four changes stopped on a full disk, a kept folder and a branch held elsewhere, each on the machine that
 // happened to start them, while others stood free.
-import { flowRepositoryOf, isBusyReservation, isReservedMachine, machineHoldRow } from "@codecast/shared/contracts";
+import { flowRepositoryOf, isBusyReservation, isConditionReservation, isReservedMachine, machineHoldRow } from "@codecast/shared/contracts";
 import { CHANGE_MIN_CLI } from "@codecast/shared/contracts/codeChange";
 import { compareVersions } from "@codecast/shared/contracts/orgTemplateManifest";
+import { roomOf } from "@codecast/shared/contracts/workQueue";
 import { outOfUsage } from "./deviceUsage";
 import { missingAgentOn, takesNoRounds } from "./linePlacement";
 import { cannotPush } from "./pushAccess";
+import { RESTART_MIN_DISK_BYTES } from "./owedRules";
 import { placeRunOnDevice, type DevicePlace } from "./runDevicePlace";
 
 /** What `place_device` says for "any machine that can". */
@@ -47,24 +49,38 @@ export async function bindStart(ctx: Ctx, run: any, device: string | undefined, 
 /** Whether a run has done nothing yet but start. */
 export const onlyStarted = (run: { node_statuses?: ReadonlyArray<Station> | null }) => (run.node_statuses ?? []).every((n) => n.node_id === "start" || n.status === "pending");
 
+/** A machine's own last reading, or null when it is too old to say anything. */
+async function readingOf(ctx: Ctx, device: any, now: number): Promise<any | null> {
+  const row = await ctx.db.query("machine_resources").withIndex("by_user_device", (q: any) => q.eq("user_id", device.user_id).eq("device_id", device.device_id)).first();
+  return row && now - row.received_at < READING_MS ? { ...row.snapshot.sample, at: row.received_at } : null;
+}
+
+const overloaded = (s: any): boolean => s.pressure === "critical" || s.load1 >= 2 * Math.max(1, s.logicalCpus);
+
+/** Whether a machine's readings show it well clear of any shortage: memory, load, and twice the disk a run needs, so one just above the line does not go back and forth. */
+const wellClear = (s: any, now: number): boolean =>
+  !!s && !overloaded(s) && roomOf({ device_id: "", online: true }, s, now).state === "room" && (s.diskFreeBytes ?? 0) >= 2 * RESTART_MIN_DISK_BYTES;
+
+/** What keeps a change off this machine for its state: a disk measured as too small for a run, or a note of a shortage its readings do not answer. Load and usage only make it a later choice (reluctance). */
+function shortOfRoom(held: any, s: any, now: number): boolean {
+  if (s?.diskFreeBytes !== undefined && s.diskFreeBytes < RESTART_MIN_DISK_BYTES) return true;
+  return isConditionReservation(held) && !isBusyReservation(held) && !wellClear(s, now);
+}
+
 /** How little a machine should be chosen: no usage left (a run there waits hours, where a failed start moves on at once),
- *  set aside as overloaded, a start it failed lately, then strain, then the runs it already carries. */
-async function reluctance(ctx: Ctx, device: any, now: number): Promise<number[]> {
+ *  set aside as overloaded with no reading that says otherwise, a start it failed lately, then strain, then the runs it already carries. */
+async function reluctance(ctx: Ctx, device: any, s: any, now: number): Promise<number[]> {
   const runs = (status: string) => ctx.db.query("workflow_runs").withIndex("by_runner_device_status", (q: any) => q.eq("runner_device", device.device_id).eq("status", status));
-  const [running, pending, failed, reading] = await Promise.all([
-    runs("running").take(50), runs("pending").take(50), runs("failed").order("desc").take(5),
-    ctx.db.query("machine_resources").withIndex("by_user_device", (q: any) => q.eq("user_id", device.user_id).eq("device_id", device.device_id)).first(),
-  ]);
+  const [running, pending, failed] = await Promise.all([runs("running").take(50), runs("pending").take(50), runs("failed").order("desc").take(5)]);
   const failedStart = now - (device.start_failed_at ?? 0) < FAILED_START_MS || failed.some((r: any) => r.placed_change && now - r.updated_at < FAILED_START_MS && onlyStarted(r));
-  const s = reading && now - reading.received_at < READING_MS ? reading.snapshot.sample : null;
-  const strained = !!s && (s.pressure === "critical" || s.load1 >= 2 * Math.max(1, s.logicalCpus));
-  return [outOfUsage(device, now) ? 1 : 0, isBusyReservation(device) ? 1 : 0, failedStart ? 1 : 0, strained ? 1 : 0, running.length + pending.length];
+  return [outOfUsage(device, now) ? 1 : 0, isBusyReservation(device) && !wellClear(s, now) ? 1 : 0, failedStart ? 1 : 0, s && overloaded(s) ? 1 : 0, running.length + pending.length];
 }
 
 /**
  * The person's cloud machine best placed to carry a change now, or why there is none. Their own computers are never
- * chosen, nor a machine set aside for something else: those stay the choice of whoever names them. One set aside only as
- * overloaded comes after every other with usage left.
+ * chosen, nor a machine set aside for something else: those stay the choice of whoever names them. A note that only
+ * says what state a machine is in gives way to the machine's own readings; one set aside as overloaded, with none that
+ * says otherwise, comes after every other with usage left.
  */
 export async function placeAnywhere(ctx: Ctx, userId: unknown, o: Ask): Promise<DevicePlace> {
   const none = { refusal: "no machine can take the change right now" };
@@ -72,10 +88,12 @@ export async function placeAnywhere(ctx: Ctx, userId: unknown, o: Ask): Promise<
   const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   const fit: Array<{ place: Extract<DevicePlace, { device: string }>; rank: number[] }> = [];
   for (const d of devices) {
-    if (!d.is_remote || (isReservedMachine(d, devices) && !isBusyReservation(machineHoldRow(d, devices))) || d.line_hold || o.tried?.includes(d.device_id) || missingAgentOn(d, o.needs, o.now) || takesNoRounds(d, o.needs) || cannotPush(d, o.needs, o.origin)) continue;
+    if (!d.is_remote || (isReservedMachine(d, devices) && !isConditionReservation(machineHoldRow(d, devices))) || d.line_hold || o.tried?.includes(d.device_id) || missingAgentOn(d, o.needs, o.now) || takesNoRounds(d, o.needs) || cannotPush(d, o.needs, o.origin)) continue;
     const place = placeRunOnDevice({ devices, target: d.device_id, origin: o.origin, now: o.now });
     if ("refusal" in place || compareVersions(d.cli_version || d.version, ANY_MACHINE_MIN_CLI) < 0 || (o.change && compareVersions(d.cli_version || "0.0.0", CHANGE_MIN_CLI) < 0)) continue;
-    fit.push({ place, rank: await reluctance(ctx, d, o.now) });
+    const reading = await readingOf(ctx, d, o.now);
+    if (shortOfRoom(machineHoldRow(d, devices), reading, o.now)) continue;
+    fit.push({ place, rank: await reluctance(ctx, d, reading, o.now) });
   }
   fit.sort((a, b) => a.rank.map((r, i) => r - b.rank[i]).find((d) => d !== 0) ?? 0);
   return fit[0]?.place ?? none;

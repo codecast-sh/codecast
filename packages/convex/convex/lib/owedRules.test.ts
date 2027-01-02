@@ -60,6 +60,9 @@ describe("noRestartOn", () => {
   test("a machine with room takes it", () => expect(noRestartOn(device, sample, NOW)).toBeNull());
   test("reserved, held, offline, short of disk or not reporting it: no start", () => {
     expect(noRestartOn({ ...device, reserved_for: "records" }, sample, NOW)).toContain("reserved");
+    // A note on its state is answered by its readings.
+    expect(noRestartOn({ ...device, reserved_for: "short of memory, new runs elsewhere" }, sample, NOW)).toBeNull();
+    expect(noRestartOn({ ...device, reserved_for: "short of memory, new runs elsewhere" }, { ...sample, memoryAvailable: 1 }, NOW)).toContain("memory");
     expect(noRestartOn({ ...device, line_hold: { why: "load over 6" } }, sample, NOW)).toContain("load over 6");
     expect(noRestartOn({ ...device, last_seen: NOW - 3_600_000 }, sample, NOW)).toContain("offline");
     expect(noRestartOn(device, { ...sample, diskFreeBytes: 20 * GB }, NOW)).toContain("20 GB");
