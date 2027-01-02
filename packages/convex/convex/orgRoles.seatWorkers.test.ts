@@ -19,7 +19,8 @@ const TOKEN = "ashot-token";
 const MATE_TOKEN = "mate-token";
 
 async function world() {
-  const t = convexTest(schema, allModules);
+  // Convex's own caps on what one function reads, as production has them.
+  const t = convexTest({ schema, modules: allModules, transactionLimits: true });
   const now = Date.now();
   const seed = await t.run(async (ctx) => {
     const ashot = await ctx.db.insert("users", { name: "Ashot" });
@@ -144,4 +145,41 @@ test("an old running worker behind a full window of finished ones moves when new
     expect(String((await w.get(id)).parent_conversation_id)).toBe(seat);
     expect(await w.killsOf(id)).toBe(0);
   }
+});
+
+// Each move costs tens of reads: all of them inside the restart passed Convex's 4096-read cap somewhere past 100 workers.
+for (const [by, move] of moves) test(`${by} of a seat with 300 running workers goes through, and every one moves, none stopped`, async () => {
+  const w = await world();
+  const ids: any[] = [];
+  for (let i = 0; i < 300; i++) ids.push(await w.worker(`jxw${i}`));
+  const finished = await w.worker("jxdone1", { status: "completed" });
+  const seat = await move(w);
+  expect((await w.get(w.seat)).inbox_killed_at).toBeGreaterThan(0);
+  const under = async () => (await Promise.all(ids.map(w.get))).filter((c) => String(c.parent_conversation_id) === seat).length;
+  expect(await under()).toBeLessThan(300);
+  // One whose release for the old seat's end came before its batch did.
+  const late = (await Promise.all(ids.map(w.get))).find((c) => String(c.parent_conversation_id) === String(w.seat));
+  await w.t.run(async (ctx: any) => ctx.db.patch(late._id, { parent_released_at: (await ctx.db.get(w.seat)).inbox_killed_at }));
+  // The batches schedule each other.
+  for (let i = 0; i < 600 && (await under()) < 300; i++) {
+    await new Promise((r) => setTimeout(r, 20));
+    await w.t.finishInProgressScheduledFunctions();
+  }
+  expect(await under()).toBe(300);
+  const rows = await Promise.all(ids.map(w.get));
+  expect(rows.filter((c) => c.inbox_killed_at || c.inbox_dismissed_at || c.parent_released_at || c.status !== "active")).toEqual([]);
+  const killed = await w.t.run(async (ctx: any) => (await ctx.db.query("daemon_commands").collect()).filter((c: any) => c.command === "kill_session").map((c: any) => JSON.parse(c.args).conversation_id));
+  expect(killed.sort()).toEqual([String(w.seat), String(finished)].sort());
+  expect(await w.owners(ids[0])).toEqual({ people: [], role: null, parentSession: seat, implicitStarter: null });
+});
+
+test("a worker that a close of the old seat stood as its own card nests again", async () => {
+  const w = await world();
+  const closed = w.now - 5000;
+  const adopted = await w.worker("jxadopt", { inbox_adopted_at: closed });
+  const byHand = await w.worker("jxbyhnd", { inbox_adopted_at: closed - 1 });
+  await w.t.run((ctx: any) => ctx.db.patch(w.seat, { inbox_dismissed_at: closed, inbox_closed_at: closed }));
+  await w.restart();
+  expect((await w.get(adopted)).inbox_adopted_at).toBeUndefined();
+  expect((await w.get(byHand)).inbox_adopted_at).toBe(closed - 1);
 });
