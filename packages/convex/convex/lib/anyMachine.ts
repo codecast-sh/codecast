@@ -150,11 +150,24 @@ export async function moveStart(ctx: Ctx, run: any, now: number, o: { queue: Que
   const untaken = orders.length > 0 && orders.every((c) => !c.claimed_device && !c.claimed_at);
   if (o.silent && !untaken && run.anywhere.bound !== run.runner_device) return false;
   const place = await placeAnywhere(ctx, run.user_id, askOf(run, tried, now));
-  if ("refusal" in place) return false;
+  if ("refusal" in place) {
+    // A machine fell silent and no other has room, so the pool needs one more. A start that failed out loud may be the change's own fault.
+    if (o.silent) await growPool(ctx, run.user_id, { team: run.team_id, origin: run.anywhere.origin, asleep: place.asleep }, now);
+    return false;
+  }
   const failed = run.runner_device ? await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", run.user_id).eq("device_id", run.runner_device)).first() : null;
   if (failed) await ctx.db.patch(failed._id, { start_failed_at: now });
   // The first machine's order, when it never took it: back online later, it would start the run a second time.
   for (const c of orders) await ctx.db.patch(c._id, { executed_at: now, result: "The run moved to another machine" });
   await putOn(ctx, run, place, tried, now, o.queue);
   return true;
+}
+
+/** Moves a start its machine never took, once that machine has gone offline: nothing runs there, so it waits for no limit. True when it moved. */
+export async function leaveOffline(ctx: Ctx, run: any, now: number, queue: Queue): Promise<boolean> {
+  if (run.status !== "pending" || !run.anywhere || run.anywhere.waiting || run.anywhere.bound || !run.runner_device) return false;
+  const machine = await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", run.user_id).eq("device_id", run.runner_device)).first();
+  // A run is only ever put on a machine that is awake, so this one went quiet since.
+  if (!machine || isDeviceOnline(machine, now)) return false;
+  return moveStart(ctx, run, now, { queue, silent: true });
 }

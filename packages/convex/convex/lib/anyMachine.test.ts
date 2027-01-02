@@ -337,6 +337,26 @@ describe("a machine that took a start and went silent", () => {
     expect(await w.report(start)).toMatchObject({ ended: {} });
   });
 
+  test("loses a start it never took as soon as it is offline, and keeps one it took or while it is online", async () => {
+    const cloud = (id: string) => box(id, { cloud_host: { provider: "aws", instance_id: `i-${id}`, region: "us-west-2", managed_by: "laptop", state: "running", at: Date.now(), images: [], logins_held: [] } });
+    const w = await world([cloud("a"), cloud("b")]);
+    const { run_id } = (await w.start()) as any;
+    const first = (await w.run(run_id)).runner_device;
+    const next = first === "a" ? "b" : "a";
+    const look = () => w.t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: "t", device: next });
+    const order = (over: Record<string, unknown>) => w.t.run(async (ctx) => { for (const c of await ctx.db.query("daemon_commands").collect()) await ctx.db.patch(c._id, over as any); });
+    await look();
+    expect((await w.run(run_id)).runner_device).toBe(first);
+    await w.t.run(async (ctx) => { for (const d of await ctx.db.query("devices").collect()) if (d.device_id === first) await ctx.db.patch(d._id, { last_seen: Date.now() - 3 * 60_000 }); });
+    await order({ claimed_device: first, claimed_at: Date.now() });
+    await look();
+    expect((await w.run(run_id)).runner_device).toBe(first);
+    await order({ claimed_device: undefined, claimed_at: undefined });
+    await look();
+    expect(await w.run(run_id)).toMatchObject({ status: "pending", runner_device: next, anywhere: { tried: [first] } });
+    expect(await w.orders()).toEqual([next]);
+  });
+
   test("loses it when it never took the order, which is withdrawn", async () => {
     const w = await silent({ took: false, binds: false });
     expect(await w.run(w.run_id)).toMatchObject({ status: "pending", runner_device: w.next });
