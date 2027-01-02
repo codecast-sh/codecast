@@ -11,10 +11,18 @@ export const refusalText = (error: unknown): string => String((error as Error)?.
 export function useShepherdWrite(taskId: string): (run: () => Promise<unknown>) => void {
   const restore = useInboxStore((s) => s.restoreTaskShepherd);
   return useCallback((run) => {
-    const before = (useInboxStore.getState() as any).taskShepherds?.[taskId];
-    run().catch((error: unknown) => {
+    const rowNow = () => (useInboxStore.getState() as any).taskShepherds?.[taskId];
+    const before = rowNow();
+    const landing = run();
+    const painted = rowNow();
+    // Put the row back only while it is still the one this press painted: a newer row from the server is not ours to undo.
+    const putBack = () => { if (rowNow() === painted) restore(taskId, before); };
+    landing.then((answer) => {
+      // A press the server found nothing for ("told" 0: already sent, or the comment is gone) is no change at all.
+      if ((answer as { told?: number } | null | undefined)?.told === 0) putBack();
+    }, (error: unknown) => {
       if (!isRefusedDispatchError(error)) return;
-      restore(taskId, before);
+      putBack();
       toast.error(refusalText(error));
     });
   }, [taskId, restore]);

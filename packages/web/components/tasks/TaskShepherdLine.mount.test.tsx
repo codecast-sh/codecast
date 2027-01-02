@@ -47,18 +47,19 @@ afterAll(() => {
 
 // What is sent to the server (each action's name and arguments), and whether the server answers or refuses.
 const sent: Array<{ action: string; args: unknown[] }> = [];
-const server = { refuse: null as string | null };
+const server = { refuse: null as string | null, answer: undefined as unknown, gate: null as Promise<void> | null };
 const wire = () => useInboxStore.getState()._setDispatch(async (action: string, args: unknown[], _patches: unknown, result: unknown) => {
   sent.push({ action, args });
+  if (server.gate) await server.gate;
   if (server.refuse) throw new Error(`[Request ID: x] Server Error Uncaught Error: ${server.refuse} at handler (../convex/taskShepherd.ts:1:1)`);
-  return result as any;
+  return (server.answer !== undefined ? server.answer : result) as any;
 });
 const settle = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 20)); }); };
 
 const task = { _id: "t1", short_id: "ct-1", status: "open", conversation_ids: ["c1", "c2"] };
 const SESSION = { id: "c1", title: "Queue work" };
 const base = { _id: "t1", task_id: "t1", enabled: true, mine: true, per_hour: 6, session: SESSION };
-const world = (shepherd?: unknown) => { sent.length = 0; server.refuse = null; wire(); useInboxStore.setState({
+const world = (shepherd?: unknown) => { sent.length = 0; server.refuse = null; server.answer = undefined; server.gate = null; wire(); useInboxStore.setState({
   currentUser: { _id: "me" },
   conversations: { c1: { _id: "c1", is_own: true, title: "Queue work" }, c2: { _id: "c2", is_own: false, title: "Bo's session" }, c3: { _id: "c3", is_own: true, title: "Second" } },
   sessions: { c1: { _id: "c1", title: "Queue work" }, c2: { _id: "c2", title: "Bo's session" }, c3: { _id: "c3", title: "Second" } },
@@ -344,7 +345,7 @@ test("a mark turned off by itself and a teammate's mark show in the tooltip too,
   let m = await mount(<Row />);
   expect(mark(m.container)!.hasAttribute("title")).toBe(false);
   await focus(mark(m.container)!);
-  expect(tip()).toContain("Stopped: its trigger was stopped");
+  expect(tip()).toContain("Off: its trigger was stopped");
   m.done();
   world({ ...base, state: "idle", waiting: 0, kept: [mia] });
   m = await mount(<ShepherdKeptAction taskId="t1" commentId="k1" />);
@@ -376,4 +377,60 @@ test("a tracker is named as the app names it everywhere, Jira included", async (
   const m = await mount(<ShepherdKeptAction taskId="t1" commentId="k1" />);
   expect(button(m.container, "Tell the session")!.getAttribute("aria-label")).toContain("Jira did not say who wrote it");
   m.done();
+});
+
+test("a press the server found nothing for (told 0) puts the row back, and only while it is still the painted one", async () => {
+  world({ ...base, state: "idle", waiting: 0, kept: [mia] });
+  const m = await mount(<ShepherdKeptAction taskId="t1" commentId="k1" />);
+  server.answer = { ...base, told: 0 };
+  await click(button(m.container, "Tell the session"));
+  await settle();
+  expect(useInboxStore.getState().taskShepherds.t1).toMatchObject({ waiting: 0, kept: [mia] });
+  m.done();
+  // A row the server pushed meanwhile is newer than the paint: it is not ours to undo.
+  world({ ...base, state: "idle", waiting: 0, kept: [mia] });
+  const again = await mount(<ShepherdKeptAction taskId="t1" commentId="k1" />);
+  server.answer = { ...base, told: 0 };
+  let open!: () => void;
+  server.gate = new Promise<void>((r) => { open = r; });
+  const pushed = { ...base, state: "waiting", waiting: 3 };
+  await click(button(again.container, "Tell the session"));
+  useInboxStore.setState({ taskShepherds: { t1: pushed } } as any);
+  open();
+  await settle();
+  expect(useInboxStore.getState().taskShepherds.t1).toEqual(pushed);
+  again.done();
+  // And a press that moved something keeps its paint.
+  world({ ...base, state: "idle", waiting: 0, kept: [mia] });
+  const moved = await mount(<ShepherdKeptAction taskId="t1" commentId="k1" />);
+  server.answer = { ...base, told: 1 };
+  await click(button(moved.container, "Tell the session"));
+  await settle();
+  expect(useInboxStore.getState().taskShepherds.t1).toMatchObject({ waiting: 1 });
+  moved.done();
+});
+
+test("a click on a mark that has no menu does not follow the row's link, for off and for a teammate's", async () => {
+  for (const fields of [{ enabled: false, off_reason: "killed", state: "off" }, { mine: false, state: "idle" }]) {
+    world({ ...base, ...fields });
+    let reached = false;
+    const m = await mount(<div onClick={() => { reached = true; }}><Row /></div>);
+    const event = new dom.window.MouseEvent("click", { bubbles: true, cancelable: true });
+    await act(async () => { mark(m.container)!.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
+    expect(reached).toBe(false);
+    m.done();
+  }
+});
+
+test("a session the person only steers (the detail row says is_own, the account is another's) is not offered, since the server refuses it", async () => {
+  world();
+  useInboxStore.setState({ conversations: { c1: { _id: "c1", is_own: true, user_id: "someone-else", title: "Assigned to me" } } } as any);
+  const m = await mount(<TaskShepherdMenuItem task={{ ...task, conversation_ids: ["c1"] }} />);
+  expect(m.container.textContent).toBe("");
+  m.done();
+  useInboxStore.setState({ conversations: { c1: { _id: "c1", is_own: true, user_id: "me", title: "Mine" } } } as any);
+  const mine = await mount(<TaskShepherdMenuItem task={{ ...task, conversation_ids: ["c1"] }} />);
+  expect(mine.container.textContent).toContain("Shepherd this task");
+  mine.done();
 });

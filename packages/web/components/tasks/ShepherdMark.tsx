@@ -21,7 +21,7 @@ const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-dig
 /** Why a shepherd stopped by itself. A person's own stop, and the task's own end, get no mark. */
 function offWords(t: T, reason: string | undefined): string | null {
   switch (reason) {
-    case "stopped": return t("Stopped: its trigger was stopped");
+    case "stopped": return t("Off: its trigger was stopped");
     case "killed": return t("Off: its session was killed");
     case "session": return t("Off: its session is gone");
     case "access": return t("Off: its owner can no longer open the task");
@@ -80,7 +80,7 @@ export function ShepherdMark({ taskId, line }: { taskId: string; line: TaskSheph
     ? <Pause className="w-3 h-3 text-sol-yellow" strokeWidth={2.4} />
     : look === "off" ? <RadioSlashed className="w-3 h-3 text-sol-text-dim" /> : <Radio className="w-3 h-3 text-sol-text-dim" />;
   // The mark sits inside a session's row, which is a link: a press here is the mark's, never the row's.
-  const stop = (e: React.SyntheticEvent) => { e.stopPropagation(); };
+  const stop = (e: React.SyntheticEvent) => { e.preventDefault(); e.stopPropagation(); };
   const menu = line.mine && (look === "on" || look === "paused");
   if (!menu) {
     return (
@@ -91,7 +91,7 @@ export function ShepherdMark({ taskId, line }: { taskId: string; line: TaskSheph
   }
   const changes = keptChangesOf(line).length;
   return (
-    <span className="inline-flex flex-shrink-0" onClick={(e) => { e.preventDefault(); stop(e); }}>
+    <span className="inline-flex flex-shrink-0" onClick={stop}>
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <ShortcutTooltip label={label} hint={hint} held={menuOpen} eager>
           <DropdownMenuTrigger asChild>

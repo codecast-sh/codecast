@@ -5,17 +5,17 @@
 // so what the paint cannot know (the state, what waits) is the server's to say.
 //
 // setTaskShepherd and tellTaskShepherd hand their caller the server's answer: a refusal (a teammate has the shepherd) comes
-// back as a rejection, and the caller puts the row back with restoreTaskShepherd, which writes locally and tells no one.
+// back as a rejection, and the caller puts the row back with restoreTaskShepherd. That is an action, not a local write: a follower window's paint reached its host as a mut, so the put-back has to reach it the same way (the server ignores it).
 //
 // Spread into the store (inboxStore), so it gains this without a line of its own.
-import { action, asyncAction, sync } from "./mutativeMiddleware";
+import { action, asyncAction } from "./mutativeMiddleware";
 
 export interface TaskShepherdSliceActions {
   /** Turn the shepherd on for one of the person's sessions, or off. `session` is the title and short id the line shows until the server answers. Rejects when the server refuses. */
   setTaskShepherd: (taskId: string, conversationId: string | undefined, enabled: boolean, session?: { title?: string; short_id?: string }) => Promise<unknown>;
   /** A press on what the shepherd kept: one comment, the changes no comment carries, or (no pick) everything. Rejects when the server refuses. */
   tellTaskShepherd: (taskId: string, pick?: { comment_id?: string; changes?: boolean }) => Promise<unknown>;
-  /** Put a row back as it was (the server refused the write that changed it). Local only. */
+  /** Put a row back as it was (the server refused the write that changed it). A follower's put-back reaches its host too. */
   restoreTaskShepherd: (taskId: string, row: unknown) => void;
 }
 
@@ -41,7 +41,7 @@ export function createTaskShepherdSlice() {
       const rest = row.kept.filter((k: { comment_id?: string }) => !chosen(k));
       Object.assign(row, { waiting: (row.waiting ?? 0) + moved, kept: rest.length ? rest : undefined, ...(row.state === "idle" || row.state === "told" ? { state: "waiting" } : {}) });
     }),
-    restoreTaskShepherd: sync(function (this: any, taskId: string, row: unknown) {
+    restoreTaskShepherd: action(function (this: any, taskId: string, row: unknown) {
       if (row === undefined || row === null) delete this.taskShepherds[taskId];
       else this.taskShepherds[taskId] = row;
     }),

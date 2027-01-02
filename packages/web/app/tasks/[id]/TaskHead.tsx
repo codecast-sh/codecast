@@ -266,7 +266,7 @@ export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isIn
         )}
         <OverflowMenu>
           <WatchButton entityType="task" entityId={data._id} variant="menuItem" />
-                <TaskShepherdMenuItem task={data} />
+          <TaskShepherdMenuItem task={data} />
         </OverflowMenu>
       </>}
       share={<>
