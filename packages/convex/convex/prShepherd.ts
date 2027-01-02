@@ -535,7 +535,7 @@ export const watch = mutation({
 });
 
 export const watchLooks = mutation({
-  args: { api_token: v.string(), reports: v.optional(v.array(watchedReportValidator)) },
+  args: { api_token: v.string(), device_id: v.optional(v.string()), reports: v.optional(v.array(watchedReportValidator)) },
   handler: async (ctx, args) => await watchPoll(ctx, args),
 });
 

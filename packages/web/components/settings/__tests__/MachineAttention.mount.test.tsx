@@ -31,8 +31,8 @@ const text = () => document.body.textContent ?? "";
 const press = (label: string) => act(async () => {
   [...document.querySelectorAll("button")].find((b) => b.textContent?.includes(label))!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
 });
-const show = (machines: any[], team?: string) => act(async () => root.render(
-  <ConvexProvider client={convex}><MemoryRouter><MachinePoolRow pool={{ key: "Codecast Worker", name: "Codecast Worker", team, machines }} names={new Map()} /></MemoryRouter></ConvexProvider>,
+const show = (machines: any[], team?: string, at = "/settings/devices") => act(async () => root.render(
+  <ConvexProvider client={convex}><MemoryRouter initialEntries={[at]}><MachinePoolRow pool={{ key: "Codecast Worker", name: "Codecast Worker", team, machines }} names={new Map()} /></MemoryRouter></ConvexProvider>,
 ));
 
 beforeEach(() => {
@@ -85,4 +85,55 @@ test("choosing a team files every machine of the pool, and a pool with a team of
     await press("Add 1");
     expect(filed).toEqual([["w3", pool]]);
   } finally { useInboxStore.setState({ teams: before.teams, setRoutingPool: before.setRoutingPool } as any); }
+});
+
+const signedOut = { gh_watch: { problem: "signed_out", at: Date.now() } };
+
+test("a machine whose gh is signed out says so on its closed row, and opened it shows the command with Copy, in a line", async () => {
+  await show([worker(1, signedOut), worker(2)]);
+  expect(document.querySelector("[data-pool-attention]")!.getAttribute("aria-label")).toBe("1 needs attention");
+  await press("Codecast Worker");
+  expect([...document.querySelectorAll("[data-machine-attention]")].map((e) => e.textContent)).toEqual(["gh is signed out"]);
+  await press("Codecast Worker 1");
+  const card = document.querySelector("[data-gh-watch-card]")!;
+  expect(card.querySelector("code")!.textContent).toBe("gh auth login");
+  expect([...card.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Copy"]);
+  expect(card.getAttribute("title")).toContain("Signs gh in on this machine");
+  // The sentence is one line and the command: no paragraph explains it.
+  expect(card.querySelectorAll("p")).toHaveLength(0);
+  expect(document.querySelectorAll("[data-gh-watch-card]")).toHaveLength(1);
+});
+
+test("no access names the repository and shows the same command", async () => {
+  await show([worker(1, { gh_watch: { problem: "no_access", repos: ["acme/plans"], at: Date.now() } })]);
+  await press("Codecast Worker");
+  await press("Codecast Worker 1");
+  const card = document.querySelector("[data-gh-watch-card]")!;
+  expect(card.textContent).toContain("gh has no access to acme/plans");
+  expect(card.querySelector("code")!.textContent).toBe("gh auth login");
+});
+
+test("a report gone stale is no one's to act on: no row note and no card", async () => {
+  await show([worker(1, { gh_watch: { problem: "signed_out", at: Date.now() - 31 * 60_000 } })]);
+  expect(document.querySelector("[data-pool-attention]")).toBeNull();
+  await press("Codecast Worker");
+  await press("Codecast Worker 1");
+  expect(document.querySelector("[data-gh-watch-card]")).toBeNull();
+});
+
+test("a link with ?machine=<id> lands on that machine's row, its pool and row open", async () => {
+  await show([worker(1), worker(2, signedOut)], undefined, "/settings/devices?machine=w2");
+  expect(document.querySelector("[data-gh-watch-card]")).not.toBeNull();
+  expect(document.querySelector("[data-machine-row='w2']")).not.toBeNull();
+  // Another machine's link leaves the pool closed, and an id that no longer exists opens the page as it is.
+  const again = async (at: string) => {
+    await act(async () => root.unmount());
+    document.body.innerHTML = "<div id='root'></div>";
+    root = createRoot(document.getElementById("root")!);
+    await show([worker(1), worker(2, signedOut)], undefined, at);
+  };
+  await again("/settings/devices?machine=gone");
+  expect(document.querySelector("[data-gh-watch-card]")).toBeNull();
+  await again("/settings/devices");
+  expect(document.querySelector("[data-gh-watch-card]")).toBeNull();
 });

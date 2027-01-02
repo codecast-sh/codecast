@@ -143,6 +143,18 @@ describe("when something is wrong", () => {
     expect(reports(cc)[1].read).toBeDefined();
   });
 
+  test("every request names the machine that makes it, so the server can say which one cannot read", async () => {
+    const gh = fakeGh({ code: 1, stdout: "", stderr: "To get started with GitHub CLI, please run: gh auth login" });
+    const cc = codecast([row()]);
+    await watchedPrTick({ ...opts(), deviceId: "dev-mine" }, deps(gh, cc));
+    expect(cc.posts.length).toBeGreaterThanOrEqual(2);
+    expect(cc.posts.every((p) => p.body.device_id === "dev-mine")).toBe(true);
+    resetPoll();
+    const older = codecast([row()]);
+    await watchedPrTick(opts(), deps(gh, older));
+    expect(older.posts.some((p) => "device_id" in p.body)).toBe(false);
+  });
+
   test("a rate limit is told once and waited out", async () => {
     const gh = fakeGh({ code: 1, stdout: "", stderr: "HTTP 403: API rate limit exceeded" });
     const cc = codecast([row()]);

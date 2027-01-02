@@ -14,7 +14,8 @@ import { workProjectChipKey } from "../../store/workProjects";
 import { clickProjectChip } from "../../store/chipFilterClicks";
 import { accentVar } from "../../lib/externalEvents";
 import { prLink } from "../../lib/watchedPrLink";
-import { WatchStop } from "../WatchStop";
+import { WatchMark } from "../WatchMark";
+import { useWatchSay } from "../../hooks/useWatchSay";
 import { prFace } from "../../lib/prStateGlyph";
 import { prFaceKey } from "../../lib/prCardChoice";
 import type { LinkedPr } from "../../lib/sessionPullRequests";
@@ -118,22 +119,33 @@ export function ModernFlowChip({ runId, name, className = "" }: { runId: string 
 export function ModernBranchChip({ session, showBranch, lead, className = "" }: { session: InboxSession; showBranch: boolean; lead?: LinkedPr | null; className?: string }) {
   // The card's one pull request chip is the one that most needs something (lib/prCardChoice); the fleet board passes none and shows the session's own.
   const pr = lead === undefined ? session.pr_status : lead && { repository: lead.repository, number: lead.number, title: lead.title, state: prFaceKey(lead), watch: lead.watch };
+  const say = useWatchSay(pr ? pr.watch : undefined);
   if (pr) {
     const link = prLink(pr);
     // The face every pull request wears (lib/prStateGlyph): what it waits on is a glyph after the number, the words its tooltip.
     const face = prFace(pr.state);
     const { Pr, After } = face;
-    const title = `${pr.repository} #${pr.number}${pr.title ? ` — ${pr.title}` : ""}\n${face.phrase}`;
+    // A rate limit or a machine that is off ends by itself: the tooltip says it, and nothing is drawn. What only the person can mend is a mark of its own.
+    const title = `${pr.repository} #${pr.number}${pr.title ? ` — ${pr.title}` : ""}\n${face.phrase}${say?.group === "hover" ? `\n${say.words}` : ""}`;
     const body = (
       <>
         <Mark id={face.mark}><Pr aria-hidden className="w-3 h-3 shrink-0" /></Mark>
         <span className="tabular-nums shrink-0" title={title}>#{pr.number}</span>
         {After ? <Mark id={face.afterMark!}><After aria-hidden data-pr-state={face.state} className="w-3 h-3 shrink-0" style={{ color: accentVar(face.accent) }} /></Mark> : null}
-        {pr.watch ? <WatchStop watch={pr.watch} /> : null}
-        <span className="sr-only">{face.phrase}</span>
+        <span className="sr-only">{face.phrase}{say && say.group !== "panel" ? `. ${say.words}` : ""}</span>
       </>
     );
     const dim = face.settled ? " opacity-60" : "";
+    if (pr.watch && say?.group === "card" && link) {
+      // The number keeps opening GitHub; the mark beside it leads to the fix. Two targets on a chip the height it was.
+      const mark = <WatchMark watch={pr.watch} say={say} />;
+      return (
+        <span data-mc-chip="pr" className={`${CHIP}${dim} ${className}`}>
+          <a href={link.href} target="_blank" rel="noopener noreferrer" data-pr-external onClick={stop} className={`inline-flex items-center gap-[inherit] ${PRESS}`}>{body}</a>
+          {mark}
+        </span>
+      );
+    }
     if (link?.external) return <a href={link.href} target="_blank" rel="noopener noreferrer" data-mc-chip="pr" data-pr-external onClick={stop} className={`${CHIP} ${PRESS}${dim} ${className}`}>{body}</a>;
     return link
       ? <Link href={link.href} data-mc-chip="pr" onClick={stop} className={`${CHIP} ${PRESS}${dim} ${className}`}>{body}</Link>

@@ -21,7 +21,8 @@ import { useDeployReach } from "../hooks/useDeployReach";
 import { prFace } from "../lib/prStateGlyph";
 import { prFaceKey, type CardPrs } from "../lib/prCardChoice";
 import { prLink } from "../lib/watchedPrLink";
-import { WatchStop } from "./WatchStop";
+import { WatchMark, WatchWords } from "./WatchMark";
+import { useWatchSay } from "../hooks/useWatchSay";
 import type { WatchCard } from "@codecast/shared/contracts/watchedPr";
 
 type ChipProps = {
@@ -37,6 +38,7 @@ type ChipProps = {
 
 export function PrStatusChip(props: ChipProps) {
   const { status, size = "card", className = "", hover, plain = false, reach } = props;
+  const say = useWatchSay(status?.watch);
   if (!status) return null;
   if (size === "panel" && status.state === "merged" && reach === undefined) return <ReachedChip {...props} />;
   const face = prFace(status.state, reach);
@@ -48,8 +50,7 @@ export function PrStatusChip(props: ChipProps) {
       <Pr aria-hidden className={`${icon} shrink-0`} />
       <span className="tabular-nums">#{status.number}</span>
       {After && <After aria-hidden data-pr-state={face.state} className={`${icon} shrink-0`} strokeWidth={face.state === "ci_red" ? 3 : 2.25} />}
-      {status.watch && <WatchStop watch={status.watch} className={icon} />}
-      <span className="sr-only">{face.phrase}</span>
+      <span className="sr-only">{face.phrase}{say && say.group !== "panel" ? `. ${say.words}` : ""}</span>
     </>
   );
   const chip = `inline-flex items-center gap-[3px] px-1 py-0 rounded border font-semibold text-meta ${face.settled ? "opacity-60" : ""} ${className}`;
@@ -58,7 +59,21 @@ export function PrStatusChip(props: ChipProps) {
     background: accentSoft(accent, 12),
     borderColor: accentSoft(accent, 35),
   };
-  const title = hover ?? `${status.repository} #${status.number}${status.title ? ` — ${status.title}` : ""}\n${face.phrase}`;
+  // A rate limit or a machine that is off ends by itself: said on hover, with no mark.
+  const title = `${hover ?? `${status.repository} #${status.number}${status.title ? ` — ${status.title}` : ""}\n${face.phrase}`}${say?.group === "hover" ? `\n${say.words}` : ""}`;
+  // What only the person can mend is its own target beside the number, so a press on the number still opens GitHub.
+  const mark = status.watch && say?.group === "card" && !plain ? <WatchMark watch={status.watch} say={say} /> : null;
+  if (mark && link) {
+    const inner = "inline-flex items-center gap-[3px] hover:brightness-110";
+    return (
+      <span className={chip} style={style} data-pr-state={face.state}>
+        {link.external
+          ? <a href={link.href} target="_blank" rel="noopener noreferrer" className={inner} title={title} data-pr-external onClick={(e) => e.stopPropagation()}>{body}</a>
+          : <Link href={link.href} className={inner} title={title} onClick={(e) => e.stopPropagation()}>{body}</Link>}
+        {mark}
+      </span>
+    );
+  }
   if (!link || plain) {
     return (
       <span className={chip} style={style} title={title} data-pr-state={face.state}>
@@ -164,20 +179,29 @@ export function PrCount({ prs, inCard = true }: { prs: CardPrs; inCard?: boolean
   );
 }
 
-/** A row of the full list: the chip, then the title. */
-function PrListRow({ repository, number, title, chip, onOpen, watch }: { repository: string; number: number; title?: string | null; chip: React.ReactNode; onOpen: () => void; watch?: WatchCard }) {
+/** A row of the full list: the chip, then the title. What the person must mend is a target of its own at the row's end (a link cannot hold a link); `words` (the panel's list) adds a word or two of any stop. */
+export function PrListRow({ repository, number, title, chip, onOpen, watch, words = false }: { repository: string; number: number; title?: string | null; chip: React.ReactNode; onOpen: () => void; watch?: WatchCard; words?: boolean }) {
+  const say = useWatchSay(watch);
   const link = prLink({ repository, number, watch });
+  const mark = watch && say?.group === "card" ? <WatchMark watch={watch} say={say} /> : null;
+  const note = words ? <WatchWords say={say} /> : null;
   const row = "flex items-center gap-2 px-2 py-1 rounded min-w-0";
   const body = (
     <>
       {chip}
       <span className="min-w-0 flex-1 truncate text-[12.5px] text-sol-text-secondary">{title ?? repository}</span>
+      {say && say.group !== "panel" && <span className="sr-only">{say.words}</span>}
     </>
   );
-  if (link?.external) return <a href={link.href} target="_blank" rel="noopener noreferrer" draggable={false} onClick={(e) => { e.stopPropagation(); onOpen(); }} className={`${row} hover:bg-sol-bg-highlight`}>{body}</a>;
-  return link
-    ? <Link href={link.href} draggable={false} onClick={(e) => { e.stopPropagation(); onOpen(); }} className={`${row} hover:bg-sol-bg-highlight`}>{body}</Link>
-    : <div className={row}>{body}</div>;
+  const extras = mark || note;
+  const open = (e: React.MouseEvent) => { e.stopPropagation(); onOpen(); };
+  const main = link?.external
+    ? <a href={link.href} target="_blank" rel="noopener noreferrer" draggable={false} onClick={open} className={`${row} ${extras ? "flex-1" : ""} hover:bg-sol-bg-highlight`} title={say?.group === "hover" ? say.words : undefined}>{body}</a>
+    : link
+      ? <Link href={link.href} draggable={false} onClick={open} className={`${row} ${extras ? "flex-1" : ""} hover:bg-sol-bg-highlight`}>{body}</Link>
+      : <div className={`${row} ${extras ? "flex-1" : ""}`}>{body}</div>;
+  if (!extras) return main;
+  return <div className="flex items-center gap-2 min-w-0 pr-2">{main}{note}{mark && <span onClick={(e) => e.stopPropagation()}>{mark}</span>}</div>;
 }
 
 /**
@@ -188,12 +212,17 @@ function PrListRow({ repository, number, title, chip, onOpen, watch }: { reposit
  */
 export function PrStack({ prs }: { prs: CardPrs }) {
   const [open, setOpen] = useState(false);
+  const say = useWatchSay(prs.lead?.watch);
   const total = prs.all.length;
   if (!prs.lead) return null;
   const lead = <LinkedChip pr={prs.lead} size="panel" plain={total > 1} />;
-  if (total === 1) return <span className="shrink-0 inline-flex">{lead}</span>;
+  // The panel says what stopped the lead in a word or two. Alone, the chip carries the mark that leads to the fix; in a
+  // stack (a button, which cannot hold a link) the mark stands beside it.
+  if (total === 1) return <span className="shrink-0 inline-flex items-center gap-1">{lead}<WatchWords say={say} /></span>;
+  const mark = prs.lead.watch && say?.group === "card" ? <WatchMark watch={prs.lead.watch} say={say} /> : null;
   const behind = prs.all.slice(1, 3);
   return (
+    <span className="shrink-0 inline-flex items-center gap-1">
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button
@@ -224,10 +253,13 @@ export function PrStack({ prs }: { prs: CardPrs }) {
       <PopoverContent align="end" className="w-[min(24rem,calc(100vw-1.5rem))] p-1">
         <div className="max-h-[min(22rem,60vh)] overflow-y-auto" data-pr-stack-list>
           {prs.all.map((pr) => (
-            <PrListRow key={pr.id} repository={pr.repository} number={pr.number} title={pr.title} watch={pr.watch} onOpen={() => setOpen(false)} chip={<LinkedChip pr={pr} size="card" plain />} />
+            <PrListRow key={pr.id} repository={pr.repository} number={pr.number} title={pr.title} watch={pr.watch} words onOpen={() => setOpen(false)} chip={<LinkedChip pr={pr} size="card" plain />} />
           ))}
         </div>
       </PopoverContent>
     </Popover>
+    {mark}
+    <WatchWords say={say} />
+    </span>
   );
 }

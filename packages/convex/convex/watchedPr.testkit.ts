@@ -33,6 +33,8 @@ export async function world() {
         user_id, agent_type: "claude_code", session_id: `${shortId}-s`, short_id: shortId,
         started_at: now, updated_at: now, message_count: 1, is_private: true, status: "active",
       });
+      // Two machines of the person's own, so a report can come from either (lib/watchedMachines).
+      for (const machine of ["laptop", "desktop"]) await ctx.db.insert("devices", { user_id, device_id: `${name.toLowerCase()}-${machine}`, label: machine, platform: "linux", last_seen: now });
       return { user_id, conversation };
     };
     return { ada: await person("Ada", TOKENS.ada, "jx7ada", "ada"), bo: await person("Bo", TOKENS.bo, "jx7bo", "bo") };
@@ -40,13 +42,16 @@ export async function world() {
   const who = (p: Person) => ({ api_token: TOKENS[p] });
   const on = (p: Person, over: Record<string, unknown> = {}) =>
     t.mutation(api.prShepherd.watch, { ...who(p), action: "on", repository: REPO, number: 7, session: p === "ada" ? "jx7ada" : "jx7bo", read: read(), notes: [], read_at: 5_000, ...over } as any);
-  const looks = (p: Person, reports: unknown[]) => t.mutation(api.prShepherd.watchLooks, { ...who(p), reports } as any);
+  /** A machine of the person's: `ada-laptop`. Its id goes in with the reports, as the daemon sends it. */
+  const machine = (p: Person, name: "laptop" | "desktop" = "laptop") => `${p}-${name}`;
+  const looks = (p: Person, reports: unknown[], device?: string) => t.mutation(api.prShepherd.watchLooks, { ...who(p), ...(device ? { device_id: device } : {}), reports } as any);
   const rows = (): Promise<any[]> => t.run((ctx: any) => ctx.db.query("watched_pull_requests").collect());
   const row = async (p: Person) => (await rows()).find((r) => String(r.user_id) === String(ids[p].user_id));
-  const look = async (p: Person, over: Record<string, unknown> = {}) => {
+  const look = async (p: Person, over: Record<string, unknown> = {}, device?: string) => {
     const id = (await row(p))._id as Id<"watched_pull_requests">;
-    return looks(p, [{ id, read_at: 6_000, read: read(), notes: [], ...over }]);
+    return looks(p, [{ id, read_at: 6_000, read: read(), notes: [], ...over }], device);
   };
+  const device = (p: Person, name: "laptop" | "desktop" = "laptop") => t.run((ctx: any) => ctx.db.query("devices").collect().then((all: any[]) => all.find((d) => d.device_id === machine(p, name))));
   // The first wait of a wake chain has run its course: let the chain fire, as the scheduler would after its 30 seconds.
   const settle = async (p: Person) => {
     const r = await row(p);
@@ -54,7 +59,7 @@ export async function world() {
     await t.mutation(internal.prShepherd.wake, { pr_id: r._id, reason: r.shepherd_pending_reasons[0], attempt: 1, chain: r.shepherd_wake_chain_until });
   };
   const trigger = async (p: Person) => t.run((ctx: any) => ctx.db.query("agent_tasks").collect().then((all: any[]) => all.find((x) => String(x.originating_conversation_id) === String(ids[p].conversation))));
-  return { t, ids, who, on, looks, look, rows, row, settle, trigger };
+  return { t, ids, who, on, looks, look, rows, row, settle, trigger, machine, device };
 }
 
 /** The App begins to serve the repository: a team ada belongs to, and a pull_requests row made as the webhook makes it. */

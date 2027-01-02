@@ -9,7 +9,7 @@
 import type { Id } from "../_generated/dataModel";
 import { foldShepherdState } from "./gitRefs";
 import { shepherdNeed } from "@codecast/shared/contracts/shepherdNeed";
-import type { WatchCard } from "@codecast/shared/contracts/watchedPr";
+import { watchNeedsPerson, type WatchCard } from "@codecast/shared/contracts/watchedPr";
 import { isWatched, type WakeRow } from "./shepherdRows";
 
 type PR = WakeRow;
@@ -30,6 +30,12 @@ const lineState = (pr: PR): string => {
   return pr.draft && pr.state === "open" && shepherdNeed(word) > 0 ? "draft" : word;
 };
 
+const watchOf = (row: { looked_at: number; problem?: WatchCard["problem"]; problem_device?: string }): WatchCard =>
+  ({ looked_at: row.looked_at, ...(row.problem ? { problem: row.problem, ...(row.problem_device ? { device_id: row.problem_device } : {}) } : {}) });
+
+/** How much a pull request needs somebody: a watched one its machine cannot read until the person signs gh in comes first. */
+const need = (pr: PR): number => shepherdNeed(lineState(pr), isWatched(pr as any) && watchNeedsPerson(watchOf(pr as any)));
+
 const line = (pr: PR): CardPull => ({
   pr_id: pr._id,
   repository: pr.repository,
@@ -38,14 +44,14 @@ const line = (pr: PR): CardPull => ({
   state: lineState(pr),
   // The pull request's own team decides who reads its line (lib/access prStatusFor). A watched one has none.
   ...(pr.team_id ? { team_id: pr.team_id } : {}),
-  ...(isWatched(pr as any) ? { watch: { looked_at: (pr as any).looked_at, ...((pr as any).problem ? { problem: (pr as any).problem } : {}) } } : {}),
+  ...(isWatched(pr as any) ? { watch: watchOf(pr as any) } : {}),
 });
 
 const newestOpened = (a: PR, b: PR) => b.created_at - a.created_at || b.number - a.number || String(a._id).localeCompare(String(b._id));
 
 /** An open pull request wins over a merged one, and the one that most needs somebody over the rest; none at all is no status. */
 export function cardStatus(prs: PR[], at: number): CardStatus | null {
-  const open = prs.filter((pr) => pr.state === "open").sort((a, b) => shepherdNeed(lineState(a)) - shepherdNeed(lineState(b)) || newestOpened(a, b));
+  const open = prs.filter((pr) => pr.state === "open").sort((a, b) => need(a) - need(b) || newestOpened(a, b));
   // With none open, the last to end.
   const chosen = open[0] ?? [...prs].sort((a, b) => b.updated_at - a.updated_at)[0];
   if (!chosen) return null;
@@ -59,7 +65,7 @@ export function cardStatus(prs: PR[], at: number): CardStatus | null {
 
 const sameLine = (a: CardPull, b: CardPull) =>
   String(a.pr_id) === String(b.pr_id) && String(a.team_id) === String(b.team_id) && a.state === b.state && a.title === b.title && a.number === b.number && a.repository === b.repository
-  && a.watch?.looked_at === b.watch?.looked_at && a.watch?.problem === b.watch?.problem;
+  && a.watch?.looked_at === b.watch?.looked_at && a.watch?.problem === b.watch?.problem && a.watch?.device_id === b.watch?.device_id;
 
 /** Did anything the card shows change? `at` alone is not a change. */
 export function sameCardStatus(current: CardStatus | undefined, next: CardStatus): boolean {

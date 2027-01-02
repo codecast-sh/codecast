@@ -9,10 +9,11 @@ import type { Infer } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { watchedReadValidator } from "./watchedPrValidators";
 import { checkLabel, foldShepherdState } from "@codecast/shared/contracts";
-import { LOOK_REFRESH_MS, NOTE_BODY_MAX, REPORTS_PER_CALL } from "@codecast/shared/contracts/watchedPr";
+import { NOTE_BODY_MAX, REPORTS_PER_CALL } from "@codecast/shared/contracts/watchedPr";
 import { closeOutShepherd, refreshConversationPrStatus, wakeShepherd } from "../prShepherd";
 import { foldChecksState } from "./gitRefs";
 import { mayWakeShepherd } from "./prWakeAuthor";
+import { cardProblem, lookDue, withLook } from "./watchedMachines";
 import { wakeForNoise } from "./prWakeWords";
 
 type Watched = Doc<"watched_pull_requests">;
@@ -134,15 +135,21 @@ export type ReportResult = "applied" | "unchanged" | "stale" | "gone";
  * Take one look in. The row is the owner's (the caller found it by user and id, so nothing here tells anyone that a
  * row they do not own exists), still shepherded, and the look is not older than the newest taken in.
  */
-export async function applyReport(ctx: Ctx, row: Watched, report: WatchedReport, now: number): Promise<ReportResult> {
+export async function applyReport(ctx: Ctx, row: Watched, report: WatchedReport, now: number, device = ""): Promise<ReportResult> {
   if (!row.shepherd_enabled || row.state !== "open") return "gone";
   if (report.read_at < row.read_at) return "stale";
   // The machine's clock is its own: it may not claim to be from the future, or its next looks would all read as stale.
   const readAt = Math.min(report.read_at, now + 60_000);
 
+  // What each machine last saw, and what the card makes of them (lib/watchedMachines): nothing is written while neither moves.
+  const mine = row.machines?.find((m) => m.device_id === device);
+  const card = (machines: Watched["machines"]) => { const c = cardProblem(machines, now); return { problem: c.problem, problem_device: c.device_id }; };
+
   if (report.problem) {
-    if (row.problem === report.problem) return "unchanged";
-    await ctx.db.patch(row._id, { problem: report.problem });
+    const machines = withLook(row.machines, device, now, report.problem);
+    const next = card(machines);
+    if (mine?.problem === report.problem && row.problem === next.problem && row.problem_device === next.problem_device) return "unchanged";
+    await ctx.db.patch(row._id, { machines, ...next });
     if (row.shepherd_conversation_id) await refreshConversationPrStatus(ctx, row.shepherd_conversation_id);
     return "applied";
   }
@@ -179,12 +186,15 @@ export async function applyReport(ctx: Ctx, row: Watched, report: WatchedReport,
     patch.notes = [...kept, ...fresh.map((f) => f.note)].sort((a, b) => a.created_at - b.created_at).slice(-LIMITS.notesKept);
     patch.seen = [...seen.filter((k) => !fresh.some((f) => seenThing(k) === noteThing(f.note))), ...fresh.map((f) => seenKey(f.note))].slice(-LIMITS.seen);
   }
-  if (row.problem) patch.problem = undefined;
-  for (const key of Object.keys(patch)) if (key !== "problem" && sameJson(patch[key], (row as any)[key])) delete patch[key];
+  const machines = withLook(row.machines, device, now);
+  Object.assign(patch, card(machines));
+  for (const key of Object.keys(patch)) if (sameJson(patch[key], (row as any)[key])) delete patch[key];
+  // This machine's own look is written again when its last one is old, and at once when it had a problem or was not there.
+  const machineDue = !!mine?.problem || lookDue(row.machines, device, now);
+  if (machineDue) patch.machines = machines;
 
   const changed = Object.keys(patch).length > 0;
-  const refreshDue = now - row.looked_at >= LOOK_REFRESH_MS;
-  if (!changed && !refreshDue) return "unchanged";
+  if (!changed) return "unchanged";
   await ctx.db.patch(row._id, { ...patch, read_at: Math.max(readAt, row.read_at), looked_at: now });
 
   const updated = (await ctx.db.get(row._id)) as Watched;

@@ -59,7 +59,7 @@ function fail(now: number, why: string, opts: PollOptions) {
 async function exchange(opts: PollOptions, deps: PollDeps, reports: Array<Record<string, unknown>>, now: number): Promise<{ results: Array<{ id: string; result: string }> } | null> {
   let answer: { status: number; json: any };
   try {
-    answer = await deps.post(`${opts.siteUrl}/cli/pr/watch`, { api_token: opts.token, ...(reports.length ? { reports } : {}) });
+    answer = await deps.post(`${opts.siteUrl}/cli/pr/watch`, { api_token: opts.token, ...(opts.deviceId ? { device_id: opts.deviceId } : {}), ...(reports.length ? { reports } : {}) });
   } catch {
     fail(now, "codecast is not reachable", opts);
     return null;

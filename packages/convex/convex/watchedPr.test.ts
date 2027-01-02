@@ -253,11 +253,13 @@ describe("two machines, restarts and old looks", () => {
   test("a quiet look writes nothing, and rewrites only the time of the look once it is old", async () => {
     const w = await world();
     await w.on("ada");
+    // The first look of a machine is written down (it may be the clean one that lifts another's problem); after it, a quiet one is not.
+    expect((await w.look("ada")).results[0].result).toBe("applied");
     const first = await w.row("ada");
     const out = await w.look("ada");
     expect(out.results[0].result).toBe("unchanged");
     expect((await w.row("ada")).looked_at).toBe(first.looked_at);
-    await w.t.run((ctx: any) => ctx.db.patch(first._id, { looked_at: Date.now() - 11 * 60_000 }));
+    await w.t.run((ctx: any) => ctx.db.patch(first._id, { looked_at: Date.now() - 11 * 60_000, machines: [{ device_id: "", at: Date.now() - 11 * 60_000 }] }));
     expect((await w.look("ada", { read_at: 7_000 })).results[0].result).toBe("applied");
     expect(Date.now() - (await w.row("ada")).looked_at).toBeLessThan(5_000);
   });

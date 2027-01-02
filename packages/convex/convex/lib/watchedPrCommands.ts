@@ -10,6 +10,8 @@ import { foldShepherdState, normalizeRepository } from "@codecast/shared/contrac
 import { verifyApiToken } from "../apiTokens";
 import { findConversationByAnyRef } from "../conversationSessionLookup";
 import { bindShepherd, refreshConversationPrStatus } from "../prShepherd";
+import { ownDevice } from "./ownDevice";
+import { ghAfter, type GhLook } from "./watchedMachines";
 import { LIMITS, applyReport, clampNote, clampRead, rowFields, seenKey, sinceOf, type WatchedReport } from "./watchedPrReport";
 
 type Watched = Doc<"watched_pull_requests">;
@@ -106,18 +108,30 @@ export async function watchCommand(ctx: Ctx, args: WatchCommand) {
  * The exchange once a minute. Reports go first (several looks, each answered on its own), then the answer lists what
  * this person's machine should look at: open, shepherded, and how far back to read (`since`).
  */
-export async function watchPoll(ctx: Ctx, args: { api_token: string; reports?: WatchedReport[] }) {
+export async function watchPoll(ctx: Ctx, args: { api_token: string; device_id?: string; reports?: WatchedReport[] }) {
   const userId = await requireOwner(ctx, args.api_token);
   const now = Date.now();
+  // The machine's own id counts only when it is one of this person's: anything else is an older cli's report, from no machine.
+  const reports = (args.reports ?? []).slice(0, LIMITS.reports);
+  const device = args.device_id && args.device_id.length <= 128 ? await ownDevice(ctx, userId, args.device_id) : null;
   const results: Array<{ id: Id<"watched_pull_requests">; result: string }> = [];
-  for (const report of (args.reports ?? []).slice(0, LIMITS.reports)) {
+  const looks: GhLook[] = [];
+  for (const report of reports) {
     const row = await mineById(ctx, userId, report.id);
-    results.push({ id: report.id, result: row ? await applyReport(ctx, row, report, now) : "gone" });
+    const result = row ? await applyReport(ctx, row, report, now, device?.device_id ?? "") : "gone";
+    results.push({ id: report.id, result });
+    if (row && result !== "gone" && result !== "stale") looks.push({ repository: row.repository, ...(report.problem ? { problem: report.problem } : {}) });
   }
   const rows: Watched[] = await ctx.db.query("watched_pull_requests").withIndex("by_user_repository_number", (q: any) => q.eq("user_id", userId)).take(LIMITS.perUser + 1);
+  const open = rows.filter((r) => r.shepherd_enabled && r.state === "open").slice(0, LIMITS.perUser);
+  // What the machine's gh comes to: written when it changes, and while a problem lasts once in a while. With nothing left to watch there is nothing to mend.
+  if (device && !open.length && device.gh_watch) await ctx.db.patch(device._id, { gh_watch: undefined });
+  else if (device && looks.length) {
+    const { next, write } = ghAfter(device.gh_watch, looks, now);
+    if (write) await ctx.db.patch(device._id, { gh_watch: next });
+  }
   return {
     results,
-    watch: rows.filter((r) => r.shepherd_enabled && r.state === "open").slice(0, LIMITS.perUser)
-      .map((r) => ({ id: r._id, repository: r.repository, number: r.number, since: sinceOf(r), looked_at: r.looked_at })),
+    watch: open.map((r) => ({ id: r._id, repository: r.repository, number: r.number, since: sinceOf(r), looked_at: r.looked_at })),
   };
 }

@@ -19,7 +19,7 @@ export type PrStatus = Line & { at: number; others?: Line[] };
 
 // A watched pull request's chip says why polling stopped, and "not checked lately" from the time of the last look,
 // so both ride in the signature: a look is written at most every 10 minutes, which is as often as the card wakes for it.
-const watchKey = (w: WatchCard | undefined) => (w ? `:w${w.looked_at}${w.problem ?? ""}` : "");
+const watchKey = (w: WatchCard | undefined) => (w ? `:w${w.looked_at}${w.problem ?? ""}${w.device_id ?? ""}` : "");
 
 /** What a wake signature holds of pr_status: the primary's number and state, and the others, state and title included, as a digest. */
 export function prStatusSig(status: { number: number; state: string; watch?: WatchCard; others?: readonly { pr_id: string; state: string; title?: string; watch?: WatchCard }[] }): string {

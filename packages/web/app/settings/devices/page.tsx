@@ -3,7 +3,8 @@
 import { compareMachineChips, listedDeviceNames, machinePools, routableMember, type MachinePool } from "@codecast/shared/contracts";
 import { useT } from "../../../hooks/useI18n";
 import { copyToClipboard } from "../../../lib/utils";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { toast } from "sonner";
@@ -21,6 +22,8 @@ import { canRemoveMachine, splitStaleMachines } from "../../../lib/staleMachines
 import { describeDeviceFreeze } from "../../../lib/daemonHealthCopy";
 import { machineAttention, repoBase } from "../../../lib/machineAttention";
 import { DeviceOpencodeLine } from "../../../components/settings/DeviceOpencodeLine";
+import { GhWatchCard } from "../../../components/settings/GhWatchCard";
+import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { useSettingsData } from "../../../hooks/useSyncSettings";
 import { Bot, Users } from "lucide-react";
 import { DeviceShareControl } from "../../../components/settings/DeviceShareControl";
@@ -417,10 +420,15 @@ const reservedJob = (d: Device) => d.reserved_for?.split(/\s*[(;]/)[0].trim();
  */
 function MachineSummaryRow({ d, distinction, waiting, inactive }: { d: Device; distinction?: string; waiting?: boolean; inactive?: boolean }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
+  // A link with ?machine=<id> (the mark on a pull request's chip, when gh cannot read it) lands on this row, open.
+  const focused = useSearchParams().get("machine") === d.device_id;
+  const [open, setOpen] = useState(focused);
+  const rowRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (focused) rowRef.current?.scrollIntoView?.({ block: "center" }); }, [focused]);
+  const now = useCoarseNow(60_000);
   const sharedWith = useSharedWithLabel(d);
   return (
-    <div className="px-4 py-2.5 sm:px-5">
+    <div ref={rowRef} data-machine-row={d.device_id} className="px-4 py-2.5 sm:px-5">
       <div className="flex items-center gap-4">
         <div className="text-sol-text-dim">
           <DeviceIcon d={d} className="h-5 w-5" />
@@ -455,6 +463,7 @@ function MachineSummaryRow({ d, distinction, waiting, inactive }: { d: Device; d
         <div className="pb-1.5 pl-9">
           <DeviceFreezeLine d={d} />
           <DeviceOpencodeLine d={d} />
+          <GhWatchCard d={d} now={now} />
           <GrantAccessCard d={d} blocked={(d.git_plane ?? []).filter((r) => r.needs_access)} />
           <DeviceShareControl d={d} />
           <DeviceReservationControl d={d} />
@@ -473,7 +482,8 @@ type RowNames = ReturnType<typeof listedDeviceNames>;
  *  need the person, and its machines behind it. The pool autoscale copies carries that control. */
 export function MachinePoolRow({ pool, names }: { pool: MachinePool<Device>; names: RowNames }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
+  const focus = useSearchParams().get("machine");
+  const [open, setOpen] = useState(() => !!focus && pool.machines.some((d) => d.device_id === focus));
   const online = pool.machines.filter((d) => d.online).length;
   // The machine autoscale copies: the one it is on for, else, in a team's pool, one it could copy.
   const scaling = pool.machines.find((d) => d.cloud_autoscale?.enabled);

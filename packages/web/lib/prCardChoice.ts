@@ -5,6 +5,7 @@
 // then "+N", which opens the whole list in the same order. Pure: the card, the
 // map card and the thread panel all read it.
 import { shepherdNeed } from "@codecast/shared/contracts/shepherdNeed";
+import { watchNeedsPerson } from "@codecast/shared/contracts/watchedPr";
 import { shepherdLines, type StatusOthers } from "./prStatusOthers";
 import { showsCi, type LinkedPr } from "./sessionPullRequests";
 
@@ -18,7 +19,7 @@ export function prFaceKey(pr: LinkedPr): string {
 }
 
 /** How much a pull request needs, 0 (breaks) to 4 (settled): the order the server picks the card's primary by (contracts shepherdNeed). */
-export const prNeed = (pr: LinkedPr): number => shepherdNeed(prFaceKey(pr));
+export const prNeed = (pr: LinkedPr): number => shepherdNeed(prFaceKey(pr), watchNeedsPerson(pr.watch));
 
 export type CardPrs = {
   /** The one the card draws. */

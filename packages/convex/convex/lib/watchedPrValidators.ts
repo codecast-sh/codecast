@@ -97,6 +97,15 @@ export const watchedShepherdFields = {
 export const watchCardValidator = v.object({
   looked_at: v.number(),
   problem: v.optional(watchProblemValidator),
+  // The machine that says so, when it is one that can be asked to sign gh in.
+  device_id: v.optional(v.string()),
+});
+
+/** What a machine says of its gh (devices.gh_watch): owner-only, it may name a private repository. */
+export const ghWatchValidator = v.object({
+  problem: v.union(v.literal("signed_out"), v.literal("no_access")),
+  repos: v.optional(v.array(v.string())),
+  at: v.number(),
 });
 
 /**
@@ -132,6 +141,9 @@ export const watchedPullRequestFields = {
   read_at: v.number(),
   looked_at: v.number(),
   problem: v.optional(watchProblemValidator),
+  // Which machine's problem it is, and the last look of each machine that reported (lib/watchedMachines).
+  problem_device: v.optional(v.string()),
+  machines: v.optional(v.array(v.object({ device_id: v.string(), at: v.number(), problem: v.optional(watchProblemValidator) }))),
   readers: v.optional(watchedReadersValidator),
   ...watchedShepherdFields,
 };

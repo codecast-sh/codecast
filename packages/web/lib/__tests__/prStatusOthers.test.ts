@@ -42,6 +42,7 @@ describe("a pull request the person's own machine watches", () => {
     expect(prStatusSig({ ...status(), watch: { looked_at: 1000 } })).toBe(base);
     expect(prStatusSig({ ...status(), watch: { looked_at: 2000 } })).not.toBe(base);
     expect(prStatusSig({ ...status(), watch: { looked_at: 1000, problem: "signed_out" } })).not.toBe(base);
+    expect(prStatusSig({ ...status(), watch: { looked_at: 1000, problem: "signed_out", device_id: "laptop" } })).not.toBe(prStatusSig({ ...status(), watch: { looked_at: 1000, problem: "signed_out" } }));
     expect(prStatusSig(status())).toBe("1:open");
   });
   test("an other that is watched stays watched as a chip", () => {

@@ -10,7 +10,7 @@ import { projectRepoLinkTables } from "./projectRepoLinksSchema";
 import { conversationPageTables } from "./conversationPagesSchema";
 import { temporarySessionTables } from "./temporarySessionsSchema";
 import { pullRequestAuthorFields } from "./lib/pullRequestAuthorFields";
-import { watchedPullRequestFields } from "./lib/watchedPrValidators";
+import { ghWatchValidator, watchedPullRequestFields } from "./lib/watchedPrValidators";
 import { prStatusValidator, pullRequestShepherdWakeFields } from "./lib/pullRequestShepherdWakeFields";
 import { defineSchema, defineTable } from "convex/server";
 import { authTables } from "@convex-dev/auth/server";
@@ -3347,6 +3347,7 @@ export default defineSchema({
     // it exists precisely to be pasted into GitHub/GitLab to grant this machine
     // repo access. The private half never leaves the device.
     git_pubkey: v.optional(v.string()),
+    gh_watch: v.optional(ghWatchValidator),
     // A cloud host's readiness from its own disk (heartbeat, only when it
     // changed), and its managing laptop's report (cloud.reportCloudHost).
     host_readiness: v.optional(hostReadinessValidator),
