@@ -29,7 +29,8 @@ export function useDesignFit(ref: RefObject<HTMLDivElement | null>, { ratios, ve
       const px = (v: string) => parseFloat(v) || 0;
       const from = card ? card.getBoundingClientRect().top : pane ? pane.getBoundingClientRect().top - pane.scrollTop : 0;
       const above = stage.getBoundingClientRect().top - from - height(answer.parentElement?.querySelector("[data-design-words]"));
-      const under = versions ? Math.max(0, ...[...row.querySelectorAll(".design-pick")].map(height)) + 12 : 0;
+      // The tallest of these in any version, with the gap a version keeps between its parts.
+      const tallest = (part: string) => { const all = versions ? [...row.querySelectorAll(part)].map(height) : []; return all.length ? Math.max(...all) + 12 : 0; };
       const swipes = style.overflowX === "auto";
       const space = {
         ratios,
@@ -37,7 +38,8 @@ export function useDesignFit(ref: RefObject<HTMLDivElement | null>, { ratios, ve
         height: (pane?.clientHeight ?? window.innerHeight) - above - px(style.paddingTop) - px(style.paddingBottom)
           - height(stage.querySelector(".design-flip")) - (versions ? 0 : height(answer.querySelector("[data-design-foot]"))) - FOOT,
         gap: px(style.columnGap),
-        under,
+        under: tallest(".design-pick"),
+        between: tallest(".design-more"),
         even: versions,
         minCell: MIN_CELL,
       };

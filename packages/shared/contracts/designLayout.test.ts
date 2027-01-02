@@ -16,6 +16,13 @@ describe("how large a design card draws its pictures", () => {
   test("four wide versions take the rows that draw them largest", () => {
     expect(designLayout({ ...versions, ratios: [WIDE, WIDE, WIDE, WIDE], width: 1000, height: 900 }).columns).toBe(2);
   });
+  test("a version's further pictures push the next row down, and its answers still fit", () => {
+    const space = { gap: 20, under: 58, between: 76, even: true, minCell: 170, ratios: [WIDE, WIDE, WIDE, WIDE], width: 900, height: 600 };
+    const { columns, picture } = designLayout(space);
+    expect(columns).toBe(2);
+    // Two rows of picture and answer, and what stands between them.
+    expect(2 * (picture + space.under) + space.gap + space.between).toBeLessThanOrEqual(space.height);
+  });
   test("versions never stand so close that an answer cannot be read", () => {
     expect(designLayout({ ...versions, ratios: Array(6).fill(PHONE), width: 700, height: 500 }).columns).toBe(3);
   });
