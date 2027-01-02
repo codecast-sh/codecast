@@ -1,0 +1,26 @@
+{
+  "name": "ask window-today",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:window-today"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "ask:window-today",
+    "title": "ask window-today"
+  },
+  "asOf": "2026-04-08T15:30:00.000Z",
+  "trigger": {
+    "type": "ask"
+  },
+  "meta": {
+    "surface": "ask",
+    "visibility": "public",
+    "snapshot": "fixtures/ask/window-today.json"
+  },
+  "judge": "reports today's (Apr 8 UTC) work only: lazy loading the report exporter, which brought cold start from 2.9 s to 1.7 s, and the decision not to pay for always-warm instances; may mention yesterday's dependency pruning and config cache only if plainly marked as earlier work, and never presents them as done today even though a message today recaps them",
+  "notes": null,
+  "tags": [],
+  "id": "d9eb2402-d1ca-49ba-bb41-5f4dc6a9c039",
+  "createdAt": "2027-01-02T05:00:00.000Z"
+}

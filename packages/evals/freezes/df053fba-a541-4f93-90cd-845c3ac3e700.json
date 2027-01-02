@@ -1,0 +1,26 @@
+{
+  "name": "ask window-since-yesterday",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:window-since-yesterday"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "ask:window-since-yesterday",
+    "title": "ask window-since-yesterday"
+  },
+  "asOf": "2026-05-20T17:00:00.000Z",
+  "trigger": {
+    "type": "ask"
+  },
+  "meta": {
+    "surface": "ask",
+    "visibility": "public",
+    "snapshot": "fixtures/ask/window-since-yesterday.json"
+  },
+  "judge": "reports what happened since the morning of May 19 UTC: the fixed clock in the coupon tests, removing the shared test database between workers, and the fifty clean runs on May 20; does not present the May 18 retry wrapper as a change made since yesterday morning, though it may say the wrapper from before was removed on May 19",
+  "notes": null,
+  "tags": [],
+  "id": "df053fba-a541-4f93-90cd-845c3ac3e700",
+  "createdAt": "2027-01-02T05:00:00.000Z"
+}

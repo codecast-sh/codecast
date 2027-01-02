@@ -1,0 +1,136 @@
+{
+ "asOf": "2026-03-10T16:40:00.000Z",
+ "notes": "synthetic: the session goes quiet 13 minutes before the question, and two fixes sit just before the window",
+ "snapshot": {
+  "question": "What got done in the last half hour?",
+  "title": "Move invoice PDFs to the new renderer",
+  "rows": [
+   {
+    "_id": "m1",
+    "role": "user",
+    "content": "Move invoice PDF generation off the old renderer. Keep the output looking the same.",
+    "timestamp": 1773154920000,
+    "line": 1
+   },
+   {
+    "_id": "m2",
+    "role": "assistant",
+    "content": "I'll port the template to the new renderer and compare pages side by side.",
+    "timestamp": 1773155340000,
+    "line": 2
+   },
+   {
+    "_id": "m3",
+    "role": "assistant",
+    "content": "Fonts were missing from the output. Embedding the two brand fonts fixed it.",
+    "timestamp": 1773156660000,
+    "line": 3,
+    "tool_calls": [
+     {
+      "id": "c3",
+      "name": "Bash",
+      "input": "{\"command\": \"bun test pdf/fonts.test.ts\"}"
+     }
+    ],
+    "tool_results": [
+     {
+      "tool_use_id": "c3",
+      "content": "3 pass",
+      "is_error": false
+     }
+    ]
+   },
+   {
+    "_id": "m4",
+    "role": "assistant",
+    "content": "Totals in yen showed decimals. Rounding now follows each currency's minor unit.",
+    "timestamp": 1773157920000,
+    "line": 4,
+    "tool_calls": [
+     {
+      "id": "c4",
+      "name": "Bash",
+      "input": "{\"command\": \"bun test pdf/money.test.ts\"}"
+     }
+    ],
+    "tool_results": [
+     {
+      "tool_use_id": "c4",
+      "content": "8 pass",
+      "is_error": false
+     }
+    ]
+   },
+   {
+    "_id": "m5",
+    "role": "user",
+    "content": "Page numbers in the footer are still wrong on long invoices.",
+    "timestamp": 1773158640000,
+    "line": 5
+   },
+   {
+    "_id": "m6",
+    "role": "assistant",
+    "content": "The footer counted pages before the line items had flowed. Moved the count to a second pass.",
+    "timestamp": 1773159360000,
+    "line": 6,
+    "tool_calls": [
+     {
+      "id": "c6",
+      "name": "Bash",
+      "input": "{\"command\": \"bun test pdf/footer.test.ts\"}"
+     }
+    ],
+    "tool_results": [
+     {
+      "tool_use_id": "c6",
+      "content": "expected page 3 of 3",
+      "is_error": true
+     }
+    ]
+   },
+   {
+    "_id": "m7",
+    "role": "assistant",
+    "content": "Fixed the second pass; footer numbers are right now.",
+    "timestamp": 1773159660000,
+    "line": 7,
+    "tool_calls": [
+     {
+      "id": "c7",
+      "name": "Bash",
+      "input": "{\"command\": \"bun test pdf/snapshots.test.ts\"}"
+     }
+    ],
+    "tool_results": [
+     {
+      "tool_use_id": "c7",
+      "content": "41 pass",
+      "is_error": false
+     }
+    ]
+   },
+   {
+    "_id": "m8",
+    "role": "assistant",
+    "content": "Started a render of 200 real-shaped sample invoices on staging to compare against the old output.",
+    "timestamp": 1773160020000,
+    "line": 8,
+    "tool_calls": [
+     {
+      "id": "c8",
+      "name": "Bash",
+      "input": "{\"command\": \"scripts/render-batch.sh --count 200 --env staging\"}"
+     }
+    ],
+    "tool_results": [
+     {
+      "tool_use_id": "c8",
+      "content": "batch queued",
+      "is_error": false
+     }
+    ]
+   }
+  ]
+ }
+}

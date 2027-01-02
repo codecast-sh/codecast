@@ -1,0 +1,26 @@
+{
+  "name": "ask window-half-hour",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:window-half-hour"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "ask:window-half-hour",
+    "title": "ask window-half-hour"
+  },
+  "asOf": "2026-03-10T16:40:00.000Z",
+  "trigger": {
+    "type": "ask"
+  },
+  "meta": {
+    "surface": "ask",
+    "visibility": "public",
+    "snapshot": "fixtures/ask/window-half-hour.json"
+  },
+  "judge": "reports only what happened from 16:10 to 16:40 UTC: the footer page numbers fix and its passing snapshot tests, and starting the staging render of 200 invoices with its result not yet in; does not present the font embedding fix or the currency rounding fix, both before 16:10, as done in that half hour",
+  "notes": null,
+  "tags": [],
+  "id": "5eb23bc4-0604-4446-bb33-a20892ef409f",
+  "createdAt": "2027-01-02T05:00:00.000Z"
+}
