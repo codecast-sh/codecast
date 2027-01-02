@@ -268,6 +268,13 @@ export const ALL_GUIDES: Guide[] = [
     feature: "skills",
   },
   {
+    slug: "continue-claude-code-session-on-another-computer",
+    published: "2027-01-01",
+    title: "Continue a Claude Code session on another computer",
+    dek: "Copy the session's file to the second computer and run claude --resume with its ID. The project path can be different. What to do when Claude Code can't find it, and after renaming a folder.",
+    category: "Machines and accounts",
+  },
+  {
     slug: "remote-and-cloud-sessions",
     published: "2026-09-20",
     title: "Run sessions on other machines and in the cloud",
