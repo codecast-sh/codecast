@@ -18232,7 +18232,7 @@ work
   .option("--guide-base <ref>", "Diff the guide's hunks against this ref (default: where HEAD branched from origin/main)")
   .option("--label <name>", "Add a label to the task, keeping the labels it has (repeatable, or comma-separated)", (val: string, prev: string[]) => prev.concat([val]), [] as string[])
   .action(async (shortId: string, options: any) => {
-    const { buildTaskHandoffBody, handoffCommentText, parseFilesFlag, parseHandoffStatus, parseLabelFlags } = await import("./taskClaim.js");
+    const { buildTaskHandoffBody, handoffCommentText, heldStay, parseFilesFlag, parseHandoffStatus, parseLabelFlags } = await import("./taskClaim.js");
     const { pageSlugFromRef } = await import("./publishCommand.js");
     const { parseChangeGuide } = await import("@codecast/shared/contracts/changeGuide");
     const { guideDiffReader } = await import("./changeGuideDiff.js");
@@ -18292,8 +18292,8 @@ work
     await cliPost("/cli/work/comment", commentBody);
     const extras = `${input.pages?.length ? ` · ${input.pages.length} page${input.pages.length === 1 ? "" : "s"} attached` : ""}${input.guide ? ` · guide, ${input.guide.steps.length} step${input.guide.steps.length === 1 ? "" : "s"}` : ""}${input.labels ? ` · labelled ${input.labels.join(", ")}` : ""}`;
     if (held) {
-      console.log(`${c.green}ok${c.reset} Evidence recorded on ${c.cyan}${shortId}${c.reset} (${input.status})${extras}; it stays at ${held.station}, held by ${c.cyan}${held.decision}${c.reset}`);
-      console.log(fmt.muted(`  ${held.decision} is a person's to answer, and their answer moves the task. To park until then: cast task dep ${shortId} --blocked-by ${held.decision}`));
+      console.log(`${c.green}ok${c.reset} Evidence recorded on ${c.cyan}${shortId}${c.reset} (${input.status})${extras}; ${heldStay(shortId, held).stays}`);
+      console.log(fmt.muted(`  ${heldStay(shortId, held).hint}`));
       await warnIfThreadStateStale();
       return;
     }
@@ -18312,7 +18312,7 @@ work
   .argument("<verdict>", "approve | changes | reject")
   .option("--note <text>", stdinText("Unmet criteria or review notes"))
   .action(async (shortId: string, rawVerdict: string, options: any) => {
-    const { buildTaskVerdictBody, parseReviewVerdict, verdictCommentText } = await import("./taskClaim.js");
+    const { buildTaskVerdictBody, heldStay, parseReviewVerdict, verdictCommentText } = await import("./taskClaim.js");
     let verdict!: ReturnType<typeof parseReviewVerdict>;
     try {
       verdict = parseReviewVerdict(rawVerdict);
@@ -18321,11 +18321,12 @@ work
       process.exit(1);
     }
     const body = buildTaskVerdictBody(shortId, ownSessionId(getRealCwd()), verdict, options.note);
-    await cliPost("/cli/work/update", body);
+    const held = (await cliPost("/cli/work/update", body))?.held;
     const commentBody: Record<string, any> = { short_id: shortId, text: verdictCommentText(verdict, options.note), comment_type: "review" };
     if (body.conversation_id) commentBody.conversation_id = body.conversation_id;
     await cliPost("/cli/work/comment", commentBody);
-    console.log(`${c.green}ok${c.reset} Verdict ${c.bold}${verdict}${c.reset} on ${c.cyan}${shortId}${c.reset} → ${body.status}`);
+    console.log(`${c.green}ok${c.reset} Verdict ${c.bold}${verdict}${c.reset} on ${c.cyan}${shortId}${c.reset}${held ? `; ${heldStay(shortId, held).stays}` : ` → ${body.status}`}`);
+    if (held) console.log(fmt.muted(`  ${heldStay(shortId, held).hint}`));
     // Findings written in the line grammar (reviewFindings.ts) become
     // review_comments rows on the task; a deferred one is a promise.
     const { fileFindings, findingLines, parseFindings } = await import("./reviewFindings.js");

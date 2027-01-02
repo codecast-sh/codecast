@@ -130,8 +130,10 @@ to the task's current status holds the task there. The status mutations in
 status change:
 
 - The actor is a session (any conversation: a hand, a role, a plain agent):
-  refused. The error names the decision: `Held at in_review by sd-211: answer
-  it first (cast decide answer sd-211 <n>)`.
+  refused. The error names the decision and says how to park on it
+  (`heldError`). A handoff and a review verdict are records as well as moves:
+  the evidence or the verdict is written, the task stays at its station, and
+  the answer names the decision in `held`.
 - The actor is a person on the web: allowed. The decision stays open; the
   mutation adds a `note` comment naming the decision it moved past.
 - Server internal patches (a run's node start and end, `pauseAtGate`) are not

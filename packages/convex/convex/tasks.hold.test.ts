@@ -74,6 +74,17 @@ describe("the hold (the-line.md L5)", () => {
     expect(tables.session_decisions[0].status).toBe("pending");
   });
 
+  test("a reviewer's verdict on a held task replaces the older one and leaves the task at its station", async () => {
+    for (const [verdict, status] of [["changes", "in_progress"], ["approve", "done"], ["reject", "open"]] as const) {
+      const { ctx, tables } = await makeCtx({ review_verdict: { verdict: verdict === "approve" ? "changes" : "approve", at: 1 } });
+      const result = await cliMove(ctx, "hand", { status, review_verdict: verdict, review_note: "read at 41b9e8e" });
+      expect(result.held).toEqual({ decision: "sd-211", station: "in_review" });
+      expect(tables.tasks[0]).toMatchObject({ status: "in_review", review_verdict: { verdict, note: "read at 41b9e8e" } });
+      expect(tables.tasks[0].closed_at).toBeUndefined();
+      expect(tables.session_decisions[0].status).toBe("pending");
+    }
+  });
+
   test("a person on the board moves past the hold; the decision stays open and a note names it", async () => {
     const { ctx, tables } = await makeCtx();
     await boardMove(ctx);

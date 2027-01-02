@@ -273,6 +273,14 @@ export function buildTaskVerdictBody(shortId: string, sessionId: string | null, 
   return body;
 }
 
+/** What a handoff or a verdict says when a person's open decision kept the task where it was (the-line.md L5). */
+export function heldStay(shortId: string, held: { decision: string; station: string }): { stays: string; hint: string } {
+  return {
+    stays: `it stays at ${held.station}, held by ${held.decision}`,
+    hint: `${held.decision} is a person's to answer, and their answer moves the task. To park until then: cast task dep ${shortId} --blocked-by ${held.decision}`,
+  };
+}
+
 export function verdictCommentText(verdict: ReviewVerdict, note?: string): string {
   return note?.trim() ? `Verdict: ${verdict}\n\n${note.trim()}` : `Verdict: ${verdict}`;
 }
