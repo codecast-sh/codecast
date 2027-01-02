@@ -20,6 +20,8 @@ export type DesignSpace = {
   gap: number;
   /** What stands under each row of pictures: the pick buttons. */
   under: number;
+  /** What else stands below the answers of a row before the next one starts: a version's further pictures. */
+  between?: number;
   /** Cells of one width (versions side by side), rather than pictures of one height in a line (one design's screens). */
   even: boolean;
   /** An answer button needs this much to read. */
@@ -30,7 +32,7 @@ export type DesignSpace = {
 export const designLayout = (space: DesignSpace): { columns: number; picture: number } => largest(space, false) ?? largest(space, true)!;
 
 /** The largest arrangement that fits the height, or, where the pane `scrolls` anyway, the largest that is readable. */
-function largest({ ratios, width, height, gap, under, even, minCell = 0 }: DesignSpace, scrolls: boolean) {
+function largest({ ratios, width, height, gap, under, between = 0, even, minCell = 0 }: DesignSpace, scrolls: boolean) {
   const n = ratios.length, widest = Math.max(...ratios);
   let best = { columns: 1, picture: 0 };
   for (let rows = 1; rows <= n; rows++) {
@@ -39,7 +41,7 @@ function largest({ ratios, width, height, gap, under, even, minCell = 0 }: Desig
     if (even && columns > 1 && cell < minCell) continue;
     const lines = Array.from({ length: rows }, (_, r) => ratios.slice(r * columns, (r + 1) * columns)).filter((l) => l.length);
     const byWidth = even ? cell / widest : Math.min(...lines.map((l) => (width - (l.length - 1) * gap) / l.reduce((a, b) => a + b, 0)));
-    const byHeight = (height - (rows - 1) * gap) / rows - under;
+    const byHeight = (height - (rows - 1) * (gap + between)) / rows - under;
     if (!scrolls && byHeight < MIN_PICTURE) break;
     const picture = Math.min(byWidth, scrolls ? SCROLLED_PICTURE : byHeight, ...(widest < 0.83 ? [MAX_TALL_WIDTH / widest] : []));
     if (picture > best.picture * WORTH_A_ROW) best = { columns, picture };

@@ -162,11 +162,12 @@ test("the pictures take the height the pane leaves them, so every pick shows", a
   const proto = dom.window.HTMLElement.prototype;
   const own = (k: string) => Object.getOwnPropertyDescriptor(proto, k) ?? Object.getOwnPropertyDescriptor(dom.window.Element.prototype, k);
   const was = { offsetHeight: own("offsetHeight")!, clientWidth: own("clientWidth")!, clientHeight: own("clientHeight")!, getBoundingClientRect: own("getBoundingClientRect")! };
+  let tall = 600;
   const get = (f: (el: HTMLElement) => number) => ({ configurable: true, get(this: HTMLElement) { return f(this); } });
   Object.defineProperties(proto, {
-    offsetHeight: get((el) => (el.classList.contains("design-pick") ? 48 : 0)),
+    offsetHeight: get((el) => (el.classList.contains("design-pick") ? 48 : el.classList.contains("design-more") ? 64 : 0)),
     clientWidth: get(() => 1000),
-    clientHeight: get(() => 600),
+    clientHeight: get(() => tall),
     getBoundingClientRect: { configurable: true, value(this: HTMLElement) { return { top: this.classList.contains("design-stage") ? 100 : 0 }; } },
   });
   try {
@@ -177,6 +178,13 @@ test("the pictures take the height the pane leaves them, so every pick shows", a
     // 600, less 100 above, the pick and its gap (60) and the air under it (12).
     expect(style().getPropertyValue("--design-picture")).toBe("428px");
     await m.unmount();
+    // Four wide versions take two rows, and the first row's further pictures (64 and their gap) come off both.
+    tall = 800;
+    const two = [shot("a", 1280, 800), shot("b", 1280, 800)];
+    const four = await mount(pane(card({ options: ["A", "B", "C", "D"].map((label) => ({ label, shots: two })) })));
+    expect(style().getPropertyValue("--design-columns")).toBe("2");
+    expect(style().getPropertyValue("--design-picture")).toBe("246px");
+    await four.unmount();
   } finally {
     for (const [k, d] of Object.entries(was)) Object.defineProperty(proto, k, d);
   }
