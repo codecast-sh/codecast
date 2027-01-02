@@ -207,6 +207,9 @@ export async function refreshConversationPrStatus(
 
 // ── The standing trigger ──
 
+/** What the trigger's row says of it. A fixed sentence: one made from the prompt would describe only the first message. */
+const SHEPHERD_SUMMARY = "Wakes this session when its pull request needs it.";
+
 /**
  * The pull request's standing trigger, created on first need.
  *
@@ -239,6 +242,7 @@ export async function ensureShepherdTask(ctx: Ctx, pr: PR): Promise<Id<"agent_ta
     event_filter: { event_type: "pr_shepherd", repository: pr.repository, pr_number: pr.number },
     mode: "apply",
     max_runtime_ms: SHEPHERD_MAX_RUNTIME_MS,
+    display_summary: SHEPHERD_SUMMARY,
   });
 
   await ctx.db.patch(pr._id, { shepherd_task_id: id });
@@ -260,6 +264,8 @@ async function moveTrigger(ctx: Ctx, task: Doc<"agent_tasks">, pr: PR, conversat
   await patchTask(ctx, moved, {
     prompt: buildWakePrompt({ pr: fresh, ...context, reason: (task.run_at != null && fresh.shepherd_last_wake_reason) || "bound" }),
     last_run_summary: undefined,
+    display_summary: SHEPHERD_SUMMARY,
+    display_title: undefined,
   });
 }
 

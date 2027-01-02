@@ -61,6 +61,14 @@ export async function appendRevision(ctx: TaskCtx, taskId: Id<"agent_tasks">, be
   });
 }
 
+/** Triggers whose prompt codecast writes anew for each message and each session (prShepherd.ts). */
+const WRITTEN_BY_CODECAST: ReadonlySet<string> = new Set(["pr_shepherd"]);
+
+/** An earlier version as the history shows it. A prompt codecast wrote is no edit of anybody's: it is left out. */
+export function pastVersion<T extends { prompt?: string }>(task: Pick<Doc<"agent_tasks">, "event_filter">, before: T | undefined): T | undefined {
+  return before && WRITTEN_BY_CODECAST.has(task.event_filter?.event_type ?? "") ? { ...before, prompt: "(written by codecast for each message, not kept)" } : before;
+}
+
 /** Delete one page of a deleted trigger's edits and skips, the two sharing its limits. Returns whether any are left. */
 export async function eraseHistoryPage(ctx: TaskCtx, taskId: Id<"agent_tasks">): Promise<boolean> {
   let rowsLeft = ERASE_PAGE_ROWS;

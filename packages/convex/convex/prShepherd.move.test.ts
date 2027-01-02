@@ -69,6 +69,21 @@ test("moved after a run: the text starts over and the run's report stays behind"
   expect(seen.run_at).toBeUndefined();
 });
 
+test("moved: the summary is the fixed one, and the history leaves out the prompts codecast wrote", async () => {
+  const s = await setup();
+  const t = await s.task();
+  await s.t.run((ctx) => ctx.db.patch(t._id, { display_summary: "Watches Plan the week", display_title: "Plan the week" } as any));
+  const asAda = s.t.withIdentity({ subject: `${s.user}|session` });
+  await asAda.mutation(api.agentTasks.webPause, { task_id: t._id });
+  await asAda.mutation(api.agentTasks.webResume, { task_id: t._id });
+  await s.move();
+  const seen: any = await s.asBob.query(api.agentTasks.webGet, { id: t._id });
+  expect(JSON.stringify(seen)).not.toContain("Plan the week");
+  const history: any = await s.t.query(api.agentTasks.listRevisions, { api_token: "bob-token", task_id: t._id });
+  expect(history.revisions.length).toBeGreaterThan(0);
+  expect(JSON.stringify(history)).not.toContain("Plan the week");
+});
+
 test("moved to a session of the same owner that the team reads: the text and the report start over", async () => {
   const s = await setup();
   const t = await ranOnce(s);
