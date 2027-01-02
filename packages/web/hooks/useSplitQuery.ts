@@ -1,7 +1,10 @@
 import { useRef, useState } from "react";
+import { useAuthToken } from "@convex-dev/auth/react";
 import { useConvex, type ConvexReactClient } from "convex/react";
 import { getFunctionName, type FunctionReference } from "convex/server";
+import { httpQuery } from "../lib/httpQuery";
 import { queryWithSignal } from "../lib/queryWithSignal";
+import { useInboxStore } from "../store/inboxStore";
 import { cacheRows, heldHash, heldHashes, livenessMapOf, rebuildRows, unpackWireMap, type SplitCache } from "@codecast/shared/contracts/inboxSplit";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useWatchEffect } from "./useWatchEffect";
@@ -207,10 +210,18 @@ export async function settleSplitPush(
 // A large account's live answers come two seconds apart at best, so a short rest must not ask for closer ones.
 const BUSY_GAP_MS = 5_000;
 
+// A read over HTTP that has not answered by now hands over to the subscription.
+const HTTP_READ_DEADLINE_MS = 20_000;
+
 /**
- * A subscription that rests while its answers come close together. An answer that differs from the last one and follows
- * it within two rests (five seconds at least), or ends a rest, lets go of the subscription for `rest` ms. The first change after a quiet spell still arrives at
- * once, and a rest that missed nothing ends in a live subscription. Without `rest` it is useQueryNoThrow.
+ * A subscription that gives way to single reads while its answers come close together. An answer that differs from the
+ * last one and follows it within two rests (five seconds at least) lets go of the subscription. From then on the query
+ * is read once over HTTP every `rest` ms, until a read finds nothing new and the subscription takes over again. The
+ * first change after a quiet spell still arrives at once. Without `rest` it is useQueryNoThrow.
+ *
+ * Reads, not a subscription asked for again: the server starts the next run of a live query before it hears that the
+ * client let go, and answers nothing else on the socket until that run ends. Asking again cost the largest account two
+ * runs for each answer and put live status 4 to 7 s behind (2027-01-02).
  */
 function useRestingQuery(query: FunctionReference<"query">, args: Record<string, any> | "skip", rest: number | undefined) {
   const [resting, setResting] = useState(false);
@@ -218,6 +229,11 @@ function useRestingQuery(query: FunctionReference<"query">, args: Record<string,
   const last = useRef<{ value: unknown; at: number; rested: boolean } | null>(null);
   const skip = args === "skip";
   const sub = useQueryNoThrow(query, skip || resting ? "skip" : (args as any));
+  const url = useConvex()?.url;
+  const token = useAuthToken();
+  const account = useInboxStore((s) => (rest ? `${s.syncLogFloorEpoch}|${s.currentUser?._id ?? ""}` : ""));
+  const ask = useRef({ query, args, url, token });
+  ask.current = { query, args, url, token };
 
   useWatchEffect(() => {
     if (!rest) return;
@@ -244,9 +260,25 @@ function useRestingQuery(query: FunctionReference<"query">, args: Record<string,
 
   useWatchEffect(() => {
     if (!rest || !resting) return;
-    const timer = setTimeout(() => setResting(false), rest);
-    return () => clearTimeout(timer);
-  }, [rest, resting]);
+    let over = false;
+    let timer: ReturnType<typeof setTimeout>;
+    // `last` stays rested, so the subscription's first answer is handed on only when it says something new.
+    const goLive = () => { if (!over) setResting(false); };
+    const read = async () => {
+      const { query, args, url, token } = ask.current;
+      if (!url || !token || args === "skip") return goLive();
+      timer = setTimeout(() => { goLive(); over = true; }, HTTP_READ_DEADLINE_MS);
+      const value = await httpQuery(query, args, token, url).catch(() => undefined);
+      clearTimeout(timer);
+      if (over) return;
+      if (value === undefined || JSON.stringify(value) === JSON.stringify(last.current?.value)) return goLive();
+      last.current = { value, at: Date.now(), rested: true };
+      setHeld(value);
+      timer = setTimeout(read, rest);
+    };
+    timer = setTimeout(read, rest);
+    return () => { over = true; clearTimeout(timer); };
+  }, [rest, resting, account]);
 
   return { data: rest ? (held as any) : sub.data, error: sub.error };
 }
