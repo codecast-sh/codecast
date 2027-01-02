@@ -72,7 +72,7 @@ export interface ClaudeSdkBackendDeps {
    * the card; `opened` records the card's id on the host.
    */
   permission: (conversationId: string, sessionId: string, request: SdkPermissionRequest, settled: AbortSignal, opened: (cardId: string) => void) => Promise<SdkPermissionAnswer | null>;
-  memoryError?: (conversationId: string, message: string, agentAlive: boolean) => void;
+  memoryError?: (conversationId: string, message: string, agentAlive?: boolean) => void;
   turnError: (conversationId: string, sessionId: string, error: SdkTurnError) => void;
   /** The host is gone: Claude exited, or the host died. The binding stays, so the next delivery resumes. `abandonedCards` are cards it left open that nothing can answer now. */
   stopped: (conversationId: string, sessionId: string, reason: string, abandonedCards?: string[]) => void;
