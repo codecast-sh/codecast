@@ -209,12 +209,23 @@ export async function commentMayGo(ctx: any, task: Doc<"tasks">): Promise<boolea
   return !!source && task.workspace === source.workspace;
 }
 
+/**
+ * Why a Jira comment is not sent, the one place that chooses: the issue is under a level (`levelMoved` when the level changed since the push was asked for,
+ * and it may be lifted by now), the task's source is gone (it no longer syncs), or it is filed in another workspace than its source's. Only called for a
+ * comment `commentMayGo` refused or whose level moved.
+ */
+export async function whyNotSent(ctx: any, task: Doc<"tasks">, levelMoved = false): Promise<"restricted" | "unsynced" | "elsewhere"> {
+  const ext: any = task.external;
+  if (ext?.restricted || levelMoved) return "restricted";
+  return ext?.source_id && (await ctx.db.get(ext.source_id)) ? "elsewhere" : "unsynced";
+}
+
 /** Send a comment to its issue, or mark it as one that stays here. Every comment written on a linked task goes through this. */
 export async function schedulePushComment(ctx: any, task: any, commentId: Id<"task_comments">, marked = true) {
   // A Jira comment is decided where it is written: under a level, or in a workspace that is not the issue's, it is never sent (issue-sync.md S15).
   if (!task?.external) return;
   // It stays here for good, and the comment says so on itself (a note Codecast writes for itself does not: a person did not write it).
-  if (!(await commentMayGo(ctx, task))) return void (marked && task.external.provider === "jira" && (await ctx.db.patch(commentId, { external: { provider: "jira", ours: true, not_sent: true, not_sent_why: task.external.restricted ? "restricted" : "elsewhere" } })));
+  if (!(await commentMayGo(ctx, task))) return void (marked && task.external.provider === "jira" && (await ctx.db.patch(commentId, { external: { provider: "jira", ours: true, not_sent: true, not_sent_why: await whyNotSent(ctx, task) } })));
   await ctx.scheduler.runAfter(0, internal.issueSync.pushComment, { comment_id: commentId, level_n: task.external.level_n ?? 0 });
 }
 

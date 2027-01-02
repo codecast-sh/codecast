@@ -43,8 +43,9 @@ export function commentNotSentLine(provider: keyof typeof ISSUE_PROVIDER_NAME): 
 /** What the server stored as the reason (`not_sent_why`), in words. A comment kept before it stored one has none. */
 export function commentNotSentWhy(why: string | undefined, provider: keyof typeof ISSUE_PROVIDER_NAME): string | undefined {
   const name = ISSUE_PROVIDER_NAME[provider];
-  if (why === "restricted") return `The issue is restricted in ${name}`;
+  if (why === "restricted") return `The issue was restricted in ${name}`;
   if (why === "elsewhere") return `This task is filed outside the workspace of its ${name} project`;
+  if (why === "unsynced") return `This project no longer syncs with ${name}`;
   if (why === "failed") return `${name} did not accept it`;
   return undefined;
 }

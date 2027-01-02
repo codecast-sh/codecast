@@ -46,11 +46,11 @@ test("a comment kept here carries a quiet mark with the reason the server stored
   const a = await draw(<CommentProvenance external={{ provider: "jira", not_sent: true, not_sent_why: "restricted" }} />);
   expect(a.container.textContent).toBe("");
   expect(a.container.querySelector("a")).toBeNull();
-  expect(mark(a.container)!.getAttribute("aria-label")).toBe("Not sent to Jira. The issue is restricted in Jira");
+  expect(mark(a.container)!.getAttribute("aria-label")).toBe("Not sent to Jira. The issue was restricted in Jira");
   a.root.unmount();
-  const reasons = { elsewhere: "This task is filed outside the workspace of its Jira project", failed: "Jira did not accept it" } as const;
+  const reasons = { elsewhere: "This task is filed outside the workspace of its Jira project", unsynced: "This project no longer syncs with Jira", failed: "Jira did not accept it" } as const;
   for (const [why, words] of Object.entries(reasons)) {
-    const c = await draw(<CommentProvenance external={{ provider: "jira", not_sent: true, not_sent_why: why as "elsewhere" | "failed" }} />);
+    const c = await draw(<CommentProvenance external={{ provider: "jira", not_sent: true, not_sent_why: why as keyof typeof reasons }} />);
     expect(mark(c.container)!.getAttribute("aria-label")).toBe(`Not sent to Jira. ${words}`);
     c.root.unmount();
   }

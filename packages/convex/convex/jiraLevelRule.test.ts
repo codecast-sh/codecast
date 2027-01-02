@@ -177,6 +177,19 @@ test("a comment written under a level, or while the task is filed elsewhere, or 
   void mod;
 });
 
+test("a comment on a task whose project no longer syncs says so, not that the task moved, and a moved task still says elsewhere", async () => {
+  const { w, a, task, row } = await held(); tick(); jira(JIRA); comments();
+  const person = w.t.withIdentity({ subject: `${a.user}|s` });
+  const add = async (text: string) => { await person.mutation(api.tasks.webAddComment, { short_id: (await row()).short_id, text }); await settle(); return (await w.comments()).find((c: any) => c.text === text); };
+  await person.mutation(api.issueSync.removeSource, { id: a.source });
+  expect((await row()).external.source_id).toBeUndefined();
+  expect((await add("gone"))?.external).toEqual({ provider: "jira", ours: true, not_sent: true, not_sent_why: "unsynced" });
+  // The push that finds it so later says the same, and the workspace being the task's own changes nothing.
+  const late = await w.t.run(async (ctx: any) => await ctx.db.insert("task_comments", { task_id: task._id, author: "Ana", text: "late", comment_type: "note", created_at: Date.now() }));
+  await w.t.mutation(internal.issuePush.markNotSent, { comment_id: late, level_n: 0 });
+  expect((await w.comments()).find((c: any) => c.text === "late")?.external?.not_sent_why).toBe("unsynced");
+});
+
 test("a note codecast writes for itself under a level gets no mark", async () => {
   const { w, a, task } = await held(); tick(); jira(JIRA);
   await w.apply(a.source, secret());

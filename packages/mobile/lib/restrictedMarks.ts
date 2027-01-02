@@ -21,8 +21,9 @@ export function commentNotSentMark(external: External): QuietMarkWords | null {
   if (!external?.not_sent) return null;
   const name = NAMES[external.provider ?? ''] ?? 'the tracker';
   const why = {
-    restricted: `The issue is restricted in ${name}`,
+    restricted: `The issue was restricted in ${name}`,
     elsewhere: `This task is filed outside the workspace of its ${name} project`,
+    unsynced: `This project no longer syncs with ${name}`,
     failed: `${name} did not accept it`,
   }[external.not_sent_why ?? ''];
   return { words: `Not sent to ${name}`, ...(why ? { why } : {}) };

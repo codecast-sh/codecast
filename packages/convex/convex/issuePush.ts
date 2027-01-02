@@ -9,7 +9,7 @@ import { SENT_KEPT } from "./lib/issueMapping";
 import { sourceOf, taskMaySync } from "./lib/issueSyncAccess";
 import { MAX_PUSH_RETRIES, pendingFields, retryDelay } from "./lib/pushRetry";
 import { patchExternal, patchWithDigests, withDigests } from "./lib/issueDigests";
-import { commentMayGo, levelIsNews, redactRestricted, sweepRestricted, wroteAfter } from "./lib/issueRestricted";
+import { commentMayGo, levelIsNews, redactRestricted, sweepRestricted, whyNotSent, wroteAfter } from "./lib/issueRestricted";
 
 export { noteAfter, pushStateOf, pushesInOrder, holdsOf, unconfirmedAfter } from "./lib/pushLease";
 
@@ -46,7 +46,7 @@ export const levelFound = internalMutation({
   },
 });
 
-const notSent = (why: "restricted" | "elsewhere" | "failed", more: { answer_lost?: true } = {}) => ({ external: { provider: "jira" as const, ours: true, not_sent: true, not_sent_why: why, ...more } });
+const notSent = (why: "restricted" | "elsewhere" | "unsynced" | "failed", more: { answer_lost?: true } = {}) => ({ external: { provider: "jira" as const, ours: true, not_sent: true, not_sent_why: why, ...more } });
 
 /** A Jira comment that is not sent and will not be tried again (`answer_lost` too when its post may have landed: a timeout, a 5xx, a lost connection, and then Jira's delivery of it is this comment; its push found the task restricted, filed elsewhere or taken out by a level since, or failed with no retry left): it stays here, and carries the mark `schedulePushComment` writes (S15). */
 export const markNotSent = internalMutation({
@@ -54,7 +54,7 @@ export const markNotSent = internalMutation({
   handler: async (ctx, args): Promise<void> => {
     const comment = await ctx.db.get(args.comment_id);
     const task = comment && !comment.external ? await ctx.db.get(comment.task_id) : null;
-    if (task?.external?.provider === "jira" && (args.failed || (args.level_n ?? 0) !== (task.external.level_n ?? 0) || !(await commentMayGo(ctx, task)))) await ctx.db.patch(args.comment_id, args.failed ? notSent("failed", args.answer_lost ? { answer_lost: true } : {}) : notSent(task.external.restricted || (args.level_n ?? 0) !== (task.external.level_n ?? 0) ? "restricted" : "elsewhere"));
+    if (task?.external?.provider === "jira" && (args.failed || (args.level_n ?? 0) !== (task.external.level_n ?? 0) || !(await commentMayGo(ctx, task)))) await ctx.db.patch(args.comment_id, args.failed ? notSent("failed", args.answer_lost ? { answer_lost: true } : {}) : notSent(await whyNotSent(ctx, task, (args.level_n ?? 0) !== (task.external.level_n ?? 0))));
   },
 });
 
