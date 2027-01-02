@@ -16,7 +16,7 @@
 // LOOK_ALERT_MS (ct-119290): with GitHub's own CI off, that look is all that catches a push whose webhook was lost.
 import { internalMutation } from "./functions";
 import type { Doc } from "./_generated/dataModel";
-import { leaseExpired, queuedLandings } from "./lib/ciWaiting";
+import { leaseExpired, queuedLandings, WAITING_READ } from "./lib/ciWaiting";
 import { REPORT_STALE_MS } from "./ciClog";
 import { CI_POOL_REPOSITORY, poolSettings, usageMonth, WATCH_COMMITS } from "./ciPool";
 import { liveRoleByHandle } from "./lib/orgAccess";
@@ -97,10 +97,11 @@ async function checkPool(ctx: any, pool: Doc<"ci_pools">, now: number): Promise<
   }
 
   if (running.some((r) => !leaseExpired(r, now)) || ended.some((r) => now - r.updated_at < HANDOFF_MS)) return null;
-  const queued = await queuedLandings(ctx, { workspace: pool.workspace, repository: pool.repository, lane: LANE });
   const queue = pool.queue && now - pool.queue.at < REPORT_STALE_MS ? pool.queue : null;
-  const from = !queue ? 0 : queue.waiting ? queue.oldest_at ?? 0 : Infinity;
-  const waiting = [...queued.rows, ...running].filter((r) => mine(r) && !!r.landing && waitingSince(r) >= from);
+  if (queue && !queue.waiting) return null;
+  const from = queue?.oldest_at;
+  const queued = await queuedLandings(ctx, { workspace: pool.workspace, repository: pool.repository, lane: LANE }, WAITING_READ, from);
+  const waiting = [...queued.rows, ...running].filter((r) => mine(r) && !!r.landing && waitingSince(r) >= (from ?? 0));
   const oldest = waiting.sort((a, b) => waitingSince(a) - waitingSince(b))[0];
   if (!oldest || now - waitingSince(oldest) < UNCLAIMED_ALERT_MS) return null;
   if (!(await tell(ctx, pool, await alertText(ctx, pool, oldest, { count: waiting.length, more: queued.more }, now), `ci-unclaimed:${oldest._id}:${now}`))) {

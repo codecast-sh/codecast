@@ -20,9 +20,13 @@ const line = (ctx: any, o: Line, status: Lease["status"], event?: Lease["event"]
   return event ? at.eq("event", event) : at;
 });
 
-/** The oldest queued landings, and whether there are more than were read. */
-export async function queuedLandings(ctx: any, o: Line, most = WAITING_READ): Promise<{ rows: Lease[]; more: boolean }> {
-  const rows: Lease[] = await line(ctx, o, "queued", "pull_request").take(most + 1);
+/** The oldest queued landings, and whether there are more than were read. With `since`, only those a host could claim from then on (claimableSince), however many older ones wait. */
+export async function queuedLandings(ctx: any, o: Line, most = WAITING_READ, since?: number): Promise<{ rows: Lease[]; more: boolean }> {
+  const all = line(ctx, o, "queued", "pull_request");
+  const rows: Lease[] = await (since === undefined ? all : all.filter((q: any) => q.or(
+    q.and(q.eq(q.field("attempts"), 0), q.gte(q.field("queued_at"), since)),
+    q.and(q.gt(q.field("attempts"), 0), q.gte(q.field("updated_at"), since)),
+  ))).take(most + 1);
   return { rows: rows.slice(0, most), more: rows.length > most };
 }
 
