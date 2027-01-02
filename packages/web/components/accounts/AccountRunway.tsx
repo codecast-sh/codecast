@@ -46,7 +46,7 @@ function ProviderRunway({ pool, runway, now }: PoolRunway & { now: number }) {
   const facts = [
     runway.accounts > 0 && t("{room} of {count, plural, one {# account} other {# accounts}} with room", { room: runway.with_room, count: runway.accounts }),
     runway.unread > 0 && runway.unread < runway.accounts && t("{count} not read", { count: runway.unread }),
-    (short || runway.state === "unknown") && runway.room_at && t("next reset in {time}", { time: formatCountdown(runway.room_at - now) }),
+    (short || runway.state === "unknown") && runway.room_at && t("room again in {time}", { time: formatCountdown(runway.room_at - now) }),
   ].filter(Boolean);
   return (
     <SettingsSection title={PROVIDER_NAME[pool.provider]} className="[&_[data-cc-settings-title]]:normal-case">
@@ -169,7 +169,7 @@ export function AccountRunwayWarning() {
                 : t("{provider} accounts run out in {time}", { provider: PROVIDER_NAME[pool.provider], time: formatCountdown(runway.dry_at! - now) })}
             </span>
             {runway.unread > 0 && <span className="text-sol-text-muted"> · {t("{count} not read", { count: runway.unread })}</span>}
-            {runway.room_at && <span className="text-sol-text-muted"> · {t("next reset in {time}", { time: formatCountdown(runway.room_at - now) })}</span>}
+            {runway.room_at && <span className="text-sol-text-muted"> · {t("room again in {time}", { time: formatCountdown(runway.room_at - now) })}</span>}
           </div>
           <AddAccountButton provider={pool.provider} prominent size="xs" />
         </div>
