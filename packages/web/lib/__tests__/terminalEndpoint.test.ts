@@ -34,6 +34,10 @@ function oneDaemon(ep: typeof THIS_MACHINE) {
   } as any;
 }
 
+/** What a daemon says to /term/alive: a current one, and one that predates it. */
+const ALIVE = { ok: true, status: 200, json: async () => ({ service: "codecast" }) };
+const OLDER_ALIVE = { ok: false, status: 404, json: async () => ({ error: "not found" }) };
+
 /** A loopback probe that fails the way the browser reports it: a timeout
  *  (something is listening, nothing answered in time) or a rejection (blocked
  *  or refused before it went anywhere). `answers` is consumed in order; once
@@ -44,7 +48,7 @@ function probeFails(...answers: ("timeout" | "rejected")[]) {
     const next = queue.shift();
     if (next === "timeout") throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
     if (next === "rejected") throw new TypeError("Failed to fetch");
-    return { ok: true, json: async () => ({ tmux: true, sessions: [] }) };
+    return ALIVE;
   });
 }
 
@@ -53,11 +57,7 @@ const THIS_MACHINE = { port: 41234, token: "tok", deviceId: "dev-here", tmux: tr
 /** A loopback probe that answers only for the machine we say is here. */
 function probeAnswers(ok: boolean) {
   (globalThis as any).fetch = mock(async (url: string) => {
-    if (String(url).includes("/term/sessions")) {
-      return ok
-        ? { ok: true, json: async () => ({ tmux: true, sessions: [] }) }
-        : { ok: false, json: async () => ({}) };
-    }
+    if (String(url).includes("/term/alive")) return ok ? ALIVE : { ok: false, status: 403 };
     throw new Error(`unexpected fetch ${url}`);
   });
 }
@@ -154,6 +154,46 @@ describe("getTerminalEndpoint", () => {
   });
 });
 
+describe("a daemon whose tmux listing hangs is still found", () => {
+  // A file link loaded forever on a loaded Mac: its daemon served files in
+  // milliseconds, but discovery waited on a tmux listing that never came.
+  for (const [label, answer] of [["current", ALIVE], ["older, without /term/alive", OLDER_ALIVE]] as const) {
+    test(`${label} daemon`, async () => {
+      (globalThis as any).fetch = mock(async (url: string) => {
+        if (String(url).includes("/term/sessions")) throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
+        return answer;
+      });
+      for (const tmux of [true, false]) {
+        session.clear();
+        const ep = { ...THIS_MACHINE, tmux };
+        expect(await getTerminalEndpoint(oneDaemon(ep))).toEqual(ep);
+        expect(lastDiscoveryFailure()).toBe("none");
+      }
+    });
+  }
+});
+
+describe("another local server on a remembered port is not the daemon", () => {
+  // Ports are OS-assigned, so a restarted daemon's old one can go to any dev
+  // server, and many of those answer every path with open CORS.
+  const html = (status: number) => new Response("<html></html>", { status });
+  const json = (status: number, body: unknown) => Response.json(body, { status });
+  for (const [label, reply] of [
+    ["an HTML 200", () => html(200)],
+    ["an HTML 404", () => html(404)],
+    ["some other JSON 200", () => json(200, { ok: true })],
+    ["some other JSON 404", () => json(404, { message: "Not Found" })],
+    ["a null JSON 200", () => json(200, null)],
+  ] as const) {
+    test(`${label} falls through to the real daemon`, async () => {
+      session.set("cast_term_endpoint", JSON.stringify({ ...THIS_MACHINE, port: 49999 }));
+      (globalThis as any).fetch = mock(async (url: string) => (new URL(String(url)).port === "49999" ? reply() : ALIVE));
+      expect(await getTerminalEndpoint(oneDaemon(THIS_MACHINE))).toEqual(THIS_MACHINE);
+      expect(session.get("cast_term_endpoint")).toBe(JSON.stringify(THIS_MACHINE));
+    });
+  }
+});
+
 describe("why a probe missed", () => {
   test("a timed-out probe means the daemon is slow, not that the browser blocked it", async () => {
     // The daemon posted its endpoint through the relay, so it is alive; the
@@ -214,7 +254,7 @@ describe("a pane on a cloud host this laptop manages", () => {
           : { ok: true, json: async () => ({ port: opts.forwardTo }) };
       }
       if (port === opts.hostPort) throw new TypeError("Failed to fetch");
-      return { ok: true, json: async () => ({ tmux: true, sessions: [] }) };
+      return ALIVE;
     });
     return calls;
   }

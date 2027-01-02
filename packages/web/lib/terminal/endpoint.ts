@@ -160,24 +160,35 @@ export function termWsUrl(ep: TerminalEndpoint): string | null {
   return loopbackWsUrl(ep, "/term/ws");
 }
 
-/** Probe an endpoint: does a daemon with this token answer on loopback? */
-export async function probeEndpoint(
-  ep: TerminalEndpoint,
-  timeoutMs: number = PROBE_TIMEOUT_MS,
-): Promise<TerminalSessionInfo[] | null> {
+/** Does a daemon with this token answer on loopback? Files, folder listings and
+ *  notifications share this discovery with the terminal, so it asks a route
+ *  that never waits on tmux: a tmux listing takes many seconds on a loaded
+ *  machine whose daemon answers everything else in milliseconds.
+ *
+ *  Only the daemon's own words count, because another local server may have
+ *  taken a port we remember. The daemon checks the token before it looks at
+ *  the route, so the 404 body of one that predates /term/alive proves the
+ *  same thing. */
+async function daemonAnswers(ep: TerminalEndpoint, timeoutMs: number = PROBE_TIMEOUT_MS): Promise<boolean> {
   lastProbeMiss = null;
-  const { sessions, miss } = await fetchSessions(ep, timeoutMs);
-  lastProbeMiss = miss;
-  return sessions;
+  try {
+    const res = await fetch(`${termHttpBase(ep)}/term/alive`, {
+      headers: { Authorization: `Bearer ${ep.token}` },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res.ok || res.status === 404) {
+      const body = (await res.json()) as { service?: unknown; error?: unknown } | null;
+      if (res.ok ? body?.service === "codecast" : body?.error === "not found") return true;
+    }
+    lastProbeMiss = "rejected";
+  } catch (e) {
+    lastProbeMiss = isTimeoutError(e) ? "timeout" : "rejected";
+  }
+  return false;
 }
 
-/** The daemon's terminal sessions, read without touching the probe state the
- *  panel's unreachable message comes from. Null when it does not answer. */
-export async function readTerminalSessions(ep: TerminalEndpoint, timeoutMs: number): Promise<TerminalSessionInfo[] | null> {
-  return (await fetchSessions(ep, timeoutMs)).sessions;
-}
-
-async function fetchSessions(ep: TerminalEndpoint, timeoutMs: number): Promise<{ sessions: TerminalSessionInfo[] | null; miss: ProbeMiss | null }> {
+/** The daemon's terminal sessions. Null when it cannot list them in time. */
+export async function readTerminalSessions(ep: TerminalEndpoint, timeoutMs: number = PROBE_RETRY_TIMEOUT_MS): Promise<TerminalSessionInfo[] | null> {
   const deadline = Date.now() + timeoutMs;
   try {
     while (Date.now() < deadline) {
@@ -192,26 +203,23 @@ async function fetchSessions(ep: TerminalEndpoint, timeoutMs: number): Promise<{
           continue;
         }
       }
-      if (!res.ok) return { sessions: null, miss: "rejected" };
+      if (!res.ok) return null;
       const body = (await res.json()) as { sessions?: TerminalSessionInfo[]; tmux?: boolean };
-      if (!body.tmux) return { sessions: null, miss: "rejected" };
-      return { sessions: body.sessions ?? [], miss: null };
+      return body.tmux ? (body.sessions ?? []) : null;
     }
-    return { sessions: null, miss: "timeout" };
-  } catch (e) {
-    return { sessions: null, miss: isTimeoutError(e) ? "timeout" : "rejected" };
-  }
+  } catch {}
+  return null;
 }
 
 /** Probe, and give a daemon that timed out one slower second chance. */
-async function probeWithPatience(ep: TerminalEndpoint): Promise<TerminalSessionInfo[] | null> {
-  const first = await probeEndpoint(ep);
-  if (first !== null || lastProbeMiss !== "timeout") return first;
-  const second = await probeEndpoint(ep, PROBE_RETRY_TIMEOUT_MS);
-  // A second timeout is still a timeout: the caller reports the daemon as
-  // slow, not the browser as blocking.
-  if (second === null) lastProbeMiss = "timeout";
-  return second;
+async function probeWithPatience(ep: TerminalEndpoint): Promise<boolean> {
+  if (await daemonAnswers(ep)) return true;
+  if (lastProbeMiss !== "timeout") return false;
+  if (await daemonAnswers(ep, PROBE_RETRY_TIMEOUT_MS)) return true;
+  // The first timeout showed something is listening: the caller reports the
+  // daemon as slow, not the browser as blocking.
+  lastProbeMiss = "timeout";
+  return false;
 }
 
 function requestEndpoints(convex: ConvexReactClient, deviceId?: string) {
@@ -273,7 +281,7 @@ async function discover(convex: ConvexReactClient, deviceId?: string): Promise<T
           tmux: parsed.tmux,
         };
         // First endpoint that actually answers on loopback wins.
-        if (isUsableEndpoint(ep) && (await probeWithPatience(ep)) !== null) {
+        if (isUsableEndpoint(ep) && (await probeWithPatience(ep))) {
           lastFailure = "none";
           return ep;
         }
@@ -325,7 +333,7 @@ const forwardedByDevice = new Map<string, TerminalEndpoint>();
  */
 async function hostForwardedEndpoint(convex: ConvexReactClient, deviceId: string): Promise<TerminalEndpoint | null> {
   const known = forwardedByDevice.get(deviceId);
-  if (known && (await probeEndpoint(known)) !== null) return known;
+  if (known && (await daemonAnswers(known))) return known;
   forwardedByDevice.delete(deviceId);
   // Most machines elsewhere are not this laptop's hosts; their relay must not
   // wait on a discovery round, so the registry answers first.
@@ -349,7 +357,7 @@ async function forwardFromReply(convex: ConvexReactClient, deviceId: string): Pr
   const port = await forwardHostPort(convex, deviceId, reply.port);
   if (!isValidPort(port)) return null;
   const ep: TerminalEndpoint = { ...reply, port };
-  if ((await probeWithPatience(ep)) === null) return null;
+  if (!(await probeWithPatience(ep))) return null;
   forwardedByDevice.set(deviceId, ep);
   return ep;
 }
@@ -408,7 +416,7 @@ async function directTerminalEndpoint(
     //                  the discovery budget proving a machine isn't itself
     // Probing the wrong machine's cached endpoint and returning it would be
     // the most misleading possible outcome, so the id check comes first.
-    if (cached && (await probeWithPatience(cached)) !== null) {
+    if (cached && (await probeWithPatience(cached))) {
       if (!want || cached.deviceId === want) {
         lastFailure = "none";
         return cached;

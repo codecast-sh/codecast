@@ -26,7 +26,7 @@ const cache = (deviceId = localDevice.device_id) => sessionStorage.setItem("cast
 const reply = (_input: any, init: any) => {
   const authorization = new Headers(init?.headers).get("Authorization")!;
   requests.push(authorization);
-  return Response.json(authorization === "Bearer local-fixture" ? { tmux: true, sessions: [] } : {}, { status: authorization === "Bearer local-fixture" ? 200 : 401 });
+  return Response.json(authorization === "Bearer local-fixture" ? { service: "codecast" } : {}, { status: authorization === "Bearer local-fixture" ? 200 : 401 });
 };
 beforeEach(async () => {
   await act(() => seedAccounts());

@@ -218,6 +218,17 @@ describe("handleTerminalHttp", () => {
 
       const unknown = await fetch(`${base}/term/x`, { headers: authed });
       expect(unknown.status).toBe(404);
+      expect(await unknown.json()).toEqual({ error: "not found" });
+
+      // The web reads that 404 as "alive, but older", so a wrong token must be
+      // refused before the route is looked at.
+      for (const route of ["alive", "x"]) {
+        const wrong = await fetch(`${base}/term/${route}`, { headers: { ...authed, Authorization: "Bearer wrong" } });
+        expect(wrong.status).toBe(403);
+      }
+      const alive = await fetch(`${base}/term/alive`, { headers: authed });
+      expect(alive.status).toBe(200);
+      expect(await alive.json()).toEqual({ service: "codecast" });
     });
   }, 30_000);
 

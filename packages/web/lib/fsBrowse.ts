@@ -49,7 +49,7 @@ const loopbackDevices = new Set<string>();
 let endpointMissAt = 0;
 
 // The request itself is the probe: a cached endpoint is used as is, and only a
-// failed request pays for discovery. Revalidating first cost a /term/sessions
+// failed request pays for discovery. Revalidating first cost a probe
 // round trip per listing (a second or more on a busy daemon), long enough that
 // the picker settled on its fallback row before the folders arrived.
 async function findEndpoint(convex: ConvexReactClient, force: boolean): Promise<TerminalEndpoint | null> {
