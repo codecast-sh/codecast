@@ -19,10 +19,10 @@ const leaves: Array<() => void> = [];
 afterEach(() => { for (const leave of leaves.splice(0)) leave(); });
 beforeEach(() => useInboxStore.setState((s: any) => ({ agentTasks: {}, pending: {}, syncLogFloorEpoch: s.syncLogFloorEpoch + 1 })));
 
-it("rounds the cursor down to ten minutes, two minutes behind the newest touch", () => {
+it("rounds the cursor down to a minute, two minutes behind the newest touch", () => {
   expect(cursorAfter([row(1)])).toBe(0);
-  expect(cursorAfter([row(1, "scheduled", T + 3 * MIN), row(2, "scheduled", T - MIN)])).toBe(T);
-  expect(cursorAfter([row(1, "scheduled", T + MIN)])).toBe(T - 10 * MIN);
+  expect(cursorAfter([row(1, "scheduled", T + 3 * MIN), row(2, "scheduled", T - MIN)])).toBe(T + MIN);
+  expect(cursorAfter([row(1, "scheduled", T + 3 * MIN - 1)])).toBe(T);
 });
 
 it("reads the roster once however many surfaces ask, and checks the armed rows it lacks", async () => {
