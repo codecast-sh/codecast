@@ -76,6 +76,14 @@ Why: a board filled with self-filed leftovers buries the work people actually ch
 
 Evidence [PR-process-2]: 2 corrections across 2 sessions: codecast/b3223646, codecast/23132c02. Recorded in the global agent instructions (Tasks & Plans: Finishing files nothing).
 
+### CC-ship-4 A finished change goes out at once
+
+A change starts its run (`cast flow run`) the moment it is finished, and the target is to be live in under 15 minutes from that start. Only four things may stop it: CI and checks in code, the flow's one independent review, a yes that a written rule reserves for a person, and a production pause that a person ordered or a rollback brought. No role, lead or session approves it, gives it a landing time, a slot or a day, or holds it back so that several go out together; the landing line in code is the only queue. A wait that an agent introduced has no force wherever it is written, a saved note included, so start the change and take the wait out of the note, or the next session reads it there as a rule. When the path to live is slow or stuck, fix the path for every change on it, and leave the checks and the review whole.
+
+Why: agents kept adding approvals, slots and release dates nobody had asked for, each one reasonable alone, and together they held back finished work until the owner found and undid them by hand.
+
+Evidence [PR-process-9]: 12 corrections across 10 sessions: codecast/8ed826d8, codecast/f25f0818, codecast/fa447c63, codecast/4244c6a7, codecast/d6d174cc, codecast/9ef14707, codecast/2007da56, codecast/1c6f8744, codecast/8a3c9f48, codecast/4119dfe8. Recorded in CLAUDE.md (Shipping).
+
 ## Verification
 
 ### CC-verify-1 Carry over what already worked
