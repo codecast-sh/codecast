@@ -600,3 +600,23 @@ test("one saved account on the Mac and another login on the Server: the row is t
   await f.typeProject("/repo");
   expect(f.optionTexts("Runs on")).toEqual(["The machine's login", "work (not on Server)"]);
 });
+
+test("one machine that lacks the choice is named; two or more are a number, and the names are on the note's hover", async () => {
+  const names = (n: number) => Array.from({ length: n }, (_, i) => `Worker ${i + 1}`);
+  for (const [n, says] of [[0, null], [1, "not on Worker 1"], [2, "not on 2 machines"], [20, "not on 20 machines"]] as const) {
+    const machines = [MACHINES[0]!, ...names(n).map((label, i) => ({ ...MACHINES[1]!, device_id: `w${i}`, label }))];
+    const accounts = { devices: [ACCOUNTS.devices[0]!, ...names(n).map((label, i) => ({ ...ACCOUNTS.devices[1]!, device_id: `w${i}`, label }))] };
+    const f = await mount({}, { machines, accounts });
+    await f.typeProject("/repo");
+    // in the list, which has no hover: an account, and a profile
+    expect(f.optionTexts("Runs on")).toContain(says ? `home (${says})` : "home");
+    expect(f.optionTexts("Runs on")).toContain(says ? `Kimi coding (${says})` : "Kimi coding");
+    // beside the box
+    await f.pickRunsOn("account:home");
+    const note = [...f.host.querySelectorAll("span[title]")].find((e) => e.textContent?.startsWith("not on "));
+    expect(note?.textContent ?? null).toBe(says);
+    if (n === 1) expect(note!.getAttribute("title")).toBe("The run is refused there");
+    if (n > 1) expect(note!.getAttribute("title")).toBe(`${names(n).join(", ")}\nThe run is refused there`);
+    expect(f.select("Runs on")!.title).toBe(says ? `home (${says})` : "home");
+  }
+});

@@ -93,6 +93,7 @@ export const commonZhCN: Record<string, string> = {
   "Codex profiles": "Codex 配置",
   "The run is refused there": "该机器会拒绝这次运行",
   "not on {machines}": "不在 {machines} 上",
+  "not on {count} machines": "不在 {count} 台机器上",
   "no machine has it now": "目前没有机器有它",
   "{pin} comes off": "{pin} 将被取消",
   "read-only: claude only": "只读：仅限 claude",
