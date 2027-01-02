@@ -7,10 +7,7 @@ import * as linearApi from "../linearApi";
 import { repositoryOwner } from "./gitRefs";
 import { installationCoversRepo, installationForRepo, installationOwner, installationRoutingRepoTo, routingTeamForInstallation } from "../githubApp";
 import { connectionForWork } from "../oauthConnectors";
-import { decryptConnectionSecret } from "../tokenConnectors";
-import { connectionPlace } from "./sealedPlaces";
-import { siteKey, siteOfId } from "./issueProviders/jiraMapping";
-import { parseStoredEndpoint } from "./issueEndpoint";
+import { siteOfId } from "./issueProviders/jiraMapping";
 import { parseWorkspaceKey, workspaceGrantsAccess, workspaceKey } from "./accessKeys";
 
 /** The fields of a source row these checks read. */
@@ -69,14 +66,14 @@ export async function delegatedToSourceApp(ctx: any, source: SourceKeys, delegat
 /**
  * A Jira project's id carries its site. A connection reaches it only when the site it is for is that one: a team that holds
  * a connection to its own site must not claim a project of another, and so shut out the workspace that is connected to it.
+ * The connection keeps its site key in the clear in `config.site` (set by the server when it is stored, never by a client),
+ * because this runs in a mutation and a secret cannot be opened there: with the key service a stored value is opened by a fetch.
+ * A connection without the key reaches nothing.
  */
 async function jiraConnectionReaches(ctx: any, teamId: Id<"teams"> | undefined, userId: Id<"users">, externalId: string): Promise<boolean> {
   const row = await connectionForWork(ctx, "jira", { team_id: teamId, user_id: userId });
-  if (!row?.endpoint_enc) return false;
-  const plain = await decryptConnectionSecret(row.endpoint_enc, connectionPlace("jira", row, "endpoint_enc"));
-  const base = plain ? parseStoredEndpoint(plain)?.base_url : undefined;
-  const site = siteKey(base);
-  return !!site && siteOfId(externalId) === site;
+  const site = row?.config?.site;
+  return typeof site === "string" && site !== "" && siteOfId(externalId) === site;
 }
 
 /** The workspace of the connection a push with no source goes through (`connectionFor` in issueSync.ts picks it the same way), or null when none serves it. */

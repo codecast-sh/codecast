@@ -988,7 +988,9 @@ and the real address of the site is not known from the connection, so a task on 
 
 A team can add a source only for the site its own connection is for (`connectionReaches`): the id says which site it is, and
 a team that holds a connection to its own site must not claim a project of another and so shut out the team that is connected
-to it.
+to it. The check runs in a mutation, where a sealed value cannot be opened (with the key service that takes a fetch), so the
+connection keeps the site key in the clear in `config.site`, written by the server when it is stored and refused from a client
+(`parseTokenConfig` lists only the form's keys). A connection without it reaches nothing.
 
 **One site, two teams.** Two teams may sync different projects of one site, and an issue can be moved from the project of one
 to the project of the other. Then both teams hold the same issue id. Everything that finds a Jira task or comment by its id

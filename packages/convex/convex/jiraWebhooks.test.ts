@@ -11,6 +11,7 @@ import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { connectionDec, connectionEnc } from "./credentials.testkit";
 import { serializeEndpoint } from "./lib/issueEndpoint";
+import { siteKey } from "./lib/issueProviders/jiraMapping";
 import { jiraWebhook } from "./lib/jiraHttp";
 import { jiraAdapter } from "./lib/issueProviders/jira";
 import { BASE, CONN, EMAIL, sid, SECRETS, TOKEN, adf, alive, fakeJira, issue, type JiraCall } from "./lib/issueProviders/jira.testkit";
@@ -51,7 +52,7 @@ async function world(sourceOver: Record<string, any> = {}) {
       access_token_enc: await connectionEnc(TOKEN, KEY),
       endpoint_enc: await connectionEnc(serializeEndpoint(CONN.endpoint!), KEY),
       endpoint_has: { base_url: true, headers: true },
-      config: { email: EMAIL },
+      config: { email: EMAIL, site: siteKey(CONN.endpoint!.base_url) },
       granted_scopes: [],
       created_at: NOW,
       updated_at: NOW,

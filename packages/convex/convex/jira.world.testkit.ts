@@ -27,7 +27,7 @@ export async function world() {
     await ctx.db.insert("app_installations", {
       provider: "jira", team_id: team, connected_by: user, access_token_enc: await connectionEnc(TOKEN, KEY),
       endpoint_enc: await connectionEnc(serializeEndpoint({ ...CONN.endpoint!, base_url: base }), KEY),
-      endpoint_has: { base_url: true, headers: true }, config: { email: EMAIL }, granted_scopes: [], created_at: NOW, updated_at: NOW,
+      endpoint_has: { base_url: true, headers: true }, config: { email: EMAIL, site: siteKey(base) }, granted_scopes: [], created_at: NOW, updated_at: NOW,
     });
     const source = await ctx.db.insert("issue_sync_sources", {
       provider: "jira", kind: "jira_project", external_id: scopedId(siteKey(base), project), external_key: "ENG", name, project_id: proj, user_id: user,

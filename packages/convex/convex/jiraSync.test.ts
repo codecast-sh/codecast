@@ -9,7 +9,7 @@ import { internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { connectionEnc } from "./credentials.testkit";
 import { serializeEndpoint } from "./lib/issueEndpoint";
-import { normalizeJiraComment, normalizeJiraIssue } from "./lib/issueProviders/jiraMapping";
+import { normalizeJiraComment, normalizeJiraIssue, siteKey } from "./lib/issueProviders/jiraMapping";
 import { BASE, CONN, EMAIL, SECRETS, sid, TOKEN, adf, alive, fakeJira, issue, transition, type JiraCall } from "./lib/issueProviders/jira.testkit";
 import { settle, tracked } from "./jira.settle.testkit";
 
@@ -39,7 +39,7 @@ async function world() {
       provider: "jira", team_id: team, connected_by: user,
       access_token_enc: await connectionEnc(TOKEN, KEY),
       endpoint_enc: await connectionEnc(serializeEndpoint(CONN.endpoint!), KEY),
-      endpoint_has: { base_url: true, headers: true }, config: { email: EMAIL }, granted_scopes: [], created_at: NOW, updated_at: NOW,
+      endpoint_has: { base_url: true, headers: true }, config: { email: EMAIL, site: siteKey(CONN.endpoint!.base_url) }, granted_scopes: [], created_at: NOW, updated_at: NOW,
     } as any);
     const source = await ctx.db.insert("issue_sync_sources", {
       provider: "jira", kind: "jira_project", external_id: sid("10000"), external_key: "ENG", name: "ENG",

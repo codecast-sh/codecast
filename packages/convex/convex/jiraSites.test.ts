@@ -7,7 +7,7 @@ import { internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { connectionEnc } from "./credentials.testkit";
 import { serializeEndpoint } from "./lib/issueEndpoint";
-import { normalizeJiraComment, normalizeJiraIssue } from "./lib/issueProviders/jiraMapping";
+import { normalizeJiraComment, normalizeJiraIssue, siteKey } from "./lib/issueProviders/jiraMapping";
 import { jiraAdapter } from "./lib/issueProviders/jira";
 import { CONN as CONNECTED, EMAIL, TOKEN, adf, alive, fakeJira, issue, sid, type JiraCall } from "./lib/issueProviders/jira.testkit";
 import { settle, tracked } from "./jira.settle.testkit";
@@ -41,7 +41,7 @@ async function world() {
     await ctx.db.insert("app_installations", {
       provider: "jira", team_id: teamId, connected_by: user, access_token_enc: await connectionEnc(TOKEN, KEY),
       endpoint_enc: await connectionEnc(serializeEndpoint({ ...CONNECTED.endpoint!, base_url: `https://${site}` }), KEY),
-      endpoint_has: { base_url: true, headers: true }, config: { email: EMAIL }, granted_scopes: [], created_at: NOW, updated_at: NOW,
+      endpoint_has: { base_url: true, headers: true }, config: { email: EMAIL, site: siteKey(`https://${site}`) }, granted_scopes: [], created_at: NOW, updated_at: NOW,
     });
     const source = await ctx.db.insert("issue_sync_sources", {
       provider: "jira", kind: "jira_project", external_id: sid("10000", site), external_key: "ENG", name, project_id: project, user_id: user,

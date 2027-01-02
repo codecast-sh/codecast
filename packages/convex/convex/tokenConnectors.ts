@@ -44,6 +44,7 @@ import { outboundUrlRefusal, type OutboundGuardOptions } from "./lib/outboundUrl
 import { ISSUE_ADAPTERS } from "./lib/issueProviders";
 import { validateKaneoKey } from "./lib/issueProviders/kaneoApi";
 import { validateJira } from "./lib/issueProviders/jiraApi";
+import { siteKey } from "./lib/issueProviders/jiraMapping";
 
 export type { FetchLike };
 
@@ -444,7 +445,9 @@ async function connect(ctx: ActionCtx, args: ConnectArgs): Promise<{ ok: boolean
       access_token_enc: await encryptConnectionSecret(ctx, token.token, connectionPlace(provider, holder, "access_token_enc")),
       endpoint_enc: endpoint.enc,
       endpoint_has: endpoint.has,
-      config: parsed.config,
+      // A Jira connection's site in the clear, set here and never by the client (parseTokenConfig refuses a key the form does not list):
+      // adding a project checks it in a mutation, where the endpoint cannot be opened (lib/issueSyncAccess jiraConnectionReaches).
+      config: args.provider === "jira" ? { ...parsed.config, site: siteKey(endpoint.endpoint?.base_url) } : parsed.config,
       account_label: account.label,
       account_id: account.account_id,
     });

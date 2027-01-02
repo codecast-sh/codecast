@@ -70,7 +70,7 @@ describe("a description Jira holds that would not come back whole", () => {
       await ctx.db.insert("app_installations", {
         provider: "jira", team_id: team, connected_by: user, access_token_enc: await connectionEnc(TOKEN, KEY),
         endpoint_enc: await connectionEnc(serializeEndpoint({ ...CONN.endpoint!, base_url: ACME }), KEY),
-        endpoint_has: { base_url: true, headers: true }, config: { email: EMAIL }, granted_scopes: [], created_at: NOW, updated_at: NOW,
+        endpoint_has: { base_url: true, headers: true }, config: { email: EMAIL, site: siteKey(ACME) }, granted_scopes: [], created_at: NOW, updated_at: NOW,
       });
       const source = await ctx.db.insert("issue_sync_sources", {
         provider: "jira", kind: "jira_project", external_id: scopedId(siteKey(ACME), "10000"), external_key: "ENG", name: "alpha", project_id: project, user_id: user,
