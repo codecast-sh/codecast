@@ -146,8 +146,9 @@ cannot start more, then gets SIGTERM and after 2 seconds SIGKILL. The
 conversation gets a line with the number of programs, their memory and the name
 of the largest.
 
-It never ends the agent or what the agent runs under, a tmux server, or
-Codex's shared server with what runs there. It ends nothing, and says so once,
+It never ends the agent or what the agent runs under. Other sessions can live in
+a tmux server the agent started and in Codex's shared server, so it ends neither
+of them nor anything that runs in them, a loop included. It ends nothing, and says so once,
 when it cannot tell which program is the agent, when the agent itself holds more
 than half of the session's memory, and when no branch uses a tenth of the limit.
 

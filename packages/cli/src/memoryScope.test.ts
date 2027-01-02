@@ -251,6 +251,38 @@ linux("a limit further up, a scope without one, and a session whose agent left s
   } finally { warned.mockRestore(); }
 });
 
+linux("a loop that keeps failing at the thread limit costs the daemon no further reads", () => fakeScope(async (put, watch) => {
+  const watches = () => readdirSync("/proc/self/fdinfo").reduce((sum, fd) => {
+    try { return sum + (readFileSync("/proc/self/fdinfo/" + fd, "utf8").match(/^inotify wd/gm)?.length ?? 0); } catch { return sum; }
+  }, 0);
+  const warned = spyOn(console, "warn").mockImplementation(() => {});
+  const before = watches();
+  try {
+    const finish = watch({ tasks: 900 });
+    const both = watches();
+    put("pids.events", "max 1");
+    await pollUntil(() => warned.mock.calls.length > 0, "the line in the log");
+    await pollUntil(() => watches() < both, "the thread counter to be let go");
+    expect(watches()).toBeGreaterThan(before); // the scope's end is still watched
+    for (let i = 2; i < 12; i++) { put("pids.events", "max " + i); await Bun.sleep(5); }
+    await finish();
+    expect(warned.mock.calls.length).toBe(1);
+  } finally { warned.mockRestore(); }
+}, true));
+
+linux("a session whose agent cannot be told hears why nothing is ended", () => fakeScope(async (put, watch, heard) => {
+  let high = 1;
+  const rise = setInterval(() => put("memory.events", `high ${high++}`), 100);
+  const warned = spyOn(console, "warn").mockImplementation(() => {});
+  put("memory.pressure", pressure(80));
+  const finish = watch({ soft: 64 * MiB, patience: { first: 500, again: 500 } });
+  try {
+    await pollUntil(() => heard.length > 0, "the explanation", { ms: 10_000 });
+    await finish();
+    expect(heard).toEqual([["This session stays above its soft memory limit. Codecast cannot tell which of its programs is the agent, so it ends none of them.", undefined]]);
+  } finally { clearInterval(rise); warned.mockRestore(); }
+}, true), 20_000);
+
 linux("a soft limit is reported once it costs time, and never for file cache alone", async () => {
   await fakeScope(async (put, watch, heard) => {
     put("memory.events", "high 5000\noom_kill 0");

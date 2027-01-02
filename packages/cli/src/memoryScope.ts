@@ -229,6 +229,8 @@ export function observe(dir: string, unit: string, limits: Limits, report: Memor
   let last: string | undefined;
   let pending = Promise.resolve();
   const watchers: fs.FSWatcher[] = [];
+  let threadsTold = false;
+  let threadWatcher: fs.FSWatcher | undefined;
   let poll: ReturnType<typeof setInterval> | undefined;
   let finished: Promise<string | undefined> | undefined;
   async function identify(confirmed: boolean, parentOom = false) {
@@ -250,35 +252,35 @@ export function observe(dir: string, unit: string, limits: Limits, report: Memor
     report(last, agentIn(dir));
   }
   // Nothing died, so this is never a failed session, only a line for an agent that works on. Once per scope.
-  function tellOnce(message: string, agentAlive: boolean | undefined = agentIn(dir)) {
+  // Finding the agent reads arguments, which can wait for a slowed process, so it is not done on the event loop.
+  function tellOnce(message: string, agentAlive: () => Promise<boolean | undefined> = async () => (await import("./scopeBranches.js")).agentThere(dir)) {
     if (told.has(message)) return;
     told.add(message);
-    if (agentAlive === false) warn(message); else report(message, agentAlive);
+    telling = telling.then(async () => {
+      const alive = await agentAlive();
+      if (alive === false) warn(message); else report(message, alive);
+    }).catch((error) => warn(String(error)));
   }
   // The soft limit slows a loop and does not stop it, and a slowed agent can hardly stop it either.
   async function relieve(soft: number) {
-    const { chooseBranch, describeEnded, endBranch, scopeBranches, scopeMembers } = await import("./scopeBranches.js");
+    const { agentThere, chooseBranch, describeEnded, endBranch, scopeMembers } = await import("./scopeBranches.js");
     const choice = chooseBranch(await scopeMembers(dir), soft);
     if ("end" in choice) {
       const ended = await endBranch(choice.end, dir);
-      if (ended.length) report(describeEnded(ended) + ", because this session stayed above its soft memory limit.", !!scopeBranches(await scopeMembers(dir)));
+      if (ended.length) report(describeEnded(ended) + ", because this session stayed above its soft memory limit.", await agentThere(dir));
     } else if (choice.spare === "no agent") {
-      tellOnce("This session stays above its soft memory limit. Codecast cannot tell which of its programs is the agent, so it ends none of them.", undefined);
+      tellOnce("This session stays above its soft memory limit. Codecast cannot tell which of its programs is the agent, so it ends none of them.", async () => undefined);
     } else {
-      tellOnce("This session stays above its soft memory limit. " + (choice.spare === "agent" ? "The agent itself holds most of the memory" : "No single program in it uses much") + ", so Codecast ends nothing.", true);
+      tellOnce("This session stays above its soft memory limit. " + (choice.spare === "agent" ? "The agent itself holds most of the memory" : "No single program in it uses much") + ", so Codecast ends nothing.", async () => true);
     }
   }
   function checkSoft(soft: number, over: number) {
     const now = Date.now();
     const back = slowed(readKernelFile(dir + "/memory.pressure"));
     if (over > high) roseAt = now;
-    if (back && over > high && !told.has("slowed")) {
-      told.add("slowed");
-      // Reading arguments can wait for a slowed process, so not on the event loop.
-      telling = import("./scopeBranches.js").then(async ({ scopeBranches, scopeMembers }) => {
-        tellOnce("This session is above its soft memory limit of " + describe(soft) + ", so Linux is slowing it down. If that goes on for " +
-          patience.first / 1000 + " seconds, Codecast ends the programs in it that use the most memory.", !!scopeBranches(await scopeMembers(dir)));
-      }).catch((error) => warn(String(error)));
+    if (back && over > high) {
+      tellOnce("This session is above its soft memory limit of " + describe(soft) + ", so Linux is slowing it down. If that goes on for " +
+        patience.first / 1000 + " seconds, Codecast ends the programs in it that use the most memory.");
     }
     if (!back || now - roseAt > stillRising || now - lookedAt > blindGap) { heldSince = undefined; wait = patience.first; }
     lookedAt = now;
@@ -294,8 +296,11 @@ export function observe(dir: string, unit: string, limits: Limits, report: Memor
   function inspect() {
     const counters = limits.limit || limits.soft ? readKernelFile(events) : "";
     // Before Linux 6.11 the counter also rose for a limit further up, which this scope's peak stays below.
-    if (limits.tasks && counter("max", readKernelFile(dir + "/pids.events")) && Number(readKernelFile(dir + "/pids.peak") || limits.tasks) >= limits.tasks) {
+    if (limits.tasks && !threadsTold && counter("max", readKernelFile(dir + "/pids.events")) && Number(readKernelFile(dir + "/pids.peak") || limits.tasks) >= limits.tasks) {
       tellOnce("This session reached its limit of " + limits.tasks + " threads. New programs in it fail with \"cannot fork\" until others in it end.");
+      // A loop that goes on trying raises the counter with every failed start, and there is nothing more to say.
+      threadsTold = true;
+      threadWatcher?.close();
     }
     const over = counter("high", counters);
     if (limits.soft) checkSoft(limits.soft, over);
@@ -312,7 +317,8 @@ export function observe(dir: string, unit: string, limits: Limits, report: Memor
   async function close() {
     stopWatching();
     clearInterval(poll);
-    await Promise.all([pending, telling, relief]);
+    await Promise.all([pending, relief]);
+    await telling;
     observed.delete(unit);
     if (!limits.limit) return;
     // The last process can disappear together with its cgroup before the
@@ -344,6 +350,7 @@ export function observe(dir: string, unit: string, limits: Limits, report: Memor
     for (const file of files) {
       const watcher = fs.watch(file, { persistent: false }, inspect);
       watchers.push(watcher);
+      if (file.endsWith("/pids.events")) threadWatcher = watcher;
       watcher.on("error", fallback);
     }
   } catch { fallback(); } // inotify instances can be exhausted by builds

@@ -7,8 +7,8 @@ import { parseProcess, readKernelFile } from "./memoryScope.js";
 import { isClaudeCommand, killProcessTree, type ProcRow } from "./processTable.js";
 import { isTmuxServerProcess } from "./tmuxServerProcess.js";
 
-/** One process of a scope. `born` is its start in clock ticks since boot, and `memory` what ending it gives back, in bytes. */
-export type Member = ProcRow & { born: number; name: string; client: string | null; memory: number; stopped?: boolean };
+/** One process of a scope. `born` is its start in clock ticks since boot, and `memory` what ending it gives back, in bytes. `tmuxServer` is the server whose pane it was started in, read only where the scope holds a server. */
+export type Member = ProcRow & { born: number; name: string; client: string | null; memory: number; stopped?: boolean; tmuxServer?: number };
 export type Branch = { members: Member[]; memory: number };
 export type Choice = { end: Branch } | { spare: "no agent" | "agent" | "small" };
 
@@ -30,8 +30,15 @@ export async function scopeMembers(dir: string, proc = "/proc"): Promise<Member[
       startedAt: new Date(p.born * 10).toISOString(), capturedAtMs: Infinity,
     };
   }));
-  return rows.filter((row) => row !== null).sort((a, b) => a.born - b.born);
+  const members = rows.filter((row) => row !== null).sort((a, b) => a.born - b.born);
+  if (members.some(isTmuxServerProcess)) await Promise.all(members.map(async (m) => {
+    const tmux = (await read(`${proc}/${m.pid}/environ`)).split("\0").find((v) => v.startsWith("TMUX="));
+    m.tmuxServer = Number(tmux?.split(",").at(-2)) || undefined;
+  }));
+  return members;
 }
+
+export const agentThere = async (dir: string) => (await scopeMembers(dir)).some((m) => m.client);
 
 const sum = (members: Iterable<Member>) => [...members].reduce((total, m) => total + m.memory, 0);
 
@@ -41,9 +48,9 @@ const sum = (members: Iterable<Member>) => [...members].reduce((total, m) => tot
  * all below it. Programs one command left behind share its process group and
  * are one branch with it. Null when no agent can be told.
  *
- * A tmux server is in no branch, since other sessions' panes can live in it,
- * but each program in it is. Codex's shared server runs other sessions' work,
- * so it and everything under it stay out.
+ * Other sessions' panes can live in a tmux server the agent started, and Codex's
+ * shared server runs other sessions' work. So neither is in a branch, nor is
+ * anything under them or started in a pane there that has lost its parent.
  */
 export function scopeBranches(members: Member[]): { agent: Set<Member>; branches: Branch[] } | null {
   const byPid = new Map(members.map((m) => [m.pid, m]));
@@ -70,10 +77,9 @@ export function scopeBranches(members: Member[]): { agent: Set<Member>; branches
   const agentGroups = new Set([...agent].map((m) => m.pgid));
   const byRoot = new Map<Member, Member[]>();
   for (const m of members) {
-    if (agent.has(m) || isTmuxServerProcess(m)) continue;
     const line = [m, ...above(m)];
-    if (line.some((p) => isSharedCodexServer(p.command))) continue;
-    const end = line.findIndex((p) => agent.has(p) || isTmuxServerProcess(p));
+    if (agent.has(m) || byPid.has(m.tmuxServer ?? 0) || line.some((p) => isTmuxServerProcess(p) || isSharedCodexServer(p.command))) continue;
+    const end = line.findIndex((p) => agent.has(p));
     const root = line[(end < 0 ? line.length : end) - 1]!;
     byRoot.set(root, [...(byRoot.get(root) ?? []), m]);
   }
@@ -105,7 +111,7 @@ export function stillThere(m: Member, dir: string, proc = "/proc"): boolean {
 const holdMs = 5_000;
 
 /** Ends a whole branch and returns what was ended. It is stopped from its root down first, so a loop in it cannot start more meanwhile. */
-export async function endBranch(branch: Branch, dir: string, graceMs?: number): Promise<Member[]> {
+export async function endBranch(branch: Branch, dir: string, graceMs?: number, look = scopeMembers): Promise<Member[]> {
   const signal = (m: Member | undefined, name: NodeJS.Signals) => {
     if (m && stillThere(m, dir)) try { process.kill(m.pid, name); } catch {}
   };
@@ -116,7 +122,7 @@ export async function endBranch(branch: Branch, dir: string, graceMs?: number): 
   const hold = async (fresh: Member[]) => {
     for (let still = false, until = Date.now() + holdMs; ; ) {
       for (const m of fresh) { held.set(m.pid, m); signal(m, "SIGSTOP"); }
-      const now = await scopeMembers(dir);
+      const now = await look(dir);
       const ours = (scopeBranches(now)?.branches ?? []).filter((b) => b.members.some(same)).flatMap((b) => b.members);
       fresh = ours.filter((m) => !same(m));
       if ((still && !fresh.length) || Date.now() > until) return;
@@ -128,13 +134,13 @@ export async function endBranch(branch: Branch, dir: string, graceMs?: number): 
   const asked = [...held.values()];
   await killProcessTree(asked, graceMs, {
     // Read once, for what ignored SIGTERM. Such a loop went on starting programs, so stop it again before it is killed.
-    readTable: async () => { await hold(asked); return scopeMembers(dir); },
+    readTable: async () => { await hold(asked); return look(dir); },
     sendSignal: (pid, name) => {
       signal(held.get(pid), name);
       if (name === "SIGTERM") signal(held.get(pid), "SIGCONT"); // a stopped program takes it only once it goes on
     },
   });
-  await killProcessTree([...held.values()].filter((m) => !asked.includes(m)), 0, { readTable: () => scopeMembers(dir), sendSignal: (pid, name) => signal(held.get(pid), name) });
+  await killProcessTree([...held.values()].filter((m) => !asked.includes(m)), 0, { readTable: () => look(dir), sendSignal: (pid, name) => signal(held.get(pid), name) });
   return [...held.values()];
 }
 
