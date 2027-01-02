@@ -230,18 +230,21 @@ inherit this.
   base64url encoded at every byte offset (a Basic auth header carries
   `user:pass`), and percent-encoded (a URL's userinfo). The same matcher reads
   every file a wip snapshot push would upload, and holds the push back while
-  one holds a known value. A file goes in whole and in the pieces a command
-  prints of it: each dotenv or INI value, each YAML value that is one token
-  or sits under a credential name (`token: …`), each .netrc password, each
-  JSON string, each one-token line. The one line left out is a relative path
-  of ordinary lowercase words (`services/backend`, `isPlainPath`), and only in
-  a file whose other lines name no credential; the file as a whole still
-  matches. So a passphrase or a `user/password` pair written with slashes, on
-  a line of its own in a file that never says what it is, is not matched by
-  itself: store it as a key or a login. A multi-line key goes in those pieces
-  too. A key, a file or a piece longer than `SECRET_REDACTION_MAX` (8192)
-  goes in as consecutive 64-character chunks, so printed whole it is redacted
-  chunk by chunk. A key needs at least `SECRET_REDACTION_MIN` (6) characters,
+  one holds a known value. A file goes in whole, up to `SECRET_REDACTION_MAX`
+  (8192) characters, and its secrets go in by themselves
+  (`shared/contracts/filePieces.ts`). People store documents as files too, so a
+  part of one counts only when something says it is a credential: a credential's
+  name on it (dotenv, INI, YAML, JSON, a quoted value in code), a credential's
+  label above it (`Recovery codes:`), a key block or a .netrc entry around it, a
+  url's `user:password@`, or its own shape (a generated token, a card number, a
+  recovery phrase). A file of three lines or fewer is taken to be the
+  credential. Prose, code, paths, setting names and record ids stay readable. So
+  a passphrase of ordinary words in a longer file that never says what it is, is
+  not matched by itself: store it as a key or a login. Every line of a
+  multi-line key goes in. A bare address (an IP, a host, an email) is no secret,
+  except as a login's password. A key or a piece longer than 8192 goes in as
+  consecutive 64-character chunks, so printed whole it is redacted chunk by
+  chunk. A key needs at least `SECRET_REDACTION_MIN` (6) characters,
   the matcher's floor for a Vault value; `validatePayload` refuses a shorter
   one. A sign-in
   goes in as its session cookies and its localStorage tokens (each long value,

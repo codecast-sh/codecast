@@ -250,7 +250,7 @@ describe("env and redaction", () => {
     expect(got).toEqual([`${line1}\n${line2}`, line1, line2]);
   });
 
-  test("a large YAML file secret is redacted in its key: value pieces and in chunks of the whole", () => {
+  test("a large YAML file secret is redacted in its key: value pieces, its plain lines left readable", () => {
     const token = b64(1200, 4);
     const keyData = b64(6000, 5);
     const kubeconfig = [
@@ -272,9 +272,8 @@ describe("env and redaction", () => {
     expect(kubeconfig.length).toBeGreaterThan(8192);
     const got = redactionValuesOf("file", { content: kubeconfig });
     for (const v of [token, keyData, "hunter2x"]) expect(got).toContain(v);
-    // The whole file, printed by cat, is covered piece by piece.
-    expect(got).toContain(kubeconfig.slice(0, 64));
-    expect(got).toContain(kubeconfig.slice(-64));
+    // Printed whole, its secrets are covered and its plain lines are not.
+    expect(got.some((v) => v.includes("apiVersion") || v.includes("username"))).toBe(false);
     // Short plain words and urls stay readable.
     for (const v of ["Config", "prod", "admin", "v1", "https://10.0.0.1:6443"]) expect(got).not.toContain(v);
   });
@@ -335,64 +334,19 @@ describe("env and redaction", () => {
     expect(got.some((v) => v === "-----BEGIN PRIVATE KEY-----" || v.startsWith("https://") || v === "service_account")).toBe(false);
   });
 
-  describe("a relative path of ordinary words in a file", () => {
-    const list = (...lines: string[]) => redactionValuesOf("file", { content: ["docs/guides/welcome.md", ...lines].join("\n") });
-
-    test("is not matched on its own, while the file whole and its other lines are", () => {
-      const paths = ["services/backend", "packages/web/src/index.ts", "docs/release-notes/winter_update.md"];
-      const other = "Zk39aQpL0r8sTuV2xW";
-      const content = [...paths, other].join("\n");
-      expect(redactionValuesOf("file", { content: `${content}\n` })).toEqual([content, other]);
-      // A file that is one path is still matched: it is the whole value.
-      expect(redactionValuesOf("file", { content: "services/backend\n" })).toEqual(["services/backend"]);
-    });
-
-    test.each([
-      ["base64 with slashes", "q8Z/mW9xL4vT7nB1/kPzR+a="],
-      ["an AWS-shaped secret key", "wJalr/UtnFEMIK7MDENG/bPxRfiCYzzINVENTED1"],
-      ["a lowercase key with slashes", "qzxkvw/mrtplkjh/bnvcxz"],
-      ["a lowercase key in short groups", "abcd/efgh/ijkl/mnop"],
-      ["a hex hash", "9f86d081884c7d659a2feaa0c55ad015"],
-      ["a key under a folder", "backups/sk-invented-a1b2c3d4"],
-      ["a hyphenated passphrase", "correct-horse-battery-staple"],
-      ["a hyphenated passphrase under a folder", "wallets/correct-horse-battery-staple"],
-      ["a url with a password", "postgres/ana:winterland@db/backend"],
-      ["a host and a token", "example.com/reset/bluewinterhorse"],
-      ["a path that names a credential", "passwords/bluewinterhorse"],
-      ["a path with a digit", "services/backend2"],
-      ["a path with a capital", "services/Backend"],
-      ["an absolute path", "/services/backend"],
-    ])("%s stays matched", (_, line) => {
-      expect(list(line)).toContain(line);
-    });
-
-    test("a spaced passphrase stays matched as part of the file", () => {
-      const content = "docs/guides/welcome.md\ncorrect horse battery staple";
-      expect(redactionValuesOf("file", { content })).toContain(content);
-    });
-
-    test("a value under a name or in JSON stays matched", () => {
-      const v = "winter/orange/horse";
-      for (const content of [`FOLDER=${v}\nB=c`, `API_TOKEN=${v}\nB=c`, `folder: ${v}\nb: c`, JSON.stringify({ folder: v }), JSON.stringify([v, "b"]), JSON.stringify({ note: `a\n${v}\nb` })]) {
-        expect(redactionValuesOf("file", { content })).toContain(v);
-      }
-    });
-
-    test("every line stays matched in a file that names a credential elsewhere", () => {
-      const v = "winter/orange/horse";
-      for (const label of ["Password:", "# recovery codes", "PIN", "Backup codes:", "API_TOKEN=abc123def456", "machine api.example.com", "wallet passphrase", "-----BEGIN PRIVATE KEY-----"]) {
-        expect(redactionValuesOf("file", { content: `${label}\n\n${v}\ndocs/guides/welcome.md\n` })).toContain(v);
-      }
-    });
-
-    test("a key, a login and a sign-in are unchanged", () => {
-      const v = "winter/orange/horse";
-      expect(redactionValuesOf("key", { value: v })).toEqual([v]);
-      expect(redactionValuesOf("key", { value: `docs/guides/welcome.md\n${v}` })).toContain(v);
-      expect(redactionValuesOf("login", { username: "ana", password: v })).toEqual([v]);
-      const cookies = [{ name: "sid", value: v, domain: ".acme.dev", path: "/", secure: true, httpOnly: true }];
-      expect(redactionValuesOf("signin", { cookies } as any)).toEqual([v]);
-    });
+  test("a key, a login and a sign-in are kept whatever they look like, unless they are only an address", () => {
+    const v = "winter/orange/horse";
+    const cookies = (value: string) => ({ cookies: [{ name: "sid", value, domain: ".acme.dev", path: "/", secure: true, httpOnly: true }] }) as any;
+    expect(redactionValuesOf("key", { value: v })).toEqual([v]);
+    expect(redactionValuesOf("key", { value: `docs/guides/welcome.md\n${v}` })).toContain(v);
+    expect(redactionValuesOf("login", { username: "ana", password: v })).toEqual([v]);
+    expect(redactionValuesOf("signin", cookies(v))).toEqual([v]);
+    for (const at of ["203.0.113.7", "ubuntu@203.0.113.7", "ip-10-0-0-12.ec2.internal", "ana@example.com", "db.example.com:5432"]) {
+      expect(redactionValuesOf("key", { value: at })).toEqual([]);
+      expect(redactionValuesOf("file", { content: `${at}\n` })).toEqual([]);
+      expect(redactionValuesOf("signin", cookies(at))).toEqual([]);
+      expect(redactionValuesOf("login", { username: "ana", password: at })).toEqual([at]);
+    }
   });
 
   test("a dotenv-shaped card file redacts its number, never its holder's name, address or a note", () => {

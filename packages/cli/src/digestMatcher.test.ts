@@ -95,7 +95,7 @@ describe("a text comes out as it did when the values were here", () => {
     const pem = ["-----BEGIN PRIVATE KEY-----", ...Array.from({ length: 12 }, (_, i) => Buffer.from(`made up key line ${i} ${"z".repeat(26)}`).toString("base64")), "-----END PRIVATE KEY-----"].join("\n");
     const values: KnownValue[] = [
       { name: "db", value: "postgres://app:p%40ss-W0rd77@db.example.com/x" },
-      ...redactionValuesOf("file", { filename: "k.json", content: JSON.stringify({ private_key: pem, client: "made-up-client-000111" }) }).map((value) => ({ name: "sa", value })),
+      ...redactionValuesOf("file", { filename: "k.json", content: JSON.stringify({ private_key: pem, client_secret: "made-up-client-000111" }) }).map((value) => ({ name: "sa", value })),
       ...redactionValuesOf("key", { value: "q8".repeat(6000) }).map((value) => ({ name: "huge", value })),
     ];
     const own = [{ name: "MY_TOKEN", value: "zq7Kp2Lm9Xw4" }, { name: "SAME", value: "made-up-client-000111" }];

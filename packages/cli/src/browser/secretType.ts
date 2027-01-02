@@ -41,6 +41,7 @@
 
 import {
   SECRET_REDACTION_MIN,
+  isAddress,
   redactionValuesOf,
   type LoginPayload,
   type SecretKind,
@@ -184,7 +185,8 @@ export async function valueFor(s: ReadSecret, field: SecretTypeField, otp = fres
   }
   const value = field === "value" ? p.value : p.password;
   if (!value) throw new SecretTypeRefusal(`${s.name} has no ${field}`);
-  if (value.length < SECRET_REDACTION_MIN || !redactionValuesOf(s.kind, s.payload).includes(value)) {
+  // An address is no secret, so nothing has to hide it (isAddress).
+  if (value.length < SECRET_REDACTION_MIN || !(isAddress(value) || redactionValuesOf(s.kind, s.payload).includes(value))) {
     throw new SecretTypeRefusal(`${s.name}'s ${field} is too short to redact from transcripts, so it is not typed`, `Store one of at least ${SECRET_REDACTION_MIN} characters`);
   }
   return value;
