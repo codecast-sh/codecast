@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { recordDeployMarker } from "./deploys";
 import { publish, recordLiveRead } from "./deployTargets";
 import { liveReaderUrlRefusal } from "./lib/liveReaderUrl";
-import { NOW, REPO, TARGETS, TEAM, TOKEN, ctxFor, published, pushMain, seed, sha, viewOf, takeNow } from "./deployTargets.testkit";
+import { NOW, REPO, TARGETS, TEAM, TOKEN, WS, ctxFor, published, pushMain, seed, sha, viewOf, takeNow } from "./deployTargets.testkit";
 
 // A target's json live reader (docs/architecture/deploys.md DP11): what it reads is what runs now. Synthetic data only.
 beforeEach(takeNow);
@@ -26,6 +27,24 @@ describe("recording what a json live reader reads (recordLiveRead)", () => {
     expect(await now()).toEqual(["dp-2", sha(1), 1]);
     expect(await read(2)).toBe("dp-3");
     expect(await now()).toEqual(["dp-3", sha(2), 0]);
+  });
+
+  test("while a deploy is still rolling, a machine that answers with the release before it records nothing and puts no commit back", async () => {
+    const { t, ctx } = await published();
+    const cli = t.deploy_targets.find((r) => r.name === "cli");
+    await pushMain(t, ctx, [{ n: 1, files: ["cli/a.ts"] }, { n: 2, files: ["cli/b.ts"] }], NOW - 600_000);
+    const live = (n: number, at: number) => recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "cli", sha: sha(n), repository: REPO, source: "codecast", at });
+    await live(1, NOW - 500_000);
+    await live(2, NOW - 7_000);
+    const read = (n: number) => (recordLiveRead as any)._handler(ctx, { target_id: cli._id, sha: sha(n) });
+    const now = async () => { const [v] = await viewOf(ctx, "cli"); return [v.live.short_id, v.live.sha, v.queue.commits]; };
+    await read(2);
+    expect(await read(1)).toBeNull();
+    expect(await now()).toEqual(["dp-2", sha(2), 0]);
+    // Still named once the rollout is long over: somebody put the earlier release back.
+    t.deploys[1].live_at = NOW - 360_000;
+    expect(await read(1)).toBe("dp-3");
+    expect(await now()).toEqual(["dp-3", sha(1), 1]);
   });
 });
 
