@@ -1521,6 +1521,7 @@ import type * as triggerFeed from "../triggerFeed.js";
 import type * as uploadsSchema from "../uploadsSchema.js";
 import type * as usageCalibration from "../usageCalibration.js";
 import type * as usageDays from "../usageDays.js";
+import type * as usageHistory from "../usageHistory.js";
 import type * as userMessagesFilter from "../userMessagesFilter.js";
 import type * as userSends from "../userSends.js";
 import type * as users from "../users.js";
@@ -3065,6 +3066,7 @@ declare const fullApi: ApiFromModules<{
   uploadsSchema: typeof uploadsSchema;
   usageCalibration: typeof usageCalibration;
   usageDays: typeof usageDays;
+  usageHistory: typeof usageHistory;
   userMessagesFilter: typeof userMessagesFilter;
   userSends: typeof userSends;
   users: typeof users;

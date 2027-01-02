@@ -88,6 +88,11 @@ crons.interval(
   {}
 );
 
+// Every account's meters as their machines last read them, when they moved: the history behind the accounts view's
+// graph and runway (usageHistory.ts). Keeps 14 days.
+crons.interval("sample account meters", { minutes: 15 }, internal.usageHistory.sample, {});
+crons.interval("prune account meters", { hours: 6 }, internal.usageHistory.prune, {});
+
 // Fit the tokens-per-percent rate against the slot that just closed. Runs on
 // the slot boundary, because a run that straddles two slots has no closed one
 // to read (usageCalibration.ts).

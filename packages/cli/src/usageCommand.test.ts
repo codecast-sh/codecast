@@ -7,6 +7,7 @@ import {
   loadLocalUsageProfiles,
   renderUsageReport,
   USAGE_WARN_PERCENT,
+  withRunways,
   withServerPoolMeters,
 } from "./usageCommand";
 import { parseUsageResponse } from "./ccAccounts";
@@ -700,5 +701,27 @@ describe("the saved profiles a usage report reads", () => {
       if (was === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = was;
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("the runway under each provider's accounts", () => {
+  const week = (percent: number, hours: number) => ({ fetched_at: now, weekly: { percent, resets_at: now + hours * H } });
+  const account = (label: string, usage: any, state: any = "usable") => ({ key: label, label, state, usage });
+  const rows = buildAccountUsage([{ name: "work", email: "w@x.com", active: true, usage: week(60, 100) }], now);
+  const pace = { week: 4, session: 0, since: now - 24 * H };
+
+  test("says when they run out, when a reset helps, and how to add one", () => {
+    const got = withRunways(rows, [{ provider: "claude", accounts: [account("w@x.com", week(60, 100)), account("k@x.com", week(0, 100), "reserved")], pace, line: [] }], now);
+    expect(got[0]!.pool_runway).toMatchObject({ state: "short", accounts: 1, with_room: 1 });
+    expect(got[0]!.pool_runway).not.toHaveProperty("line");
+    expect(renderAccountUsage(got, now, c)).toContain("Runway: 1 of 1 account with room; at the last day's pace they run out in 10h, and the next reset that helps is in 4d. Add an account: Settings > Claude Accounts");
+  });
+
+  test("with room to spare it asks for nothing, and without the server the rows stand alone", () => {
+    const got = withRunways(rows, [{ provider: "claude", accounts: [account("w@x.com", week(10, 20))], pace: { ...pace, week: 0.1 }, line: [] }], now);
+    expect(renderAccountUsage(got, now, c)).toContain("resets keep up for the next 7 days");
+    expect(renderAccountUsage(got, now, c)).not.toContain("Add an account");
+    expect(withRunways(rows, [], now)).toEqual(rows);
+    expect(renderAccountUsage(rows, now, c)).not.toContain("Runway");
   });
 });
