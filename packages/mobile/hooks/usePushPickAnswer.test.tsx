@@ -3,7 +3,7 @@
 // what reaches the session is what answerDecision writes.
 import { beforeAll, beforeEach, expect, mock, test } from 'bun:test';
 import React from 'react';
-import { decisionPushAnswer } from '@codecast/shared/contracts';
+import { decisionPushAnswer } from '@codecast/shared/contracts/decisionPush';
 
 (globalThis as Record<string, unknown>).__DEV__ = false;
 const notices: string[] = [];

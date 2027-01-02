@@ -5,7 +5,7 @@
 // Run: bun test --isolate hooks/useOpenSessionAfterTalk.test.tsx
 import { afterEach, beforeAll, beforeEach, expect, mock, test } from 'bun:test';
 import React from 'react';
-import { decisionPushAnswer } from '@codecast/shared/contracts';
+import { decisionPushAnswer } from '@codecast/shared/contracts/decisionPush';
 import { holdPushPick } from '@/lib/pushPick';
 import { noteSessionScreen } from '@/lib/sessionScreens';
 

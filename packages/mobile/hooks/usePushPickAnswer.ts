@@ -5,7 +5,7 @@
 // (drop words typed in the card's box, send a Revise with no note) is left for
 // the person to finish on the card.
 import { useEffect, useSyncExternalStore } from 'react';
-import { pushAnswersCard } from '@codecast/shared/contracts';
+import { pushAnswersCard } from '@codecast/shared/contracts/decisionPush';
 import { useInboxStore, type SessionDecisionItem } from '@codecast/web/store/inboxStore';
 import { takesReviseNote, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { decisionDraftKey } from '@codecast/web/lib/decisionQueue';
