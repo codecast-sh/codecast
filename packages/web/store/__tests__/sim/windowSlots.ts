@@ -168,6 +168,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/orgLens.ts:OPEN_GOAL": CONSTANT,
   "store/syncActivity.ts:_lastApplyMono": "window",
   "store/syncActivity.ts:_applySeq": "window",
+  "store/syncActivity.ts:_lastRangePassStartMono": "window",
   "store/syncTransaction.ts:depth": "transient",
   "store/syncTransaction.ts:deferred": "transient",
   "store/syncTransaction.ts:deferredFanOut": "transient",
@@ -525,11 +526,11 @@ const SEAMS: Record<string, () => SlotSeam> = {
   // No seam of its own: the module's getters plus its existing test setter.
   "store/syncActivity.ts": () => {
     const m = load<typeof import("../../syncActivity")>("../../syncActivity");
-    type Slots = { _lastApplyMono: number; _applySeq: number };
+    type Slots = { _lastApplyMono: number; _applySeq: number; _lastRangePassStartMono: number };
     return {
-      fresh: (): Slots => ({ _lastApplyMono: Number.NEGATIVE_INFINITY, _applySeq: 0 }),
-      get: (): Slots => ({ _lastApplyMono: m.lastSyncApplyMono(), _applySeq: m.syncApplySeq() }),
-      set: (s: object) => m.__setSyncActivityForTests((s as Slots)._lastApplyMono, (s as Slots)._applySeq),
+      fresh: (): Slots => ({ _lastApplyMono: Number.NEGATIVE_INFINITY, _applySeq: 0, _lastRangePassStartMono: Number.NEGATIVE_INFINITY }),
+      get: (): Slots => ({ _lastApplyMono: m.lastSyncApplyMono(), _applySeq: m.syncApplySeq(), _lastRangePassStartMono: m.lastRangePassStartMono() }),
+      set: (s: object) => m.__setSyncActivityForTests((s as Slots)._lastApplyMono, (s as Slots)._applySeq, (s as Slots)._lastRangePassStartMono),
     };
   },
   "hooks/useBootstrapCollection.ts": () =>

@@ -36,7 +36,7 @@ import {
   type PlaceInboxState,
   type SessionsProjectionSlot,
 } from "./inboxStore";
-import { lastSyncApplyMono, monotonicNow, syncInflightCount } from "./syncActivity";
+import { lastRangePassStartMono, lastSyncApplyMono, monotonicNow, syncInflightCount } from "./syncActivity";
 import type { CodecastEventName, CodecastEventProps } from "@codecast/shared/analytics";
 
 // Simulation tracing is a bun only switch. The browser has no `process`, and
@@ -64,6 +64,11 @@ export const INBOX_PROBE_MIN_INTERVAL_MS = 300_000;
  *  server change and re-stamps — so the gate only needs to outlast the pair
  *  of pushes (base row and overlay) one server change produces. */
 export const INBOX_COMPARE_QUIESCENT_MS = 5_000;
+/** A person whose agents never stop writing has no quiet moment: sync-log
+ *  passes run back to back and a row lands every few seconds, all day. Once
+ *  per this interval the comparer looks anyway, and a difference seen then
+ *  counts only after a whole sync-log pass that began once it was seen. */
+export const INBOX_BUSY_COMPARE_INTERVAL_MS = 60_000;
 /** Heal budget: this many heals per fixed window, then the latch. */
 export const INBOX_HEAL_BUDGET = 3;
 export const INBOX_HEAL_WINDOW_MS = 600_000;
@@ -144,13 +149,16 @@ export type InboxCompareContext = {
   crawlMetaKey: string | null;
   lastApplyMono: number;
   inflight: number;
+  /** Evaluate although the appliers are not quiet. The caller then owes the
+   *  result a completed sync-log pass before it calls a difference drift. */
+  whileBusy?: boolean;
   /** Which stamp slot to evaluate. Only "mine" is covered (C4). */
   scopeKey?: string;
 };
 
-function anyCrawlLoading(progress: InboxCompareState["syncProgress"]): boolean {
-  for (const ns in progress) if (progress[ns]?.loading) return true;
-  return false;
+/** No row landed just now and nothing in flight will land more. */
+function appliersQuiet(ctx: Pick<InboxCompareContext, "nowMono" | "lastApplyMono" | "inflight">): boolean {
+  return ctx.inflight === 0 && ctx.nowMono - ctx.lastApplyMono >= INBOX_COMPARE_QUIESCENT_MS;
 }
 
 // ── The pure compare (C6) ───────────────────────────────────────────────────
@@ -177,8 +185,9 @@ export function evaluateInboxCompare(state: InboxCompareState, ctx: InboxCompare
   // Gate 3: payload age on the receipt clock.
   const payload_age_ms = Math.max(0, ctx.nowMono - slot.receivedAtMono);
   if (payload_age_ms > INBOX_COMPARE_MAX_PAYLOAD_AGE_MS) return { kind: "skip", reason: "stale_payload", payload_age_ms };
-  // Gate 4: applier quiescence.
-  if (ctx.inflight > 0 || ctx.nowMono - ctx.lastApplyMono < INBOX_COMPARE_QUIESCENT_MS || anyCrawlLoading(state.syncProgress)) {
+  // Gate 4: applier quiescence. Only the sessions crawl counts as loading: a
+  // docs or tasks crawl runs for minutes and brings no inbox row.
+  if (state.syncProgress.sessions?.loading || !(ctx.whileBusy || appliersQuiet(ctx))) {
     return { kind: "skip", reason: "not_quiescent", payload_age_ms };
   }
   // Gate 5: the replica can honestly claim the set only after the
@@ -345,8 +354,11 @@ export function createInboxDigestComparer(io: InboxDigestComparerIO): InboxDiges
   // Persistence rule (C6): a diff counts only when the SAME id, in the same
   // category, persists across two consecutive compares at DISTINCT payload
   // epochs. Two unrelated transient diffs at consecutive payloads (a row
-  // crossing a time boundary at each) are not drift.
-  let pendingDiff: { epoch: number; diff: InboxDriftDiff } | null = null;
+  // crossing a time boundary at each) are not drift. `seenAt` is when the diff
+  // was first seen: a busy look confirms it only after a sync-log pass that
+  // began later.
+  let pendingDiff: { epoch: number; diff: InboxDriftDiff; seenAt: number } | null = null;
+  let lastBusyLookAt = Number.NEGATIVE_INFINITY;
   // Heal budget (C7): fixed window, then the latch until reload.
   let healWindowStart = 0;
   let healsInWindow = 0;
@@ -472,13 +484,15 @@ export function createInboxDigestComparer(io: InboxDigestComparerIO): InboxDiges
       if (key !== "mine") counters.skips.scope_uncovered++;
     }
     const meId = state.currentUser?._id?.toString?.() ?? null;
+    const activity = { nowMono: tMono, lastApplyMono: lastSyncApplyMono(), inflight: syncInflightCount() };
+    const quiet = appliersQuiet(activity);
     const outcome = evaluateInboxCompare(state, {
+      ...activity,
       now: t,
-      nowMono: tMono,
       crawlMetaKey: io.crawlMetaKeyFor(meId),
-      lastApplyMono: lastSyncApplyMono(),
-      inflight: syncInflightCount(),
+      whileBusy: !quiet && tMono - lastBusyLookAt >= INBOX_BUSY_COMPARE_INTERVAL_MS,
     });
+    if (!quiet && (outcome.kind === "clean" || outcome.kind === "diff")) lastBusyLookAt = tMono;
     switch (outcome.kind) {
       case "disabled":
         counters.disabled++;
@@ -504,13 +518,18 @@ export function createInboxDigestComparer(io: InboxDigestComparerIO): InboxDiges
           // A later payload epoch: what persisted from the previous diff is
           // drift; anything that cleared in between was transient.
           const persisted = intersectDriftDiff(pendingDiff.diff, outcome.diff);
-          pendingDiff = { epoch: outcome.epoch, diff: outcome.diff };
-          if (!isDriftDiffEmpty(persisted)) {
+          if (isDriftDiffEmpty(persisted)) {
+            pendingDiff = { epoch: outcome.epoch, diff: outcome.diff, seenAt: tMono };
+          } else if (quiet || lastRangePassStartMono() > pendingDiff.seenAt) {
             pendingDiff = null;
             onConfirmedDrift({ ...outcome, diff: persisted }, t);
+          } else {
+            // Busy, and no whole pass has run since: these rows may only be
+            // late. Keep the ones still wrong and look again.
+            pendingDiff = { ...pendingDiff, diff: persisted };
           }
         } else if (pendingDiff === null) {
-          pendingDiff = { epoch: outcome.epoch, diff: outcome.diff };
+          pendingDiff = { epoch: outcome.epoch, diff: outcome.diff, seenAt: tMono };
         }
         break;
     }

@@ -723,12 +723,17 @@ export function createCatchUpRunner(
       return;
     }
     running = true;
-    // The digest compare's quiescence gate: a range replay is in flight.
+    // The digest compare reads both: a range replay is in flight, and when the
+    // last one to finish began.
     const release = beginSyncInflight("range");
+    let completed = false;
     catchUp(convex)
+      .then(() => {
+        completed = true;
+      })
       .catch(opts.onError ?? ((e) => console.warn("[syncLog] catch-up failed", e)))
       .finally(() => {
-        release();
+        release(completed);
         running = false;
         opts.onSettled?.();
         if (rerun) {
