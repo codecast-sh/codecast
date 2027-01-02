@@ -5,7 +5,7 @@
 import type { ReactNode } from "react";
 import type { useInboxStore } from "../store/inboxStore";
 import type { Report } from "./harness";
-import { freezeCoarseClocks, frozenTicks } from "./clocks";
+import { freezeCoarseClocks, frozenTicks, holdTimeouts } from "./clocks";
 
 export const PRIORITIES_WORKLOADS = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus", "priorities-pick"] as const;
 export type PrioritiesWorkload = (typeof PRIORITIES_WORKLOADS)[number];
@@ -34,16 +34,11 @@ export type Lent = {
 
 // A workload may answer some queries by function name (the /priorities
 // workloads answer priorities.list and priorities.history); every other query
-// stays unanswered. pushAnswer changes an answer and wakes its listeners, the
-// way a server push reaches useQuery.
+// stays unanswered.
 // The harness never settles auth, so feeders gated on useServerAuthSettled hold
 // at skip; a workload that measures its page's own feeders (/priorities) sets
 // confirmAuth before mounting, and the server confirms the caller on the next tick.
 export const server = { answers: new Map<string, unknown>(), listeners: new Map<string, Set<() => void>>(), confirmAuth: false };
-function pushAnswer(name: string, value: unknown) {
-  server.answers.set(name, value);
-  for (const l of server.listeners.get(name) ?? []) l();
-}
 
 // A /priorities view control pressed while the inbox is on screen (Modern):
 // the write lands in clientState.ui.priorities_view, which no part of the
@@ -67,7 +62,7 @@ export async function setupInboxPrioritiesPref({ act, useInboxStore, measure, se
 // linked sessions in the store beside 2,000 unrelated ones), ten days of
 // typing. The real page (PrioritiesPage) mounts with its own feeders: the
 // server confirms the caller, and priorities.list and priorities.history
-// answer with these rows, so a push reaches the store through the feeder
+// answer with these rows, so a new list reaches the store through the feeder
 // (useSyncPriorities) as in production. The coarse clocks are frozen so a run
 // counts only what its action caused; priorities-clock fires them by hand.
 const PRI_TEAMS = ["team_pa", "team_pb", "team_pc"];
@@ -145,6 +140,10 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
   const { w, act, useInboxStore, measure, settle, until, convId, ME } = h;
   const PRI_SPACES = spacesOf(ME);
   freezeCoarseClocks(w);
+  const { LIST_EVERY_MS } = await import("../hooks/usePriorityFeeds");
+  const listDue = holdTimeouts(w, LIST_EVERY_MS);
+  /** The server's list changed and the page's next read of it comes due. */
+  const readList = (rows: typeof world.rows) => { server.answers.set("priorities:list", list(rows)); listDue(); };
   server.confirmAuth = true;
   h.skipShadowScan();
   const { default: PrioritiesPage } = await import("../components/priorities/PrioritiesPage");
@@ -258,14 +257,14 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
       };
     }
     case "priorities-push": {
-      // priorities.list pushes a snapshot in which one row's title changed.
+      // The page's next read of priorities.list holds a snapshot in which one row's title changed.
       const target = world.rows[40];
       return {
         run: () => measure(async () => {
           n++;
           // The old title kept as its start, so the helping-on strip (rank, then title) keeps its order.
           const title = `${target.title}, renamed by the server ${n}`;
-          await act(async () => { pushAnswer("priorities:list", list(world.rows.map((r) => (r === target ? { ...r, title } : r)))); });
+          await act(async () => { readList(world.rows.map((r) => (r === target ? { ...r, title } : r))); });
           await until(() => host.querySelector(`li[data-priority="${target.short_id}"] [data-priority-title]`)?.textContent === title, "the new title");
           await settle();
         }),
@@ -373,7 +372,7 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
       return {
         run: () => measure(async () => {
           n++;
-          await act(async () => { pushAnswer("priorities:list", list(world.rows.map((r) => (r === target ? { ...r, sessions: [{ ...r.sessions[0], unseen: realNow + n * 1000 } as any] } : r)))); });
+          await act(async () => { readList(world.rows.map((r) => (r === target ? { ...r, sessions: [{ ...r.sessions[0], unseen: realNow + n * 1000 } as any] } : r))); });
           await settle();
         }),
         reset: () => settle(),
