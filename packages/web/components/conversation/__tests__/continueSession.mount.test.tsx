@@ -76,7 +76,7 @@ test("a session that stopped while thinking offers Continue, and one still think
       root.render(<ConvexProviderWithAuth client={client} useAuth={useAuth}><MemoryRouter><ConversationView conversation={conversation as any} commits={[]} pullRequests={[]} backHref="/" hideHeader showMessageInput isOwner /></MemoryRouter></ConvexProviderWithAuth>);
     });
     await act(async () => { await new Promise((r) => setTimeout(r, 300)); });
-    return [...host.querySelectorAll("[data-cc-thread-state] button")].some((b: any) => b.textContent.trim() === "Continue");
+    return [...host.querySelectorAll("[data-cc-composer-meta] button")].some((b: any) => b.textContent.trim() === "Continue");
   };
   expect(await show({ agent_status: "stopped" })).toBe(true);
   const now = Date.now();

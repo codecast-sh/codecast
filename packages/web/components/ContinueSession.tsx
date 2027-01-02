@@ -1,6 +1,5 @@
 import React, { useSyncExternalStore } from "react";
-import { Button } from "./ui/button";
-import { Play } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { useT } from "../hooks/useI18n";
 import { agentStatusAt } from "../lib/liveness";
@@ -15,6 +14,7 @@ function canContinue(state: ReturnType<typeof useInboxStore.getState>, id: strin
   return (agentStatusAt(row, now) === "stopped" || !!row.settle_ask?.stalled) && sidebarStatusOf(state, row, now) === "blocked";
 }
 
+/** The next step after the composer's resting words: "Session idle → Continue". */
 export function ContinueSession({ id, send }: { id: string; send: (text: string) => void }) {
   const t = useT();
   const now = useCoarseNow(30_000);
@@ -22,14 +22,12 @@ export function ContinueSession({ id, send }: { id: string; send: (text: string)
   const visible = useInboxStore(s => canContinue(s, id, now));
   if (!visible) return null;
   return (
-    <div className="relative z-20 mx-auto conv-col px-2 sm:px-4 py-2 bg-sol-bg">
-      <Button size="lg" type="button" onClick={() => {
-        // The inline send writes its pending message synchronously, before React repaints.
-        if (canContinue(useInboxStore.getState(), id, Date.now())) send("continue");
-      }} className="min-h-11 w-full text-base">
-        <Play className="size-4" fill="currentColor" aria-hidden="true" />
-        {t("Continue")}
-      </Button>
-    </div>
+    <button type="button" data-cc-status-action onClick={() => {
+      // The inline send writes its pending message synchronously, before React repaints.
+      if (canContinue(useInboxStore.getState(), id, Date.now())) send("continue");
+    }} className="order-1 -my-1 flex shrink-0 items-center gap-1.5 rounded px-1.5 py-1 text-meta font-medium text-sol-text-secondary transition-colors hover:text-sol-cyan">
+      <ArrowRight className="size-3" aria-hidden="true" />
+      {t("Continue")}
+    </button>
   );
 }
