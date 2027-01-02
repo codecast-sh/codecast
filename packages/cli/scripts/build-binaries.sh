@@ -132,7 +132,7 @@ if [[ "$SIGNING" == "true" ]]; then
   echo ""
   echo "Signing macOS binaries..."
   for target in darwin-arm64 darwin-x64; do
-    codesign --force --sign "$CODECAST_SIGN_IDENTITY" --identifier sh.codecast.cli --timestamp "$OUTPUT_DIR/codecast-$target"
+    scripts/codesign.sh --force --sign "$CODECAST_SIGN_IDENTITY" --identifier sh.codecast.cli --timestamp "$OUTPUT_DIR/codecast-$target"
     echo "  signed codecast-$target"
   done
 fi

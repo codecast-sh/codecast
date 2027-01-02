@@ -188,8 +188,11 @@ export function codesignArgs(opts: { identity?: string; identifier: string; runt
   ];
 }
 
+/** Every signature of a release goes through it: it asks again while Apple's timestamp service is away. */
+export const CODESIGN = path.join(import.meta.dir, "codesign.sh");
+
 /** Sign the way the browser icon helper is signed, then prove the signature reads back. */
-export function signAndVerify(target: string, identifier: string, entitlements?: string, sign: (argv: string[]) => void = (argv) => run("/usr/bin/codesign", argv)) {
+export function signAndVerify(target: string, identifier: string, entitlements?: string, sign: (argv: string[]) => void = (argv) => run(CODESIGN, argv)) {
   sign(codesignArgs({ identity: signIdentity(), identifier, runtime: true, entitlements, target }));
   sign(["--verify", "--strict", target]);
 }
