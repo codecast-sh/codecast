@@ -806,23 +806,17 @@ export class SyncService {
   // Report the browser sign-in flow's outcome (start_login command). Confirmed
   // also makes the server kick off the auth-blocked revive; the returned count
   // is how many sessions it queued.
-  async completeLoginFlow(
-    status: "confirmed" | "rejected",
-    email?: string,
-    reason?: string,
-    // A sign-in that repaired one saved profile's own store (no keychain
-    // change, nothing to revive on the keychain), or the account an add saved.
-    profile?: string,
-    already?: boolean,
-  ): Promise<number> {
+  // `profile`: a sign-in that repaired one saved profile's own store (no keychain
+  // change, nothing to revive on the keychain), or the account an add saved.
+  // `started_at`: the attempt this ends; the server drops a superseded one's.
+  async completeLoginFlow(outcome: {
+    status: "confirmed" | "rejected"; started_at?: number; email?: string; reason?: string; profile?: string; already?: boolean;
+  }): Promise<number> {
     await this.throttle();
     const res = await this.mutate("accountSwitch:completeLoginFlow" as any, {
       api_token: this.apiToken,
       device_id: deviceId(),
-      status,
-      ...(email ? { email } : {}),
-      ...(reason ? { reason } : {}),
-      ...(profile ? { profile, ...(already ? { already } : {}) } : {}),
+      ...Object.fromEntries(Object.entries(outcome).filter(([, value]) => value)),
     });
     return res?.revived ?? 0;
   }
@@ -853,9 +847,9 @@ export class SyncService {
   // The login flow's sign-in URL (the code-paste one), so a person on another
   // device can open it and paste the code back (submitLoginCode).
   // `code`: what that page asks for, when the sign-in prints one (Codex).
-  async reportLoginFlowUrl(url: string, code?: string): Promise<void> {
+  async reportLoginFlowUrl(url: string, startedAt?: number, code?: string): Promise<void> {
     await this.throttle();
-    await this.mutate("accountSwitch:reportLoginFlowUrl" as any, { api_token: this.apiToken, device_id: deviceId(), url, ...(code ? { code } : {}) });
+    await this.mutate("accountSwitch:reportLoginFlowUrl" as any, { api_token: this.apiToken, device_id: deviceId(), url, ...(startedAt ? { started_at: startedAt } : {}), ...(code ? { code } : {}) });
   }
 
   // Report a setup-token mint's state (switch_account {mint}): pending with

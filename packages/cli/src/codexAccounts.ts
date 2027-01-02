@@ -58,7 +58,7 @@ function usageCachePath(): string {
   return path.join(defaultConfigDir(), "codex-usage-accounts.json");
 }
 
-function activeAuthPath(): string {
+export function activeAuthPath(): string {
   return path.join(codexHome(), "auth.json");
 }
 

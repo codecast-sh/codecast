@@ -210,7 +210,7 @@ import {
   absorbProfileStore,
   adoptProfileStoreCredential,
   profileStoreDir,
-  readProfileStoreCredentialsAsync,
+  readProfileStoreCredentialsAsync, readStoreCredentialsAsync,
   readProfileSecretCredentialsAsync,
   syncActiveProfileStore,
   readActiveOauthAsync,
@@ -238,7 +238,7 @@ export { MAX_RESUME_READINESS_POLL_MS, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeOrRepa
 import { parseAgentToolSetupArgs, runAgentToolSetup } from "./agentToolSetup.js";
 import { CursorTranscriptWatcher, cursorTranscriptSessionId, isCursorTranscriptPath, type CursorTranscriptEvent } from "./cursorTranscriptWatcher.js";
 import { isAppServerManagedCodexSessionHead } from "./codexWatcher.js";
-import { enrollSignedInAccount, NEW_ACCOUNT_STORE } from "./addAccount.js";
+import { clearNewClaudeLogins, enrollSignedInAccount, newClaudeLoginDir, type EnrolledAccount } from "./addAccount.js";
 import { newCodexLoginHome, waitForCodexLogin } from "./codexAddFlow.js";
 import { switchCodexAccount, activeCodexProfileName, autoSaveActiveCodexProfile, getCodexAccountsHeartbeatPayload, migrateLegacyCodexProfileNames, recordCodexLimits, refreshCodexUsageSnapshots, resolveCodexAccount } from "./codexAccounts.js";
 import { redeemCodexResetCredit } from "./codexResetCredit.js";
@@ -4898,18 +4898,29 @@ async function absorbProfileStores(): Promise<void> {
 const LOGIN_FLOW_TMUX = "cc-login-flow";
 const LOGIN_FLOW_TIMEOUT_MS = 5 * 60 * 1000;
 const LOGIN_FLOW_POLL_MS = 2000;
-let loginFlowActive = false;
-// Bumped by every launch; a watcher whose generation fell behind was
-// superseded by a forced relaunch and must exit silently — its pane is gone
-// (the relaunch killed it) and any outcome it reported would clobber the
-// fresh flow's pending stamp.
-let loginFlowGeneration = 0;
+// A watcher whose attempt was superseded by a relaunch must exit silently: its
+// pane is gone (the relaunch killed it), and the one under its name is the new
+// attempt's. Its reports carry `started_at`, which the server checks too.
+const loginFlow = new MintFlowControl();
 
 function loginUrlPath(): string {
   return path.join(CONFIG_DIR, "login-flow.url");
 }
 
-// Who the running sign-in is for, on disk, so a daemon that restarts while
+/** A running Claude sign-in. `add`: the store its new account lands in (newClaudeLoginDir). */
+type LoginAttempt = { started_at?: number; email?: string; profile?: string; add?: string };
+
+function superviseLoginFlow(gen: number, watching: Promise<void>, ended?: () => void): void {
+  void watching
+    .catch((err) => log(`[LOGIN-FLOW] watcher failed: ${err instanceof Error ? err.message : String(err)}`))
+    .finally(() => {
+      if (!loginFlow.current(gen)) return;
+      ended?.();
+      loginFlow.active = false;
+    });
+}
+
+// The running sign-in, on disk, so a daemon that restarts while
 // `claude auth login` waits (a restart, an auto-update) can adopt the pane.
 function loginFlowMetaPath(): string {
   return path.join(CONFIG_DIR, "login-flow.json");
@@ -4921,21 +4932,14 @@ function loginFlowMetaPath(): string {
  * pane is still there, so a watcher picks it up and reports the outcome.
  */
 async function submitLoginCode(code: string): Promise<string> {
-  if (!loginFlowActive) {
-    let meta: { email?: string; profile?: string; add?: "claude" } = {};
-    try {
-      await tmuxExec(["has-session", "-t", LOGIN_FLOW_TMUX], { timeout: 3000 });
-      meta = JSON.parse(fs.readFileSync(loginFlowMetaPath(), "utf-8"));
-    } catch {
-      throw new Error("This sign-in has ended. Start again.");
-    }
-    const gen = ++loginFlowGeneration;
-    loginFlowActive = true;
+  if (!loginFlow.active) await loginFlow.run(async () => {
+    const meta: LoginAttempt | null = await tmuxExec(["has-session", "-t", LOGIN_FLOW_TMUX], { timeout: 3000 })
+      .then(() => JSON.parse(fs.readFileSync(loginFlowMetaPath(), "utf-8")), () => null).catch(() => null);
+    const gen = meta && loginFlow.begin(meta.started_at, true);
+    if (!meta || gen === null) throw new Error("This sign-in has ended. Start again.");
     log(`[LOGIN-FLOW] adopted the running sign-in${meta.profile ? ` for profile "${meta.profile}"` : ""}`);
-    void watchLoginFlow(meta.email, gen, { profile: meta.profile, add: meta.add, openBrowser: false, adopted: true })
-      .catch((err) => log(`[LOGIN-FLOW] watcher failed: ${err instanceof Error ? err.message : String(err)}`))
-      .finally(() => { if (gen === loginFlowGeneration) loginFlowActive = false; });
-  }
+    superviseLoginFlow(gen, watchLoginFlow(meta, gen, false, true));
+  });
   await submitApprovalCode(args => tmuxExec(args, { timeout: 3000 }), LOGIN_FLOW_TMUX, code);
   return "login_code_submitted";
 }
@@ -4990,78 +4994,84 @@ async function runCloudAgentLogin({ argv, headlessArgv, missing, deviceCode }: C
 // `add`: sign in to an account this machine does not hold yet. It lands in a
 // store of its own and is saved beside the others (enrollSignedInAccount), so
 // the machine's login is untouched, as with a profile.
-async function startLoginFlow(email: string | undefined, force = false, profile?: string, openBrowser = true, add?: "claude"): Promise<string> {
-  // A second click while a flow is live joins it — the browser tab is already
-  // open, and a second `claude auth login` would fight it for the callback
-  // port. A FORCED relaunch (the banner's "reopen" action) supersedes it
-  // instead: bump the generation (silences the old watcher), kill its pane,
-  // start fresh.
-  if (loginFlowActive && !force) return "login_flow_already_running";
-  // A machine with no Claude login of its own takes the new account as that.
-  if (add && !credentialHealth(await readActiveCredentialAsync(), Date.now()).usable) add = undefined;
-  // A profile sign-in writes only into that profile's store. On a Claude Code
-  // that has been PROVED to ignore the store, that credential is deleted on the
-  // next beat, so opening a browser would spend a real sign-in on nothing. Say
-  // that instead of taking it. A verdict we never reached does not block, and
-  // short of a remembered yes the binary is asked fresh first: the person may
-  // have just updated, and after a restart the disk may still hold a negative.
-  const store = add ? NEW_ACCOUNT_STORE : profile;
-  if (store) {
-    const proved = secureStorageSupport?.supported === true && secureStorageSupport.bin === (await launchClaudePath());
-    // A short wait: the command queue waits on this, and a probe that runs
-    // out of time is an unknown, which lets the sign-in go ahead.
-    const verdict = proved ? "supported" : await checkSecureStorageSupport({ fresh: true, timeoutMs: 10_000 });
-    if (verdict === "unsupported") {
-      throw new Error(
-        "This machine's Claude Code ignores per-account credential stores, so a sign-in here would be discarded — " +
-        "update Claude Code, or run `claude auth login` in a terminal to change the machine's own login",
-      );
+async function startLoginFlow(
+  { email, profile, started_at: startedAt }: LoginAttempt, { force, openBrowser, add }: { force: boolean; openBrowser: boolean; add: boolean },
+): Promise<string> {
+  return loginFlow.run(async () => {
+    // The server joins a second click to a running flow, so a request it stamped
+    // is a new attempt: it supersedes the one here, whose pane it replaces (a
+    // second `claude auth login` would fight it for the callback port).
+    const supersede = force || startedAt !== undefined;
+    if (loginFlow.active && !supersede) return "login_flow_already_running";
+    // A profile sign-in writes only into that profile's store. On a Claude Code
+    // that has been PROVED to ignore the store, that credential is deleted on the
+    // next beat, so opening a browser would spend a real sign-in on nothing. Say
+    // that instead of taking it. A verdict we never reached does not block, and
+    // short of a remembered yes the binary is asked fresh first: the person may
+    // have just updated, and after a restart the disk may still hold a negative.
+    if (profile || add) {
+      const proved = secureStorageSupport?.supported === true && secureStorageSupport.bin === (await launchClaudePath());
+      // A short wait: the command queue waits on this, and a probe that runs
+      // out of time is an unknown, which lets a profile's sign-in go ahead.
+      const verdict = proved ? "supported" : await checkSecureStorageSupport({ fresh: true, timeoutMs: 10_000 });
+      if (verdict === "unsupported") {
+        throw new Error(
+          "This machine's Claude Code ignores per-account credential stores, so a sign-in here would be discarded — " +
+          "update Claude Code, or run `claude auth login` in a terminal to change the machine's own login",
+        );
+      }
+      // No answer, for an added account or against a remembered negative for
+      // this binary: signing in on a build that ignores the store would replace
+      // the machine's own login, under its live sessions. The usual cause is the
+      // slow first run after an update, so a retry answers.
+      if (verdict === "unknown" && (add || secureStorageSupport?.supported === false)) {
+        throw new Error("Claude Code on this machine did not answer in time to confirm it keeps saved logins apart — try again in a minute");
+      }
     }
-    // No answer against a remembered negative for this binary: signing in on a
-    // build that ignores the store would replace the machine's own login. The
-    // usual cause is the slow first run after an update, so a retry answers.
-    if (verdict === "unknown" && secureStorageSupport?.supported === false) {
-      throw new Error("Claude Code on this machine did not answer in time to confirm it keeps saved logins apart — try again in a minute");
+    const gen = loginFlow.begin(startedAt, supersede);
+    if (gen === null) return "login_flow_superseded";
+    try {
+      await endLoginPane();
+      fs.rmSync(loginUrlPath(), { force: true });
+      const attempt: LoginAttempt = { started_at: startedAt, email, profile, ...(add ? { add: await newClaudeLoginDir() } : {}) };
+      fs.writeFileSync(loginFlowMetaPath(), JSON.stringify(attempt), { mode: 0o600 });
+      const { buildLoginFlowCommand } = await import("./agentLoginPane.js");
+      const hook = writeBrowserHook("login-browser-hook.sh", loginUrlPath());
+      await startUtilityPane(LOGIN_FLOW_TMUX, buildLoginFlowCommand(email, attempt.add ?? (profile ? profileStoreDir(profile) : undefined), hook));
+      log(`[LOGIN-FLOW] started browser sign-in${email ? ` for ${email}` : ""}${add ? " to a further account" : profile ? ` into profile "${profile}"` : ""} (tmux ${LOGIN_FLOW_TMUX})${force ? " [forced relaunch]" : ""}`);
+      superviseLoginFlow(gen, watchLoginFlow(attempt, gen, openBrowser));
+      return "login_flow_started";
+    } catch (err) {
+      loginFlow.active = false;
+      throw err;
     }
-  }
-  // A second click may have started a flow while this one waited.
-  if (loginFlowActive && !force) return "login_flow_already_running";
-  const gen = ++loginFlowGeneration;
-  loginFlowActive = true;
-  try {
-    fs.rmSync(loginUrlPath(), { force: true });
-    // What an abandoned sign-in left there is not this one's outcome.
-    if (add) await deleteProfileStoreAsync(NEW_ACCOUNT_STORE);
-    fs.writeFileSync(loginFlowMetaPath(), JSON.stringify({ email, profile, add }), { mode: 0o600 });
-    const { buildLoginFlowCommand } = await import("./agentLoginPane.js");
-    const hook = writeBrowserHook("login-browser-hook.sh", loginUrlPath());
-    await startUtilityPane(LOGIN_FLOW_TMUX, buildLoginFlowCommand(email, store ? profileStoreDir(store) : undefined, hook));
-    log(`[LOGIN-FLOW] started browser sign-in${email ? ` for ${email}` : ""}${add ? " to a further account" : profile ? ` into profile "${profile}"` : ""} (tmux ${LOGIN_FLOW_TMUX})${force ? " [forced relaunch]" : ""}`);
-    void watchLoginFlow(email, gen, { profile, add, openBrowser })
-      .catch((err) => log(`[LOGIN-FLOW] watcher failed: ${err instanceof Error ? err.message : String(err)}`))
-      .finally(() => { if (gen === loginFlowGeneration) loginFlowActive = false; });
-    return "login_flow_started";
-  } catch (err) {
-    if (gen === loginFlowGeneration) loginFlowActive = false;
-    throw err;
-  }
+  });
+}
+
+async function reportLoginOutcome(outcome: Parameters<SyncService["completeLoginFlow"]>[0]): Promise<number> {
+  return await syncServiceRef?.completeLoginFlow(outcome)
+    .catch((err) => (log(`[LOGIN-FLOW] outcome report failed: ${err instanceof Error ? err.message : String(err)}`), 0)) ?? 0;
+}
+
+async function endLoginPane(): Promise<void> {
+  await killTmuxSessionAndTree(LOGIN_FLOW_TMUX, "ends").catch(() => {});
 }
 
 // Poll until the CLI says it signed in with a healthy credential on file, the
 // pane dies (the CLI exited: its last words say whether it signed in), or the
 // timeout lapses (abandoned browser tab).
 async function watchLoginFlow(
-  requestedEmail: string | undefined,
+  { started_at, email: requestedEmail, profile, add }: LoginAttempt,
   gen: number,
-  // `adopted`: taken over from an earlier daemon, which reported its URL already.
-  { profile, add, openBrowser = true, adopted = false }: { profile?: string; add?: "claude"; openBrowser?: boolean; adopted?: boolean } = {},
+  openBrowser: boolean,
+  // Adopted from an earlier daemon: its URL was reported already.
+  adopted = false,
 ): Promise<void> {
   const { loginPaneSucceeded, summarizeLoginPaneTail } = await import("./agentLoginPane.js");
   const deadline = Date.now() + LOGIN_FLOW_TIMEOUT_MS;
   let lastPane = "";
   let urlHandled = adopted;
-  const store = add ? NEW_ACCOUNT_STORE : profile;
-  const readCredential = store ? () => readProfileStoreCredentialsAsync(store) : readActiveCredentialAsync;
+  const readCredential = add ? () => readStoreCredentialsAsync(add) : profile ? () => readProfileStoreCredentialsAsync(profile) : readActiveCredentialAsync;
 
   // The keychain and the pane are read off the loop: this polls every 2s for
   // the whole sign in, and a busy keychain answered `security` in 2 to 3s.
@@ -5076,51 +5086,46 @@ async function watchLoginFlow(
     return credentialHealth(await readCredential(), Date.now()).pushable;
   };
 
-  const finishRejected = async (reason: string): Promise<void> => {
-    log(`[LOGIN-FLOW] rejected: ${reason}`);
-    await killTmuxSessionAndTree(LOGIN_FLOW_TMUX, "ends").catch(() => {});
+  // The pane and the url file belong to whichever attempt is current.
+  const endPane = () => loginFlow.whileCurrent(gen, async () => {
+    await endLoginPane();
     fs.rmSync(loginUrlPath(), { force: true });
-    if (add) await deleteProfileStoreAsync(NEW_ACCOUNT_STORE).catch(() => {});
-    await syncServiceRef?.completeLoginFlow("rejected", requestedEmail, reason, profile).catch((err) => {
-      log(`[LOGIN-FLOW] outcome report failed: ${err instanceof Error ? err.message : String(err)}`);
-      return 0;
-    });
+    if (add) await clearNewClaudeLogins().catch(() => {});
+    return true;
+  });
+
+  const finishRejected = async (reason: string): Promise<void> => {
+    if (!(await endPane())) return;
+    log(`[LOGIN-FLOW] rejected: ${reason}`);
+    await reportLoginOutcome({ status: "rejected", started_at, email: requestedEmail, reason, profile });
   };
 
   const finishConfirmed = async (): Promise<void> => {
-    if (add) {
-      let added: Awaited<ReturnType<typeof enrollSignedInAccount>>;
-      try {
-        added = await enrollSignedInAccount();
-      } catch (err) {
-        return finishRejected(err instanceof Error ? err.message : String(err));
-      }
-      await killTmuxSessionAndTree(LOGIN_FLOW_TMUX, "ends").catch(() => {});
-      return reportAddedAccount("Claude", added);
-    }
-    if (profile) {
-      // The store now holds whatever account the browser signed into; adopt
-      // it only once it has proved to be the profile's own.
-      let identity: { email?: string };
-      try {
-        identity = await adoptProfileStoreCredential(profile);
-      } catch (err) {
-        return finishRejected(err instanceof Error ? err.message : String(err));
-      }
-      log(`[LOGIN-FLOW] confirmed — profile "${profile}" signed in again${identity.email ? ` as ${identity.email}` : ""}`);
-      endResumeParks();
-      await killTmuxSessionAndTree(LOGIN_FLOW_TMUX, "ends").catch(() => {});
-      sendHeartbeat().catch(() => {});
-      await syncServiceRef?.completeLoginFlow("confirmed", identity.email ?? requestedEmail, undefined, profile).catch((err) => {
-        log(`[LOGIN-FLOW] outcome report failed: ${err instanceof Error ? err.message : String(err)}`);
-        return 0;
+    if (add || profile) {
+      // The store now holds whatever account the browser signed into. A new one
+      // is saved under its own name; a profile's is adopted only once it has
+      // proved to be that profile's. In the queue: no newer attempt starts beneath it.
+      const saved = await loginFlow.whileCurrent(gen, async () => {
+        try {
+          return add ? { added: await enrollSignedInAccount(add) } : { identity: await adoptProfileStoreCredential(profile!) };
+        } catch (err) {
+          return { reason: err instanceof Error ? err.message : String(err) };
+        }
       });
+      if (!saved) return;
+      if (saved.reason !== undefined) return finishRejected(saved.reason);
+      await endPane();
+      if (saved.added) return reportAddedAccount("Claude", saved.added, started_at);
+      log(`[LOGIN-FLOW] confirmed — profile "${profile}" signed in again${saved.identity.email ? ` as ${saved.identity.email}` : ""}`);
+      endResumeParks();
+      sendHeartbeat().catch(() => {});
+      await reportLoginOutcome({ status: "confirmed", started_at, email: saved.identity.email ?? requestedEmail, profile });
       return;
     }
+    if (!(await endPane())) return;
     const email = activeAccountSummary()?.email ?? requestedEmail;
     log(`[LOGIN-FLOW] confirmed${email ? ` — signed in as ${email}` : ""}`);
     endResumeParks();
-    await killTmuxSessionAndTree(LOGIN_FLOW_TMUX, "ends").catch(() => {});
     // Fold the fresh login into its saved profile + the web's inventory now,
     // not on the next beat.
     await resnapshotIfActiveFresher().catch(() => {});
@@ -5128,10 +5133,7 @@ async function watchLoginFlow(
     // Remote Macs ride the push rail: a CHANGED blob push triggers the
     // remote auth-blocked revive on its own.
     pushCredentialToRemoteHosts("login_flow").catch(() => {});
-    const revived = await syncServiceRef?.completeLoginFlow("confirmed", email).catch((err) => {
-      log(`[LOGIN-FLOW] outcome report failed: ${err instanceof Error ? err.message : String(err)}`);
-      return 0;
-    });
+    const revived = await reportLoginOutcome({ status: "confirmed", started_at, email });
     if (revived) log(`[LOGIN-FLOW] server queued revive for ${revived} auth-blocked session(s)`);
   };
 
@@ -5139,10 +5141,10 @@ async function watchLoginFlow(
     await new Promise((r) => setTimeout(r, LOGIN_FLOW_POLL_MS));
     // Superseded by a forced relaunch — the pane under our name is the NEW
     // flow's; touching or reporting anything now would sabotage it.
-    if (gen !== loginFlowGeneration) return;
+    if (!loginFlow.current(gen)) return;
     if (!urlHandled) urlHandled = handleSignInUrl(loginUrlPath(), lastPane, openBrowser, (url) => {
       log("[LOGIN-FLOW] sign-in URL ready");
-      syncServiceRef?.reportLoginFlowUrl(url).catch((err) => {
+      syncServiceRef?.reportLoginFlowUrl(url, started_at).catch((err) => {
         log(`[LOGIN-FLOW] url report failed: ${err instanceof Error ? err.message : String(err)}`);
       });
     });
@@ -5164,70 +5166,63 @@ async function watchLoginFlow(
     }
     if (await confirmedNow()) return finishConfirmed();
   }
-  if (gen !== loginFlowGeneration) return;
   return finishRejected("timed out waiting for the browser sign-in");
 }
 
 /** An account this machine now holds: into the inventory the web reads, then the outcome. */
-async function reportAddedAccount(provider: "Claude" | "Codex", added: { name: string; email?: string; already?: boolean }): Promise<void> {
-  log(`[LOGIN-FLOW] confirmed: ${provider} account "${added.name}" ${added.already ? "was here already" : "added"}`);
+async function reportAddedAccount(provider: "Claude" | "Codex", added: EnrolledAccount, started_at?: number): Promise<void> {
+  log(`[LOGIN-FLOW] confirmed: ${provider} account "${added.name}" ${added.already ? "was here already" : added.active ? "is this machine's login" : "added"}`);
   if (!added.already) endResumeParks();
   // The dialog looks the account up by this name, so the inventory goes first.
   await sendHeartbeat().catch(() => {});
-  await syncServiceRef?.completeLoginFlow("confirmed", added.email, undefined, added.name, added.already).catch((err) => {
-    log(`[LOGIN-FLOW] outcome report failed: ${err instanceof Error ? err.message : String(err)}`);
-    return 0;
-  });
+  // As the machine's login it revives what was parked on having none, here and on the hosts it feeds.
+  if (added.active) pushCredentialToRemoteHosts("login_flow").catch(() => {});
+  await reportLoginOutcome({ status: "confirmed", started_at, email: added.email, ...(added.active ? {} : { profile: added.name, already: added.already }) });
 }
 
 /** Codex's half of `add`: its CLI opens the browser itself, or with
  *  `openBrowser` false prints a page and a code that finish it anywhere. Shares
- *  the Claude flow's pane and generation, so one sign-in runs at a time. */
-async function startCodexAddFlow(force: boolean, openBrowser: boolean): Promise<string> {
-  if (loginFlowActive && !force) return "login_flow_already_running";
-  if (!whichBin("codex", agentSpawnPath())) throw new Error("Codex is not installed on this machine");
-  const gen = ++loginFlowGeneration;
-  loginFlowActive = true;
-  const home = newCodexLoginHome();
-  try {
-    fs.rmSync(loginFlowMetaPath(), { force: true });
-    await killTmuxSessionAndTree(LOGIN_FLOW_TMUX, "ends").catch(() => {});
-    fs.rmSync(home, { recursive: true, force: true });
-    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-    const { agentLoginPaneCommand } = await import("./agentLoginPane.js");
-    await startUtilityPane(LOGIN_FLOW_TMUX, agentLoginPaneCommand(`codex login${openBrowser ? "" : " --device-auth"}`, { CODEX_HOME: home }));
-    log(`[LOGIN-FLOW] started a Codex sign-in to a further account (tmux ${LOGIN_FLOW_TMUX})${force ? " [forced relaunch]" : ""}`);
-    void watchCodexAddFlow(gen, home, openBrowser)
-      .catch((err) => log(`[LOGIN-FLOW] watcher failed: ${err instanceof Error ? err.message : String(err)}`))
-      .finally(() => {
-        if (gen !== loginFlowGeneration) return;
-        loginFlowActive = false;
-        fs.rmSync(home, { recursive: true, force: true });
-      });
-    return "login_flow_started";
-  } catch (err) {
-    if (gen === loginFlowGeneration) loginFlowActive = false;
-    throw err;
-  }
+ *  the Claude flow's pane and attempts, so one sign-in runs at a time. */
+async function startCodexAddFlow(startedAt: number | undefined, openBrowser: boolean): Promise<string> {
+  return loginFlow.run(async () => {
+    if (!whichBin("codex", agentSpawnPath())) throw new Error("Codex is not installed on this machine");
+    const gen = loginFlow.begin(startedAt, true);
+    if (gen === null) return "login_flow_superseded";
+    const home = newCodexLoginHome();
+    try {
+      fs.rmSync(loginFlowMetaPath(), { force: true });
+      await endLoginPane();
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+      const { agentLoginPaneCommand } = await import("./agentLoginPane.js");
+      await startUtilityPane(LOGIN_FLOW_TMUX, agentLoginPaneCommand(`codex login${openBrowser ? "" : " --device-auth"}`, { CODEX_HOME: home }));
+      log(`[LOGIN-FLOW] started a Codex sign-in to a further account (tmux ${LOGIN_FLOW_TMUX})`);
+      superviseLoginFlow(gen, watchCodexAddFlow(gen, home, openBrowser, startedAt), () => fs.rmSync(home, { recursive: true, force: true }));
+      return "login_flow_started";
+    } catch (err) {
+      loginFlow.active = false;
+      throw err;
+    }
+  });
 }
 
-async function watchCodexAddFlow(gen: number, home: string, openBrowser: boolean): Promise<void> {
+async function watchCodexAddFlow(gen: number, home: string, openBrowser: boolean, started_at?: number): Promise<void> {
   const outcome = await waitForCodexLogin({
     home,
     wantsPrompt: !openBrowser,
     timeoutMs: LOGIN_FLOW_TIMEOUT_MS,
     pollMs: LOGIN_FLOW_POLL_MS,
-    current: () => gen === loginFlowGeneration,
+    current: () => loginFlow.current(gen),
     readPane: async () => (await tmuxExec(["capture-pane", "-p", "-J", "-t", LOGIN_FLOW_TMUX], { timeout: 3000 })).stdout,
     paneGone: () => tmuxExec(["has-session", "-t", LOGIN_FLOW_TMUX], { timeout: 3000 }).then(() => false, () => true),
-    onPrompt: (prompt) => void syncServiceRef?.reportLoginFlowUrl(prompt.url, prompt.code)
+    onPrompt: (prompt) => void syncServiceRef?.reportLoginFlowUrl(prompt.url, started_at, prompt.code)
       .catch((err) => log(`[LOGIN-FLOW] url report failed: ${err instanceof Error ? err.message : String(err)}`)),
   });
   if (!outcome) return;
-  await killTmuxSessionAndTree(LOGIN_FLOW_TMUX, "ends").catch(() => {});
-  if ("added" in outcome) return reportAddedAccount("Codex", outcome.added);
+  await loginFlow.whileCurrent(gen, endLoginPane);
+  if ("added" in outcome) return reportAddedAccount("Codex", outcome.added, started_at);
   log(`[LOGIN-FLOW] rejected: ${outcome.reason}`);
-  await syncServiceRef?.completeLoginFlow("rejected", undefined, outcome.reason);
+  await reportLoginOutcome({ status: "rejected", started_at, reason: outcome.reason });
 }
 
 // ---------------------------------------------------------------------------
@@ -8920,15 +8915,17 @@ async function executeRemoteCommand(
           }
           break;
         }
+        const started_at: number | undefined = typeof parsed.started_at === "number" ? parsed.started_at : undefined;
+        const openBrowser = parsed.open_browser !== false;
         try {
           result = parsed.add === "codex"
-            ? await startCodexAddFlow(parsed.force === true, parsed.open_browser !== false)
-            : await startLoginFlow(email, parsed.force === true, profile, parsed.open_browser !== false, parsed.add === "claude" ? "claude" : undefined);
+            ? await startCodexAddFlow(started_at, openBrowser)
+            : await startLoginFlow({ started_at, email, profile }, { force: parsed.force === true, openBrowser, add: parsed.add === "claude" });
         } catch (err) {
           error = `Sign-in launch failed: ${err instanceof Error ? err.message : String(err)}`;
           // The web is watching cc_login_flow, not command errors — report the
           // failure there too so the CTA comes back instead of spinning.
-          syncServiceRef?.completeLoginFlow("rejected", email, error, profile).catch(() => {});
+          void reportLoginOutcome({ status: "rejected", started_at, email, reason: error, profile });
         }
         break;
       }
