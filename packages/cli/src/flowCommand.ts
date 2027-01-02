@@ -419,7 +419,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const graph = parseWorkflowSource(found.source, found.file ? path.dirname(found.file) : cwd);
       // The machine the whole run goes to (ct-98920, workflow/placedChange.ts); null is here.
       const placed = await (await import("./workflow/placedChange.js")).runDeviceFor(opts.device, deps.flowDeviceConfig?.(), top, opts.foreground,
-        async () => (await deps.cliPost("/cli/workflow-runs/list", { limit: 200, slim: true }))?.runs ?? [], opts.checkout ? undefined : (origin) => askAnywhere(graph, top, origin, deps));
+        async () => (await deps.cliPost("/cli/workflow-runs/list", { limit: 200, slim: true }))?.runs ?? [], opts.checkout ? undefined : (origin) => askAnywhere(graph, top, origin, deps), undefined, (await import("./workflow/originBranch.js")).landsBranch(graph));
       if (opts.change && placed?.knows_changes === false) { console.error(`✗ The codecast on ${placed.name} does not know changes: run cast update there, or pass --device here`); process.exit(1); }
       if (placed && opts.checkout) { console.error(`${opts.change ? `${opts.change} is` : "--checkout runs"} this checkout's own pass, which only this machine can freeze again: pass --device here to run it here`); process.exit(1); }
       let task = opts.task;

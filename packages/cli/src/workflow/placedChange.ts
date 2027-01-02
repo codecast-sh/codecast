@@ -58,17 +58,19 @@ export const placeOrigin = (dir: string, device: string): string | undefined => 
 /** What choosing a machine reads of a `devices.listDevices` row. */
 export type RunDevice = {
   device_id: string; label?: string | null; display_name?: string | null; hostname?: string | null; online?: boolean; reserved_for?: string | null; /** Known to have no Claude or Codex usage left (convex lib/deviceUsage.ts). */ out_of_usage?: boolean; cli_version?: string | null;
-  git_plane?: ReadonlyArray<{ root: string; origin?: string | null; fetch_ok?: boolean }> | null;
+  git_plane?: ReadonlyArray<{ root: string; origin?: string | null; fetch_ok?: boolean; push_ok?: boolean }> | null;
 };
 const deviceName = (d: RunDevice) => d.display_name || d.label || d.hostname || d.device_id.slice(0, 8);
 const checkoutsOf = (d: RunDevice, repo: string) => (d.git_plane ?? []).filter((c) => !!c.origin && normalizeGitOrigin(c.origin) === repo);
 
-/** Why no run of `repo` can start on this machine now, or null. */
-export function unfitForRuns(d: RunDevice, repo: string): string | null {
+/** Why no run of `repo` can start on this machine now, or null. `lands`: the run puts its change on main, so it must push. */
+export function unfitForRuns(d: RunDevice, repo: string, lands = false): string | null {
   if (d.online === false) return "is offline";
   if (isRecordsReservation(d) || isCiReservation(d) || isOffReservation(d)) return `is reserved (${d.reserved_for})`;
   const checkouts = checkoutsOf(d, repo);
-  return checkouts.length && checkouts.every((c) => c.fetch_ok === false) ? `cannot fetch ${repo}` : null;
+  if (checkouts.length && checkouts.every((c) => c.fetch_ok === false)) return `cannot fetch ${repo}`;
+  // As the server reads it (convex lib/pushAccess.ts): a machine that has not said may take the run.
+  return lands && checkouts.some((c) => c.push_ok === false) && !checkouts.some((c) => c.push_ok) ? `cannot push to ${repo}` : null;
 }
 
 /**
@@ -76,11 +78,11 @@ export function unfitForRuns(d: RunDevice, repo: string): string | null {
  * checkout of `repo` among the recent `runs`, which proves it can fetch, push and start the agents. Of several, the
  * one with usage left, then one not set aside as overloaded, then the fewest runs going.
  */
-export function standInDevice<D extends RunDevice>(devices: readonly D[], runs: ReadonlyArray<{ status: string; runner_device?: string | null; project_path?: string | null }>, repo: string): D | null {
+export function standInDevice<D extends RunDevice>(devices: readonly D[], runs: ReadonlyArray<{ status: string; runner_device?: string | null; project_path?: string | null }>, repo: string, lands = false): D | null {
   const at = (d: D, status: string) => runs.filter((r) => r.status === status && r.runner_device === d.device_id
     && checkoutsOf(d, repo).some((c) => r.project_path === c.root || r.project_path?.startsWith(`${c.root}/`))).length;
   return devices
-    .filter((d) => (!d.reserved_for || isBusyReservation(d)) && !unfitForRuns(d, repo) && at(d, "completed") > 0)
+    .filter((d) => (!d.reserved_for || isBusyReservation(d)) && !unfitForRuns(d, repo, lands) && at(d, "completed") > 0)
     .sort((a, b) => Number(!!a.out_of_usage) - Number(!!b.out_of_usage) || Number(isBusyReservation(a)) - Number(isBusyReservation(b)) || at(a, "running") - at(b, "running") || at(b, "completed") - at(a, "completed"))[0] ?? null;
 }
 
@@ -349,7 +351,7 @@ async function pickedByCodecast(repo: string | null, anywhere: ((origin: string)
  * A machine named with --device is never swapped. With none named or configured, any machine codecast picks (`anywhere` asks whether one can take this graph), and
  * here when none can. Exits with why when no machine can, or when --foreground (which runs here) meets a placement.
  */
-export async function runDeviceFor(explicit: string | undefined, config: FlowDeviceConfig | undefined, top: string, foreground: boolean | undefined, recentRuns: () => Promise<any[]>, anywhere?: (origin: string) => Promise<any>, named = resolveOwnDevice): Promise<{ device_id: string; name: string; from: string; knows_changes: boolean } | null> {
+export async function runDeviceFor(explicit: string | undefined, config: FlowDeviceConfig | undefined, top: string, foreground: boolean | undefined, recentRuns: () => Promise<any[]>, anywhere?: (origin: string) => Promise<any>, named = resolveOwnDevice, lands = false): Promise<{ device_id: string; name: string; from: string; knows_changes: boolean } | null> {
   const origin = originOf(top);
   const choice = flowDeviceChoice(explicit, config, origin);
   if (!choice) {
@@ -358,13 +360,13 @@ export async function runDeviceFor(explicit: string | undefined, config: FlowDev
   }
   let target = await named(choice.name, choice.from);
   const repo = origin ? normalizeGitOrigin(origin) : null;
-  const unfit = explicit === undefined && repo ? unfitForRuns(target.row, repo) : null;
+  const unfit = explicit === undefined && repo ? unfitForRuns(target.row, repo, lands) : null;
   if (unfit && !foreground) {
     const any = await pickedByCodecast(repo, anywhere);
     if (any) { console.error(`${target.name} (${choice.from}) ${unfit}, so codecast picks the machine`); return any; }
   }
   const spent = !unfit && explicit === undefined && !!repo && !!target.row.out_of_usage;
-  const other = unfit ? standInDevice(target.devices, await recentRuns(), repo!) : spent ? roomierDevice(target.devices, await recentRuns().catch(() => []), repo!) : null;
+  const other = unfit ? standInDevice(target.devices, await recentRuns(), repo!, lands) : spent ? roomierDevice(target.devices, await recentRuns().catch(() => []), repo!, lands) : null;
   if (unfit || other) {
     if (!other) { console.error(`${target.name} (${choice.from}) ${unfit}, and no other machine of yours has finished a run of ${repo} lately: name one with --device, or run with --device here`); process.exit(1); }
     console.error(`${target.name} (${choice.from}) ${unfit ?? "has no Claude or Codex usage left"}, so this runs on ${deviceName(other)}`);

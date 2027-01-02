@@ -41,7 +41,7 @@ describe("flowDeviceChoice", () => {
 
 describe("a default machine that cannot take the run", () => {
   const REPO = "github.com/codecast-sh/codecast";
-  const box = (id: string, o: Partial<RunDevice> & { fetch_ok?: boolean } = {}): RunDevice => ({ device_id: id, online: true, git_plane: [{ root: `/home/${id}/codecast`, origin: ORIGIN, fetch_ok: o.fetch_ok ?? true }], ...o });
+  const box = (id: string, o: Partial<RunDevice> & { fetch_ok?: boolean; push_ok?: boolean } = {}): RunDevice => ({ device_id: id, online: true, git_plane: [{ root: `/home/${id}/codecast`, origin: ORIGIN, fetch_ok: o.fetch_ok ?? true, push_ok: o.push_ok }], ...o });
   const run = (id: string, status: string, root = `/home/${id}/codecast`) => ({ runner_device: id, status, project_path: root });
 
   test("offline, frozen for records, kept for CI, off, or failing to fetch is unfit; another job's reservation is not", () => {
@@ -50,6 +50,13 @@ describe("a default machine that cannot take the run", () => {
     expect(unfitForRuns(box("a", { fetch_ok: false }), REPO)).toContain("cannot fetch");
     expect(unfitForRuns(box("a"), REPO)).toBeNull();
     for (const reserved_for of ["codecast runs", "Office builds"]) expect(unfitForRuns(box("a", { reserved_for }), REPO)).toBeNull();
+  });
+
+  test("a machine that cannot push is unfit for a run that lands its change, and for no other", () => {
+    expect(unfitForRuns(box("a", { push_ok: false }), REPO, true)).toContain("cannot push");
+    for (const fit of [unfitForRuns(box("a", { push_ok: false }), REPO), unfitForRuns(box("a"), REPO, true), unfitForRuns(box("a", { push_ok: true }), REPO, true)]) expect(fit).toBeNull();
+    const runs = [run("reads", "completed"), run("pushes", "completed"), run("pushes", "running")];
+    expect(standInDevice([box("reads", { push_ok: false }), box("pushes", { push_ok: true })], runs, REPO, true)?.device_id).toBe("pushes");
   });
 
   test("the stand-in has finished a run in its checkout of the repository, and the fewest going", () => {
@@ -501,6 +508,14 @@ describe("a run nobody named a machine for", () => {
     expect(await go("records", undefined, { refusal: "no machine" })).toMatchObject({ device_id: "other" });
     expect(await go(undefined, undefined, { project_path: "/src/x" })).toMatchObject({ device_id: "kept" });
     expect(await go("records", "kept", { project_path: "/src/x" })).toMatchObject({ device_id: "kept" });
+  });
+
+  test("a default that cannot push gives way for a flow that lands, and keeps one that lands nothing", async () => {
+    const row: RunDevice = { device_id: "kept", online: true, git_plane: [{ root: "/home/kept/codecast", origin: ORIGIN, fetch_ok: true, push_ok: false }] };
+    const go = (lands: boolean) => runDeviceFor(undefined, { device: "kept" }, repo(), false, async () => [], async () => ({ project_path: "/src/x" }),
+      async () => ({ device_id: "kept", name: "Kept", online: true, knows_changes: true, row, devices: [row] }), lands);
+    expect(await go(true)).toMatchObject({ device_id: "any" });
+    expect(await go(false)).toMatchObject({ device_id: "kept" });
   });
 
   test("stays here, unasked, when told to: in the foreground, by --device or by the setting", async () => {
