@@ -7,6 +7,9 @@ import { validPreparationPayload, validPreparationPage } from "./preparationType
 export const PROTOCOL_VERSION = 1;
 export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 export const MAX_INFLIGHT = 4;
+// Transcript reads the worker keeps open between pages. The client opens MAX_INFLIGHT
+// at a time; the rest is room for reads given up on that the worker is still ending.
+export const MAX_INGEST_CURSORS = 2 * MAX_INFLIGHT;
 export const MAX_QUEUE = 32;
 export const MAX_DEADLINE_MS = 60_000;
 export type WorkerFrame = { v: 1; kind: WorkerKind; type: "request" | "result" | "error" | "heartbeat" | "cancel"; id?: string; operation?: "ping" | "read" | "scan" | "ingest" | "prepare" | "messagesSdk" | "payloadCodec"; payload?: unknown; deadline?: number; result?: unknown; error?: string; pid?: number };

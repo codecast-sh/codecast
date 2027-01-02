@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { WorkerUnavailable } from '../host.js';
+import { MAX_INGEST_CURSORS } from '../protocol.js';
 import { ingestIdentity, readTranscriptIngest } from '../ingestClient.js';
 import { ingestWorkerHost, closeDaemonWorkers } from '../bridge.js';
-import { INGEST_PAGE_BYTES, INGEST_PAGE_TOKENS } from '../ingestTypes.js';
+import { INGEST_PAGE_BYTES, INGEST_READ_PAGE_TOKENS } from '../ingestTypes.js';
 const delay = (ms:number) => new Promise(resolve=>setTimeout(resolve,ms));
 export async function adversarial(f:any) {
   const {file,claude,claudeLine,codex,rows,sends,getPosition,setPosition,parseClaude,parseCodex,reconfigure,allowFallback} = f;
@@ -34,7 +35,7 @@ export async function adversarial(f:any) {
   const toolFile=file('large-tools',tools),parsed=await readTranscriptIngest({client:'claude',file:toolFile,sessionId:'large-tools',offset:0});
   assert.deepEqual(JSON.parse(JSON.stringify(parsed.messages)),JSON.parse(JSON.stringify(parseClaude(tools))));
   await claude(toolFile,'large-tools');assert.equal(rows.get('nested-tool').toolCalls[0].input.nested.payload,giant);
-  assert.ok(receipt.maxPageBytes<=INGEST_PAGE_BYTES);assert.ok(receipt.maxPageTokens<=INGEST_PAGE_TOKENS);
+  assert.ok(receipt.maxPageBytes<=INGEST_PAGE_BYTES);assert.ok(receipt.maxPageTokens<=INGEST_READ_PAGE_TOKENS);
   receipt.checks.push('18MiB image/tool records; emoji fragment splits; nested tool/result parity');
   const setup='<recommended_plugins>\nAvailable plugins\n</recommended_plugins>\n# AGENTS.md instructions for /repo\n<INSTRUCTIONS>Rules</INSTRUCTIONS>\n<environment_context>cwd</environment_context>';
   const entry=(text:string)=>JSON.stringify({type:'response_item',timestamp:'2026-09-05T00:55:01Z',payload:{type:'message',role:'user',content:[{type:'input_text',text}]}})+'\n';
@@ -98,10 +99,10 @@ export async function adversarial(f:any) {
   await assert.rejects(readTranscriptIngest({client:'claude',file:large,sessionId:'cancel',offset:0},{signal:abort.signal}));assert.equal(closes,1);
   const cursors:any[]=[];
   try {
-    for(let n=0;n<4;n++) cursors.push(await cancelHost.request('ingest',{action:'open',job:{client:'claude',file:timeoutFile,sessionId:'cursor-'+n,generation:'cursor-generation-'+n,identity:ingestIdentity(fs.statSync(timeoutFile)),offset:0}}));
+    for(let n=0;n<MAX_INGEST_CURSORS;n++) cursors.push(await cancelHost.request('ingest',{action:'open',job:{client:'claude',file:timeoutFile,sessionId:'cursor-'+n,generation:'cursor-generation-'+n,identity:ingestIdentity(fs.statSync(timeoutFile)),offset:0}}));
     await assert.rejects(cancelHost.request('ingest',{action:'open',job:{client:'claude',file:timeoutFile,sessionId:'overflow',generation:'overflow-generation',identity:ingestIdentity(fs.statSync(timeoutFile)),offset:0}}));
   } finally { for(const c of cursors) await cancelHost.request('ingest',{action:'close',cursor:c.cursor,generation:c.generation,sequence:1}); }
-  receipt.checks.push('cancel after page explicitly closes cursor; four cursor bound');
+  receipt.checks.push('cancel after page explicitly closes cursor; open cursors are bounded');
   await reconfigure();const smallHost=measured(),smallRequest=smallHost.request.bind(smallHost),small=file('fallback-small',meta('fallback-small','fallback-model')+answer('bounded local fallback'));
   let killed=false;
   smallHost.request=(async (...args:Parameters<typeof smallRequest>)=>{

@@ -19,7 +19,7 @@ import { vaultSettled, whenVaultSettled } from "./knownValueRedaction.js";
 import { deviceId } from "./remote/device.js";
 import { hashPath } from "./hash.js";
 import { isManagedExcludedPath, POLICY_EXCLUDED_SESSION } from "./config/managedPolicy.js";
-import { currentTranscriptDeadline } from "./workers/ingestDeadline.js";
+import { currentTranscriptDeadline } from "./workers/transcriptDeadline.js";
 import { AuthExpiredError, PlanDocGoneError, WriteBudgetBackoff, isAuthError, isWriteBudgetRefusal, gateOnTokenRejection, withNormalizedOutgoingRemotes, type TokenRejectionHooks } from "./syncRefusals.js";
 export { AuthExpiredError, isAuthError, type TokenRejectionHooks };
 import type { OpenTaskReport, AgentStatus, LoopState, ReplyStreamPushResult, SessionBrowserReport, TriggerFiringSource, TriggerPrecheckResult } from "@codecast/shared/contracts";

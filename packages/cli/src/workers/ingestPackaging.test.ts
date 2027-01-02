@@ -7,7 +7,7 @@ import {WorkerHost} from './host.js';
 import {addV2Message,addV2Session,createV2Store} from '../test-helpers/opencodeV2Store.js';
 import {ingestIdentity} from './ingestJobs.js';
 import {IngestAssembler} from './ingestTransport.js';
-import {INGEST_PAGE_BYTES,INGEST_PAGE_TOKENS,type IngestJob,type IngestPage} from './ingestTypes.js';
+import {INGEST_PAGE_BYTES,INGEST_READ_PAGE_TOKENS,type IngestJob,type IngestPage} from './ingestTypes.js';
 const built=process.env.F3_WORKER_BUILT_DIR;
 for(const runtime of ['source','node','bun','compiled']) test.skipIf(runtime!=='source'&&!built)(`${runtime} actual CLI ingest entry reads file and SQLite without daemon boot`,async()=>{
   const home=fs.mkdtempSync(path.join(os.tmpdir(),'f3-package-')),config=path.join(home,'config');fs.mkdirSync(config);
@@ -16,7 +16,7 @@ for(const runtime of ['source','node','bun','compiled']) test.skipIf(runtime!=='
   const read=async(client:IngestJob['client'],file:string,sessionId='full-fixture-id')=>{
     const generation='fixture-generation',job={client,file,sessionId,generation,identity:ingestIdentity(fs.statSync(file)),offset:0};
     let cursor:string|undefined,sequence=0;const a=new IngestAssembler();
-    for(;;){const page=await host.request('ingest',cursor?{action:'next',cursor,generation,sequence}:{action:'open',job}) as IngestPage;expect(page.sequence).toBe(sequence++);expect(page.generation).toBe(generation);expect(page.tokens.length).toBeLessThanOrEqual(INGEST_PAGE_TOKENS);expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(INGEST_PAGE_BYTES);a.push(page.tokens);if(page.done)break;cursor=page.cursor;}
+    for(;;){const page=await host.request('ingest',cursor?{action:'next',cursor,generation,sequence}:{action:'open',job}) as IngestPage;expect(page.sequence).toBe(sequence++);expect(page.generation).toBe(generation);expect(page.tokens.length).toBeLessThanOrEqual(INGEST_READ_PAGE_TOKENS);expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(INGEST_PAGE_BYTES);a.push(page.tokens);if(page.done)break;cursor=page.cursor;}
     return a.finish() as any;
   };
   try {

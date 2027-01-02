@@ -1,3 +1,4 @@
+import { MAX_INGEST_CURSORS } from './protocol.js';
 import { test, expect } from 'bun:test';
 import { mkdtemp, writeFile, stat, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -57,7 +58,7 @@ test('child death rejects a retained cursor and a replacement can prepare the sa
   } finally { dispose(host); }
 }, 15_000);
 
-test('four retained ingest results and one preparation have separate predictable admission', async () => {
+test('retained ingest results and one preparation have separate predictable admission', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'preparation-pressure-'));
   const host = makeHost();
   try {
@@ -65,7 +66,7 @@ test('four retained ingest results and one preparation have separate predictable
     await writeFile(file, JSON.stringify({ type: 'assistant', uuid: 'ingest', timestamp: '2026-09-05T12:00:00Z', message: { role: 'assistant', content: 'fixture' } }) + '\n');
     const identity = ingestIdentity(await stat(file));
     const pages: any[] = [];
-    for (let i = 0; i < 4; i++) pages.push(await host.request('ingest', { action: 'open', job: { client: 'claude', file, sessionId: 'fixture', generation: `ingest-${i}`, identity, offset: 0 } }));
+    for (let i = 0; i < MAX_INGEST_CURSORS; i++) pages.push(await host.request('ingest', { action: 'open', job: { client: 'claude', file, sessionId: 'fixture', generation: `ingest-${i}`, identity, offset: 0 } }));
     await expect(host.request('ingest', { action: 'open', job: { client: 'claude', file, sessionId: 'fixture', generation: 'ingest-overflow', identity, offset: 0 } })).rejects.toThrow();
     const prep = await MessagePreparation.open(raw, 'transcript', { host });
     await expect(MessagePreparation.open(raw, 'transcript', { host })).rejects.toThrow('unavailable');
