@@ -353,8 +353,29 @@ describe("a machine that took a start and went silent", () => {
     expect((await w.run(run_id)).runner_device).toBe(first);
     await order({ claimed_device: undefined, claimed_at: undefined });
     await look();
-    expect(await w.run(run_id)).toMatchObject({ status: "pending", runner_device: next, anywhere: { tried: [first] } });
+    expect(await w.run(run_id)).toMatchObject({ status: "pending", runner_device: next, anywhere: { tried: [] } });
     expect(await w.orders()).toEqual([next]);
+  });
+
+  test("an order that expired unread is sent again to a machine that is back, and the run waits while none is", async () => {
+    const w = await world([box("a")]);
+    const { run_id } = (await w.start()) as any;
+    const look = () => w.t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: "t", device: "x" });
+    const seen = (last_seen: number) => w.t.run(async (ctx) => { for (const d of await ctx.db.query("devices").collect()) await ctx.db.patch(d._id, { last_seen }); });
+    await seen(Date.now() - 6 * 60_000);
+    await w.t.run(async (ctx) => {
+      await ctx.db.patch(run_id, { updated_at: Date.now() - 6 * 60_000 } as any);
+      for (const c of await ctx.db.query("daemon_commands").collect()) await ctx.db.patch(c._id, { executed_at: Date.now() - 1000, error: "expired_ttl" });
+    });
+    await look();
+    expect(await w.run(run_id)).toMatchObject({ status: "pending", anywhere: { waiting: expect.any(Number) } });
+    expect((await w.run(run_id)).runner_device).toBeUndefined();
+    await seen(Date.now());
+    await look();
+    expect(await w.run(run_id)).toMatchObject({ status: "pending", runner_device: "a" });
+    expect(await w.orders()).toEqual(["a"]);
+    await look();
+    expect(await w.orders()).toEqual(["a"]);
   });
 
   test("loses it when it never took the order, which is withdrawn", async () => {
