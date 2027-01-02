@@ -741,7 +741,8 @@ real("a loop above its soft limit is ended whole, and the agent and its quiet ch
     await pollUntil(() => heard.some(([line]) => String(line).startsWith("Codecast ended")), "the loop to be ended", { ms: 60_000 });
     await pollUntil(() => members().length === 2, "only the agent and its child to be left");
     expect(members()).toEqual([child.pid!, quiet!].sort((a, b) => a - b));
-    expect(existsSync("/proc/" + loop)).toBe(false);
+    // The stand-in agent never collects its dead children, so the loop may stay listed as a zombie.
+    expect(scopes.readProcess(loop!)?.state ?? "Z").toBe("Z");
     expect(heard[0]![0]).toContain("slowing it down");
     expect(heard[1]![0]).toMatch(/^Codecast ended \d+ programs that used 0\.\d+ GiB together, most of it python3, /);
     await Bun.sleep(3000); // nothing more goes once the pressure is gone
