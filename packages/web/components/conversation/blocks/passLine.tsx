@@ -70,10 +70,9 @@ const NOTE_RUN: PassRun = { head: "", activity: "internal", senders: [], count: 
 export function InternalNote({ text }: { text: string }) {
   const [open, toggle] = useFold(text);
   return (
-    <div data-internal-note className="not-prose my-1 -ml-3">
-      <PassLine run={NOTE_RUN} open={open} onToggle={toggle}>
-        {open && <div className="mb-2 ml-[18px] border-l-2 border-sol-border pl-3 text-sol-text-muted prose prose-invert prose-sm max-w-none"><MessageMarkdown content={text} /></div>}
-      </PassLine>
+    <div data-internal-note className="my-1">
+      <div className="not-prose"><PassLine run={NOTE_RUN} open={open} onToggle={toggle} /></div>
+      {open && <div className="mb-2 ml-[18px] border-l-2 border-sol-border pl-3 text-sol-text-muted prose prose-invert prose-sm max-w-none"><MessageMarkdown content={text} /></div>}
     </div>
   );
 }

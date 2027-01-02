@@ -98,3 +98,11 @@ test("a short update is whole on its line", async () => {
   await show([row("wake", 10, "user", "The payment change is in, so go on.", { client_id: "task-wait:ct-7:cleared" })]);
   expect(words()).toContain("The payment change is in, so go on.");
 });
+
+test("an opened note's own paragraphs and lists are styled as the message's are", async () => {
+  await show([row("m1", 10, "assistant", `[internal]Left:\n\n- the receipt[/internal]\n\n${SAID}`)]);
+  await press(/internal note/i);
+  const item = [...document.querySelectorAll("li")].find((li) => li.textContent!.includes("the receipt"))!;
+  expect(item.closest(".prose")).toBeTruthy();
+  expect(item.closest(".not-prose")).toBe(null);
+});

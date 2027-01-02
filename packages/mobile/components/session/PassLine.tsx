@@ -5,6 +5,7 @@ import { Text as RNText } from '@/components/Themed';
 import { EntityPill } from '@/components/EntityPill';
 import { useTheme } from '@/constants/Theme';
 import { mobileRelativeTime } from '@codecast/shared/render/mobileSessionStyle';
+import { useFold } from '@codecast/web/hooks/useFold';
 import { activityLabel, buildPassRuns, NO_PASS_RUNS, type PassRun } from '@codecast/web/lib/passRuns';
 import type { Message, TimelineItem, UserMessageKind } from '@codecast/web/components/conversation/types';
 
@@ -79,10 +80,10 @@ export function PassLine({ run, open, onToggle, children }: { run: PassRun; open
 const NOTE_RUN: PassRun = { head: '', activity: 'internal', senders: [], count: 1, at: 0 };
 
 /** A working note set among words for the person (web's InternalNote): the gray line in the note's place, opening to what it says. */
-export function InternalNote({ children }: { children: ReactNode }) {
-  const [open, setOpen] = useState(false);
+export function InternalNote({ text, children }: { text: string; children: ReactNode }) {
+  const [open, toggle] = useFold(text);
   return (
-    <PassLine run={NOTE_RUN} open={open} onToggle={() => setOpen(!open)}>
+    <PassLine run={NOTE_RUN} open={open} onToggle={toggle}>
       {open && children}
     </PassLine>
   );

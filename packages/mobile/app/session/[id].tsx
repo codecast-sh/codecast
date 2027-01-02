@@ -185,6 +185,8 @@ import { buildCleanThread, canSetCleanChat, readAloudSourceOf, sessionCleanChat 
 import { cleanChatMessage } from '@/lib/cleanChatRows';
 import { LOOKING_BACK_PX, useFillCleanChat } from '@/lib/useFillCleanChat';
 import { InternalNote, usePassLines } from '@/components/session/PassLine';
+import { HighlightContext } from '@codecast/web/components/HighlightContext';
+import { useFold } from '@codecast/web/hooks/useFold';
 import { notesAmongWords } from '@codecast/shared/contracts/passReply';
 import { commitPath, commitToExternalEventRow, foldExternalEventRuns, prPath, pullRequestToExternalEventRow, type ExternalEventRecord } from '@codecast/web/lib/externalEvents';
 import { assistantParts } from '@codecast/web/lib/assistantParts';
@@ -992,13 +994,13 @@ const SESSION_INTENT_LABEL: Record<string, string> = { inform: 'FYI', done: 'Don
 // A machine's message as a small row (web's QuietRow): who it is from and when,
 // a summary of what was sent, and a disclosure chevron. A tap opens the whole
 // thing under it.
-function QuietRow({ icon, accent, head, gist, timestamp, testID, children }: { /** Left out when the head's pill draws its own. */ icon?: React.ComponentProps<typeof Feather>['name']; accent: string; head: React.ReactNode; gist?: string; timestamp?: number; testID?: string; children: React.ReactNode }) {
+function QuietRow({ icon, accent, head, gist, timestamp, testID, searchText, children }: { /** Left out when the head's pill draws its own. */ icon?: React.ComponentProps<typeof Feather>['name']; accent: string; head: React.ReactNode; gist?: string; timestamp?: number; testID?: string; /** The text it hides, which a search in the session opens. */ searchText?: string; children: React.ReactNode }) {
   const Theme = useTheme();
-  const [open, setOpen] = useState(false);
+  const [open, toggle] = useFold(searchText);
   const hasTimestamp = timestamp != null && timestamp > 0;
   return (
     <RNView testID={testID} style={styles.quietRow}>
-      <Pressable onPress={() => setOpen(!open)} style={styles.quietRowPress} accessibilityRole="button" accessibilityState={{ expanded: open }}>
+      <Pressable onPress={toggle} style={styles.quietRowPress} accessibilityRole="button" accessibilityState={{ expanded: open }}>
         <RNView style={styles.quietRowHead}>
           {icon && <Feather name={icon} size={12} color={Theme.textDim} />}
           <RNView style={{ flexShrink: 1, minWidth: 0 }}>{head}</RNView>
@@ -1175,7 +1177,7 @@ function AutomationBlock({ label, body, timestamp, messageId, conversationId }: 
   const Theme = useTheme();
   const gist = useMessageGist(body, messageId, conversationId);
   return (
-    <QuietRow icon="git-merge" accent={Theme.cyan} timestamp={timestamp} gist={gist} head={<RNText style={styles.quietRowName} numberOfLines={1}>{label}</RNText>}>
+    <QuietRow icon="git-merge" accent={Theme.cyan} timestamp={timestamp} gist={gist} searchText={body} head={<RNText style={styles.quietRowName} numberOfLines={1}>{label}</RNText>}>
       <MarkdownContent text={body} baseStyle={styles.sessionMessageBody} />
     </QuietRow>
   );
@@ -1192,6 +1194,7 @@ function GitRunRow({ rows }: { rows: Message[] }) {
       accent={Theme.green}
       timestamp={newest.timestamp}
       testID="git-run"
+      searchText={rows.map((row) => row.content).join('\n')}
       head={
         <RNView style={{ flexDirection: 'row', gap: 6 }}>
           <RNText style={[styles.quietRowName, { flexShrink: 1 }]} numberOfLines={1}>{newest.content?.split('\n')[0]}</RNText>
@@ -1204,19 +1207,8 @@ function GitRunRow({ rows }: { rows: Message[] }) {
   );
 }
 
-// An agent's words. A working note among them is its gray line, in its place.
-function AgentWords({ text, baseStyle, comments }: { text: string; baseStyle: React.ComponentProps<typeof MarkdownContent>['baseStyle']; comments: React.ContextType<typeof CommentAnchorContext> }) {
-  const parts = notesAmongWords(text) ?? [{ note: false, text }];
-  // Comments are placed in one run of words: in several, each would draw them all.
-  const anchor = parts.filter((p) => !p.note).length === 1 ? comments : null;
-  return (
-    <CommentAnchorContext.Provider value={anchor}>
-      {parts.map((part, i) => part.note
-        ? <InternalNote key={i}><RNView style={styles.noteBody}><MarkdownContent text={part.text} baseStyle={styles.sessionMessageBody} isUser={false} /></RNView></InternalNote>
-        : <MarkdownContent key={i} text={part.text} baseStyle={baseStyle} isUser={false} />)}
-    </CommentAnchorContext.Provider>
-  );
-}
+/** A working note among an agent's words: its gray line, in its place. */
+const drawNote = (text: string) => <InternalNote text={text}><RNView style={styles.noteBody}><MarkdownContent text={text} baseStyle={styles.sessionMessageBody} isUser={false} /></RNView></InternalNote>;
 
 // One card per way a turn can fail, the kinds web's parser
 // (classify.parseApiErrorContent) tells apart: what stopped it and the one
@@ -2203,7 +2195,13 @@ function MessageBubble({ message, storedContent, agentType, model, showHeader = 
           ]}
         >
           {(() => {
-            if (notes && !isCollapseTruncated) return <AgentWords text={rawContent} baseStyle={bodyStyle} comments={commentAnchor} />;
+            if (notes && !isCollapseTruncated) {
+              return (
+                <CommentAnchorContext.Provider value={commentAnchor}>
+                  <MarkdownContent text={rawContent} baseStyle={bodyStyle} isUser={false} renderNote={drawNote} />
+                </CommentAnchorContext.Provider>
+              );
+            }
             if (typeof content !== 'string') {
               return <MarkdownContent text={content} baseStyle={bodyStyle} isUser={isUser} />;
             }
@@ -2433,9 +2431,7 @@ function MessageFullscreen({ message, userName, agentType, conversationId, onClo
           </TouchableOpacity>
         </RNView>
         <ScrollView style={styles.messageFullscreenContent} contentContainerStyle={{ paddingBottom: 60 }}>
-          {isUser
-            ? <MarkdownContent text={stripSystemTags(message.content || '')} baseStyle={[styles.bubbleText, READ_TEXT, styles.userText]} isUser />
-            : <AgentWords text={stripSystemTags(message.content || '')} baseStyle={[styles.bubbleText, READ_TEXT, styles.assistantText]} comments={null} />}
+          <MarkdownContent text={stripSystemTags(message.content || '')} baseStyle={[styles.bubbleText, READ_TEXT, isUser ? styles.userText : styles.assistantText]} isUser={isUser} renderNote={drawNote} />
         </ScrollView>
       </RNView>
     </CoverModal>
@@ -4372,7 +4368,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
 
   // One transcript row, as the list draws it; null for rows that never show.
   const renderRow = (item: Message, index: number, insidePass = false): ReactNode => {
-    item = displayMessage(item);
+    item = displayMessage(item, !hosted && !cleanChatOn);
     const passLine = insidePass ? undefined : passLineFor(item._id, highlightedMessageId, () => renderRow(item, index, true));
     if (passLine !== undefined) return passLine;
     if (isHiddenStubMessage(item) || gitRuns.folded.has(item._id)) return null;
@@ -4632,7 +4628,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const stoppedRowAt = stoppedHere ? stoppedListIndex(stoppedHereAt, allMessages.length, (i) => renderRow(invertedMessages[i], i)) : -1;
 
   return (
-    <LiveTailContext.Provider value={!targetMode}><ProposalBatchContext.Provider value={proposalBatch}>
+    <LiveTailContext.Provider value={!targetMode}><ProposalBatchContext.Provider value={proposalBatch}><HighlightContext.Provider value={searchQuery || undefined}>
     {/* A branch a message names draws as its change, read from this session's repository (changes.md CH4). */}
     <ChangesProvider repository={conversation ? sessionRepository(conversation as any) : null}>
       <Stack.Screen options={SCREEN_NO_HEADER} />
@@ -5297,7 +5293,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         comments={galleryComments}
       />
     </ChangesProvider>
-    </ProposalBatchContext.Provider></LiveTailContext.Provider>
+    </HighlightContext.Provider></ProposalBatchContext.Provider></LiveTailContext.Provider>
   );
 }
 
@@ -6033,6 +6029,7 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
   commitCard: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 44,
     paddingHorizontal: 16,
     paddingVertical: 8,
     gap: 6,
@@ -6084,6 +6081,7 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
   prCard: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 44,
     paddingHorizontal: 16,
     paddingVertical: 8,
     gap: 6,

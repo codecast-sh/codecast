@@ -52,7 +52,7 @@ const entering: any = new Proxy(() => entering, { get: () => entering });
 mock.module('react-native-reanimated', () => ({
   default: { View: el('View'), Text: el('Text'), ScrollView: el('ScrollView'), FlatList: List, createAnimatedComponent: (c: unknown) => c }, createAnimatedComponent: (c: unknown) => c,
   ...Object.fromEntries('Easing FadeIn FadeOut FadeInDown FadeInUp FadeOutDown FadeOutUp LinearTransition Layout Keyframe SlideInDown SlideOutDown ReduceMotion Extrapolation'.split(' ').map((n) => [n, entering])),
-  useSharedValue: (value: unknown) => React.useRef({ value }).current, useAnimatedStyle: () => ({}), useAnimatedProps: () => ({}), useDerivedValue: (f: () => unknown) => ({ value: f() }), useAnimatedRef: () => React.useRef(null), useAnimatedScrollHandler: () => () => {}, useAnimatedReaction() {}, useReducedMotion: () => true,
+  useSharedValue: (value: unknown) => React.useRef({ value, get() { return this.value; }, set(v: unknown) { this.value = v; } }).current, useAnimatedStyle: () => ({}), useAnimatedProps: () => ({}), useDerivedValue: (f: () => unknown) => ({ value: f() }), useAnimatedRef: () => React.useRef(null), useAnimatedScrollHandler: () => () => {}, useAnimatedReaction() {}, useReducedMotion: () => true,
   withTiming: (v: unknown) => v, withSpring: (v: unknown) => v, withDelay: (_: number, v: unknown) => v, withRepeat: (v: unknown) => v, withDecay: () => 0, withSequence: (...v: unknown[]) => v.at(-1), cancelAnimation() {}, runOnJS: (f: unknown) => f, runOnUI: (f: unknown) => f, interpolate: () => 0, interpolateColor: () => '#000',
 }));
 
@@ -74,9 +74,9 @@ const row = (id: string, second: number, role: string, content: string, over = {
 let root: import('react-test-renderer').ReactTestRenderer | undefined;
 const settle = () => TestRenderer.act(async () => { await new Promise((r) => setTimeout(r, 50)); });
 afterEach(async () => { await TestRenderer.act(async () => root?.unmount()); root = undefined; });
-async function show(messages: unknown[], over: Record<string, unknown> = {}) {
+async function show(messages: unknown[], over: Record<string, unknown> = {}, agent_type = 'claude_code') {
   pushed.length = 0;
-  const conversation = { _id: CONV, user_id: VIEWER_ID, is_own: true, owned_by_me: true, title: 'Noisy', status: 'active', agent_type: 'claude_code', started_at: AT, updated_at: AT, message_count: messages.length };
+  const conversation = { _id: CONV, user_id: VIEWER_ID, is_own: true, owned_by_me: true, title: 'Noisy', status: 'active', agent_type, started_at: AT, updated_at: AT, message_count: messages.length };
   useInboxStore.setState({ sessions: { [CONV]: conversation }, conversations: { [CONV]: conversation }, messages: { [CONV]: messages }, commits: {}, pullRequests: {}, messageGists: {}, ...over } as any);
   await TestRenderer.act(async () => { root = TestRenderer.create(<SessionScreen id={CONV} />); });
   await settle();
@@ -181,4 +181,26 @@ test('a tag in code, named in a sentence or never closed loses no words', async 
 test('a short update is whole on its line', async () => {
   await show([row('wake', 10, 'user', 'The payment change is in, so go on.', { client_id: 'task-wait:ct-7:cleared' })]);
   expect(words()).toContain('The payment change is in, so go on.');
+});
+
+test('commits with only a closed run of tool calls between them are one line, and apart once it is open', async () => {
+  const call = { tool_calls: [{ id: 't1', name: 'Bash', input: JSON.stringify({ command: 'bun test' }) }] };
+  await show([row('m1', 1, 'assistant', 'Starting on refunds.'), row('m2', 5, 'assistant', '', call), row('m3', 20, 'assistant', '', { tool_calls: [{ ...call.tool_calls[0], id: 't2' }] })], { commits });
+  expect(words()).toContain('Show the refund on the receipt+1 more');
+  await press(/ran /i);
+  expect(words()).toContain('Retry a failed payment once');
+  expect(words()).not.toContain('+1 more');
+});
+
+test('a hosted session, which draws no pass lines, still keeps a note behind its own line', async () => {
+  await show([row('m1', 10, 'assistant', NOTE)], {}, 'codecast');
+  expect(words()).not.toContain('told it to rebase');
+  await press(/internal note/i);
+  expect(words()).toContain('told it to rebase');
+});
+
+test('a comment on words beside a note still draws under them', async () => {
+  const m1 = row('m1', 10, 'assistant', `It is live.\n\n${NOTE}\n\nTry it now.`);
+  await show([m1], { reviewComments: { [CONV]: [{ id: 'c1', messageId: m1._id, quote: 'Try it now.', body: 'Where do I find it?', blockIndex: 1, createdAt: AT }] } });
+  expect(words().split('Where do I find it?')).toHaveLength(2);
 });

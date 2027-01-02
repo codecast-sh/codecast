@@ -44,12 +44,13 @@ import { isEntityId, entityTypeFromId, parseProposalChangeRef, parsePublishedPag
 // Canonical "★ Insight ─────" parser shared with web (pure string/regex module,
 // Hermes-safe). Mobile used to carry its own narrower copy in session/[id].tsx
 // which silently missed most real-world insight forms — one parser, one truth.
-import { parseInsightBlocks } from '@codecast/web/components/insightBlocks';
+import { parseInsightBlocks, type InsightPart } from '@codecast/web/components/insightBlocks';
 import { replaceShortcodes } from '@codecast/shared/chat';
 import { resolveDateDisplay } from '@codecast/web/lib/dateMention';
 
 import { LinkText, HighlightedCodeText, useLinkLongPress } from './CodeText';
 import { useMessageLongPress } from './MessageLongPress';
+import { notesAmongWords } from '@codecast/shared/contracts/passReply';
 import { CommentAnchorContext } from './comments/CommentBubble';
 import { quotedRuns, rowBubblesBelow, unitBubble, unitCtx, unitPress, useCommentLayer, type CommentCtx, type CommentLayer } from './comments/markdownComments';
 import type { CommentUnit } from '@/lib/messageComments';
@@ -658,8 +659,9 @@ function InsightCard({ label, content, baseStyle, knownMentionHandles }: { label
 
 /** `plainTextFences` draws a fence marked `text` as plain lines: the shape an
  *  approval's draft arrives in (@platform/assistant approvalContext quotes
- *  long text exactly, in a fence so nothing in it renders as markdown). */
-export function MarkdownContent({ text, baseStyle, isUser = false, knownMentionHandles, selectable: selectableProp, plainTextFences = false }: { text: string; baseStyle: any; isUser?: boolean; knownMentionHandles?: Set<string>; selectable?: boolean; plainTextFences?: boolean }) {
+ *  long text exactly, in a fence so nothing in it renders as markdown).
+ *  `renderNote` draws an agent's working note in its place among the words. */
+export function MarkdownContent({ text, baseStyle, isUser = false, knownMentionHandles, selectable: selectableProp, plainTextFences = false, renderNote }: { text: string; baseStyle: any; isUser?: boolean; knownMentionHandles?: Set<string>; selectable?: boolean; plainTextFences?: boolean; renderNote?: (text: string) => React.ReactNode }) {
   // Inside a message a long press is the message's menu, so its text is not
   // natively selectable there (Select text in that menu opens a view that is).
   const selectable = selectableProp ?? !useMessageLongPress();
@@ -667,17 +669,18 @@ export function MarkdownContent({ text, baseStyle, isUser = false, knownMentionH
   // assistant-message flat run) so cards show up on ALL surfaces that render
   // markdown — message bubbles, tool results, plan/teammate cards.
   const parts = useMemo(
-    () => (isUser ? [{ type: 'text' as const, content: text }] : parseInsightBlocks(text)),
-    [text, isUser],
+    () => (isUser ? [{ type: 'text' as const, content: text }]
+      : ((renderNote && notesAmongWords(text)) || [{ note: false, text }]).flatMap((p): (InsightPart | { type: 'note'; content: string })[] => (p.note ? [{ type: 'note' as const, content: p.text }] : parseInsightBlocks(p.text)))),
+    [text, isUser, renderNote],
   );
-  const textParts = useMemo(() => parts.flatMap((p) => (p.type === 'insight' ? [] : [p.content])), [parts]);
+  const textParts = useMemo(() => parts.flatMap((p) => (p.type === 'text' ? [p.content] : [])), [parts]);
   const comments = useCommentLayer(textParts);
   let textPart = 0;
 
   const body = (
     <RNView>
       {parts.map((part, pIdx) =>
-        part.type === 'insight' ? (
+        part.type === 'note' ? <React.Fragment key={pIdx}>{renderNote?.(part.content)}</React.Fragment> : part.type === 'insight' ? (
           <InsightCard key={pIdx} label={part.label} content={part.content} baseStyle={baseStyle} knownMentionHandles={knownMentionHandles} />
         ) : (
           (() => {

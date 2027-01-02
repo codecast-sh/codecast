@@ -75,10 +75,29 @@ describe("notesAmongWords", () => {
     expect(read("[internal]The `[internal]` tag shows.[/internal]\n\nFixed.")).toEqual(["{The `[internal]` tag shows.}", "Fixed."]);
   });
 
+  it("finds a note however the words before or after it end", () => {
+    expect(read("It is live [internal]Told the worker.[/internal]")).toEqual(["It is live", "{Told the worker.}"]);
+    expect(read("Shipped ✅ [internal]Told them.[/internal]\nTry it.")).toEqual(["Shipped ✅", "{Told them.}", "Try it."]);
+    expect(read("Status: [internal]Told them.[/internal] Done.")).toEqual(["Status:", "{Told them.}", "Done."]);
+    expect(read("[internal]x[/internal] codecast is live.")).toEqual(["{x}", "codecast is live."]);
+    expect(read("- One\n- [internal]x[/internal]\n- [internal]y[/internal] Two\n\n> [internal]z[/internal]")).toEqual(["- One", "{x}", "{y}", "- Two", "{z}"]);
+    expect(read("[internal]Ran it:\n```sh\nbun test[/internal]\n\nIt is live.")).toEqual(["{Ran it:\n```sh\nbun test}", "It is live."]);
+    expect(read("[internal]Told it. [internal]b[/internal] More.[/internal]\n\nLive.")).toEqual(["{Told it. [internal]b[/internal] More.}", "Live."]);
+    expect(read("[internal]a[/internal]\r\n\r\nLive.")).toEqual(["{a}", "Live."]);
+  });
+
+  it("reads a very long run of backticks at once", () => {
+    const at = performance.now();
+    notesAmongWords(`[internal]a[/internal]\n${"`".repeat(64_000)}x`);
+    expect(performance.now() - at).toBeLessThan(500);
+  });
+
   it("leaves alone a tag in code, named in a sentence, or without its partner", () => {
     for (const text of [
       "Wrap it: `[internal]a note[/internal]` folds.",
       "```\n[internal]a note[/internal]\n```\n\nThat is the form.",
+      "```\na\n```js not its end\n[internal]x[/internal]\n```\n\nhi",
+      "| a | [internal]x[/internal] |",
       "~~~md\n[internal]never closed[/internal]",
       "Put [internal]a note[/internal] around it.",
       "[internal] and [/internal] go around a note.",

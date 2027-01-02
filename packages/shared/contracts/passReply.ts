@@ -30,9 +30,34 @@ export function isInternalNote(content: string | null | undefined): boolean {
 export type MessagePart = { note: boolean; text: string };
 
 const OPEN_TAG = "[internal]";
-const CLOSE_TAG = "[/internal]";
-// A fenced block (to the end when it never closes), or an inline span within one paragraph.
-const CODE_RE = /^[ \t>]*(```+|~~~+)[\s\S]*?(?:^[ \t>]*\1|$(?![\s\S]))|(`+)(?!`)(?:(?!\n\s*\n)[\s\S])*?[^`]\2(?!`)/gm;
+// A fence's opening line, an inline code span within one paragraph, or a tag.
+const NOTE_TOKEN_RE = /^[ \t>]*(`{3,}|~{3,})[^\n]*|(?<!`)(`+)(?!`)(?:(?!\n\s*\n)[\s\S])*?[^`]\2(?!`)|\[\/?internal\]/gm;
+/** What may stand before a note that starts its line: a small indent, or list and quote marks. */
+const LINE_START_RE = /^(?: {0,3}|[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]+)+)$/;
+const RUNS_IN_RE = /[\p{L}\p{N},;|(["'“‘[]\s*$/u;
+const RUNS_ON_RE = /^\s*[\p{Ll},.;:!?|)\]"'”’–—]/u;
+
+/** Where each pair of tags outside code stands, an outer pair in place of those inside it. */
+function notePairs(text: string): { open: number; close: number }[] {
+  const pairs: { open: number; close: number }[] = [];
+  const opened: number[] = [];
+  const re = new RegExp(NOTE_TOKEN_RE);
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (m[1]) {
+      const closing = new RegExp(`^[ \\t>]*${m[1]}[\`~]*[ \\t]*$`, "gm");
+      closing.lastIndex = re.lastIndex;
+      // A fence left open runs to the end, or to the end of the note it is in.
+      if (closing.exec(text)) re.lastIndex = closing.lastIndex;
+      else if (!opened.length) break;
+    } else if (m[0] === OPEN_TAG) opened.push(m.index);
+    else if (!m[2] && opened.length) {
+      const open = opened.pop()!;
+      while (pairs.length && pairs[pairs.length - 1].open > open) pairs.pop();
+      pairs.push({ open, close: m.index });
+    }
+  }
+  return pairs;
+}
 
 /**
  * A message that holds a working note, in order: each note apart from the words
@@ -41,31 +66,35 @@ const CODE_RE = /^[ \t>]*(```+|~~~+)[\s\S]*?(?:^[ \t>]*\1|$(?![\s\S]))|(`+)(?!`)
  */
 export function notesAmongWords(content: string | null | undefined): MessagePart[] | null {
   const text = content ?? "";
-  if (!text.includes(OPEN_TAG) || !text.includes(CLOSE_TAG)) return null;
-  const outsideCode = text.replace(CODE_RE, (code) => code.replace(/\[/g, " "));
+  if (!text.includes(OPEN_TAG)) return null;
   const parts: MessagePart[] = [];
   const addWords = (words: string) => {
-    if (words.trim()) parts.push({ note: false, text: words.replace(/^(?:[ \t]*\n)+|^[ \t]+/, "").trimEnd() });
+    if (words.trim()) parts.push({ note: false, text: words.replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd() });
   };
   let from = 0;
-  let open = -1;
-  for (const tag of outsideCode.matchAll(/\[\/?internal\]/g)) {
-    if (tag[0] === OPEN_TAG) { open = tag.index; continue; }
-    if (open < 0) continue;
-    const end = tag.index + CLOSE_TAG.length;
-    const note = text.slice(open + OPEN_TAG.length, tag.index).trim();
-    const before = outsideCode.slice(outsideCode.lastIndexOf("\n", open - 1) + 1, open);
-    // It opens a line or follows a whole sentence, and the sentence does not run on after it.
-    const apart = (/^ {0,3}$/.test(before) || /[.!?…][)"'*_]*\s*$/.test(before)) && !/^[ \t]*[a-z,.;:)—–-]/.test(outsideCode.slice(end, end + 40));
-    if (note && apart) {
-      addWords(text.slice(from, open));
-      parts.push({ note: true, text: note });
-      from = end;
-    }
-    open = -1;
+  // The list or quote mark of a note's line, which the words after the note keep.
+  let mark = "";
+  for (const { open, close } of notePairs(text)) {
+    const inside = text.slice(open + OPEN_TAG.length, close);
+    const end = close + "[/internal]".length;
+    const before = text.slice(Math.max(from, text.lastIndexOf("\n", open - 1) + 1), open);
+    const after = /^[^\n]*/.exec(text.slice(end))![0];
+    const startsLine = LINE_START_RE.test(before);
+    const endsLine = !after.trim();
+    // `[internal] and [/internal]` inside a sentence names the tags.
+    const named = /^\s[\s\S]*\s$/.test(inside);
+    const runsIn = !startsLine && RUNS_IN_RE.test(before);
+    const runsOn = !endsLine && RUNS_ON_RE.test(after);
+    const apart = named || !(startsLine || endsLine) ? !runsIn && !runsOn : !/\|\s*$/.test(before);
+    if (!inside.trim() || !apart || (!endsLine && /^\s*[.,;:!?)]/.test(after))) continue;
+    const ownMark = startsLine && before.trim() ? before : "";
+    addWords(mark + text.slice(from, open - ownMark.length));
+    parts.push({ note: true, text: inside.trim() });
+    mark = endsLine ? "" : ownMark;
+    from = end + (endsLine ? after.length : /^[ \t]*/.exec(after)![0].length);
   }
   if (!from) return null;
-  addWords(text.slice(from));
+  addWords(mark + text.slice(from));
   return parts;
 }
 
