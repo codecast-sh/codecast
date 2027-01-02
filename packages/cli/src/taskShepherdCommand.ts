@@ -62,7 +62,7 @@ export function shepherdWords(shortId: string, line: ShepherdLine | null | undef
     case "off": break;
   }
   if (line.wake_count) lines.push(`  woke ${line.wake_count} time${line.wake_count === 1 ? "" : "s"}${line.last_wake_at ? `, last at ${clock(line.last_wake_at)}` : ""}`);
-  if (line.kept?.length) lines.push(`  ${keptWords(line.kept)}${line.mine === false ? "" : fmt.muted(`  (it goes out with the next message, or now with: cast task shepherd ${shortId} tell)`)}`);
+  if (line.kept?.length) lines.push(`  ${keptWords(line.kept)}${line.mine === false ? "" : fmt.muted(`  (not sent yet: cast task shepherd ${shortId} tell sends it)`)}`);
   if (line.state !== "limited" && line.per_hour) lines.push(fmt.muted(`  at most ${line.per_hour} messages an hour, so a chatty issue cannot keep the session running`));
   return lines;
 }
