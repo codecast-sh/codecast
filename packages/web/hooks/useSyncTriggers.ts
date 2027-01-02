@@ -20,8 +20,8 @@ const api = _api as any;
 // How the trigger feeder reads. A busy account arms thousands of triggers and
 // one of them runs, skips or changes about every second. A live query of the
 // roster sent all of it again each time (7.7 MB, 77 times a minute). So on web
-// a window reads the roster once, then watches only the rows touched since a
-// cursor (triggerFeed.webListChanged). The finished history stays in the
+// a window reads the roster once, then only the rows touched since a cursor,
+// every few seconds (triggerFeed.webListChanged). The finished history stays in the
 // store: the roster read is a delta, an armed row it lacks is checked by id
 // (verifyMissingArmed), and the triggers page reads the whole set each time it
 // comes on screen (useSyncTriggerHistory). The phone keeps no history: it
@@ -67,10 +67,14 @@ async function verifyById(convex: OneShotReader, id: string): Promise<boolean> {
   }
 }
 
-// The cursor is rounded down, so every window of an account asks for the same
-// stretch and the server answers them from one cached run. It trails the
-// newest touch by a slack, for a write stamped earlier that commits later.
-const CURSOR_STEP_MS = 10 * 60_000;
+/** How often the changes are read. Something behind them moves several times a second on a busy account (a trigger, or a
+ *  message in a session one started), and held live each window was sent 300 to 700 kB for every one. */
+export const TRIGGER_CHANGES_EVERY_MS = 4_000;
+
+// The cursor moves in steps, since each move asks at once instead of waiting
+// out the clock. It trails the newest touch by a slack, for a write stamped
+// earlier that commits later.
+const CURSOR_STEP_MS = 60_000;
 const CURSOR_SLACK_MS = 2 * 60_000;
 
 /** The cursor these rows support: everything touched up to it is in the store
@@ -179,6 +183,7 @@ export function useSyncTriggers(enabled = true) {
   const changes = useMemo(() => ({
     syncOpts: { isDelta: true },
     select: (data: any) => applyTriggerChanges(convex, data),
+    every: TRIGGER_CHANGES_EVERY_MS,
   }), [convex]);
   const snapshot = useSyncCollection("agentTasks", api.agentTasks.webList, enabled && snapshotArgs ? snapshotArgs : "skip");
   const live = useSyncCollection("agentTasks", api.triggerFeed.webListChanged, enabled && !snapshotArgs && since !== null ? { since } : "skip", changes);
