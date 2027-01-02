@@ -273,8 +273,18 @@ describe("allocatePorts (pool extension)", () => {
     expect(allocation.resourceIndex).toBe(40);
   });
 
+  test("the last extension ends at the last valid port", async () => {
+    const manifest = { ...pooled(), ports: { web: { base: 65530, range: 1 } } };
+    const allocation = await allocatePorts(manifest, {
+      noProbe: true, maxIndices: 4, reservedPorts: new Set([65530, 65531, 65532, 65533, 65534]),
+    });
+    expect(allocation.ports.web).toBe(65535);
+    expect(allocation.extendedRange).toEqual({ poolSize: 4, from: 4, to: 5 });
+  });
+
   test("never hands out a port above 65535", async () => {
     const wide: WorkspaceManifest = { ...sampleManifest(), ports: { web: { base: 60000, range: 1000 } } };
+    await expect(allocatePorts(wide, { noProbe: true, startIndex: 6 })).rejects.toThrow("above 65535");
     const reservedPorts = new Set([60000, 61000, 62000, 63000, 64000, 65000]);
     await expect(allocatePorts(wide, { noProbe: true, reservedPorts })).rejects.toThrow("indices 0-5 are all taken");
   });

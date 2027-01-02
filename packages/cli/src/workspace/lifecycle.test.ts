@@ -17,6 +17,7 @@ import {
   validateWorkspace,
 } from "./lifecycle.js";
 import { readState, setState, writeState } from "./contract.js";
+import { DEFAULT_PORT_SLOTS, holdIndex } from "./portFixtures.js";
 import { freePorts } from "./ports.testkit.js";
 import { SWEEPING_PREFIX } from "./trash.js";
 
@@ -345,27 +346,6 @@ range = 100
     const reused = await acquireWorkspace(repoRoot, "reuse", opts);
     expect(reused.workspace.ports).toEqual(first.workspace.ports);
   });
-  function holdIndex(root: string, name: string, index: number) {
-    writeState(root, {
-      name,
-      path: path.join(root, ".codecast/worktrees", name),
-      branch: `codecast/${name}`,
-      resourceIndex: index,
-      state: "creating",
-      manifest: {
-        setup: { copy: [], install: [], generate: [], migrate: [], share: [] },
-        ports: { web: { base: 41000, range: 100 }, api: { base: 41001, range: 100 } },
-        services: {},
-        env: {},
-        teardown: { run: [] },
-        browser: { enabled: false, headless: true, cdpPort: { base: 9222, range: 100 } },
-        backend: "local",
-      },
-      ports: { web: 41000 + index * 100, api: 41001 + index * 100 },
-      env: {},
-      updatedAt: new Date().toISOString(),
-    });
-  }
 
   test("reclaims the ports of a workspace whose worktree directory is gone", async () => {
     manifest();
@@ -452,7 +432,7 @@ range = 100
 
   test("names the workspaces holding the ports when even the extended range is full", async () => {
     manifest();
-    for (let index = 0; index < 100; index++) holdIndex(repoRoot, `held-${index}`, index);
+    for (let index = 0; index < DEFAULT_PORT_SLOTS; index++) holdIndex(repoRoot, `held-${index}`, index);
     const failure = await acquireWorkspace(repoRoot, "late", opts).catch((error: Error) => error.message);
     expect(failure).toContain("no free port for workspace 'late': every port for indices 0-99 is taken");
     expect(failure).toContain("held by: held-0 (web=41000 api=41001)");

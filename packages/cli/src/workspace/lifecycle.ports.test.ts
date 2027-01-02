@@ -7,7 +7,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { acquireWorkspace, validateWorkspace } from "./lifecycle.js";
 import { portExhaustion, releaseWorkspacePorts } from "./portRelease.js";
-import { readState, setState, writeState } from "./contract.js";
+import { DEFAULT_PORT_SLOTS, holdIndex } from "./portFixtures.js";
+import { readState } from "./contract.js";
 
 let repoRoot: string;
 let codecastDir: string | undefined;
@@ -33,56 +34,30 @@ afterEach(() => {
   else process.env.CODECAST_DIR = codecastDir;
 });
 
-/** A workspace record holding resource index `index`, as an acquire in flight writes it. */
-function holdIndex(name: string, index: number) {
-  writeState(repoRoot, {
-    name,
-    path: path.join(repoRoot, ".codecast/worktrees", name),
-    branch: `codecast/${name}`,
-    resourceIndex: index,
-    state: "creating",
-    manifest: {
-      setup: { copy: [], install: [], generate: [], migrate: [], share: [] },
-      ports: { web: { base: 41000, range: 100 }, api: { base: 41001, range: 100 } },
-      services: {},
-      env: {},
-      teardown: { run: [] },
-      browser: { enabled: false, headless: true, cdpPort: { base: 9222, range: 100 } },
-      backend: "local",
-    },
-    ports: { web: 41000 + index * 100, api: 41001 + index * 100 },
-    env: {},
-    updatedAt: new Date().toISOString(),
-  });
-}
-
 describe("workspace ports given up and reclaimed", () => {
   // `cast flow run` acquires with --branch and --skip-pool; dead holders must not exhaust that path either.
   test("a branch acquire whose every index is held by dead workspaces reclaims their slots and takes the first", async () => {
-    for (let index = 0; index < 40; index++) {
-      holdIndex(`ended-${index}`, index);
-      setState(repoRoot, `ended-${index}`, "ready"); // its worktree directory never existed, or is gone
+    for (let index = 0; index < DEFAULT_PORT_SLOTS; index++) {
+      holdIndex(repoRoot, `ended-${index}`, index, "ready"); // its worktree directory never existed, or is gone
     }
     execSync("git branch pl/change", { cwd: repoRoot });
     const run = await acquireWorkspace(repoRoot, "change-ct-1", { ...opts, branch: "pl/change" });
     expect(run.workspace.resourceIndex).toBe(0);
     expect(run.workspace.branch).toBe("pl/change");
-    expect(run.notices?.join("\n")).toContain(`reclaimed 40 port slot(s) from workspaces whose worktree or branch is gone (40 in ${fs.realpathSync(repoRoot)};`);
+    expect(run.notices?.join("\n")).toContain(`reclaimed ${DEFAULT_PORT_SLOTS} port slot(s) from workspaces whose worktree or branch is gone (${DEFAULT_PORT_SLOTS} in ${fs.realpathSync(repoRoot)};`);
   }, 15000);
 
   // ct-102049: every acquire, in any repo, listed the same 177 dead workspaces by name.
   test("a dead workspace is named once, in one short line, and its record is kept", async () => {
     for (let index = 0; index < 3; index++) {
-      holdIndex(`ended-${index}`, index);
-      setState(repoRoot, `ended-${index}`, "ready");
+      holdIndex(repoRoot, `ended-${index}`, index, "ready");
     }
     const first = await acquireWorkspace(repoRoot, "first", opts);
     const notice = first.notices?.find((line) => line.startsWith("reclaimed")) ?? "";
     expect(notice).toBe(`reclaimed 3 port slot(s) from workspaces whose worktree or branch is gone (3 in ${fs.realpathSync(repoRoot)}; \`cast ws ls\` there lists them)`);
     expect(readState(repoRoot, "ended-1")).toMatchObject({ state: "ready", portsReclaimedAt: expect.any(String) });
 
-    holdIndex("ended-later", 9);
-    setState(repoRoot, "ended-later", "ready");
+    holdIndex(repoRoot, "ended-later", 9, "ready");
     const second = await acquireWorkspace(repoRoot, "second", opts);
     expect(second.notices?.filter((line) => line.startsWith("reclaimed"))).toEqual([
       `reclaimed 1 port slot(s) from workspaces whose worktree or branch is gone (1 in ${fs.realpathSync(repoRoot)}; \`cast ws ls\` there lists them)`,
@@ -96,8 +71,7 @@ describe("workspace ports given up and reclaimed", () => {
   test("a no-port acquire of a ready workspace gives its ports up in place and says nothing of others' slots", async () => {
     const first = await acquireWorkspace(repoRoot, "worker", opts);
     fs.writeFileSync(path.join(first.workspace.path, "kept.txt"), "work in progress\n");
-    holdIndex("gone", 5);
-    setState(repoRoot, "gone", "ready");
+    holdIndex(repoRoot, "gone", 5, "ready");
     const worker = await acquireWorkspace(repoRoot, "worker", { ...opts, noPorts: true });
     expect(worker.created).toBe(false);
     expect(worker.notices ?? []).toEqual([]);
@@ -107,10 +81,9 @@ describe("workspace ports given up and reclaimed", () => {
   });
 
   test("when every slot is taken, the trees ended runs kept give theirs up and the acquire goes on", async () => {
-    for (let index = 0; index < 40; index++) holdIndex(`held-${index}`, index);
-    for (let index = 0; index < 40; index++) setState(repoRoot, `held-${index}`, "ready");
-    // Their trees and branches stand, so none is stale: only the sweep frees one.
-    for (let index = 0; index < 40; index++) {
+    // Their trees and branches stand, so only the sweep frees a slot.
+    for (let index = 0; index < DEFAULT_PORT_SLOTS; index++) {
+      holdIndex(repoRoot, `held-${index}`, index, "ready");
       fs.mkdirSync(path.join(repoRoot, ".codecast/worktrees", `held-${index}`), { recursive: true });
       execSync(`git branch codecast/held-${index}`, { cwd: repoRoot });
     }
