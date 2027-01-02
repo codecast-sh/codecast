@@ -379,6 +379,16 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 let statusFile = arguments.firstIndex(of: "--status-file").flatMap { index in
     index + 1 < arguments.count ? arguments[index + 1] : nil
 }
+// A runner that is killed never reaches its own cleanup, and "Bench Float" has
+// no close button, so the fixture quits with the process that started it. Off
+// the main queue, because `--hang` blocks that one.
+let parent = getppid()
+let parentExit = DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .global())
+parentExit.setEventHandler { _exit(0) }
+parentExit.resume()
+// The parent may have died before the watch was in place.
+if getppid() != parent || parent == 1 { _exit(0) }
+
 let app = NSApplication.shared
 let delegate = Fixture(statusFile: statusFile, barren: arguments.contains("--barren"))
 app.delegate = delegate
