@@ -15,7 +15,7 @@ It is deleted with its task (task and team deletion plans, `lib/deletionPlans.ts
 Only a person or their own session turns it on. The session must belong to the caller and the caller must be able to open the task (`canAccessTask`). A finished task cannot be shepherded.
 
 - **A running shepherd is its person's.** While a row is on and another person's, `turnOn` refuses and changes nothing. The message names the holder when the caller may open that session and says "A teammate" otherwise. The same person may move it between their own sessions, and a row that is off may be turned on by anyone who may today.
-- Web: the Shepherd line on the task page (`components/tasks/TaskShepherdLine.tsx`). It offers the person's own sessions that are linked to the task and shows the state. `setTaskShepherd` paints first and rides `dispatch` to `taskShepherd.set`. A refusal comes back to the caller, which puts the old row back (`restoreTaskShepherd`) and shows the reason.
+- Web: a shepherd says nothing until it needs somebody. Nobody turned it on: no button on the page, only an item in the task's menu (`TaskShepherdMenuItem`: "Shepherd this task", or "Shepherd with" and one entry per own session when there are several). On: the session's row in the task's sessions carries one quiet mark (`ShepherdMark`), and every word (waiting, held until, message sent or read, the limit) is its hover. Its menu holds Resume, "Send N kept changes" and Stop. A short line (`TaskShepherdLine`) stays only when the session is not shown on the page, and for a teammate's session, where the lone mark says "A teammate's session" on hover. `setTaskShepherd` paints first and rides `dispatch` to `taskShepherd.set`. A refusal comes back to the caller, which puts the old row back (`restoreTaskShepherd`) and shows the reason as a toast.
 - CLI: `cast task shepherd <task> on|off|status|tell [--for <session>] [--json]` (`POST /cli/work/shepherd`). `on` names the current session unless `--for` says another. A server without the route answers 404 and the CLI says so in words.
 - A teammate who can read the task but not the session sees that it is shepherded and nothing more (`mine: false`, no session, no state). Only the person who turned it on turns it off or presses Tell.
 - A task whose row is gone answers an explicit off row to whoever may read the task, because the feed is a delta and silence would leave a stale "on" in the cache.
@@ -81,7 +81,7 @@ A session may shepherd many tasks and has one trigger for all of them: an `agent
 
 **Trigger events** (`followTaskShepherdTrigger` in `lib/agentTaskRows.ts`, which `patchTask` runs on every write of an `agent_tasks` row) tell `taskShepherd.triggerChanged` what happened and which trigger. It acts only on rows that hold that trigger id. The modes are `spent`, `killed`, `rearm`, `pause`, `resume` and `ended` (the run stopped without spending the trigger). `ended`, `resume` and `rearm` start a chain when something waits. One write does not pass through `patchTask`: `orgHandoff` cancels scheduled or paused role triggers, which never belong to a session shepherd.
 
-A pause says "paused" on the line with what is kept, and the line carries a Resume press that goes through the existing trigger action. A stood-down trigger turns the shepherd off ("stopped") and a kill turns it off ("killed") until its undo.
+A pause shows as the mark turned to a pause sign, and the mark's menu carries a Resume press that goes through the existing trigger action. A stood-down trigger turns the shepherd off ("stopped") and a kill turns it off ("killed") until its undo.
 
 ## T6. The limit
 
@@ -95,7 +95,7 @@ At most six messages an hour per session, counted over all its tasks (`TASK_WAKE
 
 Released when the task is done or dropped (the close itself, or the chain finding it so). Back on when it is reopened, and the reopen wakes. Off for good when the session is gone or the owner can no longer open the task. A person turning it off, a stood-down trigger and a kill are their own reasons.
 
-Every state that waits for the person can be answered where it stands. Off by itself (stopped, killed, access lost, session gone) shows a word or two beside "Shepherd this task". Paused has Resume. Kept has Tell the session. A refused turn-on puts the draft back and says why.
+Every state that waits for the person can be answered where it stands. A kept comment carries one action, "Tell the session", on the comment itself in the task's comments (`ShepherdKeptAction`), with the reason it did not wake the session on hover, and no row under the line. Changes that carry no comment are one item in the mark's menu. Off by itself (stopped, killed, access lost, session gone) is the mark alone, dimmed, with the reason on hover, and it goes when a person turns the shepherd on again. Done and dropped show nothing. Paused has Resume in the mark's menu. A refused turn-on puts the draft back and says why.
 
 ## T9. Sources without a webhook
 
