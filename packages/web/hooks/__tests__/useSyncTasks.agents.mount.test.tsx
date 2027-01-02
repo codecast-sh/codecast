@@ -1,4 +1,4 @@
-// Which agent works each task is read on a clock while no task page is open, and held live by a page that draws tasks.
+// Which agent works each task is read on a clock: every 20 s while no task page is open, every 5 s on one.
 import type { Root } from "react-dom/client";
 import { afterAll, afterEach, beforeEach, expect, jest, mock, test } from "bun:test";
 import { act } from "react";
@@ -34,7 +34,7 @@ const restoreGlobals = replaceGlobals({ window: dom.window, document: dom.window
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 const { createRoot } = await import("react-dom/client");
-const { ACTIVE_AGENTS_EVERY_MS, useSyncTasksWithArgs } = await import("../useSyncTasks");
+const { ACTIVE_AGENTS_EVERY_MS, TASK_PAGE_AGENTS_EVERY_MS, useSyncTasksWithArgs } = await import("../useSyncTasks");
 const { useInboxStore } = await import("../../store/inboxStore");
 
 afterAll(() => {
@@ -77,13 +77,14 @@ test("away from the task pages it asks once per tick, and an agent that stopped 
   expect(asking()).toBe(0);
 });
 
-test("a page that draws tasks holds it live and lets go when it closes", async () => {
+test("a page that draws tasks reads it on the shorter clock", async () => {
   answer = working("t1");
   await draw(<TaskPage />);
-  expect(asking()).toBe(1);
+  expect(asking()).toBe(0);
   answer = working("t1", "t2");
-  await draw(<TaskPage />);
+  await pass(TASK_PAGE_AGENTS_EVERY_MS - 1_000);
+  expect(stored()).toEqual(["t1"]);
+  await pass(1_000);
   expect(stored()).toEqual(["t1", "t2"]);
-  await draw(<Background />);
   expect(asking()).toBe(0);
 });

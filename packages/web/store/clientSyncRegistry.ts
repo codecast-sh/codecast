@@ -869,6 +869,7 @@ export const CLIENT_SYNC_REGISTRY = {
     hydration: { phase: "deferred" },
     sync: { isDelta: true },
     indexes: "_id, kind, team_id, channel_id, conversation_id, task_id",
+    // listMineRows is read once per change of threads.mineStamp (useThreadRowsSync).
     feeds: ["threads.listMine", "threads.listMineRows"],
   },
   // A published page's Threads slice (threads.listMine payload.pages): title,

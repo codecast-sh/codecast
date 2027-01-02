@@ -9,7 +9,7 @@ import {
   taskThreadParticipants,
   touchThread,
 } from "./threadReads";
-import { dismiss, listMineRows, markAllRead, markRead } from "./threads";
+import { dismiss, listMineRows, markAllRead, markRead, mineStamp } from "./threads";
 import { ALICE, BOB, CAROL, BOT, TEAM, CHANNEL, CONVERSATION, PERSONAL_CONVERSATION, TASK, TOKEN, users, conversation, context, call, as, rows, rowOf, inbox, forYouCount } from "./testThreads";
 
 // Every write stamps Date.now(); a monotonic clock keeps "after the mark"
@@ -607,6 +607,27 @@ describe("listMine", () => {
     const full = await inbox(ctx, {});
     const rows = await call(listMineRows, ctx, {});
     expect(rows).toEqual({ entries: full.entries, has_more: full.has_more, older_unread: full.older_unread });
+  });
+
+  test("mineStamp moves on a reply, a read and a dismissal, stays put otherwise, and belongs to its caller", async () => {
+    const ctx = await context(ALICE);
+    const bob = as(ctx, BOB);
+    const stamp = (c: any = ctx) => call(mineStamp, c, {});
+    await call(webAddComment, bob, { short_id: "ct-1", text: "one" });
+    const seen = [await stamp()];
+    ctx.db._tables.tasks[0].title = "renamed";
+    expect(await stamp()).toBe(seen[0]);
+    expect(await stamp(bob)).not.toBe(seen[0]);
+    for (const move of [
+      () => call(webAddComment, bob, { short_id: "ct-1", text: "two" }),
+      () => call(markRead, ctx, { kind: "task", root_key: String(TASK) }),
+      () => call(dismiss, ctx, { kind: "task", root_key: String(TASK) }),
+    ]) {
+      await move();
+      const now = await stamp();
+      expect(seen).not.toContain(now);
+      seen.push(now);
+    }
   });
 });
 
