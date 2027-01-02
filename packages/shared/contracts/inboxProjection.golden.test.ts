@@ -169,6 +169,40 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // message waits in its queue (anchor_person_waiting, new); a machine's
   // leaves it hidden (anchor_machine_waiting, new). No older row moved.
   44: "8baa2012dcca6d8c",
+  // v45: a fire-and-forget session a person closed after its start is no longer
+  // under its birth hide, so it files stashed (faf_closed_later, new). No older row moved.
+  45: "25c4419d2d48f8dd",
+  46: "6b680af1ba39c5c1",
+  47: "16c9b783fb967967",
+  48: "f919474685a3026e",
+  49: "f919474685a3026e",
+  // v50 (ct-117011): a session with no messages whose start was refused needs
+  // input though its brief is queued (refused-start). No older fixture moved.
+  50: "ae1823eb233b04c7",
+  // v51: a machine turn's resume hint leaves a dormant pin carried while a wake stands (hinted, new). No older row moved.
+  51: "fb4411d0e118d188",
+  // v52 (ct-122138): stops codecast continues by itself. No older fixture moved.
+  52: "fb4411d0e118d188",
+  53: "fb4411d0e118d188",
+  // v54 (ct-120153): a subagent its parent's end released holds no nested seat
+  // once finished (finishedChild). No fixture row is released from a parent, so none moved.
+  54: "fb4411d0e118d188",
+  // v55 (ct-122690): a done pin outranks a worker at rest. No fixture row has both, so none moved.
+  55: "fb4411d0e118d188",
+  // v56: a settle judged done stays done when its process exits. No fixture row has both, so none moved.
+  56: "fb4411d0e118d188",
+  // v57: an open terminal dialog asks until its process stops. No fixture row shows one, so none moved.
+  57: "fb4411d0e118d188",
+  // v58: an ask surfaces under a priority resting on the system's word. No fixture row has that stamp, so none moved.
+  58: "fb4411d0e118d188",
+  // v59: a limit stop nobody pinned files dormant on a standing wake. No fixture row has that stop, so none moved.
+  59: "fb4411d0e118d188",
+  // v60: a message its terminal will not take needs the person. No fixture row has that hold, so none moved.
+  60: "fb4411d0e118d188",
+  // v61: the same wait counted from the turn's end. None moved.
+  61: "fb4411d0e118d188",
+  // v62: a worker asleep behind an armed trigger is an exact wake. No fixture row has that stamp, so none moved.
+  62: "fb4411d0e118d188",
 };
 
 type Expected = {

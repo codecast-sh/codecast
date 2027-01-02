@@ -4,7 +4,8 @@ import { useTaskHref } from "../../lib/taskHrefContext";
 import { answererNameOf } from "../../lib/decisionLinks";
 import { heldForWords, reviseAnswer } from "../../lib/decisionAnswer";
 export { answererNameOf };
-import { Suspense, lazy, useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Suspense, useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { lazy } from "../../lib/lazyNamed";
 import Link from "next/link";
 import { Check, ChevronRight, GitPullRequest, Minus, X } from "lucide-react";
 import { toast } from "sonner";
@@ -30,6 +31,7 @@ import {
 import { useInboxStore, type DecisionAnswerInput, type DecisionDetailItem, type SessionDecisionItem } from "../../store/inboxStore";
 import { KeyCap } from "../KeyboardShortcutsHelp";
 import { useDecisionDraftText } from "../../hooks/useDecisionDraft";
+import { useScrolledPast } from "../../hooks/useScrolledPast";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { hasOpenModal } from "../../shortcuts";
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
@@ -1210,21 +1212,4 @@ function useFocusWithin(scope: RefObject<HTMLElement | null> | undefined, on: bo
     };
   }, [scope, on]);
   return !scope || inside;
-}
-
-/** Whether an element has scrolled up out of view (above it, not below), for as long as `on` holds. */
-function useScrolledPast(ref: RefObject<HTMLElement | null>, on: boolean) {
-  const [past, setPast] = useState(false);
-  useWatchEffect(() => {
-    const el = ref.current;
-    if (!on || !el || typeof IntersectionObserver === "undefined") return;
-    const io = new IntersectionObserver(([e]) => {
-      // Out of view in its upper half means it scrolled up past; a row still
-      // below the fold (a long card above it) is not news.
-      if (e) setPast(!e.isIntersecting && e.boundingClientRect.top < (e.rootBounds?.height ?? window.innerHeight) / 2);
-    }, { threshold: 0 });
-    io.observe(el);
-    return () => { io.disconnect(); setPast(false); };
-  }, [ref, on]);
-  return past;
 }

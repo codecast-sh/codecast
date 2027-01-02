@@ -1,0 +1,37 @@
+{
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "notes": "the agent went on with other parts of the request; the domain it asked about is still not picked",
+  "label": {
+    "verdict": "needs_input"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The menu text and the opening hours are in, on all three pages. The change is in review as chg-902, and the run wakes me when it is live or if the reviewer finds something."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7cccc\">\nThe photos you asked for are in the shared folder.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The site's pages are laid out. Which domain should it use: cafe-lind.com at $12 a year, or lindscafe.com at $9?"
+      },
+      {
+        "role": "user",
+        "content": "Build the cafe site and put it online."
+      }
+    ],
+    "context": {
+      "requests": [
+        "Build the cafe site and put it online."
+      ],
+      "pin": null,
+      "people": [
+        "Theo Fixture"
+      ],
+      "openAsk": "Pick the domain: cafe-lind.com ($12) or lindscafe.com ($9)."
+    }
+  }
+}

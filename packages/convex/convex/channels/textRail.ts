@@ -45,9 +45,16 @@ export async function performTextFlush(ctx: any, messageId: Id<"channel_messages
     if (!d) return skip("decision no longer waits on this person");
     body = decisionText(d, sessionLabel(await ctx.db.get(d.conversation_id)));
   }
+  // A blocked session texts its ask (the row's body, lib/textRail) once: a pin
+  // rewritten around the same ask is not news. Stamped only when a text goes,
+  // so an ask that was skipped can still be sent when it comes back.
+  let ask: string | null = null;
   if (row.kind === "blocked" && row.conversation_id) {
     const conv = await ctx.db.get(row.conversation_id);
     if (!conv || conv.thread_state_status !== "blocked") return skip("session no longer blocked");
+    ask = row.body as string;
+    if (conv.texted_ask === ask) return skip("already texted this ask");
+    body = `${sessionLabel(conv)} needs you: ${ask}`;
   }
 
   // The push rule: client presence holds once, machine presence holds until
@@ -63,7 +70,8 @@ export async function performTextFlush(ctx: any, messageId: Id<"channel_messages
       return "held";
     }
   }
-  await ctx.db.patch(row._id, { status: "sending", body, linq_chat_id: link.linq_chat_id, phone_link_id: link._id, updated_at: now });
+  if (ask !== null) await ctx.db.patch(row.conversation_id, { texted_ask: ask });
+  await ctx.db.patch(row._id, { status: "sending", body, handle: link.handle, linq_chat_id: link.linq_chat_id, phone_link_id: link._id, updated_at: now });
   await ctx.scheduler.runAfter(0, internal.channels.linq.deliver, { message_id: messageId });
   return "sent";
 }
@@ -150,7 +158,7 @@ export async function textPersonCore(
   if (!link) {
     const any = await ctx.db.query("phone_links").withIndex("by_user", (q: any) => q.eq("user_id", who.userId)).first();
     if (any?.opted_out_at) return { ok: false, error: `${them} texted STOP; codecast does not text them until they text START` };
-    return { ok: false, error: toSelf ? "Your person has not paired a phone. They pair one in codecast under Settings > Phone" : `${them} has not paired a phone with codecast, so they can't get texts` };
+    return { ok: false, error: toSelf ? "Your person has not paired a phone. They pair one in codecast under Settings > Text messages" : `${them} has not paired a phone with codecast, so they can't get texts` };
   }
   if (!toSelf && link.text_from_team === false) return { ok: false, error: `${them} turned off texts from teammates' agents; reach them with \`cast chat dm @${who.handle}\`` };
   // Every person shares codecast's one line and its daily volume, so a looping

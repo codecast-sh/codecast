@@ -29,6 +29,9 @@ import { clearMicInstead, headsetBehindDefault, isOsDeviceEntry } from "./blueto
 import { DEVICE_RANK_KEY, devicesChanged, knownDevices, rankAfterPick, resolveDevice, trackOnDevice, type DeviceKind } from "./deviceRank";
 import { listenToMic, micLife } from "./micLife";
 
+/** What a control that joins says about them, before the press. */
+export const JOIN_MEDIA = "with your mic and camera the way you last left them";
+
 export type JoinPrefs = {
   /** The microphone to open. Undefined means "whatever the browser picks". */
   micDeviceId?: string;

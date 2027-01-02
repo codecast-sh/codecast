@@ -20,10 +20,22 @@ const LAPTOP_SNIPPETS = Object.fromEntries(
   ["browser", "computer", "check", "vault", "limits", "skills", "memory", "messaging", "tasks", "state", "pr", "decide", "publish", "visual", "triggers", "workflows", "orchestration"].map((s) => [s, true]),
 );
 
+/** `?acme-logins=leaving` in the address: Codex is signed out on the laptop and about to leave the cloud machines, and one login on acme-linux comes from another Mac. */
+const loginReport = (now: number) =>
+  typeof location !== "undefined" && new URLSearchParams(location.search).get("acme-logins") === "leaving"
+    ? {
+        leaving: [{ login: "codex", since: now - 5 * HOUR, at: now + 19 * HOUR, machines: [LINUX_ID, MAC_ID] }],
+        refused: [{ login: "gh", machine: LINUX_ID, on_record: STUDIO_ID, at: now - 5 * HOUR }],
+      }
+    : undefined;
+const STUDIO_ID = "acme-studio";
+
 export const MACHINE_ROSTER = (now: number) => {
   const [laptop, linux] = MACHINES(now) as any[];
+  const report = loginReport(now);
   return [
-    { ...laptop, cli_version: "1.1.240", provider_key_pubkey: "acme-fixture-pubkey-not-a-real-key", managed_provider_ids: [], settings: { snippets: LAPTOP_SNIPPETS, stable_mode: "team", stable_global: false, hooks_enabled: true, auto_update: true } },
+    ...(report ? [{ device_id: STUDIO_ID, label: "acme-studio", display_name: "Alex's Mac Studio", platform: "darwin", last_seen: now, is_remote: false, online: true, local_project_roots: [], cli_version: "1.1.240" }] : []),
+    { ...laptop, ...(report ? { login_report: report } : {}), cli_version: "1.1.240", provider_key_pubkey: "acme-fixture-pubkey-not-a-real-key", managed_provider_ids: [], settings: { snippets: LAPTOP_SNIPPETS, stable_mode: "team", stable_global: false, hooks_enabled: true, auto_update: true } },
     {
       ...linux,
       cli_version: "1.1.240",
@@ -55,6 +67,16 @@ function setupStatus(tool: string, forSession: boolean) {
   return { tool, ready: !pending, accessibility: !pending, screen_recording: !pending, supported: true };
 }
 
+/** The laptop's Codex sign-in, as Connect Codex checks it. `?acme-codex=expired`,
+ *  `api-key` or `none` in the address shows the dialog's other states. */
+function codexLogin() {
+  const state = typeof location !== "undefined" && new URLSearchParams(location.search).get("acme-codex");
+  if (state === "expired") return { login: "expired", account: "alex@acme.dev" };
+  if (state === "api-key") return { login: "signed_out", detail: "Codex there uses an API key, and Codex Cloud needs a ChatGPT sign-in. Signing in moves that Codex from the API key to your ChatGPT plan." };
+  if (state === "none") return { login: "signed_out" };
+  return { login: "signed_in", account: "alex@acme.dev", plan: "ChatGPT Plus" };
+}
+
 const outcomes = new Map<string, unknown>();
 let commandSeq = 0;
 /** A command id for this outcome; Convex-shaped, unique per send so each watch reads fresh. */
@@ -67,8 +89,7 @@ function sent(outcome: unknown) {
 export const MACHINE_ANSWERS: Record<string, (args: any) => unknown> = {
   "devices:listDevices": () => MACHINE_ROSTER(Date.now()),
   "devices:enqueueAgentToolSetupCommand": (args) => ({ command_id: sent({ state: "done", setup: setupStatus(String(args?.tool), !!args?.conversation_id) }) }),
-  // The laptop's Codex sign-in, as Connect Codex checks it.
-  "devices:enqueueCloudAgentLoginCommand": () => ({ command_id: sent({ state: "done", login: "signed_in", account: "alex@acme.dev", plan: "ChatGPT Plus" }) }),
+  "devices:enqueueCloudAgentLoginCommand": () => ({ command_id: sent({ state: "done", ...codexLogin() }) }),
   "devices:watchedCommandOutcome": (args) => outcomes.get(String(args?.command_id)) ?? { state: "pending" },
 };
 

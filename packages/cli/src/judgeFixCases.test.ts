@@ -11,7 +11,7 @@ describe("ruled cases are counted per message (tc-34)", () => {
     { moment: "mo-652", finding: "sg-2621", expectation: "ex-3" },
     { moment: "mo-849", finding: "sg-2700", expectation: "ex-3" },
   ];
-  const message: Record<string, string | null> = { "mo-383": "sefi|oct7", "mo-382": "sefi|oct7", "mo-16": "italo|sep28", "mo-652": "italo|sep28", "mo-849": null };
+  const message: Record<string, string | null> = { "mo-383": "first-email", "mo-382": "first-email", "mo-16": "second-email", "mo-652": "second-email", "mo-849": null };
 
   test("twin moments of one email are one case, the first standing for the rest", () => {
     const out = ruledByMessage(cases, (c) => message[c.moment]!);
@@ -77,7 +77,7 @@ describe("the A/B keeps the judge's words (ab-runs.jsonl)", () => {
 });
 
 describe("a ruled case's request carries no ruling on its own message", () => {
-  // mo-216's shape: the team ruled Fatima's NDA email fine; another message in the same moment carries a ruling of its own.
+  // mo-216's shape: the team ruled Solveig's NDA email fine; another message in the same moment carries a ruling of its own.
   const where: Record<string, string> = { "I'm sorry about that.": "mark|oct1", "Mark, thanks for sticking with it": "mark|oct1", "See you Thursday.": "mark|sep30" };
   const messageOf = (q: string) => where[q] ?? null;
   const rulings = [

@@ -32,7 +32,24 @@ function hasUtf16(bytes: Uint8Array, word: string): boolean {
   return false;
 }
 
-export async function unzip(bytes: Uint8Array, limits: ZipLimits, want?: (name: string) => boolean): Promise<Map<string, Uint8Array>> {
+/** A zip whose directory is read and whose parts are inflated one at a time, as asked. */
+export type OpenedZip = {
+  /** The parts the caller asked for, in directory order. */
+  names: string[];
+  /** Whether the zip lists a part of this name that the caller asked for (`want`) or left to read one by one (`lazy`); any other part is not listed. */
+  has: (name: string) => boolean;
+  /** Inflates one part. `max` bounds it further than the limits do; a part claiming more than that is refused before a byte inflates. */
+  read: (name: string, max?: number) => Promise<Uint8Array | undefined>;
+  /** Every part asked for, inflated. */
+  readAll: () => Promise<Map<string, Uint8Array>>;
+};
+
+/**
+ * Opens a zip: the directory is read now, parts later. `want` names the parts a caller reads whole: their
+ * claimed sizes are checked against the limits before anything inflates. `lazy` names parts that are only
+ * listed here and read one by one with `read` (a document's images), each refused on its own claim.
+ */
+export function openZip(bytes: Uint8Array, limits: ZipLimits, want?: (name: string) => boolean, lazy?: (name: string) => boolean): OpenedZip {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   // End of central directory: scan back for its signature.
   let eocd = -1;
@@ -44,7 +61,7 @@ export async function unzip(bytes: Uint8Array, limits: ZipLimits, want?: (name: 
   }
   if (eocd < 0) {
     if (OLE_MAGIC.every((b, i) => bytes[i] === b)) {
-      // Only a protected .xlsx is an OLE container with this stream; an old .xls renamed to .xlsx is not protected, just unreadable.
+      // Only a protected file is an OLE container with this stream; an old .xls or .doc renamed is not protected, just unreadable.
       if (hasUtf16(bytes, "EncryptedPackage")) throw new SheetFileError("This workbook is password protected", "encrypted");
       throw new SheetFileError("This file isn't a valid .xlsx", "invalid");
     }
@@ -53,13 +70,14 @@ export async function unzip(bytes: Uint8Array, limits: ZipLimits, want?: (name: 
   const count = view.getUint16(eocd + 10, true);
   if (count > limits.entries) throw new SheetFileError("This workbook holds too many parts to open", "too-large");
   let p = view.getUint32(eocd + 16, true);
-  const out = new Map<string, Uint8Array>();
   const decoder = new TextDecoder();
   // What the directory claims first, so a bomb that admits its size is refused before a byte inflates;
-  // the inflate below counts what actually comes out, for one that lies.
+  // the inflate counts what actually comes out, for one that lies.
   let claimed = 0;
   let used = 0;
-  const parts: Array<{ name: string; method: number; flags: number; size: number; full: number; local: number }> = [];
+  type Part = { name: string; method: number; flags: number; size: number; full: number; local: number };
+  const parts: Part[] = [];
+  const byName = new Map<string, Part>();
   for (let n = 0; n < count; n++) {
     if (p + 46 > bytes.length || view.getUint32(p, true) !== 0x02014b50) break;
     const flags = view.getUint16(p + 8, true);
@@ -72,27 +90,54 @@ export async function unzip(bytes: Uint8Array, limits: ZipLimits, want?: (name: 
     const local = view.getUint32(p + 42, true);
     const name = decoder.decode(bytes.subarray(p + 46, p + 46 + nameLen));
     p += 46 + nameLen + extraLen + commentLen;
-    if (want && !want(name)) continue;
+    const read = !want || want(name);
+    if (!read && !lazy?.(name)) continue;
+    const part: Part = { name, method, flags, size, full, local };
+    byName.set(name, part);
+    if (!read) continue;
     if (flags & 1) throw new SheetFileError("This workbook is password protected", "encrypted");
     if (full > limits.entryBytes) throw new SheetFileError("This workbook is too large to open", "too-large");
     claimed += full;
     if (claimed > limits.totalBytes) throw new SheetFileError("This workbook is too large to open", "too-large");
-    parts.push({ name, method, flags, size, full, local });
+    parts.push(part);
   }
-  for (const part of parts) {
+  const inflatePart = async (part: Part, cap: number): Promise<Uint8Array | undefined> => {
+    if (part.flags & 1) throw new SheetFileError("This workbook is password protected", "encrypted");
+    if (part.full > cap) throw new SheetFileError("This workbook is too large to open", "too-large");
     const start = part.local + 30 + view.getUint16(part.local + 26, true) + view.getUint16(part.local + 28, true);
     const raw = bytes.subarray(start, start + part.size);
     if (part.method === 0) {
       used += raw.length;
       if (used > limits.totalBytes) throw new SheetFileError("This workbook is too large to open", "too-large");
-      out.set(part.name, raw);
-    } else if (part.method === 8) {
-      const data = await inflate(raw, Math.min(limits.entryBytes, limits.totalBytes - used));
-      used += data.length;
-      out.set(part.name, data);
+      return raw;
     }
-  }
-  return out;
+    if (part.method === 8) {
+      const data = await inflate(raw, Math.min(cap, limits.totalBytes - used));
+      used += data.length;
+      return data;
+    }
+    return undefined;
+  };
+  return {
+    names: parts.map((x) => x.name),
+    has: (name) => byName.has(name),
+    read: async (name, max) => {
+      const part = byName.get(name);
+      return part ? inflatePart(part, Math.min(limits.entryBytes, max ?? Infinity)) : undefined;
+    },
+    readAll: async () => {
+      const out = new Map<string, Uint8Array>();
+      for (const part of parts) {
+        const data = await inflatePart(part, limits.entryBytes);
+        if (data) out.set(part.name, data);
+      }
+      return out;
+    },
+  };
+}
+
+export async function unzip(bytes: Uint8Array, limits: ZipLimits, want?: (name: string) => boolean): Promise<Map<string, Uint8Array>> {
+  return openZip(bytes, limits, want).readAll();
 }
 
 /** Inflates a raw deflate stream, giving up the moment it passes `max` bytes instead of buffering a bomb. */

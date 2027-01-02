@@ -428,6 +428,23 @@ describe("the shepherd binding", () => {
     expect(tables.conversations.find((c: any) => c._id === "conv_mine").pr_status).toBeUndefined();
   });
 
+  test("a paused trigger is said to be paused, a choice leaves it so, and turning it on with none resumes it", async () => {
+    const testCtx = await ctx();
+    const bind = { api_token: TOKEN, number: 42, bind_session: "jx7mine" };
+    await call(shepherd, testCtx, { ...bind, action: "on" });
+    const trigger = () => testCtx.db._tables.agent_tasks.filter((t: any) => t.event_filter?.event_type === "pr_shepherd");
+    expect(trigger()).toHaveLength(1);
+    expect((await call(shepherd, testCtx, { ...bind, action: "status" })).pull_request.shepherd.trigger_status).toBe("scheduled");
+    trigger()[0].status = "paused";
+    expect((await call(shepherd, testCtx, { ...bind, action: "status" })).pull_request.shepherd.trigger_status).toBe("paused");
+    const kept = await call(shepherd, testCtx, { ...bind, action: "on", wakes: "everything" });
+    expect(kept.pull_request.shepherd).toMatchObject({ wakes: "everything", trigger_status: "paused" });
+    expect(trigger()).toHaveLength(1);
+    const resumed = await call(shepherd, testCtx, { ...bind, action: "on" });
+    expect(resumed.pull_request.shepherd.trigger_status).toBe("scheduled");
+    expect(trigger()).toHaveLength(1);
+  });
+
   test("an owner with no linked GitHub account is named, and only then", async () => {
     const seed = await tables();
     const linked = await call(shepherd, await ctx(), { api_token: TOKEN, number: 42, action: "on", bind_session: "jx7mine" });
@@ -575,6 +592,17 @@ describe("naming a thread", () => {
   test("the file and line it sits on", async () => {
     expect((await find("src/auth.ts:12")).comment_id).toBe(C1);
     expect((await find("src/auth.ts:40")).comment_id).toBe(C3);
+  });
+
+  // Ids made close together can end alike. Either thread is named by its whole id.
+  test("a short id two threads share names neither", async () => {
+    const twin = "p17ddddddddddddddddddddd" + C1.slice(-8);
+    const row = (_id: string, line_number: number) => ({ _id, pull_request_id: "pr_1", content: "x", file_path: "a.ts", line_number, resolved: false, created_at: line_number });
+    const at = async (selector: string) => call(findComment, await ctx({ review_comments: [row(C1, 1), row(twin, 2)] }), { api_token: TOKEN, number: 42, selector });
+    const result = await at(C1.slice(-8));
+    expect(result.comment_id).toBeNull();
+    expect(result.matches.map((m: any) => m.short_id)).toEqual([C1, twin]);
+    expect((await at(twin)).comment_id).toBe(twin);
   });
 
   // Two open threads share src/auth.ts, so the file alone cannot mean one.

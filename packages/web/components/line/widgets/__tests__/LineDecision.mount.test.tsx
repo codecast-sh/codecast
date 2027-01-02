@@ -7,7 +7,8 @@ import { mock } from "bun:test";
 import { replaceGlobals } from "../../../../test-helpers/globals";
 import { closeDomWindow } from "../../../../test-helpers/domGlobals";
 import { CARD_DECISION_OPTIONS, type ChangeCard } from "@codecast/shared/contracts/changeCard";
-import { CHECKING_LABEL, CHECKING_YOURS, UNPASSED_LABEL } from "@codecast/shared/contracts/decisionChecking";
+import { CHECKING_LABEL, checkingNote, UNPASSED_LABEL } from "@codecast/shared/contracts/decisionChecking";
+import { untilTime } from "@codecast/shared/contracts/decisionUntil";
 import { openFixDecisionFor, openFixDecisions } from "../../../../lib/line/fixDecision";
 
 // The line's fix decision (LineDecision): a header naming the problem, the
@@ -471,11 +472,18 @@ test("a card still with its readers says so and offers no answer the server woul
   await unmount();
 });
 
+test("a card whose readers a daily limit holds back says so, and until when", async () => {
+  const held = { ...decisionRow(), status: "checking", read_waits_until: Date.UTC(2027, 0, 2) } as never;
+  const { container, unmount } = await mount(<LineDecisionBody decision={held} detail={detailOf(held)} answerable />);
+  expect(container.querySelector("[data-decision-checking]")?.textContent).toContain(`A daily limit is reached, so they go on after ${untilTime(Date.UTC(2027, 0, 2))}.`);
+  await unmount();
+});
+
 test("a card still with its readers is its own person's to answer: the controls show, with a line that the readers are not done", async () => {
   const checking = { ...decisionRow(), status: "checking" } as never;
   const detail = { ...detailOf(checking), asked_users: [{ _id: "u1", name: "Ashot" }] };
   const { container, unmount } = await mount(<LineDecisionBody decision={checking} detail={detail} answerable />);
-  expect(container.querySelector("[data-decision-banner] [data-decision-checking]")?.textContent).toContain(CHECKING_YOURS);
+  expect(container.querySelector("[data-decision-banner] [data-decision-checking]")?.textContent).toContain(checkingNote({}, true));
   expect(container.querySelector("[data-line-decision-answers] button")).not.toBeNull();
   await unmount();
 });

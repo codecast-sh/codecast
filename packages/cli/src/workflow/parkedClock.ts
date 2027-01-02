@@ -52,14 +52,14 @@ export class ParkedClock {
 /** What a run's task waits on, in words: its first open wait, else its first blocking task not yet closed, else null. */
 export async function taskWaiting(call: (route: string, body: Record<string, any>) => Promise<any>, taskId: string | undefined): Promise<string | null> {
   if (!taskId) return null;
-  const task = await call("/cli/work/get", { short_id: taskId });
+  const task = await call("/cli/work/get", { short_id: taskId, standing: true });
   if (task?.waiting_since) {
     const open = (task.waits ?? []).find((w: TaskWait) => w.state === "waiting");
     return open ? waitLabel(open) : "a wait";
   }
   for (const ref of task?.blocked_by ?? []) {
     // A blocker that resolves to nothing blocks nothing (shared holdsBack).
-    const blocker = await call("/cli/work/get", { short_id: ref });
+    const blocker = await call("/cli/work/get", { short_id: ref, standing: true });
     if (blocker && !isTerminalTaskStatus(blocker.status)) return blocker.short_id ?? ref;
   }
   return null;

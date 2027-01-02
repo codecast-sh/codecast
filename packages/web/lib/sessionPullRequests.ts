@@ -25,6 +25,8 @@ export type LinkedPr = {
   ci: LinkedPrCi;
   tier: LinkedPrTier;
   title?: string;
+  /** The shepherd's word for it (failing checks, changes requested, a conflict...) when the server wrote one on the session's card line; `state` is then only its coarse life. */
+  face?: string;
   /** A pull request this person's own machine watches: it has no codecast page, and says when polling stops. */
   watch?: WatchCard;
 };

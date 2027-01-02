@@ -13,6 +13,7 @@ import { Theme, Spacing, themedStyles, useTheme } from "@/constants/Theme";
 import { useInboxStore } from "@codecast/web/store/inboxStore";
 import { computePlanProgress } from "@codecast/web/lib/liveEntities";
 import { useQueryNoThrow } from "@codecast/web/hooks/useQueryNoThrow";
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { useConvexSync } from "@codecast/web/hooks/useConvexSync";
 import { ingestPlanDetail } from "@codecast/web/hooks/useSyncPlans";
 import { inActiveWorkspace } from "@codecast/web/lib/workspaceScope";
@@ -50,7 +51,7 @@ export default function PlanDetailScreen() {
   // A share link carries the token along (?share=). For a viewer without
   // access of their own (webGet answers null), the public token query renders
   // the same screen from the shared snapshot.
-  const sharedPlan = useQueryNoThrow(
+  const sharedPlan = useStoredQuery(
     (api as any).plans.getShared,
     !storePlan && share ? { share_token: share } : "skip",
   ).data as any;

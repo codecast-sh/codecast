@@ -36,11 +36,11 @@ export type PollSelection = { key: string; label: string; text?: string };
 export type PollSelections = Record<number, PollSelection[]>;
 
 // Claude Code appends two synthetic affordance rows to every AskUserQuestion menu —
-// "Type something" / "Type something else" (free text) and "Chat about this" (escape hatch). On a prompt scraped
+// "Type something" / "Type something else" (free text) and "Chat about this" (escape hatch) — and Antigravity appends "Write-in...". On a prompt scraped
 // from the terminal (no JSONL sidecar) they arrive as bare options; the web has its own
 // "Other" free-text affordance, so rendering them too is redundant clutter. Mirrors the
 // daemon's SYNTHETIC_OPTION so scraped polls render as clean as sidecar-sourced ones.
-export const SYNTHETIC_POLL_OPTION = /^(?:type something(?: else)?\.?|chat about this)$/i;
+export const SYNTHETIC_POLL_OPTION = /^(?:type something(?: else)?\.?|chat about this|write-in(?:\.{3}|…))$/i;
 
 /**
  * The key an option maps to. Index is the option's position in the UNFILTERED
@@ -251,13 +251,14 @@ export function typedPollAnswerTexts(messages: readonly PollTranscriptMessage[])
       continue;
     }
     if (msg.role !== "user") continue;
-    const rejections = (msg.tool_results ?? []).filter((r) => r.content?.startsWith(DECLINED_RESULT));
-    if (rejections.length > 0) {
+    const rejections = msg.tool_results?.filter((r) => r.content?.startsWith(DECLINED_RESULT));
+    if (rejections?.length) {
       declined = rejections.map((r) => r.tool_use_id);
       continue;
     }
+    if (declined.length === 0) continue;
     const text = msg.content?.trim();
-    if (!text || declined.length === 0 || /^\[Request (?:interrupted|cancelled)/.test(text)) continue;
+    if (!text || /^\[Request (?:interrupted|cancelled)/.test(text)) continue;
     for (const id of declined) texts[id] = text;
     declined = [];
   }

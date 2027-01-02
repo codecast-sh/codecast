@@ -25,6 +25,8 @@
     // types, so a full tsc flags every test file on its imports. Tests aren't app
     // code — bun type-checks them on its own.
     "**/*.test.ts",
-    "**/*.test.tsx"
+    "**/*.test.tsx",
+    "**/*.testkit.tsx",
+    "**/*.fixtures.ts"
   ]
 }

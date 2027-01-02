@@ -38,6 +38,8 @@ export type VoiceMirror = {
    *  header's circles draw those people as video (the relayed frames), the
    *  same as the float does from the tracks. Absent from an older host. */
   call: {
+    /** Includes a handoff or a ring answered over a listening seat. */
+    chosen?: boolean;
     roomKey: string | null;
     phase: string;
     muted: boolean;

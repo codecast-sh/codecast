@@ -28,13 +28,13 @@ type StoppedRun = {
 
 /**
  * The Deploy segment a run stopped in (`deploy`, `direct_deploy`): its change merged, its wait failed, and the run
- * ended at the segment's Deploy failed or Deploy stuck. A run that reached that exit before the stored node copy kept
- * an exit's stop (cli graphPayload.ts) ended completed there, its runner having read that copy: it stopped all the same.
- * Null for a run that stopped anywhere else.
+ * ended at the segment's Deploy failed, Deploy stuck, or Still paused. A run that reached that exit before the stored
+ * node copy kept an exit's stop (cli graphPayload.ts) ended completed there, its runner having read that copy: it
+ * stopped all the same. Null for a run that stopped anywhere else.
  */
 export function deployStopOf(run: StoppedRun): string | null {
   if ((run.status !== "failed" && run.status !== "completed") || !run.merge?.sha) return null;
-  const m = /^(.+)__(failed|stuck)$/.exec(run.current_node_id ?? "");
+  const m = /^(.+)__(failed|stuck|paused)$/.exec(run.current_node_id ?? "");
   if (!m) return null;
   return (run.node_statuses ?? []).some((n) => n.node_id === `${m[1]}__wait` && n.status === "failed") ? m[1] : null;
 }

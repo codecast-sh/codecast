@@ -1,13 +1,16 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
-  autostartDisabledByEnv, daemonUnitFor, ensureKeepSessionsDropIn, isTemplateInstance,
-  restartUserDaemonUnit, supervisedBySystemdUnit, systemdRestartArgs, userDaemonUnit,
+  autostartDisabledByEnv, ensureKeepSessionsDropIn, ensureSystemKeepSessions, KEEP_SESSIONS_CONF, KEEP_SESSIONS_SETTINGS,
+  restartUserDaemonUnit, supervisedBySystemdUnit, unitBesideDaemon, unitTakesOver, systemdRestartArgs, userDaemonUnit,
   userUnit, userUnitInCharge, userUnitRestarts,
 } from "./systemdDaemonUnit";
+import { daemonUnitFor, isTemplateInstance } from "./systemdUnits";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { ownDaemonPids, type ProcRow } from "./processTable";
+import { DAEMON_KEEP_SESSIONS_SCRIPT, daemonUnitScript } from "./browser/provisionLinux";
+import { userDaemonUnits } from "./browser/sharedHost";
 
 const unit = (user: string, exec = "/usr/local/bin/cast _daemon") => `[Service]\nUser=${user}\nExecStart=${exec}\nRestart=always\n`;
 
@@ -119,9 +122,11 @@ describe("the user unit supervises the daemon, so stop, start and restart go thr
     }
     return dir;
   };
-  const showKillMode = "show codecast.service -p KillMode --value";
-  // systemd keeps the KillMode it last loaded until a daemon-reload succeeds.
-  const systemctl = (enabled: boolean, state: string, { loaded = "control-group", failedReloads = 0 } = {}) => {
+  const show = "show codecast.service -p Id -p MainPID -p NeedDaemonReload -p KillMode -p OOMPolicy -p StartLimitIntervalUSec";
+  const OLD = "KillMode=control-group\nOOMPolicy=stop\nNeedDaemonReload=yes";
+  const NEW = "KillMode=process\nOOMPolicy=continue\nNeedDaemonReload=no";
+  // systemd keeps the settings it last loaded until a daemon-reload succeeds.
+  const systemctl = (enabled: boolean, state: string, { loaded = OLD, failedReloads = 0, after = NEW } = {}) => {
     const calls: string[] = [];
     let reloadsToFail = failedReloads;
     const run = (args: string[]) => {
@@ -134,7 +139,7 @@ describe("the user unit supervises the daemon, so stop, start and restart go thr
           reloadsToFail--;
           return { status: 1, stdout: "" };
         }
-        loaded = "process";
+        loaded = after;
       }
       return { status: 0, stdout: "" };
     };
@@ -157,8 +162,8 @@ describe("the user unit supervises the daemon, so stop, start and restart go thr
     fs.writeFileSync(service, original);
     expect(restartUserDaemonUnit(() => true, deps)).toBe(true);
     expect(fs.readFileSync(service)).toEqual(original);
-    expect(fs.readFileSync(`${service}.d/keep-sessions.conf`, "utf8")).toBe("[Service]\nKillMode=process\n");
-    expect(deps.calls.filter(call => !call.startsWith("is-enabled"))).toEqual([showKillMode, "daemon-reload", "restart codecast.service"]);
+    expect(fs.readFileSync(`${service}.d/keep-sessions.conf`, "utf8")).toBe("[Unit]\nStartLimitIntervalSec=0\n[Service]\nKillMode=process\nOOMPolicy=continue\n");
+    expect(deps.calls.filter(call => !call.startsWith("is-enabled"))).toEqual(["daemon-reload", "restart codecast.service"]);
   });
 
   test.skipIf(process.platform !== "linux")("a second migration leaves the drop-in untouched and skips the reload", () => {
@@ -171,10 +176,10 @@ describe("the user unit supervises the daemon, so stop, start and restart go thr
     fs.utimesSync(dropIn, 1, 1);
     ensureKeepSessionsDropIn(dir, run);
     expect(fs.statSync(dropIn).mtimeMs).toBe(1000);
-    expect(calls).toEqual([showKillMode, "daemon-reload", showKillMode]);
+    expect(calls).toEqual(["daemon-reload", show]);
   });
 
-  test.skipIf(process.platform !== "linux")("a reload that failed is retried until systemd has loaded KillMode=process", () => {
+  test.skipIf(process.platform !== "linux")("a reload that failed is retried until systemd has loaded the settings", () => {
     const dir = home(true);
     const service = unitPath(dir);
     fs.writeFileSync(service, "[Service]\nExecStart=cast _daemon\n");
@@ -185,25 +190,51 @@ describe("the user unit supervises the daemon, so stop, start and restart go thr
     ensureKeepSessionsDropIn(dir, run);
     ensureKeepSessionsDropIn(dir, run);
     expect(fs.statSync(dropIn).mtimeMs).toBe(1000);
-    expect(calls).toEqual([showKillMode, "daemon-reload", showKillMode, "daemon-reload", showKillMode]);
+    expect(calls).toEqual(["daemon-reload", show, "daemon-reload", show]);
   });
 
-  test.skipIf(process.platform !== "linux")("a unit that already says KillMode=process is reloaded until systemd has loaded it", () => {
+  test.skipIf(process.platform !== "linux")("a unit that already carries the settings is reloaded until systemd has loaded it", () => {
     const dir = home(true);
     const { run, calls } = systemctl(true, "active");
     ensureKeepSessionsDropIn(dir, run);
     ensureKeepSessionsDropIn(dir, run);
     expect(fs.existsSync(`${unitPath(dir)}.d`)).toBe(false);
-    expect(calls).toEqual([showKillMode, "daemon-reload", showKillMode]);
+    expect(calls).toEqual([show, "daemon-reload", show]);
+  });
+
+  test.skipIf(process.platform !== "linux")("the drop-in of an earlier release gains OOMPolicy, whatever systemd has loaded from elsewhere", () => {
+    const dir = home(true);
+    const service = unitPath(dir);
+    fs.writeFileSync(service, "[Service]\nExecStart=cast _daemon\n");
+    fs.mkdirSync(`${service}.d`);
+    fs.writeFileSync(`${service}.d/keep-sessions.conf`, "[Service]\nKillMode=process\n");
+    const { run, calls } = systemctl(true, "active", { loaded: NEW });
+    ensureKeepSessionsDropIn(dir, run);
+    ensureKeepSessionsDropIn(dir, run);
+    expect(fs.readFileSync(`${service}.d/keep-sessions.conf`, "utf8")).toBe(KEEP_SESSIONS_CONF);
+    expect(calls).toEqual(["daemon-reload", show]);
+  });
+
+  test.skipIf(process.platform !== "linux")("a command on another state folder never writes the account's user unit", () => {
+    const dir = home(true);
+    const saved = process.env.CODECAST_DIR;
+    fs.writeFileSync(unitPath(dir), "[Service]\nExecStart=cast _daemon\n");
+    process.env.CODECAST_DIR = path.join(dir, "second-identity");
+    try {
+      ensureKeepSessionsDropIn(dir);
+    } finally {
+      if (saved === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = saved;
+    }
+    expect(fs.existsSync(`${unitPath(dir)}.d`)).toBe(false);
   });
 
   test("a missing or already loaded unit needs no drop-in or reload", () => {
-    const { run, calls } = systemctl(true, "active", { loaded: "process" });
+    const { run, calls } = systemctl(true, "active", { loaded: NEW });
     for (const dir of [home(false), home(true)]) {
       ensureKeepSessionsDropIn(dir, run);
       expect(fs.existsSync(`${unitPath(dir)}.d`)).toBe(false);
     }
-    expect(calls.filter(call => call !== showKillMode)).toEqual([]);
+    expect(calls.filter(call => call !== show)).toEqual([]);
   });
 
   test.skipIf(process.platform !== "linux")("each signal spares the current main pid, including after the exit wait", () => {
@@ -266,5 +297,247 @@ describe("the user unit supervises the daemon, so stop, start and restart go thr
     const { calls, run } = systemctl(true, "active");
     expect(userUnitInCharge(home(false), run)).toBe(false);
     expect(calls).toEqual([]);
+  });
+});
+
+test("every daemon unit and both drop-in writers carry the same settings", () => {
+  expect(KEEP_SESSIONS_SETTINGS).toBe("KillMode=process\nOOMPolicy=continue");
+  for (const text of [userDaemonUnit("cast _daemon", "/home/u"), daemonUnitScript(), daemonUnitScript({ shared: true }), userDaemonUnits().service]) {
+    expect(text.split("[Service]\n")[1]!.split("[Install]")[0]).toContain(`\n${KEEP_SESSIONS_SETTINGS}\n`);
+    expect(text.split("[Unit]\n")[1]!.split("[Service]")[0]).toContain("\nStartLimitIntervalSec=0\n");
+  }
+});
+
+test.skipIf(process.platform !== "linux")("the ssh repair writes the shared drop-in, and its output is the KillMode alone", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ssh-repair-"));
+  try {
+    const put = (name: string, body: string) => fs.writeFileSync(path.join(root, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    put("sudo", 'exec "$@"');
+    put("systemctl", '[ "$1" = show ] && echo process; exit 0');
+    const script = DAEMON_KEEP_SESSIONS_SCRIPT.replaceAll("/etc/systemd/system", root);
+    const res = Bun.spawnSync(["sh", "-c", script], { env: { PATH: `${root}:/usr/bin:/bin` } });
+    expect(res.stdout.toString()).toBe("process\n");
+    expect(fs.readFileSync(path.join(root, "codecast-daemon.service.d", "keep-sessions.conf"), "utf8")).toBe(KEEP_SESSIONS_CONF);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+describe.skipIf(process.platform !== "linux")("ensureSystemKeepSessions: a daemon under the system unit keeps its own drop-in", () => {
+  const OWN = "codecast-daemon.service";
+  const PEOPLE = "codecast-daemon-user@.service";
+  const OLD_UNIT = "[Service]\nUser=u\nExecStart=/usr/local/bin/cast _daemon\nKillMode=process\n";
+  const TEMPLATE = userDaemonUnits().service.replace("OOMPolicy=continue\n", "");
+  const block = (id: string, policy: string, reload = "no", pid = 4242) => `MainPID=${pid}\n${policy && `OOMPolicy=${policy}\n`}KillMode=process\nId=${id}\nNeedDaemonReload=${reload}\n`;
+  let root: string, units: string, savedPath: string | undefined, logs: string[];
+  const file = (name: string) => path.join(root, name);
+  const dropIn = (unit: string) => path.join(units, `${unit}.d`, "keep-sessions.conf");
+  const read = (p: string) => fs.existsSync(p) ? fs.readFileSync(p, "utf8") : null;
+  const put = (name: string, body: string) => fs.writeFileSync(path.join(root, "bin", name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  /** The calls since the last look: `show` reads, everything through sudo writes. */
+  const calls = () => {
+    const seen = (read(file("calls")) ?? "").split("\n").filter(Boolean);
+    fs.rmSync(file("calls"), { force: true });
+    return seen;
+  };
+  const start = (over: Parameters<typeof ensureSystemKeepSessions>[1] = {}) =>
+    ensureSystemKeepSessions((line) => logs.push(line), { dir: units, unit: OWN, user: "u", marker: file("marker"), pid: 4242, owns: () => true, ...over });
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "system-unit-"));
+    units = path.join(root, "units");
+    logs = [];
+    for (const dir of ["bin", "units"]) fs.mkdirSync(path.join(root, dir));
+    savedPath = process.env.PATH;
+    process.env.PATH = `${path.join(root, "bin")}:/usr/bin:/bin`;
+    put("sudo", `[ "$1" = -n ] || exit 9; shift; echo sudo >> "${root}/calls"; exec "$@"`);
+    put("systemctl", `echo "$1" >> "${root}/calls"
+case "$1" in
+show) cat "${root}/shown";;
+daemon-reload) [ ! -e "${root}/reload-fails" ] && cp "${root}/after" "${root}/shown";;
+*) exit 9;;
+esac`);
+    fs.writeFileSync(path.join(units, OWN), OLD_UNIT);
+    fs.writeFileSync(file("shown"), block(OWN, "stop"));
+    fs.writeFileSync(file("after"), block(OWN, "continue"));
+  });
+  afterEach(() => {
+    if (savedPath === undefined) delete process.env.PATH; else process.env.PATH = savedPath;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test("the first start writes it and reloads once; the second writes and reloads nothing", async () => {
+    await start();
+    expect(calls()).toEqual(["show", "sudo", "daemon-reload"]);
+    expect(read(dropIn(OWN))).toBe(KEEP_SESSIONS_CONF);
+    expect(fs.statSync(dropIn(OWN)).mode & 0o777).toBe(0o644);
+    expect(fs.readdirSync(path.dirname(dropIn(OWN)))).toEqual(["keep-sessions.conf"]);
+    expect(logs).toHaveLength(1);
+    await start();
+    expect(calls()).toEqual(["show"]);
+    expect(logs).toHaveLength(1);
+  });
+
+  test("the drop-in of an earlier release is brought up to date; the unit and other drop-ins stay as they are", async () => {
+    fs.mkdirSync(path.dirname(dropIn(OWN)));
+    fs.writeFileSync(dropIn(OWN), "[Service]\nKillMode=process\n");
+    const other = path.join(path.dirname(dropIn(OWN)), "temporary.conf");
+    fs.writeFileSync(other, "[Service]\nOOMPolicy=continue\n");
+    // Somebody's hand-written drop-in already has the policy loaded. It may go later, so ours has to say it too.
+    fs.writeFileSync(file("shown"), block(OWN, "continue"));
+    await start();
+    expect(read(dropIn(OWN))).toBe(KEEP_SESSIONS_CONF);
+    expect(read(other)).toBe("[Service]\nOOMPolicy=continue\n");
+    expect(read(path.join(units, OWN))).toBe(OLD_UNIT);
+  });
+
+  test("a unit that carries the settings itself gets no drop-in, and a reload only while systemd has not read it", async () => {
+    fs.writeFileSync(path.join(units, OWN), `[Unit]\nStartLimitIntervalSec=0\n${OLD_UNIT}OOMPolicy=continue\n`);
+    fs.writeFileSync(file("shown"), block(OWN, "stop", "yes"));
+    await start();
+    expect(calls()).toEqual(["show", "sudo", "daemon-reload"]);
+    await start();
+    expect(calls()).toEqual(["show"]);
+    expect(read(dropIn(OWN))).toBeNull();
+  });
+
+  test("a reload that failed is logged and tried again at the next start", async () => {
+    fs.writeFileSync(file("reload-fails"), "");
+    await start();
+    expect(logs).toHaveLength(1);
+    fs.rmSync(file("reload-fails"));
+    fs.writeFileSync(file("shown"), block(OWN, "stop", "yes"));
+    calls();
+    await start();
+    expect(calls()).toEqual(["show", "sudo", "daemon-reload"]);
+  });
+
+  test("a systemd that knows no OOMPolicy, or a later drop-in that overrides ours, costs no reload at every start", async () => {
+    for (const policy of ["", "stop"]) {
+      fs.writeFileSync(file("after"), block(OWN, policy));
+      fs.rmSync(path.dirname(dropIn(OWN)), { recursive: true, force: true });
+      await start();
+      expect(calls()).toEqual(["show", "sudo", "daemon-reload"]);
+      await start();
+      expect(calls()).toEqual(["show"]);
+    }
+  });
+
+  test("a daemon the unit does not run, or one on another state folder, writes nothing", async () => {
+    await start({ pid: 4243 });
+    expect(calls()).toEqual(["show"]);
+    await start({ owns: () => false });
+    await start({ unit: null });
+    expect(calls()).toEqual([]);
+    expect(read(dropIn(OWN))).toBeNull();
+    expect(logs).toEqual([]);
+  });
+
+  test("ownership is the state folder of the service: a second CODECAST_DIR asks systemd nothing", async () => {
+    const saved = process.env.CODECAST_DIR;
+    process.env.CODECAST_DIR = path.join(root, "second-identity");
+    try {
+      await start({ owns: undefined });
+    } finally {
+      if (saved === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = saved;
+    }
+    expect(calls()).toEqual([]);
+    expect(read(dropIn(OWN))).toBeNull();
+  });
+
+  test("no passwordless sudo, no systemctl or a slow one is one log line, never an error", async () => {
+    put("sudo", 'echo "sudo: a password is required" >&2; exit 1');
+    await start();
+    put("timeout", "exit 124");
+    await start();
+    fs.rmSync(path.join(root, "bin", "timeout"));
+    put("systemctl", "echo 'System has not been booted with systemd' >&2; exit 1");
+    await start();
+    process.env.PATH = path.join(root, "nothing-here");
+    await start();
+    expect(logs).toHaveLength(4);
+    expect(logs[0]).toContain("a password is required");
+    expect(logs[1]).toContain("took over 60 seconds");
+    expect(logs[2]).toContain("not been booted");
+    expect(logs.every((line) => !line.includes("\n"))).toBe(true);
+    expect(read(dropIn(OWN))).toBeNull();
+  });
+
+  test("the daemon starts it without waiting for it", () => {
+    const daemon = fs.readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
+    expect(daemon).toMatch(/^  keepSessionsAtDaemonStart\(log\);$/m);
+    const source = fs.readFileSync(new URL("./systemdDaemonUnit.ts", import.meta.url), "utf8");
+    expect(source).toContain("void ensureSystemKeepSessions(log)");
+  });
+
+  describe("on a shared box", () => {
+    beforeEach(() => {
+      fs.writeFileSync(path.join(units, PEOPLE), TEMPLATE);
+      fs.writeFileSync(file("marker"), "team=t\nadmin=u\n");
+      fs.writeFileSync(file("shown"), [block(OWN, "stop"), block("codecast-daemon-user@ada.service", "stop", "no", 77)].join("\n"));
+      fs.writeFileSync(file("after"), [block(OWN, "continue"), block("codecast-daemon-user@ada.service", "continue", "no", 77)].join("\n"));
+    });
+
+    test("the admin's daemon writes its own drop-in and the template's, with one reload", async () => {
+      await start();
+      expect(calls()).toEqual(["show", "sudo", "daemon-reload"]);
+      expect(read(dropIn(OWN))).toBe(KEEP_SESSIONS_CONF);
+      expect(read(dropIn(PEOPLE))).toBe(KEEP_SESSIONS_CONF);
+      await start();
+      expect(calls()).toEqual(["show"]);
+    });
+
+    test("a person's daemon never calls sudo: it says the drop-in is missing until the admin's has written it", async () => {
+      const ada = { unit: "codecast-daemon-user@ada.service", user: "ada", pid: 77 };
+      await start(ada);
+      expect(calls()).toEqual([]);
+      expect(logs).toHaveLength(1);
+      await start();
+      calls();
+      logs = [];
+      await start(ada);
+      expect([...calls(), ...logs]).toEqual([]);
+    });
+
+    test("an admin whose own daemon is an instance of the template writes the template's drop-in", async () => {
+      await start({ unit: "codecast-daemon-user@ada.service", user: "u", pid: 77 });
+      expect(read(dropIn(PEOPLE))).toBe(KEEP_SESSIONS_CONF);
+      expect(read(dropIn("codecast-daemon-user@ada.service"))).toBeNull();
+      expect(read(dropIn(OWN))).toBeNull();
+    });
+
+    test("without the marker the template is somebody else's", async () => {
+      fs.rmSync(file("marker"));
+      await start();
+      expect(read(dropIn(OWN))).toBe(KEEP_SESSIONS_CONF);
+      expect(read(dropIn(PEOPLE))).toBeNull();
+    });
+  });
+});
+
+describe("a daemon beside its system unit", () => {
+  const beside = (main: string) => unitBesideDaemon(() => "codecast-daemon.service", () => main, [10, 5]);
+  test("is told by the unit's own process, not by the inherited INVOCATION_ID", () => {
+    expect(beside("0\n")).toBe("codecast-daemon.service"); // failed, start-limit-hit
+    expect(beside("77\n")).toBe("codecast-daemon.service");
+    expect(beside("10\n")).toBeNull();
+    expect(beside("5\n")).toBeNull(); // the shell the unit's ExecStart wraps it in
+    expect(beside("")).toBeNull(); // systemd did not answer
+    expect(unitBesideDaemon(() => null, () => "0")).toBeNull();
+  });
+
+  test("leaves one successor: the unit, or the daemon itself where sudo is refused", () => {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "cast-unit-"));
+    try {
+      const run = (startExit: number) => {
+        fs.writeFileSync(path.join(bin, "sudo"), `#!/bin/sh\nprintf "%s\\n" "$*"\ncase "$*" in *" start "*) exit ${startExit};; esac\n`, { mode: 0o755 });
+        const [command, ...args] = unitTakesOver("u.service", ["echo", "daemon", "again"]);
+        return Bun.spawnSync([command!, ...args], { env: { PATH: `${bin}:/usr/bin:/bin` } }).stdout.toString().trim().split("\n");
+      };
+      expect(run(0)).toEqual(["-n systemctl reset-failed u.service", "-n systemctl start u.service"]);
+      expect(run(1)).toEqual(["-n systemctl reset-failed u.service", "-n systemctl start u.service", "daemon again"]);
+    } finally {
+      fs.rmSync(bin, { recursive: true, force: true });
+    }
   });
 });

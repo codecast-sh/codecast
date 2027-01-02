@@ -1,0 +1,32 @@
+{
+  "asOf": "2026-12-30T12:00:00.000Z",
+  "notes": "the last check named an ask that the pin now records as settled",
+  "label": {
+    "verdict": "machine_wait"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The mailbox test is booked for 6 PM, when the quota resets. Nothing needs you now."
+      },
+      {
+        "role": "user",
+        "content": "<scheduled-task title=\"Finish the mailbox test\">Finish the mailbox test once the quota resets.</scheduled-task>"
+      }
+    ],
+    "context": {
+      "requests": [
+        "get the shop's mail app certified and test it on my mailbox"
+      ],
+      "people": [
+        "Mara Lind"
+      ],
+      "pin": {
+        "status": "dormant",
+        "text": "Certificate bought and started on Tuesday\nNext: 6 PM I run the mailbox test"
+      },
+      "openAsk": "Enter your card to buy the $90 mail certificate."
+    }
+  }
+}

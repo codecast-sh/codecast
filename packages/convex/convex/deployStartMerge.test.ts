@@ -1,9 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { autoDeployTargetsCore, publish } from "./deployTargets";
-import { report } from "./deploys";
+import { onDeployStatus, report } from "./deploys";
 import { recordDeployMarker } from "./deploys";
 import { recordCommitCi } from "./deployTargetsCi";
-import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha } from "./deployTargets.testkit";
+import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha, takeNow } from "./deployTargets.testkit";
+
+beforeEach(takeNow);
 
 // A target that starts at merge (deploy.toml `start = "merge"`, ct-112573): codecast's cli release is cut the moment
 // its commit lands, while CI runs, one send at a time. Synthetic data only.
@@ -84,6 +86,25 @@ describe("a target that starts at merge", () => {
     ci(t, 3, "failed");
     const out = await cliOf(ctx);
     expect(deployOf(t, out!.deploy!).sha).toBe(sha(2));
+  });
+
+  test("a failed cut is promised a second send while CI runs, never one whose CI failed", async () => {
+    for (const [state, said] of [["running", "sends it once more within the hour, unless CI fails its commit first"], ["failed", "cli gets nothing new until a newer commit passes CI"], ["infra", "cli gets nothing new until a newer commit passes CI"]] as const) {
+      const { t, ctx } = await world("merge");
+      await pushMain(t, ctx, [{ n: 2, files: ["cli/b.ts"] }], NOW - 60_000);
+      ci(t, 2, "running");
+      const d = deployOf(t, (await cliOf(ctx))!.deploy!);
+      if (state !== "running") Object.assign(t.commit_ci.at(-1), { status: "completed", conclusion: state === "failed" ? "failure" : "infra" });
+      Object.assign(d, { status: "failed", sent_at: Date.now(), finished_at: Date.now(), note: "Stopped at Send: the build failed" });
+      await onDeployStatus(ctx, d._id);
+      const told = t.notifications.filter((n: any) => n.type === "auto_deploy_failed");
+      expect(told.map((n: any) => n.message)).toEqual([expect.stringContaining(said)]);
+      expect(told[0].message).not.toContain("passed CI,");
+      d.finished_at = Date.now() - 11 * 60_000;
+      const again = (await cliOf(ctx))?.deploy;
+      if (state === "running") expect(deployOf(t, again!).sha).toBe(sha(2));
+      else expect(again).toBeUndefined();
+    }
   });
 
   test("one send at a time: a newer commit waits while one is open", async () => {

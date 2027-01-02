@@ -55,4 +55,27 @@ describe("getWithDocMany reads", () => {
     expect(out).toHaveLength(N);
     expect(reads()).toBe(1);
   });
+
+  // One after another, a person's queue waited on the database once per card and
+  // per read: 1.5 s p50 in prod (2027-01-01).
+  test("loads its decisions together, in the order asked", async () => {
+    const base = makeFakeDb(fixture(), { indexes: schemaIndexes(schema as any) });
+    let open = 0, most = 0;
+    const db = new Proxy(base, {
+      get(target: any, prop) {
+        if (prop !== "get") return typeof target[prop] === "function" ? target[prop].bind(target) : target[prop];
+        return async (id: any) => {
+          most = Math.max(most, ++open);
+          await new Promise((r) => setTimeout(r, 1));
+          open--;
+          return target.get(id);
+        };
+      },
+    });
+    const ids = fixture().session_decisions.map((d) => d._id);
+    const ctx = { db, auth: { getUserIdentity: async () => ({ subject: `${ME}|session` }) } };
+    const out = await (getWithDocMany as any)._handler(ctx, { decision_ids: [...ids.slice(0, 5), "session_decisions_gone", ...ids.slice(5)] });
+    expect(out.map((d: any) => d.decision._id)).toEqual(ids);
+    expect(most).toBeGreaterThanOrEqual(N);
+  });
 });

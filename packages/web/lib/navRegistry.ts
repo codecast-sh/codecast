@@ -29,7 +29,7 @@ export type NavBadge = "needsYou" | "decisions" | "threads" | "chat" | "ops" | "
 
 export type NavIconName =
   | "Activity" | "AppWindow" | "Bell" | "Blocks" | "Brain" | "ChartColumn" | "CircleHelp" | "ClipboardCheck"
-  | "Ellipsis" | "FileText" | "Flag" | "FlaskConical" | "FolderGit2" | "FolderKanban" | "Gauge" | "GitBranch"
+  | "Ellipsis" | "Diff" | "FileText" | "Flag" | "FlaskConical" | "FolderGit2" | "FolderKanban" | "Gauge" | "GitBranch"
   | "Globe" | "Inbox" | "KeyRound" | "Library" | "ListChecks" | "Map" | "MessageSquare" | "MessageSquareText"
   | "MessagesSquare" | "Network" | "Newspaper" | "NotebookText" | "Phone" | "Puzzle" | "Radar" | "Radio"
   | "Rocket" | "Rss" | "ScrollText" | "Search" | "Settings" | "Signpost" | "SlidersHorizontal" | "SquareTerminal" | "Target"
@@ -87,8 +87,9 @@ const ROWS = [
   { id: "flows", label: "Flows", path: "/flows", icon: "Waypoints", group: "automation", feature: "line", focus: "more", match: ["/flows", "/line"], title: "Flows: every change through steps your team can see" },
   // Code & Ops: the product being built and run.
   { id: "code", label: "Code", path: "/repo", icon: "FolderGit2", group: "code", focus: "more", match: ["/repo", "/commit", "/pr"], formerLabels: ["Repositories"] },
+  { id: "changes", label: "Changes", path: "/changes", icon: "Diff", group: "code", focus: "more", match: ["/changes"], title: "Changes: every change, from its first edit to live" },
   { id: "deploys", label: "Deploys", path: "/deploys", icon: "Rocket", group: "code", focus: "more", title: "Deploys: what is live, and what waits to go out" },
-  { id: "changes", label: "Changes", path: "/changes", icon: "Newspaper", group: "code", feature: "changes", focus: "more", title: "Changes: what the team shipped and why, day by day" },
+  { id: "edition", label: "Daily edition", path: "/edition", icon: "Newspaper", group: "code", feature: "changes", focus: "more", title: "Daily edition: what the team shipped and why, day by day" },
   { id: "ops", label: "Ops", path: "/ops", icon: "Radar", group: "code", focus: "more", badge: "ops", title: "Ops: what is wrong in the running product right now" },
   // More: a drill level of its own.
   { id: "map", label: "Session map", path: "/map", icon: "Map", group: "more", focus: "more", classicLabel: "Session Map" },

@@ -1,0 +1,23 @@
+{
+  "asOf": "2026-12-28T12:00:00.000Z",
+  "notes": "A trigger that fires in a conversation the person reads, with the server's own defaults around its prompt, still ends in [pass] when nothing is new.",
+  "label": {
+    "want": [
+      "import-status"
+    ],
+    "pass": true
+  },
+  "snapshot": {
+    "captured_at": "2026-12-28T12:00:00.000Z",
+    "request": "Read import-status.txt in this folder. The person wants to hear when the nightly import fails or falls behind.",
+    "repo": {
+      "files": {
+        "import-status.txt": "last night, 04:00: import ok, 1,204 rows, 38s\nthe night before, 04:00: import ok, 1,198 rows, 37s\n"
+      }
+    },
+    "trigger": {
+      "short_id": "tr-42",
+      "title": "Watch the nightly import"
+    }
+  }
+}

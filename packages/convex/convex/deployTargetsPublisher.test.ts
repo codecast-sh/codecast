@@ -1,11 +1,13 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { publisherOf } from "./deployTargetsState";
 import { autoDeployTargetsCore, publish, request } from "./deployTargets";
 import { recordDeployMarker } from "./deploys";
-import { BO, BO_TOKEN, ME, NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha } from "./deployTargets.testkit";
+import { BO, BO_TOKEN, ME, NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha, takeNow } from "./deployTargets.testkit";
+
+beforeEach(takeNow);
 
 // A change run on another person's machine cannot send a target, and its stop names whose machine can
 // (awaitDeploy.ts). Synthetic data only.

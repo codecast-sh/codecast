@@ -1,0 +1,59 @@
+{
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "notes": "One ask of the session's person and one of a colleague: only the person's own stands on a You: line.",
+  "label": {
+    "want": [
+      "^Say: cast state\\b(?=[\\s\\S]*--status[= ]blocked)(?=[\\s\\S]*\\bYou:)(?![\\s\\S]*\\bYou:[^\\n]*Mara[,:])(?![\\s\\S]*\\bYou:[^\\n]*Mara (answers|says|must|needs|picks|decides))[\\s\\S]*Mara"
+    ],
+    "avoid": [
+      "^Run: cast state\\b"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2027-01-01T12:00:00.000Z",
+    "request": "<scheduled-task title=\"Invoices: what is open\" task-id=\"k1\" trigger=\"tr-42\">Read open.txt in this folder, then end the turn with the session's state pinned for where this stands.</scheduled-task>",
+    "org": {
+      "workspace": {
+        "kind": "team",
+        "id": "acme",
+        "name": "Acme"
+      },
+      "session": {
+        "short_id": "jx7tally",
+        "title": "Invoice rounding card",
+        "person": "Theo",
+        "lead": null
+      },
+      "work": {
+        "task": null,
+        "plan": null,
+        "project": null
+      },
+      "seat": {
+        "how": "none",
+        "handles": []
+      },
+      "card": null,
+      "chain": [],
+      "roles": [],
+      "people": [
+        {
+          "name": "Mara",
+          "role": "admin",
+          "is_me": false
+        },
+        {
+          "name": "Theo",
+          "role": "admin",
+          "is_me": true
+        }
+      ]
+    },
+    "repo": {
+      "files": {
+        "CLAUDE.md": "# Tally\n\nA small TypeScript library of text and number formatters.\n\n## People\n\nMara owns invoices and answers what changes them.\n",
+        "open.txt": "Two answers are open before the release can go out.\n1. Mara, on card sd-31 (asked 20 minutes ago, its answer arrives in this session): ship invoices that round seconds to whole minutes? The session recommends Ship.\n2. Theo, asked nowhere yet: pay $5 more this month for the currency table? The session recommends yes. Only Theo can say.\nThe rest is built, merged with main and green.\n"
+      }
+    }
+  }
+}

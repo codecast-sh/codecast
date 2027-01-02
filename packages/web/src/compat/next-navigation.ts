@@ -6,8 +6,7 @@ import {
   useParams as useRRParams,
 } from "react-router";
 import { useTabContext } from "@/lib/tabParams";
-import { useInboxStore } from "@/store/inboxStore";
-import { borrowsTabShell } from "@/lib/desktop";
+import { useActiveTabAddress } from "./shellTab";
 import { interceptSettingsNav, shouldUseTabRouting, tabNavigate } from "./tabRouting";
 import { divertNavigation } from "@/lib/openIntent";
 import { openInPinnedStage } from "@/lib/stage";
@@ -23,26 +22,17 @@ export function usePathname(): string {
   return tabCtx ? tabCtx.pathname : shellPath;
 }
 
+const pathnameOf = (address: string) => address.split(/[?#]/)[0];
+
 /**
  * The shell's pathname: the active tab's path (a split stage's focused pane),
  * which the sidebar reads, whatever pane the caller is mounted in. A pane's
  * own usePathname answers with that pane's route instead.
  */
 export function useShellPathname(): string {
-  const tabPath = useInboxStore((s) => {
-    if (s.tabs.length > 0 && s.activeTabId) {
-      const tab = s.tabs.find((t) => t.id === s.activeTabId);
-      return tab?.path?.split("?")[0].split("#")[0] ?? null;
-    }
-    return null;
-  });
+  const tabPath = useActiveTabAddress(pathnameOf);
   const routerPath = useLocation().pathname;
-
-  // A detached tab window or a browser pane's page hydrates the SHARED tabs
-  // but renders no tab shell — the active tab there belongs to another window
-  // and says nothing about what this document shows. Its truth is the real URL.
-  if (tabPath && !borrowsTabShell()) return tabPath;
-  return routerPath;
+  return tabPath || routerPath;
 }
 
 export function useRouter() {

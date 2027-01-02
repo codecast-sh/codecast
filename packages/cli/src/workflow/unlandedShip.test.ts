@@ -65,15 +65,23 @@ describe.each(["line", "prototype"] as const)("%s: an approved change Ship does 
   const end = () => progress().find((b) => b.run_status === "failed" || b.run_status === "completed");
   const shipRuns = () => progress().filter((b) => b.node_id === "ship" && (b.node_status === "failed" || b.node_status === "completed")).length;
 
-  test("a refused ship fails the run, files its owner a task and tells the person, and the problem stays in review", async () => {
+  /** A machine stop with no role behind it: its owner alone is told, no task or blocker is filed, and the problem stays in review. */
+  const expectOwnerTold = (words: string) => {
+    const notes = calls.filter((c) => c.route === "/cli/work/comment").map((c) => c.body);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatchObject({ short_id: "ct-7", comment_type: "note", to_owner: true });
+    expect(notes[0].text).toContain(words);
+    expect(calls.filter((c) => ["/cli/work/create", "/cli/work/dep", "/cli/decide"].includes(c.route))).toEqual([]);
+    expect(calls.filter((c) => c.route === "/cli/work/update").map((c) => c.body.status)).toEqual(["in_review"]);
+    expect(JSON.stringify(calls)).not.toContain("@release");
+  };
+
+  test("a refused ship fails the run and tells its owner, and the problem stays in review", async () => {
     expect(await runWorkflow(fromShip([1]), options())).toBe("failed");
     expect(end()).toMatchObject({ node_id: "unshipped", run_status: "failed" });
     expect(end().fail_reason).toContain(REFUSAL);
     expect(end().fail_reason).toContain("cast workflow resume ct-7 --at ship");
-    expect(calls.find((c) => c.route === "/cli/work/create")?.body).toMatchObject({ assignee: "@release", labels: [`machine-stop:${flow}:unshipped`] });
-    expect(calls.find((c) => c.route === "/cli/work/dep")?.body).toMatchObject({ short_id: "ct-7", blocked_by: "ct-90" });
-    expect(calls.find((c) => c.route === "/cli/work/comment" && c.body.to_owner)?.body.text).toContain(REFUSAL);
-    expect(calls.filter((c) => c.route === "/cli/work/update").map((c) => c.body.status)).toEqual(["in_review"]);
+    expectOwnerTold(REFUSAL);
   }, 30_000);
 
   test("the failed run resumes at ship and lands", async () => {
@@ -92,12 +100,12 @@ describe.each(["line", "prototype"] as const)("%s: an approved change Ship does 
     expect(calls.some((c) => c.route === "/cli/work/create")).toBe(false);
   }, 30_000);
 
-  test("a line still long after three more asks fails the run at Still in line, and its owner hears", async () => {
-    expect(await runWorkflow(fromShip([4, 4, 4, 4, 4]), options())).toBe("failed");
-    expect(shipRuns()).toBe(4);
+  test("a line still long after a day of asks fails the run at Still in line, and its owner hears", async () => {
+    expect(await runWorkflow(fromShip(Array(38).fill(4)), options())).toBe("failed");
+    expect(shipRuns()).toBe(37);
     expect(end()).toMatchObject({ node_id: "in_line", run_status: "failed" });
-    expect(calls.find((c) => c.route === "/cli/work/create")?.body).toMatchObject({ labels: [`machine-stop:${flow}:in_line`] });
-  }, 30_000);
+    expectOwnerTold("the line is still long");
+  }, 120_000);
 
   test("a pull request still open after the wait raises no alarm", async () => {
     expect(await runWorkflow(fromShip(null), options())).toBe("completed");

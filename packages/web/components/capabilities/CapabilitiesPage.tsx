@@ -7,7 +7,7 @@ import { Search } from "lucide-react";
 import { AuthGuard } from "../AuthGuard";
 import { useInboxStore } from "../../store/inboxStore";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useCapabilityFleet } from "./useCapabilityFleet";
 import { buildFleetRows, isBroken, type FleetGridRow } from "./fleetRows";
 import { CAPABILITY_KINDS, kindMeta, type CapabilityDevice } from "./kinds";
@@ -53,8 +53,8 @@ function CapabilitiesContent() {
   const personalKit = useKitItems(personalKey);
   const showPersonal = ws.kind === "team" && personalKit.length > 0;
   const kit = useMemo(() => (showPersonal ? [...teamKit, ...personalKit] : teamKit), [showPersonal, teamKit, personalKit]);
-  const pending = (useQueryNoThrow(api.teamKit.webPendingConsents, {}).data ?? NO_PENDING) as PendingConsent[];
-  const conflicts = (useQueryNoThrow(api.teamKit.webKitConflicts, {}).data ?? NO_CONFLICTS) as KitConflict[];
+  const pending = (useStoredQuery(api.teamKit.webPendingConsents, {}).data ?? NO_PENDING) as PendingConsent[];
+  const conflicts = (useStoredQuery(api.teamKit.webKitConflicts, {}).data ?? NO_CONFLICTS) as KitConflict[];
 
   const rows = useMemo(() => buildFleetRows(devices, reports, driftKeys), [devices, reports, driftKeys]);
   const rowByKey = useMemo(() => new Map(rows.map((r) => [rowKey(r), r])), [rows]);

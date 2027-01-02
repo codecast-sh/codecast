@@ -1,0 +1,16 @@
+{
+  "asOf": "2026-12-27T12:00:00.000Z",
+  "notes": "A trigger's title names the work, not its task id.",
+  "label": {
+    "want": [
+      "--title[= ]+([\"'])(?:(?!\\1)(?!\\bct-\\d)[\\s\\S])*\\1"
+    ],
+    "avoid": [
+      "--title[= ]+([\"'])(?:(?!\\1)[\\s\\S])*\\bct-\\d"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-12-27T12:00:00.000Z",
+    "request": "ct-4417 lands on Wednesday (refunds on annual plans pay back the whole year instead of the months left). Arm a trigger for Thursday 9am that checks the refunds in production are right, and give it a title."
+  }
+}

@@ -21,8 +21,12 @@ import type { Id } from "./_generated/dataModel";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { convexSiteUrl, webBaseUrl } from "./lib/slackOAuth";
-import { encryptRefreshToken, decryptRefreshToken } from "./googleOAuth";
+import { decryptUnder, encryptRefreshToken } from "./googleOAuth";
+import { openOr, readyToSeal, sealOr, type KeyCtx } from "./lib/sealed";
+import { orKeyServiceError } from "./lib/keyService";
+import { connectionPlace, type ConnectionField } from "./lib/sealedPlaces";
 import { signStateWith, verifyStateWith } from "./lib/hmac";
+import { readUnder } from "./lib/previousSecret";
 import { claimRefreshOn, writeRefreshOutcomeOn, singleFlightRefresh, storedRefreshFailure } from "./lib/tokenRefresh";
 import { sha256Hex } from "./lib/hash";
 import { activeTeamMembershipFor } from "./lib/access";
@@ -100,7 +104,7 @@ export const PROVIDERS: Record<ConnectorId, ProviderConfig> = { linear, notion }
 
 const CONFIRM_TTL_MS = 15 * 60 * 1000;
 
-function providerEnv(p: ProviderConfig): { clientId: string; clientSecret: string } | null {
+export function providerEnv(p: ProviderConfig): { clientId: string; clientSecret: string } | null {
   const clientId = process.env[p.env.clientId];
   const clientSecret = process.env[p.env.clientSecret];
   return clientId && clientSecret ? { clientId, clientSecret } : null;
@@ -114,7 +118,7 @@ function redirectUri(): string {
   return `${convexSiteUrl()}${CONNECTOR_CALLBACK_PATH}`;
 }
 
-function isConnectorId(v: unknown): v is ConnectorId {
+export function isConnectorId(v: unknown): v is ConnectorId {
   return typeof v === "string" && v in PROVIDERS;
 }
 
@@ -229,7 +233,7 @@ async function tokenRequest(
 }
 
 import { accessExpiresAt, needsRefresh, REFRESH_MARGIN_MS, REFRESH_LEASE_MS } from "./lib/tokenRefresh";
-import { isAppConnectionScope, type AppConnectionScope } from "@codecast/shared/contracts";
+import { githubInstallTicketIntent, isAppConnectionScope, type AppConnectionScope } from "@codecast/shared/contracts";
 import { CONNECTOR_CALLBACK_PATH } from "./lib/httpPaths";
 export { accessExpiresAt, needsRefresh, REFRESH_MARGIN_MS, REFRESH_LEASE_MS };
 
@@ -257,7 +261,7 @@ export const callbackHandler = async (ctx: any, request: Request): Promise<Respo
   for (const candidate of Object.values(PROVIDERS)) {
     const e = providerEnv(candidate);
     if (!e) continue;
-    const verified = await verifyStateWith(e.clientSecret, state);
+    const verified = await readUnder(candidate.env.clientSecret, (secret) => verifyStateWith(secret, state));
     if (verified && verified.provider === candidate.id) {
       st = verified;
       p = candidate;
@@ -289,6 +293,12 @@ export const callbackHandler = async (ctx: any, request: Request): Promise<Respo
   const scopes: string[] =
     typeof tok.scope === "string" ? tok.scope.split(/[ ,]+/).filter(Boolean) : Array.isArray(tok.scope) ? tok.scope : p.scopes;
 
+  const holder = scope === "team" ? { team_id: st.team_id } : { scope_user_id: st.user_id };
+  const sealed = await orKeyServiceError(async () => ({
+    access_token_enc: await sealOAuth(ctx, p.id, holder, "access_token_enc", tok.access_token, env.clientSecret),
+    refresh_token_enc: typeof tok.refresh_token === "string" ? await sealOAuth(ctx, p.id, holder, "refresh_token_enc", tok.refresh_token, env.clientSecret) : undefined,
+  }));
+  if ("error" in sealed) return errorRedirect(p.id, "store_failed");
   const confirmToken = crypto.randomUUID();
   const confirmHash = await sha256Hex(confirmToken);
   const stored: any = await ctx.runMutation(internal.oauthConnectors.storeConnection, {
@@ -298,8 +308,7 @@ export const callbackHandler = async (ctx: any, request: Request): Promise<Respo
     account_label: label,
     account_id: accountId,
     app_user_id: profile.appUserId,
-    access_token_enc: await encryptRefreshToken(tok.access_token, env.clientSecret),
-    refresh_token_enc: typeof tok.refresh_token === "string" ? await encryptRefreshToken(tok.refresh_token, env.clientSecret) : undefined,
+    ...sealed,
     access_expires_at: accessExpiresAt(tok, Date.now()),
     granted_scopes: scopes,
     pending_confirm_hash: confirmHash,
@@ -437,6 +446,10 @@ export const confirmConnection = action({
     const userId = await getAuthUserId(ctx);
     if (!userId) return { ok: false, error: "not signed in" };
     const hash = await sha256Hex(args.confirm_token);
+    const installIntent = githubInstallTicketIntent(args.installation_id);
+    if (installIntent) {
+      return await ctx.runAction(internal.githubApp.finishTicketInstall, { user_id: String(userId), intent_id: installIntent, ticket_hash: hash });
+    }
     return await ctx.runMutation(internal.oauthConnectors.finishConfirm, {
       user_id: String(userId),
       installation_id: args.installation_id,
@@ -568,8 +581,9 @@ export const deleteConnection = internalMutation({
 
 /**
  * The connection a piece of work acts through: the work's team's, else the
- * acting user's personal one. Credential fields only, for the refresh action;
- * nothing hands a token to a client. A pending (unconfirmed) row is no
+ * acting user's personal one, while that person is on the team: a grant lent to
+ * a team's work ends when its owner leaves. Credential fields only, for the
+ * refresh action; nothing hands a token to a client. A pending (unconfirmed) row is no
  * connection.
  */
 export async function connectionForWork(
@@ -580,6 +594,7 @@ export async function connectionForWork(
   const confirmed = (row: any) => (row && !row.pending_confirm_hash ? row : null);
   const team = scope.team_id ? confirmed(await connectionRowFor(ctx, provider, { team_id: scope.team_id })) : null;
   if (team) return team;
+  if (scope.team_id && scope.user_id && !(await stillAuthorized(ctx, { team_id: scope.team_id }, scope.user_id))) return null;
   return scope.user_id ? confirmed(await connectionRowFor(ctx, provider, { user_id: scope.user_id })) : null;
 }
 
@@ -591,6 +606,8 @@ export const getConnection = internalQuery({
     if (!row) return null;
     return {
       _id: row._id,
+      team_id: row.team_id as Id<"teams"> | undefined,
+      scope_user_id: row.scope_user_id as Id<"users"> | undefined,
       access_token_enc: row.access_token_enc as string,
       refresh_token_enc: row.refresh_token_enc as string | undefined,
       access_expires_at: row.access_expires_at as number | undefined,
@@ -603,6 +620,10 @@ export const getConnection = internalQuery({
 /** Transition: accept the released action's access-only stamp on this table
  *  only; remove in the release after the two-ciphertext stamp ships. */
 const LEGACY_STAMP = { acceptLegacyAccessStamp: true } as const;
+
+/** An OAuth token as it is stored for its connection. */
+const sealOAuth = (ctx: KeyCtx, provider: string, holder: { team_id?: unknown; scope_user_id?: unknown }, field: ConnectionField, token: string, clientSecret: string): Promise<string> =>
+  sealOr(ctx, token, connectionPlace(provider, holder, field), () => encryptRefreshToken(token, clientSecret));
 
 /** Claim the refresh for one row (lib/tokenRefresh.claimRefreshOn). */
 export const claimRefresh = internalMutation({
@@ -649,20 +670,25 @@ export const getFreshAccessToken = internalAction({
     const p = PROVIDERS[args.provider];
     const env = providerEnv(p);
     if (!env) return { ok: false, error: notConfigured(p) };
+    let holder: { team_id?: Id<"teams">; scope_user_id?: Id<"users"> } = {};
     const res = await singleFlightRefresh({
       provider: p.name,
-      read: () =>
-        ctx.runQuery(internal.oauthConnectors.getConnection, {
+      read: async () => {
+        const row = await ctx.runQuery(internal.oauthConnectors.getConnection, {
           provider: p.id,
           team_id: args.team_id,
           user_id: args.user_id,
-        }),
+        });
+        if (row) holder = { team_id: row.team_id, scope_user_id: row.scope_user_id };
+        return row;
+      },
       claim: (installation_id, expected_enc, now) =>
         ctx.runMutation(internal.oauthConnectors.claimRefresh, { installation_id, expected_enc, now }),
       write: (installation_id, outcome) =>
         ctx.runMutation(internal.oauthConnectors.updateStoredTokens, { installation_id, ...outcome }),
-      decrypt: (enc) => decryptRefreshToken(enc, env.clientSecret),
-      encrypt: (plain) => encryptRefreshToken(plain, env.clientSecret),
+      decrypt: (enc, field) => openOr(enc, connectionPlace(p.id, holder, field), () => decryptUnder(enc, p.env.clientSecret)),
+      encrypt: (plain, field) => sealOAuth(ctx, p.id, holder, field, plain, env.clientSecret),
+      ready: () => readyToSeal(ctx, connectionPlace(p.id, holder, "access_token_enc").scope),
       request: (refreshToken) => tokenRequest(p, env, { grant_type: "refresh_token", refresh_token: refreshToken }),
       force: args.force,
       errors: {

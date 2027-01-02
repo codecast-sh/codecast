@@ -121,7 +121,7 @@ describe("shipping: the change is between CI and live", () => {
   test("the caller's ship stage, with the words for each", () => {
     expect(act({ ship: { stage: "ci", pr: "#263" } })).toEqual({ state: "shipping", stage: "ci", failed: false, words: "CI running · #263", pr: "#263" });
     expect(act({ ship: { stage: "review" } })).toEqual({ state: "shipping", stage: "review", failed: false, words: "In review" });
-    expect(act({ ship: { stage: "merge" } })).toMatchObject({ words: "Merging" });
+    expect(act({ ship: { stage: "merge" } })).toMatchObject({ words: "Landing" });
     expect(act({ ship: { stage: "deploy", target: "web" } })).toEqual({ state: "shipping", stage: "deploy", failed: false, words: "Deploying web", target: "web" });
     expect(act({ ship: { stage: "live" } })).toMatchObject({ words: "Checking it's live" });
     expect(act({ ship: { stage: "ci", failed: true, pr: "#263" } })).toMatchObject({ failed: true, words: "CI failed · fixing" });
@@ -154,7 +154,7 @@ describe("shipping: the change is between CI and live", () => {
     expect(stage("pr_changes_requested")).toBe("review");
     expect(stage("pr_merged")).toBe("merge");
     expect(act({ triggers: [event("pr_merged", 263), event("pr_checks_green", 263)], ownPr: OWN })).toEqual({ state: "shipping", stage: "ci", failed: false, words: "CI running · #263", pr: "#263" });
-    expect(act({ triggers: [event("deploy_live"), event("pr_merged", 263)], ownPr: OWN })).toEqual({ state: "shipping", stage: "merge", failed: false, words: "Merging", pr: "#263" });
+    expect(act({ triggers: [event("deploy_live"), event("pr_merged", 263)], ownPr: OWN })).toEqual({ state: "shipping", stage: "merge", failed: false, words: "Landing", pr: "#263" });
   });
 
   test("a PR trigger ships only for the session's own open pull request", () => {

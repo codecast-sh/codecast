@@ -335,6 +335,29 @@ describe("reads", () => {
     }
   });
 
+  test("a closed session a machine woke out of sight stays closed; the person's own stash and a fire-and-forget birth hide do not read as closed", async () => {
+    const { t, as, ada, acme, ws, p1 } = await world();
+    const closed = { inbox_closed_at: NOW, inbox_stashed_at: NOW, inbox_stash_hidden: true };
+    await t.run(async (ctx) => {
+      const conv = (short_id: string, fields: Record<string, unknown>) => ctx.db.insert("conversations", {
+        user_id: ada, team_id: acme, agent_type: "claude_code", session_id: short_id, short_id, title: `Session ${short_id}`,
+        started_at: NOW, updated_at: NOW - 1000, message_count: 3, is_private: false, team_visibility: "full", status: "active",
+        priority_id: p1, ...fields,
+      } as any);
+      await conv("jx7wokn", { thread_state_status: "done", thread_state_at: NOW - 1000, last_turn_at: NOW - 2000, ...closed });
+      await conv("jx7dorm", { parked_wake_kind: "wait", ...closed });
+      await conv("jx7stsh", { ...closed, inbox_stashed_at: NOW + 1 });
+      await conv("jx7born", { ...closed, fire_and_forget: true });
+      await conv("jx7fclo", { ...closed, fire_and_forget: true, started_at: NOW - 1 });
+    });
+    const [row] = await rowsOf(as(ada), { workspace: ws });
+    const of = (short_id: string) => row.items.find((i: any) => i.short_id === short_id);
+    expect(of("jx7wokn")).toMatchObject({ state: "done", session_state: "killed", finished: true });
+    // A fire-and-forget session the person closed even 1ms after its start is closed like any other.
+    for (const id of ["jx7dorm", "jx7fclo"]) expect(of(id)).toMatchObject({ state: "done", session_state: "killed" });
+    for (const id of ["jx7stsh", "jx7born"]) expect(of(id)).toMatchObject({ state: "idle", session_state: "idle" });
+  });
+
   test("show names the closed sessions one of whose commits reached main; not a closed one whose commits never did, nor a live one; the list never says", async () => {
     const { t, as, ada, acme, ws, p1 } = await world();
     const ids = await t.run(async (ctx) => {

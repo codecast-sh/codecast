@@ -8,6 +8,7 @@ import { codecastWriterName, outstandingThreads } from "./prOutstanding";
 import { shepherdOwner } from "./prWakeAuthor";
 import { isWatched, type WakeRow } from "./shepherdRows";
 import { watchedWakeContext } from "./watchedPrContext";
+import { tasksOfPull } from "./changeTasks";
 
 type Ctx = { db: any };
 
@@ -59,7 +60,7 @@ export async function gatherWakeContext(ctx: Ctx, pr: WakeRow, unreadAt?: number
   // Only tasks the PR's team or its shepherd's owner may link reach the prompt.
   const owner = await shepherdOwner(ctx, pr);
   const tasks: Array<{ short_id: string; title: string }> = [];
-  for (const taskId of pr.task_ids ?? []) {
+  for (const taskId of await tasksOfPull(ctx, pr)) {
     const task = await ctx.db.get(taskId);
     if (task && (await isTaskLinkable(ctx as any, task, { userId: owner?.userId as Id<"users"> | undefined, teamId: pr.team_id }))) tasks.push({ short_id: task.short_id, title: task.title });
   }
@@ -82,6 +83,7 @@ export async function gatherWakeContext(ctx: Ctx, pr: WakeRow, unreadAt?: number
       })),
     tasks,
     // When each review came and whether codecast handed it to the session itself (lib/prWakeBatch drops a reason the session already heard).
-    review_stamps: reviews.map((r: any) => ({ submitted_at: r.submitted_at ?? 0, delivered: !!r.session_delivered_at })),
+    // A review is new to the session from the later of its own time and the moment codecast learned of it: a webhook that comes late is no older than the wake it missed.
+    review_stamps: reviews.map((r: any) => ({ submitted_at: Math.max(r.submitted_at ?? 0, r._creationTime ?? 0), delivered: !!r.session_delivered_at })),
   };
 }

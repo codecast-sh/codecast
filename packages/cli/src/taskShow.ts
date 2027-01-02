@@ -6,6 +6,7 @@
 // prints.
 import { flowName } from "@codecast/shared/contracts/flowPool";
 import { sessionEndWords } from "@codecast/shared/contracts/sessionEnd";
+import { shownTrackerFields, trackerDateText } from "@codecast/shared/contracts/trackerFields";
 import { c } from "./colors.js";
 import { decisionHandle, describeResolution, formatAge, type DecisionRow } from "./decideCommand.js";
 import { graphChange, graphChangeText } from "@codecast/shared/tasks";
@@ -18,6 +19,7 @@ export interface RunRow {
   workflow_slug?: string;
   /** What a person reads as the flow's name (the graph's label), when it has one. */
   workflow_label?: string;
+  change_short_id?: string;
   task_short_id?: string;
   task_title?: string;
   plan_short_id?: string;
@@ -47,7 +49,6 @@ export interface TaskEvidence {
   task: { id: string; short_id: string; station: string };
   pages: EvidencePage[];
   stations: Array<{ station: string; pages: EvidencePage[] }>;
-  docs: Array<{ id: string; title: string; doc_type: string; updated_at: number; href: string }>;
   images: Array<{ url: string; conversation_id: string; message_id: string; timestamp: number }>;
   files_changed: string[];
   verification_evidence: string | null;
@@ -130,7 +131,7 @@ export function formatTaskRuns(runs: RunRow[], now: number = Date.now()): string
 }
 
 const hasEvidence = (ev: TaskEvidence): boolean =>
-  ev.pages.length > 0 || ev.docs.length > 0 || ev.images.length > 0 || ev.files_changed.length > 0 ||
+  ev.pages.length > 0 || ev.images.length > 0 || ev.files_changed.length > 0 ||
   !!ev.verification_evidence || !!ev.pr_url || !!ev.review_verdict;
 
 // Pages print grouped by the station that produced them, each with its /a/
@@ -147,10 +148,6 @@ export function formatTaskEvidence(ev: TaskEvidence | null, webUrl: string): str
         lines.push(`    ${c.dim}${station}${c.reset}  ${p.title}  ${c.dim}${base}${p.href}${c.reset}`);
       }
     }
-  }
-  if (ev.docs.length > 0) {
-    lines.push(`  ${c.dim}Docs${c.reset}`);
-    for (const d of ev.docs) lines.push(`    ${d.title}  ${c.dim}${base}${d.href}${c.reset}`);
   }
   if (ev.images.length > 0) lines.push(`  ${c.dim}Images:${c.reset} ${ev.images.length}`);
   if (ev.files_changed.length > 0) lines.push(`  ${c.dim}Files changed:${c.reset} ${ev.files_changed.join(", ")}`);
@@ -202,12 +199,12 @@ export function formatRunsTable(runs: RunRow[], now: number = Date.now(), opts: 
     formatAge(now - r.updated_at),
     r.status,
     runFlow(r),
-    r.task_short_id ?? r.plan_short_id ?? "-",
+    r.change_short_id ?? r.task_short_id ?? r.plan_short_id ?? "-",
     r.current_node_label ?? r.current_node_id ?? "-",
     r.gate_decision_short_id ?? "-",
     ...(opts.long ? [r.runner_device_name ?? r.runner_device?.slice(0, 12) ?? "-", r._id] : []),
   ]);
-  const header = ["age", "status", "workflow", "task", "node", "gate", ...(opts.long ? ["machine", "run"] : [])];
+  const header = ["age", "status", "workflow", "work", "node", "gate", ...(opts.long ? ["machine", "run"] : [])];
   const widths = header.map((h, i) => Math.max(h.length, ...rows.map((row) => row[i].length)));
   const line = (cols: string[]) => cols.map((col, i) => (i === cols.length - 1 ? col : col.padEnd(widths[i]))).join("  ");
   const out = [`${c.dim}${line(header)}${c.reset}`];
@@ -263,4 +260,17 @@ export function pickComments<T>(comments: T[], opts: { all?: boolean; last?: num
   const shown = comments.slice(-n);
   const note = shown.length < comments.length ? `showing last ${shown.length}, -c for all or --last <n>` : "";
   return { shown, note };
+}
+
+/**
+ * A synced task's tracker fields as `Label: value` lines, in its tracker's order. The server sends them with the
+ * task (`tracker_fields`, absent from an older server); a value of a kind this build does not know is skipped, so an
+ * older CLI against a newer server prints what it understands and nothing else.
+ */
+export function formatTrackerFields(provider: string | undefined, stored: unknown): string[] {
+  if (!Array.isArray(stored)) return [];
+  return shownTrackerFields(provider, stored).map(({ spec, value }) => {
+    const text = spec.type === "number" ? String(value.number) : spec.type === "date" ? trackerDateText(value.date!) : value.text;
+    return `  ${c.dim}${spec.label}:${c.reset} ${text}${spec.type === "link" && value.url ? ` ${c.dim}${value.url}${c.reset}` : ""}`;
+  });
 }

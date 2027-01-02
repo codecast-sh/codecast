@@ -44,7 +44,7 @@ export async function roleTokensToday(ctx: Db, roleId: any, now: number): Promis
 }
 
 // Today's hands live beside the role too, one org_role_hands row per hand
-// (spawn.recordHandStart). A burst of spawns under one role used to rewrite
+// (lib/roleStart.recordHandStart). A burst of spawns under one role used to rewrite
 // `counters.hands` on the role row each time, and every spawn reads that row,
 // so they lost write races to each other (2026-11-30: 67 of 2,321 spawns in
 // 6h). `counters.hands` is no longer written; what it held for today still

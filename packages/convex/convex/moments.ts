@@ -19,7 +19,6 @@
 //    from the body in hand, so a host-kept body is never written anywhere in
 //    codecast. Every run is a judge_runs row; a live judge's findings file
 //    through the signal door, where grouping places them (findingGroups.ts).
-
 import { v } from "convex/values";
 import { gzipSync, strToU8 } from "fflate";
 import { action, internalMutation, internalQuery, mutation, query } from "./functions";
@@ -28,6 +27,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { nextShortId } from "./counters";
 import { ownDevice } from "./lib/startQueue";
+import { runsForWorkspace } from "./lib/accessKeys";
 import { scopeArgs } from "./lib/ingestScopeArgs";
 import { scopeOf, sourceByRef } from "./lib/ingestScope";
 import { resolveWorkspaceProject } from "./lib/projectRef";
@@ -37,6 +37,8 @@ import { agentJudgeFields, judgeInputs } from "./momentsSchema";
 import { judgeRunRow, liveBodyKey, momentRefs, momentView, readKeptBody } from "./lib/momentBody";
 import { putChunk } from "./lib/replayChunks";
 import { deleteHeldObjects } from "./lib/replayWrites";
+import { dropMomentText, letGo, namesText } from "./lib/momentText";
+export { dropMomentText } from "./lib/momentText";
 import type { ModelCallResult } from "@codecast/shared/contracts/modelCall";
 import { linesSince, renderExpectations, type ExpectationsVersion } from "@codecast/shared/contracts/expectations";
 import {
@@ -179,7 +181,6 @@ export const publish = mutation({
     const source = await sourceByRef(ctx, userId, workspaceKey, args.source);
     if (!(await ownDevice(ctx, userId, args.device_id))) throw new Error("Publish from a machine signed in as you: extractors run where they are published");
     const now = Date.now();
-
     const kinds = new Set(args.extractors.map((e) => e.kind));
     const existing: Doc<"moment_extractors">[] = await ctx.db.query("moment_extractors").withIndex("by_source_kind", (q: any) => q.eq("source_id", source._id)).collect();
     for (const row of existing) if (!kinds.has(row.kind)) await ctx.db.delete(row._id);
@@ -189,7 +190,6 @@ export const publish = mutation({
       if (row) await ctx.db.patch(row._id, fields);
       else await ctx.db.insert("moment_extractors", { workspace: source.workspace, source_id: source._id, ...fields });
     }
-
     const names = new Set(args.judges.map((j) => j.name));
     const judges: Doc<"judges">[] = await ctx.db.query("judges").withIndex("by_source_name", (q: any) => q.eq("source_id", source._id)).collect();
     for (const row of judges) if (!names.has(row.name) && !row.removed_at) await ctx.db.patch(row._id, { removed_at: now });
@@ -223,7 +223,6 @@ export type MomentClaim = {
   extractor: { path: string; root: string; version: string; timeout_ms: number };
   storage: "host" | "codecast";
 };
-
 /**
  * The daemon's claim (`/cli/moments/claim`): due moments of the extractors
  * this machine published, leased until the extractor's timeout passes. A
@@ -242,6 +241,8 @@ export const claim = mutation({
       if (out.length >= limit || ex.publisher_user_id !== auth.userId) continue;
       const source = await ctx.db.get(ex.source_id);
       if (!source || source.status === "paused") continue;
+      // Someone who left the workspace published this once; its moments are no longer theirs to read.
+      if (!(await runsForWorkspace(ctx, auth.userId, source.workspace))) continue;
       for (const status of ["waiting", "extracting"] as const) {
         const due: Doc<"moments">[] = await ctx.db
           .query("moments")
@@ -269,12 +270,10 @@ export const claim = mutation({
     return out;
   },
 });
-
 const liveJudges = async (ctx: any, m: Doc<"moments">): Promise<Doc<"judges">[]> =>
   (await ctx.db.query("judges").withIndex("by_source_kind", (q: any) => q.eq("source_id", m.source_id).eq("moment_kind", m.kind)).collect())
     .filter((j: Doc<"judges">) => !j.removed_at)
     .slice(0, JUDGES_PER_MOMENT);
-
 /** The claim being handed back, checked: still leased to this machine and its person. */
 export const finishing = internalQuery({
   args: { api_token: v.string(), device_id: v.string(), moment: v.string() },
@@ -284,12 +283,11 @@ export const finishing = internalQuery({
     const moment = await ctx.db.query("moments").withIndex("by_short_id", (q: any) => q.eq("short_id", args.moment)).first();
     if (!moment || moment.status !== "extracting" || moment.claim_device !== args.device_id) throw new Error(`${args.moment} is not leased to this machine`);
     const ex = await ctx.db.query("moment_extractors").withIndex("by_source_kind", (q: any) => q.eq("source_id", moment.source_id).eq("kind", moment.kind)).first();
-    if (!ex || ex.publisher_user_id !== auth.userId) throw new Error("Unauthorized");
+    if (!ex || ex.publisher_user_id !== auth.userId || !(await runsForWorkspace(ctx, auth.userId, moment.workspace))) throw new Error("Unauthorized");
     const source = (await ctx.db.get(moment.source_id))!;
     return { moment, source, judges: await liveJudges(ctx, moment), window: await windowOf(ctx, moment, ex.quiet_ms) };
   },
 });
-
 // Both hand back writes land only while the moment is still leased: a second
 // hand back of one claim (a retried request, an older lease) finds it settled
 // and changes nothing, so a moment is judged once and a late failure never
@@ -304,7 +302,6 @@ export const markFailed = internalMutation({
     await ctx.db.patch(m._id, { status: again ? "waiting" : "failed", error: args.error.slice(0, 500), due_at: again ? now + RETRY_AFTER_MS : m.due_at, claim_device: undefined, updated_at: now });
   },
 });
-
 /** The extractor declined the moment: kept as skipped with its reason, never judged. */
 export const markSkipped = internalMutation({
   args: { moment_id: v.id("moments"), extractor_version: v.string(), reason: v.string() },
@@ -331,9 +328,12 @@ export const markReady = internalMutation({
   },
   handler: async (ctx, args): Promise<boolean> => {
     const m = await ctx.db.get(args.moment_id);
-    // The row is gone (an opted-out person's recording took it while the extraction uploaded): nothing names the body, and a kept one never expires.
-    if (!m) await deleteHeldObjects(ctx, [args.body_key]);
-    if (!m || m.status !== "extracting") return false;
+    if (!m || m.status !== "extracting") {
+      // The row is gone (an opted-out person's recording took it while the extraction uploaded), or another hand back settled the claim: a body no row names would never go.
+      if (m) await letGo(ctx, m._id, [args.body_key]);
+      else await deleteHeldObjects(ctx, [args.body_key]);
+      return false;
+    }
     await ctx.db.patch(m._id, {
       status: "ready",
       who: args.who,
@@ -349,7 +349,22 @@ export const markReady = internalMutation({
       rejudge_lines: undefined,
       updated_at: Date.now(),
     });
+    // Read again: nothing names the earlier body once this one stands, and a kept one never expires.
+    if (args.body_key) await letGo(ctx, m._id, [m.body_key]);
+    // The bucket's own rule deletes at 30 days: a shorter keep is ended here.
+    if (args.body_key && args.body_expires_at && args.body_expires_at < args.extracted_at + MOMENT_LIMITS.retention_ms) {
+      await ctx.scheduler.runAt(args.body_expires_at, internal.moments.endKeep, { moment_id: m._id, body_key: args.body_key });
+    }
     return true;
+  },
+});
+
+/** A body's keep is over, reviewed or not, and whether or not its row still names it (prune unhooks an expired one first). A later reading's body has its own. */
+export const endKeep = internalMutation({
+  args: { moment_id: v.id("moments"), body_key: v.string() },
+  handler: async (ctx, args) => {
+    if ((await ctx.db.get(args.moment_id))?.body_key === args.body_key) await dropMomentText(ctx, args.moment_id);
+    else await letGo(ctx, args.moment_id, [args.body_key]);
   },
 });
 
@@ -407,6 +422,7 @@ export const complete = action({
     const storage = f.moment.storage ?? "host";
     let bodyKey: string | undefined;
     const keep = f.source.config?.moment_retention === "keep";
+    const keptMs = f.source.config?.moment_retention === "review" ? MOMENT_LIMITS.review_retention_ms : MOMENT_LIMITS.retention_ms;
     if (storage === "codecast") {
       const bucket = replaysBucketFromEnv();
       if (!bucket) {
@@ -424,7 +440,7 @@ export const complete = action({
       blocks: record.blocks.length,
       body_bytes: json.length,
       ...(momentWho(record) ? { who: momentWho(record)! } : {}),
-      ...(bodyKey ? { body_key: bodyKey, ...(keep ? {} : { body_expires_at: extractedAt + MOMENT_LIMITS.retention_ms }) } : {}),
+      ...(bodyKey ? { body_key: bodyKey, ...(keep ? {} : { body_expires_at: extractedAt + keptMs }) } : {}),
     });
     // Another hand back of this claim already settled it, and judged it.
     if (!won) return { moment: args.moment, status: "ready", storage };
@@ -501,7 +517,6 @@ export const recordRun = internalMutation({
     return id;
   },
 });
-
 /**
  * A moment whose judging was handed to a machine, being handed back
  * (`/cli/moments/judged`): checked as its hand-in was. The daemon that
@@ -517,7 +532,7 @@ export const judgedFinishing = internalQuery({
     const ex = await ctx.db.query("moment_extractors").withIndex("by_source_kind", (q: any) => q.eq("source_id", moment.source_id).eq("kind", moment.kind)).first();
     if (args.device_id) {
       const auth = await verifyApiToken(ctx, args.api_token ?? "");
-      if (!auth || !ex || ex.device_id !== args.device_id || ex.publisher_user_id !== auth.userId) throw new Error("Unauthorized");
+      if (!auth || !ex || ex.device_id !== args.device_id || ex.publisher_user_id !== auth.userId || !(await runsForWorkspace(ctx, auth.userId, moment.workspace))) throw new Error("Unauthorized");
     } else {
       const { workspaceKey } = await scopeOf(ctx, args);
       if (moment.workspace !== workspaceKey) throw new Error(`No moment ${args.moment} in this workspace`);
@@ -527,7 +542,6 @@ export const judgedFinishing = internalQuery({
     return { moment, source, judges: await liveJudges(ctx, moment), window: await windowOf(ctx, moment, ex?.quiet_ms ?? DEFAULT_QUIET_MS) };
   },
 });
-
 const judgedResult = v.object({
   ok: v.boolean(),
   text: v.optional(v.string()),
@@ -536,7 +550,6 @@ const judgedResult = v.object({
   output_tokens: v.optional(v.number()),
   stop_reason: v.optional(v.union(v.string(), v.null())),
 });
-
 /**
  * The replies to a JudgeHandoff (`/cli/moments/judged`), each settled as an
  * API reply is. The request is prepared again from the record and clock the
@@ -724,7 +737,7 @@ export const bodyForCli = action({
  * Daily: a 30-day body past its days is gone from R2 (the lifecycle rule on
  * moments-30d/), so its row stops pointing at it; a kept body has no expiry
  * and is never touched. A moment no extractor ever took, or one that failed,
- * is dropped after 30 days. Judge runs stay.
+ * is dropped after 30 days, unless its row still names stored text. Judge runs stay.
  */
 export const prune = internalMutation({
   args: {},
@@ -738,8 +751,9 @@ export const prune = internalMutation({
       cleared++;
     }
     for (const status of ["waiting", "failed", "skipped"] as const) {
-      const stale = await ctx.db.query("moments").withIndex("by_status_due", (q: any) => q.eq("status", status).lte("due_at", now - STALE_MS)).take(500);
-      for (const m of stale) {
+      const stale = await ctx.db.query("moments").withIndex("by_status_due", (q: any) => q.eq("status", status).lte("due_at", now - STALE_MS)).take(2000);
+      // The rows kept for their text are read past, so they do not hold up the ones behind them.
+      for (const m of stale.filter((m: Doc<"moments">) => !namesText(m)).slice(0, 500)) {
         await ctx.db.delete(m._id);
         dropped++;
       }

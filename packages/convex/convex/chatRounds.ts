@@ -30,8 +30,9 @@ import {
   type RoundMember,
   type RoundMemberSeed,
 } from "@codecast/shared/chat";
+import { formatChatMention } from "@codecast/shared/contracts";
 import { enqueuePendingMessage, getAuthenticatedUserId, reachableRole } from "./pendingMessages";
-import { canAccessChannel } from "./chatAccess";
+import { canAccessChannel, sessionMayHear } from "./chatAccess";
 import { makePermanent } from "./lib/accessKeys";
 import { patchChat } from "./lib/chatRows";
 import { collectChatExcerpt } from "./chatExcerpt";
@@ -206,6 +207,7 @@ async function wakeMember(
 ): Promise<Id<"pending_messages"> | null> {
   const root = await ctx.db.get(opts.rootId);
   if (!root) return null;
+  if (opts.member.kind === "session" && !(await sessionMayHear(ctx, opts.channel, opts.conversation))) return null;
   const sessionId = String(opts.conversation._id);
   const { entries, channelEntries } = await collectChatExcerpt(ctx, {
     channel: opts.channel,
@@ -241,7 +243,7 @@ async function wakeMember(
   });
   try {
     return await enqueuePendingMessage(ctx, opts.conversation, root.user_id, {
-      content: `<chat-mention channel="${where.replace(/"/g, "'")}" thread="${root._id}" from="round">\n${body}\n</chat-mention>`,
+      content: formatChatMention({ channel: where, thread: root._id, from: "round", body }),
       // One wake per grant. Neither lap and turn numbers (a restarted lap reuses them) nor the
       // clock (two grants to one member can land in the same millisecond) tell grants apart.
       client_id: `chat-round:${root._id}:${opts.member.key}:${nonce}`,

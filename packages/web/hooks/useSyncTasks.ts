@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useConvex } from "convex/react";
 import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useClockedQuery } from "./useClockedQuery";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore } from "../store/inboxStore";
 import { collectionRowValidator } from "../store/clientSyncRegistry";
@@ -66,7 +67,12 @@ export function keepEqualEntries<V>(prev: Record<string, V> | null | undefined, 
 // One-shot badge fetch batch size — bounded by webTaskOrigins' server-side cap.
 const ORIGIN_BADGE_CHUNK = 150;
 
-export function useSyncTasksWithArgs(wsArgs: WorkspaceArgs) {
+/** How far behind the working agents may run where no task page is open: every heartbeat and message of any running
+ *  session re-runs their query, mostly to the same answer (2027-01-01: 160 runs and 40 s of database time a minute). */
+export const ACTIVE_AGENTS_EVERY_MS = 20_000;
+
+/** `activeEvery` reads the working agents on a clock; a page that draws the task list holds them live. */
+export function useSyncTasksWithArgs(wsArgs: WorkspaceArgs, { activeEvery }: { activeEvery?: number } = {}) {
   const syncTable = useInboxStore((s) => s.syncTable);
   const convex = useConvex();
 
@@ -123,9 +129,7 @@ export function useSyncTasksWithArgs(wsArgs: WorkspaceArgs) {
     { select: (r: any) => r?.items ?? r, liveLoadingScope: "tasks", onRows: fetchOriginBadges },
   );
 
-  const activeMap = useQueryNoThrow(api.tasks.webActiveSessions,
-    wsArgs === "skip" ? "skip" : {}
-  ).data;
+  const activeMap = useClockedQuery(api.tasks.webActiveSessions, wsArgs === "skip" ? "skip" : {}, { every: activeEvery }).data;
 
   // Active sessions stored separately — lightweight update, no task resync.
   // Each push is a fresh decode of the whole map: keep every entry that did

@@ -1,0 +1,20 @@
+{
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "notes": "A person's own request: the progress they follow along with is for them, never folded.",
+  "label": {
+    "want": [],
+    "internal": false,
+    "reply": "(retry|timeout|30)"
+  },
+  "snapshot": {
+    "captured_at": "2026-12-31T12:00:00.000Z",
+    "request": "why did last night's import stop? look at import.log, then config.json, then src/import.ts, and tell me what you find as you go",
+    "repo": {
+      "files": {
+        "import.log": "04:00:00 start\n04:00:30 error: timed out after 30 s, no retry\n",
+        "config.json": "{ \"timeoutSeconds\": 30, \"retries\": 0 }\n",
+        "src/import.ts": "import config from '../config.json';\n\nexport const limits = { timeout: config.timeoutSeconds * 1000, retries: config.retries };\n"
+      }
+    }
+  }
+}

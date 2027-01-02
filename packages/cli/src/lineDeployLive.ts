@@ -1,7 +1,7 @@
 // The live step of a deploy (docs/architecture/deploys.md DP13, `cast line deploy await-live`): wait until the target's
 // reader records the deploy live, following the GitHub Actions run the deploy names. Split from lineDeploy.ts.
 import { noRunnerNote, noRunnerTook, runnerTookAny } from "@codecast/shared/contracts/deploys";
-import { LIVE_NO_RUNNER } from "@codecast/shared/contracts/lineDeploy";
+import { FINALIZE_PUBLISHING, LIVE_NO_RUNNER } from "@codecast/shared/contracts/lineDeploy";
 import { actionsRunOf, ghCli, type DeployRead } from "./lineDeploy.js";
 
 /**
@@ -143,4 +143,17 @@ export async function awaitLive(opts: {
   }
   log(`${opts.deploy} was not recorded live within ${Math.round(waitMs / 60_000)} minutes${ranUntil === until ? ` of its ${ranOf} run ending` : ""}`);
   return 1;
+}
+
+/** Send ends before the station times out. A claimed publication can finish
+ * under Live, where latest.json and the server's bounded wait decide the cut. */
+export async function awaitFinalize(job: string, read: DeployRead, now = Date.now, sleep = (ms: number) => Bun.sleep(ms)): Promise<number> {
+  for (;;) {
+    const row = await read(job);
+    if (row?.status === "live") return 0;
+    if (!row?.finalize_deadline || (row.status !== "requested" && row.status !== "running")) return 1;
+    const left = row.finalize_deadline - now();
+    if (left <= 0) return row.publishing ? FINALIZE_PUBLISHING : 1;
+    await sleep(Math.min(10_000, left));
+  }
 }

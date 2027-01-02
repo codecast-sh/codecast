@@ -14,7 +14,7 @@ mock.module('react-native', () => ({
 }));
 mock.module('@/components/Themed', () => ({ Text: host('Text') }));
 const palette = new Proxy({}, { get: (_t, k) => `color:${String(k)}` });
-mock.module('@/constants/Theme', () => ({ themedStyles: (build: (t: unknown) => unknown) => build(palette) }));
+mock.module('@/constants/Theme', () => ({ themedStyles: (build: (t: unknown) => unknown) => build(palette), useTheme: () => palette }));
 
 // Where the priority lives, the active team, and what the server says the session's folder gives.
 let workspace = 'team:t1';

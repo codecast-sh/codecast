@@ -47,6 +47,9 @@ export function setShepherdPolling(on: boolean): void {
 const CODECAST_WEB_URL = "https://codecast.sh";
 const CODECAST_CONVEX_URL = "https://convex.codecast.sh";
 
+/** The deployment commands talk to when config names none. */
+export const DEFAULT_CONVEX_URL = process.env.CONVEX_URL || CODECAST_CONVEX_URL;
+
 /** The web app's origin when config names none (CODE_CHAT_SYNC_WEB_URL points a dev CLI elsewhere). */
 export const DEFAULT_WEB_URL = process.env.CODE_CHAT_SYNC_WEB_URL || CODECAST_WEB_URL;
 

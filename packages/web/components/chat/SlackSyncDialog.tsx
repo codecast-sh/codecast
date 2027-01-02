@@ -12,7 +12,7 @@
 // already on screen), and the link action for the one write that has to
 // probe Slack first.
 
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useAction } from "convex/react";
 import { useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -79,7 +79,7 @@ export function SlackSyncDialog({ channelId, onClose }: { channelId: string; onC
   const s = useTrackedStore([(st) => st.chatChannels[channelId]?.name, (st) => st.chatChannels[channelId]?.team_id]);
   const channel = s.chatChannels[channelId];
   const teamId = channel?.team_id as string | undefined;
-  const team = useQueryNoThrow(api.slackSync.getTeamSlack, teamId ? ({ team_id: teamId } as any) : "skip").data;
+  const team = useStoredQuery(api.slackSync.getTeamSlack, teamId ? ({ team_id: teamId } as any) : "skip").data;
   // The mirror's own workspace: a team may connect several.
   const linkWorkspace = link
     ? (team?.installations ?? []).find((i: { workspace_id: string }) => i.workspace_id === link.workspace_id)?.workspace_name ?? null
@@ -450,7 +450,7 @@ function SetupBody({
 function LinkedBody({ link, workspaceName, onClose }: { link: ChatSlackLinkRow; workspaceName: string | null; onClose: () => void }) {
   const update = useInboxStore((st) => st.updateChatSlackLink);
   const unlink = useInboxStore((st) => st.unlinkChatSlack);
-  const activity = useQueryNoThrow(api.slackSync.linkActivity, { link_id: link._id } as any).data;
+  const activity = useStoredQuery(api.slackSync.linkActivity, { link_id: link._id } as any).data;
   const now = useCoarseNow(30_000);
   const [confirmUnlink, setConfirmUnlink] = useState(false);
   const [people, setPeople] = useState(false);

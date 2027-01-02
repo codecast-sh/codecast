@@ -144,6 +144,14 @@ export interface Config extends CloudSessionSyncSettings {
   auto_update?: boolean;
   desktop_auto_update?: boolean;
 
+  // --- Files of deleted temporary sessions ---
+  // May the daemon delete what a deleted temporary session left on this machine
+  // (temporaryCleanup.ts)? Default OFF, and only `true` itself turns it on: what
+  // it deletes cannot be brought back. Off, the clean-up does all its checks and
+  // writes what it would delete to temporary-cleanup.log. The daemon reads it
+  // each time it is about to delete, so a change needs no restart.
+  temporary_files_delete?: boolean;
+
   // --- Harness ---
   // Codecast's Claude Code hooks (HARNESS_HOOKS in @codecast/shared/contracts).
   // Unset means on. False removes them and keeps every refresh from putting
@@ -336,7 +344,10 @@ export interface Config extends CloudSessionSyncSettings {
   // excluded_paths): `.claude/skills/private-*,.codex/prompts/**`.
   cloud_mirror_exclude?: string;
   // Comma-separated extra $HOME-relative files/dirs to ship verbatim. The
-  // denylist (credentials, sessions, caches, ~/.ssh, …) still wins.
+  // denylist (credentials, sessions, caches, ~/.ssh, …) still wins. A file named
+  // like a key, or under a folder named exactly secrets, credentials, tokens or
+  // keys, travels only by its own path here, never by its folder or a glob.
+  // Not complete credential detection: `design-tokens` or `secrets.d` is not covered.
   cloud_mirror_include?: string;
   // Comma-separated repo-relative paths or globs for syncing a working folder
   // with a cloud host (cloud/syncSide.ts), on top of each repo's [sync] table:
@@ -378,6 +389,8 @@ export interface Config extends CloudSessionSyncSettings {
   worktree?: { per_machine?: number };
   // Places in the named slot materialize (default 2): worktrees being checked out and installed at once (workspace/lifecycle.ts).
   materialize?: { per_machine?: number };
+  // Change runs in their check round at once (the named slot change_checks; default one per 16 GB; 0 = this machine takes no change runs).
+  change_checks?: { per_machine?: number };
 
   // --- Server-stamped bookkeeping (index.ts) ---
   created_at?: string;

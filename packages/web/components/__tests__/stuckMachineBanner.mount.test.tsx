@@ -32,7 +32,7 @@ const machine = (label: string, account: string, deviceId = label) => {
   };
 };
 
-test("stuck machine lanes appear inside the inbox banner with Move and reviewed Kill actions, and never double-count", async () => {
+test("stuck machine lanes appear inside the inbox banner with Move and reviewed Finish actions, and never double-count", async () => {
   const now = Date.now();
   const HOUR = 3_600_000;
   const before = useInboxStore.getState();
@@ -87,7 +87,7 @@ test("stuck machine lanes appear inside the inbox banner with Move and reviewed 
     await act(async () => moveBtn.click());
     expect(moved).toEqual([{ convId: s1._id, toDeviceId: "new-mac" }]);
 
-    const killBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Kill 1")!;
+    const killBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Finish 1")!;
     await act(async () => killBtn.click());
     expect(killed).toEqual([]);
     const dialog = document.querySelector("[role=alertdialog], [role=dialog]");
@@ -152,7 +152,7 @@ test("multi-day machine waits stay tucked behind the header pill until clicked",
   }
 }, 60_000);
 
-test("single local machine avoids duplicate Kill buttons, never shows Move 0, and keeps new arrivals selected", async () => {
+test("single local machine avoids duplicate Finish buttons, never shows Move 0, and keeps new arrivals selected", async () => {
   const now = Date.now();
   const HOUR = 3_600_000;
   const before = useInboxStore.getState();
@@ -184,9 +184,11 @@ test("single local machine avoids duplicate Kill buttons, never shows Move 0, an
     await act(async () => root.render(
       <MemoryRouter><ConvexProvider client={client}><SessionListPanel onSessionSelect={() => {}} /></ConvexProvider></MemoryRouter>,
     ));
+    // An online machine's waits show once the pill is pressed.
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-blocked-pill]")!.click());
     const showBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Show list"))!;
     await act(async () => showBtn.click());
-    const killBtns = [...host.querySelectorAll("button")].filter((b) => b.textContent?.trim() === "Kill 2");
+    const killBtns = [...host.querySelectorAll("button")].filter((b) => b.textContent?.trim() === "Finish 2");
     expect(killBtns).toHaveLength(1);
     const selectAll = host.querySelector<HTMLInputElement>("[data-stuck-machine-lane] input[type=checkbox]")!;
     await act(async () => selectAll.click());
@@ -247,10 +249,60 @@ test("mixed context-full + stuck-machine banner keeps Compact CTA and avoids stu
     await act(async () => root.render(
       <MemoryRouter><ConvexProvider client={client}><SessionListPanel onSessionSelect={() => {}} /></ConvexProvider></MemoryRouter>,
     ));
+    // An online machine's waits show once the pill is pressed.
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-blocked-pill]")!.click());
     expect([...host.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Compact 1")).toBe(true);
     const macALane = host.querySelector("[data-stuck-machine-lane='mac-a']")!;
     await act(async () => (macALane.querySelector("button[aria-expanded]") as HTMLButtonElement).click());
     expect(macALane.textContent).toContain("Healthy Worker");
+  } finally {
+    await act(async () => root.unmount());
+    useInboxStore.setState(before, true);
+    host.remove();
+    void client.close();
+  }
+}, 60_000);
+
+test("work codecast brings back by itself never opens the banner, and the pill still leads to it", async () => {
+  const now = Date.now();
+  const HOUR = 3_600_000;
+  const before = useInboxStore.getState();
+  const mac: any = { device_id: "mac", label: "mac", display_name: "Main Mac", platform: "darwin", last_seen: now, is_remote: false, local_project_roots: ["/repo"], online: true };
+  const base = { status: "active", agent_type: "claude_code", message_count: 8, owner_device_id: "mac", user_id: VIEWER, owned_by_me: true, project_path: "/repo" };
+  const waiting: any = {
+    ...base, _id: "wq".padEnd(32, "0"), title: "Queued on the Mac",
+    updated_at: now - HOUR, agent_status: "stopped", last_heartbeat: now - 2 * HOUR,
+    has_pending: true, pending_since: now - HOUR, is_unresponsive: true,
+    thread_state: "Waiting on CI", thread_state_status: "dormant", thread_state_at: now - 2 * HOUR,
+  };
+  const parked = (id: string): any => ({
+    ...base, _id: id.padEnd(32, "0"), title: `Parked ${id}`, updated_at: now - 60_000,
+    pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: now - 60_000,
+  });
+  const rows = [waiting, parked("p1"), parked("p2")];
+  const known = accounts([{ ...machine("Main Mac", "spare", "mac"), auto_switch: true, ask_first: false }]);
+  useInboxStore.setState({
+    clientStateInitialized: true,
+    currentUser: known.currentUser,
+    machineRoster: [mac],
+    settingsData: { ...known.settingsData, [settingsDataKey("devices", VIEWER)!]: { value: [mac] } } as any,
+    sessions: Object.fromEntries(rows.map((r) => [r._id, r])) as any,
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const client = offlineConvexClient("https://example.convex.cloud");
+  try {
+    await act(async () => root.render(
+      <MemoryRouter><ConvexProvider client={client}><SessionListPanel onSessionSelect={() => {}} /></ConvexProvider></MemoryRouter>,
+    ));
+    expect(host.querySelector("[data-blocked-banner]")).toBeNull();
+    const pill = host.querySelector<HTMLButtonElement>("[data-blocked-pill]")!;
+    expect(pill.textContent).toContain("3");
+    await act(async () => pill.click());
+    expect(host.querySelector("[data-blocked-banner]")).not.toBeNull();
+    expect(host.querySelector("[data-stuck-machine-lane='mac']")).not.toBeNull();
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Continue 2")).toBe(true);
   } finally {
     await act(async () => root.unmount());
     useInboxStore.setState(before, true);
@@ -589,6 +641,130 @@ test("a new machine wait starting while account blocks are open never resets unt
     expect(host.textContent).toContain("Studio Mac");
   } finally {
     Date.now = realNow;
+    await act(async () => root.unmount());
+    useInboxStore.setState(before, true);
+    host.remove();
+    void client.close();
+  }
+}, 60_000);
+
+test("sessions held for causes of their own each name it, with the press that ends it and no blame on the machine", async () => {
+  const now = Date.now();
+  const HOUR = 3_600_000;
+  const before = useInboxStore.getState();
+  const mini: any = { device_id: "mini", label: "mini", display_name: "Mac Mini", platform: "darwin", last_seen: now, is_remote: false, local_project_roots: [], online: true, agent_clis: ["claude", "codex"] };
+  const held = (id: string, title: string, hours: number, pending_hold_reason: string, agent_type = "claude_code"): any => ({
+    _id: id.padEnd(32, "0"), title, status: "active", agent_type, message_count: 8, pending_hold_reason,
+    owner_device_id: "mini", user_id: VIEWER, owned_by_me: true, project_path: "/repo",
+    updated_at: now - hours * HOUR, agent_status: "stopped", last_heartbeat: now - hours * HOUR - HOUR,
+    has_pending: true, pending_since: now - hours * HOUR, is_unresponsive: true,
+  });
+  const rows = [
+    held("h1", "Update the signup page", 5, "antigravity is not installed on this machine; start the conversation again to send it", "antigravity"),
+    held("h2", "Fix the flaky date test", 3, "Claude is signed out on this machine; sign in to send it"),
+    held("h3", "Review the export job", 2, "waiting for the running turn to end"),
+  ];
+  useInboxStore.setState({
+    clientStateInitialized: true, currentUser: { _id: VIEWER } as any, machineRoster: [mini],
+    settingsData: { [settingsDataKey("devices", VIEWER)!]: { value: [mini] } } as any,
+    sessions: Object.fromEntries(rows.map((r) => [r._id, r])) as any,
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const client = offlineConvexClient("https://example.convex.cloud");
+  try {
+    await act(async () => root.render(
+      <MemoryRouter><ConvexProvider client={client}><SessionListPanel onSessionSelect={() => {}} /></ConvexProvider></MemoryRouter>,
+    ));
+    const list = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Show list"));
+    if (list) await act(async () => list.click());
+    const lane = host.querySelector("[data-stuck-machine-lane]")!;
+    expect(host.textContent).toContain("2 blocked");
+    expect(lane.textContent).toContain("Antigravity isn't installed");
+    expect(lane.textContent).toContain("Claude is signed out");
+    // A hold that ends by itself is the conversation's to say.
+    expect(lane.textContent).not.toContain("Review the export job");
+    expect(lane.textContent).not.toContain("Move to");
+    expect([...lane.querySelectorAll("[data-hold-fix]")].map((b) => b.textContent)).toEqual(["Switch to Claude", "Machines"]);
+  } finally {
+    await act(async () => root.unmount());
+    useInboxStore.setState(before, true);
+    host.remove();
+    void client.close();
+  }
+}, 60_000);
+
+test("nothing the person cannot end stays in the banner, and Clear all puts the whole of it away", async () => {
+  const now = Date.now();
+  const HOUR = 3_600_000;
+  const before = useInboxStore.getState();
+  const mac: any = { device_id: "mac", label: "mac", display_name: "Main Mac", platform: "darwin", last_seen: now, is_remote: false, local_project_roots: ["/repo"], online: true };
+  const kept: any = { device_id: "kept", label: "kept", display_name: "Archive host", platform: "linux", last_seen: now, is_remote: true, local_project_roots: [], online: true, reserved_for: "records, until lifted" };
+  const off: any = { device_id: "off", label: "off", display_name: "Old Mac", platform: "darwin", last_seen: now - 11 * HOUR, is_remote: true, local_project_roots: [], online: false };
+  const base = { status: "active", agent_type: "claude_code", message_count: 8, user_id: VIEWER, owned_by_me: true, project_path: "/repo" };
+  const parked = (id: string, owner_device_id: string): any => ({
+    ...base, _id: id.padEnd(32, "0"), title: `Parked ${id}`, owner_device_id, updated_at: now - HOUR,
+    pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: now - HOUR,
+  });
+  const waiting = (id: string, more: object = {}): any => ({
+    ...base, _id: id.padEnd(32, "0"), title: `Waiting ${id}`, owner_device_id: "off",
+    updated_at: now - 11 * HOUR, agent_status: "stopped", last_heartbeat: now - 12 * HOUR,
+    has_pending: true, pending_since: now - 11 * HOUR, is_unresponsive: true,
+    thread_state: "Waiting on CI", thread_state_status: "dormant", thread_state_at: now - 12 * HOUR, ...more,
+  });
+  // A worker its own session answers for: it rides that session's card.
+  const worker = waiting("wk", { is_subagent: true, runs_in_parent: false, parent_conversation_id: "lead", owner_session_id: "lead", owned_by_me: false, owners_model: true });
+  const show = (rows: any[]) => useInboxStore.setState({ sessions: Object.fromEntries(rows.map((r) => [r._id, r])) as any });
+  const { isOwnedChildRow } = await import("../../store/inboxStore");
+  expect(isOwnedChildRow(worker, VIEWER)).toBe(true);
+  const known = accounts([machine("Main Mac", "spare", "mac"), { ...machine("Archive host", "spare", "kept"), is_remote: true }]);
+  useInboxStore.setState({
+    clientStateInitialized: true,
+    currentUser: known.currentUser,
+    machineRoster: [mac, kept, off],
+    settingsData: { ...known.settingsData, [settingsDataKey("devices", VIEWER)!]: { value: [mac, kept, off] } } as any,
+    clientState: { ...before.clientState, dismissed: {} },
+  });
+  show([parked("k1", "kept"), parked("k2", "kept"), worker]);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const client = offlineConvexClient("https://example.convex.cloud");
+  try {
+    await act(async () => root.render(
+      <MemoryRouter><ConvexProvider client={client}><SessionListPanel onSessionSelect={() => {}} /></ConvexProvider></MemoryRouter>,
+    ));
+    // The server refuses to continue the kept ones, and the worker is its lead's: nothing here is the person's.
+    expect(host.querySelector("[data-blocked-banner]")).toBeNull();
+    expect(host.querySelector("[data-blocked-pill]")).toBeNull();
+
+    const rows = [parked("k1", "kept"), parked("p1", "mac"), parked("p2", "mac"), waiting("w1")];
+    await act(async () => show(rows));
+    expect(host.querySelectorAll("[data-blocked-lane]")).toHaveLength(1);
+    expect(host.querySelector("[data-stuck-machine-lane='off']")).not.toBeNull();
+    const button = (label: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === label);
+    expect(button("Continue 2")).toBeDefined();
+    await act(async () => button("Clear all")!.click());
+    expect(host.querySelector("[data-blocked-banner]")).toBeNull();
+
+    // New blocks bring the banner back without the machine that was cleared.
+    await act(async () => show([parked("n1", "mac"), parked("n2", "mac"), waiting("w1")]));
+    expect(host.querySelectorAll("[data-blocked-lane]")).toHaveLength(1);
+    expect(host.querySelector("[data-stuck-machine-lane]")).toBeNull();
+
+    // Safety stops wait for a review: beside a waiting machine, Clear leaves them listed.
+    const stop = (id: string): any => ({ ...parked(id, "mac"), pending_api_error_kind: "safety" });
+    await act(async () => useInboxStore.setState({ clientState: { ...before.clientState, dismissed: {} } }));
+    await act(async () => show([parked("q1", "mac"), parked("q2", "mac"), stop("st1"), stop("st2"), waiting("w1")]));
+    expect(button("Clear all")).toBeUndefined();
+    await act(async () => button("Clear")!.click());
+    expect(host.querySelector("[data-blocked-lane]")).toBeNull();
+    expect(host.querySelector("[data-stuck-machine-lane]")).toBeNull();
+    const left = useInboxStore.getState().sessions as any;
+    expect(["q1", "q2", "st1", "st2"].map((id) => !!left[id.padEnd(32, "0")]?.pending_api_error)).toEqual([false, false, true, true]);
+    expect(host.querySelector("[data-blocked-banner]")).not.toBeNull();
+  } finally {
     await act(async () => root.unmount());
     useInboxStore.setState(before, true);
     host.remove();

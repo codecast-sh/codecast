@@ -77,6 +77,13 @@ export function readInstallStamp(tree: string): string | null {
   try { return fs.readFileSync(p, "utf-8").trim() || null; } catch { return null; }
 }
 
+/** Forget the tree's last completed install, before one that may not finish: a tree whose install failed or was killed
+ *  part way then reads as one that has none. */
+export function dropInstallStamp(tree: string): void {
+  const p = stampPath(tree);
+  if (p) fs.rmSync(p, { force: true });
+}
+
 /** Record that an install just completed in `tree` with these commands. Best effort: a tree that cannot hold the
  *  stamp installs again at its next refresh, which is only slower. */
 export function writeInstallStamp(tree: string, install: string[], depsKey?: string[]): void {

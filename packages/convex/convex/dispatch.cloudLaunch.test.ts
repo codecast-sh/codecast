@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { dispatch } from "./dispatch";
+import { createSessionFromCli } from "./spawn";
 import { makeFakeDb } from "./testDb";
 
 // A session launched from the device dropdown onto a cloud host: parked for
@@ -29,6 +30,39 @@ describe("createSession — dropdown-targeted cloud host launches (ct-49427)", (
   });
   const commands = (db: any) => db._tables.daemon_commands.map((c: any) => c.command);
 
+  test("a pool pick parks on a member and limits the preparer to that team's pool", async () => {
+    const { placementTarget } = await import("./cloud");
+    const db = cloudDb();
+    const pool = { team: TEAM, name: "Workers" };
+    await db.insert("directory_team_mappings", { user_id: ME, path_prefix: "/Users/me/src/app", team_id: TEAM, auto_share: true });
+    await db.patch("dev_host", { routing_pool: pool });
+    for (const [device_id, team] of [["peer", TEAM], ["outside", "other"]]) {
+      await db.insert("devices", { device_id, user_id: ME, is_remote: true, platform: "linux", routing_pool: { ...pool, team } });
+    }
+    const args = { target_device_id: HOST, cloud_device_id: HOST, target_picked: true };
+    await expect(create(db, { ...args, target_pool: { ...pool, name: "Old" } })).rejects.toThrow("Pool membership changed");
+    const id = await create(db, { ...args, target_pool: pool });
+    const target = await (placementTarget as any)._handler(ctx(db), { conversation_id: id });
+    expect(target).toMatchObject({ machine_default: true, pool_picked: true });
+    expect((await db.get(id)).cloud_machine_default).toBe("pool");
+    expect(target.eligible_hosts.sort()).toEqual([HOST, "peer"]);
+    expect(commands(db)).toEqual(["cloud_spawn"]);
+  });
+
+  test("a second clone takes the pool of its repository's team, and stays private to its owner", async () => {
+    const db = cloudDb();
+    const pool = { team: TEAM, name: "Workers" };
+    await db.patch("dev_host", { routing_pool: pool });
+    await db.insert("directory_team_mappings", { user_id: ME, path_prefix: "/Users/me/src/app", team_id: TEAM, auto_share: true, repository: "acme/app" });
+    const clone = { project_path: "/Users/me/src/app-2", git_root: "/Users/me/src/app-2" };
+    const args = { ...clone, target_device_id: HOST, cloud_device_id: HOST, target_picked: true, target_pool: pool };
+    await expect(create(db, args)).rejects.toThrow("Choose a pool");
+    await db.insert("conversations", { user_id: ME, ...clone, git_remote_url: "git@github.com:acme/app.git", started_at: 1, updated_at: 1 });
+    const row = await db.get(await create(db, args));
+    expect(row).toMatchObject({ team_id: TEAM, is_private: true, owner_device_id: HOST });
+    expect(row.auto_shared).toBeFalsy();
+  });
+
   test("the mobile shape (target_device_id = own host, no cloud_device_id, a /Users path) parks; isolated is dropped", async () => {
     const db = cloudDb();
     const id = await create(db, { target_device_id: HOST, isolated: true });
@@ -46,6 +80,17 @@ describe("createSession — dropdown-targeted cloud host launches (ct-49427)", (
     expect(await db.get(id)).toMatchObject({ user_id: BOT, owner_device_id: "bot-box" });
     expect((await db.get(id)).cloud_placement).toBeUndefined();
     expect(commands(db)).toEqual(["start_session"]);
+  });
+
+  test("a host is only the default when the client says nobody picked it; a client that says nothing named it", async () => {
+    for (const [extra, isDefault] of [[{ target_picked: false }, true], [{ target_picked: true }, undefined], [{}, undefined]] as const) {
+      for (const cloud of [{}, { cloud_device_id: HOST }]) {
+        const db = cloudDb();
+        const row = await db.get(await create(db, { target_device_id: HOST, ...cloud, ...extra }));
+        expect(row).toMatchObject({ owner_device_id: HOST, cloud_placement: "pending" });
+        expect(row.cloud_machine_default).toBe(isDefault);
+      }
+    }
   });
 
   test("cloud_device_id naming an agent box is refused before any row exists", async () => {
@@ -71,5 +116,23 @@ describe("createSession — dropdown-targeted cloud host launches (ct-49427)", (
     expect(row.session_error).toContain("Waiting for MacBook to come online");
     expect(commands(db)).toEqual(["cloud_spawn"]);
     expect(db._tables.daemon_commands[0].target_device_id).toBe("laptop");
+  });
+
+  test("cast spawn: --device is binding, a machine the CLI filled in or the saved default is not, and the answer names the machine", async () => {
+    const spawn = async (args: Record<string, unknown>, saved?: string, folder = "/Users/me/src/app") => {
+      const db = cloudDb();
+      if (saved) await db.insert("client_state", { user_id: ME, ui: { default_device: saved } });
+      await db.patch("dev_laptop", { local_project_roots: [folder], platform: folder.startsWith("/home/") ? "linux" : "darwin" });
+      await db.patch("dev_host", { last_seen: Date.now() });
+      const r = await (createSessionFromCli as any)._handler({ ...ctx(db), scheduler: { runAfter: async () => {} } }, { agent_type: "claude_code", prompt: "do it", project_path: folder, git_root: folder, ...args });
+      return { r, row: await db.get(r.conversation_id) };
+    };
+    const named = await spawn({ device: HOST });
+    expect(named.row).toMatchObject({ owner_device_id: HOST, cloud_placement: "pending" });
+    expect(named.row.cloud_machine_default).toBeUndefined();
+    expect(named.r.machine).toEqual({ name: "Cloud Linux", device_id: HOST, preparing: true });
+    expect((await spawn({ device: HOST, device_default: true })).row.cloud_machine_default).toBe(true);
+    const saved = await spawn({}, HOST, "/home/me/src/app");
+    expect(saved.row).toMatchObject({ owner_device_id: HOST, cloud_placement: "pending", cloud_machine_default: true });
   });
 });

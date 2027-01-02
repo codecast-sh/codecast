@@ -19,13 +19,14 @@ import { isTeamAdmin, isTeamMember } from "./privacy";
 import { personNamer } from "./lib/personNaming";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { fleetAccount, profileHasSetupToken } from "./ccAccountsShared";
-import { deviceMayHold, mayDraw } from "./accountPool";
+import { mayDraw } from "./accountPool";
+import { deviceMayHold } from "./lib/poolPlacement";
 import { emitNotification } from "./notificationRouter";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { isHostKey, membersOf } from "./lib/teamHostBeat";
-import { setDeviceAccountNames } from "./lib/deviceAccountNames";
+import { deleteDevice } from "./lib/recordsHold";
 
 type Ctx = { db: any };
 
@@ -325,9 +326,7 @@ async function revokeDeviceLogins(ctx: MutationCtx, userId: Id<"users">, deviceI
   const tokens = await ctx.db.query("api_tokens").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   for (const t of tokens) if (t.device_id === deviceId) await ctx.db.delete(t._id);
   const device = await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", deviceId)).first();
-  if (device) await ctx.db.delete(device._id);
-  await setDeviceAccountNames(ctx, userId, deviceId, null);
-  await ctx.scheduler.runAfter(0, internal.capabilityState.deleteDeviceState, { user_id: userId, device_id: deviceId });
+  await deleteDevice(ctx, userId, deviceId, device);
 }
 
 /**
@@ -511,7 +510,7 @@ async function poolAccountsOf(ctx: QueryCtx, userId: Id<"users">, device: Doc<"d
 
 /** Some pooled account would reach this member's device on the team's
  *  machine: a teammate's share the device may hold while both are on the team
- *  (accountPool's deviceMayHold and mayDraw), or one of the member's own that
+ *  (deviceMayHold and mayDraw), or one of the member's own that
  *  serves the device. */
 async function poolExpected(ctx: QueryCtx, userId: Id<"users">, teamId: Id<"teams">, device: Doc<"devices"> | null): Promise<boolean> {
   if (!device) return false;

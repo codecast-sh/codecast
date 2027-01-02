@@ -15,7 +15,7 @@
 //
 // Access: a read mark is never shared, so `user_id` IS the access key and the
 // table carries no `workspace` (the same choice thread_reads, bookmarks and
-// bucket_assignments make — see CLAUDE.md, "A table earns `workspace` only if
+// bucket_assignments make — see packages/convex/AGENTS.md, "A table earns `workspace` only if
 // a row can meaningfully be private to its owner inside a team"). Writes still
 // check the conversation itself, so a mark can only be made for a session the
 // caller can read.

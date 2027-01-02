@@ -86,6 +86,7 @@ const CASES: Case[] = [
   { name: "work the classifier calls delivered", row: row({ agent_status: "idle", settle_verdict: "done" }), status: "done", bucket: "done", board: "finished" },
   { name: "work the agent declared done", row: row({ agent_status: null, ...STATE("Shipped the retry fix", "done") }), status: "done", bucket: "done", board: "finished" },
   { name: "a run that exited after declaring done", row: row({ agent_status: "stopped", ...STATE("Shipped", "done") }), status: "done", bucket: "done", board: "finished" },
+  { name: "a run judged done whose process exited later", row: row({ agent_status: "stopped", settle_verdict: "done", settle_verdict_at: NOW }), status: "done", bucket: "done", board: "finished" },
   // A turn opened after the done pin and the process stopped in it: that turn got no answer.
   { name: "an exit after a turn the done pin never answered", row: row({ agent_status: "stopped", ...STATE("Shipped", "done"), last_turn_at: NOW - 30_000 }), status: "error", bucket: "needs_input", board: "finished" },
   // An exit after the agent parked itself as dormant ended its turn. With a
@@ -147,7 +148,7 @@ describe("the status vocabulary", () => {
   test("ten states, each with its own word, mark and theme colour", () => {
     const words = SESSION_STATUSES.map((s) => SESSION_STATUS[s].word);
     expect(new Set(words).size).toBe(SESSION_STATUSES.length);
-    expect(words).toEqual(["Needs you", "Error", "Working", "Starting", "Done", "Shipping", "Sleeping", "Idle", "Stashed", "Closed"]);
+    expect(words).toEqual(["Needs you", "Error", "Working", "Starting", "Done", "Shipping", "Sleeping", "Idle", "Hidden", "Archived"]);
     // Shipping wears the Ship button's rocket, in a neutral grey: it asks nothing of the person.
     expect(SESSION_STATUS.shipping.mark).toBe("rocket");
     expect(SESSION_STATUS.shipping.text).toBe("text-sol-text-muted");

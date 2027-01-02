@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useConvex, type ConvexReactClient } from "convex/react";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { queryWithSignal } from "../lib/queryWithSignal";
-import { cacheRows, heldHash, livenessMapOf, rebuildRows, unpackWireMap, type SplitCache } from "@codecast/shared/contracts/inboxSplit";
+import { cacheRows, heldHash, heldHashes, livenessMapOf, rebuildRows, unpackWireMap, type SplitCache } from "@codecast/shared/contracts/inboxSplit";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useWatchEffect } from "./useWatchEffect";
 
@@ -93,7 +93,8 @@ async function rebuildHeld(kind: SplitKind, value: any, name: string): Promise<a
 // A server that predates the split argument rejects it; the feeder then
 // subscribes to the whole result for the rest of the page, as before.
 const unsupported = new Set<string>();
-const rejectsSplit = (e: unknown) => /split/.test(String((e as any)?.message ?? e)) && /ArgumentValidationError|extra field/i.test(String((e as any)?.message ?? e));
+const rejects = (e: unknown, field: RegExp) => { const said = String((e as any)?.message ?? e); return field.test(said) && /ArgumentValidationError|extra field/i.test(said); };
+const rejectsSplit = (e: unknown) => rejects(e, /split/);
 
 /** The whole result a split value stands for, or null when the cache cannot vouch for its cold rows. Unsplit values pass through. Pure; unit-tested. */
 export function rebuildSplitPayload(kind: SplitKind, value: any, cache: SplitCache<any>): any | null {
@@ -112,11 +113,43 @@ export function seedSplitCache(kind: SplitKind, whole: any, cache: SplitCache<an
   else cacheRows(cache, Object.entries(livenessMapOf(whole) ?? {}));
 }
 
+/** What `value`'s cold rows are held as, for a server to send only those that differ. */
+function haveFor(kind: SplitKind, value: any, cache: SplitCache<any>): string[] {
+  if (!value?.split) return [];
+  const hot = kind === "list" ? value.hot.map((r: any) => String(r._id)) : Object.keys(unpackWireMap(value.hot, value.hot_more) ?? {});
+  return heldHashes(value, new Set(hot), cache);
+}
+
+/**
+ * The whole result now, when the cache cannot vouch for a cold row of `value`. It says which versions it holds and gets
+ * the rows that differ: one changed cold row used to download the whole list, 8 MB four times a minute on the largest
+ * account (2027-01-01). Everything travels only when nothing is held, a row changed hands meanwhile, or the server
+ * refuses `have`.
+ */
+async function readWhole(kind: SplitKind, name: string, value: any, ask: (form: Record<string, unknown>) => Promise<any>): Promise<any> {
+  const cache = cacheFor(name);
+  const have = haveFor(kind, value, cache);
+  const refusesHave = `${name}:have`;
+  if (have.length && !unsupported.has(refusesHave)) {
+    try {
+      const whole = rebuildSplitPayload(kind, await ask({ split: true, have }), cache);
+      noteHeldChanged(name);
+      if (whole) return whole;
+    } catch (e) {
+      if (rejects(e, /\bhave\b/)) unsupported.add(refusesHave);
+    }
+  }
+  const whole = await ask({});
+  seedSplitCache(kind, whole, cache);
+  noteHeldChanged(name);
+  return whole;
+}
+
 /**
  * A one-shot read of a split-capable query's whole result (the recovery
  * polls). It asks for the split form and rebuilds it from the subscription's
  * cache, so a quiet inbox's poll moves the recent rows, not the whole list;
- * the whole result travels only when the cache cannot vouch for a cold row.
+ * readWhole covers a cold row the cache cannot vouch for.
  * `_probe` keeps each read a fresh round trip, never the live cache.
  */
 export async function querySplitWhole(
@@ -127,20 +160,18 @@ export async function querySplitWhole(
   signal: AbortSignal,
 ): Promise<any> {
   const name = getFunctionName(query);
-  const whole = () => queryWithSignal(convex, query, { ...args, _probe: Date.now() } as any, signal);
-  if (unsupported.has(name)) return whole();
-  const rebuilt = await rebuildHeld(kind, await queryWithSignal(convex, query, { ...args, split: true, _probe: Date.now() } as any, signal), name);
+  const ask = (form: Record<string, unknown>) => queryWithSignal(convex, query, { ...args, ...form, _probe: Date.now() } as any, signal);
+  if (unsupported.has(name)) return ask({});
+  const value = await ask({ split: true });
+  const rebuilt = await rebuildHeld(kind, value, name);
   noteHeldChanged(name);
-  if (rebuilt) return rebuilt;
-  const value = await whole();
-  seedSplitCache(kind, value, cacheFor(name));
-  return value;
+  return rebuilt ?? readWhole(kind, name, value, ask);
 }
 
 /**
  * The whole result a split push stands for when the cache cannot vouch for its
  * cold rows (first load, or one changed): rebuild with the rows saved by the
- * last launch, else fetch the whole result. Null when there is nothing to
+ * last launch, else read what it lacks (readWhole). Null when there is nothing to
  * deliver (a failed fetch; the subscription's next push retries) or a newer
  * push superseded this one.
  *
@@ -161,40 +192,78 @@ export async function settleSplitPush(
   superseded: () => boolean,
 ): Promise<any | null> {
   const name = getFunctionName(query);
-  const cache = cacheFor(name);
   const restored = await rebuildHeld(kind, value, name);
   noteHeldChanged(name);
   if (superseded()) return null;
   if (restored) return restored;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    let whole: any;
-    try {
-      whole = await convex.query(query, { ...args, _probe: Date.now() } as any);
-    } catch {
-      return null;
-    }
-    seedSplitCache(kind, whole, cache);
-    noteHeldChanged(name);
-    if (superseded()) return null;
-    const again = rebuildSplitPayload(kind, value, cache);
-    // The fetch read a different moment than the push (a cold row changed
-    // in between): try once more, then take the fetch, a whole snapshot.
-    if (again || attempt === 1) return again ?? whole;
+  try {
+    const whole = await readWhole(kind, name, value, (form) => convex.query(query, { ...args, ...form, _probe: Date.now() } as any));
+    return superseded() ? null : whole;
+  } catch {
+    return null;
   }
-  return null;
 }
 
-/** useQueryNoThrow for a split-capable inbox query: returns the whole result, rebuilt. */
+// A large account's live answers come two seconds apart at best, so a short rest must not ask for closer ones.
+const BUSY_GAP_MS = 5_000;
+
+/**
+ * A subscription that rests while its answers come close together. An answer that differs from the last one and follows
+ * it within two rests (five seconds at least), or ends a rest, lets go of the subscription for `rest` ms. The first change after a quiet spell still arrives at
+ * once, and a rest that missed nothing ends in a live subscription. Without `rest` it is useQueryNoThrow.
+ */
+function useRestingQuery(query: FunctionReference<"query">, args: Record<string, any> | "skip", rest: number | undefined) {
+  const [resting, setResting] = useState(false);
+  const [held, setHeld] = useState<unknown>(undefined);
+  const last = useRef<{ value: unknown; at: number; rested: boolean } | null>(null);
+  const skip = args === "skip";
+  const sub = useQueryNoThrow(query, skip || resting ? "skip" : (args as any));
+
+  useWatchEffect(() => {
+    if (!rest) return;
+    if (skip) {
+      last.current = null;
+      setHeld(undefined);
+      setResting(false);
+      return;
+    }
+    const value = sub.data;
+    const prev = last.current;
+    if (value === undefined || value === prev?.value) return;
+    const now = Date.now();
+    if (prev?.rested && JSON.stringify(value) === JSON.stringify(prev.value)) {
+      last.current = { value, at: now, rested: false };
+      return;
+    }
+    // After a rest, a different answer is enough: a large account takes seconds to answer, which is no quiet spell.
+    const busy = !!prev && (prev.rested || now - prev.at < Math.max(2 * rest, BUSY_GAP_MS));
+    last.current = { value, at: now, rested: busy };
+    setHeld(value);
+    if (busy) setResting(true);
+  }, [rest, skip, sub.data]);
+
+  useWatchEffect(() => {
+    if (!rest || !resting) return;
+    const timer = setTimeout(() => setResting(false), rest);
+    return () => clearTimeout(timer);
+  }, [rest, resting]);
+
+  return { data: rest ? (held as any) : sub.data, error: sub.error };
+}
+
+/** useQueryNoThrow for a split-capable inbox query: returns the whole result, rebuilt. `rest`: see useRestingQuery. */
 export function useSplitQueryNoThrow<Q extends FunctionReference<"query">>(
   query: Q,
   args: Record<string, any> | "skip",
   kind: SplitKind,
+  opts?: { rest?: number },
 ): { data: any; error: Error | undefined } {
   const name = getFunctionName(query);
   const convex = useConvex();
   const [, rerender] = useState(0);
-  const splitOn = args !== "skip" && !unsupported.has(name);
-  const sub = useQueryNoThrow(query, args === "skip" ? "skip" : splitOn ? ({ ...args, split: true } as any) : (args as any));
+  const skip = args === "skip";
+  const splitOn = !skip && !unsupported.has(name);
+  const sub = useRestingQuery(query, args === "skip" ? "skip" : splitOn ? { ...args, split: true } : args, opts?.rest);
   const [data, setData] = useState<any>(undefined);
 
   useWatchEffect(() => {
@@ -206,7 +275,9 @@ export function useSplitQueryNoThrow<Q extends FunctionReference<"query">>(
 
   useWatchEffect(() => {
     const value = sub.data;
-    if (value === undefined || args === "skip") return;
+    // A window that stops feeding lets its last answer go, so it cannot hand it on when it feeds again.
+    if (skip) return setData(undefined);
+    if (value === undefined) return;
     const cache = cacheFor(name);
     const rebuilt = rebuildSplitPayload(kind, value, cache);
     if (rebuilt) {
@@ -223,7 +294,7 @@ export function useSplitQueryNoThrow<Q extends FunctionReference<"query">>(
     };
     // `args` is a constant per caller; its JSON is what the subscription keys on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sub.data, kind, name, convex]);
+  }, [sub.data, skip, kind, name, convex]);
 
   return { data: args === "skip" ? undefined : splitOn ? data : sub.data, error: splitOn && sub.error && rejectsSplit(sub.error) ? undefined : sub.error };
 }

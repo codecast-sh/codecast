@@ -3,7 +3,7 @@
 // without closing a cycle through sessionDecisions.ts.
 import type { Doc, Id } from "../_generated/dataModel";
 import { announceDecisionWaiting } from "./decisionPush";
-import { settleDecisionWaiting, parkedNow } from "./decisionRing";
+import { ownPendingBeforeAsked, settleDecisionWaiting, parkedNow } from "./decisionRing";
 import type { ParkedOn } from "@codecast/shared/contracts/decisionPark";
 
 type Ctx = { db: any; scheduler?: any };
@@ -112,8 +112,7 @@ export async function pendingQueueDecisions(ctx: Ctx, userId: Id<"users">, keepS
     if (d.asked_user_ids !== undefined && !d.asked_user_ids.some((id) => String(id) === String(userId))) continue;
     out.push(d);
   }
-  const legacy = await ctx.db.query("session_decisions").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).collect();
   const seen = new Set(out.map((d) => String(d._id)));
-  for (const d of legacy as Doc<"session_decisions">[]) if (d.asked_user_ids === undefined && !seen.has(String(d._id))) out.push(d);
+  for (const d of await ownPendingBeforeAsked(ctx, userId)) if (!seen.has(String(d._id))) out.push(d);
   return out;
 }

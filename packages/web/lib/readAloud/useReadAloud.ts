@@ -16,6 +16,29 @@ export function useReadAloudOn(): boolean {
   return useInboxStore((s) => (s.currentUser as { read_aloud?: "on" } | null | undefined)?.read_aloud === "on");
 }
 
+/** Read new replies (Settings › Voice, beside Read aloud, which it rests on). */
+export function useReadAloudRepliesOn(): boolean {
+  return useInboxStore((s) => {
+    const me = s.currentUser as { read_aloud?: string; read_aloud_replies?: string } | null | undefined;
+    return me?.read_aloud === "on" && me.read_aloud_replies === "on";
+  });
+}
+
+/**
+ * How the stored message differs from the words a read began with, for the
+ * message as the store holds it now: a reply still being written grows, and a
+ * read says when it ended before the end. A fork is read under its temporary
+ * id until the server answers, and the store moves everything of it to the real one then.
+ */
+export function storedDrift(conversationId: string, messageId: string, content: string | undefined) {
+  const idNow = () => useInboxStore.getState().getConvexId(conversationId) ?? conversationId;
+  const drift = readAloudWatch(content, () => {
+    const row = (useInboxStore.getState().messages[idNow()] as ReadonlyArray<{ _id: string; content?: string }> | undefined)?.find((m) => m._id === messageId);
+    return row ? (row.content ?? "") : undefined;
+  });
+  return { idNow, drift };
+}
+
 /** True while this message is the one being read (loading or playing). */
 export function useReadingThis(messageId: string): boolean {
   return useSyncExternalStore(
@@ -36,13 +59,7 @@ export function toggleReadAloud(args: { conversationId: string; messageId: strin
   const text = speakableText(args.content);
   if (!text) return void toast.error(tActive("Nothing to read in this message"));
   const { conversationId, messageId, content } = args;
-  // A fork is read under its temporary id until the server answers, and the store moves everything of it to the real one then.
-  const idNow = () => useInboxStore.getState().getConvexId(conversationId) ?? conversationId;
-  // The message as the store holds it now: a reply still being written grows, and a read says when it ended before the end.
-  const drift = readAloudWatch(content, () => {
-    const row = (useInboxStore.getState().messages[idNow()] as ReadonlyArray<{ _id: string; content?: string }> | undefined)?.find((m) => m._id === messageId);
-    return row ? (row.content ?? "") : undefined;
-  });
+  const { idNow, drift } = storedDrift(conversationId, messageId, content);
   const busy = startReadAloud({ conversationId, idNow, messageId, text, drift, owner: pressedIn(args.from, messageId) });
   if (busy) toast.error(tActive(busy));
 }

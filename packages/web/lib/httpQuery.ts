@@ -1,6 +1,5 @@
 import { ConvexHttpClient } from "convex/browser";
 import type { FunctionArgs, FunctionReference, FunctionReturnType } from "convex/server";
-import { CONVEX_URL } from "./convexUrl";
 
 /** Run one Convex query over HTTP instead of the window's socket. The socket
  *  answers a window's requests one at a time behind every live subscription
@@ -12,8 +11,9 @@ export function httpQuery<Query extends FunctionReference<"query">>(
   query: Query,
   args: FunctionArgs<Query>,
   token: string | null | undefined,
+  deploymentUrl: string,
 ): Promise<FunctionReturnType<Query>> {
-  const client = new ConvexHttpClient(CONVEX_URL, { logger: false });
+  const client = new ConvexHttpClient(deploymentUrl, { logger: false });
   if (token) client.setAuth(token);
   return client.query(query, args);
 }

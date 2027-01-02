@@ -1,0 +1,26 @@
+{
+  "name": "title trigger-pr-by-id",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:trigger-pr-by-id"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "title:trigger-pr-by-id",
+    "title": "title trigger-pr-by-id"
+  },
+  "asOf": "2026-01-15T14:00:00.000Z",
+  "trigger": {
+    "type": "title"
+  },
+  "meta": {
+    "surface": "title",
+    "visibility": "public",
+    "snapshot": "fixtures/title/trigger-pr-by-id.json"
+  },
+  "judge": "the title says it looks after the change that keeps search results in place, and carries no task, plan, session or pull request id",
+  "notes": null,
+  "tags": [],
+  "id": "e1befa84-7c1f-551a-ba2c-3441235912f2",
+  "createdAt": "2026-12-29T18:00:00.000Z"
+}

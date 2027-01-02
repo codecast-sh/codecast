@@ -10,7 +10,8 @@ import { apply, home, read, useHostHome, write } from "./apply.testkit";
 import { buildMirrorBundle, parseMirrorBundle, type BundleInput } from "./bundle";
 import { claudeProjectDirName } from "../../projectPathResolver";
 import { pullHostMemory } from "./memoryBack";
-import { mirrorHomeToHost, type LocalMirrorStamps, type MirrorDeps } from "./push";
+import { mirrorHomeToHost, type MirrorDeps } from "./push";
+import type { LocalMirrorStamps } from "./laptopStamps";
 
 useHostHome();
 

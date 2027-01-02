@@ -39,13 +39,16 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync } from "./proc.js";
+import { gitRead } from "./gitRead.js";
+import { beyond, remotesNowFetched, type RemotesNow } from "./remoteNow.js";
 import { LANDED_REF, MOVE_CLONE_RE } from "./remote/session-move.js";
 import { releaseSessionWorktree, type GcVerdict, type RunTreesInUse } from "./worktreeGc.js";
 import { heldReason, readTreePolicy } from "./workspace/treePolicy.js";
 import { removeAtLowPriority, sayKept, SWEEPING_PREFIX, sweepTrashAtLowPriority, TRASH_GRACE_MS, TRASH_PREFIX, worktreeRoots } from "./workspace/trash.js";
 
+/** Judging a clone never writes its index (GIT_OPTIONAL_LOCKS=0): one that stays is left as it was. */
 async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" } });
   return String(stdout).trim();
 }
 
@@ -74,9 +77,13 @@ export async function moveCloneKeepReason(dir: string): Promise<string | null> {
   if (await git(dir, ["status", "--porcelain"])) return "uncommitted changes";
   if (await git(dir, ["stash", "list"])) return "stashed work";
   if (!(await git(dir, ["rev-parse", "--verify", "--quiet", LANDED_REF]).catch(() => ""))) return "no record of what the move landed";
-  // Commits on any branch beyond what the move handed over or the remotes already hold.
-  if (Number(await git(dir, ["rev-list", "--count", "--branches", "--not", LANDED_REF, "--remotes"])) > 0) return "commits made on this host";
-  return null;
+  // Commits on any branch beyond what the move handed over, or the remotes hold now.
+  const own = async (tips: readonly string[]) => Number(await gitRead(dir, ["rev-list", "--count", "--branches", "--stdin"], { input: beyond([], [LANDED_REF, ...tips]) }));
+  if (!(await own([]))) return null;
+  const allThere = async (now: RemotesNow) => !(await own(now.tips));
+  const now = await remotesNowFetched(dir, allThere);
+  if ("failed" in now) return `commits made on this host, and ${now.failed}`;
+  return (await allThere(now)) ? null : "commits made on this host";
 }
 
 export type SweepResult = { released: string[]; kept: Array<{ path: string; reason: string }> };
@@ -170,7 +177,8 @@ export async function worktreeUse(repo: string, wt: string, opts: SweepOpts, sta
 async function workspaceUseReason(repo: string, wt: string, opts: SweepOpts, startedAt: number): Promise<string | null> {
   const { listStates } = await import("./workspace/contract.js");
   const state = listStates(repo).find((s) => path.resolve(s.path) === wt);
-  // Kept between a target's deploys so a send needs no checkout and install (deployAtCommit.ts keptTree).
+  // Kept between landings and deploys so neither needs a checkout and install of its own (workflow/landPlace.ts).
+  if (state?.purpose?.kind === "land-place") return "a landing's kept place";
   if (state?.purpose?.kind === "deploy-tree") return "a deploy target's kept tree";
   if (state && Date.parse(state.updatedAt) > startedAt) return "set up or changed since the sweep began";
   if (state?.sessions?.some((s) => opts.liveSessionIds?.has(s))) return "a live session acquired it";

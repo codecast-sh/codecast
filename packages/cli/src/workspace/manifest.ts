@@ -10,6 +10,7 @@
 import * as fs from "node:fs";
 import { envNameProblem, secretNameProblem } from "@codecast/shared/contracts/secretRules";
 import { dataFolderFromManifest } from "@codecast/shared/contracts/dataSync";
+import { isUnderPath, normalizeStarterPath } from "./starterPath.js";
 import type {
   BrowserSpec,
   HostSpec,
@@ -60,6 +61,41 @@ export function parseManifest(filePath: string): WorkspaceManifest | null {
   if (!fs.existsSync(filePath)) return null;
   const text = fs.readFileSync(filePath, "utf-8");
   return parseManifestText(text, filePath);
+}
+
+/** What is at a manifest's path: nothing, a file that cannot be read, or a manifest. */
+export type ManifestRead =
+  | { kind: "missing" }
+  | { kind: "unreadable" }
+  | { kind: "read"; manifest: WorkspaceManifest };
+
+/**
+ * Read the manifest at `filePath`, telling a missing file from one that is there but cannot be read: a folder at the
+ * path, no permission on it or on a folder above it (where existsSync answers false), broken TOML, a key this cast does
+ * not know. Only a path that is not there, or that has a file where a folder should be, counts as missing. The answer
+ * never carries the file's contents or the parser's text, so a caller can name the file and nothing more.
+ */
+export function readManifestFile(filePath: string): ManifestRead {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(filePath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? { kind: "missing" } : { kind: "unreadable" };
+  }
+  if (!stat.isFile()) return { kind: "unreadable" };
+  let text: string;
+  try {
+    text = fs.readFileSync(filePath, "utf-8");
+  } catch {
+    return { kind: "unreadable" };
+  }
+  try {
+    return { kind: "read", manifest: parseManifestText(text, filePath) };
+  } catch (err) {
+    if (err instanceof ManifestError) return { kind: "unreadable" };
+    throw err;
+  }
 }
 
 /** Parse a manifest from in-memory text (no filesystem). Used by tests. */
@@ -395,19 +431,58 @@ function validateSetup(raw: unknown, file?: string): SetupSpec {
   if (!isPlainObject(raw)) {
     throw new ManifestError("'setup' must be a table", file, "setup");
   }
-  const known = new Set(["copy", "share", "install", "generate", "migrate"]);
+  const known = new Set(["copy", "share", "install", "generate", "migrate", "starter"]);
   for (const key of Object.keys(raw)) {
     if (!known.has(key)) {
       throw new ManifestError(`unknown key in [setup]: '${key}'`, file, `setup.${key}`);
     }
   }
+  const share = validateStringArray(raw["share"], "setup.share", file);
+  const starter = validateStarter(raw["starter"], file);
+  if (starter) refuseStarterInShare(starter, share, file);
   return {
     copy: validateStringArray(raw["copy"], "setup.copy", file),
-    share: validateStringArray(raw["share"], "setup.share", file),
+    share,
     install: validateStringArray(raw["install"], "setup.install", file),
     generate: validateStringArray(raw["generate"], "setup.generate", file),
     migrate: validateStringArray(raw["migrate"], "setup.migrate", file),
+    // A written list, empty included, is the project's whole copy list; only a missing key leaves it to detection.
+    ...(raw["copy"] !== undefined ? { copyWritten: true as const } : {}),
+    ...(starter ? { starter } : {}),
   };
+}
+
+/**
+ * [setup.starter]: `"private/path" = "tracked/path"`, or `= ""` for a file
+ * holding one comment line. Paths are stored normalised, so every list that
+ * must leave one out compares the same spelling.
+ */
+function validateStarter(raw: unknown, file?: string): Record<string, string> | undefined {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) throw new ManifestError(`[setup.starter] must be a table of "private/path" = "tracked/path" lines`, file, "setup.starter");
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const at = `setup.starter.${JSON.stringify(key)}`;
+    let rel: string;
+    try { rel = normalizeStarterPath(key); } catch { throw new ManifestError(`'${at}' must name a path inside the repo`, file, at); }
+    if (typeof value !== "string") throw new ManifestError(`'${at}' must be the tracked path it starts from, or "" for a file with one comment line`, file, at);
+    let source = "";
+    if (value !== "") {
+      try { source = normalizeStarterPath(value); } catch { throw new ManifestError(`'${at}' must start from a path inside the repo`, file, at); }
+      if (isUnderPath(source, rel) || isUnderPath(rel, source)) throw new ManifestError(`'${at}' cannot start from itself`, file, at);
+    }
+    if (Object.keys(out).some((other) => isUnderPath(other, rel) || isUnderPath(rel, other))) throw new ManifestError(`'${at}' names a path another starter line names`, file, at);
+    out[rel] = source;
+  }
+  return out;
+}
+
+/** A starter path inside a shared folder would be written into the main checkout through the link. */
+export function refuseStarterInShare(starter: Record<string, string>, share: readonly string[], file?: string): void {
+  for (const rel of Object.keys(starter)) {
+    const folder = share.find((entry) => { try { return isUnderPath(rel, normalizeStarterPath(entry)); } catch { return false; } });
+    if (folder !== undefined) throw new ManifestError(`[setup.starter] ${rel} is inside the [setup] share entry ${folder}, which links to the main checkout`, file, `setup.starter`);
+  }
 }
 
 function validatePorts(

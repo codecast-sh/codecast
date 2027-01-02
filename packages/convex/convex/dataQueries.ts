@@ -23,7 +23,8 @@ import { PAGE_DATA_LIMITS, capResult, parseRefresh } from "@codecast/shared/cont
 import { dashboard, type ArtifactElement } from "@codecast/shared/artifacts";
 import { PAGE_READERS, queryText, type ReaderScope } from "./lib/pageReaders";
 import { runReader, normalizeRow, dueAt } from "./pageData";
-import { requireAccessibleDoc } from "./lib/access";
+import { CLOSED_SHEET, limitLeavesOpen, withoutClosedCells } from "./lib/limitedDoc";
+import { canAccessDoc, requireAccessibleDoc } from "./lib/access";
 import { workspaceGrantsAccess } from "./lib/accessKeys";
 import { readLiveElements } from "./liveArtifacts";
 import { emitNotification } from "./notificationRouter";
@@ -69,14 +70,18 @@ async function validated(ctx: any, scope: ReaderScope, q: dashboard.DataQuery): 
 
 /**
  * Record the queries a dashboard's blocks bind to and start a refresh for
- * each one past its interval. New queries run as `userId`. Returns the keys
- * it leased.
+ * each one past its interval. A new query runs as the person who wrote the
+ * block that binds it, or as `userId` when no block does yet, so opening a
+ * dashboard never lends the reader's own rights to somebody else's block.
+ * Returns the keys it leased.
  */
 export async function wantCore(ctx: any, userId: Id<"users">, doc: Doc<"docs">, queries: dashboard.DataQuery[], now: number): Promise<string[]> {
   const workspace = workspaceOf(doc);
   const rows: Doc<"data_queries">[] = await ctx.db.query("data_queries").withIndex("by_doc_qkey", (q: any) => q.eq("doc_id", doc._id)).collect();
   // The saved dashboard's schedule and KPI alerts, mirrored onto its rows so the cron and the alert check need not open it.
-  const plan = watchPlan((await readLiveElements(ctx, doc._id, "main")) as ArtifactElement[]);
+  const saved = await readLiveElements(ctx, doc._id, "main");
+  const blocks = [...saved, ...(await readLiveElements(ctx, doc._id, "draft"))];
+  const plan = watchPlan(saved as ArtifactElement[]);
   const byKey = new Map(rows.map((r) => [r.qkey, r]));
   // Blocks that share a query share its reads; the shortest interval any of them asks for wins.
   const wanted = new Map<string, dashboard.DataQuery>();
@@ -95,7 +100,7 @@ export async function wantCore(ctx: any, userId: Id<"users">, doc: Doc<"docs">, 
     const due = !row || dueAt(row) <= now;
     // A new query, one whose doc moved workspace, or one its reader refused that is due a second look: check it against the reader.
     if (!row || row.workspace !== workspace || (row.invalid && due)) {
-      const owner = row && row.workspace === workspace ? row.owner_user_id : userId;
+      const owner = row && row.workspace === workspace ? row.owner_user_id : await writerOf(ctx, doc, blocks, qkey, userId);
       const checked = await validated(ctx, { owner, workspace }, q);
       const fields = {
         doc_id: doc._id, qkey, source: q.source, args_json: checked.args_json, query_text: checked.query_text,
@@ -117,6 +122,23 @@ export async function wantCore(ctx: any, userId: Id<"users">, doc: Doc<"docs">, 
   }
   for (const r of rows) if (!wanted.has(r.qkey) && !plan.qkeys.has(r.qkey) && now - r.wanted_at > FORGET_AFTER_MS) await ctx.db.delete(r._id);
   return leased;
+}
+
+/** Who a new query runs as: the writer of a block that binds it (the person asking, when they wrote one), while they can
+ * still open the dashboard. An agent's block is its session's person's. */
+async function writerOf(ctx: any, doc: Doc<"docs">, blocks: Awaited<ReturnType<typeof readLiveElements>>, qkey: string, asking: Id<"users">): Promise<Id<"users">> {
+  const writers = new Set<string>();
+  for (const b of blocks) {
+    const q = dashboard.blockQuery(b);
+    if (!q || queryKey(q) !== qkey || typeof b.by !== "string") continue;
+    const id = b.by.slice(2);
+    if (b.by.startsWith("u:")) writers.add(id);
+    const conv = b.by.startsWith("s:") ? await ctx.db.get(id) : null;
+    if (conv) writers.add(String(conv.user_id));
+  }
+  if (writers.has(String(asking))) return asking;
+  for (const w of writers) if (await canAccessDoc(ctx, w as Id<"users">, doc)) return w as Id<"users">;
+  return asking;
 }
 
 // ── schedules and alerts ──
@@ -271,11 +293,13 @@ export const results = query({
     if (!doc || doc.doc_type !== "dashboard" || doc.archived_at) return null;
     // A share link sees only what the saved dashboard binds: never a draft's queries or ones a removed block left behind.
     let allowed: Set<string> | null = null;
+    let viewer: Id<"users"> | null = null;
     if (args.share_token && doc.share_token === args.share_token) {
       allowed = new Set(dashboard.dashboardQueries((await readLiveElements(ctx, doc._id, "main")) as ArtifactElement[]).keys());
     } else {
       const userId = await getAuthUserId(ctx);
       if (!userId) return null;
+      viewer = userId;
       try {
         await dashboardDoc(ctx, userId, args.doc_id);
       } catch {
@@ -286,7 +310,8 @@ export const results = query({
     const rows = await ctx.db.query("data_queries").withIndex("by_doc_qkey", (q) => q.eq("doc_id", args.doc_id)).collect();
     const now = Date.now();
     // Rows read under another workspace (the doc moved) are not this audience's to see; the next want re-reads them here.
-    return rows.filter((r) => r.workspace === workspace && (!allowed || allowed.has(r.qkey))).map((r) => toResult(r, now));
+    const seen = rows.filter((r) => r.workspace === workspace && (!allowed || allowed.has(r.qkey)));
+    return (await Promise.all(seen.map((r) => withoutClosedCells(ctx, r, r.source, viewer)))).map((r) => toResult(r, now));
   },
 });
 
@@ -379,7 +404,10 @@ export const rowForUser = internalQuery({
     const doc = await dashboardDoc(ctx, args.user_id, args.doc_id);
     const row = await ctx.db.query("data_queries").withIndex("by_doc_qkey", (q) => q.eq("doc_id", args.doc_id).eq("qkey", args.qkey)).first();
     // A row read under the doc's old workspace isn't this audience's: it re-reads under the new one through `want`.
-    return row && row.workspace === workspaceOf(doc) ? row : null;
+    if (!row || row.workspace !== workspaceOf(doc)) return null;
+    // Running it again would read a limited sheet as the row's owner.
+    if ((await withoutClosedCells(ctx, row, row.source, args.user_id)).error === CLOSED_SHEET) throw new ConvexError(CLOSED_SHEET);
+    return row;
   },
 });
 
@@ -423,7 +451,7 @@ async function rerunAs(ctx: ActionCtx, userId: Id<"users">, docId: Id<"docs">, q
 
 export type SourceRow = { _id: string; doc_id: string; group: string; source: string; label: string; detail: string; args?: Record<string, unknown>; columns?: string };
 
-async function sourcesFor(ctx: any, doc: Doc<"docs">): Promise<SourceRow[]> {
+async function sourcesFor(ctx: any, viewer: Id<"users">, doc: Doc<"docs">): Promise<SourceRow[]> {
   const workspace = workspaceOf(doc);
   const out: SourceRow[] = DATA_SOURCES.filter((s) => s.group === "codecast").map((s) => ({
     _id: `${doc._id}:${s.id}`, doc_id: doc._id, group: "codecast", source: s.id, label: s.label, detail: s.args, columns: s.columns,
@@ -441,6 +469,7 @@ async function sourcesFor(ctx: any, doc: Doc<"docs">): Promise<SourceRow[]> {
   }
   const sheets: Doc<"docs">[] = (await ctx.db.query("docs").withIndex("by_workspace", (q: any) => q.eq("workspace", workspace)).order("desc").take(500)).filter((d: Doc<"docs">) => d.doc_type === "sheet" && !d.archived_at);
   for (const s of sheets.slice(0, 50)) {
+    if (!(await limitLeavesOpen(ctx, s, viewer))) continue;
     out.push({ _id: `${doc._id}:sheet:${s._id}`, doc_id: doc._id, group: "sheets", source: "sheet", label: s.title || "Untitled sheet", detail: "Sheet", args: { doc: s._id, range: "A1:F50" } });
   }
   return out;
@@ -453,7 +482,7 @@ export const sources = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
     const doc = await dashboardDoc(ctx, userId, args.doc_id);
-    return await sourcesFor(ctx, doc);
+    return await sourcesFor(ctx, userId, doc);
   },
 });
 
@@ -497,7 +526,7 @@ const vRemote = { user_id: v.id("users"), actor: v.string(), actor_name: v.strin
 
 export const sourcesForUser = internalQuery({
   args: { user_id: v.id("users"), doc_id: v.id("docs") },
-  handler: async (ctx, args): Promise<SourceRow[]> => sourcesFor(ctx, await dashboardDoc(ctx, args.user_id, args.doc_id)),
+  handler: async (ctx, args): Promise<SourceRow[]> => sourcesFor(ctx, args.user_id, await dashboardDoc(ctx, args.user_id, args.doc_id)),
 });
 
 export const cliSources = internalAction({
@@ -565,7 +594,7 @@ export const resultsForUser = internalQuery({
     await dashboardDoc(ctx, args.user_id, args.doc_id);
     const now = Date.now();
     const rows = await ctx.db.query("data_queries").withIndex("by_doc_qkey", (q) => q.eq("doc_id", args.doc_id)).collect();
-    return rows.map((r) => {
+    return (await Promise.all(rows.map((r) => withoutClosedCells(ctx, r, r.source, args.user_id)))).map((r) => {
       const { _id, doc_id, ...rest } = toResult(r, now);
       return rest;
     });

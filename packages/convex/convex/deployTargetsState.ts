@@ -5,16 +5,21 @@
 import type { Doc, Id } from "./_generated/dataModel";
 import { conversationFromSessionTrailer, normalizeRepository, resolveTaskLinksFromText } from "./lib/gitRefs";
 import { afterFor, deployStepsOf } from "./deploysView";
+import { sendersOf } from "./deploySenders";
 import { ciOf } from "./deployTargetsCi";
 import { canRedeploySha, commitRowFiles, commitTouchesTarget, groupQueueBySession, isLiveVersionBump, sameSha, type QueueCommit } from "@codecast/shared/contracts/deployTargets";
 import { deviceDisplayName } from "@codecast/shared/contracts";
 import { liveDeployOf, type DeployPushSummary } from "@codecast/shared/contracts/deploys";
 import type { TargetDevPush } from "@codecast/shared/contracts/deployTargets";
+import { commitBySha, targetDeploys } from "./lib/commitOnMain";
 import { parseWorkspaceKey } from "./lib/accessKeys";
+import { placeBetween, type MainCommit, type MainSlice } from "./lib/mainHistory";
 import { ownDevice } from "./lib/ownDevice";
-import { canAccessConversation } from "./lib/access";
+import { linkReaderFor, type LinkReader } from "./lib/access";
 import { sessionPriorityReader, type SessionPriority } from "./lib/sessionPriority";
 import { deployNoteHeadline, type DeployTargetBehind } from "@codecast/shared/contracts/lineDeploy";
+
+export { commitBySha, targetDeploys };
 
 const DAY = 86_400_000;
 /** Commits on main read for one target's queue. */
@@ -25,19 +30,6 @@ const QUEUE_SHOWN = 50;
 const HISTORY = 12;
 
 // ── the waiting queue and each target's state ────────────────────────────────
-
-export async function commitBySha(ctx: any, repository: string, sha: string): Promise<Doc<"commits"> | null> {
-  const s = sha.toLowerCase();
-  if (s.length === 40) {
-    const rows: Doc<"commits">[] = await ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", s)).take(10);
-    return rows.find((c) => c.repository === repository) ?? null;
-  }
-  // A short sha (a source's marker names a release by its first 9 characters): the commit it is a prefix of.
-  if (!/^[0-9a-f]{7,39}$/.test(s)) return null;
-  const rows: Doc<"commits">[] = await ctx.db.query("commits").withIndex("by_sha", (q: any) => q.gte("sha", s).lt("sha", `${s}~`)).take(20);
-  const mine = rows.filter((c) => c.repository === repository && c.sha.startsWith(s));
-  return mine.find((c) => c.main_at != null) ?? mine[0] ?? null;
-}
 
 /** A commit's place in main's order (commits.main_at), in its repository when named, else in whichever repository put it on main. */
 export async function mainAtOf(ctx: any, repository: string | null | undefined, sha: string): Promise<number | null> {
@@ -86,19 +78,14 @@ export async function mainCommitsAfter(ctx: any, repository: string, fromSha: st
   return { commits: rows.slice(0, QUEUE_SCAN).reverse(), known: true, truncated: rows.length > QUEUE_SCAN };
 }
 
-/** What a viewer may see of a queue commit's session: its title, owner, priority and branch only when they may read it. */
-export type QueueReader = { canRead: (conv: Doc<"conversations"> | null) => Promise<boolean>; priorityOf: (conv: Doc<"conversations"> | null) => Promise<SessionPriority | null> };
+/** What a viewer may see of a queue commit's session (its title, owner, priority and branch) and of its tasks: only what they may read. */
+export type QueueReader = { may: LinkReader["may"]; priorityOf: (conv: Doc<"conversations"> | null) => Promise<SessionPriority | null> };
 
-/** A viewer's QueueReader: each session's access read once (canAccessConversation). */
-export async function queueReaderFor(ctx: any, viewer: Id<"users">, teamId: Id<"teams"> | null): Promise<QueueReader> {
-  const seen = new Map<string, Promise<boolean>>();
+/** A viewer's QueueReader: each session and task judged on its own access (linkReaderFor). `leftOut`: the sessions an agent is not told of (sessionLeftOut), which read as sessions the viewer may not open. */
+export async function queueReaderFor(ctx: any, viewer: Id<"users">, teamId: Id<"teams"> | null, leftOut?: (conv: Doc<"conversations">) => boolean): Promise<QueueReader> {
+  const { may } = linkReaderFor(ctx, viewer);
   return {
-    canRead: (conv) => {
-      if (!conv) return Promise.resolve(false);
-      const k = String(conv._id);
-      if (!seen.has(k)) seen.set(k, canAccessConversation(ctx, viewer, conv));
-      return seen.get(k)!;
-    },
+    may: async (table, doc) => !(table === "conversations" && doc && leftOut?.(doc as Doc<"conversations">)) && may(table, doc),
     priorityOf: await sessionPriorityReader(ctx, viewer, teamId),
   };
 }
@@ -116,7 +103,7 @@ export async function queueCommitOf(ctx: any, workspace: string, c: Doc<"commits
     const key = String(owner.conversation_id);
     if (!convCache.has(key)) convCache.set(key, await ctx.db.get(owner.conversation_id));
     const conv = convCache.get(key);
-    readable = !reader || (await reader.canRead(conv)) ? conv : null;
+    readable = !reader || (await reader.may("conversations", conv)) ? conv : null;
     const priority = readable && reader ? await reader.priorityOf(readable) : null;
     session = {
       conversation_id: key, short_id: key.slice(0, 7), title: readable?.title ?? null,
@@ -130,7 +117,7 @@ export async function queueCommitOf(ctx: any, workspace: string, c: Doc<"commits
   for (const id of c.task_ids ?? []) {
     const key = String(id);
     if (!taskCache.has(key)) taskCache.set(key, await ctx.db.get(id));
-    const t = taskCache.get(key);
+    const t = !reader || (await reader.may("tasks", taskCache.get(key))) ? taskCache.get(key) : null;
     tasks.push({ task_id: key, short_id: t?.short_id ?? null, title: t?.title ?? null });
   }
   const ci = await ciOf(ctx, workspace, c.repository!, c.sha, ciWorkflow);
@@ -239,14 +226,14 @@ export async function deployLine(ctx: any, d: Doc<"deploys">, caches: { conv: Ma
     if (!caches.conv.has(id)) caches.conv.set(id, await ctx.db.get(id as Id<"conversations">));
     const conv = caches.conv.get(id) ?? null;
     // With a viewer, a session they may not read is named by id alone, as in the queue.
-    const title = !reader || (await reader.canRead(conv)) ? conv?.title ?? null : null;
+    const title = !reader || (await reader.may("conversations", conv)) ? conv?.title ?? null : null;
     sessions.push({ conversation_id: id, short_id: id.slice(0, 7), title });
   }
   const tasks = [];
-  for (const id of new Set([...(d.commits ?? []).flatMap((c) => (c.task_ids ?? []).map(String)), ...d.carries.map((c) => String(c.task_id))])) {
+  for (const id of new Set([...(d.commits ?? []).flatMap((c) => (c.task_ids ?? []).map(String)), ...d.carries.flatMap((c) => (c.task_id ? [String(c.task_id)] : []))])) {
     if (!caches.task.has(id)) caches.task.set(id, await ctx.db.get(id as Id<"tasks">));
     const t = caches.task.get(id);
-    if (t) tasks.push({ task_id: id, short_id: t.short_id ?? null, title: t.title ?? null });
+    if (t && (!reader || (await reader.may("tasks", t)))) tasks.push({ task_id: id, short_id: t.short_id ?? null, title: t.title ?? null });
   }
   return {
     _id: String(d._id),
@@ -266,6 +253,7 @@ export async function deployLine(ctx: any, d: Doc<"deploys">, caches: { conv: Ma
     started_by: d.started_by?.name ?? null,
     note: d.note ?? null,
     ...(d.no_runner ? { no_runner: true } : {}),
+    ...(d.path_cancelled ? { path_cancelled: true } : {}),
     // A list row counts the names; the deploy itself (deploysView.shapeView) lists them.
     ...pushSummary(d),
     commits: d.commits?.length ?? 0,
@@ -277,14 +265,6 @@ export async function deployLine(ctx: any, d: Doc<"deploys">, caches: { conv: Ma
     live_at: d.live_at ?? null,
     finished_at: d.finished_at ?? null,
   };
-}
-
-export async function targetDeploys(ctx: any, workspace: string, target: string, take = 60): Promise<Doc<"deploys">[]> {
-  return await ctx.db
-    .query("deploys")
-    .withIndex("by_workspace_target_created", (q: any) => q.eq("workspace", workspace).eq("target", target))
-    .order("desc")
-    .take(take);
 }
 
 /** Deploys read for the ones that took a push out before it was heard. */
@@ -366,14 +346,17 @@ async function rollbackWays(ctx: any, t: Doc<"deploy_targets">, viewer: Id<"user
  * after its cut. The targets view and the line's stage (targetBehind) both count by this, so they cannot disagree.
  */
 export async function waitingOn(ctx: any, t: Doc<"deploy_targets">, sha: string | null, version: string | null | undefined) {
-  const after = await mainCommitsAfter(ctx, t.repository, sha);
+  // No history scan for jobs that exempt every path. Their input comes from another deploy.
+  const after = commitTouchesTarget(t, null) ? await mainCommitsAfter(ctx, t.repository, sha)
+    : { commits: [], known: true, truncated: false };
   const touching = after.commits.filter((c) => commitTouchesTarget(t, commitRowFiles(c)));
   const waiting = touching.filter((c) => !isLiveVersionBump(t, { subject: c.message, files: commitRowFiles(c) }, version ?? undefined));
   return { after, touching, waiting };
 }
 
 /** One target's state: live, going out, recent history, and what waits on main. */
-export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: Id<"users">, pauseHolder = false) {
+export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: Id<"users">, pauseHolder = false, leftOut?: (conv: Doc<"conversations">) => boolean) {
+  const direct = t.runs === "here" && !(t.repository === "codecast-sh/codecast" && t.name === "cli-finalize");
   const deploys = await targetDeploys(ctx, t.workspace, t.name);
   const deploysHere = deploys.filter((d) => !d.repository || d.repository === t.repository);
   const live = liveDeployOf(deploysHere) ?? null;
@@ -395,7 +378,7 @@ export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: I
   const shown: QueueCommit[] = [];
   // What the viewer may see of each session: its title, owner, priority and branch only when they may read it.
   const ws = parseWorkspaceKey(t.workspace);
-  const reader = viewer ? await queueReaderFor(ctx, viewer, ws?.type === "team" ? ws.teamId : null) : undefined;
+  const reader = viewer ? await queueReaderFor(ctx, viewer, ws?.type === "team" ? ws.teamId : null, leftOut) : undefined;
   for (const c of waiting.slice(-QUEUE_SHOWN).reverse()) shown.push(await queueCommitOf(ctx, t.workspace, c, convCache, taskCache, reader, t.ci_workflow));
   return {
     name: t.name,
@@ -410,8 +393,8 @@ export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: I
     rollback_inputs: t.rollback_inputs ?? null,
     paths: t.paths,
     unless: t.unless ?? [],
-    can_deploy: t.runs === "here" && !!t.command && !!t.device_id && !!t.root,
-    can_redeploy_sha: t.runs === "here" && canRedeploySha(t),
+    can_deploy: direct && !!t.command && sendersOf(t).length > 0,
+    can_redeploy_sha: direct && canRedeploySha(t),
     ...(await rollbackWays(ctx, t, viewer, pauseHolder)),
     device_id: t.device_id ?? null,
     publisher_user_id: String(t.publisher_user_id),
@@ -447,20 +430,33 @@ export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: I
 
 
 
-export async function upsertMainCommits(ctx: any, args: { repository: string; team_id: Id<"teams">; branch: string; commits: Array<{ sha: string; message: string; author_name: string; author_email: string; author_login?: string; at: number; files?: string[] }> }) {
+/**
+ * Write commits of main in git's order (oldest first), each in its place in main's order: between the commits on record
+ * around it (placeBetween). One on record keeps its place. `prev`, `next` and `left` say what stands around the slice
+ * (lib/mainHistory.slicesOf).
+ */
+export async function upsertMainCommits(ctx: any, args: { repository: string; team_id: Id<"teams">; branch: string } & MainSlice<MainCommit>) {
   {
     const repository = normalizeRepository(args.repository);
     let inserted = 0;
     let ordered = 0;
-    // Main's order from the commit history: each commit after the one before it, at its committer time or later.
-    let at = 0;
-    for (const c of args.commits) {
-      at = Math.max(at + 1, c.at);
-      const existing = (await ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", c.sha)).take(10)).find((r: Doc<"commits">) => r.repository === repository);
+    const placed: Id<"commits">[] = [];
+    const rows: Array<Doc<"commits"> | null> = [];
+    for (const c of args.commits) rows.push(await commitBySha(ctx, repository, c.sha));
+    const placeOf = async (sha: string | undefined) => (sha ? (await commitBySha(ctx, repository, sha))?.main_at : undefined);
+    const after = await placeOf(args.next);
+    let at = (await placeOf(args.prev)) ?? 0;
+    for (const [i, c] of args.commits.entries()) {
+      const existing = rows[i];
+      if (existing?.main_at != null) at = existing.main_at;
+      else {
+        const next = rows.findIndex((r, n) => n > i && r?.main_at != null);
+        at = next < 0 ? placeBetween(at, after, rows.length - 1 - i + (args.left ?? 0), c.at) : placeBetween(at, rows[next]!.main_at, next - 1 - i, c.at);
+      }
       const files = c.files?.map((filename) => ({ filename, status: "modified", additions: 0, deletions: 0, changes: 0 }));
       if (existing) {
         const patch: Partial<Doc<"commits">> = {};
-        if (existing.main_at == null) { patch.main_at = at; ordered++; }
+        if (existing.main_at == null) { patch.main_at = at; ordered++; placed.push(existing._id); }
         if (!existing.files?.length && files && (files.length || !existing.files)) patch.files = files;
         if (!existing.conversation_id) {
           const conv = await conversationFromSessionTrailer(ctx, c.message, { teamId: args.team_id, current: undefined });
@@ -471,7 +467,7 @@ export async function upsertMainCommits(ctx: any, args: { repository: string; te
       }
       const conv = await conversationFromSessionTrailer(ctx, c.message, { teamId: args.team_id, current: undefined });
       const links = await resolveTaskLinksFromText(ctx, { teamId: args.team_id }, c.message, args.branch);
-      await ctx.db.insert("commits", {
+      placed.push(await ctx.db.insert("commits", {
         sha: c.sha,
         message: c.message,
         author_name: c.author_name,
@@ -488,11 +484,11 @@ export async function upsertMainCommits(ctx: any, args: { repository: string; te
         ...(links.task_ids.length ? { task_ids: links.task_ids } : {}),
         ...(files ? { files } : {}),
         main_at: at,
-      });
+      }));
       inserted++;
       ordered++;
     }
-    return { inserted, ordered };
+    return { inserted, ordered, placed };
   }
 }
 

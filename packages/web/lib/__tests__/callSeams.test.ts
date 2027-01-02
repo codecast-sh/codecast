@@ -296,6 +296,20 @@ describe("the ring out is on the row before the invite lands", () => {
     }
   });
 
+  test("a person calling me into the room, or already in it, is not shown as ringing", async () => {
+    const ring = { _id: "i9", room_key: ROOM, from_user: "them", from_name: "Them" };
+    S().syncTable("myCalls", { incoming: [ring], outgoing: [], membership: null });
+    flushSyncPublishes();
+    const started = callManager.startHuddle({ roomKey: ROOM, toUserIds: ["them"] });
+    expect(S().myCalls.outgoing).toEqual([]);
+    await started;
+    occupancy([{ user_id: "them" }]);
+    const rung = callManager.ringInto(ROOM, ["them", "other"]);
+    flushSyncPublishes();
+    expect(S().myCalls.outgoing.map((r: any) => r.to_user)).toEqual(["other"]);
+    await rung;
+  });
+
   test("a person the server already lists as ringing gets no second row", async () => {
     S().syncTable("myCalls", { incoming: [], outgoing: [{ _id: "i1", room_key: ROOM, to_user: "them", to_name: "Them", status: "ringing" }], membership: null });
     await callManager.ringInto(ROOM, ["them"]);

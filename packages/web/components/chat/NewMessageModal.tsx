@@ -17,9 +17,12 @@ import {
 } from "../presence/memberPresence";
 import { PresenceBadge } from "../presence/PresenceBadge";
 import { STRAY_WORKSPACE, isStrayWorkspace } from "../people/peopleRoster";
-import { channelDisplayName, chatViewRoomKey, memberHandles, memberName, type ChatMember } from "../../lib/chatViews";
+import { channelDisplayName, channelHuddle, chatViewRoomKey, memberHandles, memberName, type ChatMember } from "../../lib/chatViews";
 import { ringInto } from "../../lib/calls/callManager";
 import { requestHuddleStart } from "../../lib/calls/huddleStart";
+import { channelBuzzLineFor } from "../../lib/calls/channelBuzzNames";
+import { roomPresence } from "../../lib/calls/roomPresence";
+import { useT } from "../../hooks/useI18n";
 import { MAX_ROOM_MEMBERS, dmRoomKey } from "@codecast/shared/contracts";
 import { memberAvatarUrl } from "../../lib/liveEntities";
 import type { ChatChannelView } from "./chatTypes";
@@ -42,10 +45,10 @@ import { meetingBotReviewHref } from "../../lib/meetingBots";
 //
 // The same field starts a huddle (`intent="huddle"`): the set of people IS the
 // huddle room too (dm room key), a group thread huddles in the room of its
-// members, a channel in its own. Picking people rings them; picking a room
-// joins it (a channel is an open door and rings nobody; a group thread rings
-// its members). Chat rooms only appear when the team has chat on — the rail
-// is empty otherwise and the field is people-only.
+// members, a channel in its own. Picking people rings them, a group thread
+// its members, and a channel everyone in it, as its header button does. Chat
+// rooms only appear when the team has chat on — the rail is empty otherwise
+// and the field is people-only.
 //
 // Everything commits local-first: openDmChannel returns a room id in the same
 // tick (an existing room's real id, or a stub the server row supersedes), so
@@ -89,6 +92,10 @@ export function NewMessageModal({
       ? s.call.roomKey
       : null,
   );
+  const callOccupancy = useInboxStore((s) => s.callOccupancy);
+  const liveRooms = useInboxStore((s) => s.liveRooms);
+  const callFeed = useInboxStore((s) => s.callFeed);
+  const t = useT();
   const now = useCoarseNow(30_000);
   const openDm = useOpenDm();
   const router = useRouter();
@@ -185,6 +192,25 @@ export function NewMessageModal({
     openDm(ids);
   };
 
+  // What picking a channel here does, said on its row: with the device check
+  // turned off the pick itself rings, so the row is the only place that can
+  // name who. Until the room's state and that list are known the row waits, as
+  // the channel's header button does; a live room is joined and rings nobody.
+  const channelStart = (c: ChatChannelView) => {
+    const room = channelHuddle(c, String(viewer), teamMembers);
+    // A community channel has no team to buzz (calls.invite refuses it).
+    const ringChannel = c.kind !== "community";
+    const presence = roomPresence({ callOccupancy, liveRooms, callFeed }, room.roomKey);
+    const waiting = presence === "unknown" || (presence === "empty" && ringChannel && !room.channelBuzz);
+    const line =
+      presence === "live" ? t("Huddle live")
+      : presence === "unknown" ? (callFeed.caughtUp ? t("Checking for a live huddle") : t("Reconnecting"))
+      : !ringChannel ? undefined
+      : room.channelBuzz ? channelBuzzLineFor(room.channelBuzz, viewer, teamMembers)
+      : t("Loading members");
+    return { request: { ...room, ringChannel }, waiting, line };
+  };
+
   const choose = (cand: Candidate | undefined) => {
     if (!cand) return;
     if (cand.type === "meeting") {
@@ -199,15 +225,17 @@ export function NewMessageModal({
       setNavigated(false);
       inputRef.current?.focus();
     } else if (huddle) {
-      onClose();
       const c = cand.channel;
-      const roomKey = chatViewRoomKey(c, String(viewer), teamMembers);
       if (cand.type === "group") {
-        requestHuddleStart({ roomKey, toUserIds: c.dmMemberIds ?? [] });
+        onClose();
+        requestHuddleStart({ roomKey: chatViewRoomKey(c, String(viewer), teamMembers), toUserIds: c.dmMemberIds ?? [] });
       } else {
         // A live room is joined at once; an empty one goes through the
         // start dialog like every other huddle start.
-        requestHuddleStart({ roomKey });
+        const { request, waiting } = channelStart(c);
+        if (waiting) return;
+        onClose();
+        requestHuddleStart(request);
       }
     } else {
       onClose();
@@ -247,9 +275,9 @@ export function NewMessageModal({
   // Section headers appear where the type changes — the list itself stays one
   // flat keyboard space.
   const headerFor = (i: number): string | null => {
-    const t = candidates[i].type;
-    if (i > 0 && candidates[i - 1].type === t) return null;
-    return t === "person" ? "People" : t === "group" ? "Group conversations" : t === "meeting" ? "Meeting" : "Channels";
+    const type = candidates[i].type;
+    if (i > 0 && candidates[i - 1].type === type) return null;
+    return type === "person" ? "People" : type === "group" ? "Group conversations" : type === "meeting" ? "Meeting" : "Channels";
   };
 
   return (
@@ -317,6 +345,7 @@ export function NewMessageModal({
         <div className="ch-nm-list" ref={listRef} role="listbox" aria-label="Suggestions">
           {candidates.map((cand, i) => {
             const header = headerFor(i);
+            const pick = huddle && cand.type === "channel" ? channelStart(cand.channel) : null;
             const row =
               cand.type === "meeting" ? (
                 <MeetingRow url={cand.url} name={cand.name} />
@@ -325,7 +354,7 @@ export function NewMessageModal({
               ) : cand.type === "group" ? (
                 <GroupRow channel={cand.channel} members={teamMembers} byId={byId} />
               ) : (
-                <ChannelRow channel={cand.channel} />
+                <ChannelRow channel={cand.channel} line={pick?.line} />
               );
             return (
               <div key={cand.key}>
@@ -335,7 +364,8 @@ export function NewMessageModal({
                   data-idx={i}
                   role="option"
                   aria-selected={i === hot}
-                  className={`ch-nm-row ${i === hot ? "ch-row-hot" : ""}`}
+                  aria-disabled={pick?.waiting || undefined}
+                  className={`ch-nm-row ${i === hot ? "ch-row-hot" : ""} ${pick?.waiting ? "cursor-default opacity-50" : ""}`}
                   onMouseMove={() => {
                     setHighlight(i);
                     setNavigated(true);
@@ -472,14 +502,15 @@ function GroupRow({
   );
 }
 
-function ChannelRow({ channel }: { channel: ChatChannelView }) {
+/** `line` takes the topic's place: in a huddle field, what picking it does. */
+function ChannelRow({ channel, line = channel.topic }: { channel: ChatChannelView; line?: string }) {
   return (
     <>
       <span className="ch-nm-hash" aria-hidden="true">
         {channel.isPrivate ? <Lock className="w-3.5 h-3.5" /> : <Hash className="w-3.5 h-3.5" />}
       </span>
       <span className="ch-nm-name truncate">{channel.name}</span>
-      {channel.topic && <span className="ch-nm-sub truncate">{channel.topic}</span>}
+      {line && <span className="ch-nm-sub truncate" title={line}>{line}</span>}
     </>
   );
 }

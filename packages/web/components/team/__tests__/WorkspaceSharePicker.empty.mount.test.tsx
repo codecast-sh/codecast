@@ -18,7 +18,7 @@ mock.module("convex/react", () => ({ ...convex, useMutation: () => async () => (
 const { WorkspaceSharePicker } = await import("../WorkspaceSharePicker");
 const { CLI_CONNECTED_KEY } = await import("../../../lib/cliConnected");
 
-const data: any = { suggestions: null, allProjects: [], suggestedPaths: new Set(), matched: [], other: [], teamName: "Littlebird", teamOnlyRepos: [], getSuggestion: () => undefined };
+const data: any = { suggestions: null, allProjects: [], suggestedPaths: new Set(), matched: [], other: [], teamName: "Meadowlark", teamOnlyRepos: [], getSuggestion: () => undefined };
 let root: Root;
 const render = () => act(async () => root.render(<WorkspaceSharePicker data={data} teamId={null} selectedPaths={{}} onToggle={() => {}} />));
 const text = () => document.body.textContent ?? "";

@@ -1,6 +1,7 @@
 // Role operations added with org-staffing.md S32 to S34: `cast role split` and
 // `cast role handoff`, and `cast role adopt`, which seats a role on a session
-// that already runs. Registered from index.ts onto the existing role group.
+// that already runs, and `cast role rebrief`. Registered from index.ts onto the
+// existing role group.
 // `cast line` is its own command group (lineCommand.ts).
 
 import type { Command } from "commander";
@@ -84,6 +85,30 @@ export function registerOrgRoleOpsCommands(program: Command, deps: RoleOpsDeps):
       const result = await deps.cliPost("/cli/role/adopt", { role_id, session });
       if (options.json) { console.log(JSON.stringify(result, null, 2)); return; }
       console.log(formatAdoptResult(handle, result, c));
+    });
+
+  // A role works from the opening it was started with, so a change to that
+  // text reaches a running role only when it is sent again. This sends it into
+  // the standing session as it stands; the session neither stops nor restarts.
+  role
+    .command("rebrief")
+    .description("Send roles their current standing instructions, so a running role works from the ones that ship now")
+    .argument("<handles...>", "The roles: @handle or or-N")
+    .option("--team <name|id>", "Team workspace")
+    .action(async (handles: string[], options: any) => {
+      const ids: string[] = [];
+      for (const h of handles) ids.push(await deps.resolveRoleId(h, options.team));
+      const tree = await deps.cliPost("/cli/org/tree", deps.workspaceArgs(await deps.writeWorkspace(options.team)));
+      for (const id of new Set(ids)) {
+        const row = (tree?.roles ?? []).find((r: any) => String(r._id) === id);
+        if (!row?.anchor_id) {
+          console.error(`@${row?.handle ?? handles[ids.indexOf(id)].replace(/^@/, "")} has no standing session to send them to`);
+          process.exitCode = 1;
+          continue;
+        }
+        await deps.cliPost("/cli/anchor/brief", { anchor_id: row.anchor_id });
+        console.log(`${c.green}✓${c.reset} sent @${row.handle} its current instructions`);
+      }
     });
 
   // The outgoing role hands over what its lines do not say (S32).

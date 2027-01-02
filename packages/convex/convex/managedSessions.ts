@@ -1,8 +1,9 @@
+import { isOlderCopy } from "./lib/moveOrder";
+import { settlePinReopened } from "./lib/pinReopened";
 import { mutation, query, internalMutation, type MutationCtx } from "./functions";
 import { advanceReapWatermark, reapFrom, REAP_WATERMARK_KEY } from "./lib/reapWatermark";
 import { reapableRows } from "./lib/temporaryHold";
 import { retireSpentPark, withoutWaitingParks } from "./lib/parkedRetirement";
-import { setConversationSessionId } from "./lib/accessKeys";
 import { noteWriteCause } from "./lifecycleEvents";
 import { releaseQueuedRows } from "./pendingMessageWrites";
 import { v } from "convex/values";
@@ -15,7 +16,8 @@ import { openTaskValidator } from "./lib/openTasksValidator";
 import { internal } from "./_generated/api";
 import { NEEDS_INPUT_IDLE_CHECK_DELAY_MS, NEEDS_INPUT_PERMISSION_CHECK_DELAY_MS } from "./inboxFilters";
 import { statusForStatuslessWake } from "./lib/statuslessWake";
-import { isDaemonManagedRow } from "./lib/liveSessions";
+import { arriveRefusal, holdRowOf, leaveRefusal } from "./lib/machineChange";
+import { isDaemonManagedRow, managedRowsOf } from "./lib/liveSessions";
 import { isRegisterOnly } from "./lib/registerOnly";
 import { performListActiveSessions } from "./managedSessionsList";
 import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
@@ -24,6 +26,8 @@ import { scheduleClearOnIdle, scheduleSessionWaiters, scheduleWorkerSettle } fro
 import { closeSessionRepliesAfterTurn } from "./chatSessionReplies";
 import { onRoundTurnEnded } from "./chatRounds";
 import { scheduleGoalJudge } from "./lib/sessionGoalTrigger";
+import { registerOnDevice } from "./daemonCommandUtils";
+import { scheduleNarrativeRefresh } from "./lib/sessionNarrativeTrigger";
 import { releaseDecisionPushes } from "./lib/decisionPush";
 
 // A status CHANGE is the entry point to the needs-input push (see
@@ -33,13 +37,14 @@ import { releaseDecisionPushes } from "./lib/decisionPush";
 // own push) lands asynchronously right after this write — the short delay lets
 // the check see it and stand down. Any newer status change makes a scheduled
 // check a no-op: it re-validates agent_status_updated_at at fire time.
-async function scheduleNeedsInputCheck(
+export async function scheduleNeedsInputCheck(
   ctx: any,
   conversationId: Id<"conversations">,
   agentStatus: string,
   statusTs: number,
   sessionBoundary?: boolean,
 ): Promise<void> {
+  await settlePinReopened(ctx, conversationId, agentStatus, statusTs);
   // A SESSION BOUNDARY settles the row without a turn having ended (a resume, a
   // clear, a manual /compact). Nobody was working, so nobody is waiting: the
   // push must not chime and the settle classifier must not invent a verdict for
@@ -60,18 +65,19 @@ async function scheduleNeedsInputCheck(
         : agentStatus === "stopped"
           ? NEEDS_INPUT_PERMISSION_CHECK_DELAY_MS
           : null;
-  if (delay === null) return;
-  if (agentStatus !== "done") await ctx.scheduler.runAfter(delay, internal.notifications.checkNeedsInput, { // a done claim's refuting verdict pushes itself (idleSummary)
-    conversation_id: conversationId,
-    status_ts: statusTs,
-  });
-  // The settle classifier rides the same idle or done transition (it checks a
-  // done claim) under its OWN gate (idleSummary.classifySettle): the push check
-  // stands down for pinned, agent-spawned and schedule-run rows, which still need a verdict.
-  if (agentStatus === "idle" || agentStatus === "done") {
-    await ctx.scheduler.runAfter(delay, internal.idleSummary.classifySettle, {
-      conversation_id: conversationId,
-      status_ts: statusTs,
+  // Parked and done turns can still ask a question in prose. Classify
+  // them with idle turns, without sending the ordinary idle push.
+  // A subagent whose parent ended is checked at done as well: with a card still
+  // open, the check is what lists it for its person (notifications askingCard).
+  const alone = agentStatus === "done" ? await ctx.db.get(conversationId) : null;
+  if (delay !== null && (agentStatus !== "done" || (alone?.is_subagent && alone.parent_released_at != null))) {
+    await ctx.scheduler.runAfter(delay, internal.notifications.checkNeedsInput, {
+      conversation_id: conversationId, status_ts: statusTs,
+    });
+  }
+  if (agentStatus === "idle" || agentStatus === "done" || agentStatus === "waiting" || agentStatus === "dormant") {
+    await ctx.scheduler.runAfter(NEEDS_INPUT_IDLE_CHECK_DELAY_MS, internal.idleSummary.classifySettle, {
+      conversation_id: conversationId, status_ts: statusTs,
     });
   }
 }
@@ -171,7 +177,8 @@ export async function performRegisterManagedSession(
           ownerDevice &&
           !ownerDevice.is_remote &&
           Date.now() - ownerDevice.last_seen < 2 * 60 * 1000;
-        if (ownerOnline) {
+        // A machine kept for its records or switched off on purpose keeps its sessions, online or not, and takes none from another machine.
+        if (ownerOnline || leaveRefusal(await holdRowOf(ctx, ownerDevice)) || arriveRefusal(await holdRowOf(ctx, ownedDevice))) {
           return { notOwner: true as const, owner } as any;
         }
         // Owner offline, or owner is a remote box → fall through and reclaim (stamp below).
@@ -196,7 +203,7 @@ export async function performRegisterManagedSession(
           // before the session came up. Piggyback the clear on the ownership patch
           // we already write (no extra read/write). setSessionError handles the
           // reverse: refusing to WRITE such a banner while the session is live.
-          await ctx.db.patch(effectiveConversationId, { owner_device_id: stampDeviceId, session_error: undefined });
+          await registerOnDevice(ctx, effectiveConversationId, stampDeviceId);
         }
         return existing._id;
       }
@@ -236,7 +243,7 @@ export async function performRegisterManagedSession(
     // any stale "no local checkout" banner — a fresh local process disproves it
     // (see the matching patch on the re-registration path above).
     if (stampDeviceId && effectiveConversationId) {
-      await ctx.db.patch(effectiveConversationId, { owner_device_id: stampDeviceId, session_error: undefined });
+      await registerOnDevice(ctx, effectiveConversationId, stampDeviceId);
     }
 
     return id;
@@ -272,6 +279,12 @@ export const registerManagedSession = mutation({
   },
 });
 
+/**
+ * Link a registered session to the conversation that already carries its id. Never the other way round: the `cast claude`
+ * wrapper, the only caller, took whichever transcript changed next for its own, and this wrote its id over a stranger's,
+ * whose commands then acted as another session (ct-120169). The daemon alone gives a conversation another id
+ * (conversations.updateSessionId). Wrappers of older releases stay around and catch the refusal.
+ */
 export const updateSessionConversation = mutation({
   args: {
     session_id: v.string(),
@@ -299,6 +312,8 @@ export const updateSessionConversation = mutation({
 
     await requireConversationExecution(ctx, authUserId, args.conversation_id);
     if (session.conversation_id) await requireConversationExecution(ctx, authUserId, session.conversation_id);
+    const conversation = await ctx.db.get(args.conversation_id);
+    if (conversation?.session_id !== session.session_id) throw new Error("The conversation belongs to another session ID");
 
     // Remove old sessions linked to this conversation to prevent duplicates
     const oldSessions = await ctx.db
@@ -315,15 +330,14 @@ export const updateSessionConversation = mutation({
     await ctx.db.patch(session._id, {
       conversation_id: args.conversation_id,
     });
-
-    const conversation = await ctx.db.get(args.conversation_id);
-    // Through the helper, so a temporary session keeps the id it leaves for its tombstones.
-    if (conversation && conversation.user_id.toString() === authUserId.toString() && conversation.session_id !== session.session_id) {
-      await setConversationSessionId(ctx, conversation, session.session_id);
-    }
   },
 });
 
+/**
+ * Rename a registered session that has no conversation yet. The new id is the wrapper's guess (see above), so one that
+ * is known already is refused, and so is any for a session with a conversation: a stranger that started a moment ago is
+ * not known here yet, and its id would go to that conversation.
+ */
 export const updateManagedSessionId = mutation({
   args: {
     old_session_id: v.string(),
@@ -349,7 +363,7 @@ export const updateManagedSessionId = mutation({
       throw new Error("Unauthorized");
     }
 
-    if (session.conversation_id) await requireConversationExecution(ctx, authUserId, session.conversation_id);
+    if (session.conversation_id) throw new Error("The session already has a conversation");
 
     const target = await ctx.db.query("managed_sessions")
       .withIndex("by_session_id", (q: any) => q.eq("session_id", args.new_session_id))
@@ -358,18 +372,11 @@ export const updateManagedSessionId = mutation({
     const conversationAtTarget = await ctx.db.query("conversations")
       .withIndex("by_session_id", (q: any) => q.eq("session_id", args.new_session_id))
       .first();
-    if (conversationAtTarget && conversationAtTarget._id !== session.conversation_id) throw new Error("Session ID already registered");
+    if (conversationAtTarget) throw new Error("Session ID already registered");
 
     await ctx.db.patch(session._id, {
       session_id: args.new_session_id,
     });
-
-    if (session.conversation_id) {
-      const conversation = await ctx.db.get(session.conversation_id);
-      if (conversation && conversation.user_id.toString() === authUserId.toString() && conversation.session_id !== args.new_session_id) {
-        await setConversationSessionId(ctx, conversation, args.new_session_id);
-      }
-    }
 
     return { found: true, updated: true };
   },
@@ -603,10 +610,7 @@ export const listManagedSessionsForDaemon = query({
       throw new Error("Authentication required");
     }
 
-    const rows = await ctx.db
-      .query("managed_sessions")
-      .withIndex("by_user_id", (q: any) => q.eq("user_id", authUserId))
-      .collect();
+    const rows = await managedRowsOf(ctx, authUserId, Date.now());
 
     return rows.map((s) => ({
       session_id: s.session_id,
@@ -761,31 +765,6 @@ export const markMessageDelivered = mutation({
   },
 });
 
-/** Whether a reported agent status is proof that the injected messages
- * reached the agent. A processing state observed by a hook or read off the
- * pane is: the agent is working, so what was pasted got consumed. The
- * daemon's own post-injection "thinking" is not — it is the injection
- * assuming its own success. Taking it as proof made the ack circular: a paste
- * whose Enter never registered was reported "thinking", the row went terminal
- * "delivered", and the two-minute healer that re-pends stale "injected" rows
- * had nothing left to revive — the message sat in the composer for good
- * (2026-09-03). */
-// Which "injected" rows an observed working status may terminalize: only a
-// paste the daemon saw land. Exported for tests.
-export function ackableInjectedRow(row: { paste_verified_at?: number }): boolean {
-  return typeof row.paste_verified_at === "number";
-}
-
-export function activeStatusAcksInjected(agentStatus: string, presumed: boolean | undefined): boolean {
-  if (presumed === true) return false;
-  return (
-    agentStatus === "working" ||
-    agentStatus === "thinking" ||
-    agentStatus === "compacting" ||
-    agentStatus === "permission_blocked"
-  );
-}
-
 export const updateAgentStatus = mutation({
   args: {
     conversation_id: v.id("conversations"),
@@ -799,8 +778,8 @@ export const updateAgentStatus = mutation({
     open_tasks: v.optional(v.array(openTaskValidator)),
     // The status is the daemon's own presumption, not an observation: it just
     // pasted a message and reports "thinking" so the session reads live at
-    // once. Such a status paints the row but proves nothing about delivery —
-    // see activeStatusAcksInjected.
+    // once. Neither presumed nor observed agent statuses prove delivery of an
+    // injected row — only the transcript echo does.
     presumed: v.optional(v.boolean()),
     // When the daemon parked the pane. A number stamps the field, null clears
     // it, and absent leaves it alone — so a resume can undo the park in the
@@ -812,6 +791,7 @@ export const updateAgentStatus = mutation({
     session_boundary: v.optional(v.boolean()),
     // When the lead turn behind this status ended (see the schema field).
     turn_completed_at: v.optional(v.number()),
+    session_id: v.optional(v.string()), // sent with "stopped": the copy that ended
   },
   handler: async (ctx, args) => {
     const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -829,8 +809,13 @@ export const updateAgentStatus = mutation({
     if (!(await canExecuteConversation(ctx, authUserId, args.conversation_id))) return { applied: false, reason: "not_owner" };
     const agent_status = args.agent_status ?? await statusForStatuslessWake(ctx, session, args.hibernated_at);
     if (!agent_status) return { applied: true };
+    if (agent_status === "stopped" && args.session_id) {
+      const conv = await ctx.db.get(args.conversation_id);
+      if (conv && (await isOlderCopy(ctx, conv, args.session_id))) return { applied: false, reason: "older_copy" };
+    }
     if (statusWriteIsStale(session, agent_status, args.client_ts)) return { applied: false, reason: "stale_status" };
-    return await applyAgentStatus(ctx, session, { ...args, agent_status });
+    const { session_id: _copy, ...write } = args;
+    return await applyAgentStatus(ctx, session, { ...write, agent_status });
   },
 });
 
@@ -979,6 +964,8 @@ async function applyAgentStatus(ctx: MutationCtx, session: Doc<"managed_sessions
     await closeSessionRepliesAfterTurn(ctx, args.conversation_id);
     // A floor it held in a chat round and ended its turn without answering: passed.
     await onRoundTurnEnded(ctx, args.conversation_id);
+    // The overview someone reads beside it catches up (sessionNarratives.ts).
+    await scheduleNarrativeRefresh(ctx, args.conversation_id);
     // A session working toward a goal has this turn judged (sessionGoals.ts).
     if (!args.session_boundary) {
       // A re-published settle carries its old stamp, so the stamp names the turn only when it advanced.
@@ -1010,34 +997,12 @@ async function applyAgentStatus(ctx: MutationCtx, session: Doc<"managed_sessions
     await scheduleLiveActivityRefresh(ctx, session.user_id, { urgent: true });
   }
 
-  // An observed processing state proves the message reached the session — ack injected messages.
-  // Only rows whose paste the daemon has VERIFIED (paste_verified_at): the
-  // pre-paste "injected" mark is set before the guard even runs, and a working
-  // report from an unrelated turn acked one such row while its paste was being
-  // refused (the message never landed, 2026-09-08).
-  if (activeStatusAcksInjected(args.agent_status, args.presumed)) {
-    const injected = (await ctx.db
-      .query("pending_messages")
-      .withIndex("by_conversation_status", (q: any) =>
-        q.eq("conversation_id", args.conversation_id).eq("status", "injected")
-      )
-      .collect()).filter((msg: any) => ackableInjectedRow(msg));
-    const now = Date.now();
-    for (const msg of injected) {
-      await ctx.db.patch(msg._id, { status: "delivered" as const, delivered_at: now });
-    }
-    if (injected.length > 0) {
-      const remainingPending = await ctx.db
-        .query("pending_messages")
-        .withIndex("by_conversation_status", (q: any) =>
-          q.eq("conversation_id", args.conversation_id).eq("status", "pending")
-        )
-        .first();
-      if (!remainingPending) {
-        await ctx.db.patch(args.conversation_id, { has_pending_messages: false });
-      }
-    }
-  }
+  // Do NOT terminalize "injected" pending_messages from agent_status here:
+  // a working/thinking heartbeat proves only that SOME turn is running (such
+  // as the turn that was already running during a mid-turn send, or a later
+  // send's turn after an earlier send was dropped). Pending rows settle only
+  // on their transcript echo (messages.settleEchoedPending) or an explicit
+  // non-echoing delivery ack.
   return { applied: true };
 }
 

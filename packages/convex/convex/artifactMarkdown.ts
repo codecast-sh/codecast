@@ -14,7 +14,7 @@ import { Marked, type TokenizerAndRendererExtension, type Tokens } from "marked"
 import hljs from "highlight.js/lib/common";
 import { escHtml, escAttr } from "./htmlEscape";
 import { PAGE_WHEEL_JS, PAGE_WHEEL_MESSAGE } from "@codecast/shared/render";
-import { PAGE_HOSTED_JS } from "@codecast/shared/contracts";
+import { PAGE_ADDRESS_JS, PAGE_HOSTED_JS } from "@codecast/shared/contracts";
 import { PAGE_PICTURE_SOURCE } from "@codecast/shared/contracts/pagePictures";
 
 // GitHub-style heading slugs: lowercase, strip punctuation, spaces to hyphens,
@@ -262,11 +262,11 @@ export const MD_THEME_CSS = `
 // wears the right palette. The artifact origin is opaque, so storage throws:
 // the reader's choice also rides the address (?theme=) to survive a reload.
 const MD_THEME_BOOT = `<script>(function(){
-  var d=document.documentElement,t=null,framed=${PAGE_HOSTED_JS};
-  try{t=new URLSearchParams(location.search).get("theme");}catch(e){}
+  var d=document.documentElement,t=null,framed=${PAGE_HOSTED_JS},here=${PAGE_ADDRESS_JS};
+  try{t=new URLSearchParams(here.search).get("theme");}catch(e){}
   if(t!=="dark"&&t!=="light"){try{t=localStorage.getItem("cc-md-theme");}catch(e){t=null;}}
   if(t==="dark"||t==="light"){d.setAttribute("data-theme",t);if(framed)d.setAttribute("data-theme-host","");}
-  if(framed&&/[?&]embed=1(&|$)/.test(location.search))d.setAttribute("data-embed","");
+  if(framed&&/[?&]embed=1(&|$)/.test(here.search))d.setAttribute("data-embed","");
 })();</script>`;
 
 const SUN = `<svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;

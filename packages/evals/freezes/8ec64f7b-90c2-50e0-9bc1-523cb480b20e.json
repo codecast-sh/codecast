@@ -1,0 +1,26 @@
+{
+  "name": "guidance pass-quiet-trigger-inline",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:pass-quiet-trigger-inline"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:pass-quiet-trigger-inline",
+    "title": "guidance pass-quiet-trigger-inline"
+  },
+  "asOf": "2026-12-28T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/pass-quiet-trigger-inline.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "8ec64f7b-90c2-50e0-9bc1-523cb480b20e",
+  "createdAt": "2026-12-28T12:00:00.000Z"
+}

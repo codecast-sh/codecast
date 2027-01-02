@@ -2,6 +2,7 @@
 // starts another in its place (ct-117025). The kill that ended jx73qv0 expired unrun while its run started a second driver.
 import { afterEach, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { api } from "./_generated/api";
+import { recordStop, wakeRearmsSince } from "./lib/seatKill";
 import { stopStationHands } from "./workflow_runs";
 import { TOKEN, world } from "./workQueue.testkit";
 
@@ -80,6 +81,18 @@ test("it is gone once the machine it ran on says so, and no other answer counts"
   // Asked again, it waits for the machine's word again, and stays the stop it was.
   await w.kill({ run_id: "run-1" });
   expect((await w.read()).stopped).toMatchObject({ run_id: "run-1", by: null, gone_at: null });
+});
+
+test("a session stopped again keeps when it was first stopped, for the triggers that stop took", () => {
+  const first = { at: 10, cause: "priority-closed", session: "jx7c9dk" };
+  const again = (record: any, at: number) => recordStop({ stop_record: record, inbox_dismissed_at: record.at }, { at, cause: "cli:kill", by: { run_id: "run-1" } });
+  const second = again(first, 20);
+  expect(second).toMatchObject({ at: 20, since: 10, session: "jx7c9dk" });
+  const third = again(second, 30);
+  expect(third).toMatchObject({ at: 30, since: 10 });
+  expect(wakeRearmsSince({ stop_record: third, inbox_killed_at: 30 })).toBe(10);
+  // Asked again with the same stamp, it is the same stop.
+  expect(again(first, 10).since).toBeUndefined();
 });
 
 test("a CLI that does not name its machine is known by the claim it took", async () => {

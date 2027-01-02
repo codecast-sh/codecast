@@ -1,0 +1,26 @@
+{
+  "name": "title landing-by-id",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:landing-by-id"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "title:landing-by-id",
+    "title": "title landing-by-id"
+  },
+  "asOf": "2026-01-15T15:00:00.000Z",
+  "trigger": {
+    "type": "title"
+  },
+  "meta": {
+    "surface": "title",
+    "visibility": "public",
+    "snapshot": "fixtures/title/landing-by-id.json"
+  },
+  "judge": "the title and the short title name the search results kept across tabs (landing them is fine to say), and carry no task, pull request or commit id",
+  "notes": null,
+  "tags": [],
+  "id": "bd681330-628c-4b12-b6a5-fd2d8811893d",
+  "createdAt": "2026-12-27T19:00:00.000Z"
+}

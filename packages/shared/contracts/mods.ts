@@ -109,7 +109,7 @@ export type ModObjectKind = {
 export const OBJECT_PREFIX_RE = /^[a-z]{2,8}$/;
 /** Prefixes codecast already reads as something else; a kind may not claim them. */
 export const RESERVED_OBJECT_PREFIXES: ReadonlySet<string> = new Set([
-  "ct", "pl", "tr", "in", "op", "sd", "cl", "ds", "or", "sg", "pr", "pri", "dp", "jx", "doc", "flow", "msg", "obj", "date", "label", "mod", "http", "https",
+  "ct", "pl", "tr", "in", "op", "sd", "cl", "ds", "or", "sg", "pr", "pri", "dp", "chg", "jx", "doc", "flow", "msg", "obj", "date", "label", "mod", "http", "https",
 ]);
 /** Text payload an object reference rides in through markdown, like `doc:` and `msg:`. */
 export const OBJECT_REF_PREFIX = "obj:";
@@ -142,7 +142,7 @@ export type ModManifest = {
   permissions?: {
     read?: ModCollection[] | "*";
     write?: ModWrite[] | "*";
-    /** Origins the mod may fetch from, e.g. "https://api.github.com". "*" for any. */
+    /** Origins the mod may fetch from and load pictures from, e.g. "https://api.github.com". "*" for any. */
     fetch?: string[] | "*";
     /** App connectors (by source name, e.g. "union") whose readers the mod may call with $.connector.read, as the person viewing it. */
     connectors?: string[];
@@ -232,7 +232,8 @@ export function validateManifest(raw: unknown): ManifestCheck {
       else if (!o.origins.every((x) => fetchAllows(perms?.fetch, x as string))) errors.push(`secrets: "${name}" goes to an origin permissions.fetch does not list`);
       else for (const origin of o.origins as string[]) {
         // A secret is attached on codecast's servers, so its origins must be on the public internet.
-        const refused = internalHostRefusal(origin);
+        // Over https only: the key would otherwise cross the network in the clear, and the server refuses the call.
+        const refused = origin.startsWith("https://") ? internalHostRefusal(origin) : "it is not https";
         if (refused) errors.push(`secrets: "${name}" goes to ${origin}, which codecast's servers do not call (${refused})`);
       }
       if (o.header !== undefined && (typeof o.header !== "string" || !/^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(o.header))) errors.push(`secrets: "${name}".header must be a header name, like X-Api-Key`);
@@ -303,7 +304,8 @@ export function permissionsSig(manifest: Pick<ModManifest, "permissions"> | unde
   return `r=${norm(p.read)};w=${norm(p.write)};f=${norm(p.fetch)}${p.connectors?.length ? `;c=${norm(p.connectors)}` : ""}`;
 }
 
-function fetchAllows(fetch: unknown, origin: string): boolean {
+/** Whether a mod's fetch grant covers an origin. A picture it draws is a request too, so the same grant decides both. */
+export function fetchAllows(fetch: unknown, origin: string): boolean {
   return fetch === "*" || (isList(fetch) && fetch.includes(origin));
 }
 

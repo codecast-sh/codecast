@@ -143,19 +143,25 @@ async function stationGoneFor(ctx: Ctx, run: Doc<"workflow_runs">, own: OwnLine,
   return stationGone(run, { nodes: (await stationIdsOf(ctx, own.after, memo)).map((id) => ({ id })) });
 }
 
+/** The newest run on what this one works: its change, since a task's other changes ship beside it, else its task's runs that name no change. Not every run it ever had: a run is superseded only by a later one. */
+async function newestRunBeside(ctx: Ctx, run: Doc<"workflow_runs">): Promise<Doc<"workflow_runs"> | null> {
+  if (run.change_id) return await ctx.db.query("workflow_runs").withIndex("by_change", (q: any) => q.eq("change_id", run.change_id)).order("desc").first();
+  if (!run.task_id) return null;
+  return await ctx.db.query("workflow_runs").withIndex("by_task", (q: any) => q.eq("task_id", run.task_id)).order("desc").filter((q: any) => q.eq(q.field("change_id"), undefined)).first();
+}
+
+/** The problem a run ends with. One with a change is over by its change alone (changes.md CH10), so an ordinary task's status says nothing of it. */
+const endsWith = (run: Doc<"workflow_runs">, task: Doc<"tasks"> | null): Doc<"tasks"> | null => (run.change_id && !task?.cause ? null : task);
+
 /**
- * A run's standing: a later run on its problem, a station its line dropped, or
+ * A run's standing: a later run on its change (or, for one with no change, its problem), a station its line dropped, or
  * its problem closed or superseded. Only a live run can be superseded.
  */
 export async function runSuperseded(ctx: Ctx, run: Doc<"workflow_runs">, task?: Doc<"tasks"> | null, memo: LineMemo = newLineMemo()): Promise<Superseded> {
   if (run.status !== "pending" && run.status !== "running" && run.status !== "paused") return null;
-  const problem = task !== undefined ? task : run.task_id ? await ctx.db.get(run.task_id) : null;
-  let newer: string | null = null;
-  if (run.task_id) {
-    // The problem's newest run, not every run it ever had: a run is superseded only by a later one.
-    const latest: Doc<"workflow_runs"> | null = await ctx.db.query("workflow_runs").withIndex("by_task", (q: any) => q.eq("task_id", run.task_id)).order("desc").first();
-    newer = latest && latest._id !== run._id && latest.created_at > run.created_at ? String(latest._id) : null;
-  }
+  const problem = endsWith(run, task !== undefined ? task : run.task_id ? await ctx.db.get(run.task_id) : null);
+  const latest = await newestRunBeside(ctx, run);
+  const newer = latest && latest._id !== run._id && latest.created_at > run.created_at ? String(latest._id) : null;
   // A pinned run is judged by its own line and never reads the row; a run from before pins reads the row.
   const own = await ownLineOf(ctx, run, memo);
   const workflow: Doc<"workflows"> | null = !own && run.workflow_id ? await workflowOf(ctx, run.workflow_id, memo) : null;
@@ -178,7 +184,7 @@ export async function decisionSuperseded(ctx: Ctx, d: Pick<Doc<"session_decision
   if (d.status !== "pending" || !d.workflow_run_id) return null;
   const run: Doc<"workflow_runs"> | null = await ctx.db.get(d.workflow_run_id as Id<"workflow_runs">);
   if (!run) return null;
-  const task: Doc<"tasks"> | null = (d.task_id ?? run.task_id) ? await ctx.db.get((d.task_id ?? run.task_id) as Id<"tasks">) : null;
+  const task = endsWith(run, (d.task_id ?? run.task_id) ? await ctx.db.get((d.task_id ?? run.task_id) as Id<"tasks">) : null);
   return supersededCard({
     waiting: true,
     run: await runSuperseded(ctx, run, task, memo),

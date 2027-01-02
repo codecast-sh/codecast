@@ -101,7 +101,7 @@ const chatKind: ThreadKindResolver = {
     // The room, named on the entry: Threads lists every workspace, and the
     // client holds only the rail of the team on screen. Access loaded it.
     const root = await chatRoot(ctx, row, cache);
-    const channel = cache.channels.get(String(row.channel_id ?? root?.channel_id));
+    const channel = await cache.channels.get(String(row.channel_id ?? root?.channel_id));
     if (!channel) return {};
     return { room: { name: channel.name, kind: channel.kind, team_id: String(channel.team_id), dm_key: channel.dm_key } };
   },
@@ -303,12 +303,29 @@ async function taskCommentNewsFor(
 }
 
 /** The task comments past the viewer's mark, oldest first. */
-async function unreadTaskComments(ctx: ReadCtx, row: ThreadRead): Promise<Doc<"task_comments">[]> {
+async function unreadTaskComments(ctx: ReadCtx, row: ThreadRead, cache: PageCache): Promise<Doc<"task_comments">[]> {
+  return await memo(cache.unreadTaskComments, row.root_key, () =>
+    ctx.db
+      .query("task_comments")
+      .withIndex("by_task_created", (q: any) =>
+        q.eq("task_id", taskId(row)).gt("created_at", row.last_read_at))
+      .take(THREAD_UNREAD_SCAN));
+}
+
+/** What a preview looks through, newest first: the unread comments among the
+ *  newest THREAD_PAYLOAD_ROWS, or the newest comment when all are read. The
+ *  whole page of comments is read only where the payload draws it, or when
+ *  more are unread than the unread scan holds. */
+async function previewTaskComments(ctx: ReadCtx, row: ThreadRead, cache: PageCache): Promise<Doc<"task_comments">[]> {
+  if (cache.taskComments.has(row.root_key)) return await taskCommentsFor(ctx, row, cache);
+  const unread = await unreadTaskComments(ctx, row, cache);
+  if (unread.length >= THREAD_UNREAD_SCAN) return await taskCommentsFor(ctx, row, cache);
+  if (unread.length) return unread.slice(-THREAD_PAYLOAD_ROWS).reverse();
   return await ctx.db
     .query("task_comments")
-    .withIndex("by_task_created", (q: any) =>
-      q.eq("task_id", taskId(row)).gt("created_at", row.last_read_at))
-    .take(THREAD_UNREAD_SCAN);
+    .withIndex("by_task_created", (q: any) => q.eq("task_id", taskId(row)))
+    .order("desc")
+    .take(1);
 }
 
 const taskKind: ThreadKindResolver = {
@@ -328,12 +345,11 @@ const taskKind: ThreadKindResolver = {
     return await viewerCommentedOnTask(ctx, userId, task._id);
   },
   async unread(ctx, userId, row, cache) {
-    let counted = 0;
-    for (const c of await unreadTaskComments(ctx, row)) if (await taskCommentNewsFor(ctx, cache, userId, c)) counted++;
-    return capped(counted);
+    const news = await Promise.all((await unreadTaskComments(ctx, row, cache)).map((c) => taskCommentNewsFor(ctx, cache, userId, c)));
+    return capped(news.filter(Boolean).length);
   },
   async forYou(ctx, userId, row, cache) {
-    for (const c of await unreadTaskComments(ctx, row)) {
+    for (const c of await unreadTaskComments(ctx, row, cache)) {
       const author = taskCommentAuthorKind(c, await userFor(ctx, cache, c.author_user_id), userId);
       if (author === "self") continue;
       if (taskCommentIsForYou(author, await namesViewer(ctx, cache, userId, c.text))) return true;
@@ -353,7 +369,7 @@ const taskKind: ThreadKindResolver = {
     // Newest first. The row previews the newest UNREAD reply that is news for
     // the viewer — an agent's progress notes after a teammate's question must
     // not hide the question — else the newest reply at all.
-    const comments = await taskCommentsFor(ctx, row, cache);
+    const comments = await previewTaskComments(ctx, row, cache);
     let newest: Doc<"task_comments"> | undefined;
     for (const c of comments) {
       if (c.created_at <= row.last_read_at) break;
@@ -436,18 +452,20 @@ export const listMineRows = query({
   },
 });
 
+const emptyPayload = (): ListMinePayload => ({
+  chat: { roots: [], threads: [], authors: [] },
+  comments: [],
+  tasks: [],
+  pages: [],
+  codeComments: [],
+});
+
 async function listThreads(
   ctx: ReadCtx,
   args: { api_token?: string; cursor?: string; limit?: number; older_than?: number },
   withPayload: boolean,
 ) {
-  const payload: ListMinePayload = {
-    chat: { roots: [], threads: [], authors: [] },
-    comments: [],
-    tasks: [],
-    pages: [],
-    codeComments: [],
-  };
+  const payload = emptyPayload();
   const empty = {
     entries: [] as ThreadInboxEntry[],
     payload,
@@ -473,14 +491,28 @@ async function listThreads(
   const first = !args.cursor && olderThan === undefined;
 
   const cache = newPageCache();
-  const out = withPayload ? payload : null;
-  const entries: ThreadInboxEntry[] = [];
-  for (const row of page.page) {
-    const kind = THREAD_KINDS[row.kind];
-    if (!kind || !(await kind.access(ctx, userId, row, cache))) continue;
-    if (olderThan !== undefined && (await kind.unread(ctx, userId, row, cache)).unread === 0) continue;
-    entries.push(await entryFor(ctx, userId, row, kind, cache, out));
-  }
+  // The rows load together, each into a payload of its own, and land in the
+  // order they were asked for.
+  const entriesOf = async (rows: ThreadRead[], unreadOnly: boolean): Promise<ThreadInboxEntry[]> => {
+    const loaded = await Promise.all(rows.map(async (row) => {
+      const kind = THREAD_KINDS[row.kind];
+      if (!kind || !(await kind.access(ctx, userId, row, cache))) return null;
+      const own = withPayload ? emptyPayload() : null;
+      const entry = await entryFor(ctx, userId, row, kind, cache, own, unreadOnly);
+      return entry && { entry, own };
+    }));
+    const landed = loaded.filter((l) => l !== null);
+    for (const { own } of landed) {
+      if (!own) continue;
+      payload.chat.roots.push(...own.chat.roots);
+      payload.comments.push(...own.comments);
+      payload.tasks.push(...own.tasks);
+      payload.pages.push(...own.pages);
+      payload.codeComments.push(...own.codeComments);
+    }
+    return landed.map((l) => l.entry);
+  };
+  const entries = await entriesOf(page.page, olderThan !== undefined);
   // The first page also carries every unread row the badge scan reaches
   // below it. The client's badge counts the rows it holds, so a row read on
   // another device or revoked must reach it; it clears what is not named
@@ -489,14 +521,10 @@ async function listThreads(
   if (first) {
     const onPage = new Set(page.page.map((r) => String(r._id)));
     const scan = await inboxQuery(ctx, userId).take(THREAD_BADGE_SCAN);
-    older_unread = { entries: [], floor: scan.length < THREAD_BADGE_SCAN ? 0 : scan[scan.length - 1].last_activity_at };
-    for (const row of scan) {
-      if (onPage.has(String(row._id)) || row.last_activity_at <= row.last_read_at) continue;
-      const kind = THREAD_KINDS[row.kind];
-      if (!kind || !(await kind.access(ctx, userId, row, cache))) continue;
-      if ((await kind.unread(ctx, userId, row, cache)).unread === 0) continue;
-      older_unread.entries.push(await entryFor(ctx, userId, row, kind, cache, out));
-    }
+    older_unread = {
+      entries: await entriesOf(scan.filter((row) => !onPage.has(String(row._id)) && row.last_activity_at > row.last_read_at), true),
+      floor: scan.length < THREAD_BADGE_SCAN ? 0 : scan[scan.length - 1].last_activity_at,
+    };
   }
   if (withPayload) {
     payload.chat.threads = await threadSummariesFor(ctx, payload.chat.roots);
@@ -514,7 +542,8 @@ async function listThreads(
 type OlderUnread = { entries: ThreadInboxEntry[]; floor: number };
 
 /** One thread row as a Threads entry, with its kind's payload loaded into
- *  `payload` unless that is null. */
+ *  `payload` unless that is null. Null when `unreadOnly` and nothing in it
+ *  is unread. */
 async function entryFor(
   ctx: ReadCtx,
   userId: Id<"users">,
@@ -522,9 +551,17 @@ async function entryFor(
   kind: ThreadKindResolver,
   cache: PageCache,
   payload: ListMinePayload | null,
-): Promise<ThreadInboxEntry> {
+  unreadOnly: boolean,
+): Promise<ThreadInboxEntry | null> {
   const { unread, unread_capped } = await kind.unread(ctx, userId, row, cache);
+  if (unreadOnly && unread === 0) return null;
   if (payload) await kind.load(ctx, userId, row, cache, payload);
+  const [title, facts, forYou, lastReply] = await Promise.all([
+    kind.title?.(ctx, row, cache),
+    kind.facts?.(ctx, row, cache),
+    unread > 0 && !!kind.forYou && kind.forYou(ctx, userId, row, cache),
+    kind.preview(ctx, userId, row, cache),
+  ]);
   return {
     _id: `${row.kind}:${row.root_key}`,
     kind: row.kind,
@@ -541,15 +578,15 @@ async function entryFor(
     ref: row.ref,
     pull_request_id: row.pull_request_id,
     decision_id: row.decision_id,
-    title: kind.title ? await kind.title(ctx, row, cache) : undefined,
-    ...(kind.facts ? await kind.facts(ctx, row, cache) : {}),
+    title,
+    ...facts,
     last_activity_at: row.last_activity_at,
     last_read_at: row.last_read_at,
     updated_at: row.updated_at,
     unread,
     unread_capped,
-    for_you: unread > 0 && !!kind.forYou && (await kind.forYou(ctx, userId, row, cache)),
-    last_reply: await kind.preview(ctx, userId, row, cache),
+    for_you: forYou,
+    last_reply: lastReply,
   };
 }
 

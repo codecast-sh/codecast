@@ -24,7 +24,7 @@ export function runWipPush(args: string[], opts: { env?: NodeJS.ProcessEnv; time
 /** End every push (and fetch, gitFetch.ts) this process runs. Synchronous, for the daemon's "exit". */
 export { stopGitGroups as stopWipPushes } from "./gitGroup.js";
 
-const WIP_PUSH_RE = /^\S*git .*\bpush .*\b[0-9a-f]{40,64}:refs\/codecast\/wip\//;
+const WIP_PUSH_RE = /^\S*git .*\bpush .*\b[0-9a-f]{40,64}:refs\/codecast\/wip(?:-kept)?\//;
 const INIT_RE = /^\S*\/?(init|systemd|launchd)(\s|$)/;
 
 /** Snapshot pushes of this user whose daemon is gone: init adopted them, or the user's own systemd did. */

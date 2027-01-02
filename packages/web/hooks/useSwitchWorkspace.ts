@@ -11,23 +11,20 @@
 // and following a link into a channel outside the active workspace). Both go
 // through here now, and lib/__tests__/activeTeamPointer.guard.test.ts fails if
 // a new one writes `active_team_id` through updateClientUI directly.
-import { useCallback } from "react";
 import { useInboxStore } from "../store/inboxStore";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 
-export function useSwitchWorkspace(): (teamId: Id<"teams"> | string | null) => Promise<void> {
-  const saveActiveTeam = useInboxStore((s) => s.setActiveTeamPointer);
-  const updateClientUI = useInboxStore((s) => s.updateClientUI);
+/** The switch itself, for code outside a component (lib/workbenchSwitch). */
+export async function switchWorkspace(teamId: Id<"teams"> | string | null): Promise<void> {
+  const { updateClientUI, setActiveTeamPointer: saveActiveTeam } = useInboxStore.getState();
+  const id = (teamId || undefined) as Id<"teams"> | undefined;
+  // Both halves in this tick (local-first is the law): the mirror web
+  // reads, and the canonical pointer the phone and the CLI read, which the
+  // store's dispatch carries to the server.
+  updateClientUI({ active_team_id: id });
+  saveActiveTeam(id ?? null);
+}
 
-  return useCallback(
-    async (teamId) => {
-      const id = (teamId || undefined) as Id<"teams"> | undefined;
-      // Both halves in this tick (local-first is the law): the mirror web
-      // reads, and the canonical pointer the phone and the CLI read, which the
-      // store's dispatch carries to the server.
-      updateClientUI({ active_team_id: id });
-      saveActiveTeam(id ?? null);
-    },
-    [saveActiveTeam, updateClientUI],
-  );
+export function useSwitchWorkspace(): typeof switchWorkspace {
+  return switchWorkspace;
 }

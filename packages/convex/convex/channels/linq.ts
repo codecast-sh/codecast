@@ -12,6 +12,7 @@
 // rather than opening one. openChat exists for the link rule (a chat's first
 // message may carry no link, Linq error 1005) and is pinned to our line.
 import { v } from "convex/values";
+import { phoneOptOut } from "../accountDelete";
 import { internalAction, internalMutation, internalQuery } from "../functions";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
@@ -50,15 +51,15 @@ export async function linqApi<T>(path: string, init: { method: string; body?: un
 
 const textParts = (body: string) => [{ type: "text", value: clipForLinq(body) }];
 
-export type LinqSent = { chatId: string; messageId: string };
+export type LinqSent = { chatId: string; messageId: string; service?: string };
 
 /** A message into a chat that is already on codecast's line. */
 export async function sendToChat(chatId: string, body: string, replyTo?: string): Promise<LinqSent> {
-  const r = await linqApi<{ chat_id?: string; message: { id: string | number } }>(`/v3/chats/${encodeURIComponent(chatId)}/messages`, {
+  const r = await linqApi<{ chat_id?: string; message: { id: string | number; service?: string } }>(`/v3/chats/${encodeURIComponent(chatId)}/messages`, {
     method: "POST",
     body: { message: { parts: textParts(body), ...(replyTo ? { reply_to: { message_id: replyTo } } : {}) } },
   });
-  return { chatId, messageId: String(r.message.id) };
+  return { chatId, messageId: String(r.message.id), service: r.message.service };
 }
 
 /** A new chat from codecast's line. `from` is required and always ours. */
@@ -158,7 +159,6 @@ type DeliveryPlan =
       lineId: Id<"linq_lines">;
       line: { reputation_state: string; last_sent_at?: number; sent_day?: string; sent_today?: number };
       linkId?: Id<"phone_links">;
-      cardSharedOn?: string;
     };
 
 /** What one outbound row needs to go: its chat, our line, and whether its person still takes texts. */
@@ -171,8 +171,13 @@ export const planDelivery = internalQuery({
     const line = await ctx.db.query("linq_lines").withIndex("by_active", (q) => q.eq("active", true)).first();
     if (!line) return { go: false, reason: "no active codecast line" };
     const link = row.phone_link_id ? await ctx.db.get(row.phone_link_id) : null;
-    // STOP is final for everything but the one confirmation of it.
-    if (link?.opted_out_at && row.kind !== "compliance") return { go: false, reason: "opted out" };
+    // A queued send must never reach a phone the person has since replaced.
+    if (row.phone_link_id && !link?.verified_at && row.kind !== "compliance") return { go: false, reason: "unpaired" };
+    // Only explicit compliance replies can go out after STOP.
+    const handle = link?.handle ?? row.handle;
+    if (row.kind !== "compliance" && (link?.opted_out_at || (handle && await phoneOptOut(ctx, handle)))) {
+      return { go: false, reason: "opted out" };
+    }
     const chatId = row.linq_chat_id ?? link?.linq_chat_id;
     if (!chatId) return { go: false, reason: "no chat: codecast never texts a number first" };
     return {
@@ -182,8 +187,7 @@ export const planDelivery = internalQuery({
       replyTo: row.reply_to,
       lineId: line._id,
       line: { reputation_state: line.reputation_state, last_sent_at: line.last_sent_at, sent_day: line.sent_day, sent_today: line.sent_today },
-      linkId: link?._id,
-      cardSharedOn: link?.contact_card_shared_on,
+      linkId: row.kind === "compliance" ? undefined : link?._id,
     };
   },
 });
@@ -210,6 +214,10 @@ export const markOutbound = internalMutation({
       ...(args.linq_chat_id ? { linq_chat_id: args.linq_chat_id } : {}),
       ...(args.error ? { error: args.error } : {}),
     });
+    // A blocked ask that never reached the person is not a texted one (textRail.performTextFlush).
+    if (row.kind === "blocked" && row.conversation_id && (args.status === "failed" || args.status === "skipped")) {
+      await ctx.db.patch(row.conversation_id, { texted_ask: undefined });
+    }
     if (args.status === "sent" && args.line_id) {
       const line = await ctx.db.get(args.line_id);
       if (line) {
@@ -225,10 +233,34 @@ export const markOutbound = internalMutation({
   },
 });
 
-export const markCardShared = internalMutation({
-  args: { link_id: v.id("phone_links"), day: v.string() },
+// Two deliveries can finish together. Reserve the share separately from the
+// receipt so a rejected request never counts as a successful day. An interrupted
+// action releases its reservation after a minute.
+const cardArgs = { link_id: v.id("phone_links"), chat_id: v.string(), day: v.string() };
+export const claimCardShare = internalMutation({
+  args: cardArgs,
+  handler: async (ctx, args): Promise<number | null> => {
+    const link = await ctx.db.get(args.link_id);
+    if (!link?.verified_at || link.opted_out_at || link.linq_chat_id !== args.chat_id) return null;
+    const now = Date.now();
+    if (!link.contact_card_chat_id || link.contact_card_chat_id === args.chat_id) {
+      if (link.contact_card_shared_on === args.day || (link.contact_card_started_at ?? 0) > now - 60_000) return null;
+    }
+    await ctx.db.patch(link._id, {
+      contact_card_chat_id: args.chat_id, contact_card_started_at: now, contact_card_shared_on: undefined,
+    });
+    return now;
+  },
+});
+
+export const finishCardShare = internalMutation({
+  args: { ...cardArgs, started_at: v.number(), shared: v.boolean() },
   handler: async (ctx, args): Promise<void> => {
-    await ctx.db.patch(args.link_id, { contact_card_shared_on: args.day, updated_at: Date.now() });
+    const link = await ctx.db.get(args.link_id);
+    if (link?.contact_card_started_at !== args.started_at || link.contact_card_chat_id !== args.chat_id) return;
+    await ctx.db.patch(link._id, {
+      contact_card_started_at: undefined, contact_card_shared_on: args.shared ? args.day : undefined, updated_at: Date.now(),
+    });
   },
 });
 
@@ -257,6 +289,9 @@ export const deliver = internalAction({
         linq_chat_id: sent.chatId,
         line_id: plan.lineId,
       });
+      // A chat can fall back to SMS for one message. Leave the card
+      // available for the next iMessage in that chat.
+      if (sent.service && sent.service.toLowerCase() !== "imessage") return;
     } catch (err) {
       await ctx.runMutation(internal.channels.linq.markOutbound, {
         message_id: args.message_id,
@@ -267,11 +302,18 @@ export const deliver = internalAction({
     }
     // Our name and photo show only in chats the card was shared into; Linq
     // asks for at most one share a day, after an outbound message.
-    const day = new Date(now).toISOString().slice(0, 10);
-    if (plan.linkId && plan.cardSharedOn !== day) {
-      await ctx.runMutation(internal.channels.linq.markCardShared, { link_id: plan.linkId, day });
-      await shareContactCard(plan.chatId).catch(() => {});
+    if (!plan.linkId) return;
+    const card = { link_id: plan.linkId, chat_id: plan.chatId, day: new Date().toISOString().slice(0, 10) };
+    const started = await ctx.runMutation(internal.channels.linq.claimCardShare, card);
+    if (started === null) return;
+    let shared = false;
+    try {
+      await shareContactCard(plan.chatId);
+      shared = true;
+    } catch (err) {
+      console.warn("Linq contact card share failed", err instanceof LinqError ? err.status : "network");
     }
+    await ctx.runMutation(internal.channels.linq.finishCardShare, { ...card, started_at: started, shared });
   },
 });
 

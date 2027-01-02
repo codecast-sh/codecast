@@ -6,6 +6,7 @@
 
 import { isClaudeAutoContinueLine, localAgentClient } from "@codecast/shared/contracts";
 import type { AgentClientId, LivenessVerdict } from "@codecast/shared/contracts";
+import { isAntigravityLoginScreen, isCursorLoginScreen } from "./agentLoginScreens.js";
 import { CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, COMPOSER_CARET_ROW, isComposerRow, isMenuFooterRow, isTitledRule, limitDialogOnPane, parseSelectDialog } from "./interactivePrompt.js";
 
 // Codex's working-directory picker, as the TUI renders it (0.153):
@@ -86,28 +87,6 @@ export function isClaudeBypassWarning(text: string, stillPainted = false): boole
   return /running in Bypass Permissions mode/i.test(text) && /^[^\S\n]*[❯›>]?[^\S\n]*(?:\d+[.)][^\S\n]*)?Yes,\s*I accept\b/im.test(text);
 }
 
-// Claude Code's one-time offer to make auto mode the default (2.1.356):
-//
-//   Make auto mode your default permission mode?
-//   Auto mode lets Claude handle permission prompts automatically. …
-//   ❯ Yes, set auto mode as my default permission mode
-//     No, keep bypass permissions
-//   enter to confirm · esc to decline
-//
-// claudeOnboarding.ts declines it before launch; this finds one already open
-// when the daemon starts. The whole question, both options and the footer must
-// be the last rows painted: the same words quoted in a conversation, or an
-// offer worded for another mode, are not it. Rows are trimmed and compared
-// whole, so a blank-heavy pane costs one pass.
-export const CLAUDE_KEEP_BYPASS_OPTION = "No, keep bypass permissions";
-export function isClaudeAutoDefaultOffer(text: string): boolean {
-  const rows = text.split("\n").map((line) => line.trim()).filter(Boolean).map((row) => (row.startsWith("❯") ? row.slice(1).trim() : row));
-  return rows.at(-1) === "enter to confirm · esc to decline"
-    && rows.at(-2) === CLAUDE_KEEP_BYPASS_OPTION
-    && rows.at(-3) === "Yes, set auto mode as my default permission mode"
-    && rows.slice(-12, -3).includes("Make auto mode your default permission mode?");
-}
-
 // Claude Code's idle-resume dialog ("This conversation has been inactive for
 // … Resume / Start a new conversation"). CLAUDE_CODE_RESUME_* does not silence it.
 export function isClaudeIdleResumeDialog(text: string): boolean {
@@ -184,13 +163,6 @@ export function isCursorTrustDialog(text: string): boolean {
   return !/Trusting workspace|Cursor Agent|→ /.test(after.slice(after.search(/\[q\]\s*Quit/i) + 1));
 }
 
-// cursor-agent's signed-out splash ("Press any key to log in..."). Any key
-// starts a browser login nobody at the web can finish, so the pane is held,
-// never typed into, until the machine's cursor-agent is logged in again.
-export function isCursorLoginScreen(text: string): boolean {
-  return /Press any key to log in/i.test(text);
-}
-
 // Codex's signed-out screen, drawn when its login can no longer refresh
 // (codex 0.167/0.169, MacBook-Pro-2, 2026-11-14):
 //
@@ -222,10 +194,11 @@ export function isGrokLoginScreen(text: string): boolean {
 }
 
 /** Which agent's own login screen the pane shows, or null. */
-export function agentAtLoginScreen(text: string): "cursor" | "codex" | "grok" | null {
+export function agentAtLoginScreen(text: string): "cursor" | "codex" | "grok" | "antigravity" | null {
   if (isCursorLoginScreen(text)) return "cursor";
   if (isCodexLoginScreen(text)) return "codex";
   if (isGrokLoginScreen(text)) return "grok";
+  if (isAntigravityLoginScreen(text)) return "antigravity";
   return null;
 }
 

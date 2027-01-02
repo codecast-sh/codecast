@@ -26,7 +26,7 @@ import {
 } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { issueProviderValidator, issueSyncSourceKindValidator } from "./issueSyncSchema";
+import { issueProviderValidator, issueSyncSourceKindValidator, trackerFieldValueValidator } from "./issueSyncSchema";
 import { heldAfter, pushInOrder, pushStateOf, pushesInOrder, retryPush, stampLost, withHeld, withPending } from "./issuePush";
 import {
   kindFromDiff, overtakenIssue, provenNewer,
@@ -46,12 +46,12 @@ import { scrubEndpoint } from "./lib/issueEndpoint";
 import * as githubIssuesApi from "./githubIssuesApi";
 import { createDataContext } from "./data";
 import { nextShortId } from "./counters";
-import { activeTeamMembershipFor, heldKeysFor, requireTeamMembership, resolveWorkspaceKey, workspaceForResource } from "./lib/access";
+import { activeTeamMembershipFor, heldKeysFor, isTeamMember, requireTeamMembership, resolveWorkspaceKey, workspaceForResource } from "./lib/access";
 import { forbidden, notFound } from "./lib/auth";
 import {
+  findTeamMemberId,
   recalcPlanProgress,
   reconcilePlanMembership,
-  resolveAssigneeToUserId,
   resolveParentTask,
 } from "./tasks";
 import { afterStatusEdges } from "./taskLinks";
@@ -64,6 +64,10 @@ import { teamTaskStatuses } from "@codecast/shared/tasks";
 import { mintProjectShortId } from "./lib/projectShortId";
 import { fireTriggers, maybeDelegate, recordFeedEvent } from "./lib/issueSyncDelegation";
 import { upsertComment } from "./lib/issueComments";
+import { taskForIssue } from "./lib/issueTasks";
+import { FIELDS_VERSION, claimFieldsRead, missesFields, readFieldsPages, writeFieldsRead, writeTrackerFields } from "./lib/trackerFields";
+
+const normalizedFieldsValidator = v.record(v.string(), v.union(v.null(), trackerFieldValueValidator));
 
 /** A provider issue normalized to one shape before it touches a task (S2). */
 export const normalizedIssueValidator = v.object({
@@ -93,6 +97,7 @@ export const normalizedIssueValidator = v.object({
   actor: v.optional(v.string()),
   deleted: v.optional(v.boolean()),
   seen: v.optional(v.record(v.string(), v.string())),
+  fields: v.optional(normalizedFieldsValidator),
 });
 
 export const normalizedCommentValidator = v.object({
@@ -144,44 +149,39 @@ async function sourceFor(ctx: any, provider: string, externalId: string) {
     .first();
 }
 
-async function taskByExternal(ctx: any, provider: string, id: string) {
-  if (!id) return null;
-  return await ctx.db
-    .query("tasks")
-    .withIndex("by_external", (q: any) => q.eq("external.provider", provider).eq("external.id", id))
-    .first();
-}
-
 /**
- * The provider assignee as one of our users, or null.
+ * The provider assignee as one of the people of the task's workspace, or null.
  *
- * GitHub gives a login and Linear an email; both funnel into the same resolver
- * the CLI uses, which also covers alternate_emails through the team roster. A
- * miss is not an error — the display lands in external.assignee_label and our
- * assignee is left alone (S2).
+ * An assignee reads the task, so a login or an address only ever names a
+ * teammate, or the owner of a personal task: an account elsewhere that answers
+ * to it is nobody here. GitHub gives a login and Linear an email; the roster
+ * lookup behind them covers alternate_emails. A miss is not an error: the
+ * display lands in external.assignee_label and our assignee is left alone (S2).
  */
 async function resolveProviderUser(
   ctx: any,
   issue: NormalizedIssue,
-  teamId?: Id<"teams">,
+  teamId: Id<"teams"> | undefined,
+  ownerId: Id<"users">,
 ): Promise<Id<"users"> | null> {
-  if (issue.assignee_login) {
-    const byGh = await ctx.db
-      .query("users")
-      .withIndex("by_github_username", (q: any) => q.eq("github_username", issue.assignee_login!.toLowerCase()))
-      .first();
-    if (byGh) return byGh._id;
+  const login = issue.assignee_login?.toLowerCase();
+  const email = issue.assignee_email?.toLowerCase();
+  if (!teamId) {
+    const owner = login || email ? await ctx.db.get(ownerId) : null;
+    if (!owner) return null;
+    const addresses = [owner.email, ...(owner.alternate_emails ?? [])].map((a) => a?.toLowerCase());
+    return (login && owner.github_username?.toLowerCase() === login) || (email && addresses.includes(email)) ? owner._id : null;
   }
-  if (issue.assignee_email) {
-    const byEmail = await ctx.db
-      .query("users")
-      .withIndex("email", (q: any) => q.eq("email", issue.assignee_email))
-      .first();
-    if (byEmail) return byEmail._id;
-    return await resolveAssigneeToUserId(ctx, issue.assignee_email, teamId);
-  }
-  return null;
+  const named = [
+    ...(login ? await ctx.db.query("users").withIndex("by_github_username", (q: any) => q.eq("github_username", login)).take(ACCOUNTS_PER_NAME) : []),
+    ...(email ? await ctx.db.query("users").withIndex("email", (q: any) => q.eq("email", email)).take(ACCOUNTS_PER_NAME) : []),
+  ];
+  for (const user of named) if (await isTeamMember(ctx, user._id, teamId)) return user._id;
+  const spelled = login ?? email;
+  return spelled ? await findTeamMemberId(ctx, spelled, teamId, { exactOnly: true }) : null;
 }
+/** Accounts read for one login or address. More than one is rare. */
+const ACCOUNTS_PER_NAME = 20;
 
 /**
  * The `external` object for a task (S1.1).
@@ -334,7 +334,7 @@ export const onLinearEvent = internalMutation({
       // the issue, so rebuild the minimum applyRemote needs to touch comments.
       const issue = data.issue
         ? normalizeLinearIssue(data.issue, { now })
-        : await issueFromTask(ctx, "linear", comment.issue_id);
+        : await issueFromTask(ctx, source as SourceDoc, "linear", comment.issue_id);
       if (!issue) return await done("no_issue");
       await applyRemoteInner(ctx, {
         source_id: source._id,
@@ -367,8 +367,8 @@ export const onLinearEvent = internalMutation({
  * its parent. Comment-only, so the fields that would drive a diff are the
  * task's own — nothing can move on this path.
  */
-async function issueFromTask(ctx: any, provider: string, issueId: string): Promise<NormalizedIssue | null> {
-  const task = await taskByExternal(ctx, provider, issueId);
+async function issueFromTask(ctx: any, source: SourceDoc, provider: string, issueId: string): Promise<NormalizedIssue | null> {
+  const task = await taskForIssue(ctx, source, provider, issueId);
   if (!task?.external) return null;
   const ext = task.external;
   return {
@@ -522,7 +522,9 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   const { issue } = args;
   const now = Date.now();
   const source: SourceDoc | null = args.source_id ? await ctx.db.get(args.source_id) : null;
-  let task = await taskByExternal(ctx, issue.provider, issue.id);
+  // Without its source, nothing says which workspace the issue belongs to.
+  if (!source) return { skipped: "no_source" };
+  let task: any = await taskForIssue(ctx, source, issue.provider, issue.id);
   // Still told below (a feed row, a trigger); only what it says of the issue is out of date. GitHub's times are whole
   // seconds, and `opened` comes before anything else a task can know.
   const late = overtakenIssue(task, issue);
@@ -532,7 +534,7 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
 
   if (!task) {
     // Nothing to attach a comment or a deletion to, and no home to create in.
-    if (args.comment_only || issue.deleted || !source) return { skipped: "no_task" };
+    if (args.comment_only || issue.deleted) return { skipped: "no_task" };
     task = await createTaskFromIssue(ctx, source, issue, now);
     created = true;
   } else if (!args.comment_only && !overtaken) {
@@ -541,9 +543,14 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   }
   if (!task) return { skipped: "no_task" };
 
+  // The tracker's own fields (S14): a read that is not a stand-in, not a deletion and not held back says what they are now.
+  if (!args.comment_only && !overtaken && !issue.deleted) {
+    await writeTrackerFields(ctx, task._id, issue.provider, issue.fields, issue.remote_updated_at, adapterFor(issue.provider).fieldClock);
+  }
+
   let parentPending = false;
   if (!args.comment_only && !overtaken) {
-    const link = await linkParent(ctx, task, issue);
+    const link = await linkParent(ctx, source, task, issue);
     parentPending = link === "pending";
     if (link === "moved") {
       diff = { ...diff, parent_id: "moved" } as TaskDiff & { parent_id: string };
@@ -585,13 +592,14 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
  */
 async function linkParent(
   ctx: any,
+  source: SourceDoc,
   task: any,
   issue: NormalizedIssue,
 ): Promise<"same" | "moved" | "pending" | "refused"> {
   const current = task.parent_id ? String(task.parent_id) : "";
   let want: any = null;
   if (issue.parent_issue_id) {
-    want = await taskByExternal(ctx, issue.provider, issue.parent_issue_id);
+    want = await taskForIssue(ctx, source, issue.provider, issue.parent_issue_id);
     if (!want) return "pending";
   }
   const next = want ? String(want._id) : "";
@@ -625,7 +633,7 @@ async function createTaskFromIssue(ctx: any, source: SourceDoc, issue: Normalize
       ? { workspace: "team" as const, team_id: source.team_id }
       : { workspace: "personal" as const }),
   });
-  const assigneeId = await resolveProviderUser(ctx, issue, source.team_id);
+  const assigneeId = await resolveProviderUser(ctx, issue, source.team_id, source.user_id);
   const short_id = await nextShortId(ctx.db, "ct");
   const closed = issue.status === "done" || issue.status === "dropped";
 
@@ -660,7 +668,7 @@ async function updateTaskFromIssue(
   now: number,
 ): Promise<TaskDiff> {
   const teamId = task.team_id ?? source?.team_id;
-  const assigneeId = await resolveProviderUser(ctx, issue, teamId);
+  const assigneeId = await resolveProviderUser(ctx, issue, teamId, task.user_id);
 
   // A deletion is not a field edit: the row stays (our comments, sessions, history) and only its
   // status moves (S6). A task already closed keeps its verdict: trashing it does not un-finish the work.
@@ -1050,6 +1058,8 @@ export const markSourceSynced = internalMutation({
     auth_failed: v.optional(v.boolean()),
     /** The round the pull read (`comment_round`): pulls that read the same one step it once. */
     round: v.optional(v.number()),
+    /** The pull was an import, so every task has the fields of this version (S14). */
+    fields_read: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const now = Date.now();
@@ -1059,6 +1069,7 @@ export const markSourceSynced = internalMutation({
     if (!args.error) {
       patch.last_synced_at = now;
       if (args.round !== undefined) patch.comment_round = Math.max(source.comment_round ?? 0, args.round + 1);
+      if (args.fields_read !== undefined) patch.fields_read = Math.max(source.fields_read ?? 0, args.fields_read);
       // A parked source that syncs again is healthy again (a refreshed token,
       // a reconnect): flip it back without a manual resume.
       if (source.status === "error") patch.status = "active";
@@ -1124,13 +1135,14 @@ const IMPORT_MAX_HOPS = 50;
  * it at the page cap moved `last_synced_at` past issues never read, and the
  * next reconcile's window then started after them.
  */
-async function finishPull(ctx: any, sourceId: Id<"issue_sync_sources">, since: number | undefined, next: PullResume | undefined, hop: number, round?: number) {
+export async function finishPull(ctx: any, sourceId: Id<"issue_sync_sources">, since: number | undefined, next: PullResume | undefined, hop: number, round?: number) {
   if (next && hop < IMPORT_MAX_HOPS) {
     await ctx.scheduler.runAfter(0, internal.issueSync.importSource, { source_id: sourceId, since, ...next, hop: hop + 1, round });
     return;
   }
   if (next) console.error(`issueSync: ${sourceId} still had pages after ${IMPORT_MAX_HOPS} runs; stamped synced without them`);
-  await ctx.runMutation(internal.issueSync.markSourceSynced, { source_id: sourceId, round });
+  // An import has read every task's fields on its way (S14), so the source needs no read of its own for them.
+  await ctx.runMutation(internal.issueSync.markSourceSynced, { source_id: sourceId, round, fields_read: since === undefined ? FIELDS_VERSION : undefined });
 }
 
 export const importSource = internalAction({
@@ -1174,6 +1186,7 @@ export const reconcileSources = internalAction({
         const since = source.last_synced_at ? source.last_synced_at - RECONCILE_OVERLAP_MS : undefined;
         const { next } = await pullSource(ctx, source, since);
         await finishPull(ctx, source._id, since, next, 0, roundFor(source));
+        if (missesFields(source)) await ctx.runMutation(internal.issueSync.startFieldsRead, { source_id: source._id });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         console.error(`issueSync.reconcileSources ${source._id}: ${message}`);
@@ -1186,6 +1199,23 @@ export const reconcileSources = internalAction({
     }
     return { sources: sources.length };
   },
+});
+
+/** The one read of a source for the tracker fields of tasks synced before them (S14.5, lib/trackerFields). */
+export const startFieldsRead = internalMutation({
+  args: { source_id: v.id("issue_sync_sources"), step: v.optional(v.union(v.literal("alive"), v.literal("done"), v.literal("release"))) },
+  handler: async (ctx, args) => await claimFieldsRead(ctx, args.source_id, args.step),
+});
+
+export const applyFieldsRead = internalMutation({
+  args: { source_id: v.id("issue_sync_sources"), provider: issueProviderValidator, issues: v.array(v.object({ id: v.string(), remote_updated_at: v.number(), fields: normalizedFieldsValidator })) },
+  handler: async (ctx, args) => await writeFieldsRead(ctx, args.source_id, args.provider, args.issues),
+});
+
+export const readTrackerFields = internalAction({
+  args: { source_id: v.id("issue_sync_sources"), page: v.optional(v.number()), after: v.optional(v.string()), hop: v.optional(v.number()), attempt: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<void> =>
+    await readFieldsPages(ctx, args, (source) => connectionFor(ctx, source.provider, source.team_id, source.user_id, source.external_id)),
 });
 
 /* ---------------- Sources: shared handlers behind web + CLI (S9, S10) ---------------- */

@@ -81,7 +81,7 @@ test("each group holds its rows in the registry's order", () => {
   inOrder(groupOf(html, "Team"), ["chat-row", "calls-row", 'href="/team/activity"']);
   inOrder(groupOf(html, "Work"), ['href="/tasks"', 'href="/docs"', 'href="/projects"', 'href="/goals"', 'href="/org"']);
   inOrder(groupOf(html, "Automation"), ['href="/triggers"', 'href="/workflows"', 'href="/flows"']);
-  inOrder(groupOf(html, "Code &amp; Ops"), ['href="/repo"', 'href="/deploys"', 'href="/changes"', 'href="/ops"']);
+  inOrder(groupOf(html, "Code &amp; Ops"), ['href="/repo"', 'href="/changes"', 'href="/deploys"', 'href="/edition"', 'href="/ops"']);
 });
 
 test("the renamed rows wear their Modern names", () => {
@@ -99,8 +99,10 @@ test("the pages that moved to More are not rows of the rail itself", () => {
   for (const row of navRowsIn("more")) expect(html).not.toContain(`href="${row.path}"`);
 });
 
-test("each row keeps its classic gate: Changes, Org and Flows, and the live rows' slots", () => {
-  expect(rail({ gates: { ...ALL, changes: false } })).not.toContain('href="/changes"');
+test("each row keeps its classic gate: the daily edition, Org and Flows, and the live rows' slots", () => {
+  const noEdition = rail({ gates: { ...ALL, changes: false } });
+  expect(noEdition).not.toContain('href="/edition"');
+  expect(noEdition).toContain('href="/changes"');
   const off = rail({ gates: { ...ALL, org: false, line: false } });
   expect(off).not.toContain('href="/org"');
   expect(off).not.toContain('href="/flows"');

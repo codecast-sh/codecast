@@ -6,7 +6,8 @@ import { createHibernationHarness } from "./test-helpers/hibernationHarness.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
-import { parkPlanRefusal, resolveAgentPid } from "./daemon.js";
+import { parkPlanRefusal } from "./daemon.js";
+import { resolveAgentPid } from "./paneAgent.js";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

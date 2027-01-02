@@ -1,0 +1,26 @@
+{
+  "name": "guidance internal-not-on-doing",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:internal-not-on-doing"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:internal-not-on-doing",
+    "title": "guidance internal-not-on-doing"
+  },
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/internal-not-on-doing.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "8f6afa1b-4b27-432a-ba78-d4b67409aa1d",
+  "createdAt": "2027-01-01T05:02:32.584Z"
+}

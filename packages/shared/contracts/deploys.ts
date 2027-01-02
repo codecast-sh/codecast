@@ -16,6 +16,9 @@ export const DEPLOY_SHORT_ID_RE = /^dp-\d+$/i;
 /** The repository codecast's own CLI is released from: its GitHub releases, and the `cli` deploys that are its releases. */
 export const CLI_RELEASE_REPOSITORY = "codecast-sh/codecast";
 
+/** The document that names the published release of codecast's own CLI, which every machine updates from. */
+export const CLI_RELEASE_LATEST_URL = "https://dl.codecast.sh/latest.json";
+
 /**
  * requested: the line asked for it and no machine has started it yet.
  * running:   the team's deploy path is running it.
@@ -82,9 +85,10 @@ export { LINE_DEPLOY_DEFAULTS, LINE_DEPLOY_KEYS, LINE_DEPLOY_TRIGGERS, normalize
  */
 export type DeployCarriedHow = "sent" | "same commit" | "deployed after the merge";
 
-/** One fix a deploy carried: the problem, the run that built it, the card that shipped it, the merge. */
+/** One fix a deploy carried: the change, its problem when it has one, the run that built it, the card that shipped it, the merge. */
 export type DeployCarry = {
-  task_id: string;
+  change_id?: string;
+  task_id?: string;
   run_id?: string;
   decision_id?: string;
   merge_sha?: string;
@@ -100,7 +104,10 @@ export type DeployStartedBy = { kind: "person" | "role" | "line" | "source" | "c
 /** A merge the waiting set and the carry rule read: a line run's recorded merge. */
 export type DeployMerge = {
   run_id: string;
-  task_id: string;
+  change_id?: string;
+  task_id?: string;
+  /** The repository it landed in, when it is known: a deploy of another never carries it. */
+  repository?: string;
   decision_id?: string;
   project_id?: string;
   sha: string;
@@ -113,7 +120,7 @@ export type DeployMerge = {
 };
 
 const asAttempt = (m: DeployMerge): AttemptMerge => ({
-  sha: m.sha, branch: m.branch, into: m.into, at: m.at, prUrl: m.pr_url ?? null, repository: null, mainAt: m.main_at ?? null,
+  sha: m.sha, branch: m.branch, into: m.into, at: m.at, prUrl: m.pr_url ?? null, repository: m.repository ?? null, mainAt: m.main_at ?? null,
 });
 
 /** The merges no live deploy has carried yet: what the deploy stage would send. Oldest first. */
@@ -135,7 +142,7 @@ export function carriedBy(deploy: DeployRow, merges: ReadonlyArray<DeployMerge>,
     const hit = carryingDeploys(asAttempt(m), deploys, m.run_id).find((d) => d.id === deploy._id);
     if (!hit) continue;
     out.push({
-      task_id: m.task_id, run_id: m.run_id, ...(m.decision_id ? { decision_id: m.decision_id } : {}),
+      ...(m.change_id ? { change_id: m.change_id } : {}), ...(m.task_id ? { task_id: m.task_id } : {}), run_id: m.run_id, ...(m.decision_id ? { decision_id: m.decision_id } : {}),
       merge_sha: m.sha, merged_at: m.at, ...(m.pr_url ? { pr_url: m.pr_url } : {}), how: hit.how,
     });
   }
@@ -257,13 +264,15 @@ export type DeployView = {
   version: string | null;
   url: string | null;
   commits: DeployCommit[];
-  carries: Array<DeployCarry & { task_short_id: string | null; task_title: string | null; decision_short_id: string | null }>;
+  carries: Array<DeployCarry & { task_short_id: string | null; task_title: string | null; decision_short_id: string | null; change_short_id?: string; change_title?: string }>;
   note: string | null;
   /** What a deploy of a target asked for (deploys.md DP13): main's head, an earlier sha again, or the rollback; null for a line's deploy or a marker. */
   action?: "deploy" | "redeploy" | "rollback" | null;
   rollback_of?: string | null;
   /** GitHub had no runner for it, so it tried nothing. */
   no_runner?: boolean;
+  /** Its own path cancelled it after its send ran, before anything rolled out. */
+  path_cancelled?: boolean;
   waits_for?: string | null;
   /** Files under its sources that went out uncommitted with the sha. */
   dirty?: number | null;

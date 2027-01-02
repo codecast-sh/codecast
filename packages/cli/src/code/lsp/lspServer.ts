@@ -279,7 +279,7 @@ function handleLspSocket(ws: WebSocket, opts: LspServerOptions, hub: LspHub): vo
     }
     let inst = hello.fresh ? null : hub.claim(key);
     if (!inst) {
-      const launch = { ...picked.launch, initializationOptions: await spec.initializationOptions?.(root) };
+      const launch = { ...picked.launch, initializationOptions: picked.launch.initializationOptions ?? await spec.initializationOptions?.(root) };
       inst = new LspInstance(key, vault.id, root, pathToFileURL(root).href, lspServerInfo(spec, launch.command), launch, hub);
       // Live before it starts, so closing the routes mid-start reaches it.
       hub.add(inst);
@@ -312,7 +312,7 @@ async function pickServer(specs: LspServerSpec[], root: string, hello: LspWsHell
   for (const spec of candidates) {
     const resolved = await resolveLspServer(spec, root);
     if (resolved.ok) return { spec, launch: resolved.launch };
-    first ??= { server: spec.id, reason: resolved.reason, install_hint: spec.install };
+    first ??= { server: spec.id, reason: resolved.reason, install_hint: resolved.notOwn ? undefined : spec.install };
   }
   return first!;
 }

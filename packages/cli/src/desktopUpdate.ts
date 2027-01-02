@@ -14,21 +14,17 @@ import * as fs from "fs";
 import * as path from "path";
 import { compareVersions, isBelowMinimum } from "@platform/cli-kit/update";
 import { defaultConfigDir } from "./config/configDir.js";
-import { execFileAsync, execFileSync, spawnSync } from "./proc.js";
+import { execFileAsync, execFileSync } from "./proc.js";
 import { isDevMode } from "./update.js";
 // The desktop app's own updater rules (zip name, version floor), shared so
 // this out-of-band path accepts exactly what the app would.
-import { bundleRefusal, parseFeed } from "../../electron/updatePolicy.js";
+import { bundleRefusal, bundleSignatureArgs, parseFeed } from "../../electron/updatePolicy.js";
 import { liveCallFilePath } from "../../electron/liveCallFile.js";
 
 const DESKTOP_FEED = "https://dl.codecast.sh/desktop/latest-mac.yml";
 const DESKTOP_BASE = "https://dl.codecast.sh/desktop";
 const APP_PATH = "/Applications/Codecast.app";
 const APP_PLIST = path.join(APP_PATH, "Contents", "Info.plist");
-// Our Apple Developer Team ID. The swapped bundle MUST be signed by this team,
-// otherwise we refuse to install it (this replaces an app in /Applications from
-// a downloaded artifact, so signer authenticity is mandatory).
-const EXPECTED_TEAM_ID = "WRG9THCK9Q";
 
 const CONFIG_DIR = defaultConfigDir();
 const STATE_FILE = path.join(CONFIG_DIR, "desktop-update-state.json");
@@ -311,19 +307,11 @@ async function sha512Base64(filePath: string): Promise<string> {
 // Verify the extracted bundle is a valid, untampered signature from our team.
 function verifyBundleSignature(appPath: string, log: Logger): boolean {
   try {
-    execFileSync("/usr/bin/codesign", ["--verify", "--strict", "--deep", appPath], {
+    execFileSync("/usr/bin/codesign", bundleSignatureArgs(appPath), {
       stdio: ["ignore", "ignore", "ignore"],
     });
   } catch {
-    log("desktop update: codesign --verify failed; refusing to install");
-    return false;
-  }
-  // `codesign -dvv` writes its details (Authority, TeamIdentifier) to stderr,
-  // so use spawnSync and read both streams.
-  const r = spawnSync("/usr/bin/codesign", ["-dvv", appPath], { encoding: "utf8" });
-  const info = `${r.stdout || ""}${r.stderr || ""}`;
-  if (!info.includes(`TeamIdentifier=${EXPECTED_TEAM_ID}`)) {
-    log("desktop update: unexpected TeamIdentifier; refusing to install");
+    log("desktop update: not a valid bundle signed by our team; refusing to install");
     return false;
   }
   return true;

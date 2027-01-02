@@ -1,4 +1,4 @@
-import { useSettingsData } from "../../../hooks/useSyncSettings";
+import { useLiveSettings, useSettingsData } from "../../../hooks/useSyncSettings";
 "use client";
 
 import { copyToClipboard } from "../../../lib/utils";
@@ -81,6 +81,7 @@ type DeviceAccounts = {
     last_action?: string;
     exhausted_at?: number;
     last_decision?: RecoveryDecision;
+    codex_decision?: RecoveryDecision;
   };
   login_flow?: ProfileLoginFlow | null;
   mint_flow?: MintFlow | null;
@@ -266,7 +267,12 @@ function RecoveryStatus({ device }: { device: DeviceAccounts }) {
           <RecoveryDecisionNote decision={state.last_decision} now={now} />
         </div>
       )}
-      {!exhausted && !state?.last_decision && state?.last_action && state.last_action_at && (
+      {state?.codex_decision && (
+        <div className="px-4 py-2 sm:px-5">
+          <RecoveryDecisionNote decision={state.codex_decision} provider="codex" now={now} />
+        </div>
+      )}
+      {!exhausted && !state?.last_decision && !state?.codex_decision && state?.last_action && state.last_action_at && (
         <div className="px-4 py-2 text-meta text-sol-text-dim sm:px-5">
           Last action: {describeLastAction(state.last_action, device.profiles)}{" "}
           {formatAgo(now - state.last_action_at)}.
@@ -534,6 +540,7 @@ function DeviceAccountsSection({ device }: { device: DeviceAccounts }) {
 }
 
 export default function ClaudeAccountsSettings() {
+  useLiveSettings("accountProfiles");
   const { data } = useSettingsData("accountProfiles");
   useSyncAccountPool();
 
@@ -556,7 +563,7 @@ export default function ClaudeAccountsSettings() {
           <div className="text-sm font-medium text-sol-text">No daemon is reporting accounts yet</div>
           <p className="mt-1 text-xs text-sol-text-muted leading-relaxed">
             Account profiles are reported by the codecast daemon on each machine. Make sure the daemon is
-            running and up to date (<CopyableCommand cmd="cast restart" />), then save your current login:
+            running (<CopyableCommand cmd="cast restart" />) and up to date (<CopyableCommand cmd="cast update" />), then save your current login:
           </p>
           <div className="mt-2"><CopyableCommand cmd="cast accounts save <name>" /></div>
         </SettingsSection>

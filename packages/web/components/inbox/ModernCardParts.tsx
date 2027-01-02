@@ -1,6 +1,6 @@
 import type React from "react";
 import Link from "next/link";
-import { CornerUpLeft, ArrowRight, GitBranch, MessageSquare, Square, Tag, Users, Workflow } from "lucide-react";
+import { CornerUpLeft, ArrowRight, GitBranch, MessageSquare, X, Tag, Users, Workflow } from "lucide-react";
 import { runHref } from "../../lib/decisionLinks";
 import { badgeVariants } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -16,13 +16,15 @@ import { accentVar } from "../../lib/externalEvents";
 import { prLink } from "../../lib/watchedPrLink";
 import { WatchStop } from "../WatchStop";
 import { prFace } from "../../lib/prStateGlyph";
+import { prFaceKey } from "../../lib/prCardChoice";
+import type { LinkedPr } from "../../lib/sessionPullRequests";
 import { isDefaultBranch, sessionRepository } from "../../lib/repoNavigation";
 import { repoTreeHref } from "../../lib/repoView";
 import { cleanTitle } from "../../lib/conversationProcessor";
 import { AvatarImg } from "../../lib/avatarCache";
 import { RoleFace } from "../org/RoleFace";
 import { DeviceIcon } from "../DeviceBadge";
-import { SessionCloseTip } from "./SessionCloseTip";
+import { SessionActions } from "./SessionActions";
 import type { IdentityPrefs } from "../../lib/sessionIdentity";
 import type { InboxSession, SessionRoleSnapshot } from "../../store/inboxStore";
 import type { AvatarKey } from "@codecast/shared/contracts/orgAvatars";
@@ -113,8 +115,9 @@ export function ModernFlowChip({ runId, name, className = "" }: { runId: string 
 /** Where the work sits in git: its pull request when it has one, else its
  *  worktree, else a branch that is not the default (with the branch setting
  *  on). The PR and the branch open their pages. */
-export function ModernBranchChip({ session, showBranch, className = "" }: { session: InboxSession; showBranch: boolean; className?: string }) {
-  const pr = session.pr_status;
+export function ModernBranchChip({ session, showBranch, lead, className = "" }: { session: InboxSession; showBranch: boolean; lead?: LinkedPr | null; className?: string }) {
+  // The card's one pull request chip is the one that most needs something (lib/prCardChoice); the fleet board passes none and shows the session's own.
+  const pr = lead === undefined ? session.pr_status : lead && { repository: lead.repository, number: lead.number, title: lead.title, state: prFaceKey(lead) };
   if (pr) {
     const link = prLink(pr);
     // The face every pull request wears (lib/prStateGlyph): what it waits on is a glyph after the number, the words its tooltip.
@@ -251,7 +254,6 @@ function Glyph({ d }: { d: string }) {
     </svg>
   );
 }
-const CLOSE_PATH = "M6 18L18 6M6 6l12 12";
 const RESTORE_PATH = "M17 17L7 7M7 7h6M7 7v6";
 
 const TOOL = "pointer-events-auto text-sol-text-dim";
@@ -260,7 +262,7 @@ const TOOL = "pointer-events-auto text-sol-text-dim";
  *  own ground: shown on hover and while the card holds keyboard focus. One
  *  row, so no card height clips it. A live card ends on Close; a set-aside
  *  card (stashed, snoozed, closed) offers Restore and its remove instead. */
-export function ModernCardToolbar({ session, onPin, onLabel, onClose, onRestore, onKill, restoreLabel = "Restore", killLabel = "Kill" }: {
+export function ModernCardToolbar({ session, onPin, onLabel, onClose, onRestore, onKill, restoreLabel = "Restore", killLabel = "Done" }: {
   session: InboxSession;
   onPin?: (e: React.MouseEvent) => void;
   onLabel?: () => void;
@@ -298,17 +300,12 @@ export function ModernCardToolbar({ session, onPin, onLabel, onClose, onRestore,
       {onKill && (
         <ShortcutTooltip label={killLabel}>
           <Button variant="ghost" size="icon-xs" aria-label={killLabel} onClick={(e) => { stop(e); onKill(); }} className={`${TOOL} hover:text-sol-red`}>
-            {/* A Kill wears the menus' Kill mark, never the live card's Close X: the reflex must not carry over. */}
-            {killLabel === "Kill" ? <Square aria-hidden data-kill-glyph className="w-3.5 h-3.5" /> : <Glyph d={CLOSE_PATH} />}
+            <X aria-hidden className="w-3.5 h-3.5" />
           </Button>
         </ShortcutTooltip>
       )}
       {onClose && (
-        <ShortcutTooltip label={<SessionCloseTip session={session} />} action="session.close">
-          <Button variant="ghost" size="icon-xs" aria-label="Close" data-mc-close onClick={(e) => { stop(e); onClose(); }} className={`${TOOL} hover:text-sol-text`}>
-            <Glyph d={CLOSE_PATH} />
-          </Button>
-        </ShortcutTooltip>
+        <SessionActions id={session._id} onDone={onClose} />
       )}
     </div>
   );

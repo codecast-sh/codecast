@@ -12,6 +12,11 @@ import {
   stripSwitchPrefix,
 } from "../machineAccountSwitch";
 
+test("a Codex switch takes effect between turns", () => {
+  expect(machineSwitchSuccessCopy("next", "codex").description).toBe("The current Codex turn finishes on the old account. The next turn uses the new account.");
+  expect(machineSwitchSuccessCopy("next").description).toBe("New and resumed sessions use it");
+});
+
 describe("machineSwitchBlock", () => {
   const base = { isActive: false, thisProfile: "petrosianasho" };
 
@@ -42,8 +47,8 @@ describe("profileIsCurrentLogin", () => {
   });
 
   test("an email-less snapshot matches the current login's local part", () => {
-    expect(profileIsCurrentLogin({ name: "joannagerkin" }, "joannagerkin@gmail.com")).toBe(true);
-    expect(profileIsCurrentLogin({ name: "fresh" }, "joannagerkin@gmail.com")).toBe(false);
+    expect(profileIsCurrentLogin({ name: "pool-extra" }, "pool-extra@example.com")).toBe(true);
+    expect(profileIsCurrentLogin({ name: "fresh" }, "pool-extra@example.com")).toBe(false);
   });
 });
 
@@ -72,8 +77,8 @@ describe("resolveMachineSwitch", () => {
   test("already on the target (email-less profile, chip labelled from the login) is success, not a wait", () => {
     expect(
       resolveMachineSwitch({
-        pending: { profile: "joannagerkin", startedAt: 1_000 },
-        activeEmail: "joannagerkin@gmail.com",
+        pending: { profile: "pool-extra", startedAt: 1_000 },
+        activeEmail: "pool-extra@example.com",
         now: 1_000,
       }).phase,
     ).toBe("succeeded");

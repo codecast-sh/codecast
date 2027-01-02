@@ -6,7 +6,7 @@
 // typed may turn into a codecast mention of somebody they did not name.
 
 import { emojiToShortcode, replaceShortcodes, shortcodeToEmoji } from "@codecast/shared/chat";
-import { parseEntityUrl, parseLinkPreviewUrl, parseMessageRefUrl, parsePublishedPageUrl } from "@codecast/shared/entities";
+import { buildEntityUrl, inferEntityTypeFromShortId, parseEntityUrl, parseLinkPreviewUrl, parseMessageRefUrl, parsePublishedPageUrl } from "@codecast/shared/entities";
 
 export { emojiToShortcode, replaceShortcodes, shortcodeToEmoji };
 
@@ -264,7 +264,18 @@ export type SlackOutboundResolver = {
 };
 
 const HANDLE_RE = /(^|[^\w/])@([A-Za-z0-9][A-Za-z0-9_-]{0,38})\b/g;
-const ENTITY_ID_RE = /(^|[^\w-])((?:ct|pl|tr)-\d+)\b/g;
+// Only the kinds Slack readers are sent to: among the other prefixes are plain English, such as "in-3 days".
+const ENTITY_ID_RE = /(^|[^\w-])((?:ct|pl|tr|chg)-\d+)(?![\w-])/g;
+
+// A web address standing in the text, with or without its scheme (Slack links both), in text whose `&`, `<` and `>` are
+// already escaped: it ends at white space, at an escaped angle bracket or at a shielded token, before closing punctuation.
+const BARE_URL_RE = /(?:https?:\/\/|(?<![\w@./-])(?:[\w-]+\.)+[a-z]{2,}\/)(?:(?!&lt;|&gt;)[^\s\u0000])*(?<![.,;:!?'")\]}*_~])/gi;
+
+/** Where a short id opens on the web, or null when its prefix names no kind. */
+export function slackEntityUrl(shortId: string, base: string): string | null {
+  const type = inferEntityTypeFromShortId(shortId);
+  return type ? buildEntityUrl(type, shortId, base) : null;
+}
 
 /** Whether a message carries a web link standing alone on its line, the one
  *  shape codecast draws as a preview card. Slack is asked to unfurl only
@@ -295,6 +306,8 @@ export function markdownToSlack(md: string, resolve: SlackOutboundResolver): str
   };
   out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt: string, url: string) => shield(`<${url}|${alt || "image"}>`));
   out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label: string, url: string) => shield(`<${url}|${label}>`));
+  // A bare address goes out as typed: an id or a handle inside one is part of the address.
+  out = out.replace(BARE_URL_RE, shield);
   // Headers: Slack has none; bold the line.
   out = out.replace(/^(\s*)#{1,6}\s+(.+?)\s*#*$/gm, "$1**$2**");
   // Emphasis. Single-star italic first, with lookarounds that refuse a star

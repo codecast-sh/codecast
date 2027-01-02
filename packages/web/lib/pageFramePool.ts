@@ -26,6 +26,7 @@ type Entry = {
   loaded: boolean;
   /** The page's last height report: it reports only on change, so a frame moved back would never say it again. */
   height: PageHeight | null;
+  size?: { width: number; height: number };
   parkedAt: number;
   /** Rendered by React: dropping it leaves its removal to React, which still holds it. */
   owned?: boolean;
@@ -39,6 +40,26 @@ const parked: Entry[] = [];
 const live = new Map<HTMLIFrameElement, Entry>();
 let lot: HTMLElement | null = null;
 let listening = false;
+let sizes: ResizeObserver | null = null;
+
+function observeSize(frame: HTMLIFrameElement) {
+  if (typeof ResizeObserver === "undefined") return;
+  sizes ??= new ResizeObserver((entries) => {
+    for (const observed of entries) {
+      const entry = live.get(observed.target as HTMLIFrameElement);
+      const box = observed.borderBoxSize?.[0];
+      if (entry && box && box.inlineSize > 0 && box.blockSize > 0) {
+        entry.size = { width: box.inlineSize, height: box.blockSize };
+      }
+    }
+  });
+  sizes.observe(frame);
+}
+
+function forgetFrame(frame: HTMLIFrameElement) {
+  sizes?.unobserve(frame);
+  live.delete(frame);
+}
 
 export function framePoolSupported(): boolean {
   return typeof Element !== "undefined" && "moveBefore" in Element.prototype;
@@ -81,7 +102,7 @@ function unpark(entry: Entry) {
 
 function evict(entry: Entry) {
   unpark(entry);
-  live.delete(entry.frame);
+  forgetFrame(entry.frame);
   entry.frame.remove();
 }
 
@@ -101,18 +122,33 @@ export function frameKey(src: string, version: number | undefined): string | nul
   return version ? `${src.replace(/&r=v\d+/, "")}#v${version}` : null;
 }
 
-/** A page frame element for `src`. */
-export function makePageFrame(src: string): HTMLIFrameElement {
+/** What a pooled frame holds: a page at an address (`srcDoc` beside it: its kept body, drawn in place of a load), or a document of our own making (a live canvas). */
+export type FrameContent = { src: string; srcDoc?: string } | { srcDoc: string };
+
+/** The attributes a frame of either kind is made with, whether React renders it or the pool does. */
+export function frameAttributes(content: FrameContent): { className: string; sandbox: string; referrerPolicy: "no-referrer" } {
+  return "src" in content
+    ? { className: "page-embed__frame block h-full w-full", sandbox: "allow-scripts allow-popups allow-popups-to-escape-sandbox", referrerPolicy: "no-referrer" }
+    : { className: "block h-full w-full border-0", sandbox: "allow-scripts", referrerPolicy: "no-referrer" };
+}
+
+/** A frame element for `content`. */
+export function makePageFrame(content: FrameContent): HTMLIFrameElement {
   const f = document.createElement("iframe");
-  f.className = "page-embed__frame block h-full w-full";
-  f.setAttribute("sandbox", "allow-scripts allow-popups allow-popups-to-escape-sandbox");
-  f.src = src;
+  const { className, sandbox, referrerPolicy } = frameAttributes(content);
+  f.className = className;
+  f.setAttribute("sandbox", sandbox);
+  // A page never learns which conversation shows it.
+  f.referrerPolicy = referrerPolicy;
+  if (content.srcDoc !== undefined) f.srcdoc = content.srcDoc;
+  if ("src" in content) f.src = content.src;
   return f;
 }
 
 function track(frame: HTMLIFrameElement, key: string | null): Entry {
   const entry: Entry = { frame, key, loaded: false, height: null, parkedAt: 0 };
   live.set(frame, entry);
+  observeSize(frame);
   frame.addEventListener("load", () => { entry.loaded = true; });
   return entry;
 }
@@ -153,7 +189,7 @@ export function preloadFrame(src: string, key: string | null, width: number) {
   if (parkedFor(key)) return;
   for (const e of live.values()) if (e.key === key) return;
   listen();
-  const frame = makePageFrame(src);
+  const frame = makePageFrame({ src });
   const entry = track(frame, key);
   // The width it will show at, so the page lays out once.
   frame.style.width = `${Math.round(width)}px`;
@@ -176,15 +212,17 @@ export function placeFrame(frame: HTMLIFrameElement, slot: HTMLElement) {
 export function releaseFrame(frame: HTMLIFrameElement, key: string | null) {
   const entry = live.get(frame);
   if (!entry || !key || !framePoolSupported() || !frame.isConnected) {
-    if (entry) live.delete(frame);
+    if (entry) forgetFrame(frame);
     if (!entry?.owned) frame.remove();
     return;
   }
   entry.key = key;
   // Parked, it is the pool's: evicting it later removes it.
   entry.owned = false;
-  // Hold its size so the page does not re-lay out while parked.
-  const rect = frame.getBoundingClientRect();
+  // Hold its size so the page does not re-lay out while parked. Reading
+  // bounds during transcript teardown can force layout of the whole pane;
+  // prefer the observer's last painted size. A new frame still needs a read.
+  const rect = entry.size ?? frame.getBoundingClientRect();
   frame.style.width = `${Math.round(rect.width)}px`;
   frame.style.height = `${Math.round(rect.height)}px`;
   (parkingLot() as any).moveBefore(frame, null);

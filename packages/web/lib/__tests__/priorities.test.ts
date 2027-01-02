@@ -365,6 +365,14 @@ describe("writeOrRestore", () => {
   test("a write still on its way keeps its paint", async () => {
     expect(await run(new Error("network down"))).toMatchObject({ restored: [], errors: [] });
   });
+
+  // The phone's alert asks the error whether the dispatch failure line already said it.
+  test("the report carries the error itself", async () => {
+    const seen: unknown[] = [];
+    const error = new Error("Uncaught Error: refused");
+    await writeOrRestore(async () => { throw error; }, [], () => {}, (_m, e) => seen.push(e), refused);
+    expect(seen).toEqual([error]);
+  });
 });
 
 test("finished reads won (or closed), idle and stashed say so", () => {

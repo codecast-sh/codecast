@@ -44,7 +44,7 @@ case "$1" in
   whoami) exit "\${WHOAMI_EXIT:-0}" ;;
   channel:list)
     if [ -n "\${LIST_FAILS:-}" ]; then echo "An Expo user account is required to proceed." >&2; exit 1; fi
-    echo '{"currentPage":[{"name":"production","isPaused":false},{"name":"old","isPaused":true}]}' ;;
+    node -p 'JSON.stringify({ currentPage: [...JSON.parse(process.env.CHANNELS || "[\\"production\\"]").map((name) => ({ name, isPaused: false })), { name: "old", isPaused: true }] })' ;;
   update)
     echo "published for $OTA_APP_VERSION" >> "${calls}"
     echo "skip fingerprint \${EAS_SKIP_AUTO_FINGERPRINT:-no}" >> "${calls}"
@@ -85,6 +85,19 @@ describe('ota.sh on a network that fails', () => {
   const NETWORK = '✖ Failed to upload\\n\\nrequest to https://api.expo.dev/graphql failed, reason: \\n    Error: GraphQL request failed.';
   const steps = (log: string[]) => log.filter((l) => l.startsWith('sleep ') || /^eas .* update /.test(l)).map((l) => (l.startsWith('sleep ') ? l : 'update'));
 
+  test('the first fetch of a missing commit uses the SSH time limits', () => {
+    sha = '1'.repeat(40);
+    git(clone, 'remote', 'set-url', 'origin', 'ssh://example.invalid/repo');
+    write(path.join(dir, 'bin/ssh'), `#!/bin/bash
+echo "ssh $*" >> "${calls}"
+exit 1
+`);
+    const r = ota({ VAULT_HAS: '1', GIT_SSH_COMMAND: 'ssh', GIT_SSH_VARIANT: 'ssh' });
+    expect(r.code).not.toBe(0);
+    const fetch = r.log.find(line => line.includes('git-upload-pack'));
+    expect(fetch).toContain('-o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4');
+  }, SLOW_MS);
+
   test('eas gets five seconds an address to connect in, not 250 ms', () => {
     expect(ota({ VAULT_HAS: '1' }).log).toContain('limit 5000');
   }, SLOW_MS);
@@ -93,6 +106,14 @@ describe('ota.sh on a network that fails', () => {
     const r = ota({ VAULT_HAS: '1', UPDATE_FAILS: '2', UPDATE_SAYS: NETWORK });
     expect(r.code).toBe(0);
     expect(steps(r.log)).toEqual(['update', 'sleep 30', 'update', 'sleep 60', 'update']);
+  }, SLOW_MS);
+
+  // What dp-9839 ended on: the build stopped at 61%, and eas took it for finished.
+  test('a build cut off partway is made again', () => {
+    const r = ota({ VAULT_HAS: '1', UPDATE_FAILS: '1', UPDATE_SAYS: "✔ Exported bundle(s)\\n- Uploading...\\n✖ Failed to upload\\nCan't read JSON file: /tmp/codecast-ota.usQw23/packages/mobile/dist/metadata.json\\n└─ Cause: Error: ENOENT: no such file or directory\\n    Error: update command failed." });
+    expect(r.code).toBe(0);
+    expect(steps(r.log)).toEqual(['update', 'sleep 30', 'update']);
+    expect(r.log.filter((l) => /^eas .* update /.test(l)).some((l) => l.includes('--skip-bundler'))).toBe(false);
   }, SLOW_MS);
 
   test('three network errors end the send, its last words in the output', () => {
@@ -125,12 +146,40 @@ describe('ota.sh publishes for every supported app version', () => {
   };
   const published = (log: string[]) => log.filter((l) => l.startsWith('published for ')).map((l) => l.slice(14));
 
-  test('the listed versions, on every platform', () => {
+  test('the listed versions, for every platform at once, on one bundle', () => {
     commit({ 'app.json': { expo: { version: '1.0.6', platforms: ['ios', 'android'] } }, 'ota-versions.json': ['1.0.5', '1.0.6'] });
-    const r = ota({ VAULT_HAS: '1' });
+    const r = ota({ VAULT_HAS: '1', CHANNELS: '["production","preview"]' });
     expect(r.code).toBe(0);
-    expect(published(r.log)).toEqual(['1.0.5', '1.0.6', '1.0.5', '1.0.6']);
-    expect(r.log.filter((l) => /^eas .* update /.test(l)).map((l) => l.match(/--platform (\w+)/)![1])).toEqual(['ios', 'ios', 'android', 'android']);
+    expect(published(r.log).sort()).toEqual(['1.0.5', '1.0.5', '1.0.6', '1.0.6']);
+    const sent = r.log.filter((l) => /^eas .* update /.test(l)).map((l) => l.match(/--channel (.*) --message/)![1]);
+    expect(sent[0]).toBe('production --platform all');
+    expect(sent.slice(1).sort()).toEqual(['preview --platform all --skip-bundler', 'preview --platform all --skip-bundler', 'production --platform all --skip-bundler']);
+  }, SLOW_MS);
+
+  test('once the bundle is made the rest go at the same time, and one that fails fails the send after the others are out', () => {
+    commit({ 'app.json': { expo: { version: '1.0.6', platforms: ['ios', 'android'] } }, 'ota-versions.json': ['1.0.5', '1.0.6'] });
+    // Each of the three waits until all three have begun; then preview's 1.0.6 fails.
+    const begun = path.join(dir, 'begun');
+    const eas = fs.readFileSync(path.join(dir, 'eas'), 'utf-8');
+    write(path.join(dir, 'eas'), eas.replace('  update)\n', () => `  update)
+    if [[ "$*" == *--skip-bundler* ]]; then
+      mkdir -p "${begun}"; : > "${begun}/$$"
+      for _ in $(seq 200); do [ "$(ls "${begun}" | wc -l)" -ge 3 ] && break; /bin/sleep 0.05; done
+      [ "$(ls "${begun}" | wc -l)" -ge 3 ] || { echo "published alone"; exit 1; }
+      if [[ "$*" == *"--channel preview"* && "$OTA_APP_VERSION" = 1.0.6 ]]; then echo "Error: refused" >&2; exit 1; fi
+    fi
+`));
+    const r = ota({ VAULT_HAS: '1', CHANNELS: '["production","preview"]' });
+    expect(r.code).toBe(1);
+    expect(published(r.log).sort()).toEqual(['1.0.5', '1.0.5', '1.0.6']);
+    expect(r.stdout.trim().split('\n').slice(-2)).toEqual([`Could not publish ${sha.slice(0, 10)} to preview 1.0.6`, 'Error: refused']);
+  }, SLOW_MS);
+
+  test('a first publish that failed is tried again with a bundle of its own', () => {
+    commit({ 'ota-versions.json': ['1.0.5', '1.0.6'] });
+    const r = ota({ VAULT_HAS: '1', UPDATE_FAILS: '1', UPDATE_SAYS: 'getaddrinfo ENOTFOUND api.expo.dev' });
+    expect(r.code).toBe(0);
+    expect(r.log.filter((l) => /^eas .* update /.test(l)).map((l) => l.includes('--skip-bundler'))).toEqual([false, false, true]);
   }, SLOW_MS);
 
   test("app.json's own version when the list leaves it out", () => {

@@ -36,6 +36,7 @@ import { assertMayDropOwnRoute, isOwnerOnlyRoom, ownRouteAdder } from "./callRoo
 import { isTeamMember } from "./privacy";
 import { teamHasFeature } from "./lib/teamFeatureGuard";
 import { performSessionSend } from "./pendingMessages";
+import { routableSession, slackTokenForRoute } from "./lib/callRouteAccess";
 import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import {
   agentSpokenNames,
@@ -110,6 +111,7 @@ import {
   type SpeakerAssignment,
   type WireCallSpeaker,
 } from "@codecast/shared/contracts";
+import { storageBlob } from "./lib/storageUrl";
 export { HUDDLE_GRACE_MS };
 
 export { asrTranscriptionSession };
@@ -196,9 +198,9 @@ export async function syncAgentFeeds(ctx: any, t: Doc<"transcripts">): Promise<v
   if (t.status === "live") {
     for (const r of t.routes) {
       if (r.kind !== "session") continue;
-      const conv = await findConversationByAnyRefWhere(ctx, r.target, () => true);
-      if (!conv) continue;
       const addedBy = (r.added_by ?? t.started_by) as Id<"users">;
+      const conv = await routableSession(ctx, addedBy, t.room_key, r.target);
+      if (!conv) continue;
       // Every session route is a lasting link, whatever its mode; only a live
       // one makes the session a participant in the room.
       await linkCallSession(ctx, t._id, conv._id as Id<"conversations">, addedBy, { live: true });
@@ -622,6 +624,7 @@ export const addRoute = mutation({
       throw new Error("This Scribe invite no longer holds: it was withdrawn, or someone else invited Scribe");
     }
     if (t.routes.some((r) => r.kind === args.kind && r.target === args.target)) return;
+    if (args.kind === "session" && !(await routableSession(ctx, userId, t.room_key, args.target))) throw new Error("Session not found");
     await ctx.db.patch(t._id, {
       routes: [
         ...t.routes,
@@ -1834,7 +1837,7 @@ async function whisperTranscribe(ctx: any, transcriptId: Id<"transcripts">): Pro
     if (!row?.storage_id) throw new Error("no audio attached");
     // A regulated team's recording reaches OpenAI only once it has a BAA (lib/vendorGuard).
     const gate = { ctx, scope: { row: { table: "transcripts", id: transcriptId } } };
-    const audio = await ctx.storage.get(row.storage_id);
+    const audio = await storageBlob(ctx, row.storage_id);
     if (!audio) throw new Error("audio missing from storage");
     // The extension is what the API reads the container off. A phone records
     // m4a; the desktop recorder's MediaRecorder gives webm everywhere but
@@ -2796,25 +2799,8 @@ export const deliverToDoc = internalMutation({
 });
 
 export const slackTokenForChannel = internalQuery({
-  args: { channel: v.string(), team_id: v.id("teams") },
-  handler: async (ctx, args): Promise<string | null> => {
-    // A linked channel (anchor_channels) whose anchor belongs to the
-    // transcript's team; its workspace installation holds the bot token.
-    const rows = await ctx.db
-      .query("anchor_channels")
-      .withIndex("by_surface_channel", (q: any) =>
-        q.eq("surface", "slack").eq("channel_key", args.channel),
-      )
-      .collect();
-    for (const row of rows) {
-      const install = await ctx.db
-        .query("slack_installations")
-        .withIndex("by_workspace", (q: any) => q.eq("workspace_id", row.workspace_key))
-        .first();
-      if (install?.bot_token) return install.bot_token;
-    }
-    return null;
-  },
+  args: { channel: v.string(), team_id: v.id("teams"), as_user: v.id("users") },
+  handler: (ctx, args): Promise<string | null> => slackTokenForRoute(ctx, args),
 });
 
 export const deliverRoutes = internalAction({
@@ -2933,6 +2919,7 @@ export const deliverRoutes = internalAction({
           const token = await ctx.runQuery(internal.transcripts.slackTokenForChannel, {
             channel: route.target,
             team_id: transcript.team_id,
+            as_user: asUser,
           });
           if (!token) throw new Error("Slack channel not linked");
           const out = await slackSend(ctx, {

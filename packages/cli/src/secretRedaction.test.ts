@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { redactSecrets, containsSecrets } from "./secretRedaction.js";
+import { redactSecrets, containsSecrets, redactSecretsDeep } from "./secretRedaction.js";
 
 // Realistic (but fake) secrets covering each supported pattern.
 const SAMPLES = {
@@ -235,4 +235,9 @@ describe("cast browser bridge token", () => {
     const once = redactSecrets(`token ${hex} /devtools/browser/${hex}`);
     expect(redactSecrets(once)).toBe(once);
   });
+});
+
+test("a whole value: every string inside is redacted, its shape stays", () => {
+  const out = redactSecretsDeep({ id: 7, on: true, none: undefined, rows: [{ text: "SESSION_SECRET=aB3xK9mP2qR7sT1vW5yZ" }, null] });
+  expect(out).toEqual({ id: 7, on: true, none: undefined, rows: [{ text: "SESSION_SECRET=[redacted:secret-assignment]" }, null] });
 });

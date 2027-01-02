@@ -4,6 +4,7 @@
 
 import { collapseSameTitle, matchScore, matchScoreLower, textWords } from "./mentionRanking";
 import { inActiveWorkspace } from "./workspaceScope";
+import { codeChangeReserved } from "./changes/record";
 import { isActiveTask, isOnHumanBoard } from "@codecast/shared/tasks";
 
 // One matcher for tasks/docs/plans over the globally-synced mention index.
@@ -146,6 +147,7 @@ export function mergeEntityRows<T extends { _id?: unknown; title?: unknown }>(in
 export function searchIndexOf(s: {
   mentionIndex?: { tasks: Record<string, any>; docs: Record<string, any>; plans: Record<string, any> } | null;
   tasks?: Record<string, any>; docs?: Record<string, any>; plans?: Record<string, any>;
+  codeChanges?: Record<string, any>;
 }): { tasks: Record<string, MentionRecord>; docs: Record<string, MentionRecord>; plans: Record<string, MentionRecord> } {
   const idx = s.mentionIndex ?? { tasks: {}, docs: {}, plans: {} };
   // Each kind is rebuilt only when its two homes changed, and keeps its object
@@ -153,8 +155,9 @@ export function searchIndexOf(s: {
   // palette opens.
   return {
     // Only real work: no suggestion waiting on triage, no unpromoted insight
-    // (the store holds both; the boards never show them).
-    tasks: mergedById("tasks", idx.tasks, s.tasks, (t: any) => isActiveTask(t)),
+    // (the store holds both; the boards never show them), and no task that only
+    // carried a code change's run while a search finds that change in its place.
+    tasks: withoutCarriers(mergedById("tasks", idx.tasks, s.tasks, isActiveTask), s.codeChanges),
     docs: mergedById("docs", idx.docs, s.docs),
     plans: mergedById("plans", idx.plans, s.plans),
   };
@@ -168,6 +171,28 @@ function mergedById(kind: string, index: Record<string, any> | undefined, store:
   for (const row of mergeEntityRows(index, store)) if (!keep || keep(row)) byId[String(row._id)] = row;
   _merged.set(kind, { index, store, byId });
   return byId;
+}
+
+const _carriers = new WeakMap<object, { ids: string[]; found: string; byId: Record<string, any> }>();
+/** Tasks less the ones whose change this window can find (carriedFound). Keeps its object until one more or one fewer can. */
+function withoutCarriers(tasks: Record<string, any>, changes: Record<string, any> | undefined): Record<string, any> {
+  let kept = _carriers.get(tasks);
+  if (!kept) _carriers.set(tasks, (kept = { ids: Object.keys(tasks).filter((id) => tasks[id].carrier_of), found: "", byId: tasks }));
+  const gone = kept.ids.filter((id) => carriedFound(tasks[id], changes));
+  const found = gone.join();
+  if (found !== kept.found) {
+    const byId = { ...tasks };
+    for (const id of gone) delete byId[id];
+    kept.found = found;
+    kept.byId = byId;
+  }
+  return kept.byId;
+}
+
+/** Whether a search finds the change a task carried: this window holds it, in the task's own workspace, and it is no reserved id. */
+export function carriedFound(task: { carrier_of?: string | null; workspace?: string }, changes: Record<string, any> | undefined): boolean {
+  const change = task.carrier_of ? changes?.[task.carrier_of] : undefined;
+  return !!change && !(task.workspace && change.workspace !== task.workspace) && !codeChangeReserved(change);
 }
 
 /** The search index as the everyday surfaces see it: every scope's notes and

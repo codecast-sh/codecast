@@ -3,10 +3,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
-  AGENT_AUTH_SOURCES, AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, describeHostLogins, HOST_LOGIN_NAMES, hostLoginSetting, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, codexAuthHealth,
-  collectAgentAuthBundle, describeBundle, filterProviderAuthMap, geminiAuthHealth, grokAuthHealth, mirrorEnvSkipReason,
+  AGENT_AUTH_SOURCES, TOOL_AUTH_SOURCES, AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, describeHostLogins, HOST_LOGIN_NAMES, hostLoginSetting, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, codexAuthHealth,
+  antigravityAuthHealth, collectAgentAuthBundle, withoutOptInLogins, describeBundle, filterProviderAuthMap, geminiAuthHealth, grokAuthHealth, mirrorEnvSkipReason,
   parseClientVersion, planAgentAuthPush, readClaudeSettingsEnvForMirror, readInstalledClientVersions, trustOnlyBundle, type AgentAuthBundle,
 } from "./agentAuth";
+import { skippedLoginAdvice } from "./agentAuthOutcome";
 import { parseAgentAuthReceiverOutput, remoteHome, type RemoteHost } from "./session-move";
 import { jwtClaims } from "../codexAuthDecode";
 import { codexAuthJson, jwt } from "../test-helpers/codexCloudFixtures";
@@ -158,12 +159,17 @@ describe("readClaudeSettingsEnvForMirror — the provider-key allow-list", () =>
     expect(reasons.MAX_THINKING_TOKENS).toBe("not a provider key");
     expect(reasons.NUM_API_KEY).toBe("not a string");
   });
-  test("{} for an absent or unparseable settings.json, or one without env", () => {
-    expect(readClaudeSettingsEnvForMirror(home)).toEqual({ env: {}, skipped: [] });
-    write(".claude/settings.json", "{broken");
-    expect(readClaudeSettingsEnvForMirror(home)).toEqual({ env: {}, skipped: [] });
+  test("no keys for an absent settings.json or one without env; a damaged or unreadable one says so", () => {
+    const none = { env: {}, skipped: [], names: [] };
+    expect(readClaudeSettingsEnvForMirror(home)).toEqual(none);
     write(".claude/settings.json", JSON.stringify({ hooks: {} }));
-    expect(readClaudeSettingsEnvForMirror(home)).toEqual({ env: {}, skipped: [] });
+    expect(readClaudeSettingsEnvForMirror(home)).toEqual(none);
+    for (const text of ["{broken", "", "[]", '{"env":[]}']) {
+      write(".claude/settings.json", text);
+      expect(readClaudeSettingsEnvForMirror(home)).toEqual({ ...none, unread: "malformed" });
+    }
+    write(".claude/settings.json", '{"env":{"XAI_API_KEY":"","PATHY_API_KEY":"/x"}}');
+    expect(readClaudeSettingsEnvForMirror(home).names).toEqual(["PATHY_API_KEY"]);
   });
   test("mirrorEnvSkipReason: ANTHROPIC_API_KEY is refused before any value check, a proxy under any spelling too", () => {
     expect(mirrorEnvSkipReason("ANTHROPIC_API_KEY", "x", home)).toMatch(/never/);
@@ -182,7 +188,7 @@ describe("tool logins", () => {
     write(".config/gcloud/logs/2026.09.29/x.log", "noise");
     const cf = process.platform === "darwin" ? "Library/Preferences/cloudflare/config/default.json" : ".config/cloudflare/config/default.json";
     write(cf, JSON.stringify({ oauth_token: "t", expiration_time: new Date(NOW + 3_600_000).toISOString() }));
-    const { bundle, skipped } = collectAgentAuthBundle({ home, env: {}, now: NOW, userId: "u1", deviceId: "d1", hostHome: "/home/ubuntu" });
+    const { bundle, skipped } = collectAgentAuthBundle({ home, env: {}, now: NOW, userId: "u1", deviceId: "d1", hostHome: "/home/ubuntu", gone: new Set(["~/.fly/config.yml"]) });
     const byPath = new Map(bundle.files.map((f) => [f.path, f]));
     expect(byPath.get("~/.convex/config.json")?.content).toContain("prod:abc");
     expect(byPath.get("~/.aws/credentials")?.mode).toBe(0o600);
@@ -203,6 +209,9 @@ describe("tool logins", () => {
   });
 });
 
+/** Whatever is missing is gone for good. */
+const EVERY = new Set([...AGENT_AUTH_SOURCES, ...TOOL_AUTH_SOURCES].map((s) => s.remotePath));
+
 describe("collectAgentAuthBundle — a fake HOME", () => {
   const live = () => codexBlob(NOW / 1000 + 86400);
   test("a file still naming laptop paths stays behind alone; Codex and the rest ship (acme-line hosts, 2026-10-23)", () => {
@@ -214,13 +223,13 @@ describe("collectAgentAuthBundle — a fake HOME", () => {
     expect(skipped).toContainEqual({ id: "netrc", reason: "names laptop paths" });
     expect(() => assertNoLaptopPaths(bundle, home)).not.toThrow();
   });
-  test("missing sources land in absent; present-and-live in files with mode 0o600 and ~/-relative paths; gated ones are skipped", () => {
+  test("missing sources land in absent once gone for good; present-and-live in files with mode 0o600 and ~/-relative paths; gated ones are skipped", () => {
     write(".codex/auth.json", live());
     write(".grok/auth.json", JSON.stringify({ "https://accounts.x.ai/sign-in": { key: "t" } }));
     write(".gemini/oauth_creds.json", JSON.stringify({ access_token: "a" })); // no refresh token → skipped
     write(".gemini/google_accounts.json", JSON.stringify({ active: "a@b.c" }));
     write(".claude/settings.json", JSON.stringify({ env: { OPENROUTER_API_KEY: "sk-or", ANTHROPIC_API_KEY: "no" } }));
-    const { bundle, skipped, envSkipped } = collectAgentAuthBundle({ home, env: {}, now: NOW, userId: "u1", deviceId: "d1", codexTrustPaths: ["/home/ubuntu/work/r"], logins: { only: ["codex", "grok", "gemini", "opencode", "pi"] } });
+    const { bundle, skipped, envSkipped } = collectAgentAuthBundle({ home, env: {}, now: NOW, userId: "u1", deviceId: "d1", codexTrustPaths: ["/home/ubuntu/work/r"], logins: { only: ["codex", "grok", "gemini", "opencode", "pi"] }, gone: EVERY });
     expect(bundle.files.map((f) => f.path).sort()).toEqual(["~/.codex/auth.json", "~/.grok/auth.json"]);
     expect(bundle.files.every((f) => f.mode === 0o600)).toBe(true);
     expect(bundle.files.find((f) => f.path === "~/.codex/auth.json")?.last_refresh).toBe(Date.parse("2026-09-05T01:20:00.123456Z"));
@@ -241,7 +250,7 @@ describe("collectAgentAuthBundle — a fake HOME", () => {
     write(".gemini/oauth_creds.json", JSON.stringify({ refresh_token: "r" }));
     write(".gemini/google_accounts.json", "{}");
     const paths = (logins?: Parameters<typeof collectAgentAuthBundle>[0]["logins"]) => {
-      const { bundle } = collectAgentAuthBundle({ home, env: {}, now: NOW, userId: "u", deviceId: "d", hostHome: "/home/ubuntu", logins });
+      const { bundle } = collectAgentAuthBundle({ home, env: {}, now: NOW, userId: "u", deviceId: "d", hostHome: "/home/ubuntu", logins, gone: EVERY });
       return { files: bundle.files.map((f) => f.path).sort(), absent: bundle.absent };
     };
     const every = paths();
@@ -258,6 +267,31 @@ describe("collectAgentAuthBundle — a fake HOME", () => {
     expect(paths({ off: [] })).toEqual(every);
   });
 
+  test("antigravity travels only where it was turned on, as the token and the two empty files agy needs beside it", () => {
+    const login = (access: string, refresh = "r") => write(".gemini/antigravity-cli/antigravity-oauth-token-unified", JSON.stringify({ token: { access_token: access, refresh_token: refresh }, auth_method: "consumer", unified: true }));
+    login("a");
+    const collect = (logins?: Parameters<typeof collectAgentAuthBundle>[0]["logins"]) => collectAgentAuthBundle({ home, env: {}, now: NOW, userId: "u", deviceId: "d", logins }).bundle;
+    const sent = (logins?: Parameters<typeof collectAgentAuthBundle>[0]["logins"]) => collect(logins).files.filter((f) => f.path.includes("antigravity")).map((f) => [f.path, f.content === ""]);
+    const whole = [["~/.gemini/antigravity-cli/antigravity-oauth-token-unified", false], ["~/.gemini/antigravity-unified-session", true], ["~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session", true]];
+    for (const logins of [undefined, { off: [] }, { off: ["aws"] }, { only: ["codex"] }]) {
+      expect(sent(logins)).toEqual([]);
+      expect(collect(logins).absent.filter((p) => p.includes("antigravity"))).toEqual([]);
+    }
+    const on = { off: ["aws"], also: ["antigravity"] };
+    expect(sent(on)).toEqual(whole);
+    expect(sent({ only: ["antigravity"] })).toEqual(whole);
+    expect(sent(withoutOptInLogins(on))).toEqual([]);
+    expect(sent(withoutOptInLogins({ only: ["codex", "antigravity"] }))).toEqual([]);
+    expect(describeBundle(collect({ only: ["antigravity"] }))).toBe("antigravity");
+    // agy refreshes the access token every hour: only a new sign-in is a change worth a push.
+    const before = bundleHash(collect(on));
+    login("b");
+    expect(bundleHash(collect(on))).toBe(before);
+    login("b", "r2");
+    expect(bundleHash(collect(on))).not.toBe(before);
+    expect(antigravityAuthHealth(JSON.stringify({ token: { access_token: "a" } })).reason).toBe("no refresh token");
+    expect(antigravityAuthHealth("{}").reason).toBe("malformed");
+  });
   test("google_accounts.json rides along only with live gemini creds", () => {
     write(".gemini/oauth_creds.json", JSON.stringify({ refresh_token: "r", expiry_date: 1 }));
     write(".gemini/google_accounts.json", "{}");
@@ -280,7 +314,7 @@ describe("collectAgentAuthBundle — a fake HOME", () => {
     fs.writeFileSync(path.join(dir, "grok-auth.json"), JSON.stringify({ "https://api.x.ai": { key: "k" } }));
     fs.symlinkSync(path.join(dir, "grok-auth.json"), path.join(home, ".grok", "auth.json"));
     fs.mkdirSync(path.join(home, ".gemini", "oauth_creds.json"), { recursive: true });
-    const { bundle, skipped } = collectAgentAuthBundle({ home, env: {}, now: NOW, userId: "u", deviceId: "d" });
+    const { bundle, skipped } = collectAgentAuthBundle({ home, env: {}, now: NOW, userId: "u", deviceId: "d", gone: EVERY });
     expect(bundle.files.map((f) => f.path)).toContain("~/.grok/auth.json");
     expect(bundle.absent).not.toContain("~/.gemini/oauth_creds.json");
     expect(skipped).toContainEqual({ id: "gemini", reason: "not a regular file" });
@@ -292,6 +326,15 @@ describe("collectAgentAuthBundle — a fake HOME", () => {
     expect(b.codexTrustPaths).toEqual(["/home/ubuntu/work/x"]);
     expect(collectAgentAuthBundle({ home, env: {}, now: NOW, userId: "u", deviceId: "d", withClaudeEnv: false }).bundle.claudeEnv).toBeUndefined();
   });
+});
+
+test("skippedLoginAdvice: no new Codex sign-in for a login that only ran out", () => {
+  const expired = skippedLoginAdvice({ id: "codex", reason: "access token expired" });
+  expect(expired).toContain("Codex renews it the next time it runs on this machine");
+  expect(expired).not.toContain("codex login");
+  expect(skippedLoginAdvice({ id: "codex", reason: "logged-out stub" })).toBe("run codex login on this machine");
+  expect(skippedLoginAdvice({ id: "gh", reason: "access token expired" })).toBe("run gh login on this machine");
+  expect(skippedLoginAdvice({ id: "pi", reason: "cannot be read" })).toBeNull();
 });
 
 describe("bundleHash and assertNoLaptopPaths", () => {
@@ -357,8 +400,8 @@ describe("watch set", () => {
     expect(dirs).toContain("/Users/a/.pi/agent");
     expect(dirs).toContain("/Users/a/xdg/opencode");
     expect(dirs).toContain("/Users/a/.claude");
-    expect([...AGENT_AUTH_WATCH_FILES].sort()).toEqual(["auth.json", "google_accounts.json", "oauth_creds.json", "settings.json"]);
-    expect(AGENT_AUTH_SOURCES.map((s) => s.id)).toEqual(["codex", "grok", "gemini", "gemini-accounts", "opencode", "pi"]);
+    expect([...AGENT_AUTH_WATCH_FILES].sort()).toEqual(["antigravity-oauth-token-unified", "auth.json", "google_accounts.json", "oauth_creds.json", "settings.json"]);
+    expect(AGENT_AUTH_SOURCES.map((s) => s.id)).toEqual(["codex", "grok", "gemini", "gemini-accounts", "antigravity", "antigravity-session-1", "antigravity-session-2", "opencode", "pi"]);
   });
 });
 
@@ -407,6 +450,29 @@ describe("host login settings (#99)", () => {
     expect(() => hostLoginSetting(undefined, { off: "aws,awss" })).toThrow("unknown login awss");
     expect(HOST_LOGIN_NAMES).toEqual(expect.arrayContaining(["aws", "kube", "pgpass", "netrc", "git-credentials", "gh", "codex", "gcloud"]));
     expect(HOST_LOGIN_NAMES).not.toContain("aws-credentials");
+  });
+
+  test("an opt-in login is turned on by name alone, and no other option turns it on or loses it", () => {
+    const on = { off: ["aws"], also: ["antigravity"] };
+    expect(hostLoginSetting(undefined, { on: "antigravity" })).toEqual({ off: [], also: ["antigravity"] });
+    expect(hostLoginSetting({ off: ["aws"] }, { on: "antigravity" })).toEqual(on);
+    expect(hostLoginSetting({ only: ["gh"] }, { on: "antigravity" })).toEqual({ only: ["gh", "antigravity"] });
+    expect(hostLoginSetting({ off: ["aws"] }, { all: true })).toEqual({ off: [] });
+    expect(hostLoginSetting(on, { all: true })).toEqual({ off: [], also: ["antigravity"] });
+    expect(hostLoginSetting(on, { on: "aws" })).toEqual({ off: [], also: ["antigravity"] });
+    expect(hostLoginSetting(on, { off: "kube" })).toEqual({ off: ["kube"], also: ["antigravity"] });
+    expect(hostLoginSetting(on, { off: "aws,antigravity" })).toEqual({ off: ["aws"] });
+    expect(hostLoginSetting(on, { only: "gh" })).toEqual({ only: ["gh"] });
+    // Turned on and off again, a new host's narrow setting and an only list are what they were.
+    const aws = { profiles: ["p"], set_at: 1 };
+    for (const start of [{ off: ["aws", "kube", "pgpass", "netrc", "git-credentials"] }, { off: ["kube"], aws }, { only: ["gh"] }, { only: [] }]) {
+      const turnedOn = hostLoginSetting(start, { on: "antigravity" });
+      expect(turnedOn).not.toEqual(start);
+      expect(hostLoginSetting(turnedOn, { off: "antigravity" })).toEqual(start);
+      expect(hostLoginSetting(start, { off: "antigravity" })).toBe(start);
+    }
+    expect(hostLoginSetting(undefined, { off: "antigravity" })).toBeUndefined();
+    expect(describeHostLogins(on)).toBe("all but aws, plus antigravity");
   });
 
   test("describeHostLogins: the ls line", () => {

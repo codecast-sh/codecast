@@ -1,0 +1,26 @@
+{
+  "name": "settle done-pin-over-questions-still-open",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:done-pin-over-questions-still-open"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:done-pin-over-questions-still-open",
+    "title": "settle done-pin-over-questions-still-open"
+  },
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/done-pin-over-questions-still-open.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "c4e90a17-6b2d-4f83-a1c5-7e3f9d20b648",
+  "createdAt": "2026-12-31T04:00:00.000Z"
+}

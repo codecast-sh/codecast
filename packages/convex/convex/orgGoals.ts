@@ -19,6 +19,7 @@ import { capacity } from "@codecast/shared/contracts/orgCapacity";
 import { utcDay } from "./lib/orgCaps";
 import { threadStateHeadline } from "@codecast/shared/contracts";
 import { canAccessConversation, canAccessPlan, canAccessTask } from "./lib/access";
+import { NOBODY, openRoleDoc } from "./lib/roleDocs";
 import { findPlanByRef, findTaskByRef } from "./taskEvidence";
 import type { WorkState } from "./inboxFilters";
 
@@ -224,7 +225,7 @@ export async function sweepGoalStalls(ctx: Ctx, now: number): Promise<{ roles: n
     const ids = await rolePeopleIdsOf(ctx, row);
     if (!ids.length) continue;
     checked++;
-    const brief = row.brief_doc_id ? await ctx.db.get(row.brief_doc_id) : null;
+    const brief = await openRoleDoc(ctx, row, "brief", NOBODY);
     const role = await stampGoalsSeen(ctx, row, brief?.content ?? "", now, ids);
     const anchor = await ctx.db.get(role.anchor_id);
     const people = await computeReportingPeople(ctx, role.host_user_id, role, brief ? { content: brief.content ?? "" } : null, null, now, now, ids);

@@ -28,15 +28,12 @@ export function embeddingWorstCase(text: string): number {
 export async function embedText(gate: VendorGate, text: string, opts: { timeout_ms?: number } = {}): Promise<Embedded | null> {
   const input = text.trim().slice(0, MAX_CHARS);
   if (!input) return null;
-  const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), opts.timeout_ms ?? 15_000);
   try {
     const res = await openaiFetch(gate, "/v1/embeddings", {
       method: "POST",
-      signal: abort.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: EMBEDDING_MODEL, input }),
-    });
+    }, { timeout_ms: opts.timeout_ms ?? 15_000 });
     if (!res) return null;
     if (!res.ok) {
       console.error("Embedding API error:", res.status, (await res.text()).slice(0, 300));
@@ -50,7 +47,5 @@ export async function embedText(gate: VendorGate, text: string, opts: { timeout_
   } catch (error) {
     console.error("Embedding failed:", error);
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }

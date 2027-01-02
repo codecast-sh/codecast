@@ -3,6 +3,8 @@
 import { railRowPlacement, useInboxStore } from '@codecast/web/store/inboxStore';
 import { sessionStatusOf, type ActivityKind } from '@codecast/web/lib/sessionStatus';
 import { pendingDecisionConvIds } from '@codecast/web/lib/decisionQueue';
+import { useI18n } from '@codecast/web/hooks/useI18n';
+import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { SessionStatusMark } from '@/components/marks';
 import type { RowPlacementProps, SessionData } from '@/components/SessionItem';
 
@@ -30,4 +32,18 @@ function askingConvIds(s: ReturnType<typeof useInboxStore.getState>): Set<string
   const ids = pendingDecisionConvIds(decisions as never, me);
   askingCache.set(decisions, { me, ids });
   return ids;
+}
+
+/** A temporary session's clock on its list row: drawn only while it is active (an expired one is hidden from the lists). */
+export function TemporaryRowMark({ id, color }: { id: string; color: string }) {
+  const { t } = useI18n();
+  const active = useInboxStore((s) => s.temporarySessions?.[id]?.phase === 'active');
+  return active ? <FontAwesome name="clock-o" size={10} color={color} accessibilityLabel={t('Temporary')} /> : null;
+}
+
+/** The mark of a session that runs without memory on its list row (the row's own `no_memory`, set at birth and never off). */
+export function NoMemoryRowMark({ id, color }: { id: string; color: string }) {
+  const { t } = useI18n();
+  const on = useInboxStore((s) => (s.sessions[id] as { no_memory?: boolean } | undefined)?.no_memory === true);
+  return on ? <FontAwesome name="eye-slash" size={10} color={color} accessibilityLabel={t('No memory')} /> : null;
 }

@@ -10,6 +10,7 @@
 
 import * as fs from "fs";
 import * as path from "path";
+import { kept } from "./browseHttp.js";
 import { gitInfoOf } from "./checkoutOf.js";
 
 const MAX_DEPTH = 4;
@@ -113,11 +114,12 @@ function nameMatches(name: string, q: string): boolean {
  *  name, then names that start with it (the folder being typed toward), then
  *  repositories, then the shallower path, the order the picker's listing of
  *  one folder uses. A query holding a slash is a path, which the listing route
- *  answers. */
-export async function findDirs(query: string, home: string): Promise<FoundDir[]> {
+ *  answers. `keep` leaves out the folders it answers no for. */
+export async function findDirs(query: string, home: string, keep?: (folder: string) => Promise<boolean>): Promise<FoundDir[]> {
   const q = query.trim().toLowerCase();
   if (!q || q.includes("/")) return [];
-  const hits = (await cachedWalk(home)).filter((p) => nameMatches(path.basename(p).toLowerCase(), q)).slice(0, 200);
+  const matches = (await cachedWalk(home)).filter((p) => nameMatches(path.basename(p).toLowerCase(), q));
+  const hits = (await kept(matches, (p) => p, keep)).slice(0, 200);
   const found: FoundDir[] = await Promise.all(hits.map(async (p) => ({ name: path.basename(p), path: p, ...(await gitInfoOf(p)) })));
   const rank = (d: FoundDir) => {
     const n = d.name.toLowerCase();

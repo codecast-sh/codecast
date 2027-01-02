@@ -21,3 +21,14 @@ test("a person's message its machine has not taken is the row's line, and its on
 for (const [why, extra] of notTheMachine(NOW)) test(`the message is not called undelivered when ${why}`, () => {
   expect(rowAsk(waiting(extra), true).undelivered).toBeNull();
 });
+
+test("a finished subagent inside its parent's process shows no fault, though its row stores one", () => {
+  const quiet = { has_pending: false, pending_since: null, person_waiting_since: null, last_role_is_user: true, agent_status: null, last_heartbeat: null };
+  expect(statusLabel(waiting({ ...quiet, session_id: 'agent-ab12', runs_in_parent: true }))).toBeNull();
+  expect(statusLabel(waiting({ ...quiet, session_id: '0b6e2c1a-uuid', runs_in_parent: false }))).toBe('unresponsive');
+});
+
+test('a working row read long after its last sync shows no fault the server did not store', () => {
+  const synced = NOW - 12 * 60_000;
+  expect(statusLabel(waiting({ has_pending: false, pending_since: null, person_waiting_since: null, last_role_is_user: true, agent_status: 'working', last_heartbeat: synced, daemon_alive_until: synced + 90_000, updated_at: synced, is_unresponsive: false }))).toBeNull();
+});

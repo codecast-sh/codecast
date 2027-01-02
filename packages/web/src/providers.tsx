@@ -16,13 +16,14 @@ import { ShortcutProvider, setKeyBindings, isMac } from "@/shortcuts";
 import { shortcutCatalog } from "@/shortcuts/registry";
 import { identifyTraits } from "@codecast/shared/analytics";
 import { desktopMenuKeys } from "@codecast/shared/contracts/keyBindings";
-import { dispatchRefusalReason } from "@/lib/dispatchBinding";
+import { describeDispatchFailure } from "@/lib/dispatchFailureText";
 import { bridge } from "@/lib/desktop";
 import { TipProvider } from "@/tips/TipProvider";
 import { useMountEffect } from "@/hooks/useMountEffect";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { identifyUser, keepReplay, resetUser } from "@/lib/analytics";
 import { CodecastAuthRoot } from "@/lib/authRoot";
+import { EndedSignIn } from "@/components/EndedSignIn";
 import { CONVEX_URL } from "@/lib/localAuth";
 import { DOCS_SHOTS, docsShotsConvex } from "@/lib/docsShots/flag";
 import { AgentTabOverride } from "@/lib/agentTabGuard";
@@ -69,20 +70,6 @@ function GestureBridge() {
     };
   });
   return null;
-}
-
-// "Set session model didn't go through — not authorized". The command name
-// rides convCommand's args; the reason is the last server refusal in the
-// (possibly nested) error message, minus stack-frame and client-suffix noise.
-function describeDispatchFailure(f: { action: string; args: unknown; message: string }): string {
-  const command = f.action === "convCommand" && Array.isArray(f.args) ? String(f.args[1]) : f.action;
-  const label = command
-    .replace(/([A-Z])/g, " $1")
-    .toLowerCase()
-    .trim()
-    .replace(/^./, (c) => c.toUpperCase());
-  const friendly = dispatchRefusalReason(f.message);
-  return `${label} didn't go through — ${friendly}`;
 }
 
 // Turns a permanent dispatch rejection (recorded by useEnsureDispatch) into a
@@ -176,6 +163,7 @@ export function Providers({ children }: { children: ReactNode }) {
         <LocaleSync />
         <GestureBridge />
         <AnalyticsIdentify />
+        <EndedSignIn />
         <DispatchFailureToast />
         <Toaster position="bottom-right" />
         </TipProvider>

@@ -7,6 +7,9 @@ import { internal } from "./_generated/api";
 import { postMessages, replyText } from "./lib/anthropic";
 import { callNotesRequest, callNotesSource, callNotesValidator, parseCallNotesReply, type CallSummaryKind } from "./lib/callNotes";
 
+/** The strong model writes up to 8,000 tokens of notes, which alone can take over two minutes. */
+const NOTES_MS = 4 * 60_000;
+
 /** A call's full notes (lib/callNotes): a stronger model over the whole
  *  transcript once the call has ended and its summary is written. A call too
  *  short to need more than its summary is "skipped". */
@@ -22,7 +25,7 @@ export const generateNotes = internalAction({
       return;
     }
     try {
-      const response = await postMessages(callNotesRequest(source, t), { gate: { ctx, scope: { workspace: `team:${t.team_id}` } } });
+      const response = await postMessages(callNotesRequest(source, t), { timeout_ms: NOTES_MS, gate: { ctx, scope: { workspace: `team:${t.team_id}` } } });
       if (!response) throw new Error("ANTHROPIC_API_KEY not configured");
       if (!response.ok) throw new Error(`Anthropic ${response.status}: ${(await response.text()).slice(0, 300)}`);
       const data = await response.json();

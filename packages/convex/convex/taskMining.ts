@@ -6,12 +6,13 @@ import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { Id, Doc } from "./_generated/dataModel";
 import { attachCommentSessionInfo } from "./lib/commentSessionInfo";
-import { canAccessConversation, canAccessDoc, canAccessPlan, canAccessTask } from "./lib/access";
+import { canAccessConversation, canAccessDoc, canAccessPlan, canAccessTask, linkReaderFor } from "./lib/access";
 import { inboxVisibilityFields } from "./inboxProjection";
 import { liveConversationIdSet } from "./lib/liveSessions";
 import { docRelatesToTask } from "@codecast/shared/tasks";
 import { graphNeighbors } from "./lib/taskGraph";
 import { TASKS_PER_CONVERSATION_LIMIT } from "./tasks";
+import { shownRound } from "./lib/planReview";
 
 function normalizeTitle(title: string): string[] {
   return title
@@ -97,9 +98,11 @@ export const webGetDocDetail = query({
     // effective team instead.
     if (!(await canAccessDoc(ctx, userId, doc))) return null;
 
+    // Reading the doc opens none of the sessions and tasks around it: each is shown only to a reader of its own.
+    const links = linkReaderFor(ctx, userId);
     let conversation = null;
     if (doc.conversation_id) {
-      const conv = await ctx.db.get(doc.conversation_id);
+      const conv = await links.row("conversations", doc.conversation_id);
       if (conv) {
         conversation = {
           _id: conv._id,
@@ -124,7 +127,7 @@ export const webGetDocDetail = query({
         .withIndex("by_created_from_conversation", (q) =>
           q.eq("created_from_conversation", doc.conversation_id))
         .take(TASKS_PER_CONVERSATION_LIMIT);
-      relatedTasks = filed.filter((t) => t.user_id === doc.user_id && docRelatesToTask(doc, t));
+      relatedTasks = await links.only("tasks", filed.filter((t) => t.user_id === doc.user_id && docRelatesToTask(doc, t)));
     }
 
     // Find other sessions that reference the same themes, scoped to the doc's
@@ -139,12 +142,13 @@ export const webGetDocDetail = query({
         .order("desc")
         .take(100);
 
-      relatedSessions = insights
-        .filter(i =>
-          i.conversation_id !== doc.conversation_id &&
-          i.themes.some((t: string) => doc.labels?.includes(t))
-        )
-        .slice(0, 5)
+      const near = [];
+      for (const i of insights) {
+        if (near.length === 5) break;
+        if (i.conversation_id === doc.conversation_id || !i.themes.some((t: string) => doc.labels?.includes(t))) continue;
+        if (await links.row("conversations", i.conversation_id)) near.push(i);
+      }
+      relatedSessions = near
         .map(i => ({
           _id: i._id,
           conversation_id: i.conversation_id,
@@ -169,6 +173,10 @@ export const webGetDocDetail = query({
       related_sessions: relatedSessions,
     };
 
+    // A plan document under review draws the round the agent waits on, as the plan page does (lib/planReview shownRound).
+    const shown = doc.plan_id ? await shownRound(ctx, userId, doc.plan_id, doc) : null;
+    if (shown) result.content = shown.text;
+
     // Extract plan title from content
     if (doc.source === "plan_mode" && doc.content) {
       const titleMatch = doc.content.match(/^#\s+(.+)/m);
@@ -183,7 +191,7 @@ export const webGetDocDetail = query({
     if (convIds.length > 0) {
       const convs = [];
       for (const cid of convIds) {
-        const conv = await ctx.db.get(cid);
+        const conv = await links.row("conversations", cid);
         if (conv) {
           const entry: any = {
             _id: conv._id,
@@ -238,6 +246,23 @@ async function directSubtasks(ctx: any, userId: Id<"users">, taskId: Id<"tasks">
   for (const r of rows) if (await canAccessTask(ctx, userId, r)) out.push(r);
   return out.sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0));
 }
+
+/**
+ * The fields a synced task's tracker has that a task does not (shared/contracts/trackerFields, issue-sync.md S14),
+ * for the task page. Read through the task's own access rule, so whoever cannot open the task gets nothing at all,
+ * not an empty row. A task with no row (not synced, or not read since the fields existed) answers with no fields.
+ */
+export const webTrackerFields = query({
+  args: { task_id: v.id("tasks") },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+    const task = await ctx.db.get(args.task_id);
+    if (!task || !(await canAccessTask(ctx, userId, task))) return null;
+    const row = await ctx.db.query("task_tracker_fields").withIndex("by_task_id", (q) => q.eq("task_id", task._id)).first();
+    return { _id: String(task._id), fields: row?.fields ?? [] };
+  },
+});
 
 export const webGetTaskDetail = query({
   args: {

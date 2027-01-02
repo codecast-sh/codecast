@@ -18,6 +18,7 @@ import {
 import { getProviderKeyPublicKey } from "./providerKeyCrypto.js";
 import { accountSourcePrefix, launchAccountPrefix } from "./ccAccounts.js";
 import { readPushableCredential } from "./remote/session-move.js";
+import { ACCOUNT_MARKS_FILE, reservationsByAccount, setReserved } from "./ccProfileFlags.js";
 import { installedPoolProfiles, runPoolPass, type PoolBackend, type PoolState } from "./ccPool.js";
 
 // The pool's daemon pass, holder and drawer on two sandboxed machines (one
@@ -119,6 +120,64 @@ describe("the shared account pool on two machines", () => {
     expect(await runPoolPass(s.drawer, cfg(drawerHome), NOW)).toEqual([]);
   });
 
+  it("a copy installed before the server said whose it is learns it on the next pass", async () => {
+    const s = server();
+    use(holderHome);
+    await runPoolPass(s.holder, cfg(holderHome), NOW);
+    use(drawerHome);
+    await runPoolPass(s.drawer, cfg(drawerHome), NOW);
+    expect(readProfileIndex().profiles["pool-claude4"].pool_own).toBeUndefined();
+    const state = (await s.drawer.state())!;
+    const told: PoolBackend = { ...s.drawer, state: async () => ({ ...state, copies: state.copies.map((c) => ({ ...c, own: true })) }) };
+    await runPoolPass(told, cfg(drawerHome), NOW);
+    expect(readProfileIndex().profiles["pool-claude4"].pool_own).toBe(true);
+  });
+
+  /** One pass on the drawer with the copy's token stored `age` ms after the first one. */
+  const renewed = async (s: ReturnType<typeof server>, age: number) => {
+    const state = (await s.drawer.state())!;
+    return runPoolPass({ ...s.drawer, state: async () => ({ ...state, copies: state.copies.map((c) => ({ ...c, token_stored_at: c.token_stored_at + age })) }) }, cfg(drawerHome), NOW);
+  };
+
+  it("a machine set up with another's marks holds that account reserved from its first copy", async () => {
+    const s = server();
+    use(holderHome);
+    setReserved(["claude4"], "reviews");
+    await runPoolPass(s.holder, cfg(holderHome), NOW);
+    const marks = reservationsByAccount();
+    expect(marks).toEqual({ "claude4@x.com": "reviews" });
+    use(drawerHome);
+    fs.writeFileSync(path.join(cfg(drawerHome), ACCOUNT_MARKS_FILE), JSON.stringify(marks));
+    await runPoolPass(s.drawer, cfg(drawerHome), NOW);
+    expect(readProfileIndex().profiles["pool-claude4"].reserved_for).toBe("reviews");
+    // Given back by hand, it stays given back when its token is renewed.
+    setReserved(["pool-claude4"], null);
+    expect(await renewed(s, 60_000)).toEqual(["refreshed pool-claude4 (claude4@x.com, from Dev)"]);
+    expect(readProfileIndex().profiles["pool-claude4"].reserved_for).toBeUndefined();
+  });
+
+  it("a copy reserved by hand stays reserved when its token is renewed", async () => {
+    const s = server();
+    use(holderHome);
+    await runPoolPass(s.holder, cfg(holderHome), NOW);
+    use(drawerHome);
+    await runPoolPass(s.drawer, cfg(drawerHome), NOW);
+    expect(readProfileIndex().profiles["pool-claude4"].reserved_for).toBeUndefined();
+    setReserved(["pool-claude4"], "Ashot's two Macs");
+    expect(await renewed(s, 60_000)).toEqual(["refreshed pool-claude4 (claude4@x.com, from Dev)"]);
+    expect(readProfileIndex().profiles["pool-claude4"].reserved_for).toBe("Ashot's two Macs");
+  });
+
+  it("marks that cannot be read keep the account off the machine", async () => {
+    const s = server();
+    use(holderHome);
+    await runPoolPass(s.holder, cfg(holderHome), NOW);
+    use(drawerHome);
+    fs.writeFileSync(path.join(cfg(drawerHome), ACCOUNT_MARKS_FILE), "{");
+    await expect(runPoolPass(s.drawer, cfg(drawerHome), NOW)).rejects.toThrow();
+    expect(readProfileIndex().profiles["pool-claude4"]).toBeUndefined();
+  });
+
   it("a pool copy carries sessions only through the fleet store, and never reaches this machine's hosts", async () => {
     const s = server();
     use(holderHome);
@@ -167,6 +226,43 @@ describe("the shared account pool on two machines", () => {
     const lines = await runPoolPass(s.drawer, cfg(drawerHome), NOW);
     expect(lines[0]).toContain('moved the fleet store on "jason"');
     expect(readFleetState()?.profile).toBe("jason");
+  });
+
+  it.each([
+    ["leaves the fleet on the same account", {}, "zfour"],
+    ["moves the fleet elsewhere when that own profile is kept for one job", { reserved_for: "reviews" }, "jason"],
+  ])("a copy dropped because the machine has its own token again %s", async (_what, extra, lands) => {
+    const s = server();
+    use(holderHome);
+    await runPoolPass(s.holder, cfg(holderHome), NOW);
+    use(drawerHome);
+    await runPoolPass(s.drawer, cfg(drawerHome), NOW);
+    await putFleetOn("pool-claude4", NOW);
+    const file = path.join(cfg(drawerHome), "cc-accounts.json");
+    const index = JSON.parse(fs.readFileSync(file, "utf-8"));
+    index.profiles.zfour = { email: "Claude4@x.com", uuid: "u4", saved_at: 1, ...extra };
+    fs.writeFileSync(file, JSON.stringify(index));
+    invalidateAccountsCache();
+    writeAccountToken("jason", "sk-ant-oat01-" + "j".repeat(90));
+    writeAccountToken("zfour", TOKEN);
+    s.unshare();
+    const lines = await runPoolPass(s.drawer, cfg(drawerHome), NOW);
+    expect(lines[0]).toContain(`moved the fleet store on "${lands}"`);
+    expect(readFleetState()?.profile).toBe(lands);
+  });
+
+  it("taking an owner's copy back from a signed-out Mac empties the store rather than using a colleague's", async () => {
+    const s = server();
+    use(holderHome);
+    await runPoolPass(s.holder, cfg(holderHome), NOW);
+    use(drawerHome);
+    const [copy] = (await s.drawer.state())!.copies;
+    const colleague = { ...copy, share_id: "s9", email: "colleague@x.com", name: "pool-colleague", own: false };
+    const pass = (copies: PoolState["copies"]) => runPoolPass({ ...s.drawer, state: async () => ({ seal: [], copies }) }, cfg(drawerHome), NOW);
+    await pass([{ ...copy, own: true }, colleague]);
+    await putFleetOn("pool-claude4", NOW);
+    expect((await pass([colleague]))[0]).toContain("emptied the fleet store");
+    expect(readFleetState()).toBeNull();
   });
 
   it("taking it back does not log sessions out when the machine's own account is only at its limit", async () => {

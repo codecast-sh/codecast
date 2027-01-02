@@ -48,11 +48,11 @@ describe("account recovery leaves a Codex profile session's park alone", () => {
     expect(f.tables.conversations[0].pending_api_error).toBe(true);
   });
 
-  test("a sign-in park gets no restart or switch command, profile or not: Codex sign-in is not a recoverable kind", async () => {
-    // blockedKindsForAgent("codex") leaves auth out, so such a park never reaches the auth path (authParks).
-    for (const park of [{ pending_api_error_kind: "auth" }, { pending_api_error_kind: "auth", codex_profile: "work" }]) {
+  test("a sign-in park gets no restart, switch or reset credit, profile or not", async () => {
+    // The machine's own login waits for its account to answer (codexLoginServes); a profile's is not the machine's.
+    for (const [park, acted] of [[{ pending_api_error_kind: "auth" }, "exhausted"], [{ pending_api_error_kind: "auth", codex_profile: "work" }, "nothing_blocked"]] as const) {
       const f = fixture(park);
-      expect(await f.run(autoSwitchCheck)).toMatchObject({ acted: "nothing_blocked" });
+      expect(await f.run(autoSwitchCheck)).toMatchObject({ acted });
       expect(f.tables.daemon_commands).toHaveLength(0);
     }
   });

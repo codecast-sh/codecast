@@ -89,12 +89,29 @@ describe("a parked place", () => {
     expect(tokens(r)).toEqual(["t1"]);
   });
 
-  test("only the holder parks: a waiter's park, a stranger's, or a park after another took the lease changes nothing", async () => {
+  test("a waiter found red ahead of its turn parks where it stands: the next is granted past it, and it comes back to its place", async () => {
+    const r = runs(4);
+    await r.take(0, NOW);
+    for (const i of [1, 2]) await r.take(i, NOW + i * 1000);
+    expect(await park(r, 1, NOW + MIN)).toEqual({ parked: true, until: NOW + MIN + PARK_MS });
+    expect(await park(r, 1, NOW + 2 * MIN)).toEqual({ parked: true, until: NOW + MIN + PARK_MS });
+    expect(r.tables.repo_leases[0]).toMatchObject({ token: "t0" });
+    await release(r, 0, NOW + 3 * MIN);
+    expect(await r.take(2, NOW + 3 * MIN + 1000)).toMatchObject({ held: true });
+    // Fixed an hour later, it stands before a run that came after it.
+    await r.take(2, NOW + HOUR);
+    await r.take(3, NOW + HOUR);
+    await r.take(1, NOW + HOUR + 1000);
+    expect(tokens(r)).toEqual(["t1", "t3"]);
+    expect(line(r)[0]).toMatchObject({ since: NOW + 1000 });
+    expect(line(r)[0].parked_until).toBeUndefined();
+  });
+
+  test("a stranger's park, or a holder's after another took the lease, changes nothing", async () => {
     const r = runs(3);
     await r.take(0, NOW);
     await r.take(1, NOW + 1000);
     const before = JSON.parse(JSON.stringify(r.tables.repo_leases));
-    expect(await park(r, 1, NOW + 2000)).toEqual({ parked: false });
     expect(await park(r, 2, NOW + 2000, "nobody-asked-with-this")).toEqual({ parked: false });
     expect(r.tables.repo_leases).toEqual(before);
     // Run 0 slept past its lease and run 1 took it: run 0's park is no holder's.

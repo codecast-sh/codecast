@@ -72,7 +72,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
 // mount that finds a token refreshes it.
 function socket() {
   return {
-    address: CONVEX_URL, options: {}, verbose: false, action: async () => null, clearAuth: () => {},
+    address: CONVEX_URL, options: {}, verbose: false, action: async () => null, mutation: async () => null, clearAuth: () => {},
     setAuth: (fetcher: (a: { forceRefreshToken: boolean }) => Promise<unknown>, onChange: (ok: boolean) => void) => {
       onChange(true);
       setTimeout(() => void fetcher({ forceRefreshToken: true }).catch(() => {}), 0);

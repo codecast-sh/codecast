@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
@@ -15,7 +16,9 @@ import {
   type ChromeInstance,
 } from "./chrome.js";
 import { isPortFree } from "./ports.js";
+import { freePorts } from "./ports.testkit.js";
 import { loadScaledMs } from "../test-helpers/machineLoad.js";
+import { pollUntil } from "../test-helpers/pollUntil.js";
 
 const CHROME_PATH = findChromeBinary();
 const HAVE_CHROME = CHROME_PATH !== null;
@@ -357,6 +360,31 @@ describe("stopChrome exit confirmation", () => {
 // Launch / stop — gated on having Chrome installed
 // ---------------------------------------------------------------------------
 
+// It once asked whether the port was free by binding it, and a Chrome that wanted its port in that moment died.
+test("launchChrome never holds the port it waits for Chrome to open", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-chrome-wait-"));
+  const fake = path.join(dir, "fake-chrome");
+  fs.writeFileSync(fake, `#!${process.execPath}
+const port = Number(process.argv.find((a) => a.startsWith("--remote-debugging-port="))!.split("=")[1]);
+setTimeout(() => Bun.listen({ hostname: "127.0.0.1", port, socket: { data() {} } }), 500);
+setInterval(() => {}, 1 << 30);
+`, { mode: 0o755 });
+  const port = await freePorts(1);
+  const bind = spyOn(net, "createServer");
+  let pid = 0;
+  try {
+    const inst = await launchChrome({ cdpPort: port, userDataDir: path.join(dir, "profile"), binaryPath: fake });
+    pid = inst.pid;
+    expect(inst.cdpPort).toBe(port);
+    expect(isPidAlive(pid)).toBe(true);
+    expect(bind).not.toHaveBeenCalled();
+  } finally {
+    bind.mockRestore();
+    if (pid) process.kill(pid, "SIGKILL");
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}, 20_000);
+
 describe.if(!HAVE_CHROME)("launchChrome without Chrome installed", () => {
   test("throws ChromeNotFoundError", async () => {
     const oldEnv = process.env.CODECAST_CHROMIUM;
@@ -375,7 +403,9 @@ describe.if(!HAVE_CHROME)("launchChrome without Chrome installed", () => {
 describe.if(HAVE_CHROME)("launchChrome — real Chrome", () => {
   test("spawns Chrome and exposes a listening CDP port", async () => {
     const port = await pickPort();
+    // The machine's first Chrome start: 6 to over 20 s on a CI runner, whose disk has read none of it yet.
     const inst = await launchChrome({
+      readyTimeoutSec: 60,
       cdpPort: port,
       userDataDir: path.join(tmpDir, "single"),
     });
@@ -393,7 +423,7 @@ describe.if(HAVE_CHROME)("launchChrome — real Chrome", () => {
     );
     expect(typeof (res as { Browser?: string }).Browser).toBe("string");
     expect((res as { Browser: string }).Browser).toMatch(/Chrome|Chromium/i);
-  }, loadScaledMs(20000));
+  }, loadScaledMs(75_000));
 
   test("two simultaneous instances get distinct ports and PIDs", async () => {
     const portA = await pickPort(39700);
@@ -437,8 +467,8 @@ describe.if(HAVE_CHROME)("launchChrome — real Chrome", () => {
     expect(isPidAlive(inst.pid)).toBe(true);
     await stopChrome(inst.pid, { timeoutMs });
     expect(isPidAlive(inst.pid)).toBe(false);
-    // CDP port released.
-    expect(await isPortFree(port)).toBe(true);
+    // The kernel closes a killed process's sockets a moment after its pid reads as gone.
+    await pollUntil(() => isPortFree(port), "the release of the CDP port");
   }, loadScaledMs(20000));
 
   test("launch errors with explicit bad binary path", async () => {

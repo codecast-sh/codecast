@@ -10,6 +10,7 @@ import { readHostDeviceId, readyHostHome, remoteRepoPath, waitForDeviceOnline } 
 import { convexClient } from "../remote/convexClient.js";
 import { SSHD_KEEPALIVE_SCRIPT } from "../cloud/reach.js";
 import { macDesktopScript, parseMacDesktop } from "./macLogin.js";
+import { HELD_CONFIG, startHostHold } from "./recordsHold.js";
 import { DAEMON_STOP_SIGKILL_MS } from "../shutdownBudget.js";
 
 /**
@@ -188,16 +189,23 @@ export async function provisionMacHost(host: RemoteHost, opts: { skipDaemon?: bo
   log("checking Mac and installing missing runtimes…");
   const base = run(host, macBaseScript(), 15 * 60_000);
   if (!base.includes("MAC-BASE-OK")) throw new Error(`Mac setup did not complete: ${base.slice(-600)}`);
+  // A held machine hands its hold on (recordsHold.ts), as provisionLinuxHost does.
+  const hold = startHostHold("darwin", (script) => run(host, script, 120_000));
   const { installMacCast } = await import("./updateMac.js");
   installMacCast(host, log);
+  hold?.beforeConfig();
   log("installing missing agent CLIs…");
   const agents = run(host, agentCliInstallScript(readInstalledClientVersions(), { upgradeCodex: true }), 15 * 60_000);
   if (!agents.includes("AGENT-CLIS-OK")) throw new Error(`Agent setup did not complete: ${agents.slice(-600)}`);
   log(parseAgentCliReport(agents));
   log("connecting Codecast and syncing agent configuration…");
-  await pushCodecastConfig(host);
+  await pushCodecastConfig(host, {}, hold ? HELD_CONFIG : {});
   const localGitRoot = cwdGitRoot();
   await readyHostHome(host, { onProgress: log, force: true, localGitRoot, repoPath: localGitRoot ? remoteRepoPath(host, localGitRoot) : undefined, gitIdentity: opts.gitIdentity });
+  if (hold) {
+    log("keeping every record there, as here: setting it and reading it back…");
+    hold.beforeDaemon();
+  }
   let daemon: MacDaemon | undefined;
   if (!opts.skipDaemon) {
     log(`starting the daemon in ${host.user}'s desktop session…`);

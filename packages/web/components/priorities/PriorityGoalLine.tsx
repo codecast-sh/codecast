@@ -1,4 +1,4 @@
-// A session-run priority's goal on the list (design doc pl-1202): one line
+// A priority's goal on the list (design doc pl-1202): one line
 // under its title, led by its own glyph (GoalGlyph), a flag, dashed with "No
 // goal yet" while none is written; cut with an ellipsis, opening the
 // priority's page, which holds the goal whole beside all its work. The line
@@ -11,10 +11,13 @@
 // session shows among the work while it needs you (lib/priorityList
 // workModel), and its title opens it. On its owner's row, hovering the line
 // shows Discuss with orchestrator over its end (an item's hover actions'
-// look): it opens the priority's own session with its composer started on the
-// goal (lib/composeLink `?compose=`), nothing sent.
+// look): it opens the priority's own session, a closed one too (writing in it
+// brings it back), with its composer started on the goal (lib/composeLink
+// `?compose=`), nothing sent. With none ever started it is Start orchestrator
+// instead, which opens a composer and starts nothing; with no goal either, that
+// is the whole line.
 import Link from "next/link";
-import { MessageSquare } from "lucide-react";
+import { MessageSquare, SquarePen } from "lucide-react";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import { Mark } from "../Mark";
 import { GoalGlyph } from "./GoalGlyph";
@@ -23,19 +26,33 @@ import { ICON, ITEM_ACTIONS } from "./hoverActions";
 import { useNowWhen } from "../../hooks/useCoarseNow";
 import { priorityHref, RANK_INK } from "../../lib/priorities";
 import { checkLabel } from "../../lib/priorityList";
+import { openOrchestratorStart } from "../../lib/openPrioritySession";
+import { useCanStartOrchestrator } from "../../hooks/useCanStartOrchestrator";
+import { useT } from "../../hooks/useI18n";
 import { cn } from "../../lib/utils";
 
 const LINE = "flex min-h-7 min-w-0 items-start gap-x-2 px-1.5 py-1 text-left text-ui leading-5 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:py-3";
 const GLYPH = "size-3.5 text-sol-text-dim";
+const ACT = "pointer-events-auto flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-meta text-sol-text-dim transition-colors hover:bg-sol-bg-highlight hover:text-sol-text";
 
 /** Where Discuss with orchestrator goes: the session, its composer started on the goal (or on agreeing one). */
 const discussHref = (sessionHref: string, goal: boolean) =>
   `${sessionHref}?compose=${encodeURIComponent(goal ? "About the goal: " : "Let's agree on a goal: ")}`;
 
-/** Its goal line; nothing for a priority no session runs. `session` is its own session's href, on its owner's row alone. */
-export function PriorityGoalLine({ row, session }: { row: Pick<PriorityRow, "short_id" | "session_run" | "done_when" | "goal_brief" | "status" | "check_at" | "progress">; session?: string }) {
-  if (!row.session_run) return null;
+/** Its goal line; nothing where there is no goal, no session and none to start. `session` is its own session's href, on its owner's row alone. */
+export function PriorityGoalLine({ row, session }: { row: Pick<PriorityRow, "short_id" | "mine" | "session_id" | "session_run" | "done_when" | "goal_brief" | "status" | "check_at" | "progress">; session?: string }) {
+  const t = useT();
+  const canStart = useCanStartOrchestrator(row);
   const goal = row.goal_brief?.trim() || row.done_when?.trim();
+  if (!goal && canStart) {
+    return (
+      <button type="button" data-act="start-orchestrator" onClick={() => openOrchestratorStart(row)} className={cn(LINE, "-mx-1.5 rounded-control text-sol-text-dim hover:bg-sol-bg-alt/60 hover:text-sol-text")}>
+        <span className="flex h-5 w-4 shrink-0 items-center justify-center"><SquarePen className={ICON} aria-hidden /></span>
+        {t("Start orchestrator")}
+      </button>
+    );
+  }
+  if (!goal && !row.session_run && !session) return null;
   const evaluating = row.status === "evaluating";
   return (
     // The hover shade is the wrapper's, as an item row's (Items ROW), so it holds while the pointer is on Discuss.
@@ -57,12 +74,19 @@ export function PriorityGoalLine({ row, session }: { row: Pick<PriorityRow, "sho
           )}
         </span>
       </Link>
-      {session && (
+      {(session || canStart) && (
         <span data-goal-actions className={ITEM_ACTIONS}>
-          <Link href={discussHref(session, !!goal)} data-act="discuss" className="pointer-events-auto flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-meta text-sol-text-dim transition-colors hover:bg-sol-bg-highlight hover:text-sol-text">
-            <MessageSquare className={ICON} aria-hidden />
-            Discuss with orchestrator
-          </Link>
+          {session ? (
+            <Link href={discussHref(session, !!goal)} data-act="discuss" className={ACT}>
+              <MessageSquare className={ICON} aria-hidden />
+              Discuss with orchestrator
+            </Link>
+          ) : (
+            <button type="button" data-act="start-orchestrator" onClick={() => openOrchestratorStart(row)} className={ACT}>
+              <SquarePen className={ICON} aria-hidden />
+              {t("Start orchestrator")}
+            </button>
+          )}
         </span>
       )}
     </div>

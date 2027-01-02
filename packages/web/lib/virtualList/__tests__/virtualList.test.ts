@@ -48,6 +48,26 @@ const row = (vkey: string | undefined, dataIndex: number) => ({
 });
 
 describe("attributeMeasurementsByKey", () => {
+  test("an unchanged visible row checks one key without indexing the transcript", () => {
+    let reads = 0;
+    const v = {
+      options: { count: 10000, getItemKey: (i: number) => { reads++; return `k${i}`; } },
+      indexFromElement: (_node: unknown) => -1,
+    };
+    attributeMeasurementsByKey(v);
+    expect(v.indexFromElement(row("k9999", 9999))).toBe(9999);
+    expect(reads).toBe(1);
+  });
+
+  test("a same-length reorder resolves stale indices by key", () => {
+    const { v, setKeys } = setup(["a", "b", "c"]);
+    attributeMeasurementsByKey(v);
+    expect(v.indexFromElement(row("a", 0) as any)).toBe(0);
+    setKeys(["c", "b", "a"]);
+    attributeMeasurementsByKey(v);
+    expect(v.indexFromElement(row("a", 0) as any)).toBe(2);
+  });
+
   test("a row whose data-index went stale in a prepend files its height under its own key", () => {
     const { v, setKeys } = setup(["a", "b", "c"]);
     setKeys(["z", "a", "b", "c"]); // render saw the prepend; the DOM still says a is index 0

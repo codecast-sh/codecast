@@ -72,6 +72,16 @@ describe("a landing commit, with no pull request", () => {
     expect(posts()).toBe(0);
   });
 
+  test("a run whose account is not in the repository's team moves no status there, by landing or by pull request", async () => {
+    landingGitHub(SQUASH);
+    const stranger = landingRun({ _id: "run_x", user_id: "u_x", team_id: "team_x", pr: { repository: REPO, number: 12, first_head_sha: SQUASH, head_sha: SQUASH, at: 1 } });
+    const w = world({ workflow_runs: [stranger], users: [...users, { _id: "u_x", name: "X" }], team_memberships: [{ _id: "mx", team_id: "team_x", user_id: "u_x" }] });
+    expect(await (evaluateLanding as any)._handler(actionCtx(w.db).ctx, { repository: REPO, run_id: "run_x" })).toEqual({ opted: true, open: false });
+    expect(gh.calls.some((c) => c.method === "POST")).toBe(false);
+    // On a pull request it stands behind nothing: the review it claims is not the change's.
+    expect(await (settle as any)._handler(w.ctx, { repository: REPO, pr_number: 12, head_sha: SQUASH, judged: [], key: "", whole_key: "w1", people })).toMatchObject({ state: "pending", description: "waiting for codecast's automatic review" });
+  });
+
   test("a Ship press ties to the first landing commit's judged diff, and still does on the commit carried onto a newer main", async () => {
     const press = { _id: "p1", repository: REPO, workflow_run_id: "run1", source: "ship_press", files: [JUDGED], user_id: "u_jason", created_at: 1 };
     const carried = landingRun({ pressed_approval_id: "p1", landing: { repository: REPO, first_sha: SQUASH, sha: CARRIED, at: 2 }, station_rebases: [{ from: SQUASH, to: CARRIED, at: 2, attempt: 1 }] });
@@ -146,7 +156,7 @@ describe("a landing commit, with no pull request", () => {
     expect(card.approval.pr_number).toBeUndefined();
     expect(card.context_md).toContain(`https://github.com/${REPO}/commit/${SQUASH}`);
     expect(w.run().landing.approval).toMatchObject({ card_id: card._id, card_key: "whole:w1:mechanism" });
-    await settleCardApproval(w.ctx as any, card, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u_ashot" as any }, 50);
+    await settleCardApproval(w.ctx as any, card, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "u_ashot" as any, signed_in: true }, 50);
     const approval = w.db._tables.change_approvals.find((a: any) => a.decision_id === card._id);
     expect(approval).toMatchObject({ workflow_run_id: "run1", judged_key: "whole:w1", head_sha: SQUASH, source: "card" });
     expect(approval.pr_number).toBeUndefined();
@@ -159,8 +169,8 @@ describe("a landing commit, with no pull request", () => {
     await (settle as any)._handler(w.ctx, args);
     const stamp: any = await approvalStampFor(w.ctx as any, "run1" as any);
     expect(stamp).toEqual({ approval: { repository: REPO, run_id: "run1", sha: SQUASH, judged_key: "k1", whole_key: "whole:w1", files: [JUDGED] } });
-    const own = { _id: "sd_own", workflow_run_id: "run1", options: [{ label: "Ship" }, { label: "Revise" }], conversation_id: "c_log", ...stamp };
-    await settleCardApproval(w.ctx as any, own as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "host" as any }, 60);
+    const own = { _id: "sd_own", user_id: "host", workflow_run_id: "run1", options: [{ label: "Ship" }, { label: "Revise" }], conversation_id: "c_log", ...stamp };
+    await settleCardApproval(w.ctx as any, own as any, { status: "answered", answer_index: 0 }, { kind: "user", user_id: "host" as any, signed_in: true }, 60);
     expect(w.db._tables.change_approvals.map((a: any) => [a.judged_key, a.workflow_run_id, a.head_sha, a.pr_number])).toEqual([["k1", "run1", SQUASH, undefined], ["whole:w1", "run1", SQUASH, undefined]]);
     // A carry moves the landing on: the stamp follows only once the new commit's status is worked out.
     w.run().landing = { ...w.run().landing, sha: CARRIED };
@@ -183,7 +193,7 @@ describe("a landing commit, with no pull request", () => {
     expect(await (settle as any)._handler(w.ctx, { ...run2, whole_key: "w2" })).toMatchObject({ state: "pending", description: "needs Ashot: the review called it a mechanism" });
     // A Revise on the new run's own card takes back the earlier run's yes too: an earlier yes never outlives a later no.
     const revise = { _id: "sd_own2", workflow_run_id: "run2", options: [{ label: "Ship" }, { label: "Revise" }], conversation_id: "c_log" };
-    await settleCardApproval(w.ctx as any, revise as any, { status: "answered", answer_index: 1 }, { kind: "user", user_id: "host" as any }, 70);
+    await settleCardApproval(w.ctx as any, revise as any, { status: "answered", answer_index: 1 }, { kind: "user", user_id: "host" as any, signed_in: true }, 70);
     expect(w.db._tables.change_approvals[0].revoked_at).toBe(70);
     expect(await (settle as any)._handler(w.ctx, run2)).toMatchObject({ state: "pending" });
   });
@@ -201,6 +211,13 @@ describe("a landing commit, with no pull request", () => {
     const w = world({ change_approvals: [{ _id: "p1", repository: REPO, source: "ship_press", files: [JUDGED], user_id: "u_jason", conversation_id: "c_log", created_at: 100 }] });
     expect(await claimPress(w.ctx as any, "run1" as any, "c_log" as any, 200)).toBe("p1");
     expect(w.db._tables.change_approvals[0]).toMatchObject({ workflow_run_id: "run1", task_id: "t1" });
+  });
+
+  test("a run of a change takes a press that names it, wherever it was pressed, and leaves one that names none", async () => {
+    const press = { repository: REPO, source: "ship_press", files: [JUDGED], user_id: "u_jason", created_at: 100 };
+    const w = world({ workflow_runs: [landingRun({ change_id: "chg_a" })], change_approvals: [{ ...press, _id: "p1", conversation_id: "c_log" }, { ...press, _id: "p2", conversation_id: "c_other", change_id: "chg_a" }] });
+    expect(await claimPress(w.ctx as any, "run1" as any, "c_log" as any, 200)).toBe("p2");
+    expect(w.db._tables.change_approvals[0].workflow_run_id).toBeUndefined();
   });
 
   test("a settle for a commit the run has since replaced changes nothing and says so", async () => {

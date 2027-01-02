@@ -10,8 +10,8 @@ const NOW = 1_800_000_000_000;
 const cold = (id: string) => ({ last_heartbeat: NOW - 60 * 60_000, n: id });
 const hot = (id: string, beat: number) => ({ last_heartbeat: NOW - beat, n: id });
 
-function liveness(rows: Record<string, any>) {
-  const s = splitRows(Object.entries(rows), NOW);
+function liveness(rows: Record<string, any>, have?: string[]) {
+  const s = splitRows(Object.entries(rows), NOW, undefined, undefined, have);
   return { split: true, ids: s.ids, hot: Object.fromEntries(s.hot), cold_hash: s.cold_hash, projection: null };
 }
 
@@ -47,5 +47,26 @@ describe("settleSplitPush", () => {
     const settled = await settleSplitPush(convex, q, {}, "liveness", third, () => false);
     expect(downloads.length).toBe(1);
     expect(settled).toEqual({ liveness: rows, projection: null });
+  });
+
+  it("asks for the one cold row that changed, and delivers the newer moment it read", async () => {
+    const q = makeFunctionReference<"query">("test:settleSplitPushChanged");
+    let rows: Record<string, any> = { a: cold("a"), b: cold("b"), live: hot("live", 5_000) };
+    const asked: any[] = [];
+    const convex = {
+      query: async (_q: any, args: any) => {
+        asked.push(args);
+        return args.split ? liveness(rows, args.have) : { liveness: { ...rows }, projection: null };
+      },
+    };
+    await settleSplitPush(convex as any, q, {}, "liveness", liveness(rows), () => false);
+    expect(asked.map((a) => !!a.split)).toEqual([false]);
+
+    rows = { ...rows, a: { ...cold("a"), n: "a2" } };
+    const push = liveness(rows);
+    rows = { ...rows, b: { ...cold("b"), n: "b2" } }; // moves on before the fetch reads
+    expect(await settleSplitPush(convex as any, q, {}, "liveness", push, () => false)).toEqual({ liveness: rows, projection: null });
+    expect(asked.map((a) => !!a.split)).toEqual([false, true]);
+    expect(Object.keys(liveness(rows, asked[1].have).hot).sort()).toEqual(["a", "b", "live"]);
   });
 });

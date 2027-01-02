@@ -590,7 +590,7 @@ describe("a worktree the run's own landing station squashed onto main", () => {
   }, 1_200_000);
 });
 
-type Row = { work_state: string; message_count: number; pin?: { status: string; state: string; at: number } };
+type Row = { blocked_on?: string; work_state: string; message_count: number; pin?: { status: string; state: string; at: number } };
 type Ctl = { row: (id: string) => Row; deliver: (id: string) => void; settle: (id: string, pin?: { status: string; state: string }, grow?: number) => void };
 
 /**
@@ -665,6 +665,23 @@ describe("writers answer for themselves", () => {
     // A freeze at the end of A's own turn would fail Check again and brief A a second time.
     expect(s.briefs(A)).toHaveLength(1);
     expect(git(root, "show", "codecast/change-ct-9:src/a.ts")).toBe("export const a = 'good';");
+  }, 1_200_000);
+
+  test.each([false, true])("a writer whose login fails has not answered, whatever it pinned before (delivery unread: %p)", async (noStatus) => {
+    const { root, edit } = checkoutWorld();
+    edit(B, "src/b.ts", "export const b = 'good';\n");
+    const s = scripted({
+      [A]: (ctl) => {
+        ctl.deliver(A);
+        ctl.row(A).blocked_on = "auth";
+        ctl.settle(A, { status: "working", state: "half way through something" });
+      },
+    }, { noStatus });
+    expect(await runOn(root, changeFlow(GOOD_CHECK))).toBe("failed");
+    // Taken for a fix, it would be briefed again at every round.
+    expect(s.briefs(A)).toHaveLength(1);
+    const failed = s.calls.find((c) => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed");
+    expect(String(failed?.body.fail_reason)).toContain("stopped on an auth error");
   }, 1_200_000);
 
   test("where the brief's delivery cannot be read, a writer's own turn ending without a pin since the brief is no answer", async () => {

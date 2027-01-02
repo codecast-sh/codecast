@@ -14,7 +14,7 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { DEFAULT_LINE_CARDS_CAP } from "@codecast/shared/contracts/orgCapacity";
 import { autonomyOn, lineStartsOn, trustForSwitch } from "@codecast/shared/contracts/roleAutonomy";
 import { useInboxStore } from "../../../store/inboxStore";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { useSyncOrgTreeFeeder } from "../../../hooks/useSyncOrgTree";
 import { rolesOnProject } from "../../../lib/line/lineStations";
 import { NO_PROJECT, NO_PROJECT_ADMISSION, type LineAdmission } from "../../../lib/lineFlow";
@@ -97,7 +97,7 @@ export function useLineAdmission(projectId: string | null): {
     if (!projectId || !tree || !workspace || orgWorkspaceOf(tree) !== workspace) return { role: null, known: false };
     return { role: lineRoleOf(tree.roles, projectId), known: true };
   }, [sig, projectId, workspace]); // eslint-disable-line react-hooks/exhaustive-deps
-  const { data: queue } = useQueryNoThrow(api.orgLine.queue, role ? { role_id: role._id } : "skip");
+  const { data: queue } = useStoredQuery(api.orgLine.queue, role ? { role_id: role._id } : "skip");
   const admission = useMemo<LineAdmission | undefined>(() => {
     if (projectId === NO_PROJECT) return NO_PROJECT_ADMISSION;
     if (!known) return undefined;

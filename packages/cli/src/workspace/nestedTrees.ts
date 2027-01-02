@@ -10,6 +10,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync } from "../proc.js";
+import { listWorktrees } from "./acquireLeftovers.js";
 import { NESTED_TREE_ROOTS } from "./destroyGuard.js";
 import { TRASH_PREFIX } from "./trash.js";
 
@@ -23,8 +24,7 @@ const firstLine = (err: unknown) => (err instanceof Error ? err.message : String
  */
 async function nestedTrees(tree: string, repoRoot: string): Promise<string[]> {
   const root = real(tree);
-  const { stdout } = await execFileAsync("git", ["-C", repoRoot, "worktree", "list", "--porcelain"], { encoding: "utf-8", maxBuffer: 16 * 1024 * 1024 });
-  const found = new Set(String(stdout).split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length))
+  const found = new Set((await listWorktrees(repoRoot)).split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length))
     .filter((p) => p.startsWith(`${root}/`) && !p.slice(root.length).includes(`/${TRASH_PREFIX}`) && fs.existsSync(p)));
   const look = (dir: string) => {
     for (const kept of NESTED_TREE_ROOTS) {

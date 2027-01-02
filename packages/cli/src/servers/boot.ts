@@ -173,9 +173,11 @@ export function createDaemonSync(opts: {
  * the cache: a session an agent switch or a fork just made belongs to its conversation's server (the default's
  * when the conversation is not pinned), so the calls that name only the session (counts, browser tabs, resource
  * reports) go there at once and not to the default until the next restart. Nothing on a single-server machine,
- * and nothing while the ledger cannot be read.
+ * and nothing while the ledger cannot be read. Every save of the cache also lets the proven links drop the entries
+ * whose session the cache now maps to another conversation (provenLinks.ts), on any machine.
  */
 export function pinCachedSessions(cache: Record<string, string>): void {
+  void import("../provenLinks.js").then((m) => m.dropMovedLinks(cache)).catch(() => {});
   const routed = router.current;
   if (routed && !routed.ledger.unreadable) routed.ledger.pinMissing(cache, DEFAULT_SERVER);
 }
@@ -418,8 +420,8 @@ export function collectorSources(config: () => Config | null, home?: string): Sh
     settings: async () => {
       const cfg = config();
       if (!cfg) return undefined;
-      const { machineSettingValues, normalizeSubagentCaps } = await import("@codecast/shared/contracts");
-      return { ...machineSettingValues(cfg as unknown as Record<string, unknown>), subagents_per_machine: normalizeSubagentCaps(cfg.subagents).per_machine };
+      const { reportedMachineValues, normalizeSubagentCaps } = await import("@codecast/shared/contracts");
+      return { ...reportedMachineValues(cfg as unknown as Record<string, unknown>), subagents_per_machine: normalizeSubagentCaps(cfg.subagents).per_machine };
     },
   };
 }

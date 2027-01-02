@@ -12,7 +12,7 @@
 // This module is the pure half: the signature check, the envelope, what a
 // trigger's mail narrowings admit, and the words a run is woken with.
 
-import { hmacSha256Hex, timingSafeEqualHex } from "./hmac";
+import { signedUnder } from "./hmac";
 
 export const WHISK_MAIL_EVENT = "mail.received";
 
@@ -33,19 +33,20 @@ export type WhiskMailEnvelope = {
   lane?: string;
 };
 
-/** Whether `signature` signs `body` at `timestamp` under `secret`, and the
- *  timestamp is recent. Fails closed on anything missing or malformed. */
+/** Whether `signature` signs `body` at `timestamp` under `secret` (or
+ *  `previous`, while the secret is being replaced), and the timestamp is recent. Fails closed on anything missing or malformed. */
 export async function verifyWhiskSignature(
   secret: string | null | undefined,
   timestamp: string | null | undefined,
   signature: string | null | undefined,
   body: string,
   nowMs: number,
+  previous?: string | null,
 ): Promise<boolean> {
   if (!secret || !timestamp || !signature || !/^\d{1,12}$/.test(timestamp)) return false;
   if (Math.abs(nowMs - Number(timestamp) * 1000) > WHISK_EVENT_SKEW_MS) return false;
   const presented = signature.trim().toLowerCase().replace(/^sha256=/, "");
-  return timingSafeEqualHex(presented, await hmacSha256Hex(secret, `${timestamp}.${body}`));
+  return signedUnder(`${timestamp}.${body}`, presented, secret, previous);
 }
 
 // Gmail ids are hex; Whisk ids are Convex ids. Anything else is refused, so

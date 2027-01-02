@@ -8,10 +8,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { readCompleteLines, cursorPassBoundary, readCodexSessionMetaHeadAsync } from '../transcriptWindow.js';
-import { readCodexModelBeforeOffset } from '../codexTranscriptModel.js';
+import { readCodexTurnBeforeOffset } from '../codexTranscriptModel.js';
+import { entryTimeBefore } from '../compactionCoverage.js';
 import { isCursorRoleHeaderLine, parseCursorTranscriptFile, parseMirrorTranscriptFile, parseTranscriptFor, parseCodexSessionFile, parseSessionFile, extractSlug, extractParentUuid, extractSidechain, extractCwd, extractSummaryTitle, extractTeamInfo, detectCliFlags, extractPiCwd, extractGrokCwd, isGrokInternalSession, extractMuseCwd } from '../parser.js';
 import { extractCodexCwd, extractCodexSessionMetadata, extractCodexForkRoot, isCompletedStandaloneCodexReview, isCompletedNativeCodexReviewChild } from '../codexSessionMeta.js';
-import { recoverImagesFromBackup, classifyOpencodeTranscriptTail, classifyPiTranscriptTail, classifyGrokTranscriptTail, classifyMuseTranscriptTail, classifyCursorTranscriptTail } from './ingestMetadata.js';
+import { recoverImagesFromBackup, classifyOpencodeTranscriptTail, classifyPiTranscriptTail, classifyGrokTranscriptTail, classifyMuseTranscriptTail, classifyCursorTranscriptTail, recordedFolders } from './ingestMetadata.js';
 import { classifyAntigravityTranscriptTail } from '../antigravityTranscript.js';
 import { antigravityDataDirFromTranscript } from '../antigravityPaths.js';
 import { INGEST_WINDOW_ROWS, INGEST_MAX_BYTES, hasClockFreeReceipts, isWindowedIngest, type IngestJob, type IngestIdentity, type IngestResult } from './ingestTypes.js';
@@ -202,6 +203,7 @@ export async function readIngestJob(job: IngestJob, checkpoint: () => void = () 
   const meta = result.metadata;
   const emissions = new WeakMap<ParsedMessage, TranscriptEmission>();
   let content = '';
+  let turnFolder: string | undefined; // Codex: that of the turn the window begins in
   if (job.client === 'cursorDb') {
     const {readCursorIngest} = await import('./ingestDatabase.js');
     Object.assign(result,await readCursorIngest(job.file,job.offset,(message,source)=>emissions.set(message,source)));
@@ -210,6 +212,7 @@ export async function readIngestJob(job: IngestJob, checkpoint: () => void = () 
     const snapshot = await readOpencodeIngest(job.file,job.sessionId);
     content = snapshot.content;
     meta.sessionExists = snapshot.sessionExists;
+    if (snapshot.sessionExists) meta.storeSource = snapshot.storeSource;
     if (content) {
       result.messages = parseTranscriptFor('opencode',content);
       meta.cwd = snapshot.cwd; meta.parentSessionId = snapshot.parentSessionId; meta.agentName = snapshot.agentName;
@@ -262,10 +265,17 @@ export async function readIngestJob(job: IngestJob, checkpoint: () => void = () 
         }
       }
       if (job.client === 'codex') {
-        const state = {model:job.modelKnown ? job.model : await readCodexModelBeforeOffset(job.file,job.offset,INGEST_MAX_BYTES)};
+        const turn = job.modelKnown ? { model: job.model } : await readCodexTurnBeforeOffset(job.file,job.offset,INGEST_MAX_BYTES);
+        turnFolder = turn?.cwd;
+        const state = {model:turn?.model};
         result.messages = parseCodexSessionFile(content,state); result.model = state.model;
       } else if (cursorJsonl) result.messages = parseCursorTranscriptFile(content,job.sessionId,job.identity.birthtimeMs);
-      else result.messages = parseTranscriptFor(job.client,content,["claude","gemini"].includes(job.client) ? (message, source) => emissions.set(message,source) : undefined);
+      else {
+        // A summary can open its window: the boundary it is filed at was read by the window before.
+        const preceding = job.client === 'claude' && isWindowedIngest(job) && content.includes('"isCompactSummary"')
+          ? await entryTimeBefore(job.file,job.offset,INGEST_MAX_BYTES) : undefined;
+        result.messages = parseTranscriptFor(job.client,content,["claude","gemini"].includes(job.client) ? (message, source) => emissions.set(message,source) : undefined,preceding);
+      }
     }
     if (cursorJsonl) {
       meta.turn = classifyCursorTranscriptTail(content);
@@ -301,11 +311,13 @@ export async function readIngestJob(job: IngestJob, checkpoint: () => void = () 
         if (Array.isArray(message.content)) for (const [blockIndex,block] of message.content.entries()) {
           if (block.type === 'tool_use' && ['ExitPlanMode','TaskCreate','TaskUpdate'].includes(block.name)) {
             const nativeIds = [job.sessionId,entry.uuid,block.id];
-            const native = nativeIds.every(id => typeof id === 'string' && id.length > 0 && id.length <= 256 && !/[\s\x00-\x1f]/.test(id));
+            const nativeId = (id: unknown) => typeof id === 'string' && id.length > 0 && id.length <= 256 && !/[\s\x00-\x1f]/.test(id);
+            const native = nativeIds.every(nativeId);
             const occurrence = createHash('sha256').update(JSON.stringify(native
               ? ['native',job.client,...nativeIds]
               : ['physical-fallback',job.client,job.sessionId,job.file,job.identity.dev,job.identity.ino,job.identity.birthtimeMs,entry.uuid ?? [job.offset,lineIndex],blockIndex,block.id ?? null])).digest('hex');
-            meta.planTools.push({name:block.name,input:block.input,occurrence});
+            const at = typeof entry.timestamp === 'string' || typeof entry.timestamp === 'number' ? new Date(entry.timestamp).getTime() : NaN;
+            meta.planTools.push({name:block.name,input:block.input,occurrence,...(nativeId(block.id) ? {toolUseId:block.id} : {}),...(Number.isFinite(at) && at > 0 ? {at} : {})});
           }
         }
       }
@@ -325,6 +337,8 @@ export async function readIngestJob(job: IngestJob, checkpoint: () => void = () 
       }
     }
     if (job.client === 'claude' || job.client === 'codex') {
+      // A window can begin inside a turn, whose folder is in a line before it.
+      meta.cwds = [...new Set([...(turnFolder ? [turnFolder] : []), ...recordedFolders(content)])];
       checkpoint();
       meta.summaryTitle = extractSummaryTitle(content);
       checkpoint();

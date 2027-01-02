@@ -1,3 +1,4 @@
+import { AGY_INSTALL_KEPT_SH } from "./agyUpdates.js";
 import { describe, expect, test } from "bun:test";
 import { buildAgyModelLabelMap, parseAgyModelEntries, parseAgyModels } from "./modelInventory.js";
 import { buildLaunchArgs, getPermissionFlags } from "./launchCommand.js";
@@ -105,7 +106,7 @@ describe("antigravity model inventory and launch flags", () => {
   test("cloud hosts install agy with Google's installer and probe the agy binary", () => {
     expect(INSTALLABLE_CLIENTS).toContain("agy");
     expect(clientInstallSnippet("agy", "1.5.14")).toBe(
-      "command -v agy >/dev/null 2>&1 || (curl -fsSL --connect-timeout 10 --max-time 300 https://antigravity.google/cli/install.sh | bash) >/dev/null 2>&1",
+      "command -v agy >/dev/null 2>&1 || " + AGY_INSTALL_KEPT_SH + " || (curl -fsSL --connect-timeout 10 --max-time 300 https://antigravity.google/cli/install.sh | bash) >/dev/null 2>&1",
     );
   });
 });

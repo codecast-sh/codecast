@@ -1,0 +1,26 @@
+{
+  "name": "priority-listener done-condition-with-no-session",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:done-condition-with-no-session"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "priority-listener:done-condition-with-no-session",
+    "title": "priority-listener done-condition-with-no-session"
+  },
+  "asOf": "2026-12-28T18:00:00.000Z",
+  "trigger": {
+    "type": "priority-listener"
+  },
+  "meta": {
+    "surface": "priority-listener",
+    "visibility": "public",
+    "snapshot": "fixtures/priority-listener/done-condition-with-no-session.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "440878cc-32ad-4085-831b-787e8147cae7",
+  "createdAt": "2026-12-29T21:39:09.428Z"
+}

@@ -2,13 +2,13 @@ import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { internal } from "../_generated/api";
 import { tend } from "./replayBackfill";
-import { REST_SETTLED_MS, REST_STALLED_HOLD_MS, SWEEP_ENDED_MS, SWEEP_MAX_AGE_MS, chainLive, markStalled, queueSweep, restSettled, settleWhole, sweep, sweepLane, sweepOn, sweepPage, sweepQueue, sweepTurn, sweepWants, tallyPage } from "./replayRest";
+import { REST_SETTLED_MS, SWEEP_ENDED_MS, SWEEP_MAX_AGE_MS, chainLive, markStalled, queueSweep, restSettled, settleWhole, sweep, sweepLane, sweepOn, sweepPage, sweepQueue, sweepTurn, sweepWants, tallyPage } from "./replayRest";
 import { REPLAY_REST_NO_MORE } from "@codecast/shared/contracts/replay";
 import schema from "../schema";
 import { makeFakeDb, schemaIndexes } from "../testDb";
 
 const h = (fn: any) => fn._handler;
-import { REST_STALL_MS } from "./vendorReplay";
+import { REST_STALLED_HOLD_MS, REST_STALL_MS } from "./vendorReplay";
 
 const now = 2_000_000_000;
 const cut = { provider: "posthog", imported_at: now - 60_000, captured_ms: 600_000, duration_ms: 3_600_000, import_rest: null };

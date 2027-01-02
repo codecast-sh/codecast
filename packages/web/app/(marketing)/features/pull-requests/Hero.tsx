@@ -108,7 +108,7 @@ function PrCard() {
           {AUTHOR}
           <span className="rounded border px-1.5 py-[1px] text-meta" style={{ borderColor: SOL.base2, backgroundColor: SOL.base3 }}>{HEAD} → {BASE}</span>
         </div>
-        {/* ShepherdControl: the bound session, what it is working toward, whether changes wake it */}
+        {/* ShepherdControl: the bound session, what it is working toward, and the menu of what wakes it */}
         <div className="mt-3 inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border py-1 pl-2.5 pr-1 text-meta" style={{ borderColor: SOL.base2, backgroundColor: "rgba(238,232,213,0.4)" }}>
           <span className="inline-flex items-center gap-1.5" style={{ color: SOL.base1 }}>
             <RadioIcon color={SOL.cyan} /> Shepherd
@@ -120,9 +120,9 @@ function PrCard() {
             <span className="prx-b" style={{ ...at(c.reviewPkt, c.approved), color: SOL.orange }}>has changes to make</span>
             <span className="prx-in" style={{ ...at(c.approved), color: SOL.green }}>ready to merge</span>
           </Swap>
-          <span className="inline-flex items-center gap-1.5 rounded-full px-2 py-[1px]" style={{ backgroundColor: "rgba(133,153,0,0.12)", color: SOL.green }}>
-            <span className="prx-live h-1.5 w-1.5 rounded-full" style={{ backgroundColor: SOL.green }} />
-            Wakes on what needs work
+          {/* The default says nothing: a quiet chevron that opens the menu (PRHeader's ShepherdWakesMenu). */}
+          <span aria-hidden className="inline-flex items-center px-1" style={{ color: SOL.base1 }}>
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6" /></svg>
           </span>
         </div>
       </div>
@@ -262,7 +262,7 @@ function SessionCard() {
       </div>
 
       <div className="flex-1 space-y-2.5 px-4 sm:px-5 py-4 text-meta leading-[1.55]" style={{ color: SOL.base02 }}>
-        <WakeBlock d={c.wake} title={`Shepherd PR #${PR_NUMBER}`}>
+        <WakeBlock d={c.wake} title={`Shepherd ${PR_TITLE}`}>
           <div>Woken because a check failed.</div>
           <div style={{ color: SOL.base00 }}>## Failing checks<br />- test (pull_request): failure</div>
         </WakeBlock>

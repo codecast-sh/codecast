@@ -80,6 +80,26 @@ export function workspaceChipName(
   return author ? `${author.split(" ")[0]}'s personal` : "Teammate's personal";
 }
 
+/** The workspaces the Filter menu lists: those holding sessions, biggest first,
+ *  then the viewer's other teams and Personal, so one they are in is never
+ *  missing for being empty. None while there is only one, unless it is in the
+ *  filter, so it can be seen and undone. */
+export function workspaceMenuKeys(
+  counts: ReadonlyArray<readonly [string, number]>,
+  teams: ReadonlyArray<{ _id?: unknown } | null | undefined> | null | undefined,
+  viewerId: string | null | undefined,
+  terms: ReadonlyArray<{ id: string }>,
+): string[] {
+  const filtered = terms.map((t) => t.id).filter((id) => workspaceRefOfChipKey(id));
+  const keys = new Set([
+    ...counts.map(([key]) => key),
+    ...(teams ?? []).flatMap((t) => (t?._id ? [`${WORKSPACE_CHIP_PREFIX}team:${t._id}`] : [])),
+    ...(viewerId ? [`${WORKSPACE_CHIP_PREFIX}user:${viewerId}`] : []),
+    ...filtered,
+  ]);
+  return keys.size > 1 || filtered.length > 0 ? [...keys] : [];
+}
+
 /** Whether a key's menu row and chip show a count. A Top N row shows none:
  *  what its filter keeps differs by view (a grouped card stays for a nested
  *  worker that matches, a flat list drops it), so no one number is true. */

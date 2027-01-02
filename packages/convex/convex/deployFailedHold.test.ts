@@ -1,8 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { autoDeployTargetsCore, publish } from "./deployTargets";
 import { onDeployStatus, recordDeployMarker, report } from "./deploys";
 import { UNTRIED_COOLOFF_MS } from "./deploySendHold";
-import { ME, NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha } from "./deployTargets.testkit";
+import { ME, NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha, takeNow } from "./deployTargets.testkit";
+
+beforeEach(takeNow);
 
 // A failed deploy holds its commit back from the automatic deploys only when it ran (deployTargets.ts deployRan). On
 // Dec 16 Union's dp-6075 failed in Send before its deploy.sh dispatched anything (the machine's daemon restarted to
@@ -83,10 +85,47 @@ describe("a failed deploy holds its commit only when it ran", () => {
     expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} failed on ${sha(2).slice(0, 7)}` }]);
   });
 
-  test("a Send whose command ran to a failing exit holds the commit, as the send step reports it", async () => {
-    const { ctx, first } = await failedAt("send");
+  // dp-10035, Dec 30: the signing Mac failed to build a commit that had passed CI, and seven commits waited for the next one.
+  test("a Send whose command failed is sent once more after the cool-off, and a second failure holds the commit", async () => {
+    const { t, ctx, first } = await failedAt("send", (d) => { d.trigger = "schedule"; d.started_by = { kind: "person", name: "Ana", user_id: ME }; });
     await (report as any)._handler(ctx, { api_token: TOKEN, deploy: first, status: "running", sent: true });
-    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} failed on ${sha(2).slice(0, 7)}` }]);
+    const d = t.deploys.find((x) => x.short_id === first);
+    expect(d.sent_at).toBeNumber();
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: expect.stringContaining(`${first} failed on ${sha(2).slice(0, 7)}; sent once more after `) }]);
+    await onDeployStatus(ctx, d._id);
+    expect(t.notifications.at(-1).message).toContain("Its machine may be at fault, so an automatic pass sends it once more within the hour, unless CI fails its commit first.");
+    d.finished_at = Date.now() - UNTRIED_COOLOFF_MS - 1_000;
+    const [{ deploy }] = await autoDeployTargetsCore(ctx);
+    const second = t.deploys.find((x) => x.short_id === deploy);
+    expect(second.sha).toBe(sha(2));
+    Object.assign(second, { status: "failed", sent_at: Date.now(), finished_at: Date.now() });
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${deploy} failed on ${sha(2).slice(0, 7)}` }]);
+    await onDeployStatus(ctx, second._id);
+    expect(t.notifications.at(-1).message).toContain("production gets nothing new until a newer commit passes CI");
+  });
+
+  test("a send that had not begun to publish goes again, and an earlier one that never ran was no try", async () => {
+    for (const send_phase of ["checkout", "preparing"]) {
+      const { t, ctx, first } = await failedAt("send", (d) => { Object.assign(d, { trigger: "schedule", send_phase, sent_at: Date.now(), finished_at: Date.now() - UNTRIED_COOLOFF_MS - 1_000 }); });
+      const d = t.deploys.find((x) => x.short_id === first);
+      t.deploys.push({ ...d, _id: "dp_busy", short_id: "dp-90", run_id: undefined, sent_at: undefined, send_phase: undefined, created_at: d.created_at - 60_000 });
+      expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", deploy: expect.any(String) }]);
+    }
+  });
+
+  test("a newer green commit goes at once, without waiting for the failed one's second try", async () => {
+    const { t, ctx } = await failedAt("send", (d) => { Object.assign(d, { trigger: "schedule", sent_at: Date.now() }); });
+    await pushMain(t, ctx, [{ n: 3, files: ["api/c.ts"] }], NOW);
+    passed(t, 3);
+    const [{ deploy }] = await autoDeployTargetsCore(ctx);
+    expect(t.deploys.find((x) => x.short_id === deploy).sha).toBe(sha(3));
+  });
+
+  test("a failed Send is not sent again by itself when a person asked for it, when it rolls back, or when it named a GitHub run", async () => {
+    for (const mark of [{ trigger: undefined }, { action: "rollback" }, { send_phase: "publishing" }, { url: "https://github.com/acme/app/actions/runs/123" }]) {
+      const { ctx, first } = await failedAt("send", (d) => { Object.assign(d, { trigger: "schedule", sent_at: Date.now() }, mark); });
+      expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} failed on ${sha(2).slice(0, 7)}` }]);
+    }
   });
 
   // dp-7978 and dp-7965, Dec 22: GitHub had no macOS runner for the CLI cut, so its one job was cancelled after 16
@@ -110,6 +149,17 @@ describe("a failed deploy holds its commit only when it ran", () => {
     const retry = { ...t.deploys.find((x) => x.short_id === first), _id: "dp_retry", short_id: "dp-99", run_id: undefined, created_at: Date.now() + 1_000 };
     t.deploys.push(retry);
     expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} failed on ${sha(2).slice(0, 7)}` }]);
+  });
+
+  test("a deploy its own path cancelled is not sent again by itself, and a newer green commit goes at once", async () => {
+    const { t, ctx, first } = await failedAt("live", (d) => { d.status = "running"; d.sent_at = Date.now(); });
+    await (report as any)._handler(ctx, { api_token: TOKEN, deploy: first, status: "cancelled", note: "Stopped at Gate: cancelled" });
+    expect(t.deploys.find((x) => x.short_id === first)).toMatchObject({ status: "cancelled", path_cancelled: true });
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} was cancelled on ${sha(2).slice(0, 7)}` }]);
+    await pushMain(t, ctx, [{ n: 3, files: ["api/c.ts"] }], NOW);
+    passed(t, 3);
+    const out = await autoDeployTargetsCore(ctx);
+    expect(t.deploys.find((x) => x.short_id === out[0].deploy)?.sha).toBe(sha(3));
   });
 
   test("a deploy that failed at Live, after Send passed, holds the commit", async () => {

@@ -43,6 +43,10 @@ Each drives this session's cast browser tab and captures at 2x with a clipped `P
 - `app-element-shot.ts`: one element of a live app page (`<url-part> '<css selector>' out.png`).
 - `guide-figure-shots.ts`: every figure of a documentation guide or blog post at its final animation frame (`[slug] [n] [--phone]`).
 
+## Galleries
+
+- `change-gallery.sh`: builds every code-change screen (`preview/changes`) as a static page over invented data, checks the bundle for secrets, and publishes it. `--build` stops before publishing. The page needs no server and no account. Each view has an address: `?view=change.live&look=modern&mode=dark&w=390`. States come from `test-helpers/changeStates.ts`, which the mount test also reads, and `lib/renderGalleryChanges.ts`; a new one is a line in `preview/changes/catalogue.ts`.
+
 ## Releases
 
 - `release-prompt.ts`: flags the next web deploy as one that asks open windows to reload now (`"<line for the card>"`); commit the bumped `release-prompt.json` with the change it announces.

@@ -5,17 +5,25 @@ import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { autoMerge, close, draft, edit, merge, mergeAccess, reopen, reviewers, review, updateBranch } from "./prCli";
 
-function harness(actor: any, answer: any = {}, installed = true) {
+/** `barred`: why the change behind the pull request may not land (changeMerges.ts). */
+function harness(actor: any, answer: any = {}, installed = true, barred: string | null = null) {
   const calls: Array<{ name: string; args: any }> = [];
+  const asked: Array<{ name: string; args: any }> = [];
   const ctx = {
-    async runQuery(ref: any, _args: any) {
+    async runQuery(ref: any, args: any) {
       const name = getFunctionName(ref);
+      if (name === "changeMerges:mayMerge") { asked.push({ name, args }); return barred; }
       if (name === "prShepherd:getPR") return { _id: actor.pr.id, team_id: "team_1", repository: actor.pr.repository };
       if (name === "githubApp:getInstallationForRepoInTeam") return installed ? { installation_id: 7 } : null;
       if (name === "githubApp:getCachedToken") return { token: "app_tok", expires_at: Date.now() + 3_600_000 };
       return actor;
     },
-    async runMutation(ref: any) { expect(getFunctionName(ref)).toBe("pull_requests:setGithubAppAccess"); },
+    async runMutation(ref: any, args: any) {
+      const name = getFunctionName(ref);
+      if (!name.startsWith("changeMerges:")) return expect(name).toBe("pull_requests:setGithubAppAccess");
+      asked.push({ name, args });
+      return name === "changeMerges:askMerge" ? { refused: barred, mark: barred ? null : { run_id: "run_1", at: 5 } } : null;
+    },
     async runAction(ref: any, args: any) {
       const name = getFunctionName(ref);
       calls.push({ name, args });
@@ -26,7 +34,7 @@ function harness(actor: any, answer: any = {}, installed = true) {
       return answer;
     },
   } as any;
-  return { ctx, calls };
+  return { ctx, calls, asked };
 }
 
 const openPr = { id: "pr_1", repository: "codecast-sh/codecast", number: 12, state: "open", head_ref: "feature" };
@@ -91,6 +99,35 @@ describe("pull request verbs", () => {
     expect(calls[4].args).toMatchObject({ expected_head_sha: "abc", github_access_token: "user_tok" });
   });
 
+  test("a change that may not land is neither merged nor set to merge itself, in the words that say why", async () => {
+    const { ctx, calls } = harness(withToken, { merged: true, auto_merge: true }, true, "chg-4 was dropped");
+    expect(await (merge as any)._handler(ctx, { number: 12 })).toEqual({ error: "not merged: chg-4 was dropped" });
+    expect(await (autoMerge as any)._handler(ctx, { number: 12, enabled: true })).toEqual({ error: "auto-merge stays off: chg-4 was dropped" });
+    expect(calls.map((c) => c.name.split(":")[1])).toEqual(["pullRequestMergeability"]);
+    // Turning it off is never held up.
+    expect(await (autoMerge as any)._handler(ctx, { number: 12, enabled: false })).toMatchObject({ auto_merge: true });
+  });
+
+  test("the head that was asked about is the head that merges, and a merge that fails takes its mark back", async () => {
+    const at = { repository: "codecast-sh/codecast", pr_number: 12, head_sha: "abc", pressed: true };
+    const good = harness(withToken, { merged: true });
+    await (merge as any)._handler(good.ctx, { number: 12 });
+    expect(good.asked).toEqual([{ name: "changeMerges:askMerge", args: at }]);
+    expect(good.calls.at(-1)!.args.expected_head_sha).toBe("abc");
+    const bad = harness(withToken, (name: string) => {
+      if (name.includes("pullRequestMergeability")) return { id: "PR_node", merge_state: "CLEAN", can_bypass: false, head_sha: "abc" };
+      throw new Error("Head branch was modified");
+    });
+    expect(await (merge as any)._handler(bad.ctx, { number: 12 })).toEqual({ error: "Head branch was modified" });
+    expect(bad.asked).toEqual([{ name: "changeMerges:askMerge", args: at }, { name: "changeMerges:takeMergeBack", args: { run_id: "run_1", at: 5 } }]);
+  });
+
+  test("a token's merge is no person's own press: it is held to what people answered on the card", async () => {
+    const { ctx, asked } = harness(withToken, { merged: true });
+    await (merge as any)._handler(ctx, { number: 12, api_token: "tok" });
+    expect(asked[0]!.args.pressed).toBe(false);
+  });
+
   describe("a merge branch protection holds", () => {
     const held = (canBypass: boolean, state = "BLOCKED") => (name: string) =>
       name.includes("pullRequestMergeability")
@@ -108,7 +145,7 @@ describe("pull request verbs", () => {
     test("is refused with the ask when GitHub does not let this identity bypass", async () => {
       const { ctx, calls } = harness(withoutToken, held(false, "BEHIND"));
       const out = await (merge as any)._handler(ctx, { number: 12, bypass: true });
-      expect(out.error).toMatch(/up to date with the base first\. GitHub does not let the codecast app bypass it/);
+      expect(out.error).toMatch(/up to date with the base first\. It cannot be bypassed as the codecast app/);
       expect(calls.some((c) => c.name.includes("mergePullRequest"))).toBe(false);
     });
 
@@ -118,6 +155,30 @@ describe("pull request verbs", () => {
       expect(out).toMatchObject({ merged: true, bypassed: true, as: "ashot" });
       const call = calls.find((c) => c.name.includes("mergePullRequest"))!;
       expect(call.args).toMatchObject({ bypass_node_id: "PR_node", github_access_token: "user_tok", expected_head_sha: "abc" });
+    });
+
+    test("never bypasses as the app, even where GitHub lets the app", async () => {
+      const { ctx, calls } = harness(withoutToken, held(true));
+      const out = await (merge as any)._handler(ctx, { number: 12, bypass: true, expected_head_sha: "abc" });
+      expect(out.error).toMatch(/It cannot be bypassed as the codecast app/);
+      expect(calls.some((c) => c.name.includes("mergePullRequest"))).toBe(false);
+      expect(await (mergeAccess as any)._handler(ctx, { number: 12 })).toMatchObject({ held: true, can_bypass: false, as: "the codecast app" });
+    });
+
+    test("the app merges only on a state known to be free, and only the head it was read on", async () => {
+      for (const state of ["UNKNOWN", "DIRTY", "DRAFT"]) {
+        const { ctx, calls } = harness(withoutToken, held(true, state));
+        expect((await (merge as any)._handler(ctx, { number: 12 })).error).toMatch(state === "UNKNOWN" ? /try again in a moment/ : /cannot merge now/);
+        expect(calls.some((c) => c.name.includes("mergePullRequest"))).toBe(false);
+      }
+      for (const state of ["CLEAN", "UNSTABLE", "HAS_HOOKS"]) {
+        const { ctx, calls } = harness(withoutToken, held(false, state));
+        expect(await (merge as any)._handler(ctx, { number: 12 })).toMatchObject({ merged: true, as: "the codecast app" });
+        expect(calls.find((c) => c.name.includes("mergePullRequest"))!.args.expected_head_sha).toBe("abc");
+      }
+      // A person's own merge still goes to GitHub, which answers for them.
+      const own = harness(withToken, held(false, "UNKNOWN"));
+      expect(await (merge as any)._handler(own.ctx, { number: 12 })).toMatchObject({ merged: true, as: "ashot" });
     });
 
     test("mergeAccess reports the hold and the right to bypass", async () => {

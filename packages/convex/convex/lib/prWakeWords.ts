@@ -8,6 +8,7 @@
 
 import { internal } from "../_generated/api";
 import type { WakeRow } from "./shepherdRows";
+import type { Doc, Id } from "../_generated/dataModel";
 import { wakeShepherd } from "../prShepherd";
 import { appBotLogin } from "./prPageComments";
 import { mayWakeShepherd, type WakeAuthor } from "./prWakeAuthor";
@@ -44,4 +45,12 @@ export async function wakeForNoise(ctx: any, pr: WakeRow, words: Words): Promise
     }
   }
   await wakeShepherd(ctx, pr._id, reason, words.detail);
+}
+
+/** An edited comment is news only to a shepherd that hears everything. */
+export async function wakeForEdit(ctx: any, prId: Id<"pull_requests">, comment: any): Promise<void> {
+  const pr = await ctx.db.get(prId);
+  if (pr?.shepherd_wakes === "everything") {
+    await wakeForNoise(ctx, pr, { author: comment.user, association: comment.author_association, detail: `${comment.user?.login ?? "someone"} edited a comment`, edited: true });
+  }
 }

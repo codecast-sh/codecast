@@ -32,8 +32,9 @@ export type FlowAtDefault =
 
 type Git = (args: string[]) => { ok: boolean; out: string };
 
+/** Reads only: `cast flow ls` and `show` come here too, so a checkout's index stays as it is (GIT_OPTIONAL_LOCKS=0). */
 const gitIn = (top: string): Git => (args) => {
-  const r = spawnSync("git", ["-C", top, ...args], { encoding: "utf-8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const r = spawnSync("git", ["-C", top, ...args], { encoding: "utf-8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" } });
   return { ok: r.status === 0, out: String(r.stdout ?? "") };
 };
 

@@ -1,7 +1,7 @@
 // Where a checkout keeps its runs' files (line-profile.md LP4).
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
+import { codecastPath } from "../codecastDir.js";
 import { spawnSync } from "../proc.js";
 
 /**
@@ -9,7 +9,7 @@ import { spawnSync } from "../proc.js";
  * (runner.ts runSlug), inside the repository's own git directory so nothing
  * there is ever committed. A run's isolated hands work in a worktree of the
  * same name, so a directory here is also how a worktree is known to be a
- * run's. Outside a repository it lives under the temp directory.
+ * run's. Outside a repository it lives in codecast's own directory: a run executes what it finds here.
  */
 export function lineRunsRoot(cwd: string): string {
   // A main checkout's own root needs no git call (the daemon asks from its loop, worktreeGc.ts). A `.git` with no HEAD
@@ -21,7 +21,7 @@ export function lineRunsRoot(cwd: string): string {
     const r = spawnSync("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] });
     if (r.status === 0 && r.stdout.trim()) return path.join(r.stdout.trim(), "cast-line");
   } catch {}
-  return path.join(os.tmpdir(), "cast-line");
+  return codecastPath("cast-line");
 }
 
 /** The newest checkpoint file of `runId` under the checkout's run dirs (runResume.ts checkpointPath), or null. */

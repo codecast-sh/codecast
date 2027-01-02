@@ -46,6 +46,15 @@ describe("test-shards", () => {
     expect(shard(Object.keys(times), times, 2, 2, 0, 10).map((s) => s.length)).toEqual([3, 5]);
   });
 
+  test("a file that slows the ones beside it leaves its shard less, without counting as longer itself", () => {
+    const times = { heavy: 4, a: 2, b: 2, c: 2, d: 2, e: 2, f: 2 };
+    const beside = (shards: string[][]) => shards.find((s) => s.includes("heavy"))!.length - 1;
+    expect(beside(shard(Object.keys(times), times, 2, 2))).toBe(2);
+    expect(beside(shard(Object.keys(times), times, 2, 2, 0, 0, { heavy: 4 }))).toBe(1);
+    // A weight that names no file of the suite would balance nothing.
+    for (const [pkg, suite] of Object.entries(SUITES)) for (const f of Object.keys(suite.beside ?? {})) expect(testFiles(pkg)).toContain(f);
+  });
+
   test("a file with no recorded time counts as the median", () => {
     const shards = shard(["slow", "new", "x", "y"], { slow: 9, x: 1, y: 1 }, 2);
     expect(shards.find((s) => s.includes("slow"))).toEqual(["slow"]);

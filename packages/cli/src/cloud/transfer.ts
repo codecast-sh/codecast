@@ -5,15 +5,18 @@ import * as path from "node:path";
 import { gitSshUrl, HOST_EXCLUDES, remoteHome, shq, sshBase, sshDestination, sshShell, type RemoteHost } from "../remote/session-move.js";
 import { hostProbeOrigin } from "./hostGit.js";
 import { MANIFEST_REL_PATH } from "../workspace/resolver.js";
-import { collectCopyFiles, manifestCopyEntries, sourceStat, validateRelativePath } from "../workspace/copyFiles.js";
+import { collectCopyFiles, manifestCopyEntries, namedCopyEntries, sourceStat, validateRelativePath } from "../workspace/copyFiles.js";
+import { STARTER_SOURCE_REF_PREFIX, starterSourceCommit, startersAtHand } from "../workspace/starter.js";
 import { buildMirrorBundle } from "./mirror/bundle.js";
 import { kindForPath, transformForHost } from "./mirror/transform.js";
 import { collectProjectContext } from "./mirror/discovery.js";
 import { readLocalConfig } from "../config/readLocalConfig.js";
-import { leftBehindInRepo, reportLeft, withoutLeftBehind } from "../remote/leaveBehind.js";
+import { isHeldPath } from "../snapshotFiles.js";
+import { isLeftBehind, leaveBehindNames, leftBehindInRepo, reportLeft, withoutLeftBehind } from "../remote/leaveBehind.js";
 import { HOST_PATH_EXPORT, runSide, type Skipped, type SnapshotResult } from "./syncSide.js";
 import { GIT_PUSH } from "../gitPush.js";
 import { readSyncScope } from "./syncScope.js";
+import { HeldBack, leftOutNames, withoutNames } from "../workspace/leftOut.js";
 
 function checked(result: SpawnSyncReturns<string>, operation: string): string {
   if (result.error || result.status !== 0) {
@@ -292,11 +295,15 @@ export async function planLaptopSeed(seedCwd: string): Promise<CloudSeed> {
   leftBehindInRepo(seedCwd, undefined, ["HEAD"]);
   // The whole working folder travels, gitignored files included: the same
   // program and rules as a live sync (cloud/syncSide.ts), so the session
-  // starts with what a sync would have carried. The seed goes only to the
-  // person's own host over ssh, never to a shared remote.
+  // starts with what a sync would have carried, except files named like a
+  // credential: those stay, and the project's setup files among them go by
+  // stageCloudInputs. The seed goes only to the person's
+  // own host over ssh, never to a shared remote.
+  let sentApart: string[] = [];
+  try { sentApart = namedCopyEntries(seedCwd); } catch { /* a broken manifest stops the start where its files are copied */ }
   let snap: SnapshotResult;
   try {
-    snap = await runSide<SnapshotResult>({ op: "snapshot", cwd: seedCwd, commit: true, scope: readSyncScope(seedCwd) });
+    snap = await runSide<SnapshotResult>({ op: "snapshot", cwd: seedCwd, commit: true, scope: readSyncScope(seedCwd), credentialNames: { sentApart } });
   } catch (e) {
     const detail = ((e as Error).message ?? String(e)).trim().split("\n").find(Boolean) ?? "unknown git failure";
     throw new Error(`seed snapshot failed: ${detail}`);
@@ -326,7 +333,10 @@ export function pushLaptopSeed(host: RemoteHost, seedCwd: string, repoPath: stri
   absoluteRemotePath(repoPath);
   const ref = cloudSeedRef(name);
   if (!seed.snapshot || !SHA_RE.test(seed.snapshot)) throw new Error("seed has no snapshot to push");
-  checked(spawnSync("git", ["-C", seedCwd, ...GIT_PUSH, "-q", "--force", "--", gitSshUrl(host, repoPath), `${seed.snapshot}:${ref}`], {
+  // The laptop's [setup.starter] sources travel beside the seed as objects: the host's own checkout may be older.
+  const starterCommit = starterSourceCommit(seedCwd, startersAtHand([seedCwd]));
+  const starterRef = starterCommit ? [`${starterCommit}:${STARTER_SOURCE_REF_PREFIX}/${name}`] : [];
+  checked(spawnSync("git", ["-C", seedCwd, ...GIT_PUSH, "-q", "--force", "--", gitSshUrl(host, repoPath), `${seed.snapshot}:${ref}`, ...starterRef], {
     encoding: "utf-8", stdio: "pipe", timeout: 300_000,
     env: { ...process.env, GIT_SSH_COMMAND: sshShell(sshBase(host)) },
   }), `push laptop seed for ${name} to cloud checkout`);
@@ -337,7 +347,7 @@ export function pushLaptopSeed(host: RemoteHost, seedCwd: string, repoPath: stri
 export function dropLaptopSeed(host: RemoteHost, repoPath: string, name: string): void {
   try {
     const ref = cloudSeedRef(name);
-    remote(host, `cd ${shq(repoPath)} && git update-ref -d ${shq(ref)}`);
+    remote(host, `cd ${shq(repoPath)} && git update-ref -d ${shq(ref)}; git update-ref -d ${shq(`${STARTER_SOURCE_REF_PREFIX}/${name}`)} 2>/dev/null || true`);
   } catch { /* best effort */ }
 }
 
@@ -381,8 +391,8 @@ export function listDanglingSeedRefs(host: RemoteHost, repoPath: string): string
 export const DANGLING_SEED_REFS_SCRIPT =
   `for n in $(git for-each-ref --format='%(refname:strip=3)' ${CLOUD_SEED_REF_PREFIX}); do [ -d ".codecast/workspaces/$n" ] || echo "$n"; done`;
 
-/** The setup files a cloud start copies. The credential files that stay here are added to `left`. */
-export function cloudCopyFiles(localGitRoot: string, left: string[] = []): string[] {
+/** The setup files a cloud start copies. The credential files that stay here are added to `left`: the ones this machine keeps, and with `namedOnly` the ones the project never named, only guessed from its folder. */
+export function cloudCopyFiles(localGitRoot: string, left: string[] = [], opts: { namedOnly?: boolean } = {}): string[] {
   const root = fs.realpathSync(localGitRoot);
   // Both of these must be real files before anything is read through them.
   sourceStat(root, MANIFEST_REL_PATH);
@@ -393,7 +403,26 @@ export function cloudCopyFiles(localGitRoot: string, left: string[] = []): strin
       .files.filter((f) => f.scope === "project")
       .map((f) => f.relativePath),
   );
-  return withoutLeftBehind(root, collectCopyFiles(root, [...candidates, MANIFEST_REL_PATH, ".wt-setup-files"], { known }), left);
+  const files = withoutLeftBehind(root, collectCopyFiles(root, [...candidates, MANIFEST_REL_PATH, ".wt-setup-files"], { known }), left);
+  if (!opts.namedOnly || namedCopyEntries(root).length) return files;
+  return files.filter((rel) => {
+    if (!isHeldPath(rel)) return true;
+    const file = path.join(root, rel);
+    if (!left.includes(file)) left.push(file);
+    return false;
+  });
+}
+
+/** What a start from this checkout copies as setup files and what stays: a file the snapshot left for its name only stays when it is not copied beside it. */
+export function cloudCopyPlan(root: string, skipped: Skipped[] = [], opts: { namedOnly?: boolean } = {}): { files: string[]; stays: Skipped[] } {
+  const kept: string[] = [];
+  const files = cloudCopyFiles(root, kept, opts);
+  const stays = skipped.filter((s) => s.reason !== "credential" || !files.includes(s.path));
+  for (const file of kept) {
+    const rel = path.relative(fs.realpathSync(root), file);
+    if (!stays.some((s) => s.reason === "credential" && s.path === rel)) stays.push({ path: rel, reason: "credential" });
+  }
+  return { files, stays };
 }
 
 const receiveFile = `
@@ -460,21 +489,32 @@ process.stdout.write("reserved");
 }
 `;
 
+/** Names what a cloud start leaves here, and, when some of it only stays for want of a copy line, how to send it. */
+export function reportCloudLeft(root: string, left: string[], warn?: (m: string) => void): void {
+  reportLeft(left, warn);
+  // With the root, the repository's [setup.starter] paths count as files that stay: a copy line would never send them.
+  const names = leaveBehindNames(undefined, root);
+  if (left.some((f) => !isLeftBehind(root, path.relative(root, f), names))) {
+    (warn ?? ((m: string) => console.error(`  ${m}`)))("credential files stay unless the project names them: add one to copy under [setup] in .codecast/workspace.toml to send it");
+  }
+}
+
 export function stageCloudInputs(
   host: RemoteHost,
   localGitRoot: string,
   repoPath: string,
   name: string,
-  opts: { warn?: (m: string) => void; reuse?: boolean; seed?: CloudSeed } = {},
+  opts: { warn?: (m: string) => void; reuse?: boolean; seed?: CloudSeed; moved?: boolean } = {},
 ): string {
   absoluteRemotePath(repoPath);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) {
     throw new Error(`worktree name ${JSON.stringify(name)} — use letters, digits, dot, dash, underscore`);
   }
   const root = fs.realpathSync(localGitRoot);
-  const left = (opts.seed?.skipped ?? []).filter((s) => s.reason === "credential").map((s) => path.join(root, s.path));
-  const files = cloudCopyFiles(root, left);
-  reportLeft(left, opts.warn);
+  // A start that moved to another machine than the one asked for takes only the credential files the project names.
+  const { files, stays } = cloudCopyPlan(root, opts.seed?.skipped, { namedOnly: opts.moved });
+  const left = stays.filter((s) => s.reason === "credential").map((s) => path.join(root, s.path));
+  reportCloudLeft(root, left, opts.warn);
   const inputRoot = path.posix.join(repoPath, ".codecast/workspaces", name, "inputs");
   // `reuse`: an existing state dir of that name keeps its record and only
   // has its inputs snapshot recreated (the shared-checkout record); a
@@ -512,12 +552,16 @@ export function copyCloudFiles(
   const root = fs.realpathSync(localGitRoot);
   const ctx = { fromHome: process.env.HOME || os.homedir(), toHome: remoteHome(host) };
   const staged: Array<{ rel: string; bytes: Buffer; mode: number }> = [];
+  const names = leftOutNames(root);
+  const warn = opts.warn ?? ((m: string) => console.error(`  ${m}`));
   const context = new Map(collectProjectContext({ root, includeTracked: false, includeAncestors: false, config: readLocalConfig() }).files.filter((f) => f.scope === "project").map((f) => [f.relativePath, f]));
   for (const rel of files) {
     validateRelativePath(rel);
     const discovered = context.get(rel);
     if (discovered) {
-      const bytes = transformForHost(rel, discovered.bytes, ctx);
+      const trimmed = withoutNames(rel, discovered.bytes, names);
+      if (trimmed.held !== undefined) { warn(new HeldBack(rel, trimmed.held).message); continue; }
+      const bytes = transformForHost(rel, trimmed.bytes, ctx);
       if (bytes === null) throw new Error(`project context cannot be parsed: ${rel}`);
       staged.push({ rel, bytes, mode: Number.parseInt(discovered.mode, 8) });
       continue;
@@ -525,8 +569,10 @@ export function copyCloudFiles(
     const stat = sourceStat(root, rel);
     if (!stat?.isFile()) throw new Error(`workspace copy source changed: ${rel}`);
     const fd = fs.openSync(path.join(root, rel), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-    let raw: Buffer;
-    try { raw = fs.readFileSync(fd); } finally { fs.closeSync(fd); }
+    let own: ReturnType<typeof withoutNames>;
+    try { own = withoutNames(rel, fs.readFileSync(fd), names); } finally { fs.closeSync(fd); }
+    if (own.held !== undefined) { warn(new HeldBack(rel, own.held).message); continue; }
+    const raw = own.bytes;
     const bytes = kindForPath(rel) === "verbatim" ? raw : transformForHost(rel, raw, ctx);
     if (bytes === null) throw new Error(`project context cannot be parsed: ${rel}`);
     staged.push({ rel, bytes, mode: 0o600 | (stat.mode & 0o100) });

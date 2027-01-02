@@ -1,12 +1,13 @@
 // A meeting bot and the people in its meeting (meetingBotsPresence.ts): it
 // tells the meeting's chat once that it records and for whom, and a bot the
 // calendar sent leaves when another vendor's notetaker is already in.
-import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { anyApi } from "convex/server";
 import { RECALL_REALTIME_PATH, RECALL_STATUS_PATH } from "./lib/recall";
-import { BOT, SECRET, post, requestedRow, seed, sentBot, status } from "./meetingBots.testkit";
+import { BOT, SECRET, cancelLeftoverJobs, post, requestedRow, seed, sentBot, status } from "./meetingBots.testkit";
 
 setDefaultTimeout(60_000);
+afterEach(cancelLeftoverJobs);
 
 const api = anyApi as any;
 

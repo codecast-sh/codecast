@@ -205,7 +205,18 @@ Two rules keep the inbound side honest:
   less often as the message ages (`pickupWait`: a quarter of its age, between
   two minutes and a quarter of an hour). Turning on what is already on with a
   new choice drops the reasons the choice no longer wakes for, and with none
-  left the chain's mark goes too.
+  left the chain's mark goes too. On a trigger a person paused, the same call
+  changes the choice and leaves the trigger paused (no second trigger), with
+  the reasons waiting for the resume; turning it on with no choice is asking
+  for it to run, so that resumes it (the page's Resume button). The page and `cast pr shepherd status`
+  read a paused trigger from its own status (`wakeLimits.paused`,
+  `shepherd.trigger_status`), because the pull request row stays enabled.
+  A message taken back keeps every reason its last wake was built from
+  (`shepherd_last_wake_reasons`, beside the headline an older row has alone);
+  a pull request that cannot be told in it (its trigger is paused) is left out
+  and keeps its reasons for the resume. A review counts as new to the session
+  from the later of its own time and the moment codecast learned of it, so a
+  late webhook is not lost behind a review handed over directly.
 - The news is limited per session: at most six noise wakes an hour over all its
   pull requests (`NOISE_PER_HOUR`; the stamps sit on the lead,
   `shepherd_noise_wakes`). Past the limit a noise reason waits and goes out
@@ -214,7 +225,12 @@ Two rules keep the inbound side honest:
   noise and whose session is at the limit schedules one call for the moment the
   limit frees, not a polling chain.
 - A wake that finds the session mid-run retries with waits growing to two
-  minutes until the run's own limit has passed (`lib/prWakeRetry.ts`). One live
+  minutes until the run's own limit has passed (`lib/prWakeRetry.ts`). A run
+  of another pull request's trigger has no such limit for this one: after its
+  twenty tries the wake looks again every quarter of an hour until that run
+  ends, since a machine asleep on one pull request is not a reason to lose
+  another's comment. A killed session keeps the reasons of its pull requests
+  while it is killed, and the undo starts their chains again. One live
   chain per pull request, named by `shepherd_wake_chain_until`: a deadline (the
   retries' total wait plus slack, with a fraction so two chains never share a
   number) that is also the chain's identity, passed to each retry as `chain`. A
@@ -228,7 +244,8 @@ Two rules keep the inbound side honest:
   scheduled before the mark existed carries no `chain` and counts as a new
   wake. A retry writes only when the list changed.
 - What the wake prompt lists (`lib/prOutstanding.ts`): line threads whose last
-  word is not the author's or the owner's, and the page's ordinary comments read
+  word is not the author's or the owner's (a line note anyone wrote in codecast
+  counts as the author's, so a teammate's is left out too), and the page's ordinary comments read
   as one conversation. The wake that first lists a page comment stamps it
   (`shepherd_listed_at`); it leaves the list when the author or owner speaks
   after that stamp, and a GitHub edit clears the stamp. The page has no threads,
@@ -331,7 +348,18 @@ session's card (`conversations.pr_status`) keeps its newest open pull request as
 it always did and lists the rest of its open ones in `others` (the last opened
 first, which never moves, so a check run rewrites nothing; at most 20: id,
 repository, number, title, state), written in the same patch and
-only when something changed. The cards read them as chips behind a "+N".
+only when something changed. A line's `state` is the shepherd's own word for it
+(`ci_red`, `changes_requested`, `conflicts`...), so the card can tell which one
+needs something: it draws one chip, the one that most needs something, and a
+"+N" that opens them all in the same order (`lib/prCardChoice` on the web, over
+the primary, the others and the session's linked pull requests, each once).
+Every line on the card carries its pull request's own team, and a reader is
+shown the lines they may open (`prStatusFor`, `prStatusCargo`, `lib/access.ts`):
+the first of them leads the card, and a reader who may open none has no card. A
+link's viewer has none at all (`lib/shareLinkFields`). Nothing about who reads the
+session is decided when the card is written, so a change of its visibility or of
+its owners needs no redraw. A rebind draws the card again, for the session the
+pull request left.
 
 ## S5. One action layer
 

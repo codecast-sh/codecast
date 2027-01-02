@@ -5,7 +5,7 @@
  * Show a machine's chosen name without the OS prefix and .local suffix.
  * Provisioned hosts with generated IP or UUID names read by kind instead.
  */
-import { deviceWakesOnUse } from "./cloudPlacement";
+import { deviceWakesOnUse, isCiReservation } from "./cloudPlacement";
 
 export type DeviceNameSource = {
   label: string;
@@ -30,6 +30,15 @@ const HTCH_RUNTIME_HOSTNAME = /^htch-runtime(?:[-_]|$)/i;
 
 /** Scaleway Mac hosts default to a UUID instead of a name a person chose. */
 const MAC_UUID_HOSTNAME = /^[0-9a-f]{8}-[0-9a-f]{4}(?:-[0-9a-f]{4}){0,2}(?:-[0-9a-f]{12})?$/i;
+
+/** An instance named for its pool: "codecast-worker-9", "union-line-1", "worker-4". */
+const POOL_SLUG = /^[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*-\d+$/;
+
+/** A pooled instance's AWS name as a person reads it: "codecast-worker-9" is "Codecast Worker 9". Any other name is left as it is. */
+function readableHostName(name: string): string {
+  if (!POOL_SLUG.test(name)) return name;
+  return name.split("-").map((w) => (w === "ci" ? "CI" : w[0]!.toUpperCase() + w.slice(1))).join(" ");
+}
 
 function hostnameFromLabel(label: string): string {
   return label.replace(OS_PREFIX, "");
@@ -71,10 +80,10 @@ function shownDeviceName(d: DeviceNameSource): { name: string; generated: boolea
   // cloud host's AWS Name tag.
   const chosen = d.display_name?.trim();
   if (chosen) return { name: chosen, generated: false };
-  // A cloud host someone named (union-line-1, a codecast-linux box) reads by
+  // A cloud host someone named (union-line-1 reads "Union Line 1") reads by
   // that name; eight hosts that all read "Cloud Linux" cannot be told apart.
   const named = d.cloud_host?.name?.trim();
-  if (named) return { name: named, generated: false };
+  if (named) return { name: readableHostName(named), generated: false };
   // The same predicate that decides "this machine boots when work arrives",
   // so the name and the placement rule cannot diverge.
   if (deviceWakesOnUse(d) && /linux/i.test(d.platform)) return { name: "Cloud Linux", generated: true };
@@ -153,4 +162,84 @@ export function compareMachineChips(
     || deviceDisplayName(a).localeCompare(deviceDisplayName(b))
     || Number(!a.online) - Number(!b.online)
     || (!a.online && !b.online ? (b.last_seen ?? 0) - (a.last_seen ?? 0) : 0);
+}
+
+/** "Codecast Worker 3" and "Union Mac 1 Intern" each carry a pool and a number. */
+const POOLED_NAME = /^(.*\S) (\d+)( .+)?$/;
+
+/** The pool a machine's shown name puts it in ("Codecast Worker"), if it is numbered. */
+export function machinePoolName(d: DeviceNameSource): string | undefined {
+  return POOLED_NAME.exec(deviceDisplayName(d))?.[1];
+}
+
+/**
+ * The name of the next machine in a pool, as its cloud instance is named
+ * ("codecast-worker-9"): one past the highest number any of `names` uses, in
+ * either spelling, so a number is never handed to a second machine while the
+ * first is still known.
+ */
+export function nextPoolHostName(pool: string, names: Iterable<string | null | undefined>): string {
+  let highest = 0;
+  for (const raw of names) {
+    const slug = (raw ?? "").trim().toLowerCase().replace(/\s+/g, "-");
+    const n = slug.startsWith(`${pool}-`) ? /^\d+(?=-|$)/.exec(slug.slice(pool.length + 1))?.[0] : undefined;
+    if (n) highest = Math.max(highest, Number(n));
+  }
+  return `${pool}-${highest + 1}`;
+}
+
+/** Whether two of these are logins of one Mac: the same number, each with a login after it ("Union Mac 1 Intern", "Union Mac 1 Admin"). */
+function severalLogins(machines: readonly DeviceNameSource[]): boolean {
+  const numbers = machines.map((d) => POOLED_NAME.exec(deviceDisplayName(d))).filter((m) => m?.[3]).map((m) => m![2]);
+  return new Set(numbers).size < numbers.length;
+}
+
+/** `team`: the team this pool takes sessions for, once a person set one (devices.routing_pool). */
+export interface MachinePool<T> { key: string; name: string; team?: string; machines: T[] }
+
+const ciRepo = (d: { reserved_for?: string | null }) => (isCiReservation(d) ? /^ci:\s*(\S+)/i.exec(d.reserved_for!.trim())?.[1] : undefined);
+
+/**
+ * The machine list by purpose: the computers a person sits at, then one pool
+ * per numbered name, so a machine added to a pool files itself. A short-lived
+ * CI machine nobody numbered joins the pool that serves the same repository.
+ * A pool a person set for a team (routing_pool) comes first, and unfiled machines
+ * numbered with its name show in it. Placement reads routing_pool, never a name.
+ */
+export function machinePools<T extends DeviceNameSource & { device_id: string; reserved_for?: string | null; routing_pool?: { team: string; name: string } | null; online?: boolean; last_seen?: number }>(
+  rows: readonly T[],
+): { computers: T[]; pools: MachinePool<T>[] } {
+  const numbered = new Map<string, T[]>();
+  for (const d of rows) {
+    const pool = machinePoolName(d);
+    if (pool) numbered.set(pool, [...(numbered.get(pool) ?? []), d]);
+  }
+  // Laptops whose names carry a number ("MacBook Pro 14", "MacBook Pro 16") are computers. Local machines make a pool beside a remote one, or as the logins of one Mac.
+  for (const [pool, machines] of numbered) if (!machines.some(isRemoteHost) && !severalLogins(machines)) numbered.delete(pool);
+  const ciPools = new Map<string, string>();
+  for (const [pool, machines] of numbered) for (const d of machines) { const repo = ciRepo(d); if (repo) ciPools.set(repo, pool); }
+  const computers: T[] = [];
+  const pools = new Map<string, MachinePool<T>>();
+  const setKey = (p: { team: string; name: string }) => JSON.stringify([p.team, p.name]);
+  const setPools = new Map(rows.flatMap((d) => (d.routing_pool ? [[setKey(d.routing_pool), d.routing_pool] as const] : [])));
+  // Two teams may use one name; an unfiled machine then shows under the name alone.
+  const setPoolNamed = (name: string) => { const of = [...setPools.values()].filter((p) => p.name === name); return of.length === 1 ? of[0] : undefined; };
+  for (const d of rows) {
+    const own = machinePoolName(d);
+    const repo = ciRepo(d);
+    const pool = own && numbered.has(own) ? own : repo ? ciPools.get(repo) ?? "CI" : isRemoteHost(d) ? "Cloud" : undefined;
+    const set = d.routing_pool ?? (pool ? setPoolNamed(pool) : undefined);
+    const key = set ? setKey(set) : pool;
+    if (!key) { computers.push(d); continue; }
+    const into = pools.get(key) ?? { key, name: set?.name ?? pool!, ...(set ? { team: set.team } : {}), machines: [] };
+    into.machines.push(d);
+    pools.set(key, into);
+  }
+  // A pool keeps its key when a team is chosen for it, so its open row stays open.
+  const keyOf = (p: MachinePool<T>) => ([...pools.values()].filter((x) => x.name === p.name).length > 1 ? p.key : p.name);
+  const byName = (a: T, b: T) => deviceDisplayName(a).localeCompare(deviceDisplayName(b), undefined, { numeric: true }) || compareMachineChips(a, b);
+  return {
+    computers: computers.sort(byName),
+    pools: [...pools.values()].map((p) => ({ ...p, key: keyOf(p), machines: p.machines.sort(byName) })).sort((a, b) => a.name.localeCompare(b.name)),
+  };
 }

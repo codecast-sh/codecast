@@ -59,8 +59,10 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     description: `Folders outside your repos that every machine of yours shares, such as a tool's local data
 
   cast datasync        the shared folders: where, declared by which repo, how much
-  cast datasync now    sync them now (the daemon does every minute)
+  cast datasync now    sync them now (the daemon does within seconds of a change)
   cast datasync add <dir>   share a folder under $HOME without a repo declaring it
+  cast datasync held        deletions and changes kept back while only new files are passed on (cast datasync hold)
+  cast datasync get <id>    download the file one of those entries names; apply <id> makes it the shared one, keep <id> does not
 
 A repo declares one in .codecast/workspace.toml: [host] data = ["~/.local/share/<tool>/<dir>"].`,
     load: () => import("./dataSync/command.js").then((m) => m.registerDataSyncCommand),
@@ -148,6 +150,21 @@ A repo declares one in .codecast/workspace.toml: [host] data = ["~/.local/share/
     }),
   },
   {
+    token: "change",
+    description: `Code changes (chg-N): what ships, from edit to live, with a task or without one
+
+  cast change ls [--task ct-N] [--mine] [--all]
+  cast change show chg-N
+  cast change create "<title>" [--summary "..."] [--task ct-N] [--branch b]
+  cast change link chg-N --task ct-N | --no-task
+  cast change edit chg-N --title "..." --summary "..."
+  cast change note chg-N "<text>" [-t blocker]
+  cast change drop chg-N [--note "why"]      Stops its run and closes its pull request
+
+cast flow run makes a change for the work it ships, so create is only for one named ahead of its code.`,
+    load: () => import("./changeCommand.js").then((m) => m.registerChangeCommand),
+  },
+  {
     token: "migrate",
     description: `Move many sessions between this machine and a cloud host at once`,
     load: () => import("./migrate/cli.js").then((m) => m.registerMigrateCommand),
@@ -166,10 +183,13 @@ A repo declares one in .codecast/workspace.toml: [host] data = ["~/.local/share/
   cast devices                          every machine of yours and every team machine opened to you
   cast devices show <device>            one machine: version, sharing, settings, keys, repos
   cast devices share <device> [team]    let a team start sessions on it (they run as you); unshare closes it
+  cast devices rename <device> [name]   what every screen calls it; no name goes back to the automatic one
   cast devices reserve <device> <job>   keep it for one job: only work sent by name lands there; unreserve opens it
+  cast devices allow <device> [session] on one kept for its records: who may still go on over a usage limit
   cast devices update <device>|--all    update codecast there now
   cast devices rm <device>|--stale      clear offline machines from the list
   cast devices set <device> hooks off   a snippet or machine setting; stable solo|team|off
+  cast devices set <device> app_push on|off       a listed machine pushes through the codecast GitHub App; for its person to decide
   cast devices key <device> set <provider>        a provider key, sealed to that machine
   cast devices login <device> <provider> [--start] a cloud agent sign-in there
   cast devices setup <device> browser|computer    agent tool setup there
@@ -236,6 +256,8 @@ Ask flags: --task ct-N (default: the bound task) --station s --stack ds-N --cate
   --proposal xp-N   the expectations proposal it settles (an answer opening Apply lands it, Keep closes it)
   --kind single|multi|rank|form --doc file.md|- --spec spec.json --option-body n=file.md
   --option-page n=file.html|slug|url   a page per option (a file publishes like --report); spec: "page" per option
+  --public         open the card's pages to anyone with the link; without it a new page opens only for
+                   its owner, the card's team and anyone it asks, signed in
 
 Examples:
   cast decide "Which schema wins?" -o "Frontmatter wins" -o "Path wins" --context -  <<'EOF'
@@ -262,14 +284,15 @@ Examples:
     hasOptions: true,
     description: `Decision stacks: an ordered set of decisions your human clears in one sitting
 
-  cast stack create "<title>" [--policy auto-default:24h] [--delegate @handle]
+  cast stack create "<title>" [--policy auto-default:24h]
   cast stack ls [--all]
   cast stack show ds-N
   cast stack add ds-N sd-N
   cast stack remove ds-N sd-N
   cast stack reorder ds-N sd-a,sd-b      # every member, in the new order
-  cast stack policy ds-N [--auto-default 24h | --no-auto-default] [--delegate @handle] [--due 3h|tomorrow|2026-09-20 | --no-due]
-  cast stack delegate ds-N @handle       # the role answers every open category for the stack's members`,
+  cast stack policy ds-N [--auto-default 24h | --no-auto-default] [--due 3h|tomorrow|2026-09-20 | --no-due]
+
+A person gives a stack to a role on the stack's page, signed in; the role then answers every open category for its members.`,
     load: () => import("./stackCommand.js").then((m) => m.registerStackCommand),
   },
   {
@@ -299,6 +322,7 @@ Examples:
     description: "The older name for cast flow's working commands: the same subcommands, the same output",
     load: () => import("./lineCommand.js").then((m) => m.registerLineCommand),
   },
+  { token: "private", args: ["[session-id]"], hasOptions: true, description: "Manage private conversations (hidden from team view)\n\nExamples:\n  cast private --check [session-id]    # Is this session (default: the current one) private? Exits 1 when it is not\n  cast private --list                  # List every private conversation\n  cast private <session-id>            # Mark as private\n  cast private <session-id> --remove   # Make visible to team", load: () => import("./privateCommand.js").then((m) => m.registerPrivateCommand) },
   { token: "advise-close", hidden: true, args: ["<session>"], hasOptions: true, description: "Whether closing a session from the inbox loses anything (Close advice teams)", load: () => import("./closeAdviceCommand.js").then((m) => m.registerAdviseCloseCommand) },
   {
     token: "mod",
@@ -458,10 +482,10 @@ Subcommands:
 
 --status answers WHO ACTS NEXT and files the session in the inbox at turn end:
   working   still moving (default)
-  blocked   the asked-for work cannot go on until a human acts → Needs You
+  blocked   its own person must act, or a colleague who cannot wake you → Needs You
   done      the asked-for work is delivered; offered follow-ups leave it done
             (a You: line is refused) → Done
-  dormant   a machine wakes you; name the wake in the text → Sleeping
+  dormant   a machine or an answer to your card wakes you; name it → Sleeping
 done and dormant cover exactly the turn that declares them: after the next
 wake, declare again or the session returns to Needs You.
 
@@ -635,6 +659,8 @@ Subcommands:
   cast vault save-signin vercel.com           save the agent browser's sign-in; cast browser open loads it
   cast vault show|rm <name>                   details and recent use; delete
   cast vault restore <name> [number]          list, or put back, a value rotate replaced in the last 7 days
+  cast vault restrict <name> --use @ana       close one open to the team (team admins)
+  cast vault admins-only                      close every open secret to the admins (team admins)
   cast vault ask-first <name> on              each session's first read waits on a person's approval
 
 Exit 3 from get, run, env or otp: an Ask first secret waits on a person. Nothing was read; stderr names the decision.
@@ -764,11 +790,11 @@ Examples:
   cast guide tasks --json    Machine-readable {topic, version, build_id, body}`,
     load: () => import("./guide.js").then((m) => m.registerGuideCommand),
   },
-  { token: "release", description: "What the Release Captain must act on now: cast release sweep [--team <t>] [--json] [--new] [--quiet] lists each exception with the command that acts, and exits 0 only when one exists (a precheck)", load: () => import("./releaseSweepCommand.js").then((m) => m.registerReleaseCommand) },
-  { token: "repo", description: "A repository's lease across machines: cast repo lease --repo <owner/name> [--holder <text>] [--note <text>] -- <cmd...> runs cmd in its turn behind every merge that asked first; cast repo leases <owner/name> lists its recent grants with their waits and holds", load: () => import("./land/repoLeaseCommand.js").then((m) => m.registerRepoCommand) },
+  { token: "release", description: "What needs action on deploys and releases now: cast release sweep [--team <t>] [--json] [--new] [--quiet] lists each exception with the command that acts, and exits 0 only when one exists (a precheck)", load: () => import("./releaseSweepCommand.js").then((m) => m.registerReleaseCommand) },
+  { token: "repo", description: "A repository's lease across machines: cast repo lease --repo <owner/name> [--holder <text>] [--note <text>] -- <cmd...> runs cmd in its turn behind every merge that asked first; cast repo leases [owner/name] lists its recent grants (default: this checkout's) with their waits and holds", load: () => import("./land/repoLeaseCommand.js").then((m) => m.registerRepoCommand) },
   { token: "slot", description: "Named slots on this machine: at most a few holders of one name at once, none while memory is short (cast config <name>.per_machine <n>)", load: () => import("./slotCommand.js").then((m) => m.registerSlotCommand) },
-  { token: "force-update", args: ["[version]"], hasOptions: true, description: "Set the minimum CLI version machines update to: every machine (platform staff) or a team's (its admins and its Release Captain raise it, its admins lower or clear it)", load: () => import("./forceUpdate.js").then((m) => m.registerForceUpdateCommand) },
-  { token: "ci", description: "codecast's own CI: cast ci run <sha> [--repo <dir>] [--landing <branch>] [--unsandboxed] | request <sha> [--landing <branch>] [--again] [--os <lane>] | record --file <dir>/verdict.json | show <sha> [--json] | failures [--since 7d] [--json] | log <sha> <job>", load: () => import("./ciCommand.js").then((m) => m.registerCiCommand) },
+  { token: "force-update", args: ["[version]"], hasOptions: true, description: "Set the minimum CLI version machines update to: every machine (platform staff) or a team's (its admins raise, lower or clear it)", load: () => import("./forceUpdate.js").then((m) => m.registerForceUpdateCommand) },
+  { token: "ci", description: "codecast's own CI: cast ci run <sha> [--repo <dir>] [--landing <branch>] [--unsandboxed] | request <sha> [--landing <branch>] [--again] [--os <lane>] | record --file <dir>/verdict.json | show <sha> [--json] | failures [--since 7d] [--json] | log <sha> <job> | post <sha> [--json]", load: () => import("./ciCommand.js").then((m) => m.registerCiCommand) },
   { token: "opencode", description: "OpenCode logins that stay apart from this machine's own: cast opencode profile add <id> | list | remove <id> [--yes] [--force]", load: () => import("./opencodeProfileCli.js").then((m) => m.registerOpencodeCommand) },
   { token: "register", hasOptions: true, description: "Register this agent session for messaging only (run from a Claude Code SessionStart hook)", load: () => import("./relay/commands.js").then((m) => m.registerRegisterCommand) },
   { token: "unregister", hasOptions: true, description: "End this agent session's messaging-only registration (run from a Claude Code SessionEnd hook)", load: () => import("./relay/commands.js").then((m) => m.registerUnregisterCommand) },

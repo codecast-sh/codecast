@@ -24,7 +24,9 @@ export function rebindRunsInParentPatch(conv: { agent_type?: string; session_id?
  *  --print, which it never sends (what a close of its lead reads, shared
  *  goesDownWithLead); runs inside its parent's process, legacy rows resolved
  *  (every process gate); and when a person took it over from its parent, on or
- *  off the owners model (who hears it, shared answersToParent). */
-export function processRowFields(conv: Parameters<typeof runsInParentProcess>[0] & { parent_released_at?: number | null }) {
-  return { headless_launch: launchedHeadless(conv), runs_in_parent: runsInParentProcess(conv), parent_released_at: conv.parent_released_at ?? null };
+ *  off the owners model (who hears it, shared answersToParent); and `no_memory`, only on a session that runs without memory
+ *  (docs/architecture/no-memory.md), so every other row has the shape it had. The flag is not secret: whoever reads a row reads it,
+ *  as they read is_private and fire_and_forget beside it. A share link and a summary reader get no inbox row. */
+export function processRowFields(conv: Parameters<typeof runsInParentProcess>[0] & { parent_released_at?: number | null; no_memory?: boolean }) {
+  return { headless_launch: launchedHeadless(conv), runs_in_parent: runsInParentProcess(conv), parent_released_at: conv.parent_released_at ?? null, ...(conv.no_memory === true ? { no_memory: true as const } : {}) };
 }

@@ -26,7 +26,7 @@
 // `hasSeenAutoDefaultNudge` in the global config, and "No, keep bypass
 // permissions" writes that key and nothing else (2.1.356), so writing it first
 // is the same No. An offer already open is answered on its pane
-// (isClaudeAutoDefaultOffer in tmuxPaneState.ts). Settings do not stop it:
+// (isClaudeAutoDefaultOffer in agentOffers.ts). Settings do not stop it:
 // `skipAutoPermissionPrompt` does nothing from 2.1.353 on, and
 // `disableAutoMode` would take auto mode away.
 

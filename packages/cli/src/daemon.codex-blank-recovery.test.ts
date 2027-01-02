@@ -6,11 +6,12 @@ import { functionBlock } from "./test-helpers/sourceRegion";
 
 const source = readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
 const recovery = new Bun.Transpiler({ loader: "ts" }).transformSync(functionBlock(source, "recoverBlankCodexForDelivery").text)
-  .replace('"./codexDefaultModel.js"', JSON.stringify(new URL("./codexDefaultModel.ts", import.meta.url).href)); // a new Function has no folder of its own
+  .replace('"./codexDefaultModel.js"', JSON.stringify(new URL("./codexDefaultModel.ts", import.meta.url).href)) // a new Function has no folder of its own
+  .replace('"./noMemoryLaunch.js"', JSON.stringify(new URL("./noMemoryLaunch.ts", import.meta.url).href));
 const permissions = { approvalPolicy: "never", sandbox: "danger-full-access" } as const;
 const blank = { conversation: { agent_type: "codex", model: null, message_count: 0 }, messages: [] };
 
-function fixture(server: { running: boolean; configuredProvider?: () => Promise<string | null>; threadStart: (...args: any[]) => Promise<any> }) {
+function fixture(server: { running: boolean; configuredProvider?: () => Promise<string | null>; threadStart: (...args: any[]) => Promise<any> }, row?: { no_memory?: boolean } | null) {
   const bindings = new Map<string, string>();
   const starts = new Map<string, string>();
   const persisted = new Map<string, unknown>();
@@ -29,12 +30,13 @@ function fixture(server: { running: boolean; configuredProvider?: () => Promise<
     },
     pushSessionIdBinding: async () => { events.push("bind"); },
     syncServiceRef: {
+      ...(row === undefined ? {} : { getProjectInfo: async () => row }),
       markSessionActive: async () => { events.push("active"); },
       registerManagedSession: async () => { events.push("managed"); },
       updateSessionAgentStatus: async () => { events.push("connected"); },
     },
     ensureManagedSessionHeartbeat: () => { events.push("heartbeat"); },
-    logConvexFailure: (err: unknown) => { throw err; }, logDelivery: () => {},
+    logConvexFailure: (err: unknown) => { throw err; }, logDelivery: () => {}, log: () => {},
   };
   const run = new Function(...Object.keys(deps), recovery + "\nreturn recoverBlankCodexForDelivery;")(...Object.values(deps));
   return { run, bindings, starts, persisted, events, hooks };
@@ -50,6 +52,17 @@ describe("blank Codex delivery recovery", () => {
     expect(f.events).toEqual(["context", "register", "bind", "active", "managed", "connected", "heartbeat"]);
     expect(await f.run("conversation", blank, "/project", {})).toBe(false);
     expect(calls).toHaveLength(1);
+  });
+
+  test("a session without memory gets its thread with the memory switches, and one with memory gets none", async () => {
+    const start = async (row: { no_memory?: boolean }) => {
+      const calls: any[] = [];
+      const f = fixture({ running: true, threadStart: async (params) => { calls.push(params); return { thread: { id: "native-thread" } }; } }, row);
+      expect(await f.run(`conversation-${row.no_memory}`, blank, "/project", {})).toBe(true);
+      return { call: calls[0] };
+    };
+    expect((await start({ no_memory: true })).call.config).toEqual({ "memories.use_memories": false, "memories.generate_memories": false });
+    expect("config" in (await start({ no_memory: false })).call).toBe(false);
   });
 
   test("the synced default gives way to the machine's own model on another provider, a picked model does not", async () => {

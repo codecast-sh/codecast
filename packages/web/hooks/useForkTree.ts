@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useStoredQuery } from "./useStoredQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 import {
   useInboxStore,
@@ -74,6 +74,7 @@ export type ForkConversationLike = {
   forked_from_details?: {
     conversation_id?: { toString(): string } | string;
     title?: string | null;
+    username?: string;
     parent_message_uuid?: string;
   } | null;
   fork_children?: Array<Record<string, any>>;
@@ -263,7 +264,7 @@ export function buildForkFamily(
   });
   const ffd = conversation.forked_from_details;
   if (parentId && ffd?.conversation_id) {
-    put({ id: parentId, title: ffd.title || "Untitled", parent_message_uuid: ffd.parent_message_uuid, message_count: 0, started_at: 0 });
+    put({ id: parentId, title: ffd.title || (ffd.username ? `@${ffd.username}` : "Untitled"), parent_message_uuid: ffd.parent_message_uuid, message_count: 0, started_at: 0 });
   }
   for (const f of conversation.fork_children ?? []) put(recFromDetails(f, currentId));
   for (const f of conversation.fork_siblings ?? []) {
@@ -481,7 +482,7 @@ export function useForkTree(conversation: ForkConversationLike, open: boolean) {
       : (typeof conversation?.forked_from === "string" && isConvexId(conversation.forked_from)
           ? conversation.forked_from
           : conversation?.forked_from?.toString());
-  const serverRes = useQueryNoThrow(
+  const serverRes = useStoredQuery(
     api.conversations.getConversationTree,
     open && queryId && isConvexId(queryId) ? { conversation_id: queryId as any } : "skip",
   ).data;

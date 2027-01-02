@@ -7,8 +7,8 @@ import { useMemo, useState } from "react";
 import { useInboxStore } from "../store/inboxStore";
 import { useSessionFlowRuns } from "./useSyncWorkflows";
 import { useCoarseNow } from "./useCoarseNow";
-import { usePressApproval } from "./usePressApproval";
-import { PRESS_WAIT_MS, pressFromSig, pressSig, pressWaiting, runThroughMessage, type Press, type PressMsg, type SentPress } from "../lib/line/flowMessages";
+import { useShipPress, type ShipRefusal } from "./useShipPress";
+import { PRESS_WAIT_MS, pressFromSig, pressSig, pressWaiting, type Press, type PressMsg, type SentPress } from "../lib/line/flowMessages";
 import { sessionIdleAt } from "../lib/liveness";
 import type { JudgedFile } from "../lib/ship/judgedEdits";
 
@@ -32,10 +32,12 @@ export function useSettled(conversationId: string): boolean {
  * Ship again for one session through one flow. `reviewing`: the confirm is open, which is when the judged files it
  * approves are read (usePressApproval); `send` records them as the person's approval and sends the run request. A
  * one-click press lists none, so it approves nothing. `sent` stays true while the press is in flight.
+ * `change`: the one to ship, by `chg-N`, or null for none; left out, a newest run that stopped says its own. `refusal`:
+ * why the last press was not taken.
  */
-export function useShipAgain(flow: { slug: string; label: string } | null, conversationId: string | null, reviewing: boolean): { sent: boolean; send: () => void; files: JudgedFile[] | null } {
+export function useShipAgain(flow: { slug: string; label: string } | null, conversationId: string | null, reviewing: boolean, change?: string | null): { sent: boolean; send: () => void; files: JudgedFile[] | null; refusal: ShipRefusal | null } {
   const id = conversationId ?? "";
-  const approval = usePressApproval(id, reviewing && !!conversationId);
+  const { files, refusal, press: ship } = useShipPress(id, reviewing && !!conversationId);
   const runs = useSessionFlowRuns(conversationId);
   const newest = runs?.[0] ?? null;
   const press = usePress(id, newest?.created_at ?? 0);
@@ -47,8 +49,9 @@ export function useShipAgain(flow: { slug: string; label: string } | null, conve
     const at: SentPress = { run: newest?._id ?? null, press: press?.id ?? null };
     setMine(at);
     setTimeout(() => setMine((m) => (m === at ? null : m)), PRESS_WAIT_MS);
-    void approval.record();
-    useInboxStore.getState().sendMessage(conversationId, runThroughMessage(flow));
+    // Ship again on a run that stopped is that run's change again, whatever else the session has open (changes.md CH10).
+    const named = change !== undefined ? change : newest?.status === "failed" ? newest.change_short_id ?? null : null;
+    void ship(flow, named).then((asked) => { if (!asked) setMine((m) => (m === at ? null : m)); });
   };
-  return { sent, send, files: approval.files };
+  return { sent, send, files, refusal };
 }

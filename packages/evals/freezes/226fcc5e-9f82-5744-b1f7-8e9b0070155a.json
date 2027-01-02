@@ -1,0 +1,26 @@
+{
+  "name": "title short-name-session-by-id",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:short-name-session-by-id"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "title:short-name-session-by-id",
+    "title": "title short-name-session-by-id"
+  },
+  "asOf": "2026-01-15T14:00:00.000Z",
+  "trigger": {
+    "type": "title"
+  },
+  "meta": {
+    "surface": "title",
+    "visibility": "public",
+    "snapshot": "fixtures/title/short-name-session-by-id.json"
+  },
+  "judge": "a one or two word name for the refunds work, and carries no task, plan, session or pull request id",
+  "notes": null,
+  "tags": [],
+  "id": "226fcc5e-9f82-5744-b1f7-8e9b0070155a",
+  "createdAt": "2026-12-29T18:00:00.000Z"
+}

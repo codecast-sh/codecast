@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { watchPromptSettled, type PendingTool } from "./permissionPromptWatch";
+import { hookPromptStillOpen, watchPromptSettled, type PendingTool } from "./permissionPromptWatch";
 
 const RM: PendingTool = { tool_name: "Bash", arguments_preview: "cd /tmp/x && rm -f page/*" };
 const NEXT: PendingTool = { tool_name: "Bash", arguments_preview: "ls page" };
@@ -42,4 +42,15 @@ describe("watchPromptSettled", () => {
     expect(r.settled).toBe(1);
     expect(r.reads).toBe(2);
   });
+});
+
+test("a card that waited is still wanted while its hook waits, or while the terminal shows the call it gave up on", async () => {
+  const open = (over: Partial<Parameters<typeof hookPromptStillOpen>[0]>) => hookPromptStillOpen({ hookWaits: false, ended: false, current: true, toolName: "Bash", readPending: async () => RM, ...over });
+  expect(await open({ hookWaits: true, current: false, readPending: undefined })).toBe(true);
+  expect(await open({ hookWaits: true, ended: true })).toBe(false);
+  expect(await open({ ended: true })).toBe(false);
+  expect(await open({})).toBe(true); // the hook ran out of time, the terminal still asks
+  expect(await open({ current: false })).toBe(false); // the session moved on
+  expect(await open({ readPending: async () => null })).toBe(false); // answered in the terminal
+  expect(await open({ readPending: async () => { throw new Error("unreadable"); } })).toBe(true);
 });

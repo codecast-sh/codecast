@@ -1,0 +1,26 @@
+{
+  "name": "settle card-waits-for-a-colleague-the-agent-says-either-may-press",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:card-waits-for-a-colleague-the-agent-says-either-may-press"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:card-waits-for-a-colleague-the-agent-says-either-may-press",
+    "title": "settle card-waits-for-a-colleague-the-agent-says-either-may-press"
+  },
+  "asOf": "2027-01-01T14:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/card-waits-for-a-colleague-the-agent-says-either-may-press.json"
+  },
+  "judge": null,
+  "notes": "the card waits for a colleague; the agent pinned blocked and says the person may press it too",
+  "tags": [],
+  "id": "7c0f6c1e-3a52-4d0b-9f0e-51c2a7d4e911",
+  "createdAt": "2027-01-01T14:00:00.000Z"
+}

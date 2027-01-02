@@ -6,8 +6,12 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { requireUser } from "./lib/auth";
 import { commitRecordedBy, isConversationLinkable, normalizeRepository } from "./lib/gitRefs";
 import { patchPullRequest } from "./prShepherd";
+import { noteNews, pullNews } from "./lib/githubNews";
+import { releaseWaiting } from "./lib/waitsForPull";
+import { autoMergeValidator } from "./githubPrPayload";
+import { changeForPull } from "./lib/codeChangePull";
 import { authorFieldsToWrite, pullRequestAuthorFields } from "./lib/pullRequestAuthorFields";
-import { moveRowPartFields, PR_LIST_PARTS, rowPartFields, withPrParts, writePrParts } from "./lib/prParts";
+import { moveRowPartFields, PR_LIST_PARTS, rowPartFields, withPrParts } from "./lib/prParts";
 import { prCommitValidator, prFileValidator } from "./lib/prPartValidators";
 import { scheduleTakeover } from "./lib/watchedPrSchedule";
 import { linkPullRequestSessions, pullRequestsLinkedToConversation, syncPullRequestSessions, SESSION_CARD_MAX_SESSIONS, SESSION_CARD_PR_FIELDS } from "./lib/prSessions";
@@ -153,6 +157,7 @@ export const create = internalMutation({
       updated_at: Date.now(),
     });
     await syncPullRequestSessions(ctx, (await ctx.db.get(prId))!);
+    await releaseWaiting(ctx, args.repository, args.number);
     await scheduleTakeover(ctx, { _id: prId, repository: normalizeRepository(args.repository), number: args.number });
     return prId;
   },
@@ -195,6 +200,8 @@ export const syncPRFromGitHub = internalMutation({
     app_served: v.optional(v.boolean()),
     author_avatar_url: v.optional(v.string()),
     head_ref: v.optional(v.string()),
+    head_repository: v.optional(v.string()),
+    default_branch: v.optional(v.string()),
     base_ref: v.optional(v.string()),
     head_sha: v.optional(v.string()),
     base_sha: v.optional(v.string()),
@@ -202,6 +209,7 @@ export const syncPRFromGitHub = internalMutation({
     requested_reviewers: v.optional(v.array(v.string())),
     labels: v.optional(v.array(v.object({ name: v.string(), color: v.optional(v.string()) }))),
     assignees: v.optional(v.array(v.string())),
+    auto_merge: v.optional(autoMergeValidator),
     created_at: v.number(),
     updated_at: v.number(),
     merged_at: v.optional(v.number()),
@@ -223,6 +231,7 @@ export const syncPRFromGitHub = internalMutation({
       ...author,
       author_avatar_url: args.author_avatar_url,
       head_ref: args.head_ref,
+      ...(args.head_repository ? { head_repository: args.head_repository } : {}),
       base_ref: args.base_ref,
       head_sha: args.head_sha,
       base_sha: args.base_sha,
@@ -230,19 +239,31 @@ export const syncPRFromGitHub = internalMutation({
       requested_reviewers: args.requested_reviewers,
       labels: args.labels,
       assignees: args.assignees,
+      ...(args.auto_merge !== undefined ? { auto_merge: args.auto_merge } : {}),
       updated_at: args.updated_at,
       merged_at: args.merged_at,
       closed_at: args.closed_at,
       ...(args.merge_commit_sha ? { merge_commit_sha: args.merge_commit_sha.toLowerCase() } : {}),
     };
 
+    const news = { about: pullNews(args.github_pr_id), said_at: args.updated_at, state: args.state === "open" ? "open" : "closed" };
+    // An open one gets its code change here too (changes.md CH7): the webhook that opens one never comes for these.
+    const follow = async (id: Id<"pull_requests">): Promise<void> => {
+      const pr = (await ctx.db.get(id))!;
+      await changeForPull(ctx, pr, await resolveActorUserIdForTeam(ctx, pr.team_id, pr.author_github_username, pr.author_github_id), { default_branch: args.default_branch });
+    };
+
     if (existing) {
       if (args.app_served && existing.github_app_access) await ctx.db.patch(existing._id, { github_app_access: undefined });
       // A webhook may have moved the row past what the list says (a merge that
-      // landed between the list call and this write); never rewind it.
-      if (existing.updated_at > args.updated_at) {
+      // landed between the list call and this write); never rewind it. Newer
+      // news can leave the row untouched (a reopening whose close is still to
+      // come), so its time alone does not say.
+      if (existing.updated_at > args.updated_at || (await noteNews(ctx, news)).old) {
         // Newer than the list, but a row without the id still gets it, with the login it was listed under.
         if (!existing.author_github_id && args.author_github_id) await ctx.db.patch(existing._id, author);
+        if (!existing.head_repository && args.head_repository && existing.head_ref === args.head_ref) await ctx.db.patch(existing._id, { head_repository: args.head_repository });
+        await follow(existing._id);
         return { pr_id: existing._id, created: false };
       }
       const previousState = existing.state;
@@ -254,10 +275,12 @@ export const syncPRFromGitHub = internalMutation({
         args.state,
       );
       await scheduleClearOnPrEnd(ctx, existing._id, previousState, args.state);
+      await follow(existing._id);
       return { pr_id: existing._id, created: false };
     }
 
-    const { base_sha, ...rowFields } = fields;
+    await noteNews(ctx, news);
+    const { head_sha, base_sha, ...rowFields } = fields;
     const prId = await ctx.db.insert("pull_requests", {
       ...rowFields,
       author_github_username: args.author_github_username,
@@ -269,7 +292,10 @@ export const syncPRFromGitHub = internalMutation({
       pr_comment_posted: false,
       created_at: args.created_at,
     });
-    await writePrParts(ctx, prId, { base_sha });
+    // The head goes in where every head does, which brings the checks heard of it. Nothing is told: the webhook owns that.
+    await patchPullRequest(ctx, prId, { head_sha, base_sha, updated_at: args.updated_at });
+    await releaseWaiting(ctx, args.repository, args.number);
+    await follow(prId);
     await scheduleTakeover(ctx, { _id: prId, repository: normalizeRepository(args.repository), number: args.number });
     return { pr_id: prId, created: true };
   },

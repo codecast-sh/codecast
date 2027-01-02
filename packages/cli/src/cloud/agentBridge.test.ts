@@ -10,6 +10,7 @@ import {
   AGENT_BRIDGE_TICK_MS, HOST_AGENT_SOCK, agentBridgeArgs, hostAgentSocketEnv, nextBridgeBackoff, shouldRunBridge,
 } from "./agentBridge";
 import { sshBase } from "../remote/session-move";
+import { sshSocketOption, sshSocketPath } from "../remote/sshSocket.js";
 
 const host = { address: "1.2.3.4", user: "ubuntu", keyPath: "/k", remoteBaseDir: "/home/ubuntu/work", homeDir: "/home/ubuntu" };
 const cloud: CloudHost = { id: "i-1", provider: "aws", region: "us-west-2", user: "ubuntu", keyPath: "/k", address: "1.2.3.4", forwardAgent: true, watchdogVersion: 2 };
@@ -30,7 +31,7 @@ describe("agentBridgeArgs — one dedicated forwarding connection", () => {
     expect(args.slice(0, 2)).toEqual(["-i", "/k"]);
     // The shared transfer socket that ensureUp evicts with `-O exit` must not appear.
     const shared = sshBase(host).find((a) => a.startsWith("ControlPath="))!;
-    expect(shared).toMatch(/^ControlPath=.*cast-ssh-ubuntu-1\.2\.3\.4$/);
+    expect(shared).toBe(sshSocketOption(sshSocketPath("ssh", { user: "ubuntu", address: "1.2.3.4" })));
     expect(args).not.toContain(shared);
     expect(args.at(-2)).toBe("ubuntu@1.2.3.4");
     expect(args.at(-1)).toBe(AGENT_BRIDGE_REMOTE);

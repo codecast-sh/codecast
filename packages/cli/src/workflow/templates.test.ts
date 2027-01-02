@@ -16,8 +16,10 @@ import { lineCommandEnv, lineProfileVars, parseLineProfileText, resolveLineProfi
 import { BUILTIN_WORKFLOW_TEMPLATES, LINE_TEMPLATE_FILES, inlineTemplateFiles, resolveWorkflowSource, withTemplateIncludes } from "./templates";
 import { JUDGE_REVIEW_GRAPH } from "@codecast/shared/contracts/judgeReview";
 import type { WorkflowGraph } from "./types";
+import { codecastPath } from "../codecastDir.js";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
 import { ACME_PROFILE } from "../test-helpers/acmeLineProfile";
+import { runRefVars } from "./runChange";
 isolateCodecastDirEachTest("cast-wf-state-");
 
 const TEMPLATE_DIR = path.join(import.meta.dir, "templates");
@@ -113,7 +115,7 @@ describe("line.cast template", () => {
       // P4: no history.
       expect(prompt).not.toMatch(/no longer|used to|previously/i);
       // A hand that routes the run says how it ends.
-      expect(prompt).toMatch(/cast state --status done|cast task handoff|cast task verdict/);
+      expect(prompt).toMatch(/cast state --status done|cast task handoff|\$verdict_command/);
       expect(prompt).not.toContain("—");
     }
   });
@@ -125,13 +127,15 @@ describe("line.cast template", () => {
       "task_id", "task_title", "task_description", "acceptance_criteria", "task_status", "execution_status",
       "review_verdict", "review_note", "handoff", "handoff_note", "goal_ref", "category", "risk", "readiness", "readiness_note",
       "assignee", "project_path", "default_branch", "run_id", "run_date", "worktree", "branch", "human_message", "goal", "outcome",
-      "run_dir", "cause_history", "last_error", "sent_back", "diff_base", ...Object.keys(EMPTY_VARS),
+      "run_dir", "cause_history", "last_error", "sent_back", "diff_base", ...Object.keys(runRefVars({}, {}, "/")), ...Object.keys(EMPTY_VARS),
       // What the checkout says before the run (startFacts.ts).
       "ship_mode",
       // A change frozen from a session (frozenChangeContext): empty on a run with none.
       "change_session", "change_files",
       // The station running, as the graph names it (runNodeLoop).
       "station_id",
+      // The change flow's review and Check: rebase.sh reads whether they ran, and a flow without them leaves both unset.
+      "direct_review.outcome", "direct_check__verify.outcome",
     ]);
     const nodeVar = /^(\w+)\.(output|outcome|json(\.\w+)*)$/;
     const texts = [graph.stack!, ...[...graph.nodes.values()].flatMap((n) => [n.prompt, n.script, n.doc, n.card])].filter(Boolean) as string[];
@@ -313,10 +317,11 @@ describe("line.cast template", () => {
     // Cut off with no exit code (its timeout): nothing says it landed either.
     expect(fired("ship", { outcome: "failure", ...ACME_VARS })).toEqual(["unshipped"]);
     expect(fired("ship", { outcome: "failure", "ship.exit_code": "4", ...ACME_VARS })).toEqual(["ship"]);
-    expect(fired("ship", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "3", ...ACME_VARS })).toEqual(["in_line"]);
+    expect(fired("ship", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "36", ...ACME_VARS })).toEqual(["in_line"]);
     expect(fired("ship", { outcome: "failure", "ship.exit_code": "5", ...EMPTY_VARS })).toEqual(["exit"]);
     for (const id of ["unshipped", "in_line"]) expect(graph.nodes.get(id)).toMatchObject({ machine: true, resume: "ship" });
-    expect(graph.machine_owner).toBe("@release");
+    // No role answers for the line's machinery: a machine stop is told to the run's owner.
+    expect(graph.machine_owner).toBeUndefined();
     expect(fired("ship", { outcome: "failure", "ship.exit_code": "3", ...ACME_VARS })).toEqual(["rebase"]);
   });
 
@@ -391,7 +396,7 @@ describe("line.cast template", () => {
       const gitDir = fs.realpathSync(path.join(repo, ".git"));
       expect(fs.realpathSync(path.dirname(path.dirname(lineRunDir(repo, "line-ct-1"))))).toBe(gitDir);
       expect(lineRunDir(repo, "line-ct-1")).toEndWith("/cast-line/line-ct-1");
-      expect(lineRunDir(path.join(os.tmpdir(), "no-such-repo-dir"), "x")).toBe(path.join(os.tmpdir(), "cast-line", "x"));
+      expect(lineRunDir(path.join(os.tmpdir(), "no-such-repo-dir"), "x")).toBe(codecastPath("cast-line", "x"));
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }
@@ -404,7 +409,7 @@ describe("line.cast template", () => {
     expect(review).toContain("$acceptance_criteria");
     expect(review).toContain("$diff_base...$branch");
     expect(review).not.toContain("$task_description");
-    expect(review).toContain("cast task verdict $task_id approve|changes|reject --note -");
+    expect(review).toContain("$verdict_command");
     expect(graph.nodes.get("analyze")?.prompt).toContain("cast task update $task_id --steps -");
     expect(graph.nodes.get("implement")?.prompt).toContain("cast task handoff $task_id");
     // A line cause (LX6) has its own prompts: the builder knows the line's own files are the change, and prove leaves a proof the line checks.
@@ -454,7 +459,8 @@ describe("prototype.cast template", () => {
       expect(prompt).toMatch(/cast state --status done|cast task handoff/);
       expect(prompt).not.toContain("—");
     }
-    const known = new Set(["task_id", "task_title", "goal_ref", "readiness_note", "run_dir", "run_id", "branch", "worktree", "default_branch", "diff_base", "sent_back", "outcome", "review_verdict", "review_note", "handoff_note", "readiness", "acceptance_criteria", "cause_history", "human_message", "change_session", "change_files", "ship_mode", "station_id", "project_path", ...Object.keys(EMPTY_VARS)]);
+    // The change flow's review and Check: rebase.sh reads whether they ran, and a flow without them leaves both unset.
+    const known = new Set(["direct_review.outcome", "direct_check__verify.outcome", "task_id", "task_title", "goal_ref", "readiness_note", "run_dir", "run_id", "branch", "worktree", "default_branch", "diff_base", "sent_back", "outcome", "review_verdict", "review_note", "handoff_note", "readiness", "acceptance_criteria", "cause_history", "human_message", "change_session", "change_files", "ship_mode", "station_id", "project_path", ...Object.keys(runRefVars({}, {}, "/")), ...Object.keys(EMPTY_VARS)]);
     const texts = [...graph.nodes.values()].flatMap((n) => [n.prompt, n.script, n.doc, n.card]).filter(Boolean) as string[];
     const unknown = new Set<string>();
     for (const text of texts) {

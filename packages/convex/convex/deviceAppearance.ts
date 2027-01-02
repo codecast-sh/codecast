@@ -1,9 +1,12 @@
+import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
+import { mutation } from "./functions";
 import { ownDevice } from "./lib/startQueue";
+import { getAuthenticatedUserId } from "./permissions";
 import { isTeamAdmin } from "./privacy";
 
-// The name and icon a person sees for a machine, set in Settings > Devices.
-// Web-set only: the daemon's heartbeat rewrites `label` and never these
+// The name and icon a person sees for a machine, set in Settings > Devices or,
+// the name alone, with `cast devices rename`. The daemon's heartbeat rewrites `label` and never these
 // fields, so a rename stored on `label` would last until the next beat. The
 // web paints the roster row through its setDeviceAppearance store action and
 // this runs as that action's dispatch side effect.
@@ -80,3 +83,14 @@ export async function performSetDeviceAppearance(
   }
   await ctx.db.patch(device._id, patch);
 }
+
+/** `cast devices rename`: name one of the caller's own machines, or go back to its automatic name with a blank. */
+export const renameDevice = mutation({
+  args: { api_token: v.optional(v.string()), device_id: v.string(), name: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Authentication required");
+    await performSetDeviceAppearance(ctx, userId, args.device_id, { display_name: args.name });
+    return { display_name: sanitizeDeviceDisplayName(args.name) };
+  },
+});

@@ -51,7 +51,7 @@ import { splitFrontmatter } from "@codecast/shared/docs";
 import { parseYamlSubset, toStringList } from "@codecast/shared/vault";
 
 function frontmatterRecord(front: string): Record<string, unknown> {
-  const lines = front.split("\n");
+  const lines = front.split(/\r\n?|\n/);
   // Drop the opening and closing fences.
   const inner = lines.slice(1, lines.length - 1).filter((l) => l.trim() !== "---");
   return parseYamlSubset(inner);

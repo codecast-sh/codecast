@@ -1,4 +1,4 @@
-The project's check and an independent reviewer read this session's change ($task_id), and it cannot land yet: $verdicts.output.
+The project's check and an independent reviewer read this session's change ($run_ref), and it cannot land yet: $verdicts.output.
 
 What the check ran, as JSON: each command with the line of the doc that names it, its exit code and the end of its output. A command's whole output is in `$run_dir/check-<n>.log`, counting from 1.
 

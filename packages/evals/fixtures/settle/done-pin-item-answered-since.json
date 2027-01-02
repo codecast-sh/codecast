@@ -1,0 +1,31 @@
+{
+  "asOf": "2026-12-31T20:00:00.000Z",
+  "notes": "the person's item in the pin was settled by a later message, so nothing is left",
+  "label": {
+    "verdict": "done"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The front desk printer is updated too, so every printer is on the new driver and no label has come out blank since noon. The stuck job had already been cancelled at the desk this morning, so you no longer need to answer my question about it."
+      },
+      {
+        "role": "user",
+        "content": "<scheduled-task title=\"Printers still on the old driver\">Look at the machines that are still on the old driver and update the ones that are free.</scheduled-task>"
+      }
+    ],
+    "context": {
+      "requests": [
+        "the label printers keep printing blank labels, fix them"
+      ],
+      "pin": {
+        "status": "done",
+        "text": "Blank labels are fixed: 3 of 400 today. One printer still needs the new driver. Open for Dana: may the stuck job on the front desk printer be cancelled."
+      },
+      "people": [
+        "Dana Reyes"
+      ]
+    }
+  }
+}

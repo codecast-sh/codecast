@@ -16,23 +16,13 @@
 // has gone quiet.
 import { isClosedSession } from "@codecast/shared/contracts";
 import type { Doc } from "../_generated/dataModel";
+import { isFinishedSession } from "./sessionSettle";
 
 type Ctx = { db: any };
 type ParkedRow = Pick<Doc<"managed_sessions">, "_id" | "agent_status" | "agent_status_updated_at" | "hibernated_at" | "conversation_id">;
 
 /** How long a finished session stays listed as parked. */
 export const PARK_RETIRE_MS = 60 * 60_000;
-
-/** The session is over and no wake is due that needs its row beating. */
-export function isFinishedSession(conv: Doc<"conversations">): boolean {
-  if (conv.inbox_killed_at || isClosedSession(conv)) return true;
-  return conv.thread_state_status === "done"
-    && (conv.parked_wake_kind ?? "none") === "none"
-    && !conv.has_pending_messages
-    && !conv.pending_api_error
-    && !conv.session_error
-    && conv.last_message_role !== "user";
-}
 
 async function hasOpenQuestion(ctx: Ctx, conversationId: unknown): Promise<boolean> {
   const last = await ctx.db.query("messages")

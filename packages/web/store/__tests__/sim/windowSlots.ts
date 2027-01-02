@@ -25,10 +25,12 @@ export type SlotClass = "window" | "memo" | "transient" | { shared: string };
 const CONSTANT: SlotClass = { shared: "constant lookup set, never written after module load" };
 const DESKTOP: SlotClass = { shared: "desktop shell bridge; the sim has no shell, so it stays at its defaults" };
 const NO_REACT: SlotClass = { shared: "subscribers registered by mounted components; the sim mounts no React" };
+const NO_KEEP_NOTE: SlotClass = { shared: "notes a Keep pressed on the expired page leaves (hooks/useKeepOnExpiredNote); the sim mounts no React, so none is ever written" };
 const IDB: SlotClass = { shared: "IndexedDB persistence: sim windows persist through their own _setIDBWrite tee, never idbCache" };
 const DISK_LEDGER: SlotClass = { shared: "disk-write ledger: syncTable writes it, only the IndexedDB writer and hydration read it, and the sim runs neither" };
 const OPEN_INTENT: SlotClass = { shared: "an open-beside intent set by a pointer gesture on a page; the sim makes none" };
 const DRAFTS: SlotClass = { shared: "compose draft debounce; the sim types no drafts" };
+const SIGN_IN: SlotClass = { shared: "the renewal of a real Convex client's sign-in; sim windows have no such client, so nothing asks for one" };
 const ANALYTICS: SlotClass = { shared: "analytics runtime; the sim never initializes analytics" };
 const NO_WARM: SlotClass = { shared: "message-page warming (warmVisibleSessions); sim windows mount the feeders without it" };
 const AUDIO: SlotClass = { shared: "audio output; bun has no AudioContext, so it stays null" };
@@ -50,10 +52,34 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/inboxStore.ts:_idbHydrating": "window",
   "store/inboxStore.ts:hydrationEpoch": "window",
   "store/inboxStore.ts:cacheHydration": { shared: "the boot hydration's promise, read only by startSyncReplication, which the sim never calls" },
+  // Temporary sessions (store/temporarySlice).
+  "store/temporarySlice.ts:reportMarkFailure": { shared: "where a refused mark is told: the platform sets it once at boot (a toast on the web, an alert on the phone), the same for every window" },
+  "store/temporarySlice.ts:marking": { shared: "real conversation ids whose post-create mark is in flight, so the create's answer and the rekey mark once; ids are unique per session and the set is empty between turns" },
+  "store/temporarySlice.ts:windowId": "window",
+  "store/temporarySlice.ts:lastSeq": "window",
+  "store/temporarySlice.ts:learnedRev": "window",
+  "store/temporarySlice.ts:heldDelete": "window",
+  "store/temporarySlice.ts:paintedOver": "window",
+  "store/temporarySlice.ts:tailRefetchers": "window",
+  "store/temporaryReview.ts:windows": "window",
+  "store/temporaryReview.ts:inFlight": "transient",
+  "store/temporaryReview.ts:watchers": "transient",
+  "store/keepNotes.ts:keepNotes": NO_KEEP_NOTE,
+  "store/keepNotes.ts:keepWatches": NO_KEEP_NOTE,
+  "store/keepNotes.ts:listeners": NO_REACT,
+  "store/temporaryDelete.ts:awaited": "transient",
+  "store/temporaryDelete.ts:pressed": "transient",
+  "store/temporaryDelete.ts:going": "transient",
+  "store/temporaryDelete.ts:listeners": "transient",
+  "store/temporaryDelete.ts:reportFailure": { shared: "where the failure of a Delete now nobody is waiting on is told: the platform sets it once at boot (a toast on the web, an alert on the phone), the same for every window" },
+  "store/temporaryDelete.ts:reportDeleted": { shared: "where a Delete now that went through with nobody waiting is told, with Undo: set once at boot (a toast on the web, an alert on the phone), the same for every window" },
+  "store/temporaryDelete.ts:reportRefusal": { shared: "where a refusal of a Delete now nobody is waiting on is told: the platform sets it once at boot (a toast on the web, an alert on the phone), the same for every window" },
   // A server-deleted session the prune skipped while it was open: per-store hide state.
   "store/inboxStore.ts:deferredDeletedSessions": "window",
   // A Vault Approve's answer message, held until that window's own answerDecision dispatch lands.
   "store/inboxStore.ts:heldAnswerDeliveries": "window",
+  // Sends another window carries out: the window that owns one must still redrive it, so the set is per window.
+  "store/sendsOwnedElsewhere.ts:sendsOwnedElsewhere": "window",
   // The placement caches: each browser window keeps its own, and every key
   // checks that window's state refs, so they travel with the window and its
   // next turn may reuse them.
@@ -65,8 +91,11 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/inboxStore.ts:_placementDeadlineMemo": "window",
   "store/inboxStore.ts:_placedMemo": "window",
   "store/inboxStore.ts:_placedListeners": NO_REACT,
+  "hooks/useQueryNoThrow.ts:failing": NO_REACT,
+  "lib/workflowRun.ts:WIRING": CONSTANT,
   "store/inboxStore.ts:_placedVersion": { shared: "a change counter only mounted subscribers read (useSyncExternalStore); the sim mounts no React" },
   "store/inboxStore.ts:_placedNotifyQueued": "transient",
+  "lib/planReviewPress.ts:awaited": { shared: "the plan answers a mounted plan bar waits for; the sim mounts no React" },
   // The restart-queue readings (reviveStampsOf), one deep and checked against their inputs on every read.
   "store/inboxOverlays.ts:queueMemo": { shared: "a pure function of the account rows it is keyed by, by reference, so a window with other rows misses it" },
   "store/inboxOverlays.ts:stampsMemo": { shared: "a pure function of the window's own stamps, by reference, and the queued ids its rows leave, so another window's stamps miss it" },
@@ -107,8 +136,8 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/liveArtifactsSlice.ts:ROW_META": CONSTANT,
   "store/inboxStore.ts:PER_DEVICE_UI_KEYS": CONSTANT,
   "store/inboxStore.ts:HELD_IN_NEW": CONSTANT,
-  "store/inboxStore.ts:QUIET_BUCKETS": CONSTANT,
-  "store/inboxStore.ts:SURFACED_PLAN_STATES": CONSTANT,
+  "store/planLens.ts:QUIET_BUCKETS": CONSTANT,
+  "store/planLens.ts:SURFACED_PLAN_STATES": CONSTANT,
 
   // the rest of store/
   "store/subagentCards.ts:SET_ASIDE_STATUSES": CONSTANT,
@@ -124,6 +153,8 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/priorityOrder.ts:labels": { shared: "interns a frozen-by-convention { rank, workspace } label per value pair, read from nothing but its key; every window would build the identical object" },
   "lib/recentProjectPaths.ts:keysFor": { shared: "the sessions collection ref keysOut was built from; another window's state has its own ref, so it misses and rebuilds" },
   "lib/recentProjectPaths.ts:keysOut": { shared: "read only when keysFor is the caller's own sessions ref, so another window never reads it" },
+  "hooks/useSyncDeployTargets.ts:recordReads": { shared: "the newest read of each workspace's deploy records, filled only by a React feeder; the sim mounts none" },
+  "hooks/useSyncDecisionDetail.ts:openHeld": { shared: "keyed on the decision and doc rows refs it was built from; another window's state has its own refs, so it misses and rebuilds" },
   "store/workProjects.ts:memo": { shared: "keyed on the sessions, tasks and plans refs it was built from; another window's state has its own refs, so it misses and rebuilds" },
   "store/viewNav.ts:pendingSource": "window",
   "store/viewNav.ts:appliedNavCount": "window",
@@ -141,6 +172,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/syncTransaction.ts:deferred": "transient",
   "store/syncTransaction.ts:deferredFanOut": "transient",
   "store/syncTransaction.ts:timer": "transient",
+  "store/syncReplication.ts:REFUSED_KEYS": CONSTANT,
   "store/syncReplication.ts:running": { shared: "the sim never calls startSyncReplication; devices wire the runtime directly" },
   "hooks/useQueryNoThrow.ts:remembered": "memo",
   "store/chatSelectors.ts:railCacheKey": "memo",
@@ -151,6 +183,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/orgSlice.ts:intentSeq": { shared: "process-wide counter: ids stay unique across windows and no window reads another's value" },
   "store/orgSlice.ts:NO_REVERT_TREE_KINDS": CONSTANT,
   "store/prioritiesSlice.ts:PRIORITY_ACTIONS": CONSTANT,
+  "store/codeChangesSlice.ts:CODE_CHANGE_ACTIONS": CONSTANT,
   "store/pendingMessageJournal.ts:sequence": { shared: "process-wide counter: journal stamps stay unique across windows" },
   "store/railFilterPersist.ts:pageScope": { shared: "the scope a mounted project page imposes on the rail (useProjectInboxScope); the sim mounts no React, so it stays null" },
   "store/stageSplit.ts:idCounter": { shared: "process-wide counter: pane ids stay unique across windows" },
@@ -258,6 +291,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "hooks/useSyncChangeFeed.ts:applyTally": "window",
   "hooks/useSyncChangeFeed.ts:flushTimer": "window",
   "hooks/useSyncChangeFeed.ts:shadowApplied": "window",
+  "hooks/cleanThreadSync.ts:running": { shared: "clean-thread reads in flight, started only by a mounted role thread or by warming; the sim does neither, so it stays empty" },
   "hooks/syncWake.ts:listeners": NO_REACT,
   "hooks/useCoarseNow.ts:_clocks": { shared: "shared coarse-tick subscribers; sim windows tick their digest comparer by hand and subscribe none" },
   "hooks/inboxWarm.ts:lastPass": NO_WARM,
@@ -268,6 +302,8 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "hooks/inboxWarm.ts:pendingShortRefs": NO_WARM,
   "hooks/inboxWarm.ts:loopRefs": NO_WARM,
   "hooks/inboxWarm.ts:stopLoop": NO_WARM,
+  "hooks/inboxWarm.ts:cleanWarms": NO_WARM,
+  "hooks/inboxWarm.ts:cleanTried": NO_WARM,
   "hooks/inboxWarm.ts:primedWindows": { shared: "jump windows a navigator hover or a bookmark fetched over HTTP; the sim draws neither, so it primes none" },
   "hooks/useStorageImageUrl.ts:urlCache": IMAGE_URLS,
   "hooks/useStorageImageUrl.ts:loadedSrcs": IMAGE_URLS,
@@ -316,6 +352,8 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
       { shared: "the last query's tokens, a pure function of the query string; no window state goes into it" },
     ]),
   ),
+  "lib/savedViews.ts:PRESENTATION_FIELDS": CONSTANT,
+  "lib/savedViews.ts:META_FIELDS": CONSTANT,
   "lib/tabSafePath.ts:TAB_PATH_ACTIONS": CONSTANT,
   "lib/workflowRun.ts:HIDDEN_TYPES": CONSTANT,
   "store/orgSlice.ts:writeOptimisticMessage": { shared: "the store's optimistic message writer, bound once as the store module loads" },
@@ -356,7 +394,10 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/agentTabArrangement.ts:WINDOW_ARRANGEMENT_KEYS": CONSTANT,
   "lib/dispatchBinding.ts:CALLER_REPORTED_ACTIONS": CONSTANT,
   "lib/dispatchBinding.ts:QUIET_ACTIONS": CONSTANT,
+  "lib/dispatchBinding.ts:TEMPORARY_ROW_ACTIONS": CONSTANT,
   "lib/imageByteCache.ts:opaqueOrigins": IMAGE_URLS,
+  "lib/uploadedImages.ts:uploaded": { shared: "pictures a person uploaded, by storage id; the sim uploads none, so it stays empty" },
+  "lib/uploadedImages.ts:storedAs": { shared: "filled only for a picture held in uploaded, which the sim leaves empty" },
   "lib/inboxViewHistory.ts:applying": { shared: "true only inside a synchronous popstate re-apply, which the sim never drives" },
   "lib/migrationPlan.ts:CLAUDE_TYPES": CONSTANT,
   "lib/migrationPlan.ts:MID_TURN_STATUSES": CONSTANT,
@@ -371,6 +412,15 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "lib/openIntent.ts:prewarmTabIds": { shared: "background tabs TabContent mounts hidden; read only by components, and the sim mounts no React" },
   "lib/pendingDraftWrites.ts:exitHooked": DRAFTS,
   "lib/pendingDraftWrites.ts:pending": DRAFTS,
+  "lib/pendingUploads.ts:pendingUploadFiles": { shared: "the pictures of uploads a composer started; the sim uploads none" },
+  // The sign-in renewal wraps the app's real Convex client (authRoot, the phone's convex.ts); the sim's network is its own.
+  "lib/signInRenewal.ts:waiting": SIGN_IN,
+  "lib/signInRenewal.ts:asked": SIGN_IN,
+  "lib/signInRenewal.ts:renewed": SIGN_IN,
+  // Typed input kept across a sign-in: noted by the IndexedDB writer, handed over by its purge and hydration.
+  "store/keptInput.ts:restoredChatSends": IDB,
+  "store/typedEdits.ts:editedAt": IDB,
+  "store/typedEdits.ts:KEYS": CONSTANT,
   "lib/pendingUploads.ts:pendingImageUploads": {
     shared: "in-flight image uploads keyed by blob preview URL; only the composer (a component) adds one, and the sim mounts no React",
   },
@@ -464,7 +514,10 @@ function inboxStoreSeam(b: InboxBindings): SlotSeam {
 
 const SEAMS: Record<string, () => SlotSeam> = {
   "store/inboxStore.ts": () => inboxStoreSeam(load<typeof import("../../inboxStore")>("../../inboxStore").__inboxStoreWindowBindings),
+  "store/sendsOwnedElsewhere.ts": () => load<typeof import("../../sendsOwnedElsewhere")>("../../sendsOwnedElsewhere").__sendsOwnedElsewhereSimSlots() as SlotSeam,
   "store/gestureBridge.ts": () => load<typeof import("../../gestureBridge")>("../../gestureBridge").__gestureBridgeSimSlots() as SlotSeam,
+  "store/temporarySlice.ts": () => load<typeof import("../../temporarySlice")>("../../temporarySlice").__temporarySimSlots() as SlotSeam,
+  "store/temporaryReview.ts": () => load<typeof import("../../temporaryReview")>("../../temporaryReview").__reviewSimSlots() as SlotSeam,
   "store/viewNav.ts": () => load<typeof import("../../viewNav")>("../../viewNav").__viewNavSimSlots() as SlotSeam,
   "store/syncProtocol.ts": () => load<typeof import("../../syncProtocol")>("../../syncProtocol").__syncProtocolSimSlots() as SlotSeam,
   "store/replicatedFieldPolicy.ts": () => load<typeof import("../../replicatedFieldPolicy")>("../../replicatedFieldPolicy").__replicatedFieldPolicySimSlots() as SlotSeam,

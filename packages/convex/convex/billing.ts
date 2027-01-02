@@ -181,8 +181,9 @@ export const checkoutContext = internalQuery({
   args: { user_id: v.id("users") },
   handler: async (ctx, { user_id }) => {
     const user = await ctx.db.get(user_id);
+    if (!user) return null;
     const wallet = await walletRow(ctx, user_id);
-    return { email: user?.email ?? null, customer: wallet?.stripe_customer_id ?? null };
+    return { email: user.email ?? null, customer: wallet?.stripe_customer_id ?? null };
   },
 });
 
@@ -245,6 +246,7 @@ export const startCheckout = action({
     if (!price) return UNAVAILABLE;
 
     const who = await ctx.runQuery(internal.billing.checkoutContext, { user_id: userId });
+    if (!who) return SIGNED_OUT;
     const stripe = createStripe({ secretKey: env.secretKey! });
     try {
       // Stripe, not the wallet, says whether a subscription is live: the
@@ -288,6 +290,7 @@ export const openPortal = action({
     const userId = await getAuthUserId(ctx);
     if (!userId) return SIGNED_OUT;
     const who = await ctx.runQuery(internal.billing.checkoutContext, { user_id: userId });
+    if (!who) return SIGNED_OUT;
     if (!who.customer) return { ok: false, code: "no_customer", error: "There is nothing to manage yet: no plan or top-up has been bought." };
     try {
       return await portalRedirect(createStripe({ secretKey: env.secretKey! }), env, who.customer);

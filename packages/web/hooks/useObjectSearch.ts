@@ -1,5 +1,5 @@
 // Every kind of object a search can name besides conversations, answered from
-// the local store as the person types: to-dos, plans, notes, routines,
+// the local store as the person types: to-dos, code changes, plans, notes, routines,
 // projects, goals, roles, people and published pages. The matchers are the
 // palette's (lib/universalSearch), so /search and Cmd+K agree on what a query
 // finds. Each hit carries the object's own row, so a list draws it with the
@@ -14,6 +14,7 @@ import { useWorkspaceCollection } from "./useWorkspaceCollection";
 import { triggerSig } from "./useSyncTriggers";
 import { useOrgRoles } from "./useOrgRoles";
 import { useArtifacts } from "./useSyncArtifacts";
+import { useChangeSearch } from "./useChangeSearch";
 import {
   humanSearchIndex, matchGoals, matchMentionGroups, matchProjects,
   matchRoles, matchRoutines, matchRows, openTasksFirst,
@@ -22,7 +23,7 @@ import { memberDisplayName } from "../lib/liveEntities";
 import { teamMembersOf } from "../lib/activeTeam";
 
 /** The kinds the search page lists, in the order its tabs and groups read. */
-export type ObjectKind = "task" | "plan" | "doc" | "trigger" | "project" | "initiative" | "role" | "person" | "page";
+export type ObjectKind = "task" | "plan" | "doc" | "trigger" | "project" | "initiative" | "role" | "person" | "page" | "change";
 
 export type ObjectHit = {
   key: string;
@@ -56,6 +57,7 @@ export function objectKindLabel(kind: ObjectKind): string {
     case "role": return "Roles";
     case "person": return "People";
     case "page": return "Pages";
+    case "change": return "Changes";
   }
 }
 
@@ -66,6 +68,7 @@ export function useObjectSearch(query: string, { cap }: { cap: number }): Object
   const goals = useWorkspaceCollection<any>("initiatives");
   const { roles } = useOrgRoles();
   const { artifacts } = useArtifacts();
+  const changes = useChangeSearch(query, cap);
 
   return useMemo(() => {
     const q = query.trim();
@@ -80,6 +83,10 @@ export function useObjectSearch(query: string, { cap }: { cap: number }): Object
       {
         kind: "task", label: objectKindLabel("task"),
         hits: openTasksFirst(tasks).map((t) => ({ key: String(t._id), kind: "task" as const, type: "task" as const, entity: own(st.tasks, t), title: t.title || "Untitled", href: pagePath("task", t), at: t.updated_at })),
+      },
+      {
+        kind: "change", label: objectKindLabel("change"),
+        hits: changes.map((c) => ({ key: c._id, kind: "change" as const, type: "change" as const, entity: c, title: c.title, href: entityRoute("change", c.short_id) ?? "/", at: c.updated_at })),
       },
       {
         kind: "plan", label: objectKindLabel("plan"),
@@ -119,5 +126,5 @@ export function useObjectSearch(query: string, { cap }: { cap: number }): Object
     ];
     return groups.filter((g) => g.hits.length > 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, teamId, routines, projects, goals, roles, artifacts, cap]);
+  }, [query, teamId, routines, projects, goals, roles, artifacts, changes, cap]);
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import crypto from "node:crypto";
 import * as fs from "node:fs";
 import http from "node:http";
@@ -18,9 +18,51 @@ import {
   type TerminalServerOptions,
 } from "./terminalServer.js";
 import { hasTmux, tmuxExecSync } from "../tmux.js";
+import { pointCodecastDir } from "../test-helpers/codecastDir.js";
 
 const TOKEN = "a".repeat(64);
 const opts = (extra: Partial<TerminalServerOptions> = {}): TerminalServerOptions => ({ token: TOKEN, log: () => {}, ...extra });
+
+describe("the web app of a self-hosted server", () => {
+  const before = process.env.CODECAST_DIR!;
+  let dir = "";
+  beforeEach(() => pointCodecastDir(dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-own-origin-"))));
+  afterEach(() => { pointCodecastDir(before); fs.rmSync(dir, { recursive: true, force: true }); });
+  const signedInTo = (web_url: string) => fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ web_url }));
+
+  it("is allowed by its exact https origin, whatever path or slash the config holds", () => {
+    expect(originAllowed("https://cast.example.com", opts())).toBe(false);
+    for (const url of ["https://cast.example.com", "https://cast.example.com/", "https://Cast.Example.com/inbox"]) {
+      signedInTo(url);
+      expect(originAllowed("https://cast.example.com", opts())).toBe(true);
+    }
+    expect(corsHeaders("https://cast.example.com", opts())["Access-Control-Allow-Origin"]).toBe("https://cast.example.com");
+    for (const o of ["https://cast.example.com:8443", "http://cast.example.com", "https://cast.example.com.evil.com", "https://x.cast.example.com", "https://example.com", "null"]) {
+      expect(originAllowed(o, opts())).toBe(false);
+    }
+  });
+
+  it("follows a port in the address, and keeps the built in origins", () => {
+    signedInTo("https://cast.example.com:8443");
+    expect(originAllowed("https://cast.example.com:8443", opts())).toBe(true);
+    expect(originAllowed("https://cast.example.com", opts())).toBe(false);
+    expect(originAllowed("https://codecast.sh", opts())).toBe(true);
+  });
+
+  it("is refused on plain http or an address that is no URL", () => {
+    signedInTo("http://cast.example.com");
+    expect(originAllowed("http://cast.example.com", opts())).toBe(false);
+    signedInTo("cast.example.com");
+    expect(originAllowed("https://cast.example.com", opts())).toBe(false);
+  });
+
+  it("still needs the token", () => {
+    signedInTo("https://cast.example.com");
+    const req = (authorization: string) => ({ headers: { origin: "https://cast.example.com", authorization } }) as unknown as http.IncomingMessage;
+    expect(authorizeLocalRequest(req(`Bearer ${TOKEN}`), opts())).toBe(true);
+    expect(authorizeLocalRequest(req("Bearer nope"), opts())).toBe(false);
+  });
+});
 
 describe("originAllowed", () => {
   it("accepts the product origins and local dev servers", () => {

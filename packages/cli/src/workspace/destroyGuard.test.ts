@@ -8,8 +8,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { acquireWorkspace, destroyWorkspace } from "./lifecycle.js";
 import { procReading } from "../processCwds.js";
-import { DestroyRefused, readDestroyMark, readTreeProcesses, reapDestroyed, takeKeptNotices, type DestroyMark } from "./destroyGuard.js";
+import { DestroyRefused, keptNotices, readDestroyMark, readTreeProcesses, reapDestroyed, reapPatiently, type DestroyMark } from "./destroyGuard.js";
+import { ownReservationFile } from "./ownReservation.js";
+import { deviceId } from "../remote/device.js";
 import { sweepLockPath, sweepTrashDetached } from "./trash.js";
+import { pollUntil } from "../test-helpers/pollUntil.js";
 
 let base: string;
 let repoRoot: string;
@@ -81,6 +84,32 @@ describe("cast ws destroy refuses a tree that holds work", () => {
     expect(git("worktree", "list")).not.toContain("clean");
     await make("clean");
   }, 60_000);
+
+  // pruneWorktrees.test.ts does the same to a prune. The git here fails one listing of the destroy, a later one each round.
+  test("a clean tree goes though another prune drops an entry during any one of its worktree listings", async () => {
+    const realPath = process.env.PATH;
+    const [bin, calls, at] = ["bin", "calls", "at"].map((n) => path.join(base, n));
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh
+case "$*" in *"worktree list"*)
+  echo x >> "${calls}"
+  if [ "$(wc -l < "${calls}")" -eq "$(cat "${at}")" ]; then echo "fatal: failed to read '.git/worktrees/other/locked': No such file or directory" >&2; exit 128; fi;;
+esac
+exec "${Bun.which("git")}" "$@"
+`, { mode: 0o755 });
+    let listings = 1;
+    for (let n = 1; n <= listings; n++) {
+      const tree = await make(`clean-${n}`);
+      fs.writeFileSync(calls, "");
+      fs.writeFileSync(at, String(n));
+      process.env.PATH = `${bin}:${realPath}`;
+      try { expect(await destroyWorkspace(repoRoot, `clean-${n}`)).toBe("released"); } finally { process.env.PATH = realPath; }
+      expect(fs.existsSync(tree)).toBe(false);
+      // The run again of the listing that failed is one more call than the destroy makes.
+      listings = fs.readFileSync(calls, "utf-8").length / 2 - 1;
+    }
+    expect(listings).toBeGreaterThanOrEqual(2);
+  }, 120_000);
 
   // Setup writes its log into the tree; a repository that does not ignore .codecast/logs lists it as untracked.
   test("what codecast writes into a tree itself (its setup log) is no work; an edit to a tracked file there is", async () => {
@@ -505,8 +534,9 @@ describe("the check again just before the delayed delete", () => {
     const file = path.join(t, ".git", "codecast-destroy.json");
     fs.writeFileSync(file, JSON.stringify({ ...mark, asker: { session: null, user: "t" } }));
     expect((await reapDestroyed(t)).deleted).toBe(false);
-    expect(takeKeptNotices(repoRoot)).toContain("cast ws destroy noted: the tree was kept, not deleted.");
-    expect(takeKeptNotices(repoRoot)).toBeNull();
+    fs.writeFileSync(ownReservationFile(), JSON.stringify({ device_id: deviceId(), reserved_for: null, read_at: 1 }));
+    expect(keptNotices(repoRoot, true)).toContain("cast ws destroy noted: the tree was kept, not deleted.");
+    expect(keptNotices(repoRoot, true)).toBeNull();
   }, 60_000);
 
   test("a destroyed tree waits while another delete holds the sweep lock, and goes once that ends", async () => {
@@ -522,6 +552,72 @@ describe("the check again just before the delayed delete", () => {
     expect(fs.existsSync(t)).toBe(false);
     expect(fs.existsSync(lock)).toBe(false);
   }, 60_000);
+
+  test("the recheck waits as long as another delete runs, its claim kept young, and then deletes", async () => {
+    await make("met");
+    await destroyWorkspace(repoRoot, "met");
+    const [t] = trash();
+    const lock = sweepLockPath(worktrees())!;
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() }));
+    const longAgo = new Date(Date.now() - 60 * 60_000);
+    let waits = 0;
+    const wait = async () => {
+      if (waits++) expect(Date.now() - fs.statSync(t).mtimeMs).toBeLessThan(60_000);
+      fs.utimesSync(t, longAgo, longAgo);
+      if (waits === 20) fs.rmSync(lock);
+    };
+    expect(await reapPatiently(t, { tell, processes: async () => [], wait })).toEqual({ deleted: true });
+    expect(waits).toBe(20);
+    expect(fs.existsSync(t)).toBe(false);
+  }, 60_000);
+
+  test("work that appears while the recheck waits for another delete still brings the tree back", async () => {
+    const tree = await make("late");
+    await destroyWorkspace(repoRoot, "late");
+    const [t] = trash();
+    const lock = sweepLockPath(worktrees())!;
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() }));
+    const wait = async () => { fs.writeFileSync(path.join(t, "late.txt"), "new"); fs.rmSync(lock); };
+    expect(await reapPatiently(t, { tell, processes: async () => [], wait })).toMatchObject({ deleted: false, keptAt: tree });
+    expect(fs.readFileSync(path.join(tree, "late.txt"), "utf-8")).toBe("new");
+  }, 60_000);
+
+  test("the recheck leaves the tree to a later sweep when its checks keep failing, and stops when its claim is gone", async () => {
+    await make("unread");
+    await destroyWorkspace(repoRoot, "unread");
+    const [t] = trash();
+    let waits = 0;
+    const kept = await reapPatiently(t, { tell, processes: async () => null, wait: async () => { waits++; } });
+    expect(kept).toEqual({ deleted: false, deferred: ["which processes work in it could not be read"] });
+    expect(waits).toBe(4);
+    expect(fs.existsSync(t)).toBe(true);
+    const lock = sweepLockPath(worktrees())!;
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() }));
+    const taken = await reapPatiently(t, { tell, processes: async () => [], wait: async () => fs.renameSync(t, `${t}-taken`) });
+    expect(taken).toEqual({ deleted: false, deferred: ["it is no longer there"] });
+    expect(fs.existsSync(`${t}-taken`)).toBe(true);
+    fs.rmSync(lock);
+  }, 60_000);
+
+  // One sweep, both kinds of trash: its own rm holds the lock while the recheck it started runs. No second sweep or reap.
+  test("a destroyed tree goes after the slow delete its own sweep started, with nothing else asking", async () => {
+    await make("mixed");
+    await destroyWorkspace(repoRoot, "mixed");
+    fs.mkdirSync(path.join(worktrees(), "_trash-plain"));
+    const longAgo = new Date(Date.now() - 60 * 60_000);
+    for (const t of trash()) fs.utimesSync(t, longAgo, longAgo);
+    let ended = 0;
+    const claimed = sweepTrashDetached(worktrees(), () => {
+      const slow = spawn("sleep", ["12"], { stdio: "ignore" });
+      children.push(slow);
+      slow.on("exit", () => { ended = Date.now(); });
+      return slow.pid;
+    });
+    const checking = claimed.find((c) => path.basename(c).startsWith("_trash-checking-"))!;
+    await pollUntil(() => ended > 0, "the slow delete ends", { ms: 20_000 });
+    expect(fs.existsSync(checking)).toBe(true);
+    await pollUntil(() => !fs.existsSync(checking), "the destroyed tree is deleted", { ms: 15_000 });
+  }, 90_000);
 
   test("the sweep hands a destroyed tree to the recheck and deletes other trash as before", async () => {
     await make("swept");

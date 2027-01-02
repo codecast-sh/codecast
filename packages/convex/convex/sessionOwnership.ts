@@ -29,6 +29,7 @@ import { mayEditOwners, ownersOf } from "@codecast/shared/contracts/sessionOwner
 import { changeSeatManagers, mayChangeSeatOwners } from "./lib/seatOwnersChange";
 import { assertHumanOwner, assertRoleMayOwn, ownerCandidatesFor, ownersChangeFor, namedForTerminal, resolveOwnerRef, toOwnerInfo, writeOwnersChange, type OwnerCandidate } from "./lib/ownersChange";
 import { originRead } from "./lib/ownersOrigin";
+import { hiddenSessions, sessionLeftOut, wordOf } from "./lib/searchSelf";
 export { OWNER_CANDIDATE_CAP, type OwnerCandidate } from "./lib/ownersChange";
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
 import { notifySessionAssigned, notifySessionOwnershipChanged } from "./sessionAssignmentNotifications";
@@ -903,7 +904,7 @@ export async function performListOwners(
   ctx: { db: any },
   authUserId: Id<"users">,
   sessionId: string,
-  opts: { origin?: boolean } = {},
+  opts: { origin?: boolean; leftOut?: (c: any) => boolean } = {},
 ): Promise<({
   short_id: string;
   conversation_id: Id<"conversations">;
@@ -917,7 +918,7 @@ export async function performListOwners(
   const owners = await listOwnerInfos(ctx, conversation._id, namer);
   const team = await teamOwnerInfo(ctx, conversation._id);
   if (await ownersModelOn(ctx, conversation)) {
-    return { short_id, conversation_id: conversation._id, team, ...(await ownersModelRead(ctx, authUserId, conversation, owners, !!opts.origin, namer)) };
+    return { short_id, conversation_id: conversation._id, team, ...(await ownersModelRead(ctx, authUserId, conversation, owners, !!opts.origin, namer, opts.leftOut)) };
   }
   if (owners.length === 0 && !team) {
     const starter = await humanStarterUser(ctx, conversation);
@@ -926,7 +927,7 @@ export async function performListOwners(
   return { short_id, conversation_id: conversation._id, owners, team };
 }
 
-async function ownersModelRead(ctx: { db: any }, authUserId: Id<"users">, conversation: any, people: OwnerInfo[], origin: boolean, namer: Namer): Promise<OwnersModelRead & { owners: OwnerInfo[] }> {
+async function ownersModelRead(ctx: { db: any }, authUserId: Id<"users">, conversation: any, people: OwnerInfo[], origin: boolean, namer: Namer, leftOut?: (c: any) => boolean): Promise<OwnersModelRead & { owners: OwnerInfo[] }> {
   const facts = await sessionOwnerFactsOf(ctx, conversation);
   const o = ownersOf(facts);
   const starter = o.implicitStarter ? await ctx.db.get(o.implicitStarter) : null;
@@ -936,7 +937,7 @@ async function ownersModelRead(ctx: { db: any }, authUserId: Id<"users">, conver
   // A session the viewer cannot read is named by its id alone.
   const titleFor = async (c: any) => {
     const access = await checkConversationAccess(ctx, authUserId, c);
-    return access === "owner" || access === "team" ? c.title ?? null : null;
+    return access === "owner" || access === "team" ? wordOf(c, "title", leftOut) ?? null : null;
   };
   return {
     session_owners: true,
@@ -956,7 +957,7 @@ async function ownersModelRead(ctx: { db: any }, authUserId: Id<"users">, conver
 }
 
 export const listOwners = query({
-  args: { session_id: SESSION_REF, api_token: v.optional(v.string()) },
+  args: { session_id: SESSION_REF, api_token: v.optional(v.string()), ...hiddenSessions },
   handler: async (ctx, args) => {
     // A missing session-cookie (guest, stale tab) is "no data", not a thrown
     // error: useQuery rethrows those and unmounts ConversationView. CLI tokens
@@ -967,7 +968,7 @@ export const listOwners = query({
       if (args.api_token) throw new Error("Authentication failed: invalid token or session");
       return null;
     }
-    const read = await performListOwners(ctx, authUserId, args.session_id, { origin: true });
+    const read = await performListOwners(ctx, authUserId, args.session_id, { origin: true, leftOut: sessionLeftOut(args) });
     return args.api_token ? namedForTerminal(read) : read; // an older `cast owners` prints `name` and no `display_name`
   },
 });

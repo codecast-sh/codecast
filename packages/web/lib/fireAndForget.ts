@@ -3,6 +3,8 @@
 // createSession) with the flag and the request as its first turn.
 import { toast } from "sonner";
 import { createOptionsFromStub, isConvexId, useInboxStore } from "../store/inboxStore";
+import { startedTemporary } from "../store/temporarySlice";
+import { newSessionAgentHold } from "./newSessionAgentHold";
 import { awaitUpload } from "./pendingUploads";
 import { composeLinkHref } from "./composeLink";
 import { isPaletteWindow } from "./windowRole";
@@ -28,16 +30,19 @@ export async function startFireAndForgetFrom(stubId: string, text: string, image
     useInboxStore.getState().openCompose(text, { projectPath: row?.project_path || undefined, gitRoot: row?.git_root || undefined, agentType: row?.agent_type, ...(row?.target_device_id ? { deviceId: row.target_device_id } : {}) });
   };
   try {
+    const held = newSessionAgentHold(store, stubId);
+    if (held) throw new Error(held);
     const ids = (await Promise.all(images.map((img) => img.storageId ?? awaitUpload(img.previewUrl)))).filter((x): x is string => !!x);
     const opts = createOptionsFromStub(store, stubId, { firstMessage: { content: text, clientId: "" } });
     const sessionId = freshSessionId();
-    const created = store.createSession({
+    // The composer's Temporary switch counts here too: the create is private (createOptionsFromStub) and the new session is marked once it has an id.
+    const created = startedTemporary(store, row, sessionId, store.createSession({
       ...opts,
       session_id: sessionId,
       fire_and_forget: true,
       first_message: text,
       ...(ids.length ? { first_message_images: ids } : {}),
-    });
+    }));
     // In recents at once, under the place on screen: the way back for a follow-up.
     useInboxStore.getState().recordRecentVisit({ kind: "session", key: sessionId }, { belowCurrent: true });
     const conversationId = await created;

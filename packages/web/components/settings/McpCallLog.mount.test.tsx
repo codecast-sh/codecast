@@ -3,6 +3,7 @@ import { mock, test } from "bun:test";
 import { replaceGlobals } from "../../test-helpers/globals";
 
 // The log is read live when an admin opens it. The stub answers from `answer`, and records the query's arguments.
+const { clearProtectedInboxMemory } = await import("../../store/inboxStore");
 const real = { ...(await import("../../hooks/useQueryNoThrow")) };
 let answer: () => any = () => undefined;
 const asked: any[] = [];
@@ -74,6 +75,7 @@ test("an admin opens a server's log on demand: nothing is read until then, and e
 
 test("a log with no calls, one still loading, and one the backend refused each say so", async () => {
   for (const [value, text] of [[{ server: "azure", calls: [] }, /No calls yet/], [undefined, /Loading/], [null, /Not available/], [{ error: "Only a team admin reads the call log" }, /Only a team admin reads the call log/]] as const) {
+    clearProtectedInboxMemory(); // a person who never opened this log: an answer held from before would paint instead
     answer = () => value;
     const { React, q, done } = await mount([server()]);
     try {

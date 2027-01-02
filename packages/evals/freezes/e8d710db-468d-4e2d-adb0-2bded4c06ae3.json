@@ -1,0 +1,26 @@
+{
+  "name": "settle replies-to-another-agent",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:replies-to-another-agent"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:replies-to-another-agent",
+    "title": "settle replies-to-another-agent"
+  },
+  "asOf": "2026-12-30T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/replies-to-another-agent.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "e8d710db-468d-4e2d-adb0-2bded4c06ae3",
+  "createdAt": "2026-12-30T17:00:00.000Z"
+}

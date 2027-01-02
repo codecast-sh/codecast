@@ -14,7 +14,7 @@ import { ErrorBoundary } from "../../../components/ErrorBoundary";
 import { LogoMark } from "../../../components/Logo";
 import { useConversationMessages } from "../../../hooks/useConversationMessages";
 import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
-import { useInboxStore, isConvexId } from "../../../store/inboxStore";
+import { heldSessionRow, useInboxStore, isConvexId } from "../../../store/inboxStore";
 import { isForeignSession } from "../../../lib/liveEntities";
 import { PREFILL_PARAM, type ComposerSeed } from "../../../lib/composerPrefill";
 import { conversationLinkDraft } from "../../../lib/composeLink";
@@ -131,6 +131,7 @@ function GuestConversationView({
     hasMoreAbove,
     hasMoreBelow,
     isLoadingOlder,
+    olderFailed,
     isLoadingNewer,
     loadOlder,
     loadNewer,
@@ -176,6 +177,7 @@ function GuestConversationView({
             hasMoreAbove={hasMoreAbove}
             hasMoreBelow={hasMoreBelow}
             isLoadingOlder={isLoadingOlder}
+            olderFailed={olderFailed}
             isLoadingNewer={isLoadingNewer}
             onLoadOlder={loadOlder}
             onLoadNewer={loadNewer}
@@ -230,10 +232,10 @@ function RedirectToLogin({ id }: { id: string }) {
 }
 
 /** Deleted, private to someone else, or never existed: one honest note. */
-function UnavailableView({ onRetry }: { onRetry?: () => void }) {
+function UnavailableView({ id, onRetry }: { id?: string; onRetry?: () => void }) {
   return (
     <DashboardLayout>
-      <ConversationUnavailable failed={!!onRetry} actionLabel={onRetry ? "Try again" : undefined} onAction={onRetry} />
+      <ConversationUnavailable id={id} failed={!!onRetry} actionLabel={onRetry ? "Try again" : undefined} onAction={onRetry} />
     </DashboardLayout>
   );
 }
@@ -277,7 +279,8 @@ export default function ConversationPage() {
   // re-renders on every commit until React throws "Maximum update depth".
   const cached = useInboxStore((s): "own" | "foreign" | null => {
     if (!treatAsAuthed) return null;
-    const sess = s.sessions[id];
+    // One outside the inbox window has no session row, but what this device saved of it on an earlier visit.
+    const sess = s.sessions[id] ?? heldSessionRow(s, id);
     if (!sess) return null;
     const me = s.currentUser?._id as string | undefined;
     return isForeignSession(sess, s.conversations[id], me) ? "foreign" : "own";
@@ -311,7 +314,7 @@ export default function ConversationPage() {
   }
   if (effective.access_level === "denied") {
     if (authGate === "guest") return <RedirectToLogin id={id} />;
-    return <UnavailableView />;
+    return <UnavailableView id={id} />;
   }
   if (effective.access_level === "not_found" || !effective.conversation_id) return <UnavailableView />;
 

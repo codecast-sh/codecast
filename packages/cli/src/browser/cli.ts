@@ -263,7 +263,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
   const br = program
     .command("browser")
     .alias("br")
-    .option("--on <target>", "On a cloud box, choose host or laptop/device Chrome. Opening a page (`--on host open` or `--on laptop open`) remembers that browser and tab slot for this session; non-page commands like `--on host sync <site>` or `--on host status` apply only to that command. Page changes appear inline unless screenshots are off or you pass --no-shot.")
+    .option("--on <target>", "On a cloud box, choose host or laptop/device Chrome. The host's own Chrome is a separate browser: choose it only once your person has said yes to that. Opening a page (`--on host open` or `--on laptop open`) remembers that browser and tab slot for this session; non-page commands like `--on host sync <site>` or `--on host status` apply only to that command. Page changes appear inline unless screenshots are off or you pass --no-shot.")
     .description(commandGroup("browser").description);
   // On a cloud host: the laptop's Chrome when its link is healthy, else the
   // host's own (bridge/laptopLink.ts). First, so every later hook and verb
@@ -285,9 +285,10 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
     while (verb.parent && verb.parent !== _br) verb = verb.parent;
 
     const { runCloudBrowserPreAction } = await import("../peer/browserClient.js");
+    const { HOST_BROWSER_NEEDS_YES } = await import("../peer/browserRoute.js");
     const { choice, destination } = await runCloudBrowserPreAction({ verb: verb.name(), on, sessionKey: me() ?? undefined, tabName: (_br.opts().tab ?? _br.opts().session ?? action.opts().tab ?? action.opts().session) as string | undefined, selectHostBrowser, die });
     setBrowserDestination(destination);
-    if (choice?.mode === "laptop" && action.parent === _br && action.name() === "sync") return die("Laptop Chrome uses its own logins. Use cast browser --on host sync <site> to copy one to this box.");
+    if (choice?.mode === "laptop" && action.parent === _br && action.name() === "sync") return die(`Laptop Chrome uses its own logins, so there is nothing to copy. ${HOST_BROWSER_NEEDS_YES} Then --on host sync <site> copies a login to it.`);
     await prepareHostChrome(verb.name());
     // `--browser <id>`: the Chrome profile this session's new tabs open in (bridge/host.ts).
     const browser = (action.opts() as { browser?: string }).browser;
@@ -398,7 +399,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
   br.command("sync [url]")
     .description("Carry your Chrome's current logins into the running agent browser (one site, or every site with no URL); on the cloud host it asks your laptop to carry the login over SSH")
     .option("--all", "On the cloud host: carry every site (refused while a site allowlist is active)")
-    .option("--via <device-id>", "On the cloud host: the laptop that carries it (defaults to the linked laptop, then the most recently seen online laptop)")
+    .option("--via <device-id>", "On the cloud host: the laptop that carries it (default: the linked laptop, then the laptop that manages this host)")
     .option("--wait <seconds>", "On the cloud host: how long to wait for the laptop; 0 returns at once", String(DEFAULT_SYNC_WAIT_S))
     .action(async (url: string | undefined, o: { all?: boolean; via?: string; wait: string }) => {
       // The driver's own ensure: a stale instance.json is replaced and the
@@ -512,7 +513,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
     const sessionKey = me();
     await inReal(async (bridge, conn) => {
       // A sign-in the team saved in the Vault goes into the human's Chrome before the tab loads the site.
-      const signin = await useVaultSignin(url, me, bridgeEndpoint(bridge));
+      const signin = await useVaultSignin(url, bridgeEndpoint(bridge));
       const targets = await listRealTargets(bridge);
       const owned = ownedRealTab(sessionKey);
       let targetId: string;
@@ -626,7 +627,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
           }
         }
         // Then a sign-in the team saved in the Vault, where this browser has none for the site.
-        const signin = await useVaultSignin(url, me);
+        const signin = await useVaultSignin(url);
 
         // Don't reload a page we are already on unless `--reload` is passed.
         const already = await currentUrl(page);

@@ -8,7 +8,7 @@ import { extractJsonOutput } from "./condition.js";
 
 // The line's rebase station (templates/line/rebase.sh) against real
 // repositories: an origin, the run's worktree on its branch, and a fake
-// `cast` that answers `ws path` and records task comments.
+// `cast` that answers `ws path` and records what the run says of its work.
 
 const SCRIPT = fs.readFileSync(path.join(import.meta.dir, "templates/line/rebase.sh"), "utf-8");
 const SHIP = fs.readFileSync(path.join(import.meta.dir, "templates/line/ship.sh"), "utf-8");
@@ -38,10 +38,10 @@ describe("line rebase station", () => {
     commit(other, file, text, msg);
     git(other, "push", "-q", "origin", "main");
   };
-  const station = (check = "true") => {
+  const station = (check = "true", more: Record<string, string> = {}) => {
     const context: Record<string, string> = {
       worktree: "line-ct-1", branch: "codecast/line-ct-1", default_branch: "main", task_id: "ct-1", run_id: "run1",
-      run_dir: path.join(root, "run"), "line.commands.check": check,
+      run_dir: path.join(root, "run"), "line.commands.check": check, ...more,
     };
     const r = spawnSync("bash", ["-c", expandScriptVars(SCRIPT, context)], {
       cwd: work, encoding: "utf-8",
@@ -66,10 +66,18 @@ describe("line rebase station", () => {
     commit(work, "intro.txt", "say which side offers what to whom\n", "fix(ct-1): the intro names who offers what");
     git(work, "push", "-q", "origin", "codecast/line-ct-1");
     fs.mkdirSync(bin);
+    // The real `cast flow set-back` check.
+    fs.writeFileSync(path.join(root, "set-back.ts"), `import { defaultExec, setBackLine } from ${JSON.stringify(path.join(import.meta.dir, "../lineMerge.ts"))};
+const [, branch, , into] = process.argv.slice(2);
+const line = setBackLine(defaultExec, process.cwd(), { branch, into, onto: "origin/" + into, tip: "HEAD" });
+if (line) { console.log(line); process.exit(5); }
+`);
     fs.writeFileSync(path.join(bin, "cast"), `#!/bin/bash
 if [ "$1 $2" = "ws path" ]; then echo "${work}"; exit 0; fi
-if [ "$1 $2" = "task comment" ]; then printf '%s\\n' "$4" >> "${comments}"; echo "ok Comment added to $3"; exit 0; fi
+if [ "$1 $2" = "ws free-index" ]; then exec bun "${root}/free-index.ts" "$3"; fi
+if [ "$1 $2" = "flow note" ]; then printf '%s\\n' "$3" >> "${comments}"; echo "Noted on ct-1"; exit 0; fi
 if [ "$1 $2" = "ci gate" ]; then [ -f "${root}/gate-on" ] && { printf '{\\n  "repository": "o/r",\\n  "name": "codecast-ci",\\n  "on": true\\n}\\n'; exit 0; }; printf '{\\n  "repository": "o/r",\\n  "on": false\\n}\\n'; exit 0; fi
+if [ "$1 $2" = "flow set-back" ]; then shift 2; exec bun "${root}/set-back.ts" "$@"; fi
 if [ "$1 $2" = "flow landed" ]; then printf '%s\\n' "$@" > "${root}/landed-args"; [ -n "$REAL_LANDED" ] && { shift 2; exec bun "${root}/landed-shim.ts" "$@"; }; exit 0; fi
 exit 1
 `, { mode: 0o755 });
@@ -225,6 +233,26 @@ process.exit(await runLanded(process.cwd(), o as any));
     expect(git(work, "rev-parse", "origin/codecast/line-ct-1")).toBe(git(work, "rev-parse", "HEAD"));
   });
 
+  test("a change that sets main's recent work back stops here, before the line, and names the commit; one that says it reverts it goes on", () => {
+    landOnMain("other.txt", "y\n", "someone else's change");
+    git(work, "pull", "-q", "--rebase", "origin", "main");
+    const theirs = git(work, "rev-parse", "origin/main");
+    commit(work, "other.txt", "x\n", "tidy");
+    const before = git(work, "rev-parse", "HEAD");
+    landOnMain("third.txt", "z\n", "main moves again");
+    const r = station();
+    expect(r.code).toBe(1);
+    expect(r.json).toMatchObject({ rebased: false, landed: false });
+    expect(r.json.why).toContain("would set back what main changed after it was built: other.txt from");
+    expect(r.json.why).toContain(`This reverts commit ${theirs}.`);
+    expect(r.comments).toContain("The branch is as it was.");
+    expect(git(work, "rev-parse", "HEAD")).toBe(before);
+    expect(git(work, "status", "--porcelain")).toBe("");
+
+    git(work, "commit", "-q", "--amend", "-m", `tidy\n\nThis reverts commit ${theirs}.`);
+    expect(station()).toMatchObject({ code: 0, json: { rebased: true, landed: false } });
+  });
+
   test("a rebase that conflicts goes back to implement with the conflict on the task, the branch untouched", () => {
     const before = git(work, "rev-parse", "HEAD");
     landOnMain("intro.txt", "something else entirely\n", "a conflicting change");
@@ -357,6 +385,21 @@ process.exit(await runLanded(process.cwd(), o as any));
     expect(git(work, "rev-parse", "HEAD")).toBe(before);
   });
 
+  test("a stale index.lock a killed git left behind is removed and the rebase goes on (ct-117190)", () => {
+    landOnMain("other.txt", "y\n", "someone else's change");
+    const lock = path.join(work, ".git", "index.lock");
+    fs.writeFileSync(lock, "");
+    const old = new Date(Date.now() - 10 * 60_000);
+    fs.utimesSync(lock, old, old);
+    fs.writeFileSync(path.join(root, "free-index.ts"), `import { clearStaleIndexLock } from ${JSON.stringify(path.join(import.meta.dir, "../gitIndexLock.ts"))};
+process.exit(clearStaleIndexLock(process.cwd(), await Bun.file(process.argv[2]).text()) ? 0 : 1);`);
+    const r = station();
+    expect(r.json).toMatchObject({ rebased: true, landed: false });
+    expect(r.code).toBe(0);
+    expect(fs.existsSync(lock)).toBe(false);
+    expect(fs.readFileSync(path.join(work, "other.txt"), "utf-8")).toBe("y\n");
+  });
+
   test("a check that fails on the rebased branch goes back to implement, and the branch returns to where it was", () => {
     const before = git(work, "rev-parse", "HEAD");
     landOnMain("other.txt", "y\n", "someone else's change");
@@ -409,6 +452,40 @@ process.exit(await runLanded(process.cwd(), o as any));
     expect(r.code).toBe(2);
     expect(r.json.why).toContain("no machine could run the check");
     expect(fs.existsSync(mark)).toBe(false);
+  });
+
+  describe("a direct flow with no Check of its own, main unmoved", () => {
+    const reviewed = { "direct_review.outcome": "success" };
+    const mark = () => path.join(root, "run", "rebase-unchecked");
+    const marked = () => (fs.existsSync(mark()) ? fs.readFileSync(mark(), "utf-8").trim() : null);
+
+    test("gate on: it carries the mark, so Land sends it back should the gate go off, and then the check runs", () => {
+      fs.writeFileSync(path.join(root, "gate-on"), "");
+      const ran = path.join(root, "check-ran");
+      expect(station(`touch ${JSON.stringify(ran)}`, reviewed).code).toBe(0);
+      expect([marked(), fs.existsSync(ran)]).toEqual(["o/r", false]);
+      fs.rmSync(path.join(root, "gate-on"));
+      expect(station(`touch ${JSON.stringify(ran)}`, reviewed).code).toBe(0);
+      expect([marked(), fs.existsSync(ran)]).toEqual([null, true]);
+    });
+
+    test("gate off: the check runs, and a red one does not go on to Land", () => {
+      const r = station("echo the check is red; false", reviewed);
+      expect(r.code).toBe(1);
+      expect(r.comments).toContain("the check is red");
+    });
+
+    test("gate off and no machine to check it: an empty mark, on which Land refuses", () => {
+      const r = station(noMachine, reviewed);
+      expect([r.code, marked()]).toEqual([2, ""]);
+      expect(r.comments).toContain("it does not land");
+    });
+
+    test("one its flow's Check passed is not checked again", () => {
+      const ran = path.join(root, "check-ran");
+      expect(station(`touch ${JSON.stringify(ran)}`, { ...reviewed, "direct_check__verify.outcome": "success" }).code).toBe(0);
+      expect([marked(), fs.existsSync(ran)]).toEqual([null, false]);
+    });
   });
 
   test("a check no machine could run, with nothing else to judge it: ship decides on the branch as it was, never a failed check", () => {

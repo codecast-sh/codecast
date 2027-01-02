@@ -9,8 +9,8 @@ const CH = "hx7y44z7mkmwjw7fhy0j4tqvz58egdrj";
 const MSG = "jd7aaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 // The shapes slackText's sharedMessageMarkdown writes for a quoted Slack line.
-const internal = `Look at this\n\n> [Riley Baskali](/chat/${CH}?m=${MSG})\n>\n> You got a clear **yes** on Carlos`;
-const slackOnly = "> [Riley Baskali](https://union-app.slack.com/archives/C0AEEDANANR/p1790893978215669)\n>\n> Only in Slack";
+const internal = `Look at this\n\n> [Tobin Ashmere](/chat/${CH}?m=${MSG})\n>\n> You got a clear **yes** on Magnus`;
+const slackOnly = "> [Tobin Ashmere](https://union-app.slack.com/archives/C0EXAMPLE01/p1790000000000100)\n>\n> Only in Slack";
 const plain = "> just a quote";
 
 test("a quoted message renders as a card that opens the original in place", async () => {
@@ -24,7 +24,7 @@ test("a quoted message renders as a card that opens the original in place", asyn
     user_id: "bridge",
     content: "x",
     created_at: Date.UTC(2026, 9, 1, 17, 32),
-    external_author: { name: "Riley Baskali", avatar_url: "https://a/riley.jpg" },
+    external_author: { name: "Tobin Ashmere", avatar_url: "https://a/tobin.jpg" },
   };
   mock.module("../../hooks/useChatSync", () => ({
     useEnsureChatMessage: (id?: string) => ensured.push(id),
@@ -51,16 +51,16 @@ test("a quoted message renders as a card that opens the original in place", asyn
     const head = card.querySelector<HTMLAnchorElement>(".ch-quote-head")!;
     assert.equal(head.getAttribute("href"), `/chat/${CH}?m=${MSG}`);
     assert.ok(head.hasAttribute("data-internal"), "opens in app");
-    assert.equal(card.querySelector(".ch-quote-author")!.textContent, "Riley Baskali");
+    assert.equal(card.querySelector(".ch-quote-author")!.textContent, "Tobin Ashmere");
     assert.match(card.textContent!, /#union-ops/);
-    assert.equal(card.querySelector(".ch-quote-body")!.textContent!.trim(), "You got a clear yes on Carlos");
+    assert.equal(card.querySelector(".ch-quote-body")!.textContent!.trim(), "You got a clear yes on Magnus");
     assert.equal(card.querySelectorAll("p").length, 1, "header paragraph drawn by the card, not repeated");
     assert.deepEqual(ensured.filter(Boolean), [MSG]);
 
     await render(slackOnly);
     const ext = document.querySelector<HTMLAnchorElement>(".ch-quote .ch-quote-head")!;
     assert.equal(ext.getAttribute("target"), "_blank");
-    assert.match(ext.textContent!, /Riley Baskali/);
+    assert.match(ext.textContent!, /Tobin Ashmere/);
 
     await render(plain);
     assert.equal(document.querySelector(".ch-quote"), null);

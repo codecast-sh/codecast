@@ -411,7 +411,7 @@ function PoolFlow({ selection, select, workspace, space }: LineViewProps) {
           {entry?.base ? <Fact label="Extends"><FlowChip flow={flowBySlug(flows, entry.base)} slug={entry.base} onPick={pick} /></Fact> : null}
           {entry?.change && changesAnything(entry.change) ? <Fact label="Changes"><ChangeChips change={entry.change} /></Fact> : null}
           {entry?.variants.length ? <Fact label="Variants">{entry.variants.map((v) => <FlowChip key={v.flow.slug} flow={v.flow} slug={v.flow.slug} onPick={pick} />)}</Fact> : null}
-          <Fact label="Takes">{picked.takes.map((t) => <span key={t} className="flv-chip">{t === "branch" ? "a branch or a session's edits" : t === "task" ? "a task" : t}</span>)}</Fact>
+          <Fact label="Takes">{picked.takes.map((t) => <span key={t} className="flv-chip">{t === "branch" ? "a branch or a session's edits" : t === "task" ? "a task" : t === "change" ? "a change with no task" : t}</span>)}</Fact>
           {picked.uses.length ? <Fact label="Made of">{picked.uses.map((u) => <FlowChip key={u} flow={flowBySlug(flows, u)} slug={u} onPick={pick} />)}</Fact> : null}
           {usedBy.length ? <Fact label="Part of">{usedBy.map((f) => <FlowChip key={f.slug} flow={f} slug={f.slug} onPick={pick} />)}</Fact> : null}
         </div>
@@ -431,7 +431,7 @@ function PoolFlow({ selection, select, workspace, space }: LineViewProps) {
                   <li key={r._id}>
                     <button type="button" className="flv-run" aria-current={openRun?._id === r._id ? "true" : undefined} onClick={() => setOpenRunId(openRun?._id === r._id ? null : r._id)} data-flow-run-row={r._id}>
                       <span className="lw-flow-state" data-tone={jw ? JOURNEY_TONE[jw.tone] : st.tone}>{jw?.words ?? st.words}</span>
-                      <span className="flv-run-task">{r.task_title ?? r.task_short_id ?? (r.run_kind === "workflow" ? "in a session" : "no task")}</span>
+                      <span className="flv-run-task">{r.change_title ?? r.task_title ?? r.task_short_id ?? (r.run_kind === "workflow" ? "in a session" : "no task")}</span>
                       <span className="flv-run-why">{why ?? ""}</span>
                       <span className="flv-run-age">{ageShort(now - r.created_at)}</span>
                     </button>

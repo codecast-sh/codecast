@@ -39,7 +39,9 @@ export const ENTITY_TYPE = v.union(
   // A deploy, by its short id (deploys.noticeDroppedWork). Direct recipients only.
   v.literal("deploy"),
   // A priority, by its short id (priorityHandoff: one passed to you). Direct recipients only.
-  v.literal("priority")
+  v.literal("priority"),
+  // A code change, by its short id (changes.md CH13): its stop, its landing, its deploy. Direct recipients only.
+  v.literal("change")
 );
 
 export const NOTIFICATION_TYPE = v.union(
@@ -77,6 +79,8 @@ export const NOTIFICATION_TYPE = v.union(
   v.literal("machine_overloaded"),
   // A team machine's admin daemon has been down an hour; joins and removals wait for it.
   v.literal("daemon_down"),
+  // A file version was replaced in the person's shared data folders, or their hold was switched (dataSyncNotice).
+  v.literal("shared_folders"),
   // A role tells a person who reports to it that a high priority goal has
   // stalled (org-roles-run-work.md R6): one line, once a day at most.
   v.literal("goal_stall"),
@@ -113,6 +117,8 @@ export const NOTIFICATION_TYPE = v.union(
   v.literal("decision_waiting"),
   // A comment in a decision's thread the recipient owns or takes part in.
   v.literal("decision_comment"),
+  // A card in the person's queue must now be answered sooner (lib/cardUntil.ts).
+  v.literal("decision_time_moved"),
   // Finding a team by work email: a request to its admins, then the approval.
   v.literal("team_join_request"),
   v.literal("team_join_approved"),

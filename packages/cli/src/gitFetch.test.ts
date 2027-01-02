@@ -10,6 +10,7 @@ import { stopGitGroups } from "./gitGroup.js";
 import { originHead } from "./lineDeploy.js";
 import { snapshotProcessTableAsync } from "./processTable.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
+import { ownReservationIs } from "./test-helpers/ownReservation.js";
 
 // Real git against a real origin, with an index-pack that has read the whole pack and is slow to store it: where a far
 // behind repository spends its time, and where a too short limit used to kill git.
@@ -22,6 +23,7 @@ const REAL_GIT = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf-8
 
 let dir: string;
 beforeEach(() => {
+  ownReservationIs(null);
   dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gitfetch-")));
   resetGitPlaneState();
 });
@@ -87,14 +89,14 @@ exec ${REAL_GIT} "$@" < "$at/pack.$$"
 }
 const downloaded = (r: ReturnType<typeof behind>, n = 1) => pollUntil(() => r.indexing() >= n, "the pack to arrive", { ms: 30_000, every: 20 });
 
-const deps = (over: Partial<GitPlaneDeps> = {}) => ({ usable: [] as string[], resolveCanonical: async () => undefined, onRemoteUsable: () => {}, log: () => {}, ...over });
+const deps = (over: Partial<GitPlaneDeps> = {}) => ({ usable: [] as string[], resolveCanonical: async () => undefined, onRemoteUsable: () => {}, log: () => {}, refreshReservation: async () => {}, ...over });
 const sweep = (roots: string[], now: number, d: GitPlaneDeps): Promise<RepoPlaneState[]> =>
   sweepGitPlane(roots.map((root) => ({ root, conversationIds: ["c"] })), d, now);
 
 describe.skipIf(process.platform === "win32")("a fetch that outlives its limit", () => {
   // git alone killed, as execFile's timeout did it.
   const killGit = async (r: ReturnType<typeof behind>, signal: NodeJS.Signals) => {
-    const row = (await snapshotProcessTableAsync()).find((p) => p.command.startsWith(`git -C ${r.clone} fetch`));
+    const row = (await snapshotProcessTableAsync()).find((p) => p.command.replace(/^\S*\/(?=git )/, "").startsWith(`git -C ${r.clone} fetch`)); // a Mac's git shows its full path
     process.kill(row!.pid, signal);
   };
 
@@ -247,6 +249,32 @@ describe.skipIf(process.platform === "win32")("a fetch whose connection died wit
     await reached(calls);
     expect((await originHead(r.clone)).sha).toBe(git(r.src, "rev-parse", "main"));
     expect(await hung).toMatchObject({ ok: false, timedOut: true, received: false, stderr: expect.stringContaining("origin sent nothing") });
+  });
+
+  test("is told from a git that reads the repository's refs for longer than that before it downloads", async () => {
+    const r = behind();
+    r.release();
+    const real = git(r.clone, "config", "core.sshCommand"), ssh = path.join(dir, "reads");
+    fs.writeFileSync(ssh, `#!/bin/bash
+(exec -a "git reads-refs" perl -e 'open F, "/dev/zero"; sysread F, $b, 65536 while 1') &
+sleep 7; kill $!
+exec ${real} "$@"
+`, { mode: 0o755 });
+    git(r.clone, "config", "core.sshCommand", ssh);
+    expect(await fetchRemote(r.clone, ["origin", "--quiet"], { idleMs: 2_000 })).toMatchObject({ ok: true });
+    expect(r.upToDate()).toBe(true);
+  });
+
+  test("settings for one fetch are part of what a joining caller must ask, and write nothing", async () => {
+    const r = behind();
+    const calls = dies(r, "before any data", 0); // every call reaches origin, and is counted
+    const [a, b] = await Promise.all([fetchRemote(r.clone, ["origin", "--quiet"]), fetchRemote(r.clone, ["origin", "--quiet"])]);
+    expect([a.ok, b.ok, calls()]).toEqual([true, true, 1]);
+    r.more("again");
+    const [c, d] = await Promise.all([fetchRemote(r.clone, ["origin", "--quiet"]), fetchRemote(r.clone, ["origin", "--quiet"], { config: ["gc.auto=0", "maintenance.auto=false"] })]);
+    expect([c.ok, d.ok, calls()]).toEqual([true, true, 3]);
+    expect(r.upToDate()).toBe(true);
+    expect(() => git(r.clone, "config", "--local", "--get", "gc.auto")).toThrow();
   });
 
   test("a caller that joined it asks again for itself, once", async () => {

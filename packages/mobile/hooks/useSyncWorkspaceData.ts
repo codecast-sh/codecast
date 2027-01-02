@@ -2,11 +2,14 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore } from "@codecast/web/store/inboxStore";
 import { useSyncCollection } from "@codecast/web/hooks/useSyncCollection";
 import { useBootstrapCollection } from "@codecast/web/hooks/useBootstrapCollection";
+import { useSyncNamedProjects } from "@codecast/web/hooks/useSyncProjects";
 import { useSyncOrgTreeFeeder } from "@codecast/web/hooks/useSyncOrgTree";
 import { useSyncViewerRoles } from "@codecast/web/hooks/useSyncViewerRoles";
 import { useSyncUserRepoIcons } from "@codecast/web/hooks/useSyncUserRepoIcons";
+import { useSyncCodeChanges } from "@codecast/web/hooks/useCodeChanges";
 import { useSyncProjectRepoLinks } from "@codecast/web/hooks/useSyncProjectRepoLinks";
 import { useSyncIssueSyncSources } from "@codecast/web/hooks/useSyncIssueSyncSources";
+import { useSyncSavedViews } from "@codecast/web/hooks/useSyncSavedViews";
 import { workspaceStamp } from "@codecast/web/hooks/useWorkspaceArgs";
 import { useSyncTasks } from "./useSyncTasks";
 import { useSyncPlans } from "./useSyncPlans";
@@ -31,6 +34,10 @@ export function useSyncWorkspaceData(): void {
     wsArgs === "skip" ? "skip" : workspaceStamp(wsArgs as any),
     { liveLoadingScope: "projects" },
   );
+  useSyncNamedProjects();
+  // The workspace's code changes: every open one and the ones that moved last, so a pill, a linked row and /changes paint
+  // from the store.
+  useSyncCodeChanges();
   useSyncOrgTreeFeeder();
   // Every role the viewer can see, the one home of a role's face (lib/roleRows).
   useSyncViewerRoles();
@@ -39,6 +46,8 @@ export function useSyncWorkspaceData(): void {
   useSyncProjectRepoLinks();
   // The connected issue trackers (a few rows): the Tasks tab offers a tracker only while the workspace uses one.
   useSyncIssueSyncSources();
+  // The layouts saved on the desktop, which the app menu lists (components/nav/Layouts).
+  useSyncSavedViews();
   // The viewer's mods and what their local halves publish, through web's own
   // queries (lib/mods/useMods): an enabled mod's priority handicaps weight the
   // inbox's tags, sort and Top N and the Priorities list as they do on web

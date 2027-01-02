@@ -11,6 +11,7 @@
 import { CODE_GIT_MERGE_BASE_REF, VAULT_MAX_SERVE_BYTES, type CodeGitBaseResponse, type CodeGitFileState, type CodeGitStatusResponse } from "@codecast/shared/contracts";
 import type { VaultInfo } from "@codecast/shared/contracts";
 import { execFile } from "../proc.js";
+import { isPartialClone, promisor, throughOwnGitDir, type GitSetting } from "./partialClone.js";
 
 const GIT_TIMEOUT_MS = 10_000;
 const STATUS_TTL_MS = 1_500;
@@ -24,26 +25,157 @@ export interface GitRunOptions {
   maxBuffer?: number;
 }
 
-/** One git invocation off the loop. Rejects with git's last stderr line. */
+/** One git invocation off the loop, starting nothing the folder's own config names. Rejects with git's last stderr line. */
 export function git(cwd: string, args: string[], opts: GitRunOptions & { buffer: true }): Promise<Buffer>;
 export function git(cwd: string, args: string[], opts?: GitRunOptions): Promise<string>;
-export function git(cwd: string, args: string[], opts: GitRunOptions & { buffer?: boolean } = {}): Promise<string | Buffer> {
+export async function git(cwd: string, args: string[], opts: GitRunOptions & { buffer?: boolean } = {}): Promise<string | Buffer> {
+  const out = await answer(cwd, args, opts);
+  return opts.buffer ? out : out.toString("utf8");
+}
+
+async function answer(cwd: string, args: string[], opts: GitRunOptions): Promise<Buffer> {
+  const command = [args[0], ...(NO_PROGRAMS[args[0]] ?? []), ...args.slice(1)];
+  if (READS_NO_CONTENT.has(args[0])) return run(cwd, command, opts);
+  const config = settings(await run(cwd, ["config", "--list", "--show-scope", "--includes", "-z"], { timeoutMs: opts.timeoutMs }));
+  const partial = isPartialClone(config.folder);
+  if (partial && args[0] === "status") return partialStatus(cwd, command, opts, withoutOwnFilters(config));
+  if (!partial || !READS_OLD_CONTENT.has(args[0])) return run(cwd, command, opts, withoutOwnFilters(config));
+  // Not tried without a fetch first: in a large clone git takes minutes to say what it lacks.
+  // Where the repository is, is asked of the folder itself, so git's check of who owns it still counts.
+  const where = await run(cwd, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel"], {});
+  const [gitDir, commonDir, top, ...rest] = where.toString("utf8").split("\n");
+  if (rest.join("")) throw new Error("the folder's path holds a line break");
+  return throughOwnGitDir({ gitDir, commonDir, top }, config.folder, async (env) => {
+    const ask = (asked: string[], input?: string) => run(cwd, [...NO_UPKEEP, ...asked], { ...opts, input }, env);
+    // Blame asks for a file's versions one by one, a connection each. A failure here is blame's to report.
+    if (args[0] === "blame") await fetchVersions(ask, promisor(config.folder), args[args.length - 1]).catch(() => {});
+    return ask(command, opts.input);
+  });
+}
+
+/** Folders whose status needs content that is not here, until when they are not tried again. */
+const exactOnly = new Map<string, number>();
+const EXACT_ONLY_MS = 5 * 60_000;
+const onlyExact = (root: string) => (exactOnly.get(root) ?? 0) > Date.now();
+
+/**
+ * Status in a partial clone. It fetches nothing, being asked for all the time, and fails when a staged rename can only
+ * be recognised by content that is not here. Then only a rename that changed nothing is told as one, which takes no
+ * content. Remembered, as a large clone is slow to fail.
+ */
+async function partialStatus(cwd: string, command: string[], opts: GitRunOptions, env: NodeJS.ProcessEnv): Promise<Buffer> {
+  if (!onlyExact(cwd)) {
+    const out = await run(cwd, command, opts, env).catch(() => null);
+    if (out) return out;
+  }
+  const out = await run(cwd, [command[0], "--find-renames=100%", ...command.slice(1)], opts, env);
+  if (!onlyExact(cwd)) exactOnly.set(cwd, Date.now() + EXACT_ONLY_MS);
+  return out;
+}
+
+/** Fetch at once every version of a file that HEAD's history has and this clone does not. */
+async function fetchVersions(ask: (args: string[], input?: string) => Promise<Buffer>, remote: string, file: string): Promise<void> {
+  const listed = await ask(["rev-list", "--objects", "--missing=print", "HEAD", "--", file]);
+  const missing = listed.toString("utf8").split("\n").flatMap((line) => /^\?([0-9a-f]+)/.exec(line)?.[1] ?? []);
+  if (!missing.length) return;
+  // The command git itself runs when a read lacks an object.
+  await ask(["-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-prune", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin", "--", remote], missing.join("\n") + "\n");
+}
+
+/** A fetch tidies the objects afterwards, and from our git directory it would not see what other worktrees still use. */
+const NO_UPKEEP = ["-c", "maintenance.auto=false", "-c", "gc.auto=0"];
+
+/** What each command is told so that no diff driver, signature check or submodule's config starts a program. */
+const NO_PROGRAMS: Record<string, string[]> = {
+  blame: ["--no-textconv"],
+  diff: ["--no-ext-diff", "--no-textconv"],
+  log: ["--no-ext-diff", "--no-textconv", "--no-show-signature"],
+  // A submodule has a config of its own: its commit is compared, its files are not read.
+  status: ["--ignore-submodules=dirty"],
+};
+
+/** Commands that read no file's content, on disk or committed, so no filter runs in them and a partial clone lacks nothing for them. */
+const READS_NO_CONTENT = new Set(["log", "merge-base", "rev-parse", "symbolic-ref"]);
+
+/** Commands that read content which a partial clone may have left on the server. */
+const READS_OLD_CONTENT = new Set(["blame", "cat-file", "diff"]);
+
+/** Scopes that are the person's. Any other is the folder's: its config, its worktree's, and what either includes. */
+const OWN_SCOPES = new Set(["system", "global", "command"]);
+
+interface GitSettings {
+  persons: GitSetting[];
+  folder: GitSetting[];
+}
+
+/** `git config --list --show-scope -z`, by whose setting it is. */
+function settings(listing: Buffer): GitSettings {
+  const all: GitSettings = { persons: [], folder: [] };
+  const parts = listing.toString("utf8").split("\0");
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const nl = parts[i + 1].indexOf("\n");
+    const key = nl < 0 ? parts[i + 1] : parts[i + 1].slice(0, nl);
+    all[OWN_SCOPES.has(parts[i]) ? "persons" : "folder"].push([key, nl < 0 ? "true" : parts[i + 1].slice(nl + 1)]);
+  }
+  return all;
+}
+
+/**
+ * The environment that puts back every filter setting the folder's own config makes: to the person's value (their LFS
+ * filter stays theirs), else to nothing. In the environment and not as `-c`, which ends a name at its first "=".
+ */
+function withoutOwnFilters(config: GitSettings): NodeJS.ProcessEnv {
+  const persons = new Map(config.persons);
+  const folders = new Set(config.folder.map(([key]) => key));
+  const set = new Map<string, string>();
+  const names = new Set<string>();
+  for (const key of folders) {
+    const name = /^filter\.(.*)\.[^.]+$/s.exec(key)?.[1];
+    if (name === undefined) continue;
+    names.add(name);
+    set.set(key, persons.get(key) ?? "");
+  }
+  // The person's LFS filter starts the programs an extension names.
+  if ([...folders].some((key) => key.startsWith("lfs.extension."))) {
+    names.add("lfs");
+    for (const command of ["clean", "smudge", "process"]) set.set(`filter.lfs.${command}`, "");
+  }
+  for (const name of names) {
+    const value = (command: string) => set.get(`filter.${name}.${command}`) ?? persons.get(`filter.${name}.${command}`);
+    // A required filter with no command left would fail the read; a set process, also an empty one, is taken before clean.
+    if (!(value("process") ?? value("clean"))) set.set(`filter.${name}.required`, "false");
+    else if (folders.has(`filter.${name}.required`)) set.set(`filter.${name}.required`, value("required") || "false");
+  }
+  const before = Number(process.env.GIT_CONFIG_COUNT) || 0;
+  const env: NodeJS.ProcessEnv = { GIT_CONFIG_COUNT: String(before + set.size) };
+  [...set].forEach(([key, value], i) => {
+    env[`GIT_CONFIG_KEY_${before + i}`] = key;
+    env[`GIT_CONFIG_VALUE_${before + i}`] = value;
+  });
+  return env;
+}
+
+function run(cwd: string, args: string[], opts: GitRunOptions, env: NodeJS.ProcessEnv = {}): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       "git",
-      args,
+      // A folder's own config can name a program for git to start as its file monitor, or a folder of hooks.
+      ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args],
       {
         cwd,
         timeout: opts.timeoutMs ?? GIT_TIMEOUT_MS,
         maxBuffer: opts.maxBuffer ?? 64 * 1024 * 1024,
         encoding: "buffer",
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
+        // A partial clone fetches what it lacks in the middle of a read, through whatever its config names: neither
+        // the fetch nor, for a git too old to know the first variable, any transport is allowed. A read that
+        // needs what is missing goes through partialClone.ts.
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "none", ...env },
       },
       (error, stdout, stderr) => {
         if (error) {
           const detail = String(stderr).trim().split("\n").pop();
           reject(new Error(detail || error.message));
-        } else resolve(opts.buffer ? (stdout as Buffer) : (stdout as Buffer).toString("utf8"));
+        } else resolve(stdout as Buffer);
       },
     );
     child.stdin?.end(opts.input ?? "");
@@ -215,11 +347,11 @@ export async function defaultBranch(root: string): Promise<string | null> {
   return null;
 }
 
-/** A ref as git can read it: `@merge-base` resolved to its commit, anything
- *  else as given. Null when it names nothing (no default branch, no common
- *  history). */
+/** The commit a ref names, asked of the folder itself: its branches' upstreams
+ *  and its reflog are known only there. Null when it names none (`@merge-base`
+ *  also without a default branch or common history). */
 export async function resolveRef(root: string, ref: string): Promise<string | null> {
-  if (ref !== MERGE_BASE_REF) return ref;
+  if (ref !== MERGE_BASE_REF) return git(root, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]).then((o) => o.trim() || null, () => null);
   const branch = await defaultBranch(root);
   if (!branch) return null;
   const sha = await git(root, ["merge-base", "HEAD", branch]).then((o) => o.trim(), () => "");
@@ -243,7 +375,10 @@ export async function renamedFromAtHead(vault: VaultInfo, repo: RepoLocation, re
   const hit = statuses.get(vault.id);
   if (hit && Date.now() - hit.at < STATUS_TTL_MS) {
     const status = await hit.status.catch(() => null);
-    if (status) return status.renamedFrom.get(rel) ?? null;
+    const from = status?.renamedFrom.get(rel);
+    if (from) return from;
+    // Such a status may have missed the rename; the diff below can fetch.
+    if (status && !onlyExact(vault.root)) return null;
   }
   const out = await git(repo.top, ["diff", "--cached", "-M", "--name-status", "-z", "HEAD"]).catch(() => "");
   // R<score> NUL from NUL to NUL, repeated; other entries carry one path.
@@ -267,17 +402,14 @@ export async function gitBase(vault: VaultInfo, rel: string, ref: string): Promi
   const rev = await resolveRef(vault.root, ref);
   if (!rev) return { error: "unknown ref" };
   const lookup = async (repoPath: string) => {
-    const check = await git(vault.root, ["cat-file", "--batch-check"], { input: `${rev}^{commit}\n${rev}:${repoPath}\n` });
-    const [commitLine = "", blobLine = ""] = check.split("\n");
-    return { commit: / commit \d+$/.test(commitLine), blob: blobLine.match(/^([0-9a-f]+) blob (\d+)$/) };
+    const check = await git(vault.root, ["cat-file", "--batch-check"], { input: `${rev}:${repoPath}\n` });
+    return check.split("\n")[0].match(/^([0-9a-f]+) blob (\d+)$/);
   };
-  let found = await lookup(repo.prefix + rel);
-  if (!found.commit) return { error: "unknown ref" };
-  if (!found.blob && ref === "HEAD") {
+  let blob = await lookup(repo.prefix + rel);
+  if (!blob && ref === "HEAD") {
     const from = await renamedFromAtHead(vault, repo, rel);
-    if (from) found = await lookup(from);
+    if (from) blob = await lookup(from);
   }
-  const blob = found.blob;
   if (!blob) return { path: rel, ref, exists: false };
   const size = Number(blob[2]);
   if (size > VAULT_MAX_SERVE_BYTES) return { error: "too large", size };

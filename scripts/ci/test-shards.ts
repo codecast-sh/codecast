@@ -26,11 +26,14 @@ const TIMES_PATH = join(import.meta.dir, "test-times.json");
  * and 130s on 2026-12-25 (ct-118651). web's cost 0.02-0.10s. cli's cost under 0.1s on a pool host (636 of them ran in
  * 12s on four workers) and up to 0.3s on GitHub's; counted at 0.85s, their shard stood nearly idle beside one long file.
  * `firstShard` is how long shard 1's job spends on a step of its own (web's perf budgets), so it gets that much less.
+ * `beside` is what a file costs the ones running with it: convex's moduleLoad starts a child for each of its modules, as
+ * many at once as the runner has CPUs, and its own time leaves that out. Its shard took 309s beside 196s and 241s on
+ * 2027-01-01, and weighed at 300s of one worker still 352s beside 270s and 313s.
  */
-export const SUITES: Record<string, { roots: string[]; ignore: RegExp[]; workers: number; fileCost: number; firstShard?: number }> = {
+export const SUITES: Record<string, { roots: string[]; ignore: RegExp[]; workers: number; fileCost: number; firstShard?: number; beside?: Record<string, number> }> = {
   "packages/web": { roots: ["."], ignore: [], workers: 4, fileCost: 0.07, firstShard: 60 },
   "packages/cli": { roots: ["src"], ignore: [/^src\/computer\//], workers: 4, fileCost: 0.15 },
-  "packages/convex": { roots: ["convex", "scripts"], ignore: [], workers: 4, fileCost: 0.3 },
+  "packages/convex": { roots: ["convex", "scripts"], ignore: [], workers: 4, fileCost: 0.3, beside: { "convex/moduleLoad.test.ts": 500 } },
 };
 
 const TEST_FILE = /(\.test|_test|\.spec|_spec)\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;
@@ -66,9 +69,9 @@ function medianOf(files: string[], times: Record<string, number>): number {
  * Longest first onto the shard it finishes soonest on. A shard running `workers` files at once takes about its total
  * over the workers, and never less than its longest file: one long file gets a shard with room to spare, rather than
  * a full share of the rest on top. Each file also costs `fileCost` (its load, which JUnit does not time).
- * Shard 1 starts `firstShard` seconds behind. Deterministic: ties break by load, then name.
+ * One in `beside` adds that to its shard's total, and nothing to its own length. Shard 1 starts `firstShard` seconds behind. Deterministic: ties break by load, then name.
  */
-export function shard(files: string[], times: Record<string, number>, n: number, workers = 1, fileCost = 0, firstShard = 0): string[][] {
+export function shard(files: string[], times: Record<string, number>, n: number, workers = 1, fileCost = 0, firstShard = 0, beside: Record<string, number> = {}): string[][] {
   const median = medianOf(files, times);
   const cost = (f: string) => (times[f] ?? median) + fileCost;
   const order = [...files].sort((a, b) => cost(b) - cost(a) || a.localeCompare(b));
@@ -79,7 +82,7 @@ export function shard(files: string[], times: Record<string, number>, n: number,
     let min = shards[0];
     for (const s of shards) if (finish(s, c) < finish(min, c) || (finish(s, c) === finish(min, c) && s.load < min.load)) min = s;
     min.files.push(f);
-    min.load += c;
+    min.load += c + (beside[f] ?? 0);
     min.longest = Math.max(min.longest, c);
   }
   return shards.map((s) => s.files.sort());
@@ -139,8 +142,8 @@ if (import.meta.main) {
       process.exit(2);
     }
     const times = readTimes()[pkg] ?? {};
-    const { workers, fileCost, firstShard } = SUITES[pkg]!;
-    const files = shard(testFiles(pkg), times, n, workers, fileCost, firstShard)[k - 1]!;
+    const { workers, fileCost, firstShard, beside } = SUITES[pkg]!;
+    const files = shard(testFiles(pkg), times, n, workers, fileCost, firstShard, beside)[k - 1]!;
     if (timingsPath) writeFileSync(timingsPath, JSON.stringify(timings(files, times)));
     for (const f of files) console.log(`./${f}`);
   }

@@ -51,6 +51,9 @@ html body :where(.cc-btn-blue) { --btn-tint: var(--sol-class-blue); }
 html body :where(.cc-btn-amber) { --btn-tint: var(--sol-class-amber); }
 html body :where(.cc-btn-orange) { --btn-tint: var(--sol-class-orange); }
 html body :where(.cc-btn-yellow) { --btn-tint: var(--sol-class-yellow); }
+/* The same bright yellow in every theme, where a light theme's own yellow is
+   an olive: the one press that ends an alert. */
+html body :where(.cc-btn-signal) { --btn-tint: #f2c21a; }
 html body :where(.cc-btn-tone) {
   --btn-ink: var(--sol-bg);
   color: var(--btn-ink);

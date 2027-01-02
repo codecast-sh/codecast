@@ -36,6 +36,16 @@ export type PendingComment = {
   quote: string;
   body: string;
   createdAt: number;
+  /** Set on a note of a plan under review once the server holds it (lib/planReviewNotes). */
+  serverNote?: true;
+  /** The round of a plan under review this note was written on, set when it is written and kept: a note of an earlier round is sent as that round's. */
+  round?: number;
+  /** When the person last wrote this note, set by the writer: the server and the other windows keep the newer text (lib/planReviewNotes). */
+  updatedAt?: number;
+  /** The server's revision of this note this window last saw, the base its next save is built on (lib/planReviewNotes). */
+  rev?: number;
+  /** The words were written here and the server has not echoed them yet: an edit on the way, which a newer server text does not replace. */
+  dirty?: true;
   // Set on diff line comments: the file and line the comment sits on, so the
   // editor can offer posting it as a durable team comment at that anchor.
   filePath?: string;
@@ -210,8 +220,10 @@ export function appendToDraft(existing: string, addition: string): string {
   const base = (existing || "").replace(/\s+$/, "");
   const add = (addition || "").trim();
   if (!add) return existing || "";
-  if (!base) return add;
-  return `${base}\n\n${add}`;
+  // A quote is there to be answered: the caret lands under it, past a blank
+  // line, since a line right after a quote reads as part of it.
+  const open = add.slice(add.lastIndexOf("\n") + 1).startsWith(">") ? `${add}\n\n` : add;
+  return base ? `${base}\n\n${open}` : open;
 }
 
 // Wrap the user's plan annotations in directive framing for a plan rejection.
