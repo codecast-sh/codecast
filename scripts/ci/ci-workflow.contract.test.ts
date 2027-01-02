@@ -143,7 +143,8 @@ describe("code_paths", () => {
   // it, for each event shape, and read back the list it hands the classifiers.
   describe("diff step", () => {
     const git = (cwd: string, ...args: string[]) => {
-      const proc = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+      // By name: with no env, bun hands a child the one this process started with, a hook's GIT_DIR included.
+      const proc = Bun.spawnSync(["git", ...args], { cwd, env: process.env, stdout: "pipe", stderr: "pipe" });
       if (proc.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${proc.stderr}`);
       return proc.stdout.toString().trim();
     };

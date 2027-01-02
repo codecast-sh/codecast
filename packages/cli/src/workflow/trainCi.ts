@@ -6,10 +6,16 @@
 //
 // It is a guess: a landing ahead may go red, leave or conflict. Then this one's pass still says it works with others,
 // and its turn runs CI on the batch as before.
+//
+// A landing that comes back from a fix takes the place it had, ahead of ones tested meanwhile. Their passes are then for
+// trees that no longer land, and CI ran again inside their turns: 46 of the line's 90 minutes on 2027-01-02 (chg-222,
+// chg-231, chg-234). So the first answered landing in line has the batch its turn would land tested on what the holder
+// lands (nextBatchCi).
+import { GIT_PUSH } from "../gitPush";
 import { contentsHeld, fetchOrigin, notHeld, undoneChanges, type Exec } from "../lineMerge.js";
 import { checkCi, type CheckCi } from "./checkCi";
-import { LANDING_HOLDER, carries, landBranch, stackMates, topBranch, type LandingNote, type Mate, type OwnCi } from "./landBatch";
-import { passed } from "./landingCi";
+import { BATCH_MAX, LANDING_HOLDER, carries, landBranch, stackMates, topBranch, type LandingNote, type Mate, type OwnCi, type StackedMate } from "./landBatch";
+import { landingRequest, passed } from "./landingCi";
 import type { Early } from "./earlyCi";
 
 /** How long to wait for the holder to say what it lands (its rebase and quick tests come first), and how often to look. */
@@ -38,6 +44,43 @@ export function asAsked(o: { exec: Exec; at: string; early?: Early | null; onto:
   return mine.status === 0 && asked.status === 0 && mine.stdout.trim() && mine.stdout === asked.stdout ? o.early.tip : o.tip;
 }
 
+const tipOn = (exec: Exec, at: string, branch: string) => exec("git", ["ls-remote", "origin", `refs/heads/${branch}`], at).stdout.split(/\s/)[0] ?? "";
+
+/** The commit the lease's holder is landing: undefined while it has not said, null when it is no landing. */
+function holderTop(exec: Exec, at: string, holder: Place): string | null | undefined {
+  if (!holder.holder?.startsWith(LANDING_HOLDER)) return null;
+  const holding = noteOf(holder), run = holding?.run ?? /\(run ([\w-]+)\)/.exec(holder.holder)?.[1];
+  if (!run) return undefined;
+  // A holder from a cast that does not name its top (nameTop) has it on land/<run> while CI runs, and before that
+  // nothing, or still the head it waited with.
+  const asked = () => { const tip = tipOn(exec, at, landBranch(run)); return tip === holding?.sha ? "" : tip; };
+  return tipOn(exec, at, topBranch(run)) || asked() || undefined;
+}
+
+type Here = { exec: Exec; at: string; into: string };
+const itself = (o: { runId: string; head: string }): Mate => ({ v: 1, run: o.runId, branch: landBranch(o.runId), sha: o.head, holder: "" });
+
+/** Has these commits here: by sha, with no ref of their own, since a holder on this machine keeps refs of the same landings. */
+function hold(o: Here, shas: string[]): boolean {
+  const missing = notHeld(o.exec, o.at, shas);
+  return !missing.length || o.exec("git", ["fetch", "-q", "--no-write-fetch-head", "origin", ...missing], o.at).status === 0;
+}
+
+/** `mates` on `base` as a holder would stack them there, or null when `base` is not where the default branch is going. */
+async function stackOn(o: Here, base: string, mates: Mate[]): Promise<StackedMate[] | null> {
+  const git = (...a: string[]) => o.exec("git", a, o.at);
+  if (fetchOrigin(o.exec, o.at, [o.into]).status !== 0) return null;
+  if (!hold(o, [base, ...mates.map((m) => m.sha)])) return null;
+  // One that does not hold the default branch is an older turn's, and lands nothing.
+  if (git("merge-base", "--is-ancestor", `origin/${o.into}`, base).status !== 0) return null;
+  // The holder's batch, and what landed a moment ago, stay in line until their own stations look.
+  const behind = mates.filter((m) => !carries(o.exec, o.at, base, m.sha, m.run));
+  const held = contentsHeld(o.exec, o.at);
+  const { stacked } = await stackMates({ exec: o.exec, at: o.at, onto: base, top: base, mates: behind, log: () => {}, keepRefs: true,
+    undone: (from, landing, of) => undoneChanges(o.exec, o.at, from, landing, { head: of, held }).map((u) => u.file) });
+  return stacked;
+}
+
 /** The tree to test `head` as, or null when it cannot be told: `head` is then tested as it stands. `byItself` leaves the
  *  landings ahead out: the change on the default branch as it is now, the commit it lands as when none of them does. */
 export async function trainFor(o: {
@@ -46,7 +89,7 @@ export async function trainFor(o: {
 }): Promise<Train | null> {
   const git = (...a: string[]) => o.exec("git", a, o.at);
   const now = o.now ?? Date.now, until = now() + HOLDER_TOP_MS;
-  const tipOf = (branch: string) => git("ls-remote", "origin", `refs/heads/${branch}`).stdout.split(/\s/)[0] ?? "";
+  const tipOf = (branch: string) => tipOn(o.exec, o.at, branch);
   /** What is ahead now: the commit the default branch will be at, and the landings between it and this one. Undefined
    *  while one of them has not said yet. */
   const ahead = async (): Promise<{ base: string; mates: Mate[] } | null | undefined> => {
@@ -58,35 +101,17 @@ export async function trainFor(o: {
     if (before.some((p) => !p.holder?.startsWith(LANDING_HOLDER))) return null;
     const mates = before.map((p) => { const n = noteOf(p); return n && { ...n, holder: p.holder! }; });
     if (mates.some((m) => !m)) return undefined;
-    let base = tipOf(o.into);
-    if (line.holder?.holder?.startsWith(LANDING_HOLDER)) {
-      const holding = noteOf(line.holder), run = holding?.run ?? /\(run ([\w-]+)\)/.exec(line.holder.holder)?.[1];
-      // A holder from a cast that does not name its top (nameTop) has it on land/<run> while CI runs, and before that
-      // nothing, or still the head it waited with.
-      const asked = () => { const at = tipOf(landBranch(run!)); return at === holding?.sha ? "" : at; };
-      base = run ? tipOf(topBranch(run)) || asked() : "";
-      if (!base) return undefined;
-    } else if (line.holder) return null;
+    const base = line.holder ? holderTop(o.exec, o.at, line.holder) : tipOf(o.into);
+    if (base === undefined) return undefined;
     return base ? { base, mates: mates as Mate[] } : null;
   };
   let seen = o.byItself ? { base: tipOf(o.into), mates: [] } : await ahead();
   while (seen === undefined && now() < until) { await o.sleep(LOOK_MS); seen = await ahead(); }
   if (!seen?.base) return null;
   const { base, mates } = seen;
-  if (fetchOrigin(o.exec, o.at, [o.into]).status !== 0) return null;
-  // By sha, with no ref of their own: a holder on this machine keeps refs of the same landings.
-  const missing = notHeld(o.exec, o.at, [base, ...mates.map((m) => m.sha)]);
-  if (missing.length && git("fetch", "-q", "--no-write-fetch-head", "origin", ...missing).status !== 0) return null;
-  // One that does not hold the default branch is an older turn's, and lands nothing.
-  if (git("merge-base", "--is-ancestor", `origin/${o.into}`, base).status !== 0) return null;
-  // The holder's batch, and what landed a moment ago, stay in line until their own stations look.
-  const behind = mates.filter((m) => !carries(o.exec, o.at, base, m.sha, m.run));
-  const me: Mate = { v: 1, run: o.runId, branch: landBranch(o.runId), sha: o.head, holder: "" };
-  const held = contentsHeld(o.exec, o.at);
-  const { stacked } = await stackMates({ exec: o.exec, at: o.at, onto: base, top: base, mates: [...behind, me], log: () => {}, keepRefs: true,
-    undone: (from, landing, of) => undoneChanges(o.exec, o.at, from, landing, { head: of, held }).map((u) => u.file) });
-  const last = stacked.at(-1);
-  if (last?.mate.run !== o.runId) return null;
+  const stacked = await stackOn(o, base, [...mates, itself(o)]);
+  const last = stacked?.at(-1);
+  if (!stacked || last?.mate.run !== o.runId) return null;
   const alone = stacked.length === 1 && base === git("rev-parse", `origin/${o.into}`).stdout.trim();
   return { tip: last.commit, below: stacked.at(-2)?.commit ?? base, alone };
 }
@@ -161,4 +186,69 @@ export async function judgeInLine(o: Omit<Parameters<typeof trainFor>[0], "byIts
   }
   const alone = await byItself;
   return alone.verdict === "none" && found.verdict === "none" ? found : alone;
+}
+
+export const nextBranch = (runId: string) => `land-next/${runId}`;
+
+/**
+ * CI on the batch this landing's turn would land, asked for while the one ahead still holds the lease: itself, CI's
+ * answer on it given, and each answered landing behind it, on the commit the holder lands, stacked as its turn stacks
+ * them, so the turn finds the same commit passed (landSplit.ts provenStack) or joins its run. Only the first answered
+ * landing in line asks. Each call looks once. It asks anew when the holder names another commit, and for a longer batch
+ * on the same one only once the last run ended, so a turn costs the pool about one run. Nothing waits for it, and a
+ * landing it was wrong about is judged at its turn as before. `drop` takes its branch off origin: a run no machine has
+ * taken by then ends.
+ */
+export function nextBatchCi(o: Here & { post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string; runId: string; head: string; runner: () => Promise<string | null | undefined>; log: (line: string) => void }) {
+  const branch = nextBranch(o.runId);
+  let last: { base: string; mates: string; tip: string } | null = null, pushed = false, looking: Promise<void> | null = null, over = false;
+  const show = (sha: string) => o.post("/cli/ci/show", { repository: o.repository, sha }).catch(() => ({}));
+  const look = async (): Promise<void> => {
+    const line = await o.post("/cli/repo-lease/history", { repository: o.repository, limit: 1 });
+    const waiting: Place[] = line?.waiting ?? [], mine = waiting.findIndex((p) => p.holder?.includes(`(run ${o.runId})`));
+    if (mine < 0 || !line.holder) return;
+    // A deploy or a merge ahead moves the default branch first.
+    const ahead = waiting.slice(0, mine).map((p) => (p.holder?.startsWith(LANDING_HOLDER) ? noteOf(p) : null));
+    if (ahead.some((n) => !n)) return;
+    const base = holderTop(o.exec, o.at, line.holder);
+    if (!base) return;
+    // An answered landing ahead has the next turn, unless the holder lands it now: that one waits only to hear so.
+    const answered = ahead.filter((n) => n!.ci !== "running").map((n) => n!);
+    if (answered.length && (!hold(o, [base, ...answered.map((n) => n.sha)]) || answered.some((n) => !carries(o.exec, o.at, base, n.sha, n.run)))) return;
+    const mates: Mate[] = [itself(o)];
+    for (const p of waiting.slice(mine + 1)) {
+      const note = p.holder?.startsWith(LANDING_HOLDER) ? noteOf(p) : null;
+      if (!note || mates.length >= BATCH_MAX) break;
+      if (note.ci !== "running") mates.push({ ...note, holder: p.holder! });
+    }
+    const key = mates.map((m) => m.sha).join(" ");
+    if (last?.base === base) {
+      if (last.mates === key) return;
+      const before = landingRequest(await show(last.tip));
+      if (before && before.status !== "completed") return;
+    }
+    const runner = await o.runner();
+    if (runner === undefined || over) return;
+    const stacked = await stackOn(o, base, mates);
+    if (!stacked || over) return;
+    const tip = stacked.at(-1)?.commit ?? "";
+    last = { base, mates: key, tip };
+    // In the holder's batch already, or in conflict with it: its turn says which.
+    if (stacked[0]?.mate.run !== o.runId) return;
+    const known = await show(tip);
+    if (over || landingRequest(known) || passed(known, runner)) return;
+    if (o.exec("git", [...GIT_PUSH, "-q", "--no-verify", "--force", "origin", `${tip}:refs/heads/${branch}`], o.at).status !== 0) return;
+    pushed = true;
+    const asked = await o.post("/cli/ci/request", { repository: o.repository, sha: tip, landing: branch, run_id: o.runId });
+    o.log(`CI on ${short(tip)}, the ${stacked.length} landing${stacked.length > 1 ? "s" : ""} its turn would land on ${short(base)}, as ${branch}: ${asked?.status}`);
+  };
+  return {
+    look: (): Promise<void> => (looking ??= look().catch(() => {}).finally(() => { looking = null; })),
+    drop: async (): Promise<void> => {
+      over = true;
+      await looking;
+      if (pushed) o.exec("git", [...GIT_PUSH, "-q", "--no-verify", "origin", "--delete", branch], o.at);
+      pushed = false;
+    },
+  };
 }

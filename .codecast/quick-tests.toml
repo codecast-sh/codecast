@@ -1,7 +1,7 @@
 # .codecast/quick-tests.toml: tests Land runs itself on a change, and on each
 # batch as it stacks it, before it asks CI (packages/cli/src/workflow/quickTests.ts).
-# `cast ci judge` runs them on a change before it waits for a CI machine, and the
-# pre-push hook (.githooks/pre-push) on a push from a checkout.
+# `cast ci early` and `cast ci judge` run them on a change before they ask for a
+# CI machine, and the pre-push hook (.githooks/pre-push) on a push from a checkout.
 # A change that fails one goes back to its session at once, and one waiting
 # behind another stays out of the batch, so a change one over a fixed limit no
 # longer turns a whole batch red. Land reads this file from main.
@@ -48,4 +48,30 @@ timeout_s = 240
 [[test]]
 name = "cast startup size"
 run = "bun test ./packages/cli/src/bench/bootGraph.guard.test.ts"
+timeout_s = 240
+
+# The guards below turned most changes red that CI found at fault on 2027-01-02, each in a few seconds' work.
+[[test]]
+name = "generated api"
+run = "bun test ./packages/convex/scripts/generated-api.guard.test.ts"
+timeout_s = 240
+
+[[test]]
+name = "email and name guards"
+run = "bun test ./packages/convex/convex/emailLeaks.guard.test.ts ./packages/convex/convex/personNameNull.guard.test.ts"
+timeout_s = 240
+
+[[test]]
+name = "priority cards"
+run = "bun test ./packages/convex/convex/priorityCards.guard.test.ts"
+timeout_s = 240
+
+[[test]]
+name = "doc references"
+run = "bun test ./packages/shared/ratchet/docRefs.guard.test.ts"
+timeout_s = 240
+
+[[test]]
+name = "ci workflow"
+run = "bun test ./scripts/ci/ci-workflow.contract.test.ts"
 timeout_s = 240

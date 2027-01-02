@@ -122,15 +122,22 @@ describe("cast ship land tested while it waits in line", () => {
   }, T);
 
   // A landing tested on top of what is ahead of it (trainCi.ts): a holder landing its own change, asked to CI from land/run_h.
-  const holderTests = (s: Setup) => {
+  const holderTests = (s: Setup, batched = false) => {
     const h = mate(s, "run_h", [["holder.txt", "the holder's\n"]]);
     const dir = holderClone(s);
     s.git(dir, "fetch", "-q", "origin", "refs/heads/land/run_h");
     s.git(dir, "checkout", "-q", "--detach", "FETCH_HEAD");
-    const top = withRunTrailer(defaultExec, dir, "run_h");
+    let top = withRunTrailer(defaultExec, dir, "run_h");
+    const b = batched ? mate(s, "run_b", [["batched.txt", "in the holder's batch\n"]]) : null;
+    if (b) {
+      s.git(dir, "fetch", "-q", "origin", "refs/heads/land/run_b");
+      s.git(dir, "cherry-pick", "FETCH_HEAD");
+      top = withRunTrailer(defaultExec, dir, "run_b");
+    }
     if ("failed" in top) throw new Error(top.failed);
-    s.git(dir, "push", "-q", "--force", "origin", `${top.sha}:refs/heads/land/run_h`);
-    return { note: h.place, top: top.sha, land: () => { s.git(dir, "push", "-q", "origin", `${top.sha}:main`); s.git(dir, "push", "-q", "origin", "--delete", "land/run_h"); } };
+    const { sha } = top;
+    s.git(dir, "push", "-q", "--force", "origin", `${sha}:refs/heads/land/run_h`);
+    return { note: h.place, top: sha, batched: b ? [b.place] : [], land: () => { s.git(dir, "push", "-q", "origin", `${sha}:main`); s.git(dir, "push", "-q", "origin", "--delete", "land/run_h"); } };
   };
   const inTrain = (s: Setup, head: string, ahead: any[], holder: any) => ({ repository: "o/r", holder, waiting: [...ahead, { holder: MATE_HOLDER(head, RUN) }], grants: [] });
 
@@ -286,6 +293,79 @@ describe("cast ship land tested while it waits in line", () => {
       expect([r.code, r.line]).toEqual([0, tip]);
       expect(w.asked).toEqual([tip]);
       expect(onOrigin(s, `refs/heads/${earlyBranch(RUN)}`)).toBe("");
+    } finally { s.done(); }
+  }, T);
+
+  test("a quick test red before the review: the brief is the answer, and CI is not asked", async () => {
+    const s = setup();
+    try {
+      s.onMain({ "size.test.ts": `import { expect, test } from "bun:test";\nimport { existsSync } from "node:fs";\ntest("no feature", () => expect(existsSync("feature.txt")).toBe(false));\n`, ".codecast/quick-tests.toml": `[[test]]\nname = "size"\nrun = "bun test ./size.test.ts"\n` });
+      const ask = (head: string, w: ReturnType<typeof whileInLine>) => askEarly({ repository: "o/r", runId: RUN, exec: w.args.exec, at: s.work, into: "main", head, post: async (p, b) => s.answers[p]!(b) });
+      const head = s.branch("feature.txt", "new\n"), w = whileInLine(s, () => held(), () => "success");
+      const red = await ask(head, w);
+      expect(red.red).toBe(true);
+      expect(red.line).toContain("no feature");
+      expect([w.asked, onOrigin(s, `refs/heads/${earlyBranch(RUN)}`)]).toEqual([[], ""]);
+      s.git(s.work, "checkout", "-q", "change");
+      s.git(s.work, "mv", "feature.txt", "other.txt");
+      s.git(s.work, "commit", "-qm", "under the limit");
+      expect((await ask(s.git(s.work, "rev-parse", "HEAD"), w)).red).toBeUndefined();
+      expect(w.asked).toHaveLength(1);
+    } finally { s.done(); }
+  }, T);
+
+  /** Tested by itself on main while nobody held the lease; then a fixed change takes the turn ahead of it, with another answered landing behind (chg-234, 2027-01-02). */
+  const overtaken = async (s: Setup, verdict: (sha: string, held: boolean) => "running" | "success", later: any[] = [], batched = false) => {
+    const head = s.branch("feature.txt", "new\n"), h = holderTests(s, batched), three = mate(s, "run_3", [["three.txt", "three\n"]]);
+    let turn = false, atTurn = 0;
+    const w = whileInLine(s, () => {
+      if (!turn && w.asked.length > 1) { turn = true; atTurn = w.asked.length; h.land(); }
+      return turn ? held() : inLine;
+    }, (sha) => verdict(sha, turn));
+    const tip = await early(s, w, head);
+    s.answers["/cli/repo-lease/history"] = () => {
+      if (turn) return { holder: null, waiting: [three.place, ...later], grants: [] };
+      if (!w.seen.some((x) => x.ci === "answered")) return inTrain(s, head, [], null);
+      const back = { holder: MATE_HOLDER(h.top, "run_f"), note: JSON.stringify({ v: 1, run: "run_f", branch: "land/run_f", sha: h.top, ci: "running" }) };
+      return { holder: h.note, waiting: [...h.batched, back, { holder: MATE_HOLDER(head, RUN) }, three.place], grants: [] };
+    };
+    const r = await s.land(head, w.args);
+    s.git(s.work, "fetch", "-q", "origin");
+    return { r, tip, asked: w.asked, atTurn, landed: subjects(s, `${h.top}..origin/main`) };
+  };
+
+  test("overtaken by a fixed change after CI passed it: the batch of its turn is tested while that one lands, and both tested changes land with no CI run in the turn", async () => {
+    const s = setup();
+    try {
+      const o = await overtaken(s, () => "success");
+      expect(o.r.code).toBe(0);
+      expect(o.landed).toEqual(["change: feature.txt", "run_3: three.txt"]);
+      expect(o.asked).toEqual([o.tip, s.originMain()]);
+      expect(o.atTurn).toBe(2);
+      expect(onOrigin(s, `refs/heads/land-next/${RUN}`)).toBe("");
+    } finally { s.done(); }
+  }, T);
+
+  test("an answered landing ahead of it that the holder lands in its own batch does not keep it from asking", async () => {
+    const s = setup();
+    try {
+      const o = await overtaken(s, () => "success", [], true);
+      expect(o.r.code).toBe(0);
+      expect(o.landed).toEqual(["change: feature.txt", "run_3: three.txt"]);
+      expect(o.asked).toEqual([o.tip, s.originMain()]);
+    } finally { s.done(); }
+  }, T);
+
+  test("its turn comes while that batch's run still goes: it joins the run, and a landing tested since waits for the next", async () => {
+    const s = setup();
+    try {
+      let looks = 0;
+      const four = mate(s, "run_4", [["four.txt", "four\n"]]);
+      const first: string[] = [];
+      const o = await overtaken(s, (sha, turn) => { if (!first.includes(sha)) first.push(sha); return sha === first[0] || (turn && ++looks > 12) ? "success" : "running"; }, [four.place]);
+      expect(o.r.code).toBe(0);
+      expect(o.landed).toEqual(["change: feature.txt", "run_3: three.txt"]);
+      expect(new Set(o.asked)).toEqual(new Set([o.tip, s.originMain()]));
     } finally { s.done(); }
   }, T);
 

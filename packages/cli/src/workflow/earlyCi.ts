@@ -7,11 +7,14 @@
 // was, Land lands it on that pass. With it moved on, the pass lets a holder stack the change, and Land tests the tree
 // that lands as before. The commit stays on land-early/<runId> until Land has used it: that branch is the only record, so
 // a Land on another machine finds it too.
+//
+// The quick tests run on that commit first. One that fails is the answer, and CI is not asked.
 import { GIT_PUSH } from "../gitPush";
 import { fetchOrigin, notHeld, type Exec } from "../lineMerge.js";
 import { checkCi, type CheckCi } from "./checkCi";
 import { carryCommits } from "./landBatch";
 import { landingRequest, readGate, type LandingCiArgs } from "./landingCi";
+import { quickCheck } from "./quickTests";
 import { trainFor } from "./trainCi";
 
 export const earlyBranch = (runId: string) => `land-early/${runId}`;
@@ -22,18 +25,21 @@ export type Early = { tip: string; below: string };
 
 const short = (sha: string) => sha.slice(0, 10);
 
-/** Asks the pool about `head` as it would land now, and says what it did. Nothing depends on it: Land asks for what it lacks. */
-export async function askEarly(o: Where & { head: string }): Promise<string> {
+/** Asks the pool about `head` as it would land now, and says what it did; or, when a quick test fails on it, the brief of
+ *  that (`red`). Nothing depends on it: Land asks for what it lacks. */
+export async function askEarly(o: Where & { head: string; log?: (line: string) => void }): Promise<{ line: string; red?: true }> {
   const gate = await readGate(o.post, o.repository);
-  if ("refused" in gate) return gate.refused;
-  if (!gate.on) return `${o.repository} does not land on its CI pool's word, so CI is not asked early`;
+  if ("refused" in gate) return { line: gate.refused };
+  if (!gate.on) return { line: `${o.repository} does not land on its CI pool's word, so CI is not asked early` };
   const train = await trainFor({ ...o, byItself: true, sleep: Bun.sleep, log: () => {} });
-  if (!train) return `${short(o.head)} does not go onto ${o.into} as it is, so CI is not asked early`;
+  if (!train) return { line: `${short(o.head)} does not go onto ${o.into} as it is, so CI is not asked early` };
+  const quick = await quickCheck({ exec: o.exec, at: o.at, onto: train.below, sha: train.tip, log: o.log ?? (() => {}) });
+  if (quick) return { red: true, line: quick.brief(`A quick test fails on this change put onto ${o.into} at ${short(train.below)} (${short(train.tip)}), where ${o.into} passes it. CI runs the same test, so it was not asked.`) };
   const branch = earlyBranch(o.runId);
   const pushed = o.exec("git", [...GIT_PUSH, "-q", "--no-verify", "--force", "origin", `${train.tip}:refs/heads/${branch}`], o.at);
-  if (pushed.status !== 0) return `could not push ${short(train.tip)} to ${branch}: ${pushed.stderr.trim().split("\n").pop()}`;
+  if (pushed.status !== 0) return { line: `could not push ${short(train.tip)} to ${branch}: ${pushed.stderr.trim().split("\n").pop()}` };
   const asked = await o.post("/cli/ci/request", { repository: o.repository, sha: train.tip, landing: branch, run_id: o.runId });
-  return `CI (${gate.name ?? "the CI pool"}) on ${short(train.tip)} as ${branch}: ${asked.status}`;
+  return { line: `CI (${gate.name ?? "the CI pool"}) on ${short(train.tip)} as ${branch}: ${asked.status}` };
 }
 
 /** The run's early commit, when it holds exactly the change `head` is: a fix since then makes its answer about other code. */

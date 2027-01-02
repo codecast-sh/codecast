@@ -196,15 +196,18 @@ describe("variant edits: after=, before=, skip, when=, guide=", () => {
     expect(g.edges.filter((e) => e.to === "direct_review").map((e) => e.from)).toEqual(["early_ci"]);
     // CI is asked for as the review starts, and nothing depends on it.
     expect(g.edges.filter((e) => e.to === "early_ci" || e.from === "early_ci").map((e) => [e.from, e.to, e.condition ?? null])).toEqual([["start", "early_ci", "ship_mode = direct"], ["early_ci", "direct_review", null]]);
+    // And again after every fix, whose quick tests send it back at most twice.
+    for (const fix of ["direct_revise", "direct_conflict", "direct_ci_red"]) expect(g.edges.filter((e) => e.from === fix).map((e) => e.to)).toEqual(["fixed_ci"]);
+    expect(g.edges.filter((e) => e.from === "fixed_ci").map((e) => [e.to, e.condition ?? null])).toEqual([["direct_ci_red", "fixed_ci.json.quick_red = true and fixed_ci.visits < 3"], ["land", null]]);
     // A finding is always fixed, by the change's session or a hand of the run's own; it never stops the change.
     expect(g.edges.filter((e) => e.from === "direct_review" && /changes/.test(e.condition ?? "")).map((e) => [e.to, e.condition])).toEqual([["direct_revise", "review_verdict = changes"]]);
     // So are a conflict and a red CI at Land.
     for (const [to, exit] of [["direct_conflict", "conflict"], ["direct_ci_red", "unshipped"]]) {
       const into = g.edges.filter((e) => e.to === to).map((e) => e.condition ?? "");
-      expect([to, into.length > 0, into.every((c) => c.includes(`= ${exit}`) && !c.includes("change_conversation"))]).toEqual([to, true, true]);
+      expect([to, into.length > 0, into.every((c) => (c.includes(`= ${exit}`) || c.includes("quick_red = true")) && !c.includes("change_conversation"))]).toEqual([to, true, true]);
     }
     // No CI run of its own keeps a change from the line: Land tests it while it waits there.
-    expect(g.edges.filter((e) => e.to === "land").map((e) => [e.from, e.condition])).toEqual(expect.arrayContaining([["direct_review", "review_verdict = approve"], ["direct_revise", undefined], ["direct_conflict", undefined], ["direct_ci_red", undefined]]));
+    expect(g.edges.filter((e) => e.to === "land").map((e) => [e.from, e.condition])).toEqual(expect.arrayContaining([["direct_review", "review_verdict = approve"], ["fixed_ci", undefined]]));
     expect(g.nodes.has("direct_ci")).toBe(false);
     expect(g.nodes.get("direct_review")!.prompt).toContain("You are the only review.");
     expect(g.nodes.get("direct_review")).toMatchObject({ agent: "codex", reviewer: true, backend: "session" });

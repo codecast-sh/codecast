@@ -82,7 +82,7 @@ import { gateCameOn, judgeLanding, landingRound } from "./landSplit";
 import { readGate } from "./landingCi";
 import type { CheckCi } from "./checkCi";
 import { fetchFailed } from "./fetchVisits.js";
-import { asAsked, judgeInLine, type Train } from "./trainCi";
+import { asAsked, judgeInLine, nextBatchCi, type Train } from "./trainCi";
 import { dropEarly, earlyRed, earlyRun } from "./earlyCi";
 import { noteCommand } from "./runNoteCmd";
 import { LANDING_HOLDER, RUN_TRAILER, batchPass, batchWithdrawn, nameTop, runName, testedWaits, waitingLanding, withRunTrailer, type LineOutcome, type OwnCi, type ShipPassBatch, type StackedMate } from "./landBatch";
@@ -126,6 +126,8 @@ export type MergeStationArgs = StepTiming & {
   line?: { pollMs?: number; checkMs?: number };
 };
 
+/** A before-merge step this slow logs what it printed. */
+const SLOW_STEP_S = 180;
 const LEASE_WAIT_MS = 15 * 60_000;
 /** The token of a place in line a station gave up waiting in (exit 4), in $run_dir: the next visit asks with it. */
 const LINE_TOKEN_FILE = "merge-lease-token";
@@ -145,9 +147,9 @@ export const message = (err: unknown) => (err instanceof Error ? err.message : S
  *  on an uncaught error, which would brief the change's session to resolve a conflict that is not there. */
 export async function runMergeStation(args: MergeStationArgs): Promise<MergeStationResult> {
   noteLanded(null);
-  const afterLease: Array<() => Promise<void>> = [];
+  const afterLease: Array<() => Promise<void>> = [], atEnd: Array<() => Promise<void>> = [];
   try {
-    const r = await mergeStation(args, afterLease);
+    const r = await mergeStation(args, afterLease, atEnd);
     if (args.pr === null && (r.code === 0 || r.code === 7)) dropEarly({ exec: args.exec ?? defaultExec, at: args.cwd, runId: args.runId });
     return r;
   } catch (err) {
@@ -155,7 +157,7 @@ export async function runMergeStation(args: MergeStationArgs): Promise<MergeStat
     return { code: 2, line: `station crashed: ${first}` };
   } finally {
     // What a landing leaves for later (the guarded-path notices) runs once the station let the repository lease go.
-    for (const run of afterLease) await run().catch(() => {});
+    for (const run of [...atEnd, ...afterLease]) await run().catch(() => {});
   }
 }
 
@@ -178,7 +180,7 @@ function mainSteps(exec: Exec, at: string, onto: string): { steps: ShipDeploySte
   }
 }
 
-async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Promise<void>>): Promise<MergeStationResult> {
+async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Promise<void>>, atEnd: Array<() => Promise<void>>): Promise<MergeStationResult> {
   const exec = args.exec ?? defaultExec;
   const log = args.log ?? (() => {});
   const { pr, branch, into, runDir } = args;
@@ -234,13 +236,16 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
   /** Whether CI runs on the very tree its turn would land. */
   const onTrain = () => { const main = trains.length ? git(args.cwd, "ls-remote", "origin", `refs/heads/${into}`).stdout.split(/\s/)[0] : ""; return trains.some((t) => t.below === main); };
   // A landing that waits in line leaves its head for the holder to land in its batch, and watches for that (landBatch.ts).
-  const line = pr === null && args.repository ? waitingLanding({ exec, cwd: args.cwd, runId: args.runId, into, head, task: stationRef(), log, ...(args.line?.checkMs !== undefined ? { checkMs: args.line.checkMs } : {}), ownCi }) : null;
+  const next = pr === null && args.repository ? nextBatchCi({ post: args.post, repository: args.repository, exec, at: args.cwd, into, runId: args.runId, head, log,
+    runner: () => readGate(args.post, args.repository!).then((g) => ("refused" in g || !g.on ? undefined : g.name)) }) : null;
+  if (next) atEnd.push(next.drop);
+  const line = pr === null && args.repository ? waitingLanding({ exec, cwd: args.cwd, runId: args.runId, into, head, task: stationRef(), log, ...(args.line?.checkMs !== undefined ? { checkMs: args.line.checkMs } : {}), ownCi, answered: next?.look }) : null;
   let named = false; // whether origin may hold the commit this turn lands (landBatch.ts nameTop)
   const stopping = new AbortController(), stepWatch = watchStationSteps(runDir);
   let holding: Promise<RepoLease> | null = null;
   // The runs told they may land (changes.md CH10, rules 8 and 9). Taken back under the lease, which is what lets a holder speak for its batch.
   const marks = landingMarks(args.post);
-  const offSignals = stopOnSignal(args, stopping, async () => { await marks.release(); await holding?.then((l) => l.release(), () => {}); if (named) nameTop(exec, args.cwd, args.runId, null, log); line?.cleanup(); await line?.stopTesting(); });
+  const offSignals = stopOnSignal(args, stopping, async () => { await marks.release(); await holding?.then((l) => l.release(), () => {}); if (named) nameTop(exec, args.cwd, args.runId, null, log); line?.cleanup(); await line?.stopTesting(); await next?.drop(); });
   let lease: RepoLease = { assertHeld: async () => true, retake: async () => true, release: async () => {}, park: async () => null };
   // Why the merge goes on without the lease: the server will not lease this repository to the run's workspace (a
   // personal one with no GitHub App, published checkout or deploy targets for it), has no lease at all, or the
@@ -573,6 +578,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         if (asked === "rebuild") continue rounds;
         if (asked) return await mayNot(asked.no);
         log(`before the merge, ${step.name}: ${step.run}`);
+        const began = Date.now();
         const r = await stepWatch.run(step.name, (env, onChild) => runStep(step.run, at, log, { CAST_SHIP_BASE: onto, CAST_SHIP_TIP: top, ...(gated ? { CAST_LANDING_CI_SHA: top } : {}), ...env }, onChild));
         if (stepWatch.stalled() || stepWatch.cut()) return await fail(2, lostLease(step.name, true));
         if (r.code !== 0) {
@@ -595,6 +601,10 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
           }
           return await fail(2, `before-merge step ${step.name} failed (exit ${r.code})${names ? ` (on a batch of ${batch.length + 1} landings: ${names}; it may be another landing's)` : ""}: ${tail(r.output) || "no output"}`);
         }
+        // Every change in line waits while a step runs, so a slow one leaves its own words: a deploy of 11 minutes on
+        // 2027-01-02 said nothing about where they went.
+        const took = Math.round((Date.now() - began) / 1000);
+        log(`${step.name} took ${took}s${took >= SLOW_STEP_S ? `; its last words:\n${r.output.trim().slice(-4000)}` : ""}`);
         deployed.set(step.name, { step, tip: top });
       }
       const now = latest();

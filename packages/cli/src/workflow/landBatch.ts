@@ -169,7 +169,9 @@ export type OwnCi = CheckCi & { rest?: Promise<CheckCi | null> };
  * the note says so (`testing`), red it ends the wait with its brief, keeping the place, and with any other answer the
  * change can be stacked. A Land that gets the lease at once never asks for it: the landing's own run judges it.
  */
-export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into: string; head: string; task?: string; log: (line: string) => void; checkMs?: number; now?: () => number; ownCi?: (stopped: AbortSignal) => Promise<OwnCi> }) {
+export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into: string; head: string; task?: string; log: (line: string) => void; checkMs?: number; now?: () => number; ownCi?: (stopped: AbortSignal) => Promise<OwnCi>;
+  /** Told at most every `checkMs` while it waits with CI's answer on it (trainCi.ts nextBatchCi). */
+  answered?: () => unknown }) {
   const git = (...a: string[]) => o.exec("git", a, o.cwd);
   const now = o.now ?? Date.now;
   const branch = landBranch(o.runId), red = redBranch(o.runId);
@@ -177,7 +179,7 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
   // Where the change's commits start: a holder lands them above it, so the trailer is looked for only past it.
   const since = git("merge-base", o.head, target).stdout.trim();
   const count = Number(git("rev-list", "--count", `${since}..${o.head}`).stdout.trim()) || 1;
-  let noted = false, onOrigin = false, waited = false, searched = "", lastLook = -Infinity, told = "";
+  let noted = false, onOrigin = false, waited = false, searched = "", lastLook = -Infinity, lastAnswered = -Infinity, told = "";
   let outcome: LineOutcome | null = null;
   const stopOwn = new AbortController();
   let own: "none" | "running" | "done" = "none", noteCi = false, ownRun: Promise<void> = Promise.resolve(), restRun: Promise<void> = Promise.resolve();
@@ -250,6 +252,7 @@ export function waitingLanding(o: { exec: Exec; cwd: string; runId: string; into
     // Red: its session fixes it and the run comes back, to the place it stood in.
     if (found) return "landed" in found ? { leave: `${short(o.head)} landed as ${short(found.landed)}` } : { leave: `CI went red on ${short(o.head)}`, keep: true };
     testOwn();
+    if (noted && !noteCi && own === "done" && onOrigin && now() - lastAnswered >= (o.checkMs ?? LINE_CHECK_MS)) { lastAnswered = now(); void o.answered?.(); }
     if (noted && noteCi === (own === "running")) return;
     if (noted && !onOrigin) return;
     noteCi = own === "running";

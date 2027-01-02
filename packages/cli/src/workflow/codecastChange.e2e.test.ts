@@ -27,6 +27,7 @@ arg() { prev=""; for a in "$@"; do [ "$prev" = "$want" ] && { echo "$a"; return;
 case "$1 $2" in
   "ws path") [ "$FAKE_WT" = here ] && echo "$PWD/.codecast/worktrees/change-ct-9" || echo "$FAKE_WT" ;;
   "ci gate") echo "$FAKE_GATE" ;;
+  "ci early") [ -z "$FAKE_QUICK" ] || grep -q good a.txt || { echo "a quick test: a.txt says bad"; exit 7; } ;;
   "flow landed")
     want=--out; out=$(arg "$@")
     echo "{\\"sha\\": \\"$(git -C "$([ "$FAKE_ORIGIN" = here ] && git remote get-url origin || echo "$FAKE_ORIGIN")" rev-parse main)\\"}" > "$out" ;;
@@ -101,6 +102,7 @@ function server(w: ReturnType<typeof world>) {
   const spawned: any[] = [];
   let verdict: { verdict: string; note: string; at: number } | null = null;
   let messages = 10;
+  const ciBriefs: string[] = []; // what CI's brief file said as each brief reached the session
   globalThis.fetch = (async (url: any, init: any) => {
     const route = String(url).replace(/^https?:\/\/[^/]+/, "");
     const body = structuredClone(JSON.parse(init?.body || "{}"));
@@ -120,6 +122,8 @@ function server(w: ReturnType<typeof world>) {
     if (route === "/cli/sessions/state/get") return reply(body.session === CONV ? null : { state: "Reviewed", status: "done", at: Date.now() });
     if (route === "/cli/messages/send") {
       if (body.to === CONV && isBrief(body.body)) {
+        const file = path.join(w.runDir, "run-9-ci-brief.md");
+        ciBriefs.push(fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : "");
         fs.writeFileSync(path.join(w.wt, "a.txt"), "good\n");
         git(w.wt, "commit", "-qam", "make a.txt good");
       }
@@ -131,6 +135,7 @@ function server(w: ReturnType<typeof world>) {
   const progress = () => calls.filter((c) => c.route === "/cli/workflow-runs/progress").map((c) => c.body);
   return {
     spawned,
+    ciBriefs,
     progress,
     briefs: () => calls.filter((c) => c.route === "/cli/messages/send" && c.body.to === CONV && isBrief(c.body.body)).map((c) => c.body.body as string),
     /** How many times a station started, or (in a fan-out) finished. */
@@ -196,10 +201,27 @@ describe("codecast's change flow: one review, one fix, CI, Land", () => {
     expect(await run(w)).toBe("completed");
     expect(s.briefs()).toHaveLength(1);
     expect(s.briefs()[0]).toContain("run-9-ci-brief.md");
-    expect(fs.readFileSync(path.join(w.runDir, "run-9-ci-brief.md"), "utf-8")).toContain("a.txt says bad");
+    expect(s.ciBriefs[0]).toContain("a.txt says bad");
     expect(s.spawned).toHaveLength(1);
     expect(git(w.origin, "show", "main:a.txt")).toBe("good");
   }, 120_000);
+
+  for (const verdict of ["approve", "changes"]) {
+    test(`a quick test red before the review reaches the session once, ${verdict === "approve" ? "after an approve" : "with the review's findings"}, and Land never sees it`, async () => {
+      const w = world({ verdicts: [verdict] });
+      process.env.FAKE_QUICK = "1";
+      try {
+        const s = server(w);
+        expect(await run(w)).toBe("completed");
+        expect(s.briefs()).toHaveLength(1);
+        expect(s.briefs()[0]).toContain("run-9-ci-brief.md");
+        expect(s.ciBriefs[0]).toContain("a quick test: a.txt says bad");
+        expect(s.briefs()[0].includes("a.txt:1 says bad where the task asks for good")).toBe(verdict === "changes");
+        expect([s.starts("land__ship"), s.starts("fixed_ci"), s.starts("direct_ci_red") > 0]).toEqual([1, 1, verdict === "approve"]);
+        expect(git(w.origin, "show", "main:a.txt")).toBe("good");
+      } finally { delete process.env.FAKE_QUICK; }
+    }, 120_000);
+  }
 
   test("with the landing gate off, a change on an unmoved main is checked before it lands, and one no machine can check does not land", async () => {
     const good = (w: ReturnType<typeof world>) => { fs.writeFileSync(path.join(w.wt, "a.txt"), "good\n"); git(w.wt, "commit", "-qam", "good from the start"); };
