@@ -581,7 +581,7 @@ After accepting work from another session, send one result (commit or artifact, 
 
 Check a session's diff before attributing changes to it, and its machine and checkout before assuming it explains your local tree. Multi-line bodies go through \`cast send <id> - <<'EOF'\`, never \`"$(cat file)"\`.
 
-After fan-out work, tidy the human's inbox: \`cast stash [id]\` takes a session out of it while it keeps running, \`cast restore [id]\` brings one back, and \`cast kill <id>\` is the deliberate "done with it" (always name the id: killing your own session cuts you off mid-turn). Tell the human which sessions you hid or killed, and why. \`cast guide messaging\` has the rest.
+After fan-out work, tidy the human's inbox: \`cast stash [id]\` hides a session while it keeps running, \`cast restore [id]\` brings one back, and \`cast kill <id>\` ends one (name the id: killing your own session cuts you off mid-turn), \`--final\` so no session can wake it. Tell the human which sessions you hid or killed, and why. \`cast guide messaging\` has the rest.
 ${MESSAGING_SNIPPET_END}
 `;
 
@@ -603,6 +603,7 @@ cast stash [session_id]        # out of the inbox; the agent KEEPS RUNNING. No I
 cast stash --hide [session_id] # stash and stay hidden through trigger wakes and session messages
 cast restore [session_id]      # back into the inbox (stashed or killed)
 cast kill <session_id>         # tear down, mark completed, cancel its triggers; transcript stays, restartable.
+cast kill <session_id> --final # the same, and no session can wake it again: only a person reopens it
 \`\`\`
 
 A plain stash returns to the inbox when a trigger fires into it or another session writes to it. \`--hide\` resurfaces it only for asks: a \`--status blocked\`, a run completing \`--needs-attention\`, or a stall (permission prompt, open question, dead process). Use it for a loop the human has reviewed and wants quiet.

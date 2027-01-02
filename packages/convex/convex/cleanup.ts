@@ -20,6 +20,7 @@ import { killRetires, priorityOfOwnSession } from "./lib/prioritySessionRow";
 import { refuseSeatKill, recordStop, stoppedByValidator, type StoppedBy } from "./lib/seatKill";
 export { classifyHideTransition };
 import { rideLeadStash } from "./lib/stashRide";
+import { endsForGood } from "./pendingMessageWrites";
 
 // ---------------------------------------------------------------------------
 // Abandoned empty-conversation GC.
@@ -392,9 +393,8 @@ export async function applyHideTransition(
       if (!doc?.inbox_killed_at) killPatch.inbox_killed_at = Date.now();
       if (!doc?.persistent) {
         killPatch.status = "completed";
-        // App Done also covers the workers stopped by this gesture.
-        const cause = opts?.cause?.replace(/^cascade<-/, "");
-        if (cause === "web:killSession" || cause === "web:killSessions") {
+        // It also covers the workers stopped by this gesture.
+        if (endsForGood(opts?.cause)) {
           killPatch.inbox_done_at = doc.inbox_killed_at ?? killPatch.inbox_killed_at;
         }
       }

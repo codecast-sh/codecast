@@ -1329,7 +1329,7 @@ export default defineSchema({
     // row stays closed (shared isClosedSession). Never cleared: an un-hide clears
     // the dismissed stamp, which ends the equality.
     inbox_closed_at: v.optional(v.number()),
-    // A person's Done applies only to the retirement with this timestamp.
+    // Ended for good (Done, `cast kill --final`): applies only to the retirement with this timestamp.
     inbox_done_at: v.optional(v.number()),
     pending_kill_generation: v.optional(v.number()),
     inbox_deferred_at: v.optional(v.number()),
@@ -9393,7 +9393,7 @@ export default defineSchema({
     .index("by_plan", ["plan_id"])
     // LE6: a role's line runs still in flight hold its card slots.
     .index("by_spawner_status", ["spawner_conversation_id", "status"])
-    // The live runs carrying a session's change (conversations.retireRefusal).
+    // The live runs carrying a session's change (dormancy.retireRefusal).
     .index("by_subject_status", ["subject_conversation_id", "status"])
     // A session's runs newest first, up to a moment: the priorities pass reads what a session started (priorityPassInputs.startedRuns).
     .index("by_spawner", ["spawner_conversation_id"])

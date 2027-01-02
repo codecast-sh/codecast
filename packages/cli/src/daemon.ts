@@ -361,7 +361,7 @@ import { redactSecrets, redactSecretsDeep, maskToken } from "./redact.js";
 import { SECRET_PAYLOAD_MAX } from "@codecast/shared/contracts/secrets";
 import { localTailnetAsync, selfTailnet } from "./cloud/tailnet.js";
 import { RUN_TIMEOUT_MS } from "@codecast/shared/contracts/commandRun";
-import { personEnv } from "./sessionIdentity.js";
+import { personEnv, RUN_DECISION_ENV } from "./sessionIdentity.js";
 import { RetryQueue, flushRetryQueueForShutdown, isSessionRefusal, isStaleConversationError, type RetryOperation } from "./retryQueue.js";
 import { isPidAlive } from "./pidAlive.js";
 import { cursorDbOpenPath } from "./cursorDbPath.js";
@@ -6577,6 +6577,7 @@ async function runApprovedCast(decisionId: string, argv: string[], cwd: string |
   await report("running");
   // A person's shell, so the CLI sends no from_session and the act is theirs.
   const env = (await import("./servers/boot.js")).routedEnv(personEnv());
+  env[RUN_DECISION_ENV] = decisionId;
   if (cwd) env.CODECAST_CWD = cwd;
   log(`[RUN] ${decisionId}: cast ${argv.join(" ").slice(0, 200)}`);
   const res = await runCastCommand(argv, { env, cwd, timeoutMs: RUN_TIMEOUT_MS, inheritEnv: false });
