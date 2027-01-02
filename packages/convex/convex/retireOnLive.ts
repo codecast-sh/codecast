@@ -225,7 +225,7 @@ async function notLiveOn(ctx: any, conv: Doc<"conversations">, landed: Doc<"comm
       if (fresh && !fresh.length) continue;
       if (++reads > REACH_READS_MAX) return "its change is too long to read";
       for (const f of files ?? []) seen.add(f);
-      const reach = await reachOf(ctx, canRead, repository, { sha: c.sha, main_at: c.main_at!, merged_at: c.main_at! }, fresh);
+      const reach = await reachOf(ctx, canRead, repository, { sha: c.sha, merged_at: null }, fresh);
       // A change no target ships is live once it lands, as `cast flow await-deploy` reads it.
       for (const t of reach?.targets ?? []) if (t.state !== "live") waiting.add(t.target);
     }

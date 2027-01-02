@@ -20,7 +20,7 @@
 // a branch name is cached for minutes, because a branch moves.
 
 import { v } from "convex/values";
-import { PAGE_BYTES, commitRowFor, everyTeamsSha, finderWithin, shaIs, teamIdsOfPerson, teamSha } from "./lib/commitRows";
+import { GITHUB_DIFF_ONLY, PAGE_BYTES, commitRowFor, everyTeamsSha, finderWithin, shaIs, teamIdsOfPerson, teamSha } from "./lib/commitRows";
 import { action, mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import { cacheKeyFor, refreshSpec, type Refresh, type SpecParams } from "./lib/repoRefreshSpec";
@@ -550,9 +550,6 @@ export const pendingLocalReads = query({
     return out;
   },
 });
-
-/** Why a checkout's diff is not taken for a commit GitHub described. */
-const GITHUB_DIFF_ONLY = "GitHub reported this commit, so its diff comes from GitHub, and no GitHub App installation reaches this repository";
 
 /**
  * A daemon's answer to one request: the cache row (written under the
@@ -1293,9 +1290,6 @@ export const getWorktrees = query({
 export const getCompare = readAction("compare");
 export const getSearch = readAction("search");
 
-/** Teams a page of history looks a commit up in, one read each per commit. */
-const LOG_TEAMS = 8;
-
 /**
  * A page of history, with each commit already joined to what codecast knows
  * about it: the session that wrote it, the tasks it names, the pull request it
@@ -1318,7 +1312,7 @@ export const getLog = query({
     const repository = normalizeRepository(args.repository);
     const commits = [];
     const findCommit = finderWithin(PAGE_BYTES);
-    const teamIds = (await teamIdsOfPerson(ctx, userId)).slice(0, LOG_TEAMS);
+    const teamIds = (await teamIdsOfPerson(ctx, userId)).slice(0, 8); // one read per team and commit
     for (const commit of cached.commits ?? []) {
       const readable = async (c: Doc<"commits">) => c.repository === repository && (await canAccessCommit(ctx, userId, c));
       // The viewer's own teams first: the rest of a sha's rows are anybody's to write, and can use up what is read of it.

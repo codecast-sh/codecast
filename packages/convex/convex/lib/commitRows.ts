@@ -217,3 +217,6 @@ export async function linkLocalCommitToConversation(
     if (evt && !evt.conversation_id) await ctx.db.patch(evt._id, { conversation_id: conversationId });
   }
 }
+
+/** Why a checkout's diff is not taken for a commit GitHub described. */
+export const GITHUB_DIFF_ONLY = "GitHub reported this commit, so its diff comes from GitHub, and no GitHub App installation reaches this repository";

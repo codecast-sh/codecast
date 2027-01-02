@@ -172,6 +172,17 @@ test("a main too large for one read says it was cut, and has no gap in it", asyn
   expect((await read("desc", 1)).commits.map((c) => c.main_at!)).toEqual([all.at(-1)!]);
 });
 
+test("a main with more commits than asked for, none of its teams over alone, says it was cut", async () => {
+  const w = await world();
+  const second = await w.insert("teams", { name: "second", created_at: 1, invite_code: "second" });
+  await w.insert("team_memberships", { user_id: w.vic.user, team_id: second, role: "member", joined_at: 1 });
+  for (let i = 0; i < 4; i++) await w.own(String(i + 10).repeat(20), { main_at: 1000 + i });
+  await w.insert("commits", row("5".repeat(40), { team_id: second, main_at: 1010 }));
+  const read = (rows: number) => w.t.run((ctx) => workspaceMain(ctx, `user:${w.vic.user}`, REPO, { after: 0, order: "asc", rows }));
+  const [four, five] = [await read(4), await read(5)];
+  expect([four.commits.length, four.cut, five.commits.length, five.cut]).toEqual([4, true, 5, false]);
+});
+
 test("a repository's log finds the viewer's own row behind other people's", async () => {
   const w = await world();
   await w.strangers(onTheSha);

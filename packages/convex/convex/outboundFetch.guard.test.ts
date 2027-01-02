@@ -28,7 +28,7 @@ const ALLOWED: Record<string, Record<string, string>> = {
   "capabilityCatalog.ts": { "url.toString()": "the MCP registry, a constant in shared/contracts/mcpRegistry" },
   "cloudWakeAws.ts": { "request.url": "a signed AWS EC2 address" },
   "codeComments.ts": { "githubCommentUrl(": GITHUB, url: GITHUB },
-  "githubApi.ts": { url: GITHUB, commitUrl: GITHUB },
+  "githubApi.ts": { url: GITHUB },
   "lib/anthropic.ts": { "${anthropicBaseUrl()}": ENV, url: "the results address Anthropic's batch API answers with" },
   "lib/castData.ts": { "urlFor()": PAGE },
   "lib/castMachineAws.ts": { "req.url": "a signed AWS EC2 address" },
