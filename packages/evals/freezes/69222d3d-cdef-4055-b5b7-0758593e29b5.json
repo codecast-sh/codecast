@@ -1,0 +1,26 @@
+{
+  "name": "settle own-question-beside-a-card-asked-elsewhere",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:own-question-beside-a-card-asked-elsewhere"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:own-question-beside-a-card-asked-elsewhere",
+    "title": "settle own-question-beside-a-card-asked-elsewhere"
+  },
+  "asOf": "2027-01-02T14:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/own-question-beside-a-card-asked-elsewhere.json"
+  },
+  "judge": null,
+  "notes": "one answer waits on a card another session asked, the other is asked only here: the row still needs the person",
+  "tags": [],
+  "id": "69222d3d-cdef-4055-b5b7-0758593e29b5",
+  "createdAt": "2027-01-02T14:00:00.000Z"
+}

@@ -6,19 +6,19 @@ import { isPriorityCard } from "./priorityCardAccess";
 
 type Card = Doc<"session_decisions">;
 
-/** An open decision card and whose answer it waits for: a person or a role by name, or UNNAMED. */
-export type SettleCard = { id: string; holder: string };
+/** A decision card as the check is told of it. Open: whose answer it waits for, a person or a role by name, and whether
+ *  another session asked it. Closed: that it is, and how. */
+export type SettleCard = { id: string; holder?: string; elsewhere?: true; closed?: "answered" | "withdrawn" };
 
 /** How many cards a settle check is told about: the session's own first, then those it names. */
 export const SETTLE_CARDS = 8;
 
-/** A holder who is none of the session's people, for a check whose summary a link holder reads. */
-export const UNNAMED = "a colleague";
+const CLOSED: Partial<Record<Card["status"], SettleCard["closed"]>> = { answered: "answered", dismissed: "withdrawn", withdrawn: "withdrawn" };
 
 /** What the check may be told of a card, since it can end up in the session's summary. Its runner and its people, and
  *  its team when it is shared with them, must all be able to read the card, or nothing is told. Whoever holds the session's
- *  link reads the summary and not the card, so there the holder goes unnamed: that it is none of the session's people
- *  is all the check needs (jx79y09p2). */
+ *  link reads the summary and not the card, so there another session's card goes without its holder: that it is asked
+ *  elsewhere is all the check needs (jx79y09p2). */
 async function summaryReadersMayRead(ctx: any, conv: Doc<"conversations">, card: Card, people: string[]): Promise<"named" | "unnamed" | null> {
   if (isPriorityCard(card)) return null;
   const level = await teamReadLevel(ctx, conv);
@@ -26,12 +26,12 @@ async function summaryReadersMayRead(ctx: any, conv: Doc<"conversations">, card:
   if (String(card.conversation_id) === String(conv._id) && !card.change_id && level !== "summary") return "named";
   if (level !== "none" && !(await everyMemberMayRead(ctx, card, `team:${conv.team_id}`))) return null;
   for (const id of new Set([String(conv.user_id), ...people])) if (!(await userMayRead(ctx, id as Doc<"users">["_id"], card))) return null;
-  if (!conv.share_token) return "named";
-  return people.includes(String(card.holder!.id)) ? null : "unnamed";
+  return conv.share_token ? "unnamed" : "named";
 }
 
-/** The session's own open cards and the open ones `texts` name, with who holds each. The agent seldom says whose a card
+/** The session's own open cards and every one `texts` name, open with who holds it or closed. The agent seldom says whose a card
  *  is, and a name beside one ("you, Samvit or Jason may press") is often someone who may answer, not whom it waits for.
+ *  Nor does it say that another session asked it, or that it has been answered since.
  *  `people` are the ids of those the check is told the session belongs to. What may be told of each card:
  *  summaryReadersMayRead. */
 export async function settleCards(ctx: any, conv: Doc<"conversations">, people: string[], texts: string[]): Promise<SettleCard[]> {
@@ -39,12 +39,16 @@ export async function settleCards(ctx: any, conv: Doc<"conversations">, people: 
     .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "pending")).order("desc").take(SETTLE_CARDS);
   const named = [...new Set(entityRefsInText(texts.join("\n")).flatMap((r) => (/^sd-\d+$/.test(r.id) ? [r.id] : [])))].slice(0, SETTLE_CARDS);
   const found: (Card | null)[] = await Promise.all(named.map((id) => ctx.db.query("session_decisions").withIndex("by_short_id", (q: any) => q.eq("short_id", id)).first()));
-  const open = (d: Card | null): d is Card => d?.status === "pending" && !!d.short_id && !!d.holder;
-  const cards = [...new Map([...own, ...found].filter(open).map((d) => [d.short_id!, d])).values()].slice(0, SETTLE_CARDS);
-  if (!cards.length) return [];
-  const held = await Promise.all(cards.map(async (d) => {
+  const tells = (d: Card | null): d is Card => !!d?.short_id && (d.status === "pending" ? !!d.holder : !!CLOSED[d.status]);
+  const cards = [...new Map([...own, ...found].filter(tells).map((d) => [d.short_id!, d])).values()].slice(0, SETTLE_CARDS);
+  const told = await Promise.all(cards.map(async (d): Promise<SettleCard | null> => {
     const may = await summaryReadersMayRead(ctx, conv, d, people);
-    return { id: d.short_id!, holder: may === "named" ? ((await ctx.db.get(d.holder!.id as any))?.name as string | undefined) : may === "unnamed" ? UNNAMED : undefined };
+    if (!may) return null;
+    const id = d.short_id!;
+    if (CLOSED[d.status]) return { id, closed: CLOSED[d.status] };
+    const elsewhere = String(d.conversation_id) !== String(conv._id) ? { elsewhere: true as const } : {};
+    const holder = may === "named" ? ((await ctx.db.get(d.holder!.id as any))?.name as string | undefined) : undefined;
+    return holder ? { id, holder, ...elsewhere } : elsewhere.elsewhere ? { id, ...elsewhere } : null;
   }));
-  return held.flatMap((c) => (c.holder ? [{ id: c.id, holder: c.holder }] : []));
+  return told.filter((c): c is SettleCard => c !== null);
 }

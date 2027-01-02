@@ -2,11 +2,24 @@ import { expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
+import { placeProjectableRow } from "@codecast/shared/contracts/inboxPlacement";
+import { buildSettlePrompt, parseSettleReply } from "./idleSummary";
 import { allModules } from "./testModules.testkit";
 
 const S0 = 1_000_000;
 
-/** Theo's session in a team, naming sd-2 to sd-5 of another session, and what the check is told of them. */
+/** Where the inbox files an idle session with this pin once the check has answered. */
+function filed(reply: string, pin: { status?: string; text?: string }, wake?: "once") {
+  const { verdict, need, stalled, summary } = parseSettleReply(reply);
+  return placeProjectableRow({
+    _id: "s", status: "active", title: "t", message_count: 4, is_idle: true, agent_status: "idle", updated_at: S0, last_turn_at: S0 - 10, last_turn_origin: "machine",
+    thread_state: pin.text, thread_state_status: pin.status, thread_state_at: S0, armed_trigger_kind: wake ?? "none",
+    settle_verdict: verdict, settle_verdict_at: S0 + 1, settle_ask: verdict === "needs_input" ? { ...(need ? { need } : {}), ...(stalled ? { stalled } : {}), text: summary } : undefined,
+  } as any, false, S0 + 60_000).bucket;
+}
+const reply = (verdict: string, need = "none") => `VERDICT: ${verdict}\nNEED: ${need}\nSUMMARY: Say what happens next.`;
+
+/** Theo's session in a team, which asked sd-1 and names sd-2 and the answered sd-3 of another session, and what the check is told of them. */
 async function told(opts: { asker?: Record<string, unknown>; other?: Record<string, unknown>; card?: Record<string, unknown>; coOwner?: boolean; starter?: "mara" | "lena"; holder?: "theo"; otherTeam?: boolean } = {}) {
   const t = convexTest(schema, allModules);
   const conversation_id = await t.run(async (ctx) => {
@@ -28,40 +41,67 @@ async function told(opts: { asker?: Record<string, unknown>; other?: Record<stri
     await add("messages", { conversation_id: id, role: "assistant", content: "Waiting on the cards.", timestamp: S0 });
     return id as any;
   });
-  return (await t.query(internal.idleSummary.getMessagesForSummary, { conversation_id }))!.context.cards!.map((c) => `${c.id} ${c.holder}`);
+  const { context } = (await t.query(internal.idleSummary.getMessagesForSummary, { conversation_id }))!;
+  const prompt = buildSettlePrompt([], context);
+  return prompt.split("Decision cards, as codecast has them now\n")[1]?.split("\n\n")[0].split("\n").map((l) => l.slice(2)) ?? [];
 }
 
-test("the check is told whose answer each open card waits for, the session's own and those it names", async () => {
-  expect(await told()).toEqual(["sd-1 Mara", "sd-2 Mara"]);
-  // A private session's only reader is its person, who may read both.
-  expect(await told({ asker: { is_private: true, team_visibility: "private" } })).toEqual(["sd-1 Mara", "sd-2 Mara"]);
+const OWN = "sd-1: open, waiting for Mara";
+const OTHER = "sd-2: open, asked in another session, waiting for Mara";
+const ANSWERED = "sd-3: answered";
+
+test("the check is told whose answer each open card waits for, which another session asked, and which are closed", async () => {
+  expect(await told()).toEqual([OWN, OTHER, ANSWERED]);
+  // A private session's only reader is its person, who may read all.
+  expect(await told({ asker: { is_private: true, team_visibility: "private" } })).toEqual([OWN, OTHER, ANSWERED]);
+  expect(await told({ holder: "theo" })).toEqual([OWN, "sd-2: open, asked in another session, waiting for Theo", ANSWERED]);
+  for (const status of ["withdrawn", "dismissed"]) expect(await told({ card: { status } })).toEqual([OWN, "sd-2: withdrawn", ANSWERED]);
+  // Not asked of anyone yet.
+  expect(await told({ card: { status: "checking" } })).toEqual([OWN, ANSWERED]);
 });
 
 test("a card some reader of the session's summary may not read is never told", async () => {
-  const own = ["sd-1 Mara"];
   // Asked in a private session, by the same person.
-  expect(await told({ other: { is_private: true, team_visibility: "private" } })).toEqual(own);
+  expect(await told({ other: { is_private: true, team_visibility: "private" } })).toEqual([OWN]);
   // Asked in another workspace, by the same person.
-  expect(await told({ otherTeam: true })).toEqual(own);
+  expect(await told({ otherTeam: true })).toEqual([OWN]);
   // A co-owner from outside the team reads this session, not the other one.
-  expect(await told({ coOwner: true })).toEqual(own);
+  expect(await told({ coOwner: true })).toEqual([OWN]);
   // A priority card is its person's alone.
-  expect(await told({ card: { priority_card: { kind: "x" } } })).toEqual(own);
+  expect(await told({ card: { priority_card: { kind: "x" } } })).toEqual([OWN, ANSWERED]);
   // The team reads this session's summary and none of its cards.
-  expect(await told({ asker: { team_visibility: "summary" } })).toEqual(["sd-2 Mara"]);
+  expect(await told({ asker: { team_visibility: "summary" } })).toEqual([OTHER, ANSWERED]);
 });
 
-test("a session with a link is told that another session's card waits for a colleague, never whom", async () => {
+test("a session with a link is told that another session asked the card, never whom it waits for", async () => {
   const asker = { share_token: "tok" };
-  expect(await told({ asker })).toEqual(["sd-1 Mara", "sd-2 a colleague"]);
-  // Nothing at all when the holder is one of its people, or when its team or an owner may not read the card.
-  expect(await told({ asker, holder: "theo" })).toEqual(["sd-1 Mara"]);
-  // Mara started the session Theo's account runs, so she is the one it belongs to: her card is no colleague's.
-  expect(await told({ asker, starter: "mara" })).toEqual(["sd-1 Mara"]);
-  expect(await told({ asker, starter: "mara", holder: "theo" })).toEqual(["sd-1 Mara", "sd-2 a colleague"]);
+  const linked = [OWN, "sd-2: open, asked in another session", ANSWERED];
+  expect(await told({ asker })).toEqual(linked);
+  // The same words when it waits for the session's own person, so they say nothing of who it is.
+  expect(await told({ asker, holder: "theo" })).toEqual(linked);
+  expect(await told({ asker, starter: "mara" })).toEqual(linked);
   // A starter from outside the team reads this session, not the other one.
-  expect(await told({ asker, starter: "lena" })).toEqual(["sd-1 Mara"]);
-  expect(await told({ asker, other: { is_private: true, team_visibility: "private" } })).toEqual(["sd-1 Mara"]);
-  expect(await told({ asker, coOwner: true })).toEqual(["sd-1 Mara"]);
-  expect(await told({ asker, card: { priority_card: { kind: "x" } } })).toEqual(["sd-1 Mara"]);
+  expect(await told({ asker, starter: "lena" })).toEqual([OWN]);
+  expect(await told({ asker, other: { is_private: true, team_visibility: "private" } })).toEqual([OWN]);
+  expect(await told({ asker, coOwner: true })).toEqual([OWN]);
+  expect(await told({ asker, card: { priority_card: { kind: "x" } } })).toEqual([OWN, ANSWERED]);
+});
+
+test("a session that only points at another session's card leaves Needs You; one with work or a question left does not", () => {
+  const points = { status: "dormant", text: "Photo cards are live; the first one is yours to answer (sd-2)\nNext: layout check on Wednesday" };
+  const unpinned = {};
+  // The card is asked elsewhere and nothing of this session's own is left.
+  expect(filed(reply("done"), unpinned)).toBe("done");
+  expect(filed(reply("done"), points, "once")).toBe("dormant");
+  // Its own work waits for that card: parked while something will wake it, in sight when nothing will.
+  expect(filed(reply("machine_wait"), points, "once")).toBe("dormant");
+  expect(filed(reply("machine_wait"), unpinned, "once")).toBe("dormant");
+  expect(filed(reply("machine_wait"), unpinned)).toBe("needs_input");
+  // The card was answered and the agent never went on, so a blocked pin left from before keeps it in sight.
+  const blocked = { status: "blocked", text: "Both versions drawn\nYou: open the second warehouse? sd-3" };
+  expect(filed(reply("stalled"), blocked)).toBe("needs_input");
+  expect(filed(reply("stalled"), unpinned)).toBe("needs_input");
+  // A question of its own, wake or not.
+  expect(filed(reply("needs_input", "decision"), { status: "blocked", text: "List merged\nYou: archive the 127 silent suppliers?" }, "once")).toBe("needs_input");
+  expect(filed(reply("needs_input", "decision"), unpinned, "once")).toBe("needs_input");
 });

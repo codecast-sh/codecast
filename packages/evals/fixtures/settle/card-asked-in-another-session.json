@@ -1,0 +1,42 @@
+{
+  "asOf": "2027-01-02T14:00:00.000Z",
+  "notes": "the work is delivered and the message points the person at a card another of their sessions asked: it waits in front of them there, so this row does not ask it again",
+  "label": {
+    "verdict": ["machine_wait", "done"]
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The new card layout is live on the web and the phone, so you can answer your first one, sd-921. It asks whether to open the second warehouse.\n\nThe photos show at full width and the three answers sit on one row. I checked it in a simulator, not on a real phone."
+      },
+      {
+        "role": "assistant",
+        "content": "The layout passed its checks. I'll look at the first real card once it is up."
+      },
+      {
+        "role": "user",
+        "content": "Make cards with photos readable on the phone, then get a real one in front of me."
+      }
+    ],
+    "context": {
+      "requests": [
+        "Make cards with photos readable on the phone, then get a real one in front of me."
+      ],
+      "pin": {
+        "status": "dormant",
+        "text": "Photo cards are live on web and phone; the first real one is yours to answer (sd-921)\nNext: layout check after the weekly release, Wednesday noon"
+      },
+      "people": [
+        "Theo Fixture"
+      ],
+      "cards": [
+        {
+          "id": "sd-921",
+          "holder": "Theo Fixture",
+          "elsewhere": true
+        }
+      ]
+    }
+  }
+}
