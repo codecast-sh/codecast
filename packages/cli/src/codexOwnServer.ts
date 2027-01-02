@@ -36,29 +36,33 @@ export async function ownServerArgs(
   binary = "codex",
   help: (bin: string) => Promise<string> = async (bin) => (await execFileAsync(bin, ["--help"], { encoding: "utf8", timeout: 30_000, env: { ...process.env, PATH: agentSpawnPath() } })).stdout,
 ): Promise<string[]> {
-  if (agentType !== "codex" || args.some((a) => a === NO_SHARED_SERVER_FLAG || a === "--remote" || a.startsWith("--remote="))) return [];
+  const end = args.indexOf("--"); // what follows is the prompt
+  if (agentType !== "codex" || (end < 0 ? args : args.slice(0, end)).some((a) => a === NO_SHARED_SERVER_FLAG || a === "--remote" || a.startsWith("--remote="))) return [];
   return (await knowsFlag(binary, help)) ? [NO_SHARED_SERVER_FLAG] : [];
 }
 
 /** The shared server lets go of a session 60 seconds after its last terminal closes (measured on 0.180). */
 const LOCK_WAIT_MS = 75_000;
 
-/** Whether a Codex has this session open for writing. A Codex that crashed leaves the lock file behind, held by nobody. */
-async function sessionLocked(threadId: string): Promise<boolean> {
+/**
+ * Whether a Codex has this session open for writing; "unknown" when lsof is missing or was cut short. A Codex that
+ * crashed leaves the lock file behind, held by nobody.
+ */
+export async function sessionLocked(threadId: string): Promise<boolean | "unknown"> {
   const file = path.join(machineCodexHome(), "thread-writer-locks", `${threadId}.lock`);
   if (!fs.existsSync(file)) return false;
   try {
     return (await execFileAsync("lsof", ["-t", "--", file], { encoding: "utf8", timeout: 15_000 })).stdout.trim() !== "";
   } catch (err) {
-    // Exit 1 is lsof's "nobody"; a lookup that was cut short has not said so.
-    return (err as { code?: unknown }).code !== 1;
+    return (err as { code?: unknown }).code === 1 ? false : "unknown"; // exit 1 is lsof's "nobody"
   }
 }
 
 /**
  * ownServerArgs for reopening a session. A Codex of its own cannot open one the shared server still holds: it shows
  * "This conversation is open in another app" and takes no message. So this waits for the server to let go, and a session
- * still held then (its turn is running there, or a person has it open) is opened through the server.
+ * still held then (its turn is running there, or a person has it open) is opened through the server. When nobody can say
+ * who holds it, it is opened on its own: Codex's open-elsewhere screen ends that resume, to be tried again later.
  */
 export async function ownServerResumeArgs(
   agentType: string,
@@ -66,13 +70,13 @@ export async function ownServerResumeArgs(
   binary: string,
   threadId: string,
   log: (line: string) => void,
-  deps: { locked?: (threadId: string) => Promise<boolean>; waitMs?: number; pollMs?: number; help?: (bin: string) => Promise<string> } = {},
+  deps: { locked?: typeof sessionLocked; waitMs?: number; pollMs?: number; help?: (bin: string) => Promise<string> } = {},
 ): Promise<string[]> {
   const own = await ownServerArgs(agentType, args, binary, deps.help);
   if (!own.length) return own;
   const locked = deps.locked ?? sessionLocked;
   const start = Date.now();
-  while (await locked(threadId)) {
+  while ((await locked(threadId)) === true) {
     if (Date.now() - start >= (deps.waitMs ?? LOCK_WAIT_MS)) {
       log(`Codex session ${threadId.slice(0, 8)} is still open elsewhere; resuming through the shared server`);
       return [];
