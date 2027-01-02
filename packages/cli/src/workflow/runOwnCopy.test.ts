@@ -325,10 +325,10 @@ describe("a second try at a copy that stayed because a process could not be read
     expect(await again(1.1)).toContain("run run-2 works in it");
     live = null;
     expect(await again(3)).toContain("could not be listed");
-    live = new Set();
+    live = new Set(["run-3"]);
     write(repo, `.git/cast-line/${NAME}/runs/run-3.json`, "{");
     expect(await again(5)).toContain("could not be read");
-    fs.rmSync(path.join(repo, `.git/cast-line/${NAME}/runs/run-3.json`));
+    live = new Set();
     expect(fs.existsSync(tree)).toBe(true);
     expect(said).toEqual([]);
     expect(await again(8)).toContain("Removed the run's own copy");
@@ -343,7 +343,11 @@ describe("a second try at a copy that stayed because a process could not be read
 
   test("a run that takes the folder up while it is looked at keeps it", async () => {
     await ends(hidden);
-    expect(await again(1.1, { ...clear, nothingOpen: () => worksThere("run-2") })).toContain("run run-2 took it up meanwhile");
+    const starts = () => {
+      worksThere("run-2");
+      write(path.join(root, "home/.codecast"), "workflow-runs/run-2.pid", JSON.stringify({ pid: process.ppid, at: Date.now() }));
+    };
+    expect(await again(1.1, { ...clear, nothingOpen: starts })).toContain("run run-2 took it up meanwhile");
     expect(fs.existsSync(tree)).toBe(true);
     expect(JSON.parse(fs.readFileSync(note(), "utf-8")).began).toBeUndefined();
   });
