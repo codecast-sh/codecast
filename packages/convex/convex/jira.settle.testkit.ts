@@ -15,12 +15,14 @@ export const tracked = <T extends World>(t: T): T => {
   return t;
 };
 
-// convex-test counts a job as running from the moment its timer fires, so the timers of the jobs scheduled for now are counted here until then.
-// One scheduled for later has a timer of that length, and is left to run on its own.
+// convex-test counts a job as running from the moment its timer fires, so the timers of the jobs due now are counted here until then.
+// The job that fills the sync log is scheduled 25 ms ahead (syncOutboxWriter.ts) and counts as one of them: a test reads that log.
+// One scheduled for later still has a timer of that length, and is left to run on its own.
+const DUE_MS = 25;
 let starting = 0;
 const timeout = globalThis.setTimeout;
 globalThis.setTimeout = ((callback: any, ms?: number, ...rest: any[]) => {
-  if ((ms ?? 0) > 1 || !String(new Error().stack).includes("convex-test")) return timeout(callback, ms, ...rest);
+  if ((ms ?? 0) > DUE_MS || !String(new Error().stack).includes("convex-test")) return timeout(callback, ms, ...rest);
   starting++;
   return timeout(() => { starting--; callback(...rest); }, ms);
 }) as typeof setTimeout;
