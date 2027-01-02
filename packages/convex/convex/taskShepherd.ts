@@ -17,6 +17,7 @@ import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { makePermanent } from "./lib/accessKeys";
 import { TASK_WAKES_PER_HOUR, type KeptPick, ensureTrigger, fireSession, liveStamps, recordKept, recordWait, retireTrigger, settleBeforeOff, settleRow, startChain, tellKept, triggerOfSession } from "./lib/taskShepherdWake";
 import { shepherdLine } from "./lib/taskShepherdLine";
+import { hiddenSessions, sessionLeftOut, wordOf } from "./lib/searchSelf";
 import { isTeammate, ownerOf, trackerCommentVerdict, type TrackerWho } from "./lib/taskWakeAuthor";
 
 type Row = Doc<"task_shepherds">;
@@ -137,7 +138,8 @@ async function standingLine(ctx: Ctx, kept: NonNullable<LinePayload["kept"]>): P
   return out.length ? { kept: out } : {};
 }
 
-async function linePayload(ctx: Ctx, viewer: Id<"users">, row: Row): Promise<LinePayload> {
+/** `leftOut` is the no-memory rule of an agent's read (sessionLeftOut): the session's title is left out of an answer for an agent that may not read it. */
+async function linePayload(ctx: Ctx, viewer: Id<"users">, row: Row, leftOut?: ReturnType<typeof sessionLeftOut>): Promise<LinePayload> {
   const mine = String(row.user_id) === String(viewer);
   const conversation: Doc<"conversations"> | null = await ctx.db.get(row.conversation_id);
   const sees = mine || (!!conversation && (await canAccessConversation(ctx as any, viewer, conversation)));
@@ -157,7 +159,7 @@ async function linePayload(ctx: Ctx, viewer: Id<"users">, row: Row): Promise<Lin
     ...(row.last_wake_at ? { last_wake_at: row.last_wake_at, last_wake_reason: row.last_wake_reason } : {}),
     wake_count: row.wake_count ?? 0,
     ...(mine && line.kept ? await standingLine(ctx, line.kept) : {}),
-    session: conversation ? { id: String(conversation._id), short_id: conversation.short_id, title: conversation.title } : undefined,
+    session: conversation ? { id: String(conversation._id), short_id: conversation.short_id, title: wordOf(conversation, "title", leftOut) } : undefined,
     ...(trigger?.short_id ? { trigger_short_id: trigger.short_id } : {}),
     ...(mine && trigger ? { trigger_id: String(trigger._id) } : {}),
   };
@@ -231,6 +233,7 @@ export const cli = mutation({
     short_id: v.string(),
     action: v.union(v.literal("on"), v.literal("off"), v.literal("status"), v.literal("tell")),
     session: v.optional(v.string()),
+    ...hiddenSessions,
   },
   handler: async (ctx, args): Promise<{ task: { short_id: string; title: string } | null; shepherd: LinePayload | null }> => {
     const userId = await requireCaller(ctx, args.api_token);
@@ -249,7 +252,7 @@ export const cli = mutation({
       await tellShepherd(ctx, userId, task);
     }
     const row = await rowOf(ctx, task._id);
-    return { task: { short_id: task.short_id ?? args.short_id, title: task.title ?? "" }, shepherd: row ? await linePayload(ctx, userId, row) : null };
+    return { task: { short_id: task.short_id ?? args.short_id, title: task.title ?? "" }, shepherd: row ? await linePayload(ctx, userId, row, sessionLeftOut(args)) : null };
   },
 });
 

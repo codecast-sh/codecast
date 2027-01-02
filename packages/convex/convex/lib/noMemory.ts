@@ -99,6 +99,7 @@ export const MEMORY_ROUTES: Record<string, RouteRule> = {
   "/cli/sessions/rename": T("session"),
   "/cli/work/snippet": T("conversation_id"),
   "/cli/work/get": { reads: "hides" },
+  "/cli/work/shepherd": { reads: "hides" },
   "/cli/tasks/list": { reads: "hides" },
   "/cli/priorities/list": { reads: "hides" },
   "/cli/priorities/show": { reads: "hides" },

@@ -40,6 +40,8 @@ export const USER_REFS: ReadonlyArray<UserRef> = [
   { table: "digests", field: "user_id", index: "by_user_scope_date" },
   { table: "notifications", field: "recipient_user_id", index: "by_recipient" },
   { table: "agent_tasks", field: "user_id", index: "by_user_run_at" },
+  // A task's shepherd (taskShepherdSchema.ts): the person who turned it on, whose session hears the task.
+  { table: "task_shepherds", field: "user_id", index: "by_user_id" },
   { table: "projects", field: "user_id", index: "by_user_id" },
   { table: "plans", field: "user_id", index: "by_user_id" },
   { table: "tasks", field: "user_id", index: "by_user_id" },

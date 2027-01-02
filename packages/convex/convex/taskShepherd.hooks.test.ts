@@ -146,13 +146,20 @@ describe("a change of the task", () => {
 describe("a change made in a tracker", () => {
   async function linked() {
     const w = await shepherdWorld();
-    await w.t.run((ctx: any) => ctx.db.patch(w.ids.task, { external: { provider: "linear", id: "issue_uuid_1", identifier: "LIN-1", url: "https://linear.app/acme/issue/LIN-1/x", team_id: "tm", team_key: "LIN", remote_updated_at: 1000, synced_at: 1000 } }));
+    // A tracker's change is applied through the source that holds the issue, in the task's workspace.
+    const source = await w.t.run(async (ctx: any) => {
+      const project = await ctx.db.insert("projects", { user_id: w.ids.owner, team_id: w.ids.team, title: "Linear", short_id: "pr-1", status: "active", priority: "medium", created_at: 1, updated_at: 1 });
+      return await ctx.db.insert("issue_sync_sources", { provider: "linear", kind: "linear_team", external_id: "tm", name: "LIN", project_id: project, user_id: w.ids.owner, team_id: w.ids.team, workspace: `team:${w.ids.team}`, status: "active", auto_spawn: false, push_new_tasks: false, created_at: 1, updated_at: 1 });
+    });
+    sources.set(w, source);
+    await w.t.run((ctx: any) => ctx.db.patch(w.ids.task, { external: { provider: "linear", id: "issue_uuid_1", identifier: "LIN-1", url: "https://linear.app/acme/issue/LIN-1/x", team_id: "tm", team_key: "LIN", source_id: source, remote_updated_at: 1000, synced_at: 1000 } }));
     await w.as(w.ids.owner).mutation(taskShepherdApi.set, { task_id: "ct-1", conversation_id: w.ids.session, enabled: true });
     return w;
   }
   const issue = (over: Record<string, unknown>, opts: Record<string, unknown> = {}) =>
     normalizeLinearIssue({ id: "issue_uuid_1", identifier: "LIN-1", number: 1, url: "https://linear.app/acme/issue/LIN-1/x", title: "Pick a queue", description: "Which queue?", priority: 0, state: { id: "s", name: "Todo", type: "unstarted" }, team: { id: "tm", key: "LIN" }, labels: [], createdAt: "2026-09-01T10:00:00.000Z", updatedAt: new Date(Date.now() + 60_000).toISOString(), ...over }, opts as any);
-  const apply = (w: ShepherdWorld, i: unknown) => w.t.mutation((internal as any).issueSync.applyRemote, { issue: i });
+  const sources = new WeakMap<object, unknown>();
+  const apply = (w: ShepherdWorld, i: unknown) => w.t.mutation((internal as any).issueSync.applyRemote, { source_id: sources.get(w), issue: i });
 
   test("a teammate's retitle wakes it, a named bot's does not, one that names nobody or only a name is kept", async () => {
     const w = await linked();

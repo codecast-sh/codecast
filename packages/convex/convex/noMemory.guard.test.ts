@@ -133,6 +133,7 @@ describe("the rule for staying out of memory has a list of users", () => {
     "lib/vaultTrail.ts": "the trail of a secret names a session by its title only where an agent may be told of it",
     "sessionOwnership.ts": "the owners of a session name the session it came from only where an agent may be told of it",
     "priorityRead.ts": "the priority reader takes the rule from its callers",
+    "taskShepherd.ts": "the shepherd line names its session by title only where an agent may be told of it",
   };
   test("exactly these files use it", () => {
     expect(Object.keys(countIn(/\b(leavesNoMemory|inheritNoMemory|withoutNoMemorySources|sessionLeftOut)\b/g)).sort()).toEqual(Object.keys(USERS).sort());
