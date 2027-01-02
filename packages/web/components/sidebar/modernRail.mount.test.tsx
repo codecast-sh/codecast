@@ -81,8 +81,8 @@ test("every page row of the rail closes the drawer; More opens its level and kee
       />
     );
   });
-  // Inbox, Decisions, Threads, Activity, nine Work rows, four Automation, five Code & Ops.
-  expect(r.rows).toBe(22);
+  // Inbox, Decisions, Threads, Activity, nine Work rows, four Automation, four Code & Ops.
+  expect(r.rows).toBe(21);
   expect(r.closed).toBe(r.rows);
   expect(r.mores).toBe(1);
 });

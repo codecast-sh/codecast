@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { carriedMatches, commitMatches, deployMatches, deploysFocusHref, focusOf, focusOfRef, focusRef, focusRepository, mineOf, reachAnyDeploy, focusTarget, reachDeployOn, rowMatches, runMatches, viewOf } from "../focus";
+import { carriedMatches, commitMatches, deployMatches, deploysFocusHref, everyChangeHref, focusOf, focusOfRef, focusRef, focusRepository, mineOf, reachAnyDeploy, focusTarget, reachDeployOn, rowMatches, runMatches, viewOf } from "../focus";
 import { carriedOfQueue, rowsFor, shipperOf } from "../board";
 
 const params = (q: string) => new URLSearchParams(q);
@@ -232,4 +232,9 @@ describe("finding the linked thing on the board", () => {
     expect(runMatches(r, { kind: "session", id: "jx7" })).toBe(false);
     expect(runMatches(r, { kind: "sha", sha: "aaaaaaa" })).toBe(false);
   });
+});
+
+test("an address that names no target, deploy or project is every change's page, as the track when it asked for that", () => {
+  for (const [from, to] of [["", "/changes"], ["view=track", "/changes?view=track"], ["mine=1&show=prs", "/changes"]]) expect(everyChangeHref(params(from))).toBe(to);
+  for (const kept of ["target=web", "deploy=dp-1", "task=ct-1", "pr=7", "team=t1", "repo=o/r", "projects="]) expect(everyChangeHref(params(kept))).toBeNull();
 });

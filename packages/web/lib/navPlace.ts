@@ -137,6 +137,9 @@ export function placeOf(rawPath: string, names?: PlaceNames): Place {
     case "docs":
       if (a) return done([section("docs")], { type: "doc", id: a });
       break;
+    case "deploys":
+      // A target's own page, which the changes page opens.
+      return done([section("changes")]);
     case "plans":
       // Plans live under Docs in the rail.
       if (a) return done([section("docs"), { label: navLabelOfPath("/plans") ?? "Plans", href: "/plans" }], { type: "plan", id: a });

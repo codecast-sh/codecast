@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, transformWithOxc, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import babel from "@rolldown/plugin-babel";
 import path from "path";
@@ -71,24 +71,37 @@ function noRealNames(): Plugin {
   };
 }
 
-export default defineConfig({
+/** The page has no address of its own to change, so the app's code reads the sample's (preview/changes/realm.ts). */
+const ADDRESS = { "window.location": "__sampleLocation", "window.history": "__sampleHistory", location: "__sampleLocation", history: "__sampleHistory" };
+
+/** The same under a dev server, whose `define` would be set on the real window instead: it throws, or navigates. */
+function addressWhileServing(): Plugin {
+  return {
+    name: "gallery-address",
+    apply: "serve",
+    enforce: "post",
+    transform(code, id) {
+      if (!/\.[jt]sx?(?:\?|$)/.test(id) || id.includes("/node_modules/") || !/\b(?:location|history)\b/.test(code)) return null;
+      return transformWithOxc(code, id, { lang: "js", define: ADDRESS, sourcemap: false });
+    },
+  };
+}
+
+export default defineConfig(({ command }) => ({
   root,
   base: "./",
   publicDir: false,
   envDir: path.resolve(root, "no-env"),
-  plugins: [onlyThesePages(), withoutWhatNoSampleUses(), sampleWorldOn(), noRealNames(), babel(reactCompilerBabelPluginOptions()), react(), designTokensPlugin(), colorThemeBootPlugin()],
+  plugins: [onlyThesePages(), withoutWhatNoSampleUses(), sampleWorldOn(), noRealNames(), addressWhileServing(), babel(reactCompilerBabelPluginOptions()), react(), designTokensPlugin(), colorThemeBootPlugin()],
   resolve: sharedResolve,
   css: { postcss: path.resolve(here, sharedCss.postcss, "..") },
   define: {
     __CODECAST_BUILD__: JSON.stringify({ sha: "sample", builtAt: "", mode: "sample", promptGeneration: 0, promptMessage: "" }),
     "import.meta.env.VITE_CONVEX_URL": JSON.stringify("https://sample.invalid"),
     "import.meta.env.VITE_DOCS_SHOTS": JSON.stringify("1"),
-    // The page has no address of its own to change (preview/changes/realm.ts).
-    "window.location": "__sampleLocation",
-    "window.history": "__sampleHistory",
-    location: "__sampleLocation",
-    history: "__sampleHistory",
+    ...(command === "build" ? ADDRESS : {}),
   },
+  server: { hmr: false },
   build: {
     outDir: path.resolve(here, "dist-gallery"),
     emptyOutDir: true,
@@ -97,4 +110,4 @@ export default defineConfig({
     assetsInlineLimit: 0,
     rolldownOptions: { input: [path.resolve(root, "index.html"), path.resolve(root, "app.html")], output: { strictExecutionOrder: true } },
   },
-});
+}));

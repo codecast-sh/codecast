@@ -27,7 +27,7 @@ test("a landing whose deploy failed is with what needs someone, though it is the
   await waitFor(() => !reading().length);
   expect(inGroup("you")).toEqual(["chg-30"]);
   expect(word("chg-30")).toStartWith("deploy failed");
-  expect(inGroup("moving")).toEqual(["chg-29"]);
+  expect(inGroup("deploy")).toEqual(["chg-29"]);
   await press($('[data-change-fold="shipped"]')!);
   expect(inGroup("shipped")).toEqual([]);
   expect(inGroup("you")).toEqual(["chg-30"]);
@@ -166,7 +166,7 @@ test("one read says where every open change stands, and until it answers each sa
   await waitFor(() => !reading().length);
   // No row asks for its own.
   expect(asked).toEqual([]);
-  expect(inGroup("moving")).toHaveLength(13);
+  expect(inGroup("check")).toHaveLength(14);
   // An attempt the reader may not see says only that something is at it.
   expect(word("chg-1")).toBe("unknown");
 });
@@ -180,11 +180,11 @@ test("a run held at a card is with whoever the card asks, and answering it moves
   useInboxStore.setState({ sessionDecisions: { d1: card(1, VIEWER_ID), d2: card(2, OTHER) } } as any);
   await open();
   await waitFor(() => !reading().length);
-  expect(inGroup("you")).toEqual(["chg-1"]);
+  // Both wait on a person, the reader's own first.
+  expect(inGroup("you")).toEqual(["chg-1", "chg-2"]);
   expect(word("chg-1")).toStartWith("your call");
-  expect(inGroup("waiting")).toEqual(["chg-2"]);
   await set({ sessionDecisions: { d1: card(1, VIEWER_ID, { status: "answered" }), d2: card(2, OTHER) } });
-  expect(inGroup("you")).toEqual([]);
+  expect(word("chg-1")).not.toStartWith("your call");
 });
 
 test("a change no run has taken out yet is where its sessions are, as its own page says", async () => {
@@ -204,7 +204,7 @@ test("a run held at a card this window does not hold waits for approval, and is 
   await open();
   await waitFor(() => !reading().length);
   expect(word("chg-1")).toStartWith("waits for approval");
-  expect(inGroup("waiting")).toEqual(["chg-1"]);
+  expect(inGroup("land")).toEqual(["chg-1"]);
   await set({ sessionDecisions: { d1: { _id: "d1", short_id: "sd-1", conversation_id: "s1", question: "Ship it?", status: "pending", created_at: NOW, asked_user_ids: [VIEWER_ID] } } });
   expect(word("chg-1")).toStartWith("your call");
   expect(inGroup("you")).toEqual(["chg-1"]);

@@ -33,15 +33,15 @@ describe("groups", () => {
     };
     expect(at()).toEqual(["you", null]);
     expect(at({ by: "nobody", why: "Its session could not be reached" })).toEqual(["you", null]);
-    expect(at({ by: "session", why: "A new session has it" })).toEqual(["moving", "a session has it"]);
-    expect(at({ by: "blocked", why: "Waits for ct-7" })).toEqual(["waiting", "waits for ct-7"]);
+    expect(at({ by: "session", why: "A new session has it" })).toEqual(["check", "a session has it"]);
+    expect(at({ by: "blocked", why: "Waits for ct-7" })).toEqual(["check", "waits for ct-7"]);
     // A server from before said only why.
     expect(at({ why: "A new session has it" })).toEqual(["you", null]);
   });
 
-  test("by who acts next until it is out, then shipped or closed", () => {
+  test("with what waits on someone, else by how near it is to live, then shipped or closed", () => {
     const at = (c: CodeChangeView) => listGroupOf(one(c), now);
-    expect(at(changeAnswer(1, { runs: [checkingRun("r1")] }))).toBe("moving");
+    expect(at(changeAnswer(1, { runs: [checkingRun("r1")] }))).toBe("check");
     expect(at(changeAnswer(2, { runs: [checkingRun("r2", { status: "failed", current_node_id: "ci", node_statuses: [{ node_id: "ci", status: "failed" }] } as never)] }))).toBe("you");
     expect(at(changeAnswer(3, { landed_at: now - MIN, landed_sha: "fee1dead01", deploys: false }))).toBe("shipped");
     expect(at(changeAnswer(4, { closed_at: now - MIN }))).toBe("closed");
@@ -60,7 +60,7 @@ describe("groups", () => {
       changeAnswer(4, { updated_at: now - 2 * MIN, runs: [checkingRun("r4")] }),
     ].map(one);
     const ids = Object.fromEntries(groupList(rows, now).map((g) => [g.id, g.changes.map((c) => c.record!.short_id)]));
-    expect(ids).toEqual({ you: [], moving: ["chg-4", "chg-3"], waiting: [], shipped: ["chg-2", "chg-1"], closed: [] });
+    expect(ids).toEqual({ you: [], deploy: [], land: [], check: ["chg-4", "chg-3"], work: [], parked: [], shipped: ["chg-2", "chg-1"], closed: [] });
     expect(rowTime(rows[0]!)).toBe(now - 3 * DAY);
   });
 

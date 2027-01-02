@@ -69,7 +69,6 @@ export function Places({ onLeave }: { onLeave: () => void }) {
     ]],
     ['Code & Ops', [
       { page: '/changes', name: 'Changes', kind: 'change', route: '/changes' },
-      { page: '/deploys', name: 'Deploys', icon: 'upload-cloud', route: '/deploys' },
     ]],
   ];
 

@@ -87,8 +87,7 @@ const ROWS = [
   { id: "flows", label: "Flows", path: "/flows", icon: "Waypoints", group: "automation", feature: "line", focus: "more", match: ["/flows", "/line"], title: "Flows: every change through steps your team can see" },
   // Code & Ops: the product being built and run.
   { id: "code", label: "Code", path: "/repo", icon: "FolderGit2", group: "code", focus: "more", match: ["/repo", "/commit", "/pr"], formerLabels: ["Repositories"] },
-  { id: "changes", label: "Changes", path: "/changes", icon: "Diff", group: "code", focus: "more", match: ["/changes"], title: "Changes: every change, from its first edit to live" },
-  { id: "deploys", label: "Deploys", path: "/deploys", icon: "Rocket", group: "code", focus: "more", title: "Deploys: what is live, and what waits to go out" },
+  { id: "changes", label: "Changes", path: "/changes", icon: "Diff", group: "code", focus: "more", match: ["/changes", "/deploys"], title: "Changes: every change from its first edit to live, and what runs where" },
   { id: "edition", label: "Daily edition", path: "/edition", icon: "Newspaper", group: "code", feature: "changes", focus: "more", title: "Daily edition: what the team shipped and why, day by day" },
   { id: "ops", label: "Ops", path: "/ops", icon: "Radar", group: "code", focus: "more", badge: "ops", title: "Ops: what is wrong in the running product right now" },
   // More: a drill level of its own.
@@ -105,6 +104,7 @@ const ROWS = [
   { id: "teamCharts", label: "Team charts", path: "/team/charts", icon: "ChartColumn", group: "more", focus: "more", classicLabel: "Team Charts" },
   { id: "evals", label: "Evals", path: "/evals", icon: "FlaskConical", group: "more", feature: "staff", focus: "more" },
   // The palette alone: pages reached by name, a link or a header control.
+  { id: "deploys", label: "Deploys", path: "/deploys", icon: "Rocket", group: "palette", focus: "more" },
   { id: "plans", label: "Plans", path: "/plans", icon: "Signpost", group: "palette", focus: "more" },
   { id: "community", label: "Community", path: "/community", icon: "Users", group: "palette", focus: "more" },
   { id: "feed", label: "Message feed", path: "/feed", icon: "Rss", group: "palette", focus: "more", classicLabel: "Message Feed", formerLabels: ["Feed"] },
