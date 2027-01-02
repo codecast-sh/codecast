@@ -6,7 +6,6 @@
 export const LOOK_REFRESH_MS = 10 * 60 * 1000;
 /** A machine that has not looked for this long is off, asleep or no longer polling, and the chip says so. */
 export const LOOK_STALE_MS = 3 * LOOK_REFRESH_MS;
-/** Reports the server takes in one call. The machine sends no more, or the rest would be dropped unheard. */
 /**
  * A machine says when it looked as how long ago, by its own clock against its own clock, and the server works the
  * time out on its own: clocks of two machines (or of a machine and the server) are never compared. A report is sent
@@ -15,6 +14,7 @@ export const LOOK_STALE_MS = 3 * LOOK_REFRESH_MS;
 export const LOOK_AGO_MAX_MS = 5 * 60_000;
 export const lookTimeOf = (now: number, ago: number | undefined): number => now - (typeof ago === "number" && Number.isFinite(ago) ? Math.min(Math.max(ago, 0), LOOK_AGO_MAX_MS) : 0);
 
+/** Reports the server takes in one call. The machine sends no more, or the rest would be dropped unheard. */
 export const REPORTS_PER_CALL = 10;
 /** What is kept of one comment's text. The machine cuts it before it sends, so a page of long bot reports still fits a call. */
 export const NOTE_BODY_MAX = 2000;
@@ -52,7 +52,7 @@ export const watchFixHref = (deviceId: string | null | undefined): string => dev
 
 const PROBLEM_WORDS: Record<WatchProblem, string> = {
   signed_out: "gh is signed out or not installed",
-  no_access: "gh cannot open this repository: no access, or the name is wrong",
+  no_access: "gh cannot open this repository",
   not_found: "gh cannot find this pull request",
   rate_limited: "GitHub is rate limiting this machine",
 };

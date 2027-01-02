@@ -105,7 +105,7 @@ const REVIEW_FIELDS = `databaseId state submittedAt lastEditedAt url body author
 const FIRST_LOOK = `
   title state isDraft merged mergeable mergeStateStatus reviewDecision headRefName baseRefName headRefOid createdAt updatedAt
   ${AUTHOR}
-  commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: ${PAGE.checksRead}) { nodes {
+  commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: ${PAGE.checksRead}) { pageInfo { hasNextPage } nodes {
     __typename
     ... on CheckRun { name status conclusion detailsUrl startedAt completedAt databaseId }
     ... on StatusContext { context state targetUrl createdAt }
@@ -209,13 +209,14 @@ function review(n: any): ReportNote[] {
   return [own, ...lines];
 }
 
-const FAILED = new Set(["success", "neutral", "skipped", "cancelled"]);
+const NOT_FAILED = new Set(["success", "neutral", "skipped", "cancelled"]);
 
 /**
  * The checks of the newest commit. The query reads a hundred, and what is kept is the forty that matter most: the
- * failing first, then the running, then the rest. When GitHub's own rollup says failing or pending and nothing in the
- * list says so (more than a hundred checks, the bad one on a page not read), a check stands in for the rest, so the
- * stored state is never green while the whole is not.
+ * failing first, then the running, then the rest. With more than a hundred, the bad one may be on a page not read: when
+ * GitHub's own rollup says failing or pending and nothing in the list does, a check stands in for the rest, so the
+ * stored state is never green while the whole is not. With all of them read the list decides alone: the rollup also
+ * calls a cancelled check a failure, which wakes nobody.
  */
 function checksOf(pr: any, now: number): ReportRead["checks"] {
   const rollup = pr?.commits?.nodes?.[0]?.commit?.statusCheckRollup;
@@ -228,11 +229,11 @@ function checksOf(pr: any, now: number): ReportRead["checks"] {
     }
     return { name: String(c.name), status: lower(c.status) ?? "queued", conclusion: lower(c.conclusion), url: c.detailsUrl ?? undefined, updated_at: ms(c.completedAt) ?? ms(c.startedAt) ?? now, ...(c.databaseId != null ? { external_id: String(c.databaseId) } : {}) };
   });
-  const failing = (c: { status: string; conclusion?: string }) => c.status === "completed" && !!c.conclusion && !FAILED.has(c.conclusion);
+  const failing = (c: { status: string; conclusion?: string }) => c.status === "completed" && !!c.conclusion && !NOT_FAILED.has(c.conclusion);
   const running = (c: { status: string }) => c.status !== "completed";
   const rank = (c: { status: string; conclusion?: string }) => (failing(c) ? 0 : running(c) ? 1 : 2);
   const sorted = all.map((c: any, i: number) => ({ c, i })).sort((a: any, b: any) => rank(a.c) - rank(b.c) || a.i - b.i).map((x: any) => x.c);
-  const state = typeof rollup?.state === "string" ? rollup.state : "";
+  const state = rollup.contexts.pageInfo?.hasNextPage && typeof rollup.state === "string" ? rollup.state : "";
   if ((state === "FAILURE" || state === "ERROR") && !sorted.some(failing)) sorted.unshift({ name: "other checks", status: "completed", conclusion: "failure", updated_at: now });
   else if ((state === "PENDING" || state === "EXPECTED") && !sorted.some((c: any) => failing(c) || running(c))) sorted.unshift({ name: "other checks", status: "in_progress", updated_at: now });
   return sorted.slice(0, PAGE.checks);

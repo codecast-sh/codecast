@@ -80,7 +80,7 @@ describe("what it reads", () => {
 
 describe("the checks of a pull request", () => {
   const run = (i: number, status: string, conclusion: string | null) => ({ __typename: "CheckRun", name: `job ${i}`, status, conclusion, detailsUrl: null, startedAt: iso(-5), completedAt: iso(-3), databaseId: i });
-  const withRollup = (nodes: unknown[], state: string) => pullRequest({ commits: { nodes: [{ commit: { statusCheckRollup: { state, contexts: { nodes } } } }] } });
+  const withRollup = (nodes: unknown[], state: string, hasNextPage = false) => pullRequest({ commits: { nodes: [{ commit: { statusCheckRollup: { state, contexts: { pageInfo: { hasNextPage }, nodes } } } }] } });
   const checksOf = async (pr: ReturnType<typeof pullRequest>) => {
     const look = (await lookAt([target(1)], deps(fakeGh(answer([pr])).run))).looks.get(0)!;
     if (!look.ok) throw new Error("expected a look");
@@ -97,14 +97,19 @@ describe("the checks of a pull request", () => {
     expect(checks[1]).toMatchObject({ name: "job 70", status: "in_progress" });
   });
 
-  test("a whole that GitHub says is failing or pending, with nothing in the list that says so, is never green", async () => {
+  test("with more checks than one page, a whole that GitHub says is failing or pending is never green", async () => {
     const green = Array.from({ length: 100 }, (_, i) => run(i, "COMPLETED", "SUCCESS"));
-    expect(await checksOf(withRollup(green, "FAILURE"))).toEqual(expect.arrayContaining([expect.objectContaining({ name: "other checks", status: "completed", conclusion: "failure" })]));
-    expect(await checksOf(withRollup(green, "PENDING"))).toEqual(expect.arrayContaining([expect.objectContaining({ name: "other checks", status: "in_progress" })]));
-    expect((await checksOf(withRollup(green, "SUCCESS"))).some((c) => c.name === "other checks")).toBe(false);
+    expect(await checksOf(withRollup(green, "FAILURE", true))).toEqual(expect.arrayContaining([expect.objectContaining({ name: "other checks", status: "completed", conclusion: "failure" })]));
+    expect(await checksOf(withRollup(green, "PENDING", true))).toEqual(expect.arrayContaining([expect.objectContaining({ name: "other checks", status: "in_progress" })]));
+    expect((await checksOf(withRollup(green, "SUCCESS", true))).some((c) => c.name === "other checks")).toBe(false);
     // When the list itself says so, nothing is added.
     const failing = [run(1, "COMPLETED", "FAILURE")];
     expect((await checksOf(withRollup(failing, "FAILURE"))).map((c) => c.name)).toEqual(["job 1"]);
+  });
+
+  test("with every check read, a cancelled one is not turned into a failure by GitHub's own word for the whole", async () => {
+    const checks = await checksOf(withRollup([run(1, "COMPLETED", "SUCCESS"), run(2, "COMPLETED", "CANCELLED")], "FAILURE"));
+    expect(checks.map((c) => c.name).sort()).toEqual(["job 1", "job 2"]);
   });
 });
 
