@@ -12,6 +12,9 @@ import type { LinkedPr, LinkedPrState } from "./sessionPullRequests";
 type Line = { pr_id: string; repository: string; number: number; title?: string; state: string };
 export type StatusOthers = Line & { others?: readonly Line[] };
 
+/** A session's pull request status (conversations.pr_status) as the store holds it: the primary, and the session's other open ones in `others`. */
+export type PrStatus = Line & { at: number; others?: Line[] };
+
 /** What a wake signature holds of pr_status: the primary's number and state, and the others, state and title included, as a digest. */
 export function prStatusSig(status: { number: number; state: string; others?: readonly { pr_id: string; state: string; title?: string }[] }): string {
   const others = status.others;
