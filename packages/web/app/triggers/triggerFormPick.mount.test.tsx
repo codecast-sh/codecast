@@ -25,8 +25,8 @@ const base = { _id: "tr1", short_id: "tr-1", user_id: OWNER, title: "Daily sweep
 const profileReport = (ids: string[]) => ({ hash: ids.join(","), collected_at: 1, can_launch: true, profiles: ids.map((id) => ({ id, models: [] })) });
 // Two machines of the viewer's: the mac has the accounts work and home and the profiles claude-go and kimi, the server only work and the profile claude-go.
 const MACHINES = [
-  { device_id: "mac", label: "Mac", display_name: "Studio", is_remote: false, online: true, platform: "darwin", last_seen: 1, local_project_roots: [], claude_profiles: profileReport(["claude-go", "kimi"]), claude_profile_looks: { kimi: { name: "Kimi coding" } } },
-  { device_id: "srv", label: "Server", is_remote: true, online: true, platform: "linux", last_seen: 1, local_project_roots: [], claude_profiles: profileReport(["claude-go"]) },
+  { device_id: "mac", label: "Mac", display_name: "Studio", is_remote: false, online: true, platform: "darwin", last_seen: 1, local_project_roots: ["/repo"], claude_profiles: profileReport(["claude-go", "kimi"]), claude_profile_looks: { kimi: { name: "Kimi coding" } } },
+  { device_id: "srv", label: "Server", is_remote: true, online: true, platform: "linux", last_seen: 1, local_project_roots: ["/repo"], claude_profiles: profileReport(["claude-go"]) },
 ];
 const ACCOUNTS = { devices: [
   { device_id: "mac", label: "Studio", profiles: [{ name: "work", email: "w@x.com" }, { name: "home", email: "h@x.com" }, { name: "from-the-team-pool", pool_share_id: "share1" }] },
@@ -70,6 +70,12 @@ async function mount(props: { editTask?: any; seedTask?: any; hosted?: boolean }
     pickAgent: (id: string) => choose("Agent", id),
     pickRunsOn: (value: string) => choose("Runs on", value),
     click: (el: HTMLElement | undefined) => act(async () => el!.click()),
+    typeProject: (value: string) => act(async () => {
+      const el = host.querySelector('input[placeholder^="Optional path"]') as HTMLInputElement;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    }),
+    lacking: () => [...host.querySelectorAll("span[title]")].find((e) => e.getAttribute("title") === "The run is refused there")?.textContent ?? null,
     typePrompt: (value: string) => act(async () => {
       const el = host.querySelector("textarea")!;
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(el, value);
@@ -114,6 +120,7 @@ test("a trigger moved to another agent can be moved back, the agent it had inclu
 
 test("the picker lists the viewer's own accounts and profiles once, says which machine lacks one, and leaves out a pool copy", async () => {
   const f = await mount({});
+  await f.typeProject("/repo");
   expect(f.optionTexts("Runs on")).toEqual([
     "The machine's login",
     "home (not on Server)", "work",
@@ -134,8 +141,9 @@ test("no name of anyone else reaches the picker: a pool copy of a teammate's acc
 
 test("an account, then a profile: one control, so the second pick drops the first, and a create sends only the pick", async () => {
   const f = await mount({});
+  await f.typeProject("/repo");
   await f.pickRunsOn("account:home");
-  expect(f.host.textContent).toContain("A machine without it refuses the run");
+  expect(f.lacking()).toBe("not on Server");
   await f.pickRunsOn("profile:kimi");
   expect(f.runsOn()).toBe("profile:kimi");
   const { args, sheet, agentRow } = await setTrigger(f);
@@ -206,7 +214,8 @@ test("a pinned trigger opened before the viewer is known says it is pinned, neve
 
 test("a session-bound trigger that still holds a pin says so when the picked agent takes it off", async () => {
   const f = await mount({ editTask: { ...base, cc_account: "work", originating_conversation_id: "c1" } });
-  expect(f.host.textContent).toContain("Its session's own account");
+  expect(f.select("Runs on")).toBeNull();
+  expect(f.host.textContent).not.toContain("comes off");
   await f.pickAgent("gemini");
   expect(f.host.textContent).toContain("account work comes off");
 });
@@ -268,7 +277,7 @@ test("a trigger that runs in a session offers no account, since it uses that ses
   for (const home of [{ originating_conversation_id: "c1" }, { role_id: "r1" }, { project_id: "p1" }]) {
     const f = await mount({ editTask: { ...base, ...home } });
     expect(f.select("Runs on")).toBeNull();
-    expect(f.host.textContent).toContain("Its session's own account");
+    expect(f.host.textContent).not.toContain("Runs on");
   }
   expect((await mount({ editTask: { ...base, project_id: "p1", project_spawn: true } })).runsOn()).toBe("");
   expect((await mount({ seedTask: { ...base, originating_conversation_id: "c1" } })).runsOn()).toBe("");
@@ -293,6 +302,7 @@ const OC_MACHINES = [
 test("an OpenCode trigger lists the machine's login and the OpenCode profiles of the viewer's machines, with the machines that lack one, and no Claude choice", async () => {
   const f = await mount({}, { machines: OC_MACHINES });
   await f.pickAgent("opencode");
+  await f.typeProject("/repo");
   expect(f.optionTexts("Runs on")).toEqual(["The machine's login", "go", "Zen coding (not on Server)"]);
   expect(f.host.textContent).not.toMatch(/work|home|claude-go|Kimi|only-here/);
   expect(f.runsOn()).toBe("");
@@ -303,8 +313,9 @@ test("an OpenCode profile picked is what a create sends and the review shows, an
   await f.pickRunsOn("account:home");
   await f.pickAgent("opencode");
   expect(f.runsOn()).toBe("");
+  await f.typeProject("/repo");
   await f.pickRunsOn("opencode:zen");
-  expect(f.host.textContent).toContain("A machine without it refuses the run");
+  expect(f.lacking()).toBe("not on Server");
   const { args, sheet, agentRow } = await setTrigger(f);
   expect(args).toMatchObject({ agent_type: "opencode", opencode_profile: "zen" });
   for (const key of ["cc_account", "claude_profile", "codex_profile"]) expect(args[key]).toBeUndefined();
@@ -412,13 +423,13 @@ test("a teammate's OpenCode trigger shows no picker and no profile name, only th
   expect(f.host.textContent).not.toMatch(/\bgo\b|zen/i);
   const copy = await mount({ seedTask: { ...base, user_id: "users_other", agent_type: "opencode", opencode_profile: undefined, pinned: true } }, { machines: OC_MACHINES });
   expect(copy.runsOn()).toBe("");
-  expect(copy.host.textContent).toContain("no pin");
+  expect(copy.host.textContent).not.toContain("no pin");
 });
 
-test("a machine whose daemon cannot start an OpenCode profile lists none, so no run is promised that the machine would refuse", async () => {
+test("a machine whose daemon cannot start an OpenCode profile offers none, so there is nothing to choose and no row", async () => {
   const f = await mount({}, { machines: [OC_MACHINES[2]] });
   await f.pickAgent("opencode");
-  expect(f.optionTexts("Runs on")).toEqual(["The machine's login"]);
+  expect(f.select("Runs on")).toBeNull();
 });
 
 test("a copy shows the OpenCode profile its original holds now, though no machine reports it", async () => {
@@ -440,11 +451,12 @@ test("a Codex trigger lists the machine's login and the Codex profiles of the vi
   const f = await mount({}, { machines: CODEX_MACHINES });
   await f.pickRunsOn("account:home");
   await f.pickAgent("codex");
+  await f.typeProject("/repo");
   expect(f.optionTexts("Runs on")).toEqual(["The machine's login", "Side job (not on Server)", "work-codex"]);
   expect(f.select("Runs on")!.querySelector("optgroup")!.label).toBe("Codex profiles");
   expect(f.runsOn()).toBe("");
   await f.pickRunsOn("codex:side");
-  expect(f.host.textContent).toContain("A machine without it refuses the run");
+  expect(f.lacking()).toBe("not on Server");
   const { args, sheet, agentRow } = await setTrigger(f);
   expect(args).toMatchObject({ agent_type: "codex", codex_profile: "side" });
   for (const key of ["cc_account", "claude_profile", "opencode_profile"]) expect(args[key]).toBeUndefined();
@@ -477,4 +489,101 @@ test("a teammate's Codex trigger shows no picker and no profile name, only that 
   expect(f.select("Runs on")).toBeNull();
   expect(f.host.textContent).toContain("Pinned by its owner");
   expect(f.host.textContent).not.toMatch(/side job|work-codex/i);
+});
+
+// "Runs on" is a row only when there is something to choose: the agent offers two ways to pay (its profiles, and for
+// Claude the saved accounts, the machine's login counting as one account when none is saved), or the trigger already
+// holds a pin, or the save takes one off. A machine is named only where the trigger can run and it lacks the choice.
+const acct = (...names: string[]) => ({ devices: [{ device_id: "mac", label: "Studio", profiles: names.map((name) => ({ name })) }] });
+const claudeOn = (...ids: string[]) => [{ ...MACHINES[0], claude_profiles: profileReport(ids) }];
+
+test("the row is there from two ways to pay, per agent: one account alone has none, a profile beside the login has one", async () => {
+  expect((await mount({}, { machines: [], accounts: { devices: [] } })).select("Runs on")).toBeNull();
+  expect((await mount({}, { machines: claudeOn(), accounts: acct("work") })).select("Runs on")).toBeNull();
+  expect((await mount({}, { machines: claudeOn(), accounts: acct("work", "home") })).select("Runs on")).not.toBeNull();
+  expect((await mount({}, { machines: claudeOn("kimi"), accounts: { devices: [] } })).select("Runs on")).not.toBeNull();
+  expect((await mount({}, { machines: claudeOn("kimi"), accounts: acct("work") })).select("Runs on")).not.toBeNull();
+  const codex = async (ids: string[]) => { const f = await mount({}, { machines: [{ ...MACHINES[0], codex_profiles: ocReport(ids) }], accounts: acct("work", "home") }); await f.pickAgent("codex"); return f.select("Runs on"); };
+  expect(await codex([])).toBeNull();
+  expect(await codex(["side"])).not.toBeNull();
+  const opencode = async (ids: string[]) => { const f = await mount({}, { machines: [{ ...MACHINES[0], opencode_profiles: ocReport(ids) }], accounts: acct("work", "home") }); await f.pickAgent("opencode"); return f.select("Runs on"); };
+  expect(await opencode([])).toBeNull();
+  expect(await opencode(["go"])).not.toBeNull();
+});
+
+test("a row shows where there is one way to pay when the trigger holds a pin, also one no machine reports, and when the save takes a pin off", async () => {
+  const one = { machines: claudeOn(), accounts: acct("work") };
+  expect((await mount({ editTask: { ...base, cc_account: "work" } }, one)).runsOn()).toBe("account:work");
+  expect((await mount({ editTask: { ...base, cc_account: "retired" } }, one)).runsOn()).toBe("account:retired");
+  expect((await mount({ editTask: base }, one)).select("Runs on")).toBeNull();
+  // Moved to an agent with no pin to give: the note alone. Moved to one with a picker and nothing to choose: the picker with the note.
+  const dropped = await mount({ editTask: { ...base, claude_profile: "kimi" } }, { machines: claudeOn("kimi"), accounts: { devices: [] } });
+  await dropped.pickAgent("gemini");
+  expect(dropped.select("Runs on")).toBeNull();
+  expect(dropped.host.textContent).toContain("profile kimi comes off");
+  const moved = await mount({ editTask: { ...base, claude_profile: "kimi" } }, { machines: claudeOn("kimi"), accounts: { devices: [] } });
+  await moved.pickAgent("opencode");
+  expect(moved.select("Runs on")).not.toBeNull();
+  expect(moved.optionTexts("Runs on")).toEqual(["The machine's login"]);
+  expect(moved.host.textContent).toContain("profile kimi comes off");
+});
+
+test("a trigger pinned by its owner keeps its line, a session's trigger has none, and a copy has the row only when it holds a pin or has a choice", async () => {
+  const one = { machines: claudeOn(), accounts: acct("work") };
+  const mate = await mount({ editTask: { ...base, cc_account: undefined, pinned: true } }, { ...one, viewer: "users_mate" });
+  expect(mate.host.textContent).toContain("Pinned by its owner");
+  expect(mate.select("Runs on")).toBeNull();
+  const session = await mount({ editTask: { ...base, cc_account: "work", originating_conversation_id: "c1" } }, { machines: claudeOn("kimi"), accounts: acct("work", "home") });
+  expect(session.select("Runs on")).toBeNull();
+  expect(session.host.textContent).not.toContain("Runs on");
+  expect((await mount({ seedTask: base }, one)).select("Runs on")).toBeNull();
+  expect((await mount({ seedTask: { ...base, cc_account: "work" } }, one)).runsOn()).toBe("account:work");
+  expect((await mount({ seedTask: { ...base, user_id: "users_other", cc_account: undefined, pinned: true } }, one)).select("Runs on")).toBeNull();
+  expect((await mount({ seedTask: base }, { machines: claudeOn("kimi"), accounts: acct("work") })).select("Runs on")).not.toBeNull();
+});
+
+test("a machine is named only where the trigger can run: by its folder, by the machine it is bound to, and not when that is not known", async () => {
+  const machines = [{ ...MACHINES[0], local_project_roots: ["/repo", "/mac-only"] }, MACHINES[1]];
+  const on = async (project: string | undefined, roster = machines, edit: Record<string, unknown> = {}) => {
+    const f = await mount(project === undefined ? { editTask: { ...base, ...edit } } : {}, { machines: roster });
+    if (project !== undefined) await f.typeProject(project);
+    return f;
+  };
+  // the folder both machines have: the run can land on either, so the one that lacks "home" is named
+  expect((await on("/repo")).optionTexts("Runs on")).toContain("home (not on Server)");
+  expect((await on("/repo")).optionTexts("Runs on")).toContain("Kimi coding (not on Server)");
+  // a folder only the Mac has: the run cannot land on the Server, so it is not named
+  const macOnly = await on("/mac-only");
+  expect(macOnly.optionTexts("Runs on")).toEqual(["The machine's login", "home", "work", "claude-go", "Kimi coding"]);
+  await macOnly.pickRunsOn("account:home");
+  expect(macOnly.lacking()).toBeNull();
+  // no folder: only the machines that are not remote can run it, and the Server is remote
+  expect((await on("")).optionTexts("Runs on")).not.toContain("home (not on Server)");
+  // a folder no machine has: unknown, so nothing is said
+  expect((await on("/nowhere")).optionTexts("Runs on")).toEqual(["The machine's login", "home", "work", "claude-go", "Kimi coding"]);
+  // no machine has reported its folders yet
+  expect((await on("/repo", machines.map((m) => ({ ...m, local_project_roots: [] })))).optionTexts("Runs on")).not.toContain("home (not on Server)");
+  // bound to a machine (made with `cast trigger add`): only that one can run it, whatever folder the form shows
+  expect((await on(undefined, machines, { created_device_id: "srv", cc_account: "home" })).lacking()).toBe("not on Server");
+  expect((await on(undefined, machines, { created_device_id: "mac", cc_account: "home" })).lacking()).toBeNull();
+  expect((await on(undefined, machines, { created_device_id: "srv", project_path: "/mac-only", cc_account: "home" })).lacking()).toBe("not on Server");
+  // a project trigger without a folder of the form's own: its folder is the server's to resolve
+  const local = [machines[0]!, { ...MACHINES[1], is_remote: false }];
+  expect((await on(undefined, local, { project_path: "", cc_account: "home" })).lacking()).toBe("not on Server");
+  expect((await on(undefined, local, { project_id: "p1", project_spawn: true, project_path: "", cc_account: "home" })).lacking()).toBeNull();
+});
+
+test("the chosen one says it lacks the choice beside the box, with the refusal on hover, and a choice no machine lacks says nothing", async () => {
+  const f = await mount({}, { machines: MACHINES });
+  await f.typeProject("/repo");
+  await f.pickRunsOn("account:work");
+  expect(f.lacking()).toBeNull();
+  expect(f.host.textContent).not.toContain("refuses");
+  await f.pickRunsOn("account:home");
+  expect(f.lacking()).toBe("not on Server");
+  expect(f.optionTexts("Runs on")).toContain("home"); // the chosen option reads as the choice, the note stands beside it
+  expect(f.host.textContent).not.toContain("A machine without it refuses the run");
+  const held = await mount({ editTask: { ...base, cc_account: "retired" } }, { machines: MACHINES });
+  expect(held.optionTexts("Runs on")).toContain("retired (no machine has it now)");
+  expect(held.lacking()).toBeNull();
 });

@@ -47,14 +47,14 @@ test("a copy shows the pin it carries, and drops it with the agent that cannot t
 
 test("a copy of a teammate's pinned trigger says it has no pin, and sends none", async () => {
   const f = await mount({ seedTask: { ...pinned, user_id: "users_other", cc_account: undefined, pinned: true } });
-  expect(runsOn(f.host)).toBe("");
-  expect([...f.host.querySelectorAll("span")].some((s) => s.textContent === "no pin")).toBe(true);
+  expect(runsOn(f.host)).toBeUndefined(); // one way to pay and no pin to show: nothing to choose
+  expect([...f.host.querySelectorAll("span")].some((s) => s.textContent === "no pin")).toBe(false);
   await f.unmount();
 });
 
 test("a new trigger shows none, and an edit shows the pin it carries in the control that takes it off", async () => {
   const fresh = await mount({});
-  expect(runsOn(fresh.host)).toBe("");
+  expect(runsOn(fresh.host)).toBeUndefined();
   await fresh.unmount();
   const edit = await mount({ editTask: pinned });
   expect(runsOn(edit.host)).toBe("account:work");
