@@ -319,6 +319,59 @@ describe("one commit is a cleared fork's head and a branch's own", () => {
   });
 });
 
+describe("the run that asked for it gives it up by name", () => {
+  const giveUp = (w: Awaited<ReturnType<typeof world>>, sha: string, run_id: string) => w.as.mutation(api.ciLeases.giveUp, { repository: REPO, sha, run_id });
+  const beat = (w: Awaited<ReturnType<typeof world>>, sha: string) => w.as.mutation(api.ciLeases.heartbeat, { repository: REPO, sha, lane: "linux", event: "pull_request", host: "h1", run_id: `r-${sha.slice(0, 2)}` });
+  const GAVE_UP = "superseded: every run that asked for it gave it up";
+
+  test("running: its host is told to stop and takes the next job, and a plain request queues it again", async () => {
+    const w = await world();
+    const mine = await w.run();
+    await w.request(A, mine);
+    await w.request(B, await w.run(), { landing: "land/y" });
+    await w.claim(A);
+    expect(await beat(w, A)).toMatchObject({ held: true });
+    expect(await giveUp(w, A, mine)).toEqual({ ended: true });
+    expect(await w.state(A)).toBe(GAVE_UP);
+    expect(await beat(w, A)).toMatchObject({ held: false });
+    expect(await w.claim(B)).toMatchObject({ claimed: true });
+    // What the stopped run says as it ends changes nothing.
+    await w.request(A, mine);
+    await w.finish(A, "infra");
+    expect(await w.state(A)).toBe("queued");
+  });
+
+  test("another run still wants it: it goes on, whoever's branch goes, until that one gives it up too", async () => {
+    const w = await world();
+    const [mine, other] = [await w.run(), await w.run()];
+    await w.request(A, mine);
+    await w.claim(A);
+    await w.request(A, other, { landing: "land/y" });
+    at(20);
+    await w.deleted("land/x", 10);
+    expect(await giveUp(w, A, mine)).toEqual({ ended: false });
+    expect(await giveUp(w, A, mine)).toEqual({ ended: false });
+    expect(await beat(w, A)).toMatchObject({ held: true });
+    expect(await giveUp(w, A, other)).toEqual({ ended: true });
+    expect(await beat(w, A)).toMatchObject({ held: false });
+  });
+
+  test("a person or a pull request asked too, a run that never asked, or a verdict given: nothing ends", async () => {
+    const w = await world();
+    const mine = await w.run();
+    await w.request(A, mine);
+    await w.request(A);
+    await w.request(B, mine, { landing: "land/y" });
+    await w.claim(B);
+    expect(await giveUp(w, A, mine)).toEqual({ ended: false });
+    expect(await giveUp(w, B, await w.run())).toEqual({ ended: false });
+    expect([await w.state(A), await w.state(B)]).toEqual(["queued", "running"]);
+    await w.finish(B, "failure");
+    expect(await giveUp(w, B, mine)).toEqual({ ended: false });
+    expect(await w.state(B)).toBe("failure");
+  });
+});
+
 describe("the run that asked for it ends", () => {
   test("completed: its queued requests end; a live run's, and one it has running, stay", async () => {
     const w = await world();

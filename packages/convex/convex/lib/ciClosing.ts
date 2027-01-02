@@ -2,7 +2,8 @@
 // landing's branch deleted, the flow run that asked for it ends, or the same run asks for a newer commit of it. On
 // 2026-12-28 forty-five requests of this kind had piled up in one queue and were ended by hand.
 //
-// Only a queued row is ended here: a running one goes on to its verdict, but for a red batch's split (ciLeases.ts endLeftProbe). The row reads `superseded: <why>`, never a
+// A running row goes on to its verdict, but for a red batch's split (ciLeases.ts endLeftProbe) and one whose every asker
+// gave it up by name (giveUpRequest). A row ended here reads `superseded: <why>`, never a
 // pass, and carries `closed_unrun`, so the next plain request or webhook queues it afresh (ciLeases.ts). Nothing goes by
 // age, and nothing sweeps old rows.
 //
@@ -117,6 +118,16 @@ async function letGo(ctx: any, row: Lease, runId: string, why: string, now: numb
   if (left.length) await ctx.db.patch(row._id, { askers: left, asked_run_id: left.at(-1), updated_at: now });
   else await closeUnrun(ctx, row, why, now);
   return !left.length;
+}
+
+/**
+ * `runId` says it no longer needs this commit tested, whose answer is already known. Ended, queued or running, once no
+ * other run wants it: a deleted branch is not enough to stop a running one, since a landing whose turn comes takes its
+ * branch away a moment before it asks for the same commit again. One that anybody but a flow run asked for stays.
+ */
+export async function giveUpRequest(ctx: any, row: Lease, runId: string, now: number): Promise<boolean> {
+  if (row.event !== "pull_request" || row.status === "done" || !row.askers?.includes(runId)) return false;
+  return await letGo(ctx, row, runId, "every run that asked for it gave it up", now);
 }
 
 const queuedOfRun = async (ctx: any, runId: string): Promise<Lease[]> =>

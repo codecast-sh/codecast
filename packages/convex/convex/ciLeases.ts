@@ -21,7 +21,7 @@ import { internalMutation, internalQuery, mutation, query } from "./functions";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { normalizeRepository } from "./lib/gitRefs";
 import { BENCH_MS, LEASE_TTL_MS, MAX_ATTEMPTS, NO_RUN_MS, POOL_RUNS_PER_HOST, pullRequestQueue, pushQueue, pushedBranch, requestStatus, type QueuedCommit } from "@codecast/shared/contracts/ciQueue";
-import { askedAgain, closeDeletedLanding, closeOlderOfLanding, closeUnrun, onNextHead, postLeaseStatus, queueAfresh } from "./lib/ciClosing";
+import { askedAgain, closeDeletedLanding, closeOlderOfLanding, closeUnrun, giveUpRequest, onNextHead, postLeaseStatus, queueAfresh } from "./lib/ciClosing";
 import { claimableSince, leaseExpired, oldest, shownOf, waitingOn, WAITING_READ } from "./lib/ciWaiting";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
@@ -312,6 +312,19 @@ export const request = mutation({
     const lease = (await leaseAt(ctx, team, repository, sha, l, ev))!;
     if (!row && runId) await closeOlderOfLanding(ctx, lease, runId, now);
     return { requested, ...requestStatus(lease, now), lease: view(lease, now) };
+  },
+});
+
+/** A flow run gives up a landing request of its own (cli trainCi.ts): with no other run asking, it ends, and a host running it stops at its next heartbeat and takes the next job. */
+export const giveUp = mutation({
+  args: { ...auth, repository: v.string(), sha: v.string(), lane: v.optional(lane), run_id: v.string() },
+  handler: async (ctx, args) => {
+    const { team, repository } = await teamOf(ctx, args);
+    const row = await leaseAt(ctx, team, repository, sha40(args.sha), args.lane ?? "linux", "pull_request");
+    const now = Date.now();
+    if (!row || !(await giveUpRequest(ctx, row, args.run_id, now))) return { ended: false };
+    if (row.status === "running") await closeRunnerRows(ctx, repository, row.sha, (r) => r.host === row.host && r.run_id === `castci-${row.run_id}`, now);
+    return { ended: true };
   },
 });
 
