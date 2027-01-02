@@ -36,6 +36,7 @@ import { personVerdict, cardRef, cardsOfChange, isShipAnswer, shipCards, verdict
 import { changeEnforced } from "./lib/changeLock";
 import { LANDING_MARK_MS, mayLand } from "./lib/changeGate";
 import { pressedSince } from "./lib/pressedChange";
+import { findConversationBySessionReference } from "./conversationSessionLookup";
 import { headOfRun, rebasePath, reviewPassed, shipCovers, showed, type RebaseLink, type Shown } from "./lib/shipCover";
 import { pullOfRun } from "./lib/codeChangePull";
 import { mints } from "./lib/codeChangeWrite";
@@ -354,7 +355,9 @@ async function callerIds(ctx: any, userId: Id<"users">, sessionRef: string): Pro
   const byAgent = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", sessionRef)).take(5);
   const asId = ctx.db.normalizeId?.("conversations", sessionRef);
   const direct = asId ? await ctx.db.get(asId) : null;
-  for (const c of [...byAgent, ...(direct ? [direct] : [])]) {
+  // A Codex session names itself by its thread, which only its managed session holds while the conversation keeps the id codecast gave it.
+  const linked = byAgent.length || direct ? null : await findConversationBySessionReference(ctx, sessionRef, userId);
+  for (const c of [...byAgent, ...(direct ? [direct] : []), ...(linked ? [linked] : [])]) {
     if (String(c.user_id) !== String(userId)) continue;
     ids.add(String(c._id));
     ids.add(c.short_id ?? String(c._id).slice(0, 7));
