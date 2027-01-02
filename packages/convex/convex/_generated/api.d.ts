@@ -735,6 +735,7 @@ import type * as lib_permissionRuleRequest from "../lib/permissionRuleRequest.js
 import type * as lib_permissionRules from "../lib/permissionRules.js";
 import type * as lib_personLabel from "../lib/personLabel.js";
 import type * as lib_personNaming from "../lib/personNaming.js";
+import type * as lib_personTurnFields from "../lib/personTurnFields.js";
 import type * as lib_personWait from "../lib/personWait.js";
 import type * as lib_personWaitArm from "../lib/personWaitArm.js";
 import type * as lib_personalData from "../lib/personalData.js";
@@ -2281,6 +2282,7 @@ declare const fullApi: ApiFromModules<{
   "lib/permissionRules": typeof lib_permissionRules;
   "lib/personLabel": typeof lib_personLabel;
   "lib/personNaming": typeof lib_personNaming;
+  "lib/personTurnFields": typeof lib_personTurnFields;
   "lib/personWait": typeof lib_personWait;
   "lib/personWaitArm": typeof lib_personWaitArm;
   "lib/personalData": typeof lib_personalData;

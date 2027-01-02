@@ -18,6 +18,7 @@ import { secretExtraFields } from "./lib/secretFields";
 import { toolSessionMark } from "./lib/toolSessions";
 import { userModelPreferenceFields } from "./lib/userModelPreferences";
 import { userPrivacyFields } from "./lib/userPrivacyFields";
+import { personTurnFields } from "./lib/personTurnFields";
 import { cloudAutoscaleValidator, cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorValidator } from "./lib/cloudHostValidators";
 import { openTaskValidator } from "./lib/openTasksValidator";
 import { changeGuideStepValidator, changeGuideValidator } from "./lib/changeGuideValidator";
@@ -1398,14 +1399,7 @@ export default defineSchema({
     // is not the agent's word on that turn, so the inbox does not park on it
     // (inboxPlacement rowPinPredatesTurn).
     last_turn_at: v.optional(v.number()),
-    // When a person last sent the session something that starts a turn, a bare
-    // "yes" included (lib/userSend.pinTurnKind; last_turn_origin skips those),
-    // or answers the agent's own AskUserQuestion (lib/askAnswer; a machine's close is no answer). The time is the
-    // message's own transcript time, the agent machine's clock. A Ship run reads
-    // it to see a person take its subject over (cli workflow/subjectPark.ts).
-    last_person_turn_at: v.optional(v.number()),
-    quiet_turn_stopped_at: v.optional(v.number()), // Stop holds automatic continuation until a person sends new work
-    quiet_turn_continued_at: v.optional(v.number()), // the person's turn already continued, even if its queue row moves to another seat
+    ...personTurnFields,
     tool_blocker: v.optional(v.object({ tool: v.string(), at: v.number() })), // setup only a person can do, open until the next turn opens (contracts openToolBlocker)
     is_subagent: v.optional(v.boolean()),
     // True when this session has no process of its own: it runs inside its
