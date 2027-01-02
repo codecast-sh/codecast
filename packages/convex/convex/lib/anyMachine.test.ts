@@ -2,6 +2,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { api } from "../_generated/api";
 import { STRANDED_PENDING_MS } from "@codecast/shared/contracts/runStart";
+import { RUNNER_LEFT } from "./access";
 import { hashToken } from "../apiTokens";
 import schema from "../schema";
 import { allModules } from "../testModules.testkit";
@@ -207,6 +208,29 @@ describe("a change no machine has room for", () => {
     await since(2 * 3_600_000);
     await look(w);
     expect(await w.run(run_id)).toMatchObject({ status: "failed", fail_reason: expect.stringContaining("No machine had room") });
+  });
+
+  test("wakes a stopped machine in no pool, for a person's own run too, and is refused when none can be woken or freed", async () => {
+    const cloud_host = { provider: "aws", instance_id: "i-1", region: "us-west-2", managed_by: "laptop", state: "stopped", at: Date.now(), images: [], logins_held: [] };
+    const w = await world([box("laptop", { is_remote: false }), box("asleep", { last_seen: Date.now() - 3_600_000, cloud_host })]);
+    expect(await w.start()).toMatchObject({ waiting: true });
+    const row = await w.t.run(async (ctx) => (await ctx.db.query("devices").collect()).find((d: any) => d.device_id === "asleep")) as any;
+    expect(row.wake_requested_at).toBeGreaterThan(row.last_seen);
+    const off = await world([box("off", { last_seen: 1, cloud_host, reserved_for: "off: AWS account blocked" })]);
+    await expect(off.start()).rejects.toThrow("no machine can take the change right now");
+  });
+
+  test("ends with the reason once its runner has left the team, at the next look", async () => {
+    const w = await world([box("full")]);
+    await reading(w, "full", 5 * GB);
+    const { run_id } = (await w.start()) as any;
+    await w.t.run(async (ctx) => {
+      const team = await ctx.db.insert("teams", { name: "Left", created_at: 1, invite_code: "x" } as any);
+      await ctx.db.patch(run_id, { team_id: team, workspace: `team:${team}` } as any);
+    });
+    await look(w);
+    expect(await w.run(run_id)).toMatchObject({ status: "failed", fail_reason: RUNNER_LEFT });
+    expect(await w.orders()).toEqual([]);
   });
 
   test("a second look starts nothing twice", async () => {

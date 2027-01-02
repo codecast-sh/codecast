@@ -48,7 +48,7 @@ import { checkoutOriginOf, flowNeeds } from "./lib/linePlacement";
 import { PUSH_NEED } from "./lib/pushAccess";
 import { flowRepository } from "./lib/flowRoute";
 import { askedCheckout, flowToStart, placeNamedRun, roundFirstOf, assertStartsHere, unfitFor } from "./runPlacement";
-import { ANY_MACHINE, ROOM_WAIT_MS, anywhereRow, bindStart, movedOff, moveStart, placeWaiting } from "./lib/anyMachine";
+import { ANY_MACHINE, type AnyPlace, ROOM_WAIT_MS, anywhereRow, bindStart, movedOff, moveStart, placeWaiting } from "./lib/anyMachine";
 import { growPool } from "./lib/poolGrowth";
 import { withRunnerNames } from "./lib/runnerNames";
 import { placeName } from "./lib/runDevicePlace";
@@ -893,7 +893,7 @@ export const createFromCli = mutation({
     else if (chosen) await ctx.db.patch(run_id, { runner_device: chosen.device, ...(args.placed_change ? { placed_change: args.placed_change } : {}),
       ...(args.place_device === ANY_MACHINE ? { anywhere: anywhereRow(args.place_origin!, needs) } : {}) });
     else if (waits) await ctx.db.patch(run_id, { placed_change: args.placed_change, anywhere: anywhereRow(args.place_origin!, needs, now) });
-    if (waits || (chosen && "crowded" in chosen)) await growPool(ctx, userId, (await ctx.db.get(run_id))?.team_id, args.place_origin!, now);
+    if (waits || (chosen && "crowded" in chosen)) await growPool(ctx, userId, { team: (await ctx.db.get(run_id))?.team_id, origin: args.place_origin!, asleep: (named as AnyPlace).asleep }, now);
     if (args.detach && !waits) await queueRunOnDaemon(ctx, host, run_id, { device: placed, ...(version ? { slug: version.slug } : {}), now });
     // The session the run speaks as, resolved here when the caller had none,
     // so a runner in the foreground asks its failure decisions through it.
@@ -1755,10 +1755,11 @@ async function startWaitingRuns(ctx: Ctx & WithScheduler, userId: Id<"users">, n
   const full = new Set<string>();
   for (const run of waiting) {
     const ask = JSON.stringify([run.team_id, run.anywhere.origin, run.anywhere.needs]);
-    if (full.has(ask) || (await runnerLeft(ctx, run))) continue;
-    if (await placeWaiting(ctx, run, now, (device) => queueRunOnDaemon(ctx, run.user_id, run._id, { device, now }))) continue;
-    if (now - run.anywhere.waiting >= ROOM_WAIT_MS) {
-      await cancelCore(ctx, run, now, `No machine had room for it in ${ROOM_WAIT_MS / 3_600_000} hours`);
+    const left = await runnerLeft(ctx, run);
+    if (!left && full.has(ask)) continue;
+    if (!left && (await placeWaiting(ctx, run, now, (device) => queueRunOnDaemon(ctx, run.user_id, run._id, { device, now })))) continue;
+    if (left || now - run.anywhere.waiting >= ROOM_WAIT_MS) {
+      await cancelCore(ctx, run, now, left ? RUNNER_LEFT : `No machine had room for it in ${ROOM_WAIT_MS / 3_600_000} hours`);
       await scheduleFailedTell(ctx, run._id, now);
       await ctx.scheduler.runAfter(0, internal.owedChanges.note, { run_id: run._id, at: now });
       continue;

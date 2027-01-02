@@ -59,8 +59,8 @@ export type HostGrow = { pool?: { team: string; name: string }; repository?: str
 export function hostActionArgs(action: CloudHostAction, hostId: string, imageId?: string, instanceType?: string, grow?: HostGrow): string[] {
   switch (action) {
     case "grow":
-      if (!isOfferedCloudHostSize(instanceType) || !grow?.pool?.team || !grow.pool.name || !grow.repository) throw new Error("grow needs a host size, a pool and a repository");
-      return ["hosts", "grow", hostId, "--type", instanceType, "--team", grow.pool.team, "--pool", grow.pool.name, "--repo", grow.repository, ...(grow.finish_only ? ["--finish-only"] : [])];
+      if (!grow?.pool?.team || !grow.pool.name || !grow.repository) throw new Error("grow needs a pool and a repository");
+      return ["hosts", "grow", hostId, "--team", grow.pool.team, "--pool", grow.pool.name, "--repo", grow.repository, ...(grow.finish_only ? ["--finish-only"] : [])];
     case "clone":
       // Linux only: a Mac needs a dedicated host allocated first (24-hour minimum).
       if (!isOfferedCloudHostSize(instanceType)) throw new Error(`clone needs a host size (${CLOUD_HOST_OFFERED_SIZES.map((s) => s.type).join(", ")})`);

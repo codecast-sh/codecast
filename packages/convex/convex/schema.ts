@@ -19,7 +19,7 @@ import { toolSessionMark } from "./lib/toolSessions";
 import { userModelPreferenceFields } from "./lib/userModelPreferences";
 import { userPrivacyFields } from "./lib/userPrivacyFields";
 import { personTurnFields } from "./lib/personTurnFields";
-import { cloudAutoscaleValidator, poolGrowthValidator, cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorValidator } from "./lib/cloudHostValidators";
+import { poolGrowthFields, cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorValidator } from "./lib/cloudHostValidators";
 import { openTaskValidator } from "./lib/openTasksValidator";
 import { changeGuideStepValidator, changeGuideValidator } from "./lib/changeGuideValidator";
 import { followViewValidator } from "./lib/followView";
@@ -3356,8 +3356,7 @@ export default defineSchema({
     // Autoscale with this host as the template (Settings > Machines): the
     // laptop that prepares a placement reads it (cloud.autoscalePolicies).
     routing_pool: v.optional(v.object({ team: v.id("teams"), name: v.string() })),
-    cloud_autoscale: v.optional(cloudAutoscaleValidator),
-    pool_growth: v.optional(poolGrowthValidator),
+    ...poolGrowthFields,
     // Saved CC account profiles on this machine (names/emails/tiers only,
     // never tokens) — heartbeat-reported, drives the web account switcher.
     cc_accounts: v.optional(ccAccountsValidator),

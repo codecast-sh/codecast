@@ -2,7 +2,7 @@
 // laptop has to be starting a session for it to happen (the laptop's own placement asks in cli cloud/hostHeadroom.ts).
 // First a sleeping machine of the pool is woken; then, up to the cap its person set (devices.cloud_autoscale), one is
 // added like the template by the computer that manages it (cli `cast hosts grow`). Added machines sleep when idle.
-import { cloudHostBootable, isConditionReservation, isReservedMachine, machineHoldRow, normalizeGitOrigin, samePool } from "@codecast/shared/contracts";
+import { normalizeGitOrigin, samePool } from "@codecast/shared/contracts";
 import { isDeviceOnline } from "../ccAccountsShared";
 import { wakeOfflineDevice } from "../cloudWake";
 
@@ -19,18 +19,20 @@ export type Growth = { do: "wake"; device_id: string } | { do: "add"; template: 
 
 const holds = (d: any, origin: string) => [...(d.line_slots ?? []), ...(d.git_plane ?? [])].some((c: any) => c.origin && normalizeGitOrigin(c.origin) === origin);
 
-/** What the team's pool of this person's machines should do for more room for a repository. Pure. Only the team whose change waits: another team's pool has its own cap, set for its own work. */
-export function planGrowth(devices: any[], team: string, repository: string, now: number): Growth {
-  const open = (d: any) => d.is_remote && (!isReservedMachine(d, devices) || isConditionReservation(machineHoldRow(d, devices)));
-  const ours = devices.filter((d) => d.routing_pool?.team === team && holds(d, repository));
-  // A machine already there is only woken, as any work queued for it does; adding one takes a person's policy.
-  const asleep = ours.filter((d) => open(d) && !isDeviceOnline(d, now) && cloudHostBootable({ ...d, online: false }, devices));
+/** What a person's machines should do for more room for a repository. Pure. `asleep`: the machines that could carry the
+ *  change once woken, as placement judged them (anyMachine.placeAnywhere), so a change never waits for one nothing wakes.
+ *  A machine is added only to a pool of the team whose change waits: another team's has its own cap, set for its own work. */
+export function planGrowth(devices: any[], o: { team?: string; repository: string; asleep?: readonly string[] }, now: number): Growth {
+  const asleep = devices.filter((d) => o.asleep?.includes(d.device_id));
   const waking = asleep.find((d) => (d.wake_requested_at ?? 0) > d.last_seen && now - d.wake_requested_at < WAKE_MS);
   if (waking) return { do: "nothing", why: "a machine is waking" };
   const sleeper = asleep.find((d) => !((d.wake_requested_at ?? 0) > d.last_seen));
   if (sleeper) return { do: "wake", device_id: sleeper.device_id };
+  const ours = o.team ? devices.filter((d) => d.routing_pool?.team === o.team && holds(d, o.repository)) : [];
   // The newest word on a pool is the one that counts when two of its machines carry a policy.
   const template = ours.filter((d) => d.cloud_autoscale?.enabled && d.cloud_host).sort((a, b) => b.cloud_autoscale.at - a.cloud_autoscale.at)[0];
+  // Nothing else can help, so a wake that did not bring its machine back is asked for again.
+  if (!template && asleep[0]) return { do: "wake", device_id: asleep[0].device_id };
   if (!template) return { do: "nothing", why: "no pool that holds this repository may add machines" };
   const last = template.pool_growth;
   if (last?.status === "running" && now - last.at < GROW_MS) return { do: "nothing", why: "a machine is being added" };
@@ -45,17 +47,18 @@ export function planGrowth(devices: any[], team: string, repository: string, now
   return manager ? { do: "add", template, manager: manager.device_id, ...(full ? { finish_only: true as const } : {}) } : { do: "nothing", why: "the computer that manages its machines is offline" };
 }
 
-/** Gives the person's pool more room for a repository, or leaves it when that is under way or not allowed. */
-export async function growPool(ctx: Ctx, userId: any, team: unknown, origin: string, now: number): Promise<Growth> {
-  const repository = team ? normalizeGitOrigin(origin) : null;
-  const devices: any[] = repository ? await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect() : [];
-  const plan = repository ? planGrowth(devices, String(team), repository, now) : { do: "nothing" as const, why: "no team or repository" };
+/** Gives a change that waits more room, or leaves it when that is under way or not allowed. */
+export async function growPool(ctx: Ctx, userId: any, o: { team?: unknown; origin: string; asleep?: readonly string[] }, now: number): Promise<Growth> {
+  const repository = normalizeGitOrigin(o.origin);
+  if (!repository) return { do: "nothing", why: "no repository" };
+  const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  const plan = planGrowth(devices, { team: o.team ? String(o.team) : undefined, repository, asleep: o.asleep }, now);
   if (plan.do === "wake") await wakeOfflineDevice(ctx, userId, plan.device_id);
   if (plan.do === "add") {
     const { template } = plan;
     await ctx.db.insert("daemon_commands", {
       user_id: userId, command: "cloud_host_action", created_at: now, target_device_id: plan.manager,
-      args: JSON.stringify({ host_device_id: template.device_id, action: "grow", instance_type: template.cloud_autoscale.size, pool: template.routing_pool, repository, ...(plan.finish_only ? { finish_only: true } : {}) }),
+      args: JSON.stringify({ host_device_id: template.device_id, action: "grow", pool: template.routing_pool, repository, ...(plan.finish_only ? { finish_only: true } : {}) }),
     });
     await ctx.db.patch(template._id, { pool_growth: { status: "running", at: now } });
   }
