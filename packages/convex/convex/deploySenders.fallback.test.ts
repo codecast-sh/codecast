@@ -560,7 +560,7 @@ exit 1
   for (const target of ["mobile", "cli-finalize"]) {
     const mobile = target === "mobile";
     const extra = mobile ? ["checkout", "legacy"] : ["expired", "before preparing: full", "before preparing: kill", "before preparing: lockfile"];
-    for (const scenario of ["full", "publishing", "lockfile", "alone", "heap", "kill", ...extra]) {
+    for (const scenario of ["full", "publishing", "lockfile", "alone", "heap", "kill", "fetch", ...extra]) {
       test(`${target} runner reports a failed Send: ${scenario}`, async () => {
         const failure = scenario.replace(/^before preparing: /, "");
         const early = scenario !== failure;
@@ -583,6 +583,7 @@ exit 1
               if (failure === "expired") await patchDeploy({ finalize_deadline: 1 }, job);
               const error = failure === "kill" ? "" : failure === "lockfile" ? "error: lockfile had changes, but lockfile is frozen"
                 : failure === "heap" ? "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory"
+                : failure === "fetch" ? "error: https://github.com/acme/app.git did not send all necessary objects"
                 : "ENOSPC: no space left on device, write";
               // Only failures after preparing can come from the workflow log.
               if (!early && !mobile && process.platform === "linux") return failedFinalize(inputs, job, failure, error, onData);
@@ -599,9 +600,9 @@ exit 1
         const finish = await attempt(first);
         const result = await finish();
         const d = await dp(job);
-        if (["full", "heap", "kill", "checkout"].includes(failure)) {
+        if (["full", "heap", "kill", "fetch", "checkout"].includes(failure)) {
           expect(result.movedTo).toBeTruthy();
-          expect(d.note).toContain(failure === "kill" ? "SIGKILL" : failure === "heap" ? "heap out of memory" : "ENOSPC");
+          expect(d.note).toContain(failure === "kill" ? "SIGKILL" : failure === "heap" ? "heap out of memory" : failure === "fetch" ? "necessary objects" : "ENOSPC");
           expect(d).toMatchObject({ device_id: second, status: "requested" });
           expect(d.sent_at).toBeUndefined();
           expect(d.send_phase).toBeUndefined();
