@@ -34,7 +34,7 @@ describe("admission", () => {
     });
   });
 
-  const at = (o: Parameters<typeof proc>[0]) => admissionRefusal(parseReadings(proc(o)), UNION);
+  const at = (o: Parameters<typeof proc>[0]) => admissionRefusal(parseReadings(proc(o)), UNION, 125 * 2 ** 30);
 
   test("admits a host with the memory and headroom a run needs, at the thresholds themselves too", () => {
     expect(at({ availKb: 60 * GiB, cpuSome: 3, memFull: 0 })).toBeNull();
@@ -44,12 +44,20 @@ describe("admission", () => {
   test("refuses each reading past its threshold, naming it", () => {
     expect(at({ availKb: 25.9 * GiB, cpuSome: 0, memFull: 0 })).toBe("25.9 GiB free < 26");
     expect(at({ availKb: 60 * GiB, cpuSome: 20.01, memFull: 0 })).toBe("cpu pressure 20.01% > 20%");
-    expect(at({ availKb: 60 * GiB, cpuSome: 0, memFull: 5.5 })).toBe("memory pressure 5.5% > 5%");
+  });
+
+  test("memory stalls refuse a host that is short of memory, not one where a single session is held at its own limit", () => {
+    expect(at({ availKb: 60 * GiB, cpuSome: 0, memFull: 40 })).toBeNull();
+    const low = (availGiB: number, memFull: number) => admissionRefusal(parseReadings(proc({ availKb: availGiB * GiB, cpuSome: 0, memFull })), { ...UNION, min_mem_available_gib: 4 }, 125 * 2 ** 30);
+    expect(low(12, 5.5)).toBe("memory pressure 5.5% > 5%");
+    expect(low(12, 5)).toBeNull();
+    expect(low(13, 5.5)).toBeNull();
   });
 
   test("a reading the kernel did not give refuses; no readings at all refuses", () => {
     const r: HostReadings = { memAvailableGiB: 60, cpuSomeAvg60: NaN, memoryFullAvg60: 0, ioFullAvg60: 0, load1: 1 };
     expect(admissionRefusal(r, UNION)).toMatch(/^cpu pressure/);
+    expect(admissionRefusal({ ...r, cpuSomeAvg60: 0, memoryFullAvg60: NaN }, UNION)).toMatch(/^memory pressure/);
     expect(admissionRefusal(null, UNION)).toBe("no /proc/pressure readings on this host");
   });
 

@@ -19,6 +19,8 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "./proc.js";
 import { codecastPath } from "./codecastDir.js";
 import { readLocalConfig } from "./config/readLocalConfig.js";
+import { memoryMarginBytes, shortOfMemory } from "./memoryMargin.js";
+export { memoryMarginBytes };
 import { CHECK_HEAP_ENV, TSC_HEAP_MB, heapCapMb } from "./checkHeap.js";
 
 const MiB = 2 ** 20;
@@ -344,11 +346,6 @@ export function readMachineMemory(now = Date.now()): MachineMemory | null {
 /** The measuring admission calls, and the platform that says how to read it (the admission floor is Linux only); replaceable in tests. */
 export const machineMemoryProbe: { read: () => MachineMemory | null; platform: NodeJS.Platform; totalBytes: () => number } = { read: (): MachineMemory | null => readMachineMemory(), platform: process.platform, totalBytes: () => os.totalmem() };
 
-/** What admission leaves free for everything else to grow into: 2 GB or a twentieth of the machine, whichever is more. */
-export function memoryMarginBytes(total: number): number {
-  return Math.max(2 * GiB, Math.round(total * 0.05));
-}
-
 /**
  * The machine is short of memory: macOS says so (warn or critical), or swap
  * is more than half used while available memory is under twice the margin.
@@ -357,7 +354,7 @@ export function memoryMarginBytes(total: number): number {
  */
 export function underPressure(m: MachineMemory, total: number): boolean {
   if ((m.pressureLevel ?? 0) >= 2) return true;
-  return m.swapTotalBytes > 0 && m.swapUsedBytes > m.swapTotalBytes / 2 && m.availableBytes < 2 * memoryMarginBytes(total);
+  return m.swapTotalBytes > 0 && m.swapUsedBytes > m.swapTotalBytes / 2 && shortOfMemory(m.availableBytes, total);
 }
 
 /**

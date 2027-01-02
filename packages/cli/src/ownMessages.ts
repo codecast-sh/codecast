@@ -30,5 +30,6 @@ export const ownLines = (syncService: SyncService, own?: RetryQueue) => ({
     else await syncService.addMessages(params);
   },
   cancelPendingMessage: (messageId: string) => syncService.cancelPendingMessage(messageId),
+  enqueueUserMessage: (...args: Parameters<SyncService["enqueueUserMessage"]>) => syncService.enqueueUserMessage(...args),
   setSessionError: (...args: Parameters<SyncService["setSessionError"]>) => syncService.setSessionError(...args),
 });

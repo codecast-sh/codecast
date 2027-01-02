@@ -629,9 +629,9 @@ function tmuxExecSync(args: string[], opts?: { timeout?: number; killSignal?: st
 
 /** Type a launch line (typedLaunchLine) once the shell shows it whole, then Enter (typeLineIntoShell); a pane that never takes it closes. */
 async function typeIntoPane(target: string, command: string, conversationId?: string, stopped?: () => boolean): Promise<void> {
-  await scopePane(target, async (args) => (await tmuxExec(args)).stdout, (message, agentAlive) => {
-    log(message, "warn");
-    if (conversationId && syncServiceRef) reportMemoryKill(ownLines(syncServiceRef), conversationId, message, agentAlive).catch(logConvexFailure);
+  await scopePane(target, async (args) => (await tmuxExec(args)).stdout, (...news) => {
+    log(news[0], "warn");
+    if (conversationId && syncServiceRef) reportMemoryKill(ownLines(syncServiceRef), conversationId, ...news).catch(logConvexFailure);
   });
   await typeLineIntoShell(target, typedLaunchLine(command), { tmux: async (args) => {
     if (stopped?.() && args[0] === "send-keys") throw new Error("the session was stopped");
@@ -33348,7 +33348,7 @@ async function main(): Promise<void> {
         });
       });
     }),
-    memoryError: (id, message, agentAlive) => void reportMemoryKill(ownLines(syncService), id, message, agentAlive).catch(logConvexFailure),
+    memoryError: (id, ...news) => void reportMemoryKill(ownLines(syncService), id, ...news).catch(logConvexFailure),
     turnError: (convId, sessionId, err) => log(`[claude-sdk] turn for ${shortId(sessionId)} ended on ${err.kind}: ${err.message.slice(0, 200)}`),
     resumeAccount: async (convId, saved) => {
       // The same answer the tmux resume asks for (buildClaudeResumeCommand).
@@ -33414,12 +33414,12 @@ async function main(): Promise<void> {
     void claudeSdkBackend?.stopRetiredHosts((c, s) => conversationForbidsResurrection(c, s, "BOOT-SWEEP", { trustStatusFallback: false }), (c, s) => killConversationBackends(c, "ends", s));
   }).catch((err) => log(`[claude-sdk] reattach failed: ${err instanceof Error ? err.message : String(err)}`));
 
-  const adopted = adoptScopes((dir, message, agentAlive) => void (async () => {
-    log(message, "warn");
+  const adopted = adoptScopes((dir, ...news) => void (async () => {
+    log(news[0], "warn");
     const { scopeMembers } = await import("./scopeBranches.js");
     const pids = (await scopeMembers(dir)).map((m) => m.pid);
     const sid = [...sessionProcessCache].find(([, p]) => pids.includes(p.pid))?.[0] ?? pids.map((pid) => envSessionOf(pid)).find((id) => id && conversationCache[id]);
-    if (sid && conversationCache[sid]) await reportMemoryKill(ownLines(syncService), conversationCache[sid], message, agentAlive);
+    if (sid && conversationCache[sid]) await reportMemoryKill(ownLines(syncService), conversationCache[sid], ...news);
   })().catch(logConvexFailure));
   if (adopted) log(`[memory] watching ${adopted} running session(s) with a soft memory limit again`);
 

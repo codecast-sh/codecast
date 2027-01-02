@@ -20,6 +20,8 @@ test("a t3.medium with its swap full has no room, though 2 GB reads as available
 
 test("memory stalls and low free memory each refuse; a calm host has room", () => {
   expect(headroomFromProbe(linux(3_000_000, 2097148, 2_000_000, 12)).why).toBe("memory pressure critical");
+  // One session held back at its own soft limit, on a host with most of its memory free.
+  expect(headroomFromProbe(linux(9_000_000, 0, 0, 40).replace("MemTotal: 3924688", "MemTotal: 16000000")).fit).toBe(true);
   expect(headroomFromProbe(linux(500_000, 0, 0)).why).toBe("0.5 GB of memory free");
   expect(headroomFromProbe(linux(3_000_000, 2097148, 2_000_000)).fit).toBe(true);
   expect(headroomFromProbe(mac(1)).fit).toBe(true);
