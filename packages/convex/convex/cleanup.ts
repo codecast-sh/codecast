@@ -205,13 +205,14 @@ export async function enqueueKillSessionCommand(
     .query("daemon_commands")
     .withIndex("by_user_pending", (q: any) => q.eq("user_id", conv.user_id).eq("executed_at", undefined))
     .collect();
-  const alreadyQueued = hasRecentPendingDaemonCommand(pending, {
-    conversationId: conv._id.toString(),
-    command: "kill_session",
-    now,
-    dedupeWindowMs: 60 * 60 * 1000,
-  });
-  if (alreadyQueued) return false;
+  // A kill a machine has started on is no duplicate. It can stop the agent minutes before it reports back, and a
+  // wake in between starts another agent, which only a new kill stops.
+  for (const command of pending) {
+    if (!hasRecentPendingDaemonCommand([command], { conversationId: conv._id.toString(), command: "kill_session", now, dedupeWindowMs: 60 * 60 * 1000 })) continue;
+    const started = command.claimed_by || await ctx.db.query("daemon_command_claims")
+      .withIndex("by_command_device", (q: any) => q.eq("command_id", command._id)).first();
+    if (!started) return false;
+  }
   await ctx.db.insert("daemon_commands", {
     user_id: conv.user_id,
     command: "kill_session" as const,

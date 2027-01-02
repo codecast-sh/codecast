@@ -83,6 +83,23 @@ test("a plain kill stays wakeable, and --final locks it afterwards", async () =>
   await expect(s.send({ wake: true })).rejects.toThrow(DONE_SEND_REFUSAL);
 });
 
+test("a kill sends its own stop while a machine is still finishing an earlier one", async () => {
+  const s = await killed({});
+  const kills = () => s.t.run(async (ctx) => (await ctx.db.query("daemon_commands").collect()).filter((c: any) => c.command === "kill_session" && JSON.parse(c.args).conversation_id === String(s.ids.conv)));
+  const kill = () => s.t.mutation(api.conversations.cliSetSessionVisibility, { ...s.cli, session: String(s.ids.conv), action: "kill", final: true });
+  const [first] = await kills();
+  // Nobody has taken the first yet, so it still stops whatever runs.
+  await kill();
+  expect(await kills()).toHaveLength(1);
+  // The machine took it and ended the agent; a wake started another before it reported back.
+  await s.t.mutation(api.users.claimDaemonCommand, { ...s.cli, command_id: first._id, boot_id: "boot", device_id: "mac" });
+  await kill();
+  expect(await kills()).toHaveLength(2);
+  // The second waits for the machine, so a third adds nothing.
+  await kill();
+  expect(await kills()).toHaveLength(2);
+});
+
 test("the app's own stop of a hidden session ends it for good too", async () => {
   const s = await setup();
   await s.as.mutation(api.conversations.killSession, { conversation_id: s.ids.conv, mark_completed: true });
