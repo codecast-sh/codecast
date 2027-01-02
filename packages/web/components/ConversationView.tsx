@@ -1842,7 +1842,7 @@ const ConversationViewInner = (
       const groupHeight = receiptToolCount > 0 && expandedGroups.has(msg._id) ? Math.min(receiptToolCount * 36, 400) : 0;
       if (msg.tool_calls?.some((tc) => isAlwaysVisibleToolCall(tc))) return 200 + groupHeight;
       // A tool-only receipt owner is just the one receipt row (plus its open group).
-      if (!hasTextContent && receiptToolCount > 0) return 28 + groupHeight;
+      if (!hasTextContent && receiptToolCount > 0 && !msg.images?.some((img) => !img.tool_use_id)) return 28 + groupHeight;
       if (groupHeight) return 200 + groupHeight;
     }
 
