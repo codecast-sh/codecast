@@ -570,7 +570,10 @@ it persists across two consecutive compares against payloads with distinct epoch
 single tick landing between the base push and the overlay push is a race, not
 divergence. When the appliers are not quiet, the diff must also outlive one complete sync
 log pass that began after the diff was first seen: that pass applied everything the server
-had logged by then, so a row still wrong is not merely late.
+had logged by then, so a row still wrong is not merely late. Complete means the person's
+own scope was replayed to its head, which a failed range, the page cap, a cold cursor or a
+resync is not; team scopes do not count, since every change to an inbox row is logged in
+the person's scope.
 
 ### C7 Heal and telemetry
 
