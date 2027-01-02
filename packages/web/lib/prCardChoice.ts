@@ -4,7 +4,7 @@
 // scanning, so its card wears a single chip: the one that most needs something,
 // then "+N", which opens the whole list in the same order. Pure: the card, the
 // map card and the thread panel all read it.
-import { shepherdNeed } from "@codecast/shared/contracts";
+import { shepherdNeed } from "@codecast/shared/contracts/shepherdNeed";
 import { shepherdLines, type StatusOthers } from "./prStatusOthers";
 import { showsCi, type LinkedPr } from "./sessionPullRequests";
 

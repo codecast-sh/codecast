@@ -7,7 +7,8 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { armedTriggerKindFor, liveTasksOf, type ArmedTriggerKind } from "../dormancy";
 import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
-import { TRIGGER_PROFILE_FIELDS, beganWithThisRun, firingDriven, firingUnderWay, runPinsOf } from "@codecast/shared/contracts/triggerAgent";
+import { TRIGGER_PROFILE_FIELDS, firingDriven, firingUnderWay } from "@codecast/shared/contracts/triggerAgent";
+import { beganWithThisRun, runPinsOf } from "@codecast/shared/contracts/triggerRunPins";
 
 export { beganWithThisRun, runPinsOf };
 import { hostedHomeStamp } from "../assistant/routines";

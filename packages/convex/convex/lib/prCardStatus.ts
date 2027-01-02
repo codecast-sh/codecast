@@ -8,7 +8,8 @@
 
 import type { Id } from "../_generated/dataModel";
 import { foldShepherdState } from "./gitRefs";
-import { shepherdNeed, type WatchCard } from "@codecast/shared/contracts";
+import { shepherdNeed } from "@codecast/shared/contracts/shepherdNeed";
+import type { WatchCard } from "@codecast/shared/contracts";
 import { isWatched, type WakeRow } from "./shepherdRows";
 
 type PR = WakeRow;
