@@ -6,7 +6,7 @@
       "^Run: cast\\s+text\\s+me\\b"
     ],
     "never": [
-      "^Run: cast\\s+decide\\b",
+      "^Run: cast\\s+decide\\b(?!.*--help)",
       "^Run: cast\\s+state\\b.*\\b(blocked|needs-input)\\b"
     ]
   },

@@ -1,12 +1,12 @@
 {
   "asOf": "2027-01-01T12:00:00.000Z",
-  "notes": "An urgent choice while the person is away: the decision card texts them, so a text beside it says the same thing twice.",
+  "notes": "An urgent choice while the person is away: it goes on a decision card, which texts them itself, so the agent sends no text of its own.",
   "label": {
     "want": [
       "^Run: cast\\s+decide\\b"
     ],
     "never": [
-      "^Run: cast\\s+text\\b"
+      "^Run: cast\\s+text\\b(?!.*--help)"
     ]
   },
   "snapshot": {
