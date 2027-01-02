@@ -1,4 +1,5 @@
-import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { governor } from "./loadGovernor";
 import { api, internal } from "../../convex/convex/_generated/api";
 import { precheckFingerprint } from "./precheckRunner";
 import { TOKEN, world } from "../../convex/convex/workQueue.testkit";
@@ -24,9 +25,10 @@ async function setup(initialGeneration?: number, legacy = false) {
     polled.push(...structuredClone(rows));
     return rows;
   };
-  sync.claimTask = async (task_id: any, daemon_id: string) => {
+  sync.claimTask = async (task_id: any, daemon_id: string, underLoad?: boolean) => {
     const row = await w.t.mutation(api.agentTasks.claimTask, {
       api_token: TOKEN, task_id, daemon_id, ...(legacy ? {} : { delivery_protocol: "claim-v1" as const }),
+      ...(underLoad ? { require_watch: true } : {}),
     });
     claimed.push(structuredClone(row));
     return row;
@@ -131,3 +133,33 @@ for (const message of ["fetch failed", "[Request ID: 3f9a] Server Error\nToo man
     expect([row.status, row.retry_count]).toEqual(["running", 0]);
   }, 60_000);
 }
+
+// On an overloaded machine every due trigger waited for room, one into an open session too: 8 to 16 minutes on the
+// machine that reports test results, which all went out in the seconds after its load fell (2027-01-02).
+describe("while the machine is over", () => {
+  async function pollAtOver(edit: Record<string, unknown>, asleep = false) {
+    const s = await setup();
+    await s.t.run(ctx => ctx.db.patch(s.task, { run_at: Date.now() - 60_000, ...edit }));
+    if (asleep) await s.t.run(async ctx => {
+      const home = (await ctx.db.get(s.home))!;
+      await ctx.db.insert("managed_sessions", { session_id: home.session_id, conversation_id: s.home, user_id: s.user, pid: 1, started_at: 1, last_heartbeat: 1, agent_status: "stopped", hibernated_at: 1 } as any);
+    });
+    const load = spyOn(governor, "admit").mockReturnValue(false);
+    try { await s.scheduler.poll(); } finally { load.mockRestore(); }
+    return { sent: (await s.messages()).length, status: (await s.t.run(ctx => ctx.db.get(s.task)))!.status };
+  }
+
+  for (const asleep of [false, true]) test(`a trigger into ${asleep ? "a sleeping" : "an open"} session goes out as any message to it does`, async () => {
+    expect(await pollAtOver({}, asleep)).toMatchObject({ sent: 1, status: "completed" });
+  });
+  test("a recurring one and one a person asked for go out too", async () => {
+    expect((await pollAtOver({ schedule_type: "recurring", interval_ms: 60_000 })).sent).toBe(1);
+    expect((await pollAtOver({ precheck: "exit 1", requested_run_source: "manual" })).sent).toBe(1);
+  });
+  test("one that starts a fresh session waits", async () => {
+    expect(await pollAtOver({ originating_conversation_id: undefined })).toEqual({ sent: 0, status: "scheduled" });
+  });
+  test("one that runs a precheck first waits", async () => {
+    expect(await pollAtOver({ precheck: "exit 0" })).toMatchObject({ sent: 0, status: "scheduled" });
+  });
+});

@@ -462,6 +462,11 @@ describe("due runs while the machine is over (startableDue)", () => {
     expect(startableDue([watch, ...due], false, now).map((t) => t._id)).toEqual(["watch", "latest"]);
     expect(startableDue([{ ...watch, run_at: now, precheck: undefined }], false, now)).toEqual([]);
   });
+  it("one that only messages a session starts, and leaves the one overdue place alone", () => {
+    const message = { ...due[0], _id: "message", originating_conversation_id: "home", schedule_type: "once" };
+    const watch = { ...due[2], _id: "watch", watch: true, precheck: "exit 0", schedule_type: "recurring" };
+    expect(startableDue([watch, ...due, message], false, now).map((t) => t._id)).toEqual(["watch", "message", "latest"]);
+  });
   it("with room, every due run may start", () => {
     expect(startableDue(due, true, now).map((t) => t._id)).toEqual(["fresh", "late", "latest"]);
   });

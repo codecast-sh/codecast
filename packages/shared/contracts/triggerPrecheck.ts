@@ -51,7 +51,8 @@ export const TRIGGER_PRECHECK_MESSAGE_CHARS = 4_000;
  *  run, or a run parked at a usage limit resuming. A `changes` or `state`
  *  gate kept its new state when it woke, so asking it again would answer
  *  "unchanged" and the work it found would never run: a continuing firing
- *  runs ungated and keeps the message it was woken with. */
+ *  runs ungated and keeps the message it was woken with. An `exit` gate keeps
+ *  nothing, so it is asked again (precheckAlreadyPassed). */
 export function triggerFiringContinues(task: { retry_count?: number | null; parked_run_session_uuid?: string | null }): boolean {
   return (task.retry_count ?? 0) > 0 || !!task.parked_run_session_uuid;
 }
@@ -59,6 +60,11 @@ export function triggerFiringContinues(task: { retry_count?: number | null; park
 /** The mode a stored trigger runs its precheck in. */
 export function triggerPrecheckMode(stored: string | null | undefined): TriggerPrecheckMode {
   return stored === "changes" || stored === "state" ? stored : "exit";
+}
+
+/** Whether this firing goes on without running its precheck, because the gate already woke it. */
+export function precheckAlreadyPassed(task: Parameters<typeof triggerFiringContinues>[0] & { precheck_mode?: string | null }): boolean {
+  return triggerPrecheckMode(task.precheck_mode) !== "exit" && triggerFiringContinues(task);
 }
 
 /** What a precheck run produced. `exitCode` is absent when the command timed
@@ -195,4 +201,16 @@ export function triggerFiringGated(task: { precheck?: string | null; schedule_ty
 /** Only a firing that will actually run its shell check may bypass a load hold. */
 export function watchPrecheckDue(task: Parameters<typeof triggerFiringGated>[0] & Parameters<typeof triggerFiringContinues>[0] & { watch?: boolean }): boolean {
   return task.watch === true && task.schedule_type === "recurring" && triggerFiringGated(task) && !triggerFiringContinues(task);
+}
+
+/** A firing that only sends its message to an existing session: it starts no fresh agent and runs no check. To the
+ *  machine it is a message like any other. One to a sleeping session wakes it, which costs a process, and so does every
+ *  message sent there: both go through the daemon's few delivery places, whatever the load. */
+export function onlyMessagesSession(task: Parameters<typeof triggerFiringGated>[0] & Parameters<typeof precheckAlreadyPassed>[0] & { originating_conversation_id?: string | null }): boolean {
+  return !!task.originating_conversation_id && (!triggerFiringGated(task) || precheckAlreadyPassed(task));
+}
+
+/** The firings a daemon may start while its machine is "over". */
+export function firesUnderLoad(task: Parameters<typeof watchPrecheckDue>[0] & Parameters<typeof onlyMessagesSession>[0]): boolean {
+  return watchPrecheckDue(task) || onlyMessagesSession(task);
 }

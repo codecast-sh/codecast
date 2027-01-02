@@ -84,6 +84,18 @@ test("creation, edits and a claim racing an edit all require a recurring shell g
   expect((await row())?.watch).toBe(true);
 });
 
+test("a claim made under load takes a trigger that only messages a session, and not one edited since to start a run or a check", async () => {
+  const { t, args, claim, home, id, row } = await withHome("claude_code");
+  const set = (fields: Record<string, unknown>) => t.run((ctx) => ctx.db.patch(id, { watch: undefined, precheck: undefined, originating_conversation_id: home, ...fields }));
+  await set({ originating_conversation_id: undefined });
+  expect(await t.mutation(api.agentTasks.claimTask, claim)).toBeNull();
+  await set({ precheck: "exit 0" });
+  expect(await t.mutation(api.agentTasks.claimTask, claim)).toBeNull();
+  expect((await row())?.status).toBe("scheduled");
+  await set({});
+  expect((await t.mutation(api.agentTasks.claimTask, claim))?._id).toBe(args.task_id);
+});
+
 test("a lost claim on an offline machine still alerts once, while a live lease does not", async () => {
   const { t, claim, id, notices, sweep } = await fixture();
   await t.mutation(api.agentTasks.claimTask, claim);

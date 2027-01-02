@@ -30,7 +30,7 @@ import { bringBackAndTell, resumeStopped, stoppedTriggers } from "./lib/closedTr
 import { staysHiddenOnStall, resurfaceViewerTriageOnPin } from "./lib/viewerTriage";
 import { configuredCloudWakeHosts, getCloudWakeHostForConversation, wakeOfflineDevice } from "./cloudWake";
 import { enqueuePendingMessage } from "./pendingMessages";
-import { isHostedAgentType, triggerFiringSource, triggerFiringContinues, watchPrecheckDue, triggerFiringGated, describeTriggerPrecheckFailure, TRIGGER_PRECHECK_MESSAGE_CHARS, normalizeThreadState, runOwnerWakeOf, runParentOf, runResultThreadOf, formatScheduledTask, isChatTriggerEvent, isPageTriggerEvent, imessageFilterAdmits, type RunOutcome } from "@codecast/shared/contracts";
+import { isHostedAgentType, triggerFiringSource, triggerFiringContinues, firesUnderLoad, onlyMessagesSession, watchPrecheckDue, triggerFiringGated, describeTriggerPrecheckFailure, TRIGGER_PRECHECK_MESSAGE_CHARS, normalizeThreadState, runOwnerWakeOf, runParentOf, runResultThreadOf, formatScheduledTask, isChatTriggerEvent, isPageTriggerEvent, imessageFilterAdmits, type RunOutcome } from "@codecast/shared/contracts";
 import { isOrgReviewFocusKey, type OrgReviewFocusKey } from "@codecast/shared/contracts/orgReview";
 import { ROLE_NEEDS_INPUT_SPEC, roleEventSpecsFor } from "./lib/orgRoutine";
 import { blockedAt, listOnlineDevices, parkedAccountResetAt, recoveryModeOf } from "./ccAccountsShared";
@@ -966,9 +966,9 @@ export const getDueTasks = query({
 
     const limit = args.limit || 5;
     const perDevice = new Map<string, number>();
-    // Separate windows keep a backlog of held runs from hiding a watch,
-    // and watches with missing directories from hiding ordinary runs.
+    // Separate windows: held runs cannot hide a watch or a message, nor watches with missing directories ordinary runs.
     const watchesPerDevice = new Map<string, number>();
+    const messagesPerDevice = new Map<string, number>();
     const dueTasks: Doc<"agent_tasks">[] = [];
     const toTell: Doc<"agent_tasks">[] = [];
     const toldPerDevice = new Map<string, number>();
@@ -976,7 +976,7 @@ export const getDueTasks = query({
       const device = task.created_device_id ?? "";
       const due = await dueFor(ctx, task, args);
       if (due === "skip") continue;
-      const window = due === "tell" ? toldPerDevice : watchPrecheckDue(task) ? watchesPerDevice : perDevice;
+      const window = due === "tell" ? toldPerDevice : watchPrecheckDue(task) ? watchesPerDevice : onlyMessagesSession(task) ? messagesPerDevice : perDevice;
       const taken = window.get(device) ?? 0;
       if (taken >= limit) continue;
       if (await cloudTriggerConversation(ctx, task)) continue;
@@ -1016,7 +1016,7 @@ export const claimTask = mutation({
     if (!task || task.user_id !== auth.userId) return null;
     // Bound to another machine: it may have been moved after this one read the queue. The firing stays due for its own.
     if (args.device_id && task.created_device_id && task.created_device_id !== args.device_id) return null;
-    if (args.require_watch && !watchPrecheckDue(task)) return null;
+    if (args.require_watch && !firesUnderLoad(task)) return null; // claimed under load: it may have been edited since the poll
     // The lease holder claiming again inside its first lease is retrying a claim whose answer it never got (a bad
     // link): the claim landed, so hand it the firing it holds, unchanged (ct-92447).
     if (isUnansweredClaimRetry(task, args.daemon_id, Date.now())) return firingClaimReply((await claimView(ctx, task, args)).row);

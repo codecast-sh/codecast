@@ -31,7 +31,7 @@ import type { CodexRunHost, ProfileRunRecord } from "./codexTriggerRun.js";
 import type { HeldProfileRun, ProfileRuns } from "./codexRunScheduler.js";
 import { precheckFingerprint, runTriggerPrecheck } from "./precheckRunner.js";
 import { buildTriggerFrame } from "./triggerFrame.js";
-import { formatScheduledTask, watchPrecheckDue, describeTriggerPrecheckFailure, judgeTriggerPrecheck, precheckMessageBlock, triggerFiringContinues, triggerFiringSource, triggerPrecheckApplies, triggerPrecheckMode, triggerLifecycleInstructions, STASHED_RUN_NOTE, TRIGGER_ENV, TRIGGER_PRECHECK_STATE_ENV, type TriggerFiringSource, type TriggerPrecheckMode, type TriggerPrecheckResult } from "@codecast/shared/contracts";
+import { firesUnderLoad, onlyMessagesSession, precheckAlreadyPassed, formatScheduledTask, watchPrecheckDue, describeTriggerPrecheckFailure, judgeTriggerPrecheck, precheckMessageBlock, triggerFiringSource, triggerPrecheckApplies, triggerPrecheckMode, triggerLifecycleInstructions, STASHED_RUN_NOTE, TRIGGER_ENV, TRIGGER_PRECHECK_STATE_ENV, type TriggerFiringSource, type TriggerPrecheckMode, type TriggerPrecheckResult } from "@codecast/shared/contracts";
 
 const ENRICHED_PATH = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].filter(Boolean).join(":");
 const _execAsync = promisify(exec);
@@ -45,7 +45,8 @@ export const FINISH_CONFIRM_MS = 30_000;
  *  start holds one place, never the queue: on a lossy link (30-55% packet loss, every backend call near its 60s
  *  timeout, 2026-11-12) a serial poll took 8-15 min and every trigger behind it waited (ct-92447). A cap on LIVE runs
  *  is the older form of this mistake: two long runs held every trigger for hours (2026-11-11). Load is the
- *  governor's call (startableDue). */
+ *  governor's call (startableDue). Messages to sessions have as many places of their own: a check or a launch can hold
+ *  one for minutes, and a stream of messages must not keep older runs waiting. */
 const MAX_STARTING = 6;
 /** Waits between tries of a trigger write the backend did not answer: all inside the 5 min lease, so an answer lost on
  *  a bad link is retried before the server takes the firing for dead. */
@@ -127,7 +128,7 @@ export class TaskScheduler {
   registerWaitMs = REGISTER_WAIT_MS;
   private registerRun?: RegisterTriggerRun;
   /** Runs between claim and inject/spawn, so a later tick never starts the same one twice. */
-  private starting = new Set<string>();
+  private starting = new Map<string, boolean>(); // whether it only messages a session
   /** Firings claimed (or being claimed) whose run has not started, with the claim's time once the server gave it. */
   private unstarted = new Map<string, number | undefined>();
   /** The daemon is shutting down: no new claim, no new run. Runs already started keep their record on disk. */
@@ -236,15 +237,17 @@ export class TaskScheduler {
       const dueTasks = await this.syncService.getDueTasks(10);
       if (!dueTasks || dueTasks.length === 0) return;
 
-      // At "over" only gated watches and the oldest starved run may start.
+      // At "over" only messages to sessions, gated watches and the oldest starved run may start.
       const eligible = dueTasks.filter((t) => !this.running.has(t._id) && !this.starting.has(t._id) && this.canServeTask(t));
       const admitted = governor.admit("trigger");
       for (const task of startableDue(eligible, admitted, Date.now())) {
         // Past the cap a run stays due for the next tick.
-        if (this.closing || this.starting.size >= MAX_STARTING) break;
-        this.starting.add(task._id);
+        if (this.closing) break;
+        const message = onlyMessagesSession(task);
+        if ([...this.starting.values()].filter((m) => m === message).length >= MAX_STARTING) continue;
+        this.starting.set(task._id, message);
         starts.push(
-          this.executeTask(task, !admitted && watchPrecheckDue(task))
+          this.executeTask(task, !admitted && firesUnderLoad(task))
             .catch((err) => this.log(`Run start failed for task ${task._id}: ${err instanceof Error ? err.message : String(err)}`, "warn"))
             .finally(() => this.starting.delete(task._id)),
         );
@@ -307,11 +310,11 @@ export class TaskScheduler {
   }
 
   /** Returns true when it started a fresh agent. */
-  private async executeTask(task: any, requireWatch = false): Promise<boolean> {
+  private async executeTask(task: any, underLoad = false): Promise<boolean> {
     this.unstarted.set(task._id, undefined);
     // A claim whose answer was lost may have landed: the server takes a retry from the lease holder as the same claim.
     const claimed = await this.untilAnswered(`claim task ${task._id}`, async () =>
-      this.closing ? null : this.syncService.claimTask(task._id, this.daemonId, requireWatch));
+      this.closing ? null : this.syncService.claimTask(task._id, this.daemonId, underLoad));
     // Claimed or still unanswered as the shutdown began: it goes back unstarted.
     if (this.closing) {
       if (claimed) this.unstarted.set(task._id, claimed.firing_claimed_at);
@@ -610,7 +613,7 @@ export class TaskScheduler {
       };
       return this.recordPrecheckSkip(task, source, missing, describeTriggerPrecheckFailure(missing), gate.precheck_state, mode);
     }
-    if (mode !== "exit" && triggerFiringContinues(gate)) {
+    if (precheckAlreadyPassed(gate)) {
       this.log(`Running "${task.title}" ungated: it continues a firing its precheck already woke`);
       return false;
     }
