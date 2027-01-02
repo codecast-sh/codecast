@@ -65,6 +65,19 @@ describe("awaitTmuxComposerPayload", () => {
     })).toBe("matched");
   });
 
+  // Codex 0.169 with startup warnings: the row under the model line stays while the prompt holds text.
+  test.each([
+    `${" ".repeat(190)}\x1b[38;5;179m⚠ 4 warnings\x1b[39m · \x1b[1mf2\x1b[0m to view`,
+    `${" ".repeat(190)}⚠ 1 warning · f2 to view`,
+    "  ← for agents · ? for shortcuts",
+  ])("Codex collapsed paste excludes the hint row under its footer: %s", async hints => {
+    const screen = (draft: string) => async () => ({ stdout: `› ${draft}\n\n  gpt-6-astra medium · ~/src/codecast · Continue\n${hints}\n` }) as any;
+    const opts = { bracketedPaste: true, allowRePaste: false, budgetMs: 1000, rePaste: async () => { throw new Error("must not repeat the paste"); } };
+    const chip = `[Pasted Content ${PAYLOAD.repeat(25).length} chars]`;
+    expect(await awaitTmuxComposerPayload("t:0.0", PAYLOAD.repeat(25), { ...opts, exec: screen(chip) })).toBe("matched");
+    await expect(awaitTmuxComposerPayload("t:0.0", PAYLOAD.repeat(25), { ...opts, exec: screen(`${chip}\nforeign`) })).rejects.toThrow("INJECT_UNVERIFIED");
+  });
+
   test.each(["foreign", "\nforeign", "[Pasted Content 100 chars]"])("Codex footer recognition does not hide extra draft text: %s", async residue => {
     await expect(awaitTmuxComposerPayload("t:0.0", PAYLOAD.repeat(25), {
       bracketedPaste: true, allowRePaste: false, budgetMs: 1000,
