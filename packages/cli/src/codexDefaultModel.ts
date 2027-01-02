@@ -4,9 +4,14 @@
 // there. The server marks a model it filled in from that default
 // (`model_default` on start_session, resume_session and the export); this
 // module drops such a model when this machine's Codex is not on OpenAI, which
-// leaves the choice to the machine's own Codex config. A model somebody named
-// carries no mark and always stands.
+// leaves the choice to the machine's own Codex config. So does a ChatGPT
+// sign-in whose Codex is not offered the model (an account without it, or a
+// Codex too old for it): the session would die on its first turn, and took
+// change runs with it at Review (ct-122902). A model somebody named carries no
+// mark and always stands.
 
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { findModelOption, modelOptionKey, type AgentClientId, type ModelOption } from "@codecast/shared/contracts";
 import type { CodexAppServer } from "./codexAppServer.js";
 import { codexConfigValue } from "./codexProfileInventory.js";
@@ -28,6 +33,23 @@ async function machineCodexProvider(server: ProviderSource | null | undefined, c
   return codexProviderIn(home);
 }
 
+/**
+ * Whether Codex's own list of what this sign-in may use (models_cache.json, which it rewrites as it runs) leaves `model`
+ * out. Only a list fetched since auth.json last changed speaks for the account signed in now; a missing, unreadable,
+ * empty or older one says nothing.
+ */
+function codexLeavesOut(model: string, home: string): boolean {
+  try {
+    const authFile = path.join(home, "auth.json");
+    if (!JSON.parse(fs.readFileSync(authFile, "utf8")).tokens) return false;
+    const { fetched_at, models } = JSON.parse(fs.readFileSync(path.join(home, "models_cache.json"), "utf8"));
+    if (!(Date.parse(fetched_at) >= fs.statSync(authFile).mtimeMs)) return false;
+    return models.length > 0 && !models.some((m: { slug?: unknown }) => m.slug === model);
+  } catch {
+    return false;
+  }
+}
+
 /** The model to launch with, given a command's (or an export's) `model` and
  *  whether it is only the synced default. Undefined leaves it to the agent. */
 export async function launchModelHere(
@@ -39,7 +61,8 @@ export async function launchModelHere(
 ): Promise<string | undefined> {
   const model = typeof asked.model === "string" ? asked.model : undefined;
   if (!model || agentType !== "codex" || asked.model_default !== true) return model;
-  return (await machineCodexProvider(server, cwd, home)) === OPENAI_PROVIDER ? model : undefined;
+  if ((await machineCodexProvider(server, cwd, home)) !== OPENAI_PROVIDER) return undefined;
+  return codexLeavesOut(model, home) ? undefined : model;
 }
 
 /** The picker option a start_session launches with. A start carries a picker key
@@ -53,6 +76,6 @@ export async function launchOptionHere(
 ): Promise<ModelOption | undefined> {
   const model = await launchModelHere(agentType, asked, cwd, server);
   if (model) return findModelOption(agentType, model) ?? findModelOption(agentType, modelOptionKey(model, agentType));
-  if (asked.model) log(`[DEFAULT-MODEL] Codex here is not on OpenAI: using its own configured model, not the synced default ${asked.model}`);
+  if (asked.model) log(`[DEFAULT-MODEL] Codex here does not offer the synced default ${asked.model}: using its own configured model`);
   return undefined;
 }
