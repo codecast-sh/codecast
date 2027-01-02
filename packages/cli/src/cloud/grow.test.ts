@@ -66,8 +66,8 @@ test("another pool's additions and ones that are gone leave the cap alone", () =
   expect(growthRoom(like, pool, rows, [{ ...extra("i-g"), growing: { team: "t2", name: "Other" } }], () => false)).toEqual({ size: "t3.2xlarge" });
 });
 
-test("a launch for a pool starts from a base image and names the pool from its first registry entry", () => {
-  expect(launchArgs(like, "t3.2xlarge", pool).slice(-5)).toEqual(["--clean", "--pool-team", "t1", "--pool-name", "Acme Worker"]);
+test("a launch for a pool starts from plain Ubuntu, on the login and disk made for it, and names the pool from its first registry entry", () => {
+  expect(launchArgs(like, "t3.2xlarge", pool).slice(-9)).toEqual(["--clean", "--profile", "codecast-grow", "--disk", "300", "--pool-team", "t1", "--pool-name", "Acme Worker"]);
   expect(launchArgs(like, "t3.2xlarge")).toEqual(["hosts", "create", "linux", "--like", "i-a", "--type", "t3.2xlarge", "--autoscaled"]);
   expect(poolFields({ autoscaled: true, poolTeam: "t1", poolName: "Acme Worker" })).toEqual({ autoscaled: true, growing: pool });
   expect(poolFields({})).toEqual({});

@@ -176,7 +176,7 @@ export function registerHostCreateCommand(hosts: Command): void {
     .option("--dry-run", "Print the launch plan without creating or changing anything")
     .option("--no-provision", "Register the instance without installing Codecast")
     .addOption(new Option("--autoscaled", "Mark the host as added by autoscale").hideHelp())
-    .addOption(new Option("--clean", "Start from a base image, never from an image captured off another host").hideHelp())
+    .addOption(new Option("--clean", "Start from a base image, never from an image captured off another host; on Linux, plain Ubuntu").hideHelp())
     .addOption(new Option("--pool-team <id>", "The team of the pool it is being added to").hideHelp())
     .addOption(new Option("--pool-name <name>", "The pool it is being added to").hideHelp())
     .option("--idle <minutes>", "Provision with this idle auto-stop, in minutes (0 disables; default 20)")
@@ -189,7 +189,7 @@ export function registerHostCreateCommand(hosts: Command): void {
       if (given.like) {
         const like = readHosts().find((h) => h.id === given.like);
         if (!like) throw new Error(`no registered host ${given.like} (cast hosts ls)`);
-        const inst = describeInstance(like);
+        const inst = describeInstance({ ...like, profile: given.profile ?? like.profile });
         options = optionsLike(given, like, inst, given.name ?? await nextHostName(platform, { region: given.region ?? like.region, profile: given.profile ?? like.profile },
           { deviceId: like.deviceId, platform: like.platform, name: inst?.Tags?.find((t: { Key: string }) => t.Key === "Name")?.Value }));
         console.log(`Copying ${like.id}: ${options.region} · ${options.subnet} · ${options.securityGroup} · key ${options.keyName}`);
@@ -205,7 +205,7 @@ export function registerHostCreateCommand(hosts: Command): void {
       if (!options.image) {
         const imagePlatform = platform === "mac" ? "darwin" : "linux";
         const latest = arm || options.clean ? undefined : listImages(options, imagePlatform)[0];
-        const base = latest ? null : arm ? ubuntuImage(options, "arm64") : latestBaseImage(options, imagePlatform) ?? (imagePlatform === "linux" ? ubuntuImage(options) : null);
+        const base = latest ? null : arm ? ubuntuImage(options, "arm64") : options.clean && imagePlatform === "linux" ? ubuntuImage(options) : latestBaseImage(options, imagePlatform) ?? (imagePlatform === "linux" ? ubuntuImage(options) : null);
         if (!latest && !base) throw new Error("No codecast image yet: pass --image <ami>, or capture a prepared host with cast hosts image <id>");
         if (latest) {
           options.image = latest.id;
