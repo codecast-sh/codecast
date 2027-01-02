@@ -73,8 +73,8 @@ export class DigestMatcher {
   private steps: Generator<void, void>;
 
   /** Reads a feed; throws on one that is cut or has no salt, since a short list must never stand for the whole. */
-  static of(feed: DigestFeed): DigestMatcher {
-    const m = new DigestMatcher(feed);
+  static of(feed: DigestFeed, names?: string[]): DigestMatcher {
+    const m = new DigestMatcher(feed, names);
     while (!m.steps.next().done);
     return m;
   }
@@ -246,11 +246,14 @@ export class DigestMatcher {
  * A list that came in pages, searched as one: each page has a salt of its own,
  * so each is searched by itself. The longest value at each place, and the
  * earlier page's name where two hold the same one, as in a list sent whole.
+ * `atOnce`: built without giving way to the loop's other work, which takes under
+ * a second. In pieces it gives way some thirty times, and on a busy machine
+ * each of those turns has lasted seconds.
  */
-export async function digestPages(feeds: DigestFeed[]): Promise<DigestList> {
+export async function digestPages(feeds: DigestFeed[], atOnce = false): Promise<DigestList> {
   const names = [...new Set(feeds.flatMap((f) => f.digests.map((d) => d.name)))];
   const pages: DigestMatcher[] = [];
-  for (const feed of feeds) pages.push(await DigestMatcher.inPieces(feed, names));
+  for (const feed of feeds) pages.push(atOnce ? DigestMatcher.of(feed, names) : await DigestMatcher.inPieces(feed, names));
   if (pages.length === 1) return pages[0]!;
   return {
     size: pages.reduce((n, p) => n + p.size, 0),

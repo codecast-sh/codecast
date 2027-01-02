@@ -160,11 +160,11 @@ export async function stillInFeed(ctx: any, userId: Id<"users">, refs: FeedRef[]
   const now = Date.now();
   const judge = await vaultAccessFor(ctx, userId);
   const held = new Map<string, Set<string>>();
-  for (const id of new Set(refs.map((r) => r.id))) {
+  await Promise.all([...new Set(refs.map((r) => r.id))].map(async (id) => {
     const row: SecretRow | null = await ctx.db.get(id);
     const feed = row && (await feedRow(ctx, row, userId, judge, now));
     held.set(String(id), new Set(feed ? feed.values.map(refKey) : []));
-  }
+  }));
   return refs.map((r) => !!held.get(String(r.id))?.has(refKey(r)));
 }
 
