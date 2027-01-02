@@ -659,7 +659,8 @@ export const requestLoginFlow = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication failed: invalid token or session");
-    if (args.add && (args.profile || args.email)) throw new Error("Adding an account takes no saved login");
+    const asked = args.email;
+    if (args.add && (args.profile || asked)) throw new Error("Adding an account takes no saved login");
 
     const now = Date.now();
     const target = args.device_id
@@ -696,7 +697,6 @@ export const requestLoginFlow = mutation({
     }
 
     let email = args.add ? undefined : target.cc_accounts?.active_email;
-    const asked = args.email;
     const profile = masks.unName(args.profile, target.device_id);
     if (profile) {
       const row = target.cc_accounts?.profiles.find((p) => p.name === profile);
@@ -716,6 +716,7 @@ export const requestLoginFlow = mutation({
         email,
         ...(profile ? { profile } : {}),
         ...(args.add ? { add: args.add } : {}),
+        started_at: now,
         ...(force ? { force: true } : {}),
         ...(args.open_browser === false ? { open_browser: false } : {}),
       }),
@@ -726,10 +727,17 @@ export const requestLoginFlow = mutation({
   },
 });
 
+/** Whether a daemon's report is about the sign-in on the row. A superseded
+ *  attempt's comes late and names its own `started_at`. A daemon from before
+ *  attempts were named says nothing, and cannot have run an add. */
+function reportsThisFlow(flow: Doc<"devices">["cc_login_flow"], startedAt: number | undefined): boolean {
+  return startedAt === undefined ? !flow?.add : startedAt === flow?.started_at;
+}
+
 // The daemon's report of the pending flow's code-paste URL. It refines the
 // pending stamp requestLoginFlow wrote and never restarts its clock.
 export const reportLoginFlowUrl = mutation({
-  args: { api_token: v.optional(v.string()), device_id: v.string(), url: v.string(), code: v.optional(v.string()) },
+  args: { api_token: v.optional(v.string()), device_id: v.string(), url: v.string(), code: v.optional(v.string()), started_at: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication failed: invalid token or session");
@@ -738,7 +746,7 @@ export const reportLoginFlowUrl = mutation({
       .withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.device_id))
       .first();
     const flow = device?.cc_login_flow;
-    if (!device || flow?.status !== "pending" || !/^https:\/\//.test(args.url)) return;
+    if (!device || flow?.status !== "pending" || !reportsThisFlow(flow, args.started_at) || !/^https:\/\//.test(args.url)) return;
     await ctx.db.patch(device._id, { cc_login_flow: { ...flow, url: args.url.slice(0, 4096), ...(args.code ? { code: args.code.slice(0, 40) } : {}) } });
   },
 });
@@ -789,6 +797,7 @@ export const completeLoginFlow = mutation({
     profile: v.optional(v.string()),
     // An added account the machine was already using.
     already: v.optional(v.boolean()),
+    started_at: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -797,7 +806,7 @@ export const completeLoginFlow = mutation({
       .query("devices")
       .withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.device_id))
       .first();
-    if (!device) return { revived: 0 };
+    if (!device || !reportsThisFlow(device.cc_login_flow, args.started_at)) return { revived: 0 };
 
     const now = Date.now();
     let revived = 0;

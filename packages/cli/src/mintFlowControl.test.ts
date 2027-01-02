@@ -44,3 +44,18 @@ test("only a single approval code can be sent to the terminal", () => {
     expect(() => mintApprovalCode(value)).toThrow("approval code");
   }
 });
+
+test("an attempt's ending runs whole before the next begins, and not at all once one has", async () => {
+  const flow = new MintFlowControl();
+  const events: string[] = [];
+  const first = flow.begin(1, true)!;
+  let release!: () => void;
+  const saving = new Promise<void>(r => release = r);
+  const ending = flow.whileCurrent(first, async () => { await saving; events.push("saved"); return "done"; });
+  const second = flow.run(async () => { events.push("next"); return flow.begin(2, true)!; });
+  release();
+  expect(await ending).toBe("done");
+  const late = await second.then(() => flow.whileCurrent(first, async () => { events.push("late"); return "done"; }));
+  expect(late).toBeUndefined();
+  expect(events).toEqual(["saved", "next"]);
+});

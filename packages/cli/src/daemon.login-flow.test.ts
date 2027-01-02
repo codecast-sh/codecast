@@ -93,17 +93,21 @@ describe("per-profile credential stores", () => {
     expect(storeBeatAction("unknown", false)).toBe("wait");
   });
 
-  test("a profile sign-in asks the binary afresh, then re-checks for a flow started meanwhile", () => {
-    const body = /async function startLoginFlow[\s\S]*?const gen = \+\+loginFlowGeneration;/.exec(daemonSource)?.[0] ?? "";
-    const probe = body.indexOf("checkSecureStorageSupport({ fresh: true");
-    const recheck = body.lastIndexOf('if (loginFlowActive && !force) return "login_flow_already_running";');
-    expect(probe).toBeGreaterThan(-1);
-    expect(recheck).toBeGreaterThan(probe);
-    // A probe with no answer against a remembered negative asks for a retry
-    // rather than risk a sign-in that would land on the machine's own login.
-    expect(body).toMatch(/verdict === "unknown" && secureStorageSupport\?\.supported === false\) \{\s*throw/);
-    // Nothing awaits between that last check and the flag being taken.
-    expect(body.slice(recheck)).not.toContain("await");
+  test("a store sign-in asks the binary afresh, and an added account needs its yes", () => {
+    const body = /async function startLoginFlow[\s\S]*?const gen = loginFlow\.begin\(/.exec(daemonSource)?.[0] ?? "";
+    expect(body).toContain("checkSecureStorageSupport({ fresh: true");
+    // Checks and launch are one turn of the queue, so no second click starts between them.
+    expect(body).toContain("return loginFlow.run(async () => {");
+    // No answer refuses an added account outright, and a profile against a
+    // remembered negative: either could land on the machine's own login.
+    expect(body).toMatch(/verdict === "unknown" && \(add \|\| secureStorageSupport\?\.supported === false\)\) \{\s*throw/);
+    // An add never turns into a sign-in to the machine's own login.
+    expect(body).not.toContain("readActiveCredential");
+  });
+
+  test("every report of a sign-in names its attempt", () => {
+    for (const call of daemonSource.match(/reportLoginOutcome\(\{[^\n]*/g) ?? []) expect(call).toContain("started_at");
+    expect(daemonSource.match(/reportLoginFlowUrl\([^)]*started_at/g) ?? []).toHaveLength(2);
   });
 
   test("never opens a browser unattended", () => {
