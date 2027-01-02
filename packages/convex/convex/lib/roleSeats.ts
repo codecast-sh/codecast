@@ -62,7 +62,9 @@ async function workSince(ctx: any, old: any, worker: any, leftAt: number): Promi
 }
 
 // Whether `old` wrote to `writer`, or in the chat thread under `root`, after it stepped down.
+// Not while it is still killed: those are its last words before its process stopped, and nobody has brought it back.
 async function spokeSince(ctx: any, old: any, writer: any, root: any, leftAt: number): Promise<boolean> {
+  if (old.inbox_killed_at) return false;
   const sent = writer && await ctx.db.query("pending_messages").withIndex("by_from_conversation", (q: any) => q.eq("from_conversation_id", old._id).eq("conversation_id", writer._id)).order("desc").first();
   if (sent && sent.created_at > leftAt) return true;
   if (!root) return false;

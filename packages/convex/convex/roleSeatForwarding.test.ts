@@ -614,6 +614,20 @@ describe("an earlier seat a person brought back keeps what it started since", ()
     await w.post("@jxseat1 may I read the prod keys?");
     expect(await w.queuedIn(seat, "prod keys")).toHaveLength(1);
   });
+
+  // The retired agent gets a line out between the seat's move and its process stopping. Nobody brought it back.
+  for (const by of ["cast send", "chat"]) test(`not the answer to a retired one's last words, by ${by}`, async () => {
+    const w = await world();
+    const seat = await w.restart();
+    await Bun.sleep(5);
+    const line = { origin_session_id: "jxseat1" };
+    const ask = by === "chat" ? await w.post("@jxsendr where is the licence?", line) : await w.send("jxsendr", { from: "jxseat1", body: "where is the licence?" });
+    expect((await w.get(w.seed.seat)).inbox_killed_at).toBeGreaterThan(0);
+    if (by === "chat") await w.post("use the vault", { thread_root_id: ask.message_id });
+    else await w.send("jxseat1", { body: "use the vault", wake: false });
+    expect(await w.queuedIn(seat, "use the vault")).toHaveLength(1);
+    expect(await w.queuedIn(w.seed.seat, "use the vault")).toEqual([]);
+  });
 });
 
 describe("unchanged", () => {
