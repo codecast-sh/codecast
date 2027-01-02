@@ -203,3 +203,38 @@ test("the form wakes for a machine's folders or remoteness, and a beat or a long
   const many = pinRosterSig([{ ...machine("a", []), local_project_roots: Array.from({ length: 200 }, (_, i) => `/very/long/folder/name/number/${i}`) }]);
   expect(many.length).toBeLessThan(before.length + 40);
 });
+
+test("a machine that says it has no account or no profile lacks the choice: it would take the run and refuse it", () => {
+  const out = pinChoices({
+    accounts: [
+      { device_id: "a", label: "Mac", profiles: [{ name: "work" }] },
+      { device_id: "b", label: "Server", profiles: [], active_email: "s@x.com" },
+      { device_id: "c", label: "Silent", profiles: [] },
+    ],
+    machines: [machine("a", ["kimi"], { codex_profiles: ocReport(["side"]), opencode_profiles: ocReport(["go"]) }), machine("b", [], { codex_profiles: ocReport([]), opencode_profiles: ocReport([]) }), { device_id: "c", label: "c" }],
+    held: {},
+    runnable: ALL,
+  });
+  expect(out.accounts.map((c) => [c.name, c.missingOn])).toEqual([["work", ["Server"]]]);
+  for (const kind of ["claude", "codex", "opencode"] as const) expect(out.profiles[kind].map((c) => c.missingOn)).toEqual([["b"]]); // c reports nothing: unknown
+});
+
+test("one saved account beside a login that is another account is a choice, and the same account on both machines is none", () => {
+  const count = (...accounts: Parameters<typeof pinChoices>[0]["accounts"][number][]) => pinOfferCount(pinChoices({ accounts, machines: [], held: {} }), "claude");
+  const mac = { device_id: "a", label: "Mac", active_email: "w@x.com", profiles: [{ name: "work", email: "w@x.com" }] };
+  const srv = { device_id: "b", label: "Server", profiles: [] };
+  expect(count(mac)).toBe(1);
+  expect(count(mac, { ...srv, active_email: "W@x.com" })).toBe(1);
+  expect(count(mac, { ...srv, active_email: "other@x.com" })).toBe(2);
+  expect(count({ ...mac, active_email: "other@x.com" })).toBe(2);
+  expect(count({ ...mac, fleet_email: "team label", profiles: [...mac.profiles, { name: "shared", email: "team label", pool_share_id: "s" }] })).toBe(2); // its sessions run on a team's account
+  expect(count(mac, srv)).toBe(1); // no login told
+  expect(count({ ...mac, profiles: [{ name: "work" }], active_email: "other@x.com" })).toBe(1); // whose account it is was not told
+  expect(count({ ...srv, active_email: "other@x.com", profiles: [{ name: "shared", pool_share_id: "s" }] })).toBe(1); // nothing of one's own to pick
+});
+
+test("a machine that reports a project below the folder has the folder too", () => {
+  const machines = roster({ mac: ["/Users/sam"], lap: ["/Users/sam/code/app"], srv: ["/home/sam/code"] });
+  expect(runnableMachines({ path: "/Users/sam" }, machines)).toEqual(new Set(["mac", "lap"]));
+  expect(runnableMachines({ path: "/Users/sam/cod" }, machines)).toEqual(new Set(["mac"]));
+});
