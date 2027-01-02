@@ -357,6 +357,46 @@ describe("a machine that took a start and went silent", () => {
     expect(await w.orders()).toEqual([next]);
   });
 
+  test("an order claimed before it expired stays its machine's, whose late report is still taken", async () => {
+    const w = await world([box("a"), box("b")]);
+    const { run_id } = (await w.start()) as any;
+    const first = (await w.run(run_id)).runner_device;
+    const at = Date.now() - 6 * 60_000;
+    await w.t.run(async (ctx) => {
+      await ctx.db.patch(run_id, { updated_at: at } as any);
+      for (const c of await ctx.db.query("daemon_commands").collect()) await ctx.db.patch(c._id, { claimed_by: "boot", claimed_device: first, claimed_at: at, executed_at: Date.now(), error: "expired_ttl" });
+      for (const d of await ctx.db.query("devices").collect()) if (d.device_id === first) await ctx.db.patch(d._id, { last_seen: at });
+    });
+    await w.t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: "t", device: "x" });
+    expect((await w.run(run_id)).runner_device).toBe(first);
+    expect(await w.orders()).toEqual([]);
+    expect(await w.t.mutation(api.workflow_runs.updateProgress, { api_token: "t", run_id, current_node_id: "start", runner_device: first, binds: true } as any)).toEqual({ ok: true } as any);
+  });
+
+  test("moves on again when the next machine goes offline too, or lets the order expire", async () => {
+    const w = await world([box("a"), box("b"), box("c"), box("d")]);
+    const { run_id } = (await w.start()) as any;
+    const look = () => w.t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: "t", device: "x" });
+    const at = async () => (await w.run(run_id)).runner_device as string;
+    const been = [await at()];
+    for (const how of ["offline", "offline", "expired"]) {
+      await w.t.run(async (ctx) => {
+        if (how === "offline") for (const d of await ctx.db.query("devices").collect()) { if (d.device_id === been.at(-1)) await ctx.db.patch(d._id, { last_seen: Date.now() - 3 * 60_000 }); }
+        else {
+          // Withdrawn and placed in one instant, as the sweep does; then six minutes pass.
+          const placed = Date.now() - 6 * 60_000;
+          await ctx.db.patch(run_id, { updated_at: placed } as any);
+          for (const c of await ctx.db.query("daemon_commands").collect()) await ctx.db.patch(c._id, c.executed_at ? { executed_at: placed } : { executed_at: Date.now(), error: "expired_ttl" });
+        }
+      });
+      await look();
+      expect(been).not.toContain(await at());
+      been.push(await at());
+      expect(await w.orders()).toEqual([been.at(-1)]);
+    }
+    expect(been.toSorted()).toEqual(["a", "b", "c", "d"]);
+  });
+
   test("an order that expired unread is sent again to a machine that is back, and the run waits while none is", async () => {
     const w = await world([box("a")]);
     const { run_id } = (await w.start()) as any;
