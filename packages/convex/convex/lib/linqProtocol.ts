@@ -12,6 +12,7 @@ import { memberHandle } from "@codecast/shared/chat";
 import { answerableByNumber } from "@codecast/shared/contracts/decisionPush";
 
 export { answerableByNumber };
+export { askRepeatsCard } from "@codecast/shared/contracts/askRepeatsCard";
 
 // ── Webhook signatures ──────────────────────────────────────────────────────
 

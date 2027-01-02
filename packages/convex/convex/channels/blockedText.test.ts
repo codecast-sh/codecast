@@ -5,8 +5,8 @@ import { internal } from "../_generated/api";
 import { performSetThreadState } from "../lib/threadStateWrite";
 import { askCore, answerCore } from "../sessionDecisions";
 import { readVerdictCore } from "../decisionReaders";
+import { askRepeatsCard } from "../lib/linqProtocol";
 import { answeredThreadStateFields } from "@codecast/shared/contracts";
-import { askRepeatsCard } from "@codecast/shared/contracts/askRepeatsCard";
 import { clearCalls, drain, fakeLinq, json, pair, respondWith, sends, sentText, world } from "./linq.testkit";
 
 setDefaultTimeout(120_000);
