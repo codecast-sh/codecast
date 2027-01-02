@@ -91,8 +91,8 @@ export const holdsUnread = (row: Pick<Row, "sent_at">, trigger: Carrier): boolea
 export function settledRow(row: Row, trigger: Carrier, goingOff = false): Partial<Row> | null {
   if (row.sent_at == null) return null;
   if (delivered(row, trigger) || (goingOff && beingRead(row, trigger))) {
-    const kept = (row.kept ?? []).filter((k) => k.at > row.sent_at!);
-    return { waits: (row.waits ?? []).filter((w) => w.at > row.sent_at!), kept: kept.length ? kept : undefined, told_at: row.sent_at, sent_at: undefined };
+    // What is kept stays: it goes only when the person sends it (or its comment is deleted, or it is judged anew).
+    return { waits: (row.waits ?? []).filter((w) => w.at > row.sent_at!), told_at: row.sent_at, sent_at: undefined };
   }
   if (holdsUnread(row, trigger) || trigger?.status === "running") return null;
   return { sent_at: undefined };
@@ -174,9 +174,16 @@ export async function recordWait(ctx: Ctx, row: Row, wait: Wait, now: number): P
   await startChain(ctx, row, rows, now);
 }
 
-/** Keep something on a row that may not wake the session: no chain starts, it goes out with the next message. */
+/** Comments remembered as cut from the kept list, so the message never tells them either. */
+export const MAX_KEPT_CUT = 100;
+
+/** Keep something on a row that may not wake the session: no chain starts, it waits for the person to send it. */
 export async function recordKept(ctx: Ctx, row: Row, item: Kept, now: number): Promise<void> {
-  await ctx.db.patch(row._id, { kept: withKept(await keptStanding(ctx, row.kept), item), updated_at: now });
+  const standing = await keptStanding(ctx, row.kept);
+  const kept = withKept(standing, item);
+  // An entry the cap pushes out is still no confirmed word: its comment is remembered, so no message tells it.
+  const cut = [...standing, item].filter((k) => k.comment_id && !kept.includes(k)).map((k) => k.comment_id!);
+  await ctx.db.patch(row._id, { kept, ...(cut.length ? { kept_cut: [...(row.kept_cut ?? []), ...cut].slice(-MAX_KEPT_CUT) } : {}), updated_at: now });
 }
 
 /** Which kept things a press sends: one comment, the changes no comment carries, or everything (the CLI's `tell`). */
@@ -195,10 +202,12 @@ export async function tellKept(ctx: Ctx, row: Row, now: number, pick?: KeptPick)
   const rest = standing.filter((k) => !chosen(k));
   let waits: Wait[] = row.waits ?? [];
   let cut = 0;
+  // The press is stamped by our own clock and never at or before a message that is out: no message heard or unread can count it as told.
+  const at = Math.max(now, (row.sent_at ?? 0) + 1);
   for (const k of kept) {
     const wait: Wait = k.comment_id
-      ? { reason: "comment", at: k.at, detail: k.who, comment_id: k.comment_id }
-      : { reason: k.reason ?? "edited", at: Math.max(now, (row.sent_at ?? 0) + 1), detail: k.detail };
+      ? { reason: "comment", at, detail: k.who, comment_id: k.comment_id, pressed: true }
+      : { reason: k.reason ?? "edited", at, detail: k.detail };
     const next = withWait(waits, wait);
     waits = next.waits;
     cut += next.cut;

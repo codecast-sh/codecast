@@ -25,6 +25,8 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
   // The press that sends what the shepherd kept (store tellTaskShepherd): one comment, the kept changes, or all. Only the person whose shepherd it is.
   tellTaskShepherd: async (ctx, _userId, [taskId, pick]: [string, { comment_id?: string; changes?: boolean }?]) =>
     ctx.runMutation!((api as any).taskShepherd.tell, { task_id: taskId, ...(pick?.comment_id ? { comment_id: pick.comment_id } : {}), ...(pick?.changes ? { changes: true } : {}) }),
+  // A refused shepherd write put back (store restoreTaskShepherd): an action only so a follower window tells its host; the server has nothing to do.
+  restoreTaskShepherd: async () => null,
   // The Read aloud switch (store setReadAloud).
   setReadAloud: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.dictation.setReadAloud, { enabled: !!enabled }),
   // Read new replies (store setReadAloudReplies).

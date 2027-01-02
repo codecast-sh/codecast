@@ -49,7 +49,8 @@ describe("the task wake message", () => {
     const text = buildTaskWakePrompt([brief({ older: 12, kept: [{ label: "mia, Linear", what: "commented" }], older_more: true })], NOW);
     expect(text).toContain("12+ older ones");
     expect(text).toContain("mia, Linear commented");
-    expect(text).toContain("Kept for this briefing");
+    expect(text).toContain("Kept, not sent");
+    expect(text).toContain("the person decides");
   });
 
   test("the standing prompt lists what is shepherded", () => {

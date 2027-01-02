@@ -34,7 +34,7 @@ export type TaskBrief = {
   older_more?: boolean;
   /** Current description, when a wait says it changed. */
   description?: string;
-  /** What was kept for this briefing because it was no reason to wake the session: who, where, what they did. */
+  /** What is kept and was not sent, because it was no reason to wake the session: who, where, what they did. Never its words. */
   kept?: Array<{ label: string; what: string }>;
 };
 
@@ -70,7 +70,7 @@ function section(b: TaskBrief, now: number): string[] {
     lines.push("", `Comments since you were last told${b.older ? ` (${b.older}${b.older_more ? "+" : ""} older ones are not shown, they are on the task, \`cast task show ${inlineForeignText(b.short_id)}\`)` : ""}:`);
     for (const c of b.comments) lines.push(fence(`${c.where} comment by @${inlineForeignText(c.author)} (${inlineForeignText(c.standing)}, ${ago(c.at, now)})`, `on ${b.short_id}`, c.text, COMMENT_CHARS));
   }
-  if (b.kept?.length) lines.push("", `Kept for this briefing, not a reason to wake you: ${b.kept.map((k) => `${inlineForeignText(k.label)} ${k.what}`).join("; ")}.`);
+  if (b.kept?.length) lines.push("", `Kept, not sent: ${b.kept.map((k) => `${inlineForeignText(k.label)} ${k.what}`).join("; ")}. Their words are not in this message and they did not wake you: the person decides whether you hear them. Ask them, or read the task.`);
   return lines;
 }
 

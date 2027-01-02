@@ -68,7 +68,8 @@ export async function gatherBrief(ctx: Ctx, row: Row, task: Doc<"tasks">, now: n
   for (const w of ownWaits) {
     if (!w.comment_id || waited.has(String(w.comment_id))) continue;
     const c: Doc<"task_comments"> | null = await ctx.db.get(w.comment_id);
-    if (!c || c._creationTime <= since) continue;
+    // A comment the person pressed is told whichever side of the watermark it reached us on.
+    if (!c || (!w.pressed && c._creationTime <= since)) continue;
     if (c._creationTime > now) { later.push(w); continue; }
     waited.set(String(c._id), c);
   }
@@ -79,7 +80,10 @@ export async function gatherBrief(ctx: Ctx, row: Row, task: Doc<"tasks">, now: n
     .order("desc")
     .take(READ_CAP + 1);
   const capped = recent.length > READ_CAP;
-  const others = recent.slice(0, READ_CAP).filter((c) => !waited.has(String(c._id)) && !isOwnWords(c, row, owner));
+  // A kept comment's words go only when the person sends it, whatever started this message. Its entry may be gone for room (kept_cut).
+  const standing = await keptStanding(ctx, row.kept);
+  const held = new Set([...standing, ...(row.kept_cut ?? []).map((id) => ({ comment_id: id }))].flatMap((k) => (k.comment_id ? [String(k.comment_id)] : [])));
+  const others = recent.slice(0, READ_CAP).filter((c) => !waited.has(String(c._id)) && !held.has(String(c._id)) && !isOwnWords(c, row, owner));
   const waitComments = [...waited.values()].filter((c) => !isOwnWords(c, row, owner)).sort((a, b) => a._creationTime - b._creationTime);
 
   const shownWaited = waitComments.slice(-MAX_BRIEF_COMMENTS);
@@ -91,7 +95,6 @@ export async function gatherBrief(ctx: Ctx, row: Row, task: Doc<"tasks">, now: n
   const told = new Set(waitComments.map((c) => String(c._id)));
   const waits = ownWaits.filter((w) => (w.reason !== "comment" || (w.comment_id && told.has(String(w.comment_id)))) && !later.includes(w));
   const edited = waits.some((w) => w.reason === "edited" && /description/.test(w.detail ?? ""));
-  const standing = await keptStanding(ctx, row.kept);
   const kept = standing.map((k) => ({ label: keptLabel(k), what: KEPT_WHAT[k.comment_id ? "comment" : k.reason ?? "edited"] ?? "did something" }));
   const sent = row.sent_at;
   const fresh = sent == null

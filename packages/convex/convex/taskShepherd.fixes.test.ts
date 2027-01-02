@@ -104,16 +104,16 @@ describe("B: what is kept, and the press that lets it through", () => {
     expect(await prompt(w)).toMatch(/<untrusted-[0-9a-f]+ source="Kaneo comment by @Mia[^>]*>\nuse queue B/);
   });
 
-  test("a kept change goes out with the next message whatever starts it, and is told once", async () => {
+  test("a kept change is named in the next message whatever starts it, never sent, and is still kept once that message was read", async () => {
     const w = await shepherded();
     await note(w, { tracker: { provider: "linear", name: "Mia" }, changes: [{ reason: "edited", detail: "title" }] });
     expect((await shepherdRow(w)).waits ?? []).toEqual([]);
     await hear(w, "something that wakes it");
     await fire(w);
-    expect(await prompt(w)).toContain("Kept for this briefing, not a reason to wake you: Mia, Linear edited it");
+    expect(await prompt(w)).toContain("Kept, not sent: Mia, Linear edited it");
     await claim(w);
     await changed(w, "ended");
-    expect((await shepherdRow(w)).kept).toBeUndefined();
+    expect((await shepherdRow(w)).kept).toMatchObject([{ reason: "edited", where: "linear" }]);
   });
 
   test("a kept change the person sends becomes a wait of its own reason", async () => {

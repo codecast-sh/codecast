@@ -70,9 +70,20 @@ describe("one press, one thing", () => {
     expect((await shepherdRow(w)).chain_until).toBeTruthy();
     await fire(w);
     expect(await prompt(w)).toMatch(/<untrusted-[0-9a-f]+ source="Linear comment by @Mia[^>]*>\nuse queue B/);
-    // A message carries every comment since the last one (a comment is read from the task, told once), so the other kept
-    // comment rides in it too, and it leaves the kept list when this message is read.
-    expect(await prompt(w)).toContain("or maybe queue C");
+    // The other kept comment is named in the kept line and its words are not in the message.
+    expect(await prompt(w)).not.toContain("or maybe queue C");
+    expect(await prompt(w)).toContain("Kept, not sent: Mia, Linear commented; Mia, Linear edited it");
+  });
+
+  test("the answer says how many things the press moved, 0 when there was nothing", async () => {
+    const w = await shepherded();
+    const id = await keepComment(w, "use queue B");
+    expect(await tell(w, { comment_id: id })).toMatchObject({ told: 1, task_id: String(w.ids.task) });
+    expect(await tell(w, { comment_id: id })).toMatchObject({ told: 0 });
+    expect(await tell(w, { changes: true })).toMatchObject({ told: 0 });
+    await keepChange(w);
+    await keepComment(w, "two");
+    expect(await tell(w)).toMatchObject({ told: 2 });
   });
 
   test("the changes' press sends the changes and no comment", async () => {
@@ -152,11 +163,12 @@ describe("what is kept and nothing else wakes a session for", () => {
     expect(await prompt(w)).toContain("reopened");
   });
 
-  test("a kept comment goes out as a label with the next message that something else starts", async () => {
+  test("a kept comment is named in the next message that something else starts, and its words are not in it", async () => {
     const w = await shepherded();
     await keepComment(w, "use queue B");
     await note(w, { comment_id: await addComment(w, { author_user_id: w.ids.mate, author: "Bo", text: "a word that wakes" }) });
     await fire(w);
-    expect(await prompt(w)).toContain("Kept for this briefing, not a reason to wake you: Mia, Linear commented");
+    expect(await prompt(w)).toContain("Kept, not sent: Mia, Linear commented");
+    expect(await prompt(w)).not.toContain("use queue B");
   });
 });

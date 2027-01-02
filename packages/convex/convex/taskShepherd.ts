@@ -83,7 +83,11 @@ export async function turnOn(ctx: Ctx, userId: Id<"users">, task: Doc<"tasks">, 
     throw new Error(`${knows && holder?.name ? holder.name : "A teammate"} already shepherds ${task.short_id}: they turn it off first`);
   }
   if (row?.enabled && String(row.conversation_id) === String(conversation._id)) return row;
-  const fresh = { enabled: true, off_reason: undefined, user_id: userId, conversation_id: conversation._id, waits: undefined, waits_cut: undefined, sent_at: undefined, trigger_id: undefined, chain_until: undefined, kept: undefined, told_at: now, updated_at: now };
+  // Moving a shepherd that is on keeps what it held: the old message is settled first (what was heard is told, the rest is
+  // owed again), then its waits, what is kept and the watermark go with it. Turning on from off starts clean.
+  const moving = !!row?.enabled;
+  const carried = moving ? await settleBeforeOff(ctx, row!) : undefined;
+  const fresh = { enabled: true, off_reason: undefined, user_id: userId, conversation_id: conversation._id, waits: carried?.waits, waits_cut: carried?.waits_cut, sent_at: undefined, trigger_id: undefined, chain_until: undefined, kept: carried?.kept, kept_cut: carried?.kept_cut, wake_stamps: undefined, told_at: carried ? carried.told_at : now, updated_at: now };
   let id: Id<"task_shepherds">;
   if (row) {
     id = row._id;
@@ -97,6 +101,8 @@ export async function turnOn(ctx: Ctx, userId: Id<"users">, task: Doc<"tasks">, 
   await makePermanent(ctx, conversation._id, "task");
   const trigger = await ensureTrigger(ctx, conversation, [{ short_id: task.short_id ?? "", title: task.title ?? "" }]);
   await ctx.db.patch(id, { trigger_id: trigger?._id });
+  const moved = (await ctx.db.get(id)) as Row;
+  if (carried?.waits?.length) await startChain(ctx, moved, await rowsOfSession(ctx, conversation._id), now);
   return (await ctx.db.get(id)) as Row;
 }
 
@@ -213,16 +219,20 @@ export async function tellShepherd(ctx: Ctx, userId: Id<"users">, task: Doc<"tas
   return await tellKept(ctx, row, Date.now(), pick);
 }
 
-/** The web's "Tell the session" on a kept comment (`comment_id`), "Send kept changes" (`changes`), or everything when neither is given. */
+/**
+ * The web's "Tell the session" on a kept comment (`comment_id`), "Send kept changes" (`changes`), or everything when neither
+ * is given. `told` says how many things it moved: 0 means there was nothing (already sent, or deleted), so the window that
+ * painted the press puts its row back.
+ */
 export const tell = mutation({
   args: { task_id: v.string(), comment_id: v.optional(v.id("task_comments")), changes: v.optional(v.boolean()) },
-  handler: async (ctx, args): Promise<LinePayload | null> => {
+  handler: async (ctx, args): Promise<(LinePayload & { told: number }) | null> => {
     const userId = await requireCaller(ctx);
     const task = await taskByAnyRef(ctx, args.task_id);
     if (!task || !(await canAccessTask(ctx, userId, task))) throw new Error("Task not found");
-    await tellShepherd(ctx, userId, task, args.comment_id ? { comment_id: args.comment_id } : args.changes ? { changes: true } : undefined);
+    const told = await tellShepherd(ctx, userId, task, args.comment_id ? { comment_id: args.comment_id } : args.changes ? { changes: true } : undefined);
     const row = await rowOf(ctx, task._id);
-    return row ? await linePayload(ctx, userId, row) : null;
+    return row ? { ...(await linePayload(ctx, userId, row)), told } : null;
   },
 });
 
