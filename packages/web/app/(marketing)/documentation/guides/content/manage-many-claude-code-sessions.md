@@ -12,7 +12,7 @@ If your sessions are all Claude Code, all on one computer, and you are sitting a
 
 Claude Code's own list covers one machine, so with a laptop, a desktop and a cloud machine you would check each one. To manage them together, install Codecast and sign in on each computer. A small program there watches the session files your agents already write and sends every session to one inbox, which you open on the web, in the Mac app or on your iPhone. You keep starting sessions where you start them now: a terminal, an editor, tmux, or over SSH.
 
-The same inbox takes Codex, Cursor and OpenCode sessions, and you can answer a session that stopped to ask a question without going back to the computer it runs on.
+The same inbox takes Codex, Cursor and OpenCode sessions, and you can answer a session that stopped to ask a question without going back to the computer it runs on. To carry on with the work itself somewhere else, see [Continue a session on another computer](/documentation/continue-claude-code-session-on-another-computer).
 
 Claude Code also deletes each machine's old transcripts after 30 days unless you change a setting ([How to stop it](/documentation/stop-claude-code-deleting-sessions)).
 
