@@ -65,3 +65,20 @@ test("a workspace that deploys nothing has no strip", async () => {
   await open();
   expect($("[data-change-targets]")).toBeNull();
 });
+
+test("with no change at all, or none readable, the targets are still there to open", async () => {
+  const opens = () => $$("[data-change-target-open]").map((a) => a.getAttribute("href"));
+  const says = (words: string) => waitFor(() => document.body.textContent!.includes(words));
+  answers["deployTargets:view"] = { targets: [target("web")] };
+  for (const [changes, at, words] of [[[], "/changes", "No changes yet"], [[], "/changes?view=track", "No changes yet"], [new Error("down"), "/changes", "Changes can't be read right now"]] as const) {
+    answers["codeChanges:list"] = changes;
+    await open(at);
+    await says(words);
+    expect([at, opens()]).toEqual([at, ["/deploys?target=web"]]);
+    await close();
+  }
+  // Still being read.
+  answers["codeChanges:list"] = undefined;
+  await open();
+  expect([!!$("[data-change-cold]"), opens()]).toEqual([true, ["/deploys?target=web"]]);
+});
