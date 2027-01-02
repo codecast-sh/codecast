@@ -9,12 +9,14 @@ export const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
 
 export type FlowCommandTarget = { flow: string | null; runId: string | null; dryRun: boolean };
 
+/** Words as the shell reads them: a quoted label ("Union fix flow") is one. */
+const shellWords = (s: string) => [...s.trim().matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+
 /** The commands that name one flow: the one they ran, showed or read. */
 const NAMES_A_FLOW = new Set(["run", "show", "validate"]);
 
 export function flowCommandTarget(subcommand: string, args: string, output: string, isError: boolean): FlowCommandTarget {
-  // Words as the shell reads them: a quoted label ("Union fix flow") is one.
-  const words = [...args.trim().matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+  const words = shellWords(args);
   const text = stripAnsi(output);
   // `show <live flow>` may name it by label or id: its block's first line names the flow's slug (`● on   Union fix flow  agentwatch`).
   const liveSlug = subcommand === "show" && !isError ? (text.match(/^[●○] (?:on |off) {2}.* {2}(\S+)$/m)?.[1] ?? null) : null;
@@ -31,19 +33,29 @@ export function flowCommandTarget(subcommand: string, args: string, output: stri
 /** What a dry run may print above its plan (cli's flowCommand.ts), and the exit code an agent's shell puts first. Any other line there is another command's. */
 const ABOVE_A_PLAN = /^(?:\s|Exit code \d+$|Running .+, the workspace's default flow$|No team shares this directory: )/;
 
+/** The branch a command names, unless a shell variable holds it. */
+function branchOf(words: string[]): string | null {
+  const i = words.indexOf("--branch");
+  const branch = i >= 0 ? words[i + 1] : words.find((w) => w.startsWith("--branch="))?.slice("--branch=".length);
+  return branch && !branch.includes("$") ? branch : null;
+}
+
 /**
  * Whether the first plan in the output is the first command's. A refused dry run prints why and no plan, so when a call
- * held more dry runs than plans, the first plan is the first command's only if nothing but its own notices and the
- * call's echoed labels stand above it.
+ * held more dry runs than plans, something must show whose the first plan is: a branch only the first command names, or
+ * an output nothing was filtered from, with only the command's own notices and the call's echoed labels above the plan.
  */
-function firstPlanIsFirst(text: string, rawCommand: string): boolean {
-  const commands = castCommandsIn(rawCommand);
-  const dry = commands.filter((c) => /^cast\s+flow\s+run\s/.test(c) && /\s--dry-run(?:\s|$)/.test(c));
+function firstPlanIsFirst(text: string, plans: RegExpMatchArray[], rawCommand: string): boolean {
+  const commands = castCommandsIn(rawCommand).map(shellWords);
+  const dry = commands.filter((w) => w[1] === "flow" && w[2] === "run" && w.includes("--dry-run"));
   if (commands[0] !== dry[0]) return false;
-  const plans = [...text.matchAll(/^on .+, bound to /gm)];
-  if (!plans.length || plans.length >= dry.length) return true;
-  // With its errors thrown away, a refusal leaves no trace to read.
-  if (/(?:2|&)>\s*[^&\s]/.test(rawCommand)) return false;
+  const branch = dry.length ? branchOf(dry[0]) : null;
+  if (branch && plans.length && plans[0][1] !== `branch ${branch}`) return false;
+  if (dry.length < 2 || plans.length >= dry.length) return true;
+  if (!plans.length) return false;
+  if (branch && dry.slice(1).every((w) => branchOf(w) && branchOf(w) !== branch)) return true;
+  // Behind a pipe, or with its errors sent elsewhere, a refusal may leave no trace to read.
+  if (/(?:^|[^|])\|(?:[^|]|$)|(?:2|&)>\s*[^&\s]/.test(rawCommand)) return false;
   // The line just above `on …` is the plan's own first line.
   return text.slice(0, plans[0].index).split("\n").slice(0, -2).every((l) => !l.trim() || ABOVE_A_PLAN.test(l) || rawCommand.includes(l.trim()));
 }
@@ -57,7 +69,9 @@ function firstPlanIsFirst(text: string, rawCommand: string): boolean {
 export function dryRunLine(output: string, rawCommand: string): string | null {
   const text = stripAnsi(output);
   const end = text.match(/^Nothing started \(--dry-run\)\.?$/m);
-  const first = !firstPlanIsFirst(text, rawCommand) ? "" : end ? text.slice(0, end.index) : text;
+  const plans = [...text.matchAll(/^on (.+), bound to /gm)];
+  // The first plan ends where it says so, or where the next one begins when a filter took its last line.
+  const first = firstPlanIsFirst(text, plans, rawCommand) ? text.slice(0, Math.min(end?.index ?? text.length, plans[1]?.index ?? text.length)) : "";
   const on = first.match(/^on (.+), bound to /m)?.[1];
   const where = first.match(/^runs on (?:(this machine)$|(.+) \([^()]*\), in its checkout)/m);
   return [on, where?.[1] ?? where?.[2], end ? "nothing started" : null].filter(Boolean).join(" · ") || null;

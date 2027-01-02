@@ -179,6 +179,16 @@ describe("the fence and the command", () => {
     expect(dryRunLine(`== 1\n${refusal}== 2\n${plan}`, `echo '== 1'; ${a} 2>&1; echo '== 2'; ${b} 2>&1`)).toBe("nothing started");
     // Its errors thrown away, the refusal leaves no trace.
     expect(dryRunLine(plan, `${a} 2>/dev/null; ${b}`)).toBe("nothing started");
+    // Or filtered away, whether the first names a branch or not.
+    expect(dryRunLine(plan, `${a} 2>&1 | grep '^on '; ${b}`)).toBe("nothing started");
+    expect(dryRunLine(plan, `cast flow run change --dry-run 2>&1 | grep '^on '; ${b}`)).toBe("nothing started");
+    // A quoted flag is a flag.
+    expect(dryRunLine(`${refusal}${plan}`, `${a}; cast flow run change --branch fix-b "--dry-run"`)).toBe("nothing started");
+    expect(dryRunLine(`${refusal}${plan}`, `cast flow run change --dry-run; cast flow run change --branch fix-b "--dry-run"`)).toBe("nothing started");
+    // A branch only the first command names shows the plan is its own, filtered or not.
+    expect(dryRunLine(plan, `${b} 2>&1 | tail -9; ${a} 2>/dev/null`)).toBe("branch fix-b · this machine · nothing started");
+    // A first plan cut short never takes the next one's machine.
+    expect(dryRunLine(`on branch fix-a, bound to a new task\n${plan}`, `${a} | grep '^on '; ${b}`)).toBe("branch fix-a · nothing started");
     // A `cast flow edit` ahead of it prints no plan either.
     expect(dryRunLine(`✗ no station\n${plan}`, `cast flow edit change add lint --dry-run; ${b}`)).toBe("nothing started");
     // The later one refused instead: the plan is the first's, under the notices a start prints itself.
