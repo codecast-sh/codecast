@@ -23,18 +23,15 @@ import {
   isWindowUnmeasured,
   labeledUsageWindows,
   livePercent,
-  needsAccount,
-  poolRunway,
   type AccountPlacement,
   type CcUsage,
-  type ProviderPool,
   type RecoveryMode,
-  type Runway,
 } from "@codecast/shared/contracts";
 import { Command } from "commander";
 import { accountTokenInfo, activeAccountSummary, launchProfileName, listProfiles, readActiveCredential, readUsageCache } from "./ccAccounts.js";
 import { poolShown } from "./poolDisplay.js";
 import type { UsageRetryState } from "./usageRetry.js";
+import type { RowRunway } from "./runwayRows.js";
 
 export interface UsageProfile extends AccountPlacement {
   name: string;
@@ -210,42 +207,6 @@ export async function loadUsageProfiles(): Promise<UsageProfile[]> {
   return withServerPoolMeters(profiles, meters);
 }
 
-/** The person's accounts per provider with their pace, from the server (usageHistory.pool): what the web's runway reads. */
-export async function loadProviderPools(): Promise<ProviderPool[]> {
-  try {
-    const { convexClient } = await import("./remote/convexClient.js");
-    const b = await convexClient({ timeoutMs: 10_000 });
-    return (await b.client.query("usageHistory:pool", { api_token: b.token })) ?? [];
-  } catch {
-    // The rows stand without it: an older server, or none reachable.
-    return [];
-  }
-}
-
-/** Each saved account's row with its provider's runway. */
-export function withRunways(rows: AccountUsageRow[], pools: readonly ProviderPool[], now: number): AccountUsageRow[] {
-  const runways = new Map(pools.map((p) => {
-    const { line: _line, ...runway } = poolRunway(p, now);
-    return [p.provider as string, runway];
-  }));
-  return rows.map((r) => (!r.source && runways.has(r.provider) ? { ...r, pool_runway: runways.get(r.provider)! } : r));
-}
-
-/** The runway in one line. With nothing to do about it, only how long the room lasts. */
-export function describeRunway(r: Omit<Runway, "line">, provider: string, now: number): string {
-  const room = `${r.with_room} of ${r.accounts} account${r.accounts === 1 ? "" : "s"} with room${r.unread ? ` (${r.unread} with no reading)` : ""}`;
-  const back = r.room_at ? `the next reset that helps is in ${formatCountdown(r.room_at - now)}` : "no known reset helps";
-  const add = needsAccount(r) ? `. Add an account: ${provider === "codex" ? "cast accounts codex add" : "Settings > Claude Accounts"}` : "";
-  switch (r.state) {
-    case "none": return "no account here may carry sessions";
-    case "empty": return `no account has room; ${back}${add}`;
-    case "unknown": return `no account is known to have room, and ${r.unread} of ${r.accounts} ${r.unread === 1 ? "has" : "have"} no reading`;
-    case "short": return `${room}; at the last day's pace they run out in ${formatCountdown(r.dry_at! - now)}, and ${back}${add}`;
-    case "measuring": return `${room}; the pace is still being measured`;
-    case "lasts": return `${room}; at the last day's pace resets keep up for the next 7 days`;
-  }
-}
-
 export function buildUsageReport(
   profiles: UsageProfile[],
   now: number,
@@ -414,7 +375,7 @@ export interface AccountUsageRow {
   reserved_for?: string;
   /** When this provider's accounts run out together at the last day's pace, over all of the person's machines: the same on
    * every row of the provider. Absent when the server could not be asked, and on a row read through a usage source. */
-  pool_runway?: Omit<Runway, "line">;
+  pool_runway?: RowRunway;
 }
 
 /** The session / weekly / monthly slots of a reading, each as of `now`. A key is left out when the provider has no such window. */
@@ -564,7 +525,7 @@ export function renderAccountUsage(
     const width = Math.max(...group.map((r) => r.name.length)) + 1;
     out.push(...group.map((r) => accountLine(r, width, now, c)));
     const runway = group.find((r) => r.pool_runway)?.pool_runway;
-    if (runway) out.push(`${needsAccount(runway) ? c.yellow : c.dim}Runway: ${describeRunway(runway, provider, now)}${c.reset}`);
+    if (runway) out.push(`${runway.add_account ? c.yellow : c.dim}Runway: ${runway.summary}${c.reset}`);
     if (provider !== "claude" || opts.footer === false) continue;
     const targets = group.filter((r) => r.switch_target);
     // Each target says what it is: an account the daemon has not read is still a target, just not one with known headroom.

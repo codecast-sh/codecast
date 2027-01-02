@@ -4,12 +4,13 @@
 // sampled from those rows on a cron: a heartbeat stays as cheap as it was, and
 // nothing that reads `devices` live re-runs. A point is stored only when a
 // meter moved (account_meter_days). The arithmetic is shared with the web and
-// the CLI (@codecast/shared/contracts accountRunway.ts).
+// the CLI (@codecast/shared/contracts/accountRunway).
 import { v } from "convex/values";
+import { canCarrySessions, mergeReadings } from "@codecast/shared/contracts";
 import {
-  canCarrySessions, mergeReadings, meterMoved, meterPoint, poolLine, poolPace, withKnownWindows,
+  meterMoved, meterPoint, poolLine, poolPace, withKnownWindows,
   type MeterPoint, type PoolAccount, type ProviderPool,
-} from "@codecast/shared/contracts";
+} from "@codecast/shared/contracts/accountRunway";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction } from "./_generated/server";

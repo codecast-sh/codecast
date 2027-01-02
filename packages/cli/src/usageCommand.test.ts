@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { withRunways } from "./runwayRows.js";
 import {
   buildAccountUsage,
   buildUsageReport,
@@ -7,7 +8,6 @@ import {
   loadLocalUsageProfiles,
   renderUsageReport,
   USAGE_WARN_PERCENT,
-  withRunways,
   withServerPoolMeters,
 } from "./usageCommand";
 import { parseUsageResponse } from "./ccAccounts";
