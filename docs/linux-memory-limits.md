@@ -179,6 +179,8 @@ What these limits do not do:
 - The soft limit is not a ceiling. Many sessions together can still fill the
   host, and so can programs that each leave their parent and their process group,
   because they are ended one at a time.
+  Codecast pauses a branch for a moment before it ends it. If the daemon stops
+  in that moment, the branch stays paused and keeps its memory.
 - Slowed programs count as waiting, so they raise the load average.
 
 ## Diagnostics and limits of coverage
