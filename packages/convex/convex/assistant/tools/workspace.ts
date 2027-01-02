@@ -63,7 +63,7 @@ export async function publicCopy(ctx: Ctx, table: "tasks" | "docs", row: Doc<"ta
   if (table === "tasks") {
     const external = (row as Doc<"tasks">).external;
     if (external) {
-      const provider = ({ github: "GitHub", linear: "Linear", kaneo: "Kaneo" } as const)[external.provider];
+      const provider = ({ github: "GitHub", linear: "Linear", kaneo: "Kaneo", jira: "Jira" } as const)[external.provider];
       return { reason: `is linked to the ${provider} issue ${external.identifier}, so a change here would post to that issue`, changeIn: provider };
     }
   }

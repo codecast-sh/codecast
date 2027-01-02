@@ -209,7 +209,7 @@ export function IntegrationCard({
       )}
 
       {hasSources && (
-        <IssueSyncSources provider={descriptor.id as "github" | "linear" | "kaneo"} connected={!!connected} />
+        <IssueSyncSources provider={descriptor.id as "github" | "linear" | "kaneo" | "jira"} connected={!!connected} />
       )}
       {descriptor.id === "slack" && scope === "team" && !!connected && <SlackMirrorsSummary />}
     </div>

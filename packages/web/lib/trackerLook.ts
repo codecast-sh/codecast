@@ -7,7 +7,7 @@ import { CODECAST_TRACKER } from "./taskTracker";
 export const TRACKER_ORDER: readonly string[] = ISSUE_SYNC_APPS;
 
 /** Trackers only an issue link names (read from an address, never synced). */
-const LINK_TRACKER_NAME: Record<string, string> = { jira: "Jira", basecamp: "Basecamp" };
+const LINK_TRACKER_NAME: Record<string, string> = { basecamp: "Basecamp" };
 
 /** How a tracker is named. A provider the name table has not met yet is named
  *  by its id rather than hidden. */

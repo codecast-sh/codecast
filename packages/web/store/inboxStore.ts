@@ -1470,31 +1470,8 @@ export type TaskStep = {
 
 export type TaskExecutionStatus = "done" | "done_with_concerns" | "blocked" | "needs_context";
 
-export type IssueProvider = "linear" | "github" | "kaneo";
-
-// The provider twin of a task backed by a Linear or GitHub issue
-// (docs/architecture/issue-sync.md S1.1). Server authored: clients never write
-// it optimistically, so field protection never has to reconcile it.
-export type TaskExternal = {
-  provider: IssueProvider;
-  id: string;
-  /** "LIN-123" or "owner/repo#482". */
-  identifier: string;
-  url: string;
-  number?: number;
-  repo?: string;
-  team_key?: string;
-  source_id?: string;
-  remote_updated_at: number;
-  synced_at: number;
-  /** Provider assignee display when it maps to no codecast user. */
-  assignee_label?: string;
-  state_name?: string;
-  last_error?: string;
-};
-
-/** S1.2: a comment pulled from, or pushed to, the provider. */
-export type TaskCommentExternal = { provider: IssueProvider; id: string; url?: string; author?: string };
+import type { TaskExternal } from "../lib/issueProviders";
+export type { IssueProvider, TaskExternal, TaskCommentExternal } from "../lib/issueProviders";
 
 /** Every kind with an "anyone with the link" switch besides conversations. */
 export type PublicShareKind = Exclude<SharedObjectKind, "message">;
@@ -7842,7 +7819,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, AccountSignInSl
   updateProject: (id: string, fields: { title?: string; description?: string; instructions?: string; status?: string; color?: string; icon?: string; target_date?: number | null; goal?: string; success_metrics?: string[]; priority?: "p0" | "p1" | "p2" | "p3" | null; owner_role_id?: string | null; non_goals?: string[]; risks?: string[]; budget?: { tokens_per_day?: number; hands_per_day?: number } | null; project_path?: string | null; metrics?: InitiativeMetric[] }) => void;
 
   // -- Issue sync sources (docs/architecture/issue-sync.md S1.3) --
-  addIssueSyncSource: (opts: { provider: "linear" | "github" | "kaneo"; kind: "linear_project" | "linear_team" | "github_repo" | "kaneo_project"; external_id: string; external_key?: string; name: string; url?: string; project_id?: string; project_name?: string }) => Promise<any>;
+  addIssueSyncSource: (opts: { provider: "linear" | "github" | "kaneo" | "jira"; kind: "linear_project" | "linear_team" | "github_repo" | "kaneo_project" | "jira_project"; external_id: string; external_key?: string; name: string; url?: string; project_id?: string; project_name?: string }) => Promise<any>;
   updateIssueSyncSource: (id: string, fields: { status?: "active" | "paused"; delegate_label?: string; delegate_assignee?: string; auto_spawn?: boolean; push_new_tasks?: boolean }) => void;
   removeIssueSyncSource: (id: string) => void;
 

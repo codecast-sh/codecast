@@ -64,6 +64,7 @@ const INCIDENTAL_DELETES: Record<string, string> = {
   "subagentFleet.ts#releaseSubagentSlot": "subagent_slots row, the server's own count of a running worker; no client creates one",
   "lib/replayTallies.ts#applyVec": "replay tally rows",
   "lib/optOutMoments.ts#purgeReplayMoments": "the moment, judge runs and agent reviews the server made from a recording an opted-out person left (ingest.purgeRecordingMoments, scheduled by the ingest door); no client creates them by id",
+  "lib/issueRestricted.ts#sweepRestricted": "the comments and history rows a read of a Jira issue brought in, taken out when the issue gets a security level; no client creates them by id",
   "lib/decisionInbox.ts#syncDecisionInbox": "decision_inbox fan-out rows, derived from who a decision waits on",
   "lib/prSessions.ts#syncPullRequestSessions": "pull_request_sessions, derived from a PR's linked sessions",
   "lib/secretApprovals.ts#settleSecretApproval": "pending secret approval rows withdrawn with their decision",

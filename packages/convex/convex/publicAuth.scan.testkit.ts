@@ -95,13 +95,38 @@ export class AuthScan {
     return null;
   }
 
-  /** `(await import("./x")).name`: the export it reads, so a handler loaded on first use is followed too. */
-  private dynamicMember(src: Source, e: ts.PropertyAccessExpression): Node | null {
-    const from = unwrap(e.expression);
+  /** The export `name` of what `from` loads, when that is an `import("./x")`. */
+  private loaded(src: Source, from: ts.Expression, name: string): Node | null {
+    from = unwrap(from);
     if (!ts.isCallExpression(from) || from.expression.kind !== ts.SyntaxKind.ImportKeyword) return null;
     const spec = from.arguments[0];
     const file = spec && ts.isStringLiteralLike(spec) ? this.tree.resolveImport(src.path, spec.text) : null;
-    return file ? this.lookup(file, e.name.text) : null;
+    return file ? this.lookup(file, name) : null;
+  }
+
+  /** `(await import("./x")).name`: the export it reads, so a handler loaded on first use is followed too. */
+  private dynamicMember(src: Source, e: ts.PropertyAccessExpression): Node | null {
+    return this.loaded(src, e.expression, e.name.text);
+  }
+
+  /** A name a block around it took out of an import it loads: `const { a } = await import("./x")`, or one of several in `const [{ a }, { b }] = await Promise.all([import("./x"), import("./y")])`. */
+  private dynamicBinding(src: Source, id: ts.Identifier): Node | null {
+    for (let up: ts.Node | undefined = id.parent; up; up = up.parent) {
+      if (!ts.isBlock(up)) continue;
+      for (const d of up.statements.flatMap((st) => (ts.isVariableStatement(st) ? [...st.declarationList.declarations] : []))) {
+        if (!d.initializer) continue;
+        const from = unwrap(d.initializer);
+        const all = ts.isCallExpression(from) && from.expression.getText() === "Promise.all" && from.arguments[0] && ts.isArrayLiteralExpression(from.arguments[0]) ? from.arguments[0].elements : null;
+        const pairs: [ts.BindingName, ts.Expression | undefined][] = all && ts.isArrayBindingPattern(d.name)
+          ? d.name.elements.flatMap((e, i) => (ts.isBindingElement(e) ? [[e.name, all[i]] as [ts.BindingName, ts.Expression | undefined]] : []))
+          : [[d.name, from]];
+        for (const [names, file] of pairs) {
+          const hit = file && ts.isObjectBindingPattern(names) ? names.elements.find((e) => ts.isIdentifier(e.name) && e.name.text === id.text) : undefined;
+          if (hit) return this.loaded(src, file!, (hit.propertyName ?? hit.name).getText());
+        }
+      }
+    }
+    return null;
   }
 
   /** `export const { a, b } = make(...)`: what makes `a`. */
@@ -119,7 +144,7 @@ export class AuthScan {
    * `internal.a.b.fn` or `api.a.fn`: the function it names, also through a cast (`(internal as any).a.fn`) or a local
    * name for either root or one of its modules (`const internalApi = internal as any`).
    */
-  private reference(src: Source, e: ts.PropertyAccessExpression): Node | null {
+  private reference(src: Source, e: ts.PropertyAccessExpression): (Node & { /** `a.b.fn`, whatever local name it was reached by */ called: string }) | null {
     const parts: string[] = [];
     let at: ts.Expression = e;
     for (let hops = 0; hops < 12; hops++) {
@@ -135,7 +160,8 @@ export class AuthScan {
     }
     if (!ts.isIdentifier(at) || (at.text !== "internal" && at.text !== "api") || parts.length < 2) return null;
     const file = `${join(ROOT, ...parts.slice(0, -1))}.ts`;
-    return existsSync(file) ? this.lookup(file, parts.at(-1)!) : null;
+    const hit = existsSync(file) ? this.lookup(file, parts.at(-1)!) : null;
+    return hit && { ...hit, called: parts.join(".") };
   }
 
   /** The path of names from a function to where it asks, or null when it never does. */
@@ -171,7 +197,7 @@ export class AuthScan {
           if (ts.isIdentifier(n)) {
             if (ASKS.has(n.text)) { found = [...path, n.text]; return; }
             if (WRAPS.has(n.text)) return;
-            return follow(this.lookup(at.src.path, n.text), n.text);
+            return follow(this.dynamicBinding(at.src, n) ?? this.lookup(at.src.path, n.text), n.text);
           }
           ts.forEachChild(n, walk);
         };
@@ -276,9 +302,8 @@ export class AuthScan {
         if (ts.isPropertyAccessExpression(n)) {
           const ref = this.reference(at.src, n);
           if (ref) {
-            const text = n.getText().replace(/\s+/g, "");
-            if (/^\(*api\b/.test(text)) publicOnes = true;
-            else if (!this.asks(ref)) unasked.add(text.replace(/^(\(internalasany\)|\w+)\./, ""));
+            if (/^\(*api\b/.test(n.getText())) publicOnes = true;
+            else if (!this.asks(ref)) unasked.add(ref.called);
             return;
           }
           const lazy = this.dynamicMember(at.src, n);
@@ -290,7 +315,7 @@ export class AuthScan {
           // `api.tasks[verb]`: which one is not known, but it is a public one.
           if (n.text === "api") publicOnes = true;
           const local = localConst(n);
-          return add(local ? { src: at.src, node: local } : this.lookup(at.src.path, n.text));
+          return add(local ? { src: at.src, node: local } : this.dynamicBinding(at.src, n) ?? this.lookup(at.src.path, n.text));
         }
         ts.forEachChild(n, walk);
       };

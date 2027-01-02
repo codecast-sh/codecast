@@ -31,6 +31,25 @@ const api = _api as any;
 export { APP_LOOK } from "./appLook";
 export { ISSUE_PROVIDER_NAME, ISSUE_SYNC_APPS } from "./issueProviders";
 
+/** The words of the mark a restricted Jira task carries beside its title (S15), and why. */
+export const RESTRICTED_LINE = "Edits stay in Codecast";
+export const RESTRICTED_WHY = "Restricted in Jira";
+
+/** The words of the mark on a comment that was written where it could not go (S15). */
+export function commentNotSentLine(provider: keyof typeof ISSUE_PROVIDER_NAME): string {
+  return `Not sent to ${ISSUE_PROVIDER_NAME[provider]}`;
+}
+
+/** What the server stored as the reason (`not_sent_why`), in words. A comment kept before it stored one has none. */
+export function commentNotSentWhy(why: string | undefined, provider: keyof typeof ISSUE_PROVIDER_NAME): string | undefined {
+  const name = ISSUE_PROVIDER_NAME[provider];
+  if (why === "restricted") return `The issue was restricted in ${name}`;
+  if (why === "elsewhere") return `This task is filed outside the workspace of its ${name} project`;
+  if (why === "unsynced") return `This project no longer syncs with ${name}`;
+  if (why === "failed") return `${name} did not accept it`;
+  return undefined;
+}
+
 /** The hover title every surface puts on a task's provider identity: which
  *  provider, how fresh, and the sync error when there is one. */
 export function issueSyncTitle(external: TaskExternal): string {

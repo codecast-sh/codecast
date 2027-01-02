@@ -15,7 +15,7 @@ import { changeMayFollow, type CodeChange } from "./lib/codeChangeRead";
 import { prByNumber } from "./lib/gitRefs";
 import { noteOnRun } from "./lib/runNotes";
 import { settleTask, settleTaskOfChange } from "./lib/taskChanges";
-import { schedulePushComment } from "./tasks";
+import { schedulePushComment } from "./lib/issueRestricted";
 import { cancelRunByPerson } from "./workflow_runs";
 
 const DAY = 86_400_000;

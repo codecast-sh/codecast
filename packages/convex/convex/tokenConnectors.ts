@@ -43,6 +43,8 @@ import { parseEndpointInput, parseStoredEndpoint, serializeEndpoint, type Connec
 import { outboundUrlRefusal, type OutboundGuardOptions } from "./lib/outboundUrlGuard";
 import { ISSUE_ADAPTERS } from "./lib/issueProviders";
 import { validateKaneoKey } from "./lib/issueProviders/kaneoApi";
+import { validateJira } from "./lib/issueProviders/jiraApi";
+import { siteKey } from "./lib/issueProviders/jiraMapping";
 
 export type { FetchLike };
 
@@ -105,7 +107,7 @@ export function signedAppAccount(baseUrl: string): { label: string; account_id: 
  * The provider table
  * ========================================================================== */
 
-export type TokenConnectorId = "sentry" | "posthog" | "app" | "kaneo";
+export type TokenConnectorId = "sentry" | "posthog" | "app" | "kaneo" | "jira";
 
 export type TokenConfig = Record<string, string>;
 
@@ -178,7 +180,19 @@ const kaneo: TokenProvider = {
   account: () => null,
 };
 
-export const TOKEN_PROVIDERS: Record<TokenConnectorId, TokenProvider> = { sentry, posthog, app, kaneo };
+// Jira Cloud: the site is the connection's endpoint (S11), the one config field is the account email that
+// goes beside the API token, and the one live call is made through the endpoint (validateJira).
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const jira: TokenProvider = {
+  id: "jira",
+  urlKeys: [],
+  check: (c) => (EMAIL.test(c.email) ? null : `"${c.email}" is not an email address`),
+  validateUrl: () => "",
+  what: "site",
+  account: () => null,
+};
+
+export const TOKEN_PROVIDERS: Record<TokenConnectorId, TokenProvider> = { sentry, posthog, app, kaneo, jira };
 
 export function isTokenConnectorId(value: unknown): value is TokenConnectorId {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(TOKEN_PROVIDERS, value);
@@ -419,7 +433,9 @@ async function connect(ctx: ActionCtx, args: ConnectArgs): Promise<{ ok: boolean
     if (!endpoint.ok) return endpoint;
     const account = args.provider === "kaneo"
       ? await validateKaneoKey({ token: token.token, endpoint: endpoint.endpoint })
-      : await validateToken(args.provider, token.token, parsed.config);
+      : args.provider === "jira"
+        ? await validateJira({ token: token.token, user: parsed.config.email, endpoint: endpoint.endpoint })
+        : await validateToken(args.provider, token.token, parsed.config);
     if (!account.ok) return account;
 
     const stored = await ctx.runMutation(internal.tokenConnectors.storeTokenConnection, {
@@ -429,7 +445,9 @@ async function connect(ctx: ActionCtx, args: ConnectArgs): Promise<{ ok: boolean
       access_token_enc: await encryptConnectionSecret(ctx, token.token, connectionPlace(provider, holder, "access_token_enc")),
       endpoint_enc: endpoint.enc,
       endpoint_has: endpoint.has,
-      config: parsed.config,
+      // A Jira connection's site in the clear, set here and never by the client (parseTokenConfig refuses a key the form does not list):
+      // adding a project checks it in a mutation, where the endpoint cannot be opened (lib/issueSyncAccess jiraConnectionReaches).
+      config: args.provider === "jira" ? { ...parsed.config, site: siteKey(endpoint.endpoint?.base_url) } : parsed.config,
       account_label: account.label,
       account_id: account.account_id,
     });
@@ -672,8 +690,8 @@ export async function tokenFor(
 ): Promise<{ ok: true; token: string; config: TokenConfig } | { ok: false; error: string }> {
   const name = APP_DESCRIPTORS[provider].name;
   if (!connectionId) {
-    // Kaneo needs a base URL (and maybe headers) the CLI has no flags for, so it connects in Settings only.
-    if (provider === "kaneo") return { ok: false, error: `No ${name} connection in this source's workspace: connect it in Settings, Integrations` };
+    // Kaneo and Jira need a base URL (and maybe headers) the CLI has no flags for, so they connect in Settings only.
+    if (provider === "kaneo" || provider === "jira") return { ok: false, error: `No ${name} connection in this source's workspace: connect it in Settings, Integrations` };
     return { ok: false, error: `No ${name} connection in this source's workspace: connect it with \`cast integrations connect ${provider} --team <name>\` (or \`--personal\` for a personal source)` };
   }
   const cred = await readTokenCredential(ctx, connectionId);

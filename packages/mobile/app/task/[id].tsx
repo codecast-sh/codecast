@@ -22,7 +22,6 @@ import { useRepoObject } from "@codecast/web/hooks/useRepoObject";
 import { useFeedLoading } from "@/hooks/useSyncWorkspaceData";
 import { MarkdownContent } from "@/components/MarkdownRenderer";
 import { CollapsibleBody } from "@/components/CollapsibleBody";
-import { formatRelativeTime } from "@/components/SessionItem";
 import { taskGraphView, type BlockerRow, type PrKey } from "@/lib/taskGraphRows";
 import { showActionSheet } from "@/lib/popups";
 import { useDictation } from "@/lib/dictation";
@@ -34,6 +33,7 @@ import {
 } from "@/components/TaskItem";
 import { PriorityMark, TaskStatusMark } from "@/components/marks";
 import { TaskTitleLines } from "@/components/tasks/TaskTitleLines";
+import { CommentStamp } from "@/components/tasks/CommentStamp";
 
 type TaskStatus = keyof typeof STATUS_CONFIG;
 type TaskPriority = keyof typeof PRIORITY_CONFIG;
@@ -400,9 +400,7 @@ export default function TaskDetailScreen() {
                       <RNText style={styles.commentTypeText}>{c.comment_type}</RNText>
                     </RNView>
                   )}
-                  {typeof c.created_at === "number" && (
-                    <RNText style={styles.commentTime}>{formatRelativeTime(c.created_at)}</RNText>
-                  )}
+                  <CommentStamp at={c.created_at} external={c.external} style={styles.commentTime} />
                 </RNView>
                 <MarkdownContent text={c.text} baseStyle={styles.commentBody} />
               </RNView>

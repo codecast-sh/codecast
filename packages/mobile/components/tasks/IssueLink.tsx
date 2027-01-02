@@ -68,6 +68,6 @@ export function IssueLink({ provider, label, words, url, variant = 'inline' }: {
 
 const styles = StyleSheet.create({
   pill: { fontFamily: 'JetBrainsMono-Regular', fontSize: 11, fontWeight: '600', paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, overflow: 'hidden' },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44, marginBottom: Spacing.xs, alignSelf: 'flex-start' },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44, marginBottom: Spacing.xs, alignSelf: 'flex-start', flexShrink: 1 },
   rowLabel: { fontFamily: 'JetBrainsMono-Regular', fontSize: 13, fontWeight: '600' },
 });

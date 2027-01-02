@@ -35,7 +35,7 @@
 // `scopes` names which of the two a connector can bind to; Gmail is personal
 // by nature (mail belongs to a person), the rest take either.
 
-export const APP_IDS = ["slack", "github", "gmail", "linear", "notion", "sentry", "posthog", "app", "kaneo"] as const;
+export const APP_IDS = ["slack", "github", "gmail", "linear", "notion", "sentry", "posthog", "app", "kaneo", "jira"] as const;
 
 export type AppId = (typeof APP_IDS)[number];
 
@@ -48,7 +48,7 @@ export type AppConnectKind = "oauth-popup" | "github-app-install" | "token-paste
  * connection card, the CLI disconnect and the web revoke all find these rows
  * the same way instead of each naming providers.
  */
-export const APP_INSTALLATION_APPS: readonly AppId[] = ["linear", "notion", "sentry", "posthog", "app", "kaneo"];
+export const APP_INSTALLATION_APPS: readonly AppId[] = ["linear", "notion", "sentry", "posthog", "app", "kaneo", "jira"];
 
 export function isAppInstallationApp(id: AppId): boolean {
   return APP_INSTALLATION_APPS.includes(id);
@@ -112,15 +112,22 @@ export interface AppDescriptor {
     scopes: readonly string[];
     /** The key carries no scopes: it acts as the person who made it. `scopes` is then empty. */
     unscoped?: boolean;
+    /** The link sits at the token field, beside its name, in place of a row of its own above it. */
+    inline?: boolean;
   };
+  /** An example of the token, shown in the empty field. */
+  tokenPlaceholder?: string;
   /**
    * token-paste only: the service runs at an address the person types (a
    * self-hosted tracker), so the form asks for a base URL and optional request
    * headers beside the token. Both are stored encrypted and never shown again
    * (docs/architecture/issue-sync.md S11). `{base_url}` in `tokenHelp.createUrl`
-   * is what was typed.
+   * is what was typed. `label` names the address field (default "Base URL"),
+   * `headers: false` is for a service with one known address and no gateway in
+   * front of it: the form then offers no headers. `first` puts the address above
+   * the settings.
    */
-  endpoint?: { placeholder: string; required: boolean };
+  endpoint?: { placeholder: string; required: boolean; label?: string; headers?: false; first?: true };
   /**
    * token-paste only: the connection works without a token. An app connector
    * is called with codecast's signature on every request (codecastSignature.ts),
@@ -249,6 +256,25 @@ export const APP_DESCRIPTORS: Record<AppId, AppDescriptor> = {
     tokenHelp: { createUrl: "{base_url}/dashboard/settings/account/developer", scopes: [], unscoped: true },
     tokenConfig: [],
     endpoint: { placeholder: "https://kaneo.example.com", required: true },
+  },
+  jira: {
+    id: "jira",
+    name: "Jira",
+    tagline: "Keep a Jira Cloud project in step with the code agents ship.",
+    bullets: [
+      "Import a Jira project as a codecast project, its issues as tasks",
+      "Write a task's summary, description, status, assignee, labels and comments back",
+      "Move an issue only along the transitions its workflow allows",
+    ],
+    connectKind: "token-paste",
+    scopes: ["team", "personal"],
+    tokenLabel: "API token",
+    tokenHelp: { createUrl: "https://id.atlassian.com/manage-profile/security/api-tokens", scopes: [], unscoped: true, inline: true },
+    tokenPlaceholder: "ATATT3x...",
+    tokenConfig: [
+      { key: "email", label: "Account email", flag: "email", placeholder: "you@company.com" },
+    ],
+    endpoint: { placeholder: "https://your-site.atlassian.net", required: true, label: "Site address", headers: false, first: true },
   },
   app: {
     id: "app",

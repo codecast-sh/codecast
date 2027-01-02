@@ -1,11 +1,12 @@
 import type { CSSProperties, ReactNode } from "react";
 import { tActive } from "@codecast/shared/i18n";
-import { TRACKER_LOOK } from "../../lib/appLook";
-import { issueSyncTitle } from "../../lib/integrations";
+import { APP_LOOK, TRACKER_LOOK } from "../../lib/appLook";
+import { ISSUE_PROVIDER_NAME, RESTRICTED_LINE, RESTRICTED_WHY, commentNotSentLine, commentNotSentWhy, issueSyncTitle } from "../../lib/integrations";
 import { COPY_REF_ATTR } from "../../lib/copyRefs";
 import { trackerName } from "../../lib/trackerLook";
-import type { TaskExternal } from "../../store/inboxStore";
-import { Plug } from "lucide-react";
+import type { TaskCommentExternal, TaskExternal } from "../../store/inboxStore";
+import { CloudOff, Lock, Plug } from "lucide-react";
+import { QuietMark } from "./QuietMark";
 import { modernPill } from "../ui/modernLook";
 
 // An issue in its tracker, drawn as one link wherever an issue appears: the
@@ -137,4 +138,34 @@ export function IssueLink({
 /** A synced task's issue: its identifier, the provider and sync state in the hover title. */
 export function TaskIssueLink({ external, ...rest }: { external: TaskExternal; size?: "xs" | "sm"; className?: string; icon?: boolean }) {
   return <IssueLink provider={external.provider} label={external.identifier} url={external.url} title={issueSyncTitle(external)} syncError={!!external.last_error} {...rest} />;
+}
+
+/** The mark of a task whose Jira issue sits under a security level: what a person writes here stays here (S15). Nothing when not restricted. */
+export function RestrictedFact({ external, className = "" }: { external: TaskExternal; className?: string }) {
+  return external.restricted ? <QuietMark icon={Lock} words={RESTRICTED_LINE} why={RESTRICTED_WHY} className={className} /> : null;
+}
+
+/** "from Linear" / "from GitHub": the comment was pulled from, or pushed to,
+ *  the provider (issue-sync S1.2). Links to the provider comment when it has
+ *  a url of its own. */
+export function CommentProvenance({ external }: { external: TaskCommentExternal }) {
+  if (external.not_sent) return <QuietMark icon={CloudOff} words={commentNotSentLine(external.provider)} why={commentNotSentWhy(external.not_sent_why, external.provider)} />;
+  const look = APP_LOOK[external.provider];
+  const Icon = look.icon;
+  const label = `from ${ISSUE_PROVIDER_NAME[external.provider]}`;
+  const inner = (
+    <>
+      <Icon className="w-2.5 h-2.5 flex-shrink-0" style={{ color: look.accent }} />
+      {label}
+    </>
+  );
+  const cls = "inline-flex items-center gap-1 text-meta text-sol-text-dim flex-shrink-0";
+  const title = external.author ? `${label}, by ${external.author}` : label;
+  return external.url ? (
+    <a href={external.url} target="_blank" rel="noopener noreferrer" className={`${cls} hover:text-sol-text`} title={title} onClick={(e) => e.stopPropagation()}>
+      {inner}
+    </a>
+  ) : (
+    <span className={cls} title={title}>{inner}</span>
+  );
 }
