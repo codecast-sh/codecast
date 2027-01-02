@@ -10,6 +10,9 @@ crons.interval("prepare decision page references", { minutes: 5 }, internal.page
 // Temporary sessions: expire the idle ones, delete those a day past expiry (sessionDelete.sweepTemporary).
 crons.interval("temporary session sweep", { minutes: 5 }, internal.sessionDelete.sweepTemporary, {});
 
+// Sessions an earlier rule left stopped on machines kept for their records. Finds nothing once it has run; remove it then.
+crons.interval("repair machines kept for records", { minutes: 30 }, internal.deviceReservation.repairKeptMachines, {});
+
 crons.interval("recover pending sync delivery", { minutes: 1 }, (internal as any).syncOutbox.recover, {});
 
 // Read Expo push receipts, where a revoked APNs key shows (pushReceipts.ts).

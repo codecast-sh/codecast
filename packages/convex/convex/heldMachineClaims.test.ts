@@ -15,8 +15,8 @@ import { allModules } from "./testModules.testkit";
 
 setDefaultTimeout(30_000);
 
-// A machine kept for its records, or switched off on purpose, keeps its
-// sessions. Besides a move by a person (devices.heldMoves.test.ts), a daemon
+// A machine switched off on purpose keeps its sessions, and one kept for its
+// records lets them go as any machine does. Besides a move by a person (devices.heldMoves.test.ts), a daemon
 // can take one: by claiming it, by registering a process for it, or by being
 // the machine a start is routed to. None of these may, whether the held
 // machine is up or not, and what a person wrote to the session stays queued.
@@ -59,7 +59,7 @@ async function setup(reserved_for: string | undefined, up: boolean) {
   };
 }
 
-for (const [reserved_for, why] of [["records, until lifted", "Kept is kept for its records"], ["off: account blocked", "Kept is switched off on purpose"]] as const) {
+for (const [reserved_for, why] of [["off: account blocked", "Kept is switched off on purpose"]] as const) {
   for (const up of [true, false]) {
     describe(`a session on a machine reserved as "${reserved_for}", ${up ? "online" : "offline"}`, () => {
       test("setConversationOwner refuses to give it to another machine, or to none", async () => {
@@ -108,7 +108,7 @@ for (const [reserved_for, why] of [["records, until lifted", "Kept is kept for i
 }
 
 test("with any other reservation, or none, an offline machine's session is taken over as before", async () => {
-  for (const other of ["Union CI", undefined]) {
+  for (const other of ["Union CI", "records, until lifted", undefined]) {
     for (const take of ["claimForStart", "claimStarted", "register", "start"] as const) {
       const s = await setup(other, false);
       await s[take]();
@@ -181,7 +181,7 @@ for (const [reserved_for, why] of [["records, until lifted", "Kept is kept for i
       expect(await s.after()).toEqual(before);
     });
 
-    test("nor off it, also while its cloud placement is pending", async () => {
+    if (reserved_for.startsWith("off")) test("nor off it, also while its cloud placement is pending", async () => {
       for (const more of [{}, { cloud_placement: "pending" as const, cloud_placement_token: "t" }]) {
         const s = await setupElsewhere(reserved_for, { owner_device_id: "kept", ...more });
         const before = await s.after();
@@ -245,6 +245,9 @@ test("a copy between two machines is refused when either end, or the machine the
       // A session this account has no conversation for.
       await on("laptop", ["laptop"], ["kept"], "unsynced"),
     ];
+    // Kept for its records, its sessions may be copied off it: only what writes there is refused.
+    const copies = reserved_for?.startsWith("records") ? [refused.splice(4, 1), refused.splice(3, 1), refused.splice(1, 1)].flat() : [];
+    expect(copies.filter((r) => r !== null)).toEqual([]);
     for (const r of refused) name ? expect(r).toContain(name) : expect(r).toBeNull();
     expect(await on("laptop", ["laptop"], ["home"])).toBeNull();
     expect(await on(undefined, ["laptop"], ["unknown"])).toBeNull();
@@ -256,6 +259,7 @@ test("a copy between two machines is refused when either end, or the machine the
 // The runner waits up to ten minutes for a turn to end between taking a move and stopping the agent.
 test("a hold set after a move began stops it before the agent is stopped and before a copy, in both directions", async () => {
   for (const [from, to] of [["laptop", "kept"], ["kept", "laptop"]] as const) for (const reserved_for of ["records, until lifted", "off: account blocked"]) {
+    if (from === "kept" && reserved_for.startsWith("records")) continue;
     const s = await setupElsewhere(undefined, { owner_device_id: from });
     const migration_id = await s.t.run(async (ctx) => {
       const { rows } = await performCreateBatch(ctx, s.user, { conversation_ids: [s.conv], to_device_id: to });
@@ -332,7 +336,9 @@ test("a resume in a terminal is told beforehand when the session has to stay whe
       const s = await setupElsewhere(reserved_for, { owner_device_id });
       return s.t.query(api.moveRefusals.resumeRefusal, { api_token: TOKEN, conversation_id: s.conv, device_id });
     };
-    for (const refused of [await on("laptop", "kept"), await on("kept", "laptop"), await on(undefined, "kept")]) {
+    const leaving = await on("kept", "laptop");
+    reserved_for?.startsWith("off") ? expect(leaving).toContain("Kept is ") : expect(leaving).toBeNull();
+    for (const refused of [await on("laptop", "kept"), await on(undefined, "kept")]) {
       reserved_for ? expect(refused).toContain("Kept is ") : expect(refused).toBeNull();
     }
     expect(await on("kept", "kept")).toBeNull();
@@ -360,12 +366,15 @@ test("a person given a session another account runs is told the same, for either
     };
     const mine = { device_id: "theirs" };
     const [leaving, unread, arriving] = [await on("kept", true, mine), await on("kept", false, mine), await on("home", true, { ...mine, reserved_for })];
-    if (reserved_for) {
+    if (reserved_for?.startsWith("records")) {
+      expect([leaving, unread]).toEqual([null, null]);
+      expect(arriving).toContain("Theirs is ");
+    } else if (reserved_for) {
       expect(leaving).toContain("Kept is ");
       expect(unread).toContain("this machine is ");
       // What its person wrote on it is not for someone who may not read the session.
       expect(unread).not.toContain("account blocked");
-      if (reserved_for.startsWith("off")) expect(leaving).toContain('(reserved as "off: account blocked")');
+      expect(leaving).toContain('(reserved as "off: account blocked")');
       expect(arriving).toContain("Theirs is ");
     } else expect([leaving, unread, arriving]).toEqual([null, null, null]);
     expect(await on("home", true, mine)).toBeNull();
@@ -395,7 +404,9 @@ test("a cloud start is refused for the machine the session is on now, by its con
       return s.t.query(api.moveRefusals.placementRefusal, { api_token: TOKEN, conversation_id: s.conv, device_ids, from_device_id });
     };
     // An id its host has left (the session's own machine) does not hide the held one beside it.
-    for (const refused of [await ask("kept", ["home"]), await ask("laptop", ["kept"]), await ask("home", ["home", "kept"])]) {
+    const leaving = await ask("kept", ["home"]);
+    reserved_for?.startsWith("off") ? expect(leaving).toContain("Kept is ") : expect(leaving).toBeNull();
+    for (const refused of [await ask("laptop", ["kept"]), await ask("home", ["home", "kept"])]) {
       reserved_for ? expect(refused).toContain("Kept is ") : expect(refused).toBeNull();
     }
     expect(await ask("laptop", ["home"])).toBeNull();
@@ -427,7 +438,7 @@ test("a hold on one device id of a cloud machine holds it under its other id, in
       const flip = () => s.t.mutation(api.devices.moveSessionToDevice, { ...me, owner_device_id: to, project_path: ROOT, resume: false });
       const claim = () => s.t.mutation(api.devices.claimConversation, { ...me, device_id: to });
       const copy = () => s.t.query(api.moveRefusals.copyRefusal, { api_token: TOKEN, session_id: "s1", from_device_ids: [from], to_device_ids: [to] });
-      if (!reserved_for) {
+      if (!reserved_for || (from === "again" && reserved_for.startsWith("records"))) {
         expect((await plan()).rows).toHaveLength(1);
         expect(await copy()).toBeNull();
         await flip();
@@ -488,7 +499,7 @@ test("a session no machine owns is sent by the freshest laptop that is not held"
     devices: [{ device_id: "laptop", last_seen: now, label: "Laptop", reserved_for }, ...others, box],
   });
   expect(plan(undefined, [free]).rows[0]!.executor_device_id).toBe("laptop");
-  for (const held of ["records, until lifted", "off: account blocked"]) {
+  for (const held of ["off: account blocked"]) {
     expect(plan(held, [free]).rows[0]!.executor_device_id).toBe("free");
     const none = plan(held, []);
     expect(none.rows).toEqual([]);

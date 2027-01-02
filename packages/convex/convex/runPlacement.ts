@@ -82,7 +82,7 @@ export async function placeNamedRun(ctx: { db: any }, userId: Id<"users">, o: Ru
   const place = placeRunOnDevice({ devices, target: o.target, asker: o.asker, project_path: o.project_path, origin: o.origin, now: o.now });
   if ("refusal" in place) return place;
   // A machine reserved for its records takes no new run (lib/recordsMachine), named by --device or by a setting.
-  const records = recordsRefusal(machineHoldRow(place.row, devices));
+  const records = recordsRefusal(machineHoldRow(place.row, devices, "records"));
   if (records) return { refusal: records };
   const checkout = normalizeGitOrigin(o.origin ?? "") ?? (o.repository ? await askedCheckout(ctx, place.row, userId, place.project_path) : null);
   const unfit = unfitFor(place.row, { ...o, checkout, folder: place.project_path }) ?? (await roundRefusal(ctx, userId, place.row, o)) ?? (await pushRefusal(ctx, userId, place.row, o));

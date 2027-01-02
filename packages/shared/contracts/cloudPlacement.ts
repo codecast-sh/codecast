@@ -157,7 +157,7 @@ type InfrastructureProbe = { infrastructure?: boolean; is_remote?: boolean; line
  * A CI machine is one reserved as "ci: ...", or a remote one whose reservation names CI as its job ("Union CI (own runner)").
  * The second kind may still carry logins, so isCiReservation does not count it.
  * A machine reserved for any other job stays a choice: naming it is how it takes work (isReservedDevice).
- * This hides a choice and refuses nothing: a new session that names a machine kept for its records still starts there.
+ * This hides a choice and refuses nothing: the server refuses new work on a machine kept for its records (convex lib/recordsMachine.ts).
  * A machine's own name never decides. Existing sessions can always keep their host.
  */
 export function isInfrastructureMachine(d: InfrastructureProbe): boolean {
@@ -256,13 +256,16 @@ type MachineRow = { device_id: string; reserved_for?: string | null; cloud_host?
 /**
  * The row that says whether this machine is held (kept for its records, or switched off). A cloud machine set up again
  * gets a new device id and can leave its old row behind, so one instance can have several rows, and a hold on any of
- * them holds the machine. The row itself when it is held, or when none of its machine is.
+ * them holds the machine. When its rows differ, `first` says which hold counts: switched off, which no move may undo,
+ * unless the caller asks whether the machine takes new work, which one kept for its records never does. The row itself
+ * when none of its machine is held.
  */
-export function machineHoldRow<T extends MachineRow>(d: T, devices: ReadonlyArray<T>): T {
-  const held = (r: T) => isRecordsReservation(r) || isOffReservation(r);
+export function machineHoldRow<T extends MachineRow>(d: T, devices: ReadonlyArray<T>, first: "off" | "records" = "off"): T {
   const instance = d.cloud_host?.instance_id;
-  if (held(d) || !instance) return d;
-  return devices.find((r) => r.cloud_host?.instance_id === instance && held(r)) ?? d;
+  if (!instance) return d;
+  const rows = [d, ...devices.filter((r) => r !== d && r.cloud_host?.instance_id === instance)];
+  const [hold, other] = first === "off" ? [isOffReservation, isRecordsReservation] : [isRecordsReservation, isOffReservation];
+  return rows.find(hold) ?? rows.find(other) ?? d;
 }
 
 /** Whether automatic placement skips this machine: reserved itself, or held under another of its ids. */

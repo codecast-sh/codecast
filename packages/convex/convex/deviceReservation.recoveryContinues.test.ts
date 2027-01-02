@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
+import { getFunctionName } from "convex/server";
 import { fixture } from "./accountSwitch.recovery.testkit";
+import { repairKeptMachine } from "./lib/recordsHold";
 import { recoverPending, wakeDevicesFor } from "./cloudWake";
 import { performSetDeviceReservation } from "./deviceReservation";
 import { insertSwitchCommands } from "./lib/switchCommands";
@@ -19,7 +21,8 @@ function world(reserved = "off") {
   f.tables.devices!.splice(0, 1, host);
   const [first, second]: any[] = ["conversations_first", "conversations_second"].map((id) => f.conversation(id, "limit", { owner_device_id: "host" }));
   f.tables.conversations!.push(first, second);
-  const ctx: any = { db: f.db, scheduler: { async runAt() {}, async runAfter() {} } };
+  const jobs: string[] = [];
+  const ctx: any = { db: f.db, scheduler: { async runAt() {}, async runAfter(_delay: number, fn: any) { jobs.push(getFunctionName(fn)); } } };
   return {
     host, first, second,
     rows: () => f.tables.pending_messages!.map((m) => [m.conversation_id, m.content, m.status]),
@@ -32,6 +35,13 @@ function world(reserved = "off") {
       for (const m of f.tables.pending_messages!) m.status = "held";
       for (const c of [first, second]) Object.assign(c, { has_pending_messages: false, session_error: RECORDS_KEPT_NOTE });
     },
+    /** Another device row of the same cloud machine. */
+    alias: (reserved_for: string) => {
+      host.cloud_host = { instance_id: "i-1" };
+      f.tables.devices!.push({ ...host, _id: "devices_alias", device_id: "alias", reserved_for });
+    },
+    repair: () => repairKeptMachine(ctx, host),
+    jobs,
     woken: async () => {
       await (recoverPending as any)._handler(ctx, { ownerUserId: USER, deviceId: "host", lifted: true });
       return wakeDevicesFor([host], Date.now()).length > 0;
@@ -75,4 +85,36 @@ test("a parked continue does not come back to a session killed since, or held to
     await w.reserve("");
     expect(w.rows().map((r) => [r[0], r[2]])).toEqual([[w.first._id, "cancelled"], [w.second._id, "pending"]]);
   }
+});
+
+test("the repair sends the parked continues and books a recovery pass with the reservation standing, once", async () => {
+  const w = world("records");
+  await w.continueAll();
+  w.park();
+  w.jobs.length = 0;
+  await w.repair();
+  expect(w.rows().map((r) => r[2])).toEqual(["pending", "pending"]);
+  expect([w.first.session_error, w.first.has_pending_messages, w.host.reserved_for]).toEqual([undefined, true, "records"]);
+  expect(w.jobs.filter((j) => j === "accountSwitch:autoSwitchCheck")).toHaveLength(1);
+  w.jobs.length = 0;
+  await w.repair();
+  expect(w.jobs).toEqual([]);
+  expect(await w.woken()).toBe(true);
+});
+
+test("the repair starts no session killed since or held to its brief, and no machine switched off under another id", async () => {
+  for (const since of [{ inbox_killed_at: 5 }, { one_brief: true }]) {
+    const w = world("records");
+    await w.continueAll();
+    w.park();
+    Object.assign(w.first, since);
+    await w.repair();
+    expect(w.rows().map((r) => r[2])).toEqual(["cancelled", "pending"]);
+  }
+  const w = world("records");
+  await w.continueAll();
+  w.park();
+  w.alias("off: account blocked");
+  await w.repair();
+  expect(w.rows().map((r) => r[2])).toEqual(["held", "held"]);
 });

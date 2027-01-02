@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { performSetDeviceReservation } from "./deviceReservation";
 import { cancelFencedDeliveriesOnKill } from "./executionBindings";
 import { CONVERSATION, USER, claimDelivery, initializeAndReady, tables } from "./executionBindings.testkit";
+import { repairKeptMachine } from "./lib/recordsHold";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { makeFakeDb } from "./testDb";
 
@@ -37,5 +38,12 @@ describe("a parked recovery continue in a fenced conversation", () => {
     const { db, ctx, reserve, firstId } = await parked();
     expect(await cancelFencedDeliveriesOnKill(ctx, CONVERSATION, 99)).toEqual({ cancelled: 1, inFlight: 0 });
     expect(await db.get(firstId)).toMatchObject({ status: "cancelled" });
+  });
+
+  test("is delivered by the repair while the reservation stands", async () => {
+    const { db, ctx, firstId } = await parked();
+    expect(await claimDelivery(ctx)).toEqual({ state: "empty" });
+    await repairKeptMachine(ctx, (await db.get("devices_1")) as any);
+    expect((await claimDelivery(ctx, firstId)).permit.messageId).toBe(firstId);
   });
 });

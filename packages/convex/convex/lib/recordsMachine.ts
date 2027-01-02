@@ -28,13 +28,13 @@ export function recordsRefusal(device: DeviceRow): string | null {
 
 /** recordsHold for the machine `deviceId` of `userId`. */
 export async function recordsHoldOn(ctx: Ctx, userId: Id<"users">, deviceId: string | null | undefined): Promise<string | null> {
-  return deviceId ? recordsHold(await machineHold(ctx, userId, deviceId)) : null;
+  return deviceId ? recordsHold(await machineHold(ctx, userId, deviceId, "records")) : null;
 }
 
 /** recordsRefusal for the machine `deviceId` of `userId`, held under any of its device ids (machineHold); null when it is not theirs or not known. */
 export async function recordsRefusalOn(ctx: Ctx, userId: Id<"users">, deviceId: string | null | undefined): Promise<string | null> {
   if (!deviceId) return null;
-  return recordsRefusal(await machineHold(ctx, userId, deviceId));
+  return recordsRefusal(await machineHold(ctx, userId, deviceId, "records"));
 }
 
 /** The refusal as thrown, so a caller that catches can tell it from other failures (startQueued). */

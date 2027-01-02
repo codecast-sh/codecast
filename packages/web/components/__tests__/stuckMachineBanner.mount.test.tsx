@@ -726,7 +726,7 @@ test("nothing the person cannot end stays in the banner, and Clear all puts the 
     settingsData: { ...known.settingsData, [settingsDataKey("devices", VIEWER)!]: { value: [mac, kept, off] } } as any,
     clientState: { ...before.clientState, dismissed: {} },
   });
-  show([parked("k1", "kept"), parked("k2", "kept"), worker]);
+  show([worker]);
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
@@ -735,11 +735,15 @@ test("nothing the person cannot end stays in the banner, and Clear all puts the 
     await act(async () => root.render(
       <MemoryRouter><ConvexProvider client={client}><SessionListPanel onSessionSelect={() => {}} /></ConvexProvider></MemoryRouter>,
     ));
-    // The server refuses to continue the kept ones, and the worker is its lead's: nothing here is the person's.
+    // The worker is its lead's: nothing here is the person's.
     expect(host.querySelector("[data-blocked-banner]")).toBeNull();
     expect(host.querySelector("[data-blocked-pill]")).toBeNull();
 
-    const rows = [parked("k1", "kept"), parked("p1", "mac"), parked("p2", "mac"), waiting("w1")];
+    // On a machine kept for its records they are continued as on any other.
+    await act(async () => show([parked("k1", "kept"), parked("k2", "kept"), worker]));
+    expect(host.querySelectorAll("[data-blocked-lane]")).toHaveLength(1);
+
+    const rows = [parked("p1", "mac"), parked("p2", "mac"), waiting("w1")];
     await act(async () => show(rows));
     expect(host.querySelectorAll("[data-blocked-lane]")).toHaveLength(1);
     expect(host.querySelector("[data-stuck-machine-lane='off']")).not.toBeNull();

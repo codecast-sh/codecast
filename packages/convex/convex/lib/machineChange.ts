@@ -42,14 +42,14 @@ export function moveRefusalAmong(devices: ReadonlyArray<any>, { from, to, by }: 
 }
 
 /** machineHoldRow for one device row, read from the database: what leaveRefusal and arriveRefusal are asked about. */
-export async function holdRowOf(ctx: Ctx, d: any): Promise<any> {
-  if (!d?.cloud_host || arriveRefusal(d)) return d ?? null;
-  return machineHoldRow(d, await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", d.user_id)).collect());
+export async function holdRowOf(ctx: Ctx, d: any, first: "off" | "records" = "off"): Promise<any> {
+  if (!d?.cloud_host) return d ?? null;
+  return machineHoldRow(d, await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", d.user_id)).collect(), first);
 }
 
 /** The same for one of a person's machines, by its device id. */
-export const machineHold = async (ctx: Ctx, userId: any, deviceId: string | undefined): Promise<any> =>
-  deviceId ? await holdRowOf(ctx, await ownDevice(ctx, userId, deviceId)) : null;
+export const machineHold = async (ctx: Ctx, userId: any, deviceId: string | undefined, first: "off" | "records" = "off"): Promise<any> =>
+  deviceId ? await holdRowOf(ctx, await ownDevice(ctx, userId, deviceId), first) : null;
 
 /** Why a session may not go to `dest` now, or null. The machine it is already on moves nothing. */
 export async function moveRefusalTo(ctx: Ctx, conv: any, dest: any): Promise<string | null> {

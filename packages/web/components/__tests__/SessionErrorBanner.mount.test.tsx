@@ -63,8 +63,8 @@ test("any other error keeps its text and a plain Resume", async () => {
 test("the move is offered only when the server would take it", async () => {
   const mac = { device_id: "mac", online: true, local_project_roots: ["/src/app"], reserved_for: null as string | null };
   const host = { device_id: "host", online: true, local_project_roots: ["/src/app"], reserved_for: null as string | null };
-  const offered = async (from: string | null, to: string | null) => {
-    roster = [{ ...host, reserved_for: from }, { ...mac, reserved_for: to }];
+  const offered = async (from: string | null, to: string | null, others: any[] = []) => {
+    roster = [{ ...host, reserved_for: from, ...(others.length ? { cloud_host: { instance_id: "i-1" } } : {}) }, ...others, { ...mac, reserved_for: to }];
     const container = document.createElement("div");
     const root = createRoot(container);
     await act(async () => { root.render(<SessionErrorBanner error="Agent crashed" sessionId="missing" projectPath="/src/app" ownerDeviceId="host" />); });
@@ -77,4 +77,7 @@ test("the move is offered only when the server would take it", async () => {
   expect(await offered("records, until lifted", null)).toBe(true);
   expect(await offered("off: account blocked", null)).toBe(false);
   expect(await offered(null, "records, until lifted")).toBe(false);
+  // The same cloud machine, switched off under another of its ids.
+  const alias = { ...host, device_id: "old", online: false, reserved_for: "off: account blocked", cloud_host: { instance_id: "i-1" } };
+  expect(await offered("records, until lifted", null, [alias])).toBe(false);
 });

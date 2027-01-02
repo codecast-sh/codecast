@@ -3,7 +3,7 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { cleanReservationPurpose, isRecordsReservation } from "@codecast/shared/contracts";
-import { releaseRecordsMachine } from "./lib/recordsHold";
+import { releaseRecordsMachine, repairKeptMachine } from "./lib/recordsHold";
 import { reissueStrandedCloudSpawns } from "./cloudPlacement";
 import { DEVICE_ONLINE_MS, isOffReservation } from "./deviceRouting";
 import { sendMovesHeldFor } from "./lib/heldMoves";
@@ -77,18 +77,40 @@ export async function performSetDeviceReservation(ctx: any, userId: Id<"users">,
   return { reserved_for, ...(lead !== undefined ? { lead_session_id: reserved_for ? (leadRow?._id ?? device.lead_session_id ?? null) : null } : {}) };
 }
 
+/** What the earlier rule left stopped on machines still kept for their records goes on (repairKeptMachine). Run by a cron, until no machine has any. */
+export const repairKeptMachines = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    // Every purpose that starts with r, in either case: isRecordsReservation then decides.
+    for (const [from, to] of [["R", "S"], ["r", "s"]]) {
+      const rows = await ctx.db.query("devices").withIndex("by_reserved_for", (q) => q.gte("reserved_for", from).lt("reserved_for", to)).collect();
+      // One machine per transaction, so a person with many stopped sessions holds up no other machine.
+      for (const d of rows.filter(isRecordsReservation)) await ctx.scheduler.runAfter(0, internal.deviceReservation.repairKept, { device: d._id });
+    }
+  },
+});
+
+export const repairKept = internalMutation({
+  args: { device: v.id("devices") },
+  handler: async (ctx, args) => {
+    const device = await ctx.db.get(args.device);
+    if (device) await repairKeptMachine(ctx, device);
+  },
+});
+
 export const setDeviceReservation = mutation({
   args: {
     api_token: v.optional(v.string()),
     device_id: v.string(),
     purpose: v.optional(v.string()),
     lead: v.optional(v.string()),
-    /** Sent by `cast devices allow` in older command lines. No session is held back on a reserved machine, so it changes nothing. */
+    /** Sent by `cast devices allow` in older command lines, and refused: a reservation holds no session back. */
     allow: v.optional(v.array(v.object({ conversation_id: v.id("conversations"), move: v.optional(v.boolean()) }))),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication required");
+    if (args.allow) throw new Error("`cast devices allow` is retired: sessions on a machine kept for its records go on by themselves, so there is nothing to allow.");
     return performSetDeviceReservation(ctx, userId, args.device_id, args.purpose, args.lead);
   },
 });

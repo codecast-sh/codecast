@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { everydayMachines, isOffReservation, listedMachines, machineHoldText } from "./cloudPlacement";
+import { everydayMachines, isOffReservation, listedMachines, machineHoldRow, machineHoldText } from "./cloudPlacement";
 
 const now = 1_800_000_000_000;
 const base = { online: true, last_seen: now, platform: "linux", is_remote: true };
@@ -56,4 +56,14 @@ test("what holds a machine is said with the reservation as it was written", () =
   expect(machineHoldText({ reserved_for: " off  until Friday " })).toBe('is switched off on purpose (reserved as "off until Friday")');
   expect(machineHoldText({ reserved_for: "records, until lifted" })).toBe("is kept for its records");
   for (const reserved_for of ["Office builds", "", undefined]) expect(machineHoldText({ reserved_for })).toBeNull();
+});
+
+test("one machine under several ids: switched off counts first, kept for its records first when asked about new work", () => {
+  const row = (device_id: string, reserved_for?: string) => ({ device_id, reserved_for, cloud_host: { instance_id: "i-1" } });
+  const records = row("records", "records"), off = row("off", "off: account blocked"), open = row("open");
+  for (const rows of [[records, off, open], [off, records, open], [open, records, off]]) for (const d of rows) {
+    expect(machineHoldRow(d, rows).device_id).toBe("off");
+    expect(machineHoldRow(d, rows, "records").device_id).toBe("records");
+  }
+  expect(machineHoldRow(open, [open, records]).device_id).toBe("records");
 });

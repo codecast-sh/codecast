@@ -5,7 +5,7 @@ import { isOffReservation } from "@codecast/shared/contracts";
 import { query } from "./functions";
 import { getAuthenticatedUserId } from "./permissions";
 import { arriveRefusal, copyRefusalBetween, holdRowOf, leaveRefusal, machineHold, moveRefusalTo } from "./lib/machineChange";
-import { placeRefusal } from "./lib/recordsMachine";
+import { placeRefusal, recordsHoldOn } from "./lib/recordsMachine";
 import { ownDevice } from "./lib/ownDevice";
 import { templateMoveRefusal } from "./lib/templateHost";
 import { checkConversationAccess } from "./privacy";
@@ -35,7 +35,8 @@ export const placementRefusal = query({
     if (!userId) throw new Error("Authentication required");
     const conv = await ctx.db.get(args.conversation_id);
     if (!conv || conv.user_id.toString() !== userId.toString()) throw new Error("not your conversation");
-    const sender = leaveRefusal(await machineHold(ctx, userId, args.from_device_id));
+    // Preparing a start is new work for the machine that sends its checkout.
+    const sender = leaveRefusal(await machineHold(ctx, userId, args.from_device_id)) ?? await recordsHoldOn(ctx, userId, args.from_device_id);
     if (sender) return sender;
     for (const id of new Set(args.device_ids)) {
       const refusal = await placeRefusal(ctx, conv, id);

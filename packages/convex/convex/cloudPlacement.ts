@@ -16,7 +16,7 @@ import { formatScheduledTask, isClosedSession, noRoomText, type CloudPlacementPr
  * Imports only deviceRouting, sessionRelease, the policy guard, the hold rule and the shared contracts, so
  * devices.ts / conversations.ts / dispatch.ts can all import it.
  */
-import { refuseNewWorkOn, requirePlaceable } from "./lib/recordsMachine";
+import { recordsHold, refuseNewWorkOn, requirePlaceable } from "./lib/recordsMachine";
 import { v } from "convex/values";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { Id } from "./_generated/dataModel";
@@ -223,7 +223,10 @@ export async function unparkForMove(ctx: Ctx, conv: any, target: any): Promise<P
 }
 
 /** The laptops that may prepare a cloud host: they send it their checkout, which a held one may not. */
-const preparers = (devices: any[]): any[] => devices.filter((d) => !d.is_remote && !leaveRefusal(d));
+const preparers = (devices: any[]): any[] => devices.filter((d) => !d.is_remote && !sendsNoStart(d));
+
+/** Why this laptop prepares no cloud host now: switched off, or kept for its records, where preparing one is new work. */
+const sendsNoStart = (d: any): string | null => leaveRefusal(d) ?? recordsHold(d);
 
 const byRecency = (a: any, b: any) => b.last_seen - a.last_seen;
 
@@ -272,7 +275,7 @@ export async function enqueueCloudSpawn(
     .collect();
   const locals = preparers(devices);
   if (locals.length === 0) {
-    const held = leaveRefusal(devices.find((d: any) => !d.is_remote));
+    const held = sendsNoStart(devices.find((d: any) => !d.is_remote));
     throw new Error(held ? `No laptop can prepare the cloud host: ${held}` : "No laptop can prepare the cloud host — run the codecast daemon on a machine that has the repo");
   }
   const online = locals.filter((d: any) => now - d.last_seen < DEVICE_ONLINE_MS).sort(byRecency);

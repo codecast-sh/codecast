@@ -3477,6 +3477,8 @@ export default defineSchema({
     // When this machine asked for folders (folderSync rate limit), inside the window only.
     folder_export_at: v.optional(v.array(v.number())),
   })
+    // The machines reserved for one job (deviceReservation.repairKeptMachines).
+    .index("by_reserved_for", ["reserved_for"])
     .index("by_user_id", ["user_id"])
     .index("by_user_device", ["user_id", "device_id"])
     // The machines a person can sit at, without the cloud ones (presencePolicy.inputDevices).

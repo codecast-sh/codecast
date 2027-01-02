@@ -3,6 +3,7 @@ import { convexTest } from "convex-test";
 import { api } from "./_generated/api";
 import schema from "./schema";
 import { performMoveSessionToDevice, performReparentSessionToDevice } from "./devices";
+import { moveRefusalAmong } from "./lib/machineChange";
 import { allModules } from "./testModules.testkit";
 
 setDefaultTimeout(30_000);
@@ -35,6 +36,8 @@ async function setup(reserved_for: string | undefined, on: "kept" | "mac" | "des
     after: () => t.run(async (ctx) => ({ owner: (await ctx.db.get(conv))!.owner_device_id, commands: (await ctx.db.query("daemon_commands").collect()).map((c) => c.command) })),
   };
 }
+
+const cloud_host = { managed_by: "mac", instance_id: "i-1", provider: "aws", state: "running", images: [], logins_held: [], at: 1 };
 
 const HELD: Array<[string, string]> = [["records, until lifted", "kept for its records"], ["off: account blocked", "switched off on purpose"]];
 
@@ -92,4 +95,20 @@ test("any other reservation, or none, holds no single move", async () => {
       expect((await s.after()).owner).toBe("kept");
     }
   }
+});
+
+// One cloud machine can have several device rows. Switched off under any of them, no session leaves it, whichever row comes first.
+test("a machine kept for its records under one id and switched off under another gives up no session", async () => {
+  const row = (device_id: string, reserved_for?: string) => ({ device_id, label: device_id, reserved_for, cloud_host: { instance_id: "i-1" } });
+  const records = row("kept", "records"), off = row("old", "off: account blocked"), open = row("new");
+  for (const devices of [[records, off, open], [off, records, open], [open, records, off]]) for (const from of ["kept", "new", "old"])
+    expect(moveRefusalAmong([...devices, { device_id: "mac", label: "mac" }], { from, to: "mac" })).toContain("switched off on purpose");
+  const s = await setup("records", "kept");
+  await s.set("kept", { cloud_host });
+  await s.set("desk", { cloud_host, reserved_for: "off: account blocked" });
+  await expect(s.reassign("mac")).rejects.toThrow("switched off on purpose");
+  expect((await s.after()).owner).toBe("kept");
+  await s.set("desk", { reserved_for: undefined });
+  await s.reassign("mac");
+  expect((await s.after()).owner).toBe("mac");
 });

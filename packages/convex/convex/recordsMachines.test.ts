@@ -13,6 +13,7 @@ import { queueTrialRun } from "./lineTrial";
 import { startRoleRun } from "./orgLine";
 import { findLinePool, lineHeld, slotRuns } from "./lib/linePlacement";
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
+import { RECORDS_KEPT_NOTE } from "./lib/blockedWorkers";
 import { performMoveSessionToDevice, performReassignToDevice, performReparentSessionToDevice } from "./devices";
 import { performBeginSession, performCreateBatch, performFinishSession } from "./sessionMigrations";
 
@@ -405,13 +406,24 @@ describe("the lead of a reserved machine", () => {
     expect([opened.reserved_for, opened.lead_session_id]).toEqual([undefined, undefined]);
   });
 
-  test("a list of allowed sessions from an older command line changes nothing, and the lead stands", async () => {
+  test("the repair pass reaches every machine kept for its records, and leaves the reservation", async () => {
+    const { t, livingOn } = await setup();
+    const id = await livingOn("rec");
+    await set(t, RECORDS);
+    await t.run((ctx) => ctx.db.patch(id, { pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: Date.now(), session_error: RECORDS_KEPT_NOTE } as any));
+    await t.mutation(internal.deviceReservation.repairKeptMachines, {});
+    await new Promise((r) => setTimeout(r, 50));
+    await t.finishInProgressScheduledFunctions();
+    expect((await t.run((ctx) => ctx.db.get(id)))?.session_error).toBeUndefined();
+    expect((await rec(t)).reserved_for).toBe(RECORDS);
+  });
+
+  test("a list of allowed sessions from an older command line is refused with the reason, and the reservation stands", async () => {
     const { t, livingOn } = await setup();
     const lead = await livingOn("rec");
     const allow = [{ conversation_id: lead, move: true }];
-    await t.mutation(api.deviceReservation.setDeviceReservation, { api_token: TOKEN, device_id: "rec", allow });
     await set(t, RECORDS, String(lead));
-    await t.mutation(api.deviceReservation.setDeviceReservation, { api_token: TOKEN, device_id: "rec", allow });
+    await expect(t.mutation(api.deviceReservation.setDeviceReservation, { api_token: TOKEN, device_id: "rec", allow })).rejects.toThrow("is retired");
     expect(await rec(t)).toMatchObject({ lead_session_id: lead, reserved_for: RECORDS });
     expect((await rec(t)).records_allow).toBeUndefined();
     await set(t, "");
