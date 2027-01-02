@@ -1,6 +1,8 @@
 import { EventEmitter } from "events";
 import { spawn, type ChildProcess } from "./proc.js";
+import * as fs from "node:fs";
 import * as readline from "readline";
+import { MAX_IMAGE_SIZE } from "@codecast/shared/files";
 import { STABLE_ENV_MODE, codexErrorKind, type CodexTurnError } from "@codecast/shared/contracts";
 import { codexTurnErrorMessage } from "./codexTurnError.js";
 import { agentSpawnPath } from "./agentSpawnPath.js";
@@ -191,7 +193,7 @@ interface DynamicToolCallItem { type: "dynamicToolCall"; id: string; tool: strin
 interface CollabAgentToolCallItem { type: "collabAgentToolCall"; id: string; tool: string; status: string; senderThreadId: string; receiverThreadIds: string[]; prompt?: string | null }
 interface WebSearchItem { type: "webSearch"; id: string; query: string }
 interface ImageViewItem { type: "imageView"; id: string; path: string }
-interface ImageGenerationItem { type: "imageGeneration"; id: string; result: string; status: string }
+interface ImageGenerationItem { type: "imageGeneration"; id: string; result?: string; savedPath?: string | null; status: string }
 interface ContextCompactionItem { type: "contextCompaction"; id: string }
 
 export type ThreadItem =
@@ -218,6 +220,19 @@ function imageMediaTypeForPath(imagePath: string): string {
   if (cleanPath.endsWith(".svg")) return "image/svg+xml";
   if (cleanPath.endsWith(".avif")) return "image/avif";
   return "image/png";
+}
+
+/** The picture a generation made. Its `result` is the image's own bytes in base64, never words to show. The file
+ *  Codex saved is preferred: every progress sync rebuilds the turn, and a path uploads once. Without a usable one
+ *  (a cloud task's path is on another machine; sync drops a file over its cap but shrinks bytes) the bytes go. */
+function generatedImage(item: ImageGenerationItem): ImageBlock | null {
+  if (item.savedPath) {
+    try {
+      const saved = fs.statSync(item.savedPath);
+      if (saved.isFile() && saved.size <= MAX_IMAGE_SIZE) return { mediaType: imageMediaTypeForPath(item.savedPath), localPath: item.savedPath };
+    } catch {} // missing, or in a folder this process may not read
+  }
+  return item.result ? { mediaType: "image/png", data: item.result } : null;
 }
 
 export interface CodexAppServerOptions {
@@ -1283,13 +1298,8 @@ export function threadItemToMessage(item: ThreadItem, timestamp = Date.now()): P
     }
 
     case "imageGeneration": {
-      return {
-        uuid: item.id,
-        role: "assistant",
-        content: item.result,
-        timestamp,
-        subtype: "imageGeneration",
-      };
+      const image = generatedImage(item);
+      return image && { uuid: item.id, role: "assistant", content: "", timestamp, images: [image] };
     }
 
     case "contextCompaction":
