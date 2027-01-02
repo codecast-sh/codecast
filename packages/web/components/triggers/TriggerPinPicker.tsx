@@ -27,15 +27,17 @@ const pinOfValue = (value: string, kind: TriggerProfileKind): TriggerPin =>
 
 /** Who pays for a trigger's runs: the machine's own login, or for a Claude run one of the Claude accounts or provider
  *  profiles, for a Codex or an OpenCode run one of its own profiles. One control, so choosing one drops the other. A machine
- *  where the trigger can run and the choice is missing is named beside it, and refuses the run (its hover). `choices` hold
- *  the pin the trigger already has too, so it stays a choice when no machine reports it now. */
+ *  where the trigger can run and the choice is missing refuses the run: one is named beside the box, several are counted
+ *  and named on its hover. `choices` hold the pin the trigger already has too, so it stays a choice when no machine reports it now. */
 export function TriggerPinPicker({ agent, value, choices, onChange }: { agent: string; value: TriggerPin; choices: PinChoices; onChange: (pin: TriggerPin) => void }) {
   const t = useT();
   const kind = pinProfileKind(agent) ?? "claude"; // an agent with no profiles of its own that holds a pin all the same shows what it holds in the Claude one, as it always has
   const { accounts, profiles } = choices;
+  // One machine that lacks the choice by its name, more than one by their number: an account can have twenty.
+  const notOn = (machines: string[]) => machines.length === 1 ? t("not on {machines}", { machines: machines[0]! }) : t("not on {count} machines", { count: machines.length });
   // Where the choice is missing, so a person sees it before a run is refused there. The chosen one says it beside the box instead.
   const optionText = (c: PinChoice, chosen = false) => {
-    const note = !c.reported ? t("no machine has it now") : c.missingOn.length > 0 && !chosen ? t("not on {machines}", { machines: c.missingOn.join(", ") }) : "";
+    const note = !c.reported ? t("no machine has it now") : c.missingOn.length > 0 && !chosen ? notOn(c.missingOn) : "";
     return note ? `${c.label} (${note})` : c.label;
   };
   const offered = profiles[kind];
@@ -45,7 +47,7 @@ export function TriggerPinPicker({ agent, value, choices, onChange }: { agent: s
   const other = heldOther(value, kind);
   const full = selected ? optionText(selected) : other ?? t("The machine's login");
   const chosenValue = valueOf(value, kind);
-  const lacking = selected && selected.missingOn.length > 0 ? t("not on {machines}", { machines: selected.missingOn.join(", ") }) : undefined;
+  const lacking = selected?.missingOn.length ? selected.missingOn : undefined;
   const text = (c: PinChoice, option: string) => optionText(c, option === chosenValue);
   return (
     <>
@@ -71,7 +73,7 @@ export function TriggerPinPicker({ agent, value, choices, onChange }: { agent: s
           </optgroup>
         )}
       </SelectBox>
-      {lacking && <span className="min-w-0 text-meta text-sol-text-dim" title={t("The run is refused there")}>{lacking}</span>}
+      {lacking && <span className="min-w-0 text-meta text-sol-text-dim" title={`${lacking.length > 1 ? `${lacking.join(", ")}\n` : ""}${t("The run is refused there")}`}>{notOn(lacking)}</span>}
     </>
   );
 }
