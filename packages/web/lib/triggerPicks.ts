@@ -2,9 +2,9 @@
 // OpenCode profiles of the viewer's OWN machines (the accounts feed and the device roster only ever hold the viewer's own).
 // A name exists per machine, so the choices are the union of what the machines report, each with the machines that lack it.
 // A pin the trigger already holds stays a choice even when no machine reports it now. PURE: no store or DOM.
-import { AGENT_LAUNCH_OPTIONS } from "@codecast/shared/contracts";
+import { AGENT_LAUNCH_OPTIONS, pathUnderRoot } from "@codecast/shared/contracts";
 import { TRIGGER_CLIENT_SUPPORT, triggerClientOf, triggerProfileKindOf, type TriggerProfileKind } from "@codecast/shared/contracts/triggerAgent";
-import { AGENT_PROFILE_AGENTS, agentProfilesWithLooks, launchableAgentProfiles, type AgentProfileAgent } from "@codecast/shared/contracts/agentProfile";
+import { AGENT_PROFILE_AGENTS, agentProfileInventory, agentProfilesWithLooks, launchableAgentProfiles, type AgentProfileAgent } from "@codecast/shared/contracts/agentProfile";
 import { claudeProfilesWithLooks, launchableClaudeProfiles, type ClaudeProfileLooks } from "@codecast/shared/contracts/claudeProfileLook";
 import type { DeviceClaudeProfileInventory } from "@codecast/shared/contracts/modelOptions";
 import type { Device } from "./deviceRow";
@@ -46,8 +46,10 @@ export interface PinMachine {
   opencode_profiles?: Device["opencode_profiles"];
   agent_profile_looks?: Device["agent_profile_looks"];
 }
-/** The accounts feed's own machines (accountSwitch.listAccountProfiles), each with the saved accounts it reports. */
-export interface AccountMachine { device_id: string; label: string; profiles: Array<{ name: string; pool_share_id?: string | null }> }
+/** The accounts feed's own machines (accountSwitch.listAccountProfiles), each with the saved accounts it reports and the login its
+ *  sessions run on (`fleet_email` when a switch moved them off the machine's own login, `active_email`). */
+export interface AccountMachine { device_id: string; label: string; active_email?: string | null; fleet_email?: string | null; profiles: Array<{ name: string; email?: string | null; pool_share_id?: string | null }> }
+const loginOf = (m: AccountMachine): string | undefined => (m.fleet_email || m.active_email)?.trim().toLowerCase() || undefined;
 
 const machineName = (m: { label: string; display_name?: string | null }) => m.display_name || m.label;
 
@@ -68,7 +70,8 @@ export function runnableMachines(where: RunWhere, machines: ReadonlyArray<Pick<P
   if (where.bound) return new Set([where.bound]);
   const path = where.path?.trim();
   if (path) {
-    const has = machines.filter((m) => deviceSeesPath({ local_project_roots: m.local_project_roots }, path));
+    // A project it reports below the folder says the folder is there as surely as one above it.
+    const has = machines.filter((m) => deviceSeesPath({ local_project_roots: m.local_project_roots }, path) || m.local_project_roots?.some((r) => pathUnderRoot(r, path)));
     return has.length ? new Set(has.map((m) => m.device_id)) : null; // no machine has the folder, or none has told its folders yet: unknown
   }
   if (where.project) return null; // a project's own folder is the server's to resolve
@@ -98,31 +101,39 @@ function withHeld(choices: PinChoice[], held: string | undefined, carried: Array
   return [...choices, { name: held, label: held, missingOn: reported ? carried.filter((m) => !m.has && canRunOn(runnable, m.id)).map((m) => m.machine) : [], reported }];
 }
 
-/** The profiles of an agent after Claude, from the same roster rows the new-session picker reads. A machine counts only while its daemon can start them. */
+/** The profiles of an agent after Claude, from the same roster rows the new-session picker reads. A machine counts only while its daemon can start them, also one that reports none: it has none, so it lacks each. */
 function agentChoices(machines: readonly PinMachine[], agent: AgentProfileAgent, runnable?: Runnable): PinChoice[] {
-  return union(machines.filter((m) => launchableAgentProfiles(m, agent).length > 0).map((m) => {
+  return union(machines.filter((m) => agentProfileInventory(m, agent)?.can_launch).map((m) => {
     const launchable = new Set(launchableAgentProfiles(m, agent).map((p) => p.id));
     return { id: m.device_id, machine: machineName(m), names: agentProfilesWithLooks(m, agent).filter((p) => launchable.has(p.id)).map((p) => ({ name: p.id, label: p.name })) };
   }), runnable);
 }
 
-export interface PinChoices { accounts: PinChoice[]; profiles: Record<TriggerProfileKind, PinChoice[]> }
+/** `otherLogin`: a machine's login is an account none of the saved ones is, so "the machine's login" is a way to pay of its own. */
+export interface PinChoices { accounts: PinChoice[]; profiles: Record<TriggerProfileKind, PinChoice[]>; otherLogin?: boolean }
+
+/** Whether some machine runs on an account none of the viewer's saved ones is. Not said while an address is not told. */
+function runsOnOtherLogin(machines: readonly AccountMachine[]): boolean {
+  const saved = machines.flatMap((m) => m.profiles.filter((p) => !p.pool_share_id).map((p) => p.email?.trim().toLowerCase()));
+  return saved.every(Boolean) && machines.some((m) => { const login = loginOf(m); return !!login && !saved.includes(login); });
+}
 
 /** The accounts and profiles to offer. A saved account a team pool copied onto a machine is not the viewer's own to
  *  name, so it is left out (it carries `pool_share_id`). `runnable` are the machines the trigger can run on: only those
  *  are named as lacking a choice. */
 export function pinChoices(input: { accounts: readonly AccountMachine[]; machines: readonly PinMachine[]; held: TriggerPin; runnable?: Runnable }): PinChoices {
   const { runnable } = input;
-  // A machine that reports no saved account at all reports nothing about accounts (an older daemon, a machine with none
-  // set up), so it is not one that lacks this one.
-  const reporting = input.accounts.filter((m) => m.profiles.length > 0);
+  // A machine that reports neither a saved account nor a login reports nothing about accounts (an older daemon, a machine
+  // with none set up), so it is not one that lacks this one. One that names its login and no saved account has none.
+  const reporting = input.accounts.filter((m) => m.profiles.length > 0 || !!loginOf(m));
   const accounts = union(reporting.map((m) => ({ id: m.device_id, machine: m.label, names: m.profiles.filter((p) => !p.pool_share_id).map((p) => ({ name: p.name })) })), runnable);
-  const profiles = union(input.machines.filter((m) => launchableClaudeProfiles(m).length > 0).map((m) => {
+  const profiles = union(input.machines.filter((m) => m.claude_profiles?.can_launch).map((m) => {
     const launchable = new Set(launchableClaudeProfiles(m).map((p) => p.id));
     return { id: m.device_id, machine: machineName(m), names: claudeProfilesWithLooks(m).filter((p) => launchable.has(p.id)).map((p) => ({ name: p.id, label: p.name })) };
   }), runnable);
   const carried = reporting.map((m) => ({ id: m.device_id, machine: m.label, has: m.profiles.some((p) => p.name === input.held.cc_account) }));
   return {
+    otherLogin: runsOnOtherLogin(input.accounts),
     accounts: withHeld(accounts, input.held.cc_account, carried, runnable),
     profiles: {
       claude: withHeld(profiles, input.held.claude_profile, [], runnable),
@@ -133,9 +144,11 @@ export function pinChoices(input: { accounts: readonly AccountMachine[]; machine
 }
 
 /** How many ways this agent offers to pay for a run: its profiles, and for Claude the saved accounts, where the machine's own
- *  login counts as one account while no saved account is reported. The form offers a choice from two on. */
+ *  login counts as one account while no saved account is reported, or when it is another account than the saved ones. The
+ *  form offers a choice from two on. */
 export function pinOfferCount(choices: PinChoices, kind: TriggerProfileKind): number {
-  return ((kind === "claude" ? choices.accounts.length : 0) || 1) + choices.profiles[kind].length;
+  const accounts = kind === "claude" ? choices.accounts.length : 0;
+  return (accounts ? accounts + (choices.otherLogin ? 1 : 0) : 1) + choices.profiles[kind].length;
 }
 
 /** A short digest of a machine's folders, so the signature stays short however many it reports. */
@@ -153,7 +166,7 @@ export function pinRosterSig(roster: ReadonlyArray<PinMachine>): string {
   }).join("|")}`).join("\n");
 }
 
-/** A signature of the saved accounts each machine reports. */
+/** A signature of the saved accounts and the login each machine reports. */
 export function pinAccountsSig(machines: ReadonlyArray<AccountMachine>): string {
-  return machines.map((m) => `${m.device_id}|${m.label}|${m.profiles.map((p) => `${p.name}${p.pool_share_id ? "~" : ""}`).join(",")}`).join("\n");
+  return machines.map((m) => `${m.device_id}|${m.label}|${loginOf(m) ?? ""}|${m.profiles.map((p) => `${p.name}${p.pool_share_id ? "~" : ""}:${p.email ?? ""}`).join(",")}`).join("\n");
 }

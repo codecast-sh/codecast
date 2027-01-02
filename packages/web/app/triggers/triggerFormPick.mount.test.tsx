@@ -587,3 +587,16 @@ test("the chosen one says it lacks the choice beside the box, with the refusal o
   expect(held.optionTexts("Runs on")).toContain("retired (no machine has it now)");
   expect(held.lacking()).toBeNull();
 });
+
+test("a copy of a project's trigger is not the project's, so with no folder it runs on the machines that are not remote", async () => {
+  const local = [MACHINES[0]!, { ...MACHINES[1], is_remote: false }];
+  const seedTask = { ...base, project_id: "p1", project_spawn: true, project_path: "", cc_account: "home" };
+  expect((await mount({ seedTask }, { machines: local })).lacking()).toBe("not on Server");
+});
+
+test("one saved account on the Mac and another login on the Server: the row is there to choose", async () => {
+  const accounts = { devices: [{ device_id: "mac", label: "Studio", active_email: "w@x.com", profiles: [{ name: "work", email: "w@x.com" }] }, { device_id: "srv", label: "Server", active_email: "s@x.com", profiles: [] }] };
+  const f = await mount({}, { machines: MACHINES.map((m) => ({ ...m, claude_profiles: profileReport([]) })), accounts });
+  await f.typeProject("/repo");
+  expect(f.optionTexts("Runs on")).toEqual(["The machine's login", "work (not on Server)"]);
+});
