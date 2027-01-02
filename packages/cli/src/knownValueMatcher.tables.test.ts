@@ -30,14 +30,14 @@ describe("a stored document with a table", () => {
 
   test("in a tool's input too, which is redacted as one line of JSON", () => {
     const token = ["Zq7", "Kp2", "Lm9", "Xw4", "Rt8", "Vb3"].join("");
-    const m = fromFile(`${table(divider)}\n${token}\n`);
+    const m = fromFile(`${table(divider)}\n${token}\nPASSWORD=${divider}\n`);
     const input = (secret: string) => JSON.stringify({ file: "plan.md", content: `# Plan\n\n${table(divider)}\n\n${secret}\n` });
     expect(redactWithMatcher(input(token), m)).toBe(input(MARK));
     expect(redactWithMatcher(JSON.stringify({ content: `the password is\n${divider}\n` }), m)).toBe(JSON.stringify({ content: `the password is\n${MARK}\n` }));
   });
 
   test("in a tool's input whose table opens or closes the JSON string", () => {
-    const m = fromFile(`# Stored\n\n${table(divider)}\n`);
+    const m = fromFile(`# Stored\n\n${table(divider)}\nPASSWORD=${divider}\n`);
     const whole = [
       { content: table(divider) },
       { old: `| A | B | C | D | E |\n${divider}`, new: `| "a" | b\\ | c | d | e |\n${divider}` },

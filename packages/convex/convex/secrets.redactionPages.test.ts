@@ -8,12 +8,15 @@ import { ANA_TOKEN, BEN_TOKEN, api, seed, useVaultTestEnv, daemonFeed } from "./
 
 useVaultTestEnv();
 
+/** A file of many secrets: every line under a credential's label is one (shared filePieces). */
+const tokenFile = (length: number, line: (i: number) => string) => ["tokens:", ...Array.from({ length }, (_, i) => line(i))].join("\n");
+
 test("a feed past Convex's 8,192-entry array limit reaches the daemon whole", async () => {
   const { t, as, ana, acme } = await seed();
-  // A file counts a value per one-word line and per chunk of its text: about 6,000 each here, so only both together pass the limit.
+  // A file counts a value per secret in it, so only both together pass the limit.
   const lines = 4_500;
   for (const f of ["a", "b"]) {
-    const content = Array.from({ length: lines }, (_, i) => `list-${f}-line-${i}-of-the-file`).join("\n");
+    const content = tokenFile(lines, (i) => `list-${f}-line-${i}-of-the-file`);
     await as(ana).action(api.secrets.create, { name: `file-${f}`, kind: "file", payload: { filename: `${f}.md`, content }, team_id: acme });
   }
   const res = await t.fetch("/cli/vault/redaction-values", { method: "POST", body: JSON.stringify({ api_token: ANA_TOKEN }) });
@@ -79,12 +82,13 @@ test("a reply is plain up to the limit and compressed past it, only for a client
 
 test("a list past every limit reaches the daemon whole, and an unknown token gets the refusal", async () => {
   const { t, as, ana, acme } = await seed();
-  const files = 18;
+  const files = 24;
   const all: string[] = [];
   for (let f = 0; f < files; f++) {
-    const content = Array.from({ length: 9_000 }, (_, i) => `invented-line-${i}-of-file-${f}-${(i * 7919 + f).toString(36)}-with-some-text`).join("\n");
+    const content = tokenFile(14_500, (i) => `invented-${i}-of-${f}-${(i * 7919 + f).toString(36)}`.padEnd(32, "-x"));
     for (const value of redactionValuesOf("file", { filename: `${f}.md`, content })) all.push(`file-${f}:${value}`);
-    await as(ana).action(api.secrets.create, { name: `file-${f}`, kind: "file", payload: { filename: `${f}.md`, content }, team_id: acme });
+    const made: any = await as(ana).action(api.secrets.create, { name: `file-${f}`, kind: "file", payload: { filename: `${f}.md`, content }, team_id: acme });
+    expect(made.error).toBeUndefined();
   }
   const ask = (token: string, headers = {}) => t.fetch("/cli/vault/redaction-values", { method: "POST", headers, body: JSON.stringify({ api_token: token }) });
   const res = await ask(ANA_TOKEN, { "Accept-Encoding": "gzip, deflate, br, zstd" });
@@ -169,9 +173,9 @@ test("a reply past what the server sends is refused, never cut", async () => {
 test("a long file's kept versions send each value once, however they fall across parts", async () => {
   const { t, as, ana, acme } = await seed();
   const { internal } = await import("./_generated/api");
-  const files = 3, versions = 7;
+  const files = 5, versions = 7;
   const want = new Set<string>();
-  const content = (f: number, version: number) => Array.from({ length: 9_000 }, (_, i) => `invented-line-${i}-of-file-${f}-${i === 4_000 ? `edit-${version}` : "as-it-was"}`).join("\n");
+  const content = (f: number, version: number) => tokenFile(9_000, (i) => `invented-line-${i}-of-file-${f}-${i === 4_000 ? `edit-${version}` : "as-it-was"}`);
   for (let f = 0; f < files; f++) {
     for (let version = 0; version <= versions; version++) {
       const payload = { filename: `${f}.md`, content: content(f, version) };
@@ -219,7 +223,7 @@ describe("the feed as digests", () => {
   test("the digests find every value the plaintext feed holds, and carry none of it", async () => {
     const { t, as, ana, acme } = await seed();
     const { DigestMatcher } = await import("../../cli/src/digestMatcher");
-    const content = Array.from({ length: 1_500 }, (_, i) => `invented-line-${i}-${(i * 7919).toString(36)}-of-the-file`).join("\n");
+    const content = tokenFile(1_500, (i) => `invented-line-${i}-${(i * 7919).toString(36)}-of-the-file`);
     await as(ana).action(api.secrets.create, { name: "list", kind: "file", payload: { filename: "l.md", content }, team_id: acme });
     const bot: any = await as(ana).action(api.secrets.create, { name: "bot", kind: "login", payload: { username: "bot", password: "invented-Pw-7731" }, sites: ["bot.example.com"], team_id: acme });
     expect(bot.error).toBeUndefined();
