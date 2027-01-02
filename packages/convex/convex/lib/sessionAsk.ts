@@ -310,6 +310,9 @@ export interface AskContextOptions {
   /** The session was too long to read whole: the lines after this one were
    *  never read, up to the tail that was (see readSession). */
   unreadAfter?: number;
+  /** Do not charge send times to the budget, so the messages chosen are the
+   *  ones it picks without them. Charged, they pushed answers' evidence out. */
+  untimedBudget?: boolean;
 }
 
 export interface AskContext {
@@ -422,9 +425,10 @@ export function selectAskContext(lines: AskLine[], opts: AskContextOptions): Ask
     for (const l of tier) {
       if (chosen.has(l.line)) continue;
       const rendered = renderAskLine(l, brief);
-      if (used + rendered.length > limit) continue;
+      const cost = opts.untimedBudget && l.at ? renderAskLine({ ...l, at: undefined }, brief).length : rendered.length;
+      if (used + cost > limit) continue;
       chosen.set(l.line, rendered);
-      used += rendered.length + 1;
+      used += cost + 1;
     }
   };
   offer(lines.filter((l) => l.kind === "human").slice(0, 1), false);
@@ -606,6 +610,7 @@ export function askAnswerRequest(input: AskAnswerInput): { context: AskContext; 
     termCount: input.termCount,
     extraFiles: input.extraFiles,
     unreadAfter: unread?.headLines,
+    untimedBudget: true,
   });
   const prompt = buildAskPrompt({
     question: input.question,
