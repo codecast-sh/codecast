@@ -3,10 +3,13 @@ import { useInboxStore, type InboxSession } from "../inboxStore";
 import {
   __resetSyncActivityForTests,
   beginSyncInflight,
+  lastRangePassStartMono,
   lastSyncApplyMono,
+  monotonicNow,
   syncApplySeq,
   syncInflightCount,
 } from "../syncActivity";
+import { createCatchUpRunner } from "../../hooks/useSyncChangeFeed";
 import { createRecoveryController } from "../../hooks/useRecoveryPoll";
 import { INBOX_FACT_FIELDS } from "@codecast/shared/contracts";
 
@@ -82,6 +85,30 @@ describe("in-flight catch-up operations", () => {
     a();
     expect(syncInflightCount()).toBe(1);
     b();
+    expect(syncInflightCount()).toBe(0);
+  });
+
+  it("the pass clock takes the START of a completed range, never a failed one, a crawl or a poll", () => {
+    expect(lastRangePassStartMono()).toBe(Number.NEGATIVE_INFINITY);
+    beginSyncInflight("range")();
+    beginSyncInflight("crawl")(true);
+    beginSyncInflight("poll")(true);
+    expect(lastRangePassStartMono()).toBe(Number.NEGATIVE_INFINITY);
+    const release = beginSyncInflight("range");
+    const begun = monotonicNow();
+    while (monotonicNow() - begun < 2);
+    release(true);
+    expect(lastRangePassStartMono()).toBeLessThanOrEqual(begun);
+    expect(Number.isFinite(lastRangePassStartMono())).toBe(true);
+  });
+
+  it("a catch-up run stamps the pass clock only when it reached the end", async () => {
+    const settled = (query: () => Promise<unknown>) =>
+      new Promise<void>((done) => createCatchUpRunner({ query }, { onError: () => {}, onSettled: done })());
+    await settled(async () => { throw new Error("offline"); });
+    expect(lastRangePassStartMono()).toBe(Number.NEGATIVE_INFINITY);
+    await settled(async () => ({ heads: [] }));
+    expect(Number.isFinite(lastRangePassStartMono())).toBe(true);
     expect(syncInflightCount()).toBe(0);
   });
 
