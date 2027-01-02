@@ -1042,6 +1042,14 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     expect(cap.logs.some(l => l.includes("jx7hand stopped on an auth error"))).toBe(true);
   }, 30000);
 
+  test("a reviewer whose Codex is refused its model goes on as Claude, and the station passes on its word", async () => {
+    pinned = { state: "done", status: "done" };
+    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 2, agent_type: "codex", blocked_on: "error", session_error: "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account. model_not_found" } as any,
+      { id: "conv_hand", work_state: "done", is_live: false, message_count: 5, agent_type: "claude_code" } as any];
+    expect(await run()).toBe("completed");
+    expect(calls.filter(c => c.route === "/cli/sessions/switch").map(c => c.body.agent_type)).toEqual(["claude_code"]);
+  }, 30000);
+
   test("a hand signed out on both agents fails the station though a progress pin still stands; its done pin is an answer", async () => {
     const signedOut = () => Array(4).fill({ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 2, blocked_on: "auth" } as any);
     pinned = { state: "reading the diff", status: "working" };

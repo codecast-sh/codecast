@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
-import { HandRelay } from "./subjectLimit.js";
+import { HandRelay, parkOf } from "./subjectLimit.js";
 
 const MIN = 60_000;
 const T0 = Date.parse("2026-12-30T00:00:00Z");
@@ -88,6 +88,16 @@ describe("a run's hand out of usage goes on as whichever agent has room", () => 
     expect(r.told).toHaveLength(1);
     expect(r.told[0]).toContain("was signed out");
     expect(r.waits).toEqual([0, 1, 2]);
+  });
+
+  test("a model its login is refused moves it at once, as a failed login does; any other error moves nothing", async () => {
+    const refused = `{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.","code":"model_not_found"}}`;
+    const on = (session_error: string, blocked_on = "error") => parkOf({ blocked_on, session_error });
+    expect([on(refused), on("API Error: 500"), on(refused, "limit"), parkOf({})]).toEqual(["model", "error", "limit", null]);
+    const r = await read((_agent, m) => (m < 3 ? on(refused) : null), 10);
+    expect(r.switches).toEqual(["codex"]);
+    expect(r.told[0]).toContain("was refused its model");
+    expect((await read(() => on("API Error: 500"), 10)).switches).toEqual([]);
   });
 
   test("both signed out: one move, then nothing waits, so the station fails on the login", async () => {
