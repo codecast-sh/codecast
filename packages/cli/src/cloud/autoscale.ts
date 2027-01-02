@@ -22,21 +22,19 @@ export function withAutoscaleLock<T>(fn: () => Promise<T>): Promise<T> {
 
 export const registeredHostId = (line: string): string | undefined => /^Registered ([\w-]+)\./.exec(line)?.[1];
 
-/** Launch and provision a host like `like`; resolves to its registry entry. */
-export async function launchAutoscaledHost(like: CloudHost, size: string, log: (m: string) => void): Promise<CloudHost> {
+/** One `cast` child with its lines streamed to `log`: its exit code, last line, and the host it registered. */
+export async function castChild(args: string[], log: (m: string) => void): Promise<{ code: number | null; last?: string; registered?: string }> {
   const { cmd, prefixArgs } = resolveCastInvocation();
-  const args = [...prefixArgs, "hosts", "create", "linux", "--like", like.id, "--type", size, "--autoscaled"];
-  let launched: string | undefined;
-  const tail: string[] = [];
+  let registered: string | undefined;
+  let last: string | undefined;
   const code = await new Promise<number | null>((resolve) => {
-    const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PATH: agentSpawnPath() } });
+    const child = spawn(cmd, [...prefixArgs, ...args], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PATH: agentSpawnPath() } });
     const onLine = (chunk: Buffer) => {
       for (const raw of chunk.toString().split("\n")) {
         const line = raw.replace(/\x1b\[[0-9;]*m/g, "").trim();
         if (!line) continue;
-        launched ??= registeredHostId(line);
-        tail.push(line);
-        if (tail.length > 5) tail.shift();
+        registered ??= registeredHostId(line);
+        last = line;
         log(line);
       }
     };
@@ -45,10 +43,15 @@ export async function launchAutoscaledHost(like: CloudHost, size: string, log: (
     child.on("error", () => resolve(null));
     child.on("close", resolve);
   });
-  const host = launched ? readHosts().find((h) => h.id === launched) : undefined;
-  if (code !== 0 || !host) {
-    throw new Error(`autoscale could not ready a new host${launched ? ` (${launched})` : ""}: ${tail.at(-1) ?? `exit ${code}`}`);
-  }
+  return { code, last, registered };
+}
+
+/** Launch and provision a host like `like`; resolves to its registry entry. `clean` starts it from a base image, never from a copy of another machine's disk. */
+export async function launchAutoscaledHost(like: CloudHost, size: string, log: (m: string) => void, opts: { clean?: boolean; onRegistered?: (id: string) => void } = {}): Promise<CloudHost> {
+  const { code, last, registered } = await castChild(["hosts", "create", "linux", "--like", like.id, "--type", size, "--autoscaled", ...(opts.clean ? ["--clean"] : [])], log);
+  if (registered) opts.onRegistered?.(registered);
+  const host = registered ? readHosts().find((h) => h.id === registered) : undefined;
+  if (code !== 0 || !host) throw new Error(`autoscale could not ready a new host${registered ? ` (${registered})` : ""}: ${last ?? `exit ${code}`}`);
   // Provisioning leaves the daemon's device id unlearned; the next choice
   // only spreads onto hosts that have one.
   const deviceId = await learnHostDeviceId(host, toRemoteHost(host));

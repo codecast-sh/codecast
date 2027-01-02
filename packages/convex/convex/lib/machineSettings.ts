@@ -78,7 +78,8 @@ export async function performSetCloudAutoscale(ctx: any, userId: Id<"users">, ho
  * carries the outcome.
  */
 export async function performCloudHostAction(ctx: any, userId: Id<"users">, hostDeviceId: string, action: CloudHostAction, arg?: string) {
-  if (!CLOUD_HOST_ACTIONS.includes(action)) throw new Error(`unknown action ${action}`);
+  // Growing a pool is the server's own move under the cap a person set (lib/poolGrowth.ts), never a press.
+  if (!CLOUD_HOST_ACTIONS.includes(action) || action === "grow") throw new Error(`unknown action ${action}`);
   // The one argument an action takes: the image to delete, or the size of the
   // new host a clone launches (CLOUD_HOST_OFFERED_SIZES, at or above the memory floor).
   if (action === "clone" && !isOfferedCloudHostSize(arg)) throw new Error(`host size ${arg} is not offered: cloud hosts get at least ${CLOUD_HOST_MIN_MEMORY_GB} GB`);

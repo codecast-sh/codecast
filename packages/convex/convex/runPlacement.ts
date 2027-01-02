@@ -9,7 +9,7 @@ import { mutation, query } from "./functions";
 import { recordedRepoForFolder } from "./lib/checkoutRepository";
 import { holdsFlow } from "./lib/flowOwner";
 import { flowRepository } from "./lib/flowRoute";
-import { ANY_MACHINE, placeAnywhere } from "./lib/anyMachine";
+import { ANY_MACHINE, placeAnywhere, type AnyPlace } from "./lib/anyMachine";
 import { checkoutOriginOf, flowNeeds, missingAgentOn, takesNoRounds } from "./lib/linePlacement";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { isDeviceOnline } from "./ccAccountsShared";
@@ -85,7 +85,7 @@ export function unfitFor(device: any, o: RunNeeds & { checkout: string | null; f
 }
 
 /** The run's place on the caller's machine `target` (or on any that can: ANY_MACHINE), in its checkout of `origin`, or why it takes no part of the run. */
-export async function placeNamedRun(ctx: { db: any }, userId: Id<"users">, o: RunNeeds & { target: string; asker?: string; project_path?: string; origin?: string; change?: boolean }): Promise<DevicePlace> {
+export async function placeNamedRun(ctx: { db: any }, userId: Id<"users">, o: RunNeeds & { target: string; asker?: string; project_path?: string; origin?: string; change?: boolean }): Promise<AnyPlace> {
   // No machine is picked for a checkout its flow does not belong to.
   const foreign = o.target === ANY_MACHINE ? unfitFor(null, { ...o, checkout: normalizeGitOrigin(o.origin ?? "") }) : null;
   if (foreign) return { refusal: foreign };
@@ -116,7 +116,7 @@ export const check = query({
     /** The run stays on the asking machine: only whether that one can push is asked. */
     here: v.optional(v.boolean()),
   },
-  handler: async (ctx, args): Promise<{ refusal: string } | { project_path?: string; push_unknown?: true }> => {
+  handler: async (ctx, args): Promise<{ refusal: string } | { project_path?: string; push_unknown?: true; waits?: true }> => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) throw new Error("Unauthorized");
     const needs = [...flowNeeds(args.nodes), ...(args.lands ? [PUSH_NEED] : [])];
@@ -130,7 +130,9 @@ export const check = query({
       target: args.place_device, asker: args.asker, origin: args.place_origin,
       needs, lineRun: isLineRunSlug(args.workflow_name) || !!args.serves, flow: args.workflow_name, repository: flowRepository(await flowNamed(ctx, auth.userId, args.workflow_name)), now: Date.now(),
     });
-    return "refusal" in place ? place : { project_path: place.project_path, ...unknown(place.row) };
+    // A change may wait for a machine with room, so this is a yes: its start makes a run that waits.
+    if ("waits" in place && place.waits) return { project_path: place.waits.project_path, waits: true };
+    return "refusal" in place ? { refusal: place.refusal } : { project_path: place.project_path, ...unknown(place.row) };
   },
 });
 

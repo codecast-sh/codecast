@@ -52,9 +52,15 @@ export function buildCloudHostReport(host: CloudHost, managedBy: string, now = D
   };
 }
 
+/** What a pool that grows asks for besides the template and the size (convex lib/poolGrowth.ts). */
+export type HostGrow = { pool?: { team: string; name: string }; repository?: string; finish_only?: boolean };
+
 /** The `cast` arguments that carry out a web action on a host. */
-export function hostActionArgs(action: CloudHostAction, hostId: string, imageId?: string, instanceType?: string): string[] {
+export function hostActionArgs(action: CloudHostAction, hostId: string, imageId?: string, instanceType?: string, grow?: HostGrow): string[] {
   switch (action) {
+    case "grow":
+      if (!isOfferedCloudHostSize(instanceType) || !grow?.pool?.team || !grow.pool.name || !grow.repository) throw new Error("grow needs a host size, a pool and a repository");
+      return ["hosts", "grow", hostId, "--type", instanceType, "--team", grow.pool.team, "--pool", grow.pool.name, "--repo", grow.repository, ...(grow.finish_only ? ["--finish-only"] : [])];
     case "clone":
       // Linux only: a Mac needs a dedicated host allocated first (24-hour minimum).
       if (!isOfferedCloudHostSize(instanceType)) throw new Error(`clone needs a host size (${CLOUD_HOST_OFFERED_SIZES.map((s) => s.type).join(", ")})`);
@@ -177,17 +183,17 @@ export class HostReports {
     return known ? this.send(hostDeviceId, known) : this.refresh();
   }
 
-  async act(args: { host_device_id: string; action: CloudHostAction; image_id?: string; instance_type?: string }): Promise<string> {
+  async act(args: { host_device_id: string; action: CloudHostAction; image_id?: string; instance_type?: string } & HostGrow): Promise<string> {
     const hostId = this.deps.hostIdForDevice(args.host_device_id);
     if (!hostId) throw new Error("this laptop does not manage that cloud host");
-    const cmd = hostActionArgs(args.action, hostId, args.image_id, args.instance_type);
+    const cmd = hostActionArgs(args.action, hostId, args.image_id, args.instance_type, args);
     const kept = WRITES_THERE.has(args.action) ? await deviceWritesRefused(args.host_device_id, this.deps.reservations) : undefined;
     if (kept) {
       this.lastAction.set(args.host_device_id, { action: args.action, status: "failed", detail: kept.slice(0, TAIL_MAX), at: Date.now() });
       await this.sendLast(args.host_device_id).catch((err) => this.deps.log(`[HOSTS] ${args.action} refusal not reported: ${err instanceof Error ? err.message : String(err)}`));
       throw new Error(kept);
     }
-    const r = await this.run(args.host_device_id, args.action, cmd, 30 * 60_000);
+    const r = await this.run(args.host_device_id, args.action, cmd, (args.action === "grow" ? 45 : 30) * 60_000);
     if (!r.ok) throw new Error(r.tail || `cast ${cmd.join(" ")} exited ${r.code}`);
     return r.tail;
   }

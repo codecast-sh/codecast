@@ -48,7 +48,8 @@ import { checkoutOriginOf, flowNeeds } from "./lib/linePlacement";
 import { PUSH_NEED } from "./lib/pushAccess";
 import { flowRepository } from "./lib/flowRoute";
 import { askedCheckout, flowToStart, placeNamedRun, roundFirstOf, assertStartsHere, unfitFor } from "./runPlacement";
-import { ANY_MACHINE, anywhereRow, bindStart, movedOff, moveStart } from "./lib/anyMachine";
+import { ANY_MACHINE, ROOM_WAIT_MS, anywhereRow, bindStart, movedOff, moveStart, placeWaiting } from "./lib/anyMachine";
+import { growPool } from "./lib/poolGrowth";
 import { withRunnerNames } from "./lib/runnerNames";
 import { placeName } from "./lib/runDevicePlace";
 import { navPromptField } from "./userMessagesFilter";
@@ -821,9 +822,11 @@ export const createFromCli = mutation({
     const named = args.place_device
       ? await placeNamedRun(ctx, userId, { target: args.place_device, asker: args.run_on_device, project_path: args.project_path, origin: args.place_origin, needs, change: !!args.change_id, lineRun, flow: workflowName, repository, now })
       : null;
-    if (named && "refusal" in named) throw new Error(`${taskRow?.short_id ?? workflowName} did not start: ${named.refusal}`);
+    // Every machine that could carry it is full or asleep: the run is made, and starts by itself on the first with room.
+    const waits = named && "waits" in named && args.placed_change ? named.waits : undefined;
+    if (named && "refusal" in named && !waits) throw new Error(`${taskRow?.short_id ?? workflowName} did not start: ${named.refusal}`);
     const chosen = named && "device" in named ? named : null;
-    const stays = args.detach && !chosen;
+    const stays = args.detach && !chosen && !waits;
     const asker: any = stays && args.run_on_device
       ? await ctx.db.query("devices").withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.run_on_device!)).first()
       : null;
@@ -836,7 +839,7 @@ export const createFromCli = mutation({
     // A machine named outright (`--device`) wins over the pool. A run of any flow on a problem whose asking machine
     // cannot run it (a Union starter on a box whose Claude was signed out, Dec 19) takes the same pool rather than
     // dying at its first station there.
-    const lead = args.detach && (lineRun || unfit) && taskRow && !chosen ? await projectLeadRole(ctx, taskRow) : null;
+    const lead = args.detach && (lineRun || unfit) && taskRow && !chosen && !waits ? await projectLeadRole(ctx, taskRow) : null;
     const room = lead ? await admitRoleRun(ctx, lead, now, undefined, { needs, repository }) : null;
     // The pool takes the runner's own runs, and anyone's the asking machine cannot run.
     const pooled = room?.pooled && (room.runner === String(userId) || unfit) ? room : null;
@@ -858,14 +861,14 @@ export const createFromCli = mutation({
     // starter: none on a machine reserved for its records. The task's lead session (projectLeadSession) is only a
     // stand-in and says nothing about where the run starts. Older foreground clients omit the device, but their token may bind it.
     const foregroundDevice = !args.detach ? result.boundDeviceId : undefined;
-    if (!chosen && !place) await refuseNewWorkOn(ctx, userId, foregroundDevice ?? unplacedRunMachine(args, spawner), taskRow?.short_id ?? workflowName);
+    if (!chosen && !place && !waits) await refuseNewWorkOn(ctx, userId, foregroundDevice ?? unplacedRunMachine(args, spawner), taskRow?.short_id ?? workflowName);
     // A place on the team's pool runs as that machine's account, and the caller owns the run (orgLine.startRoleRun).
     const host = (place?.user ?? userId) as Id<"users">;
 
     // The machine that will hold it, when that is another process than the caller's: known, or the one its checkout picks.
     const runnerDevice = place?.device ?? chosen?.device;
-    const placed = args.detach ? runnerDevice ?? args.run_on_device ?? (await checkoutDevice(ctx, host, { project_path: args.project_path, spawner_conversation_id: spawner?._id })) : undefined;
-    const knows = !args.detach || (await knowsChanges(ctx, host, placed));
+    const placed = args.detach && !waits ? runnerDevice ?? args.run_on_device ?? (await checkoutDevice(ctx, host, { project_path: args.project_path, spawner_conversation_id: spawner?._id })) : undefined;
+    const knows = !args.detach || !!waits || (await knowsChanges(ctx, host, placed));
     const { run_id, primary_conversation_id, change, task } = await createRunCore(ctx, host, {
       workflow_name: workflowName,
       workflow_goal: args.workflow_goal,
@@ -873,7 +876,7 @@ export const createFromCli = mutation({
       task: taskRow,
       plan: planRow,
       goal_override: args.goal_override,
-      project_path: place?.project_path ?? chosen?.project_path ?? args.project_path,
+      project_path: place?.project_path ?? chosen?.project_path ?? waits?.project_path ?? args.project_path,
       spawner_conversation_id: spawner?._id,
       ...(!args.spawner_session ? { spawner_stand_in: true, born } : {}),
       ...(args.no_subject ? { no_subject: true } : {}),
@@ -889,7 +892,9 @@ export const createFromCli = mutation({
     if (place) await ctx.db.patch(run_id, { runner_device: place.device });
     else if (chosen) await ctx.db.patch(run_id, { runner_device: chosen.device, ...(args.placed_change ? { placed_change: args.placed_change } : {}),
       ...(args.place_device === ANY_MACHINE ? { anywhere: anywhereRow(args.place_origin!, needs) } : {}) });
-    if (args.detach) await queueRunOnDaemon(ctx, host, run_id, { device: placed, ...(version ? { slug: version.slug } : {}), now });
+    else if (waits) await ctx.db.patch(run_id, { placed_change: args.placed_change, anywhere: anywhereRow(args.place_origin!, needs, now) });
+    if (waits || (chosen && "crowded" in chosen)) await growPool(ctx, userId, (await ctx.db.get(run_id))?.team_id, args.place_origin!, now);
+    if (args.detach && !waits) await queueRunOnDaemon(ctx, host, run_id, { device: placed, ...(version ? { slug: version.slug } : {}), now });
     // The session the run speaks as, resolved here when the caller had none,
     // so a runner in the foreground asks its failure decisions through it.
     return {
@@ -897,6 +902,7 @@ export const createFromCli = mutation({
       ...(change ? { change: { change_id: change._id, short_id: change.short_id, workspace: change.workspace, branch: change.branch ?? null }, task_short_id: task?.short_id ?? null } : {}),
       ...(runnerDevice ? { runner_device: runnerDevice } : {}),
       ...(chosen ? { runner_device_name: placeName(chosen.row), project_path: chosen.project_path } : {}),
+      ...(waits ? { runner_device_name: "the first of codecast's machines with room", waiting: true } : {}),
     };
   },
 });
@@ -1706,6 +1712,7 @@ export const liveRunsForDevice = mutation({
       runs.push(...rows.filter((r) => r.user_id === auth.userId).map((r) => ({ run_id: r._id, status: r.status, current_node_id: r.current_node_id ?? null, updated_at: r.updated_at, restart_at: r.restart_runner_at ?? null, attempt: r.visits_reset_at ?? r.created_at })));
     }
     await tellOwed(ctx, auth.userId, Date.now());
+    await startWaitingRuns(ctx, auth.userId, Date.now());
     return { runs, failed: await failStrandedPendingRuns(ctx, auth.userId, Date.now()) };
   },
 });
@@ -1740,6 +1747,26 @@ export const reportPreparing = mutation({
   },
 });
 
+/** Runs made while no machine had room, oldest first: each starts where there is some now, or fails once it waited too long. */
+async function startWaitingRuns(ctx: Ctx & WithScheduler, userId: Id<"users">, now: number): Promise<void> {
+  const waiting = (await ctx.db.query("workflow_runs").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).take(200))
+    .filter((r: any) => r.anywhere?.waiting).sort((a: any, b: any) => a.anywhere.waiting - b.anywhere.waiting);
+  // A later run that asks for the same as one just left waiting would find the same, so it is not looked at.
+  const full = new Set<string>();
+  for (const run of waiting) {
+    const ask = JSON.stringify([run.team_id, run.anywhere.origin, run.anywhere.needs]);
+    if (full.has(ask) || (await runnerLeft(ctx, run))) continue;
+    if (await placeWaiting(ctx, run, now, (device) => queueRunOnDaemon(ctx, run.user_id, run._id, { device, now }))) continue;
+    if (now - run.anywhere.waiting >= ROOM_WAIT_MS) {
+      await cancelCore(ctx, run, now, `No machine had room for it in ${ROOM_WAIT_MS / 3_600_000} hours`);
+      await scheduleFailedTell(ctx, run._id, now);
+      await ctx.scheduler.runAfter(0, internal.owedChanges.note, { run_id: run._id, at: now });
+      continue;
+    }
+    full.add(ask);
+  }
+}
+
 // A pending run is waiting for a machine to start it. Once a daemon has taken
 // its run_workflow command, a runner claims it once the run's worktree stands,
 // which may wait its turn there and says so meanwhile (reportPreparing). One
@@ -1751,7 +1778,7 @@ export const reportPreparing = mutation({
 // (offline) stays pending.
 export async function failStrandedPendingRuns(ctx: Ctx & WithScheduler, userId: Id<"users">, now: number): Promise<string[]> {
   const stale = (await ctx.db.query("workflow_runs").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).take(200))
-    .filter((r: any) => strandedPending(r, r.updated_at, now));
+    .filter((r: any) => !r.anywhere?.waiting && strandedPending(r, r.updated_at, now));
   const failed: string[] = [];
   for (const run of stale) {
     if (!(await runnerLeft(ctx, run)) && (await moveStart(ctx, run, now, { silent: true, queue: (device) => queueRunOnDaemon(ctx, run.user_id, run._id, { device, now }) }))) continue;

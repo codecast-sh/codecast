@@ -28,6 +28,7 @@
  * same act whether the machine happens to be awake.
  */
 
+import type { PoolHost } from "./poolHost.js";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -45,7 +46,7 @@ export { AwsCliFailed, instanceNameTag } from "../hosts/providers/aws.js";
 
 export type HostState = "running" | "stopped" | "pending" | "missing";
 
-export interface CloudHost {
+export interface CloudHost extends PoolHost {
   /** Stable id: an EC2 instance id, or a Scaleway server uuid. */
   id: string;
   /** codecast: an EC2 machine in codecast's own account (`cast cloud`), woken and stopped through the backend. */
@@ -66,8 +67,6 @@ export interface CloudHost {
   tailnet?: TailnetRecord;
   /** Stop the machine after this long with nothing using it. 0 disables. */
   idleStopMinutes?: number;
-  /** Launched by autoscale (cloud/hostHeadroom): counts against the template's max_extra. */
-  autoscaled?: boolean;
   /** The codecast device id of the daemon on the box, learned over SSH the
    * first time a session is placed there (cloud/prepare.ts). Lets the daemon
    * map a wake request (a device id) back to an instance it can boot. */

@@ -752,6 +752,7 @@ import type * as lib_planProgress from "../lib/planProgress.js";
 import type * as lib_planReview from "../lib/planReview.js";
 import type * as lib_planReviewFlow from "../lib/planReviewFlow.js";
 import type * as lib_poolGap from "../lib/poolGap.js";
+import type * as lib_poolGrowth from "../lib/poolGrowth.js";
 import type * as lib_poolLogins from "../lib/poolLogins.js";
 import type * as lib_poolPlacement from "../lib/poolPlacement.js";
 import type * as lib_poolRuns from "../lib/poolRuns.js";
@@ -2302,6 +2303,7 @@ declare const fullApi: ApiFromModules<{
   "lib/planReview": typeof lib_planReview;
   "lib/planReviewFlow": typeof lib_planReviewFlow;
   "lib/poolGap": typeof lib_poolGap;
+  "lib/poolGrowth": typeof lib_poolGrowth;
   "lib/poolLogins": typeof lib_poolLogins;
   "lib/poolPlacement": typeof lib_poolPlacement;
   "lib/poolRuns": typeof lib_poolRuns;

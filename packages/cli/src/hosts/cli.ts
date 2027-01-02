@@ -53,6 +53,7 @@ import { commandTree, unknownCommandNextStep } from "../commandSuggestion.js";
 import { registerHostKeepaliveCommand } from "../cloud/keepalive.js";
 import { CONFIRM_FLAG, CONFIRM_HELP, provisionedLogin, updatesOffRefusal } from "./updateGuard.js";
 import { checkIdleMinutes, provisionArgv, registerHostCreateCommand } from "./create.js";
+import { registerHostGrowCommand } from "./growCli.js";
 import { hostRunLimit, runLimitText, type RunLimit } from "./namespaceCli.js";
 import { registerHostResizeCommand } from "./resize.js";
 import { registerHostTeamCommand } from "./team.js";
@@ -1438,6 +1439,8 @@ export function buildHostsCommand(parent: Command): Command {
         die((err as Error).message);
       }
     });
+
+  registerHostGrowCommand(hosts, { pick: (id) => pick(id, "no host registered"), die });
 
   hosts
     .command("key [id]")
