@@ -11,7 +11,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { codecastPath } from "../codecastDir.js";
-import { heldReason } from "./treePolicy.js";
+import { heldAmong, heldReason, readTreePolicy } from "./treePolicy.js";
 
 export const mayDelete = (target: string): boolean => heldReason(target) === null;
 
@@ -34,39 +34,61 @@ export function dropRecordFile(file: string, kind: string): void {
   } catch { /* stays where it is */ }
 }
 
-/** The folder's names, read the first time they are asked for and not again. */
-export const namesOnce = (dir: string): (() => string[]) => {
-  let names: string[] | undefined;
-  return () => (names ??= (() => { try { return fs.readdirSync(dir); } catch { return []; } })());
-};
+/** What many keepSecondNames calls share, so a pass over every session reads the never-touch list and the folder once. */
+type KeptPass = { mayDelete: (file: string) => boolean; namesOf: (file: string) => string[] };
 
-/** The names among `names` of `dir` that `file` was kept under. */
-const keptNamesOf = (dir: string, names: string[], file: string): string[] => {
-  const prefix = `${path.basename(file)}.`;
-  return names.filter((n) => n.startsWith(prefix)).map((n) => path.join(dir, n));
-};
+/** The part of a name before its first dot: a record and every name it was kept under have the same one. */
+const stemOf = (name: string): string => name.split(".", 1)[0]!;
+
+/** The list as it is now, and the names of keptDir(kind), read the first time they are asked for and not again. */
+function keptPass(kind: string): KeptPass {
+  const policy = readTreePolicy();
+  const dir = keptDir(kind);
+  // By stem: a machine held for long has tens of thousands of names, and comparing each file with all of them
+  // stopped a starting daemon for 8 s of CPU, before it took any message.
+  let byStem: Map<string, string[]> | undefined;
+  const names = () => {
+    if (byStem) return byStem;
+    byStem = new Map();
+    let all: string[] = [];
+    try { all = fs.readdirSync(dir); } catch {}
+    for (const name of all) {
+      const same = byStem.get(stemOf(name));
+      if (same) same.push(name);
+      else byStem.set(stemOf(name), [name]);
+    }
+    return byStem;
+  };
+  return {
+    mayDelete: (file) => heldAmong([file], false, policy) === null,
+    namesOf: (file) => {
+      const base = path.basename(file);
+      return (names().get(stemOf(base)) ?? []).filter((n) => n.startsWith(`${base}.`)).map((n) => path.join(dir, n));
+    },
+  };
+}
 
 /**
  * While the host is held, give each of `files` a second name (a hard link) under keptDir(kind), for records a process
  * running older code deletes at its end: the name keeps the file as it is now, or as it grows when it is appended to.
  * A file one of the kept names already points at gets no other, so asking again for an unchanged file adds nothing; the
  * folder, which can hold many thousands of names, is read only for a file with a second name somewhere, once per call,
- * or once for many calls that pass the same `names` (namesOnce(keptDir(kind))).
+ * or once for many calls that share a `pass` (keptPass(kind)).
  * Nothing in kept is replaced. Links work within one file system only; what gets no name is said in one line of `log`,
  * by file name and error code, and the rest goes on. Returns the files that got no name and have none.
  */
-export function keepSecondNames(files: string[], kind: string, log: (line: string) => void, names = namesOnce(keptDir(kind))): string[] {
+export function keepSecondNames(files: string[], kind: string, log: (line: string) => void, pass = keptPass(kind)): string[] {
   const missed: string[] = [];
   const failed: string[] = [];
   const dir = keptDir(kind);
   for (const file of files) {
     try {
-      if (mayDelete(file)) continue;
+      if (pass.mayDelete(file)) continue;
       const st = fs.statSync(file, { throwIfNoEntry: false });
       if (!st) { missed.push(file); continue; }
       if (!st.isFile() || !st.size) continue;
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      if (st.nlink > 1 && keptNamesOf(dir, names(), file).some((n) => { const k = fs.statSync(n, { throwIfNoEntry: false }); return k?.ino === st.ino && k.dev === st.dev; })) continue;
+      if (st.nlink > 1 && pass.namesOf(file).some((n) => { const k = fs.statSync(n, { throwIfNoEntry: false }); return k?.ino === st.ino && k.dev === st.dev; })) continue;
       for (;;) {
         try {
           fs.linkSync(file, path.join(dir, keptName(file)));
@@ -85,6 +107,26 @@ export function keepSecondNames(files: string[], kind: string, log: (line: strin
   return missed;
 }
 
+/** How long keepInSlices works before it lets other work run. */
+const KEEP_SLICE_MS = 20;
+
+/**
+ * keepSecondNames for many groups of files, with the kept folder and the never-touch list read once. It works in slices
+ * that start after this call returns: a starting daemon subscribes to its messages in the same turn as it asks for this,
+ * and a machine has thousands of bound sessions. A group that fails is skipped.
+ */
+export async function keepInSlices(groups: Array<() => string[]>, kind: string, log: (line: string) => void): Promise<void> {
+  let pass: KeptPass | undefined;
+  let sliceEnds = 0;
+  for (const files of groups) {
+    if (performance.now() >= sliceEnds) {
+      await new Promise((resolve) => setImmediate(resolve));
+      sliceEnds = performance.now() + KEEP_SLICE_MS;
+    }
+    try { keepSecondNames(files(), kind, log, pass ??= keptPass(kind)); } catch {}
+  }
+}
+
 /**
  * While the host is held, keep `text` under keptDir(kind) as the last known content of `file`, which is gone or could not
  * be named, unless one of its kept names holds exactly that already. Never replaces a name; a failure is one line of `log`.
@@ -95,7 +137,7 @@ export function keepRecordText(file: string, text: string, kind: string, log: (l
     const dir = keptDir(kind);
     const size = Buffer.byteLength(text);
     const same = (n: string) => { try { return fs.statSync(n).size === size && fs.readFileSync(n, "utf-8") === text; } catch { return false; } };
-    if (keptNamesOf(dir, namesOnce(dir)(), file).some(same)) return;
+    if (keptPass(kind).namesOf(file).some(same)) return;
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(dir, keptName(file)), text, { flag: "wx", mode: 0o600 });
   } catch (err) {
