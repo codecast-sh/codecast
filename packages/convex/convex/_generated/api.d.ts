@@ -124,6 +124,7 @@ import type * as chatWakePrompts from "../chatWakePrompts.js";
 import type * as checkoutAsk from "../checkoutAsk.js";
 import type * as checkouts from "../checkouts.js";
 import type * as ciBackfill from "../ciBackfill.js";
+import type * as ciClog from "../ciClog.js";
 import type * as ciFailures from "../ciFailures.js";
 import type * as ciForkGate from "../ciForkGate.js";
 import type * as ciLeases from "../ciLeases.js";
@@ -1674,6 +1675,7 @@ declare const fullApi: ApiFromModules<{
   checkoutAsk: typeof checkoutAsk;
   checkouts: typeof checkouts;
   ciBackfill: typeof ciBackfill;
+  ciClog: typeof ciClog;
   ciFailures: typeof ciFailures;
   ciForkGate: typeof ciForkGate;
   ciLeases: typeof ciLeases;
