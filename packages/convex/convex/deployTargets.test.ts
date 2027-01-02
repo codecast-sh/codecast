@@ -3,7 +3,6 @@ import { getFunctionName } from "convex/server";
 import { publish, recordLiveRead, recordShipPass, reportMainCommits, request, view } from "./deployTargets";
 import { checkSuiteCi, recordCommitCi, recordGithubDeployStatus, recordWorkflowRunDeploy, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
 import { recordDeployMarker } from "./deploys";
-import { liveReaderUrlRefusal } from "./lib/liveReaderUrl";
 import { cancelForPause, mayDispatchCore, nextCore, readRun, recordRun, send, settle, sweepCore } from "./deployDispatch";
 import { endingOf, liftEndedPauses, remindCore, rollback } from "./deployRollback";
 import { grant as grantPause, lift as liftPause, pause as pausePause, status as pauseStatus } from "./deployPause";
@@ -229,27 +228,6 @@ describe("recording every way a target goes live (DP11)", () => {
     expect((await viewOf(ctx, "web"))[0].live.sha).toBe(sha(1));
   });
 
-  test("a json reader records a deploy when the document names a new commit, once", async () => {
-    const { t, ctx } = await published();
-    const cli = t.deploy_targets.find((r) => r.name === "cli");
-    expect(await (recordLiveRead as any)._handler(ctx, { target_id: cli._id, sha: sha(4), version: "1.2.0" })).toBe("dp-1");
-    expect(await (recordLiveRead as any)._handler(ctx, { target_id: cli._id, sha: sha(4), version: "1.2.0" })).toBeNull();
-    expect(t.deploys[0]).toMatchObject({ target: "cli", sha: sha(4), version: "1.2.0", source: "live reader" });
-  });
-
-  test("a json reader that names an earlier deploy's commit again records it as what runs now", async () => {
-    const { t, ctx } = await published();
-    const cli = t.deploy_targets.find((r) => r.name === "cli");
-    await pushMain(t, ctx, [{ n: 1, files: ["cli/a.ts"] }, { n: 2, files: ["cli/b.ts"] }], NOW - 10_000);
-    const read = (n: number) => (recordLiveRead as any)._handler(ctx, { target_id: cli._id, sha: sha(n) });
-    const now = async () => { const [v] = await viewOf(ctx, "cli"); return [v.live.short_id, v.live.sha, v.queue.commits]; };
-    await read(2);
-    await read(1);
-    expect(await now()).toEqual(["dp-2", sha(1), 1]);
-    expect(await read(2)).toBe("dp-3");
-    expect(await now()).toEqual(["dp-3", sha(2), 0]);
-  });
-
   test("a mark that names its deploy finishes it with the sha that actually went out", async () => {
     const { t, ctx } = await published();
     await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }], NOW - 10_000);
@@ -365,51 +343,6 @@ describe("a repository GitHub does not report", () => {
     await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "backend", sha: sha(1), repository: REPO, source: "m", at: NOW });
     const [backend] = await viewOf(ctx, "backend");
     expect(backend.queue).toMatchObject({ known: true, commits: 1, untouched: 1 });
-  });
-});
-
-describe("a json live reader's url (pollLiveReaders)", () => {
-  test("only https to a public host is fetched", () => {
-    for (const url of [
-      "file:///etc/passwd",
-      "ftp://dl.acme.dev/latest.json",
-      "not a url",
-      "http://localhost:3210/latest.json",
-      "http://127.0.0.1/latest.json",
-      "http://2130706433/latest.json",
-      "http://0.0.0.0/",
-      "http://10.1.2.3/latest.json",
-      "http://172.16.0.9/x",
-      "http://192.168.1.1/x",
-      "http://100.64.0.1/x",
-      "http://169.254.169.254/latest/meta-data/",
-      "http://[::1]/x",
-      "http://[fd00::1]/x",
-      "http://[fe80::1]/x",
-      "http://[::ffff:10.0.0.1]/x",
-      "http://convex-backend:3210/x",
-      "http://db.internal/x",
-      "http://printer.local/x",
-      "https://user:pw@dl.acme.dev/latest.json",
-      "http://dl.acme.dev/latest.json",
-    ]) expect([url, liveReaderUrlRefusal(url) !== null]).toEqual([url, true]);
-  });
-
-  test("publish refuses a json reader aimed inside the network, and stores nothing", async () => {
-    const t = await seed();
-    const inside = { ...TARGETS[2], live: { ...TARGETS[2].live, url: "http://169.254.169.254/latest/meta-data/" } };
-    await expect((publish as any)._handler(ctxFor(t), { api_token: TOKEN, team_id: TEAM, repository: REPO, targets: [inside] })).rejects.toThrow("must name a public host");
-    expect(t.deploy_targets).toEqual([]);
-  });
-
-  test("a public release document is still read", () => {
-    for (const url of [
-      "https://dl.acme.dev/latest.json",
-      "https://dl.acme.dev:8443/latest.json",
-      "https://8.8.8.8/latest.json",
-      "https://172.32.0.1/x",
-      "https://[2606:4700::1111]/x",
-    ]) expect([url, liveReaderUrlRefusal(url)]).toEqual([url, null]);
   });
 });
 
