@@ -176,8 +176,7 @@ describe("commits are not world-readable or world-destroyable", () => {
   });
 
   test("an unattributable commit (no conversation_id) is withheld rather than served", async () => {
-    // syncRepositoryCommits creates rows with no conversation_id, so there is
-    // nothing to authorize against. Fail closed until `commits` gets an owner.
+    // An old row can have no conversation_id, so there is nothing to authorize against. Fail closed until `commits` gets an owner.
     const t = tables({ commits: [{ _id: "c1", sha: "abc", timestamp: 2, files: [{ patch: "SECRET DIFF" }] }] });
     expect(await (getCommitBySha as any)._handler(ctx(VICTIM, t), { sha: "abc" })).toBeNull();
   });

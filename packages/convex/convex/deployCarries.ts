@@ -341,9 +341,13 @@ async function runLiveAt(ctx: any, run: Doc<"workflow_runs">, repository: string
   const ownerReads = (w: string) => workspaceGrantsAccess(ctx, run.user_id, w);
   const commit = await commitBySha(ctx, `user:${run.user_id}`, repository, run.merge!.sha);
   if (!commit?.main_at) return null;
-  if (d && !(sameSha(d.sha, commit.sha) || (d.cut_at != null && commit.main_at <= d.cut_at))) return null;
-  const files = await landingFiles(ctx, commit);
-  const at = { sha: commit.sha, main_at: commit.main_at, merged_at: commit.main_at };
+  if (d && !sameSha(d.sha, commit.sha)) {
+    // The deploy's place is on its own workspace's main, so the commit's is read there too.
+    const place = d.cut_at != null ? (await commitBySha(ctx, d.workspace, repository, commit.sha))?.main_at : null;
+    if (place == null || place > d.cut_at!) return null;
+  }
+  const files = async (own: Doc<"commits"> | null) => (own ? await landingFiles(ctx, own) : null);
+  const at = { sha: commit.sha, merged_at: null };
   const reach = await reachOf(ctx, ownerReads, repository, at, files);
   if (reach && reach.state !== "live") return null;
   // No reach is live once on main only when no target at all takes the change out: targets its owner cannot read

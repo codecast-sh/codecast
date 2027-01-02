@@ -220,8 +220,7 @@ export async function changeReach(ctx: Ctx, canRead: (workspace: string) => Prom
   const shas = landedShas(change);
   const lists = shas.map((sha) => landing.get(sha)?.find((c) => c.files)?.files);
   const files = shas.length && lists.every(Boolean) ? [...new Set(lists.flatMap((l) => l!.map((f) => f.filename)))] : null;
-  const main_at = landing.get(shas[shas.length - 1] ?? "")?.find((c) => c.main_at != null)?.main_at ?? null;
-  return { reach: await reachOf(ctx, canRead, change.repository, { sha: change.landed_sha ?? null, main_at, merged_at: change.landed_at }, files), reach_read: "read", deploys: true };
+  return { reach: await reachOf(ctx, canRead, change.repository, { sha: change.landed_sha ?? null, merged_at: change.landed_at }, files), reach_read: "read", deploys: true };
 }
 
 /** The open changes whose run a list reads, and the recent landings whose reach it does, newest first. A run row holds every station's output and a commit's its patches, so these counts are what bound the read. */

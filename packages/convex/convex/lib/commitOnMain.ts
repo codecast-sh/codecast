@@ -44,7 +44,7 @@ export async function workspaceMain(ctx: any, workspace: string, repository: str
     read.push(...rows);
   }
   const whole = read.sort((a, b) => past(a.main_at!, b.main_at!)).filter((c) => end == null || past(c.main_at!, end) <= 0);
-  return { commits: whole.slice(0, range.rows), cut: end != null };
+  return { commits: whole.slice(0, range.rows), cut: end != null || whole.length > range.rows };
 }
 
 /** A full sha, or a short one that names one commit in practice (a source's marker names a release by its first 9 characters). */

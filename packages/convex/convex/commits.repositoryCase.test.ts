@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
-import { commitFilesState, getCommitsByRepository, getActiveRepositoriesForUser } from "./commits";
+import { commitFilesState, getCommitsByRepository } from "./commits";
 
 const sha = "b".repeat(40);
 function context(seed: Record<string, any[]> = {}) {
@@ -25,10 +25,5 @@ describe("commit repository case", () => {
   test("commitFilesState does not mistake a case difference for another repository", async () => {
     const state = await (commitFilesState as any)._handler(context(), { repository: "Codecast-SH/Codecast", sha, team_ids: ["team_1"] });
     expect(state?.commit_id).toBe("k1");
-  });
-
-  test("a checkout remote with capitals names the canonical repository", async () => {
-    const repos = await (getActiveRepositoriesForUser as any)._handler(context(), { user_id: "u1" });
-    expect(repos).toEqual(["codecast-sh/codecast"]);
   });
 });

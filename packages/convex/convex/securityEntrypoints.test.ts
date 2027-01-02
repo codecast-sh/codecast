@@ -59,7 +59,7 @@ describe("anonymous callers", () => {
       if (fn.isPublic && args.includes("github_access_token")) publicWithToken.push(name);
     }
     expect(publicWithToken).toEqual([]);
-    for (const name of ["postPRComment", "submitPRReview", "getUserRepositories", "syncRepositoryCommits"]) {
+    for (const name of ["postPRComment", "submitPRReview", "getUserRepositories"]) {
       expect((githubApi as any)[name].isInternal, name).toBe(true);
       expect((githubApi as any)[name].isPublic, name).toBeFalsy();
     }

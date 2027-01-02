@@ -260,3 +260,23 @@ test("a change that went out more than a window of deploys ago names the deploy 
   const r = await w.reach("acme/app#12");
   expect(r.targets[0]).toMatchObject({ target: "web", state: "live", deploy: { short_id: "dp-1" } });
 });
+
+// The same commit stands once per team, each with its own place on main: another team's place says nothing of a target.
+for (const first of ["theirs", "mine"]) test(`a commit another of the viewer's teams placed earlier is not live by that place (${first} first)`, async () => {
+  const w = await world();
+  await w.mark("web", 1, "live", NOW - 9_000);
+  const mine = w.t.commits.find((c: any) => c.sha === sha(2));
+  const theirs = { ...mine, _id: "commit_theirs", team_id: "team_2", main_at: NOW - 50_000, files: [file("api/c.ts")] };
+  const member = { _id: "m2", user_id: ME, team_id: "team_2", role: "member" };
+  if (first === "theirs") { w.t.commits.unshift(theirs); w.t.team_memberships.unshift(member); }
+  else { w.t.commits.push(theirs); w.t.team_memberships.push(member); }
+  const states = (r: any) => r.targets.map((x: any) => [x.target, x.state]);
+  for (const ref of [sha(2), `acme/app@${sha(2)}`, "acme/app#12"]) expect([ref, states(await w.reach(ref))]).toEqual([ref, [["web", "waiting"]]]);
+  w.t.pull_requests[0].files = undefined;
+  expect(states(await w.reach("acme/app#12"))).toEqual([["web", "waiting"]]);
+  // A commit only the other team has on main says nothing of this team's targets, and a merge goes by its own time.
+  mine.main_at = undefined;
+  expect(await w.reach(sha(2))).toBeNull();
+  w.t.pull_requests[0].files = [file("web/b.tsx")];
+  expect(states(await w.reach("acme/app#12"))).toEqual([["web", "waiting"]]);
+});

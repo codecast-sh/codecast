@@ -1,6 +1,5 @@
-import { mutation, query, internalAction, internalQuery, internalMutation } from "./functions";
+import { mutation, query, internalQuery, internalMutation } from "./functions";
 import { v } from "convex/values";
-import { githubTokenFor } from "./lib/sealedPlaces";
 import { Doc, Id } from "./_generated/dataModel";
 import { internal, api } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -8,7 +7,7 @@ import { canAccessConversation, canAccessCommit, makePermanent, temporaryRowOf }
 import { isConversationTeamVisible } from "./privacy";
 import { markCommitDirty } from "./lib/changesDirty";
 import { verifyApiToken } from "./apiTokens";
-import { extractRepoFromRemoteUrl, normalizeRepository } from "@codecast/shared/contracts";
+import { normalizeRepository } from "@codecast/shared/contracts";
 import { commitRowFor, commitRowsForPerson, shaIs, shaStarts } from "./lib/commitRows";
 import { commitCarriesDiffs } from "@codecast/shared/contracts/commitDiffs";
 
@@ -169,8 +168,7 @@ export const linkCommitToSession = mutation({
 });
 
 // `commits` rows carry files[].patch — the actual source diff — so every read
-// below must be authenticated. NOTE: the table has no user_id/team_id column,
-// and syncRepositoryCommits creates rows with no conversation_id, so a row's
+// below must be authenticated. A row can have no conversation_id, so a row's
 // owner is only reachable when conversation_id is set. Rows without one cannot
 // be attributed and are withheld (fail closed). Giving `commits` an owner
 // column is the real fix; until then these read as "signed in, and either the
@@ -380,84 +378,6 @@ export const clearMyGitHubData = mutation({
 // it was callable by anyone with the deployment URL and had no caller in the
 // repo. `clearMyGitHubData` above covers the legitimate case, scoped to the
 // authenticated user's own conversations.
-
-export const getActiveRepositoriesForUser = internalQuery({
-  args: {
-    user_id: v.id("users"),
-  },
-  handler: async (ctx, args) => {
-    // Take limited conversations to avoid byte limit - most recent 200 should cover active repos
-    const conversations = await ctx.db
-      .query("conversations")
-      .withIndex("by_user_id", (q) => q.eq("user_id", args.user_id))
-      .order("desc")
-      .take(200);
-
-    const repos = new Set<string>();
-    for (const conv of conversations) {
-      if (conv.git_remote_url) {
-        const repo = extractRepoFromRemoteUrl(conv.git_remote_url);
-        if (repo) repos.add(repo);
-      }
-    }
-
-    return Array.from(repos);
-  },
-});
-
-// Internal only: this loads the target user's github_access_token and drives
-// GitHub as them. No client calls it, and a public shape taking a raw user_id
-// would let any caller spend any user's credential.
-export const syncRepositoriesForUser = internalAction({
-  args: {
-    user_id: v.id("users"),
-    per_page: v.optional(v.number()),
-  },
-  returns: v.object({ repos_synced: v.number(), total_commits: v.number(), repos: v.array(v.string()) }),
-  handler: async (ctx, args): Promise<{ repos_synced: number; total_commits: number; repos: string[] }> => {
-    const user = await ctx.runQuery(internal.commits.getUserById, { user_id: args.user_id });
-    const githubToken = githubTokenFor(user, "repo");
-    if (!githubToken) {
-      throw new Error("User has no GitHub token");
-    }
-
-    const activeRepos = await ctx.runQuery(internal.commits.getActiveRepositoriesForUser, {
-      user_id: args.user_id,
-    });
-
-    if (activeRepos.length === 0) {
-      return { repos_synced: 0, total_commits: 0, repos: [] };
-    }
-
-    let totalCommits = 0;
-    let reposSynced = 0;
-
-    for (const repo of activeRepos) {
-      try {
-        const result = await ctx.runAction(internal.githubApi.syncRepositoryCommits, {
-          repository: repo,
-          github_access_token: githubToken,
-          per_page: args.per_page ?? 100,
-        });
-        totalCommits += result.synced;
-        reposSynced++;
-      } catch (e) {
-        console.error(`Failed to sync ${repo}:`, e);
-      }
-    }
-
-    return { repos_synced: reposSynced, total_commits: totalCommits, repos: activeRepos };
-  },
-});
-
-export const getUserById = internalQuery({
-  args: {
-    user_id: v.id("users"),
-  },
-  handler: async (ctx, args) => {
-    return await ctx.db.get(args.user_id);
-  },
-});
 
 // ── Filling in a commit that arrived without its diff ──
 //

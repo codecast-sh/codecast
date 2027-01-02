@@ -106,11 +106,12 @@ function dormant(deploys: ReadonlyArray<ReachDeploy>, now: number): boolean {
 /**
  * The change's reach over the targets it touches; null when it touches none. Its state is the one that most needs a
  * reader's eye over the targets still shipping; a dormant target keeps its own row but would otherwise hold every
- * change at "not live yet". When every target is dormant, all of them speak.
+ * change at "not live yet". When every target is dormant, all of them speak. `change` on a target is the change as that
+ * target's own workspace placed it on main: places of two workspaces are never compared.
  */
-export function deployReach(c: ReachChange, targets: ReadonlyArray<{ target: string; deploys: ReadonlyArray<ReachDeploy> }>, now: number): DeployReach | null {
+export function deployReach(c: ReachChange, targets: ReadonlyArray<{ target: string; deploys: ReadonlyArray<ReachDeploy>; change?: ReachChange }>, now: number): DeployReach | null {
   if (!targets.length) return null;
-  const each = targets.map((t) => (dormant(t.deploys, now) ? { ...targetReach(t.target, t.deploys, c), dormant: true as const } : targetReach(t.target, t.deploys, c)));
+  const each = targets.map((t) => (dormant(t.deploys, now) ? { ...targetReach(t.target, t.deploys, t.change ?? c), dormant: true as const } : targetReach(t.target, t.deploys, t.change ?? c)));
   const active = each.filter((t) => !t.dormant);
   const state = (active.length ? active : each).reduce<ReachState>((worst, t) => (ATTENTION[t.state] < ATTENTION[worst] ? t.state : worst), "live");
   return { state, sha: c.sha, targets: each };

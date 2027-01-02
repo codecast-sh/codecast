@@ -3664,13 +3664,11 @@ export default defineSchema({
     // The GitHub login that pushed it onto the default branch (the push webhook's pusher, which GitHub
     // authenticates; author_login is derived from an email anyone can set). Red main wakes only its sessions.
     pushed_by: v.optional(v.string()),
-    // The message, author and files are GitHub's word (a push, main's history, a fetched commit), so nothing a
-    // checkout or a session reports may replace them (lib/commitRows.ts). Absent on rows from before the field
-    // existed: GitHub's next word on one of those replaces its content once.
+    // The message, author and files are GitHub's word, so nothing a checkout or a session reports may replace them
+    // (lib/commitRows.ts). Absent on rows from before the field: GitHub's next word replaces their content once.
     from_github: v.optional(v.boolean()),
   })
     .index("by_repository_main", ["repository", "main_at"])
-    // One team's place in main's order, so other teams' rows of the same repository are never read for it.
     .index("by_team_repository_main", ["team_id", "repository", "main_at"])
     .index("by_conversation_id", ["conversation_id"])
     // Whether any of a session's commits reached main, in one read (priorityRead's shipped).

@@ -10,7 +10,7 @@ import { requireUserOrToken } from "./lib/auth";
 import { canAccessPullRequest, workspaceGrantsAccess } from "./lib/access";
 import { normalizeRepository } from "./lib/gitRefs";
 import { withPrParts } from "./lib/prParts";
-import { commitBySha, landingFiles, rowsOfSha } from "./lib/commitOnMain";
+import { landingFiles, rowsOfSha } from "./lib/commitOnMain";
 import { reachOf } from "./lib/deployReachRead";
 import type { DeployReach } from "@codecast/shared/contracts/deployReach";
 
@@ -41,10 +41,9 @@ export const get = query({
       if (!row || row.state !== "merged" || !(await canAccessPullRequest(ctx, userId, row))) return null;
       const sha = row.merge_commit_sha ?? null;
       const canRead = (w: string) => workspaceGrantsAccess(ctx, userId, w);
-      const commit = sha ? await commitBySha(ctx, `user:${userId}`, repository, sha) : null;
       const { files: prFiles } = await withPrParts(ctx, row, ["files"]);
-      const files = prFiles?.length ? prFiles.map((f) => f.filename) : commit?.files?.map((f) => f.filename) ?? null;
-      const reach = await reachOf(ctx, canRead, repository, { sha, main_at: commit?.main_at ?? null, merged_at: row.merged_at ?? null }, files);
+      const files = prFiles?.length ? prFiles.map((f) => f.filename) : async (commit: Doc<"commits"> | null) => commit?.files?.map((f) => f.filename) ?? null;
+      const reach = await reachOf(ctx, canRead, repository, { sha, merged_at: row.merged_at ?? null }, files);
       return reach ? { ...reach, _id: ref, ref } : null;
     }
     const c = COMMIT_REF.exec(ref);
@@ -69,7 +68,7 @@ export const many = query({
 /** A main commit's reach, by a sha prefix in a named repository, or by a full sha in whichever repository main ordered it. */
 async function commitReach(ctx: any, userId: any, ref: string, sha: string, repository: string | null): Promise<(DeployReach & { _id: string; ref: string }) | null> {
   const canRead = (w: string) => workspaceGrantsAccess(ctx, userId, w);
-  // The rows of the viewer's teams: main's order is each team's own, so the row that places the commit is one of theirs.
+  // The rows of the viewer's teams say whether it is on main and in which repository. Each target's own workspace then places it (reachOf).
   const rows = (await rowsOfSha(ctx, `user:${userId}`, sha)).filter((r) => !repository || !r.repository || normalizeRepository(r.repository) === repository);
   // A commit main never ordered is on a branch: nothing deploys it. A full sha alone may sit on main in more than one
   // repository (a fork beside its upstream): each is tried in turn, through the rows of that repository only.
@@ -77,7 +76,7 @@ async function commitReach(ctx: any, userId: any, ref: string, sha: string, repo
   for (const repo of repos) {
     const commit = rows.find((r) => r.main_at != null && (repository || (r.repository && normalizeRepository(r.repository) === repo)));
     if (!commit) continue;
-    const reach = await reachOf(ctx, canRead, repo, { sha: commit.sha, main_at: commit.main_at!, merged_at: commit.main_at! }, await landingFiles(ctx, commit));
+    const reach = await reachOf(ctx, canRead, repo, { sha: commit.sha, merged_at: null }, async (own) => (own ? await landingFiles(ctx, own) : null));
     if (reach) return { ...reach, _id: ref, ref };
   }
   return null;

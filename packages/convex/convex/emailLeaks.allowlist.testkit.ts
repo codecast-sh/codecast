@@ -214,7 +214,6 @@ export const ALLOWED = new Map<string, Allowed>([
   ["follow.ts:followersOf", named(1)],
   ["forkCopy.ts:advanceForkCopy", row(1, "a fork row")],
   ["githubApi.ts:getCommit", git(1)],
-  ["githubApi.ts:syncRepositoryCommits", git(1)],
   ["githubWebhooks.ts:matchPRToConversation", row(1, "the conversation rows of the sessions already linked to the pull request")],
   ["githubWebhooks.ts:recordPushPage", git(1)],
   ["lib/repoGitHub.ts:fetchCommitFromGitHub", git(1)],
