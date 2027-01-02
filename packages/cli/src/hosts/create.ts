@@ -16,6 +16,7 @@ import { aws, BASE_IMAGE_LOGIN, cloneResetUserData, IMAGE_TAG, instanceTypeInfo,
 export interface CreateHostOptions {
   /** A registered host whose region, network, key and profile the new one copies. */
   like?: string;
+  clean?: boolean;
   name: string;
   key: string;
   keyName: string;
@@ -172,6 +173,7 @@ export function registerHostCreateCommand(hosts: Command): void {
     .option("--dry-run", "Print the launch plan without creating or changing anything")
     .option("--no-provision", "Register the instance without installing Codecast")
     .addOption(new Option("--autoscaled", "Mark the host as added by autoscale").hideHelp())
+    .addOption(new Option("--clean", "Start from a base image, never from an image captured off another host").hideHelp())
     .option("--idle <minutes>", "Provision with this idle auto-stop, in minutes (0 disables; default 20)")
     .addOption(new Option("--provider <name>", "Where the host runs").choices(["aws", "namespace"]).default("aws"))
     .option("--max-run <duration>", "With --provider namespace, the hard run limit of the account's Devbox, e.g. 4h, 90m, 1h30m")
@@ -197,7 +199,7 @@ export function registerHostCreateCommand(hosts: Command): void {
       const arm = info?.arm ?? false;
       if (!options.image) {
         const imagePlatform = platform === "mac" ? "darwin" : "linux";
-        const latest = arm ? undefined : listImages(options, imagePlatform)[0];
+        const latest = arm || options.clean ? undefined : listImages(options, imagePlatform)[0];
         const base = latest ? null : arm ? ubuntuImage(options, "arm64") : latestBaseImage(options, imagePlatform) ?? (imagePlatform === "linux" ? ubuntuImage(options) : null);
         if (!latest && !base) throw new Error("No codecast image yet: pass --image <ami>, or capture a prepared host with cast hosts image <id>");
         if (latest) {

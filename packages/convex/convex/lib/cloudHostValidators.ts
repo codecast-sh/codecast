@@ -54,6 +54,9 @@ export const cloudAutoscaleValidator = v.object({
   at: v.number(),
 });
 
+/** The last machine the server had added to this template's pool, and how that went (lib/poolGrowth.ts). */
+export const poolGrowthValidator = v.object({ status: v.union(v.literal("running"), v.literal("ok"), v.literal("failed")), at: v.number(), detail: v.optional(v.string()) });
+
 /** The fields a mirroring laptop reports (reportLocalMirror) and the row stores beside status and time. */
 export const localMirrorFields = {
   path: v.optional(v.string()),

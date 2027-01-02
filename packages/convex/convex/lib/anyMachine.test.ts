@@ -130,7 +130,8 @@ describe("a change nobody named a machine for", () => {
     for (const still of [null, { memoryAvailable: 2 * GB }, { diskFreeBytes: 30 * GB }, { diskFreeBytes: undefined }, { load1: 40 }, { pressure: "critical" }]) {
       const w = await short();
       if (still) await reads(w, "short", still);
-      await expect(w.start()).rejects.toThrow("no machine can take the change right now");
+      expect(await w.start()).toMatchObject({ waiting: true });
+      expect(await w.orders()).toEqual([]);
     }
   });
 
@@ -166,6 +167,55 @@ describe("a change nobody named a machine for", () => {
   test("is refused, making no run, when no machine can take it", async () => {
     const w = await world([box("laptop", { is_remote: false })]);
     await expect(w.start()).rejects.toThrow("no machine can take the change right now");
+  });
+});
+
+describe("a change no machine has room for", () => {
+  const GB = 1024 ** 3;
+  const reading = (w: Awaited<ReturnType<typeof world>>, device_id: string, diskFreeBytes: number) => w.t.run(async (ctx) => {
+    for (const r of await ctx.db.query("machine_resources").collect()) await ctx.db.delete(r._id);
+    await ctx.db.insert("machine_resources", { user_id: w.me, device_id, received_at: Date.now(), history: [], snapshot: { version: 1, deviceId: device_id, platform: "linux",
+      sample: { at: Date.now(), memoryTotal: 64 * GB, memoryAvailable: 40 * GB, memoryAvailableIsEstimate: false, pressure: "normal", load1: 3, logicalCpus: 8, diskFreeBytes }, processes: [], groups: [], omittedProcessCount: 0, collectionDurationMs: 1, limitations: [] } } as any);
+  });
+  const look = (w: Awaited<ReturnType<typeof world>>) => w.t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: "t", device: "full" });
+
+  test("waits with no machine, and starts by itself on the first with room", async () => {
+    const w = await world([box("full")]);
+    await reading(w, "full", 5 * GB);
+    const { run_id, waiting } = (await w.start()) as any;
+    expect(waiting).toBe(true);
+    await look(w);
+    expect(await w.run(run_id)).toMatchObject({ status: "pending", anywhere: { waiting: expect.any(Number) } });
+    expect((await w.run(run_id)).runner_device).toBeUndefined();
+    expect(await w.orders()).toEqual([]);
+    await reading(w, "full", 300 * GB);
+    await look(w);
+    const run = await w.run(run_id);
+    expect(run).toMatchObject({ status: "pending", runner_device: "full", project_path: "/src/full" });
+    expect(run.anywhere.waiting).toBeUndefined();
+    expect(await w.orders()).toEqual(["full"]);
+  });
+
+  test("outlasts the limit for a silent start, and fails with the reason after two hours", async () => {
+    const w = await world([box("full")]);
+    await reading(w, "full", 5 * GB);
+    const { run_id } = (await w.start()) as any;
+    const since = (ms: number) => w.t.run(async (ctx) => { const r: any = await ctx.db.get(run_id); await ctx.db.patch(run_id, { updated_at: Date.now() - ms, anywhere: { ...r.anywhere, waiting: Date.now() - ms } } as any); });
+    await since(STRANDED_PENDING_MS + 60_000);
+    await look(w);
+    expect((await w.run(run_id)).status).toBe("pending");
+    await since(2 * 3_600_000);
+    await look(w);
+    expect(await w.run(run_id)).toMatchObject({ status: "failed", fail_reason: expect.stringContaining("No machine had room") });
+  });
+
+  test("a second look starts nothing twice", async () => {
+    const w = await world([box("full")]);
+    await reading(w, "full", 5 * GB);
+    await w.start();
+    await reading(w, "full", 300 * GB);
+    await look(w); await look(w);
+    expect(await w.orders()).toEqual(["full"]);
   });
 });
 

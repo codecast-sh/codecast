@@ -9,6 +9,7 @@
  * here; from that point every existing rail — start_session routing, pending
  * message delivery, resume on wake — treats it like any other device.
  */
+import { growthAfter } from "./lib/poolGrowth";
 import { requirePlaceable } from "./lib/recordsMachine";
 import { performSetCloudAutoscale, performSetRoutingPool, requireInPool } from "./lib/machineSettings";
 import { placementScope } from "../../shared/contracts/routingPool";
@@ -1077,7 +1078,8 @@ export const reportCloudHost = mutation({
     const prev = (host as any).cloud_host;
     // An action the web just asked for stays "running" until its own outcome arrives.
     const lastAction = prev?.last_action?.status === "running" && (!args.report.last_action || args.report.last_action.at < prev.last_action.at) ? prev.last_action : args.report.last_action;
-    await ctx.db.patch(host._id, { cloud_host: { ...args.report, images: args.report.images.slice(0, 20), logins_held: args.report.logins_held.slice(0, 30), ...(lastAction ? { last_action: lastAction } : {}) } });
+    const growth = growthAfter((host as any).pool_growth, lastAction);
+    await ctx.db.patch(host._id, { ...(growth ? { pool_growth: growth } : {}), cloud_host: { ...args.report, images: args.report.images.slice(0, 20), logins_held: args.report.logins_held.slice(0, 30), ...(lastAction ? { last_action: lastAction } : {}) } });
     return { recorded: true as const };
   },
 });

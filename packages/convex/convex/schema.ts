@@ -19,7 +19,7 @@ import { toolSessionMark } from "./lib/toolSessions";
 import { userModelPreferenceFields } from "./lib/userModelPreferences";
 import { userPrivacyFields } from "./lib/userPrivacyFields";
 import { personTurnFields } from "./lib/personTurnFields";
-import { cloudAutoscaleValidator, cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorValidator } from "./lib/cloudHostValidators";
+import { cloudAutoscaleValidator, poolGrowthValidator, cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorValidator } from "./lib/cloudHostValidators";
 import { openTaskValidator } from "./lib/openTasksValidator";
 import { changeGuideStepValidator, changeGuideValidator } from "./lib/changeGuideValidator";
 import { followViewValidator } from "./lib/followView";
@@ -3357,6 +3357,7 @@ export default defineSchema({
     // laptop that prepares a placement reads it (cloud.autoscalePolicies).
     routing_pool: v.optional(v.object({ team: v.id("teams"), name: v.string() })),
     cloud_autoscale: v.optional(cloudAutoscaleValidator),
+    pool_growth: v.optional(poolGrowthValidator),
     // Saved CC account profiles on this machine (names/emails/tiers only,
     // never tokens) — heartbeat-reported, drives the web account switcher.
     cc_accounts: v.optional(ccAccountsValidator),
@@ -9306,8 +9307,8 @@ export default defineSchema({
     // origin, which that machine fetches and freezes in its own checkout before the run starts (cli workflow/placedChange.ts).
     placed_change: v.optional(v.any()),
     // Codecast chose the run's machine (lib/anyMachine.ts), so a start that fails there moves on: what the next machine
-    // must have, the ones already tried, and the one that said it is preparing the run.
-    anywhere: v.optional(v.object({ origin: v.string(), needs: v.array(v.string()), tried: v.array(v.string()), bound: v.optional(v.string()) })),
+    // must have, the ones already tried, the one that said it is preparing the run, and since when it waits for room.
+    anywhere: v.optional(v.object({ origin: v.string(), needs: v.array(v.string()), tried: v.array(v.string()), bound: v.optional(v.string()), waiting: v.optional(v.number()) })),
     // The last time a person asked for the run to be resumed (the trace's Resume).
     resume_requested_at: v.optional(v.number()),
     // A rerun from the trial page: its runner sets the earlier run's branch
