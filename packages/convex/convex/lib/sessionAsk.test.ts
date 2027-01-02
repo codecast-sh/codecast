@@ -115,6 +115,18 @@ describe("selectAskContext", () => {
     expect(ctx.text.indexOf("[msg 1 ")).toBeLessThan(ctx.text.indexOf("[msg 3 "));
   });
 
+  test("a session shown in part opens each human turn's stretch with how much of it is shown", () => {
+    const lines = Array.from({ length: 40 }, (_, i) => line(i + 1, i === 0 || i === 19 ? { kind: "human", text: "turn" } : { text: "x".repeat(200) }));
+    const ctx = selectAskContext(lines, { budget: 3_000, termCount: 0 });
+    const shownIn = (from: number, to: number) => ctx.shownLines.filter((l) => l >= from && l <= to).length;
+    expect(ctx.text.split("\n").filter((l) => l.startsWith("── "))).toEqual([
+      `── A stretch from msg 1: ${shownIn(1, 19)} of its 19 messages are shown ──`,
+      `── A stretch from msg 20: ${shownIn(20, 40)} of its 21 messages are shown ──`,
+    ]);
+    expect(ctx.text).toContain("messages are shown ──\n[msg 20 · human]");
+    expect(selectAskContext(lines, { budget: 100_000, termCount: 0 }).text).not.toContain("── ");
+  });
+
   test("on a long session, a later line on the same topic beats unrelated lines", () => {
     // Line 100 answers the question, line 700 reverses it, the rest is noise.
     const lines = Array.from({ length: 1000 }, (_, i) => line(i + 1, { text: `noise ${"z".repeat(300)}` }));
@@ -341,6 +353,8 @@ describe("an incomplete read reaches the model marked", () => {
   test("the excerpts name the unread stretch by `cast read` numbers", () => {
     const ctx = selectAskContext(read, { budget: 100_000, termCount: 0, unreadAfter: 30 });
     expect(ctx.text).toContain("[… NOT READ: every message between msg 30 and msg -30 …]");
+    // No stretch counts messages across the unread part: a new one opens after it.
+    expect(ctx.text).toMatch(/NOT READ[^\n]*\n── A stretch from msg -30: /);
     expect(ctx.text).toContain("[msg -1 · agent]");
     expect(ctx.shownLines).toContain(-1);
     expect(ctx.shownLines).not.toContain(60);
