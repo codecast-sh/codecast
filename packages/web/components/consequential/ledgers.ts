@@ -87,7 +87,7 @@ export function mergeRateLedger(r: { name: string; to: "rate" | "count"; bar: nu
 }
 
 /** An issue source that starts a session whenever an outside issue takes its label or assignee. */
-export function issueSpawnLedger(r: { provider: "GitHub" | "Linear" | "Kaneo"; source: string; label?: string; assignee?: string }): SwitchLedger {
+export function issueSpawnLedger(r: { provider: "GitHub" | "Linear" | "Kaneo" | "Jira"; source: string; label?: string; assignee?: string }): SwitchLedger {
   return {
     name: "Spawn on delegation",
     subject: r.source,
@@ -103,7 +103,7 @@ export function issueSpawnLedger(r: { provider: "GitHub" | "Linear" | "Kaneo"; s
 }
 
 /** An issue source that creates an outside issue for every task born in its project. */
-export function issuePushLedger(r: { provider: "GitHub" | "Linear" | "Kaneo"; source: string }): SwitchLedger {
+export function issuePushLedger(r: { provider: "GitHub" | "Linear" | "Kaneo" | "Jira"; source: string }): SwitchLedger {
   return {
     name: `Create issues on ${r.provider}`,
     subject: r.source,

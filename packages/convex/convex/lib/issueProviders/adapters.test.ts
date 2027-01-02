@@ -12,12 +12,12 @@ const SOURCE = (over: Partial<AdapterSource>): AdapterSource => ({ provider: "li
 
 describe("registry", () => {
   test("every provider the schema names has an adapter that names itself", () => {
-    expect(Object.keys(ISSUE_ADAPTERS).sort()).toEqual(["github", "kaneo", "linear"]);
+    expect(Object.keys(ISSUE_ADAPTERS).sort()).toEqual(["github", "jira", "kaneo", "linear"]);
     for (const [id, adapter] of Object.entries(ISSUE_ADAPTERS)) expect(adapter.id).toBe(id as any);
   });
 
   test("an id nobody registered throws rather than falling through to a default", () => {
-    expect(() => adapterFor("jira")).toThrow('No issue provider adapter for "jira"');
+    expect(() => adapterFor("gitlab" as any)).toThrow('No issue provider adapter for "gitlab"');
     expect(() => adapterFor("toString")).toThrow();
   });
 
@@ -25,6 +25,7 @@ describe("registry", () => {
     expect(adapterFor("linear").customEndpoint).toBe(false);
     expect(adapterFor("github").customEndpoint).toBe(false);
     expect(adapterFor("kaneo").customEndpoint).toBe(true);
+    expect(adapterFor("jira").customEndpoint).toBe(true);
   });
 });
 

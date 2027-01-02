@@ -46,6 +46,7 @@ const PROVIDER_ALIASES: Record<string, AppId> = {
   posthog: "posthog",
   app: "app",
   kaneo: "kaneo",
+  jira: "jira",
 };
 
 function resolveProvider(raw: string): AppId | null {
@@ -71,7 +72,7 @@ export const cliConnectUrl = action({
 
     // A pasted-token app has no URL to open; the CLI sends the token instead.
     if (APP_DESCRIPTORS[provider].connectKind === "token-paste") {
-      if (provider === "kaneo") return { ok: false, error: "Kaneo connects in Settings, Integrations: it needs a base URL the CLI has no flag for" };
+      if (provider === "kaneo" || provider === "jira") return { ok: false, error: `${APP_DESCRIPTORS[provider].name} connects in Settings, Integrations: it needs a base URL the CLI has no flag for` };
       return { ok: false, error: `${APP_DESCRIPTORS[provider].name} connects with a token: cast integrations connect ${provider} reads it from stdin` };
     }
     if (provider === "linear" || provider === "notion") {
@@ -117,7 +118,7 @@ export const cliConnectToken = action({
     if (APP_DESCRIPTORS[provider].connectKind !== "token-paste") {
       return { ok: false, error: `${APP_DESCRIPTORS[provider].name} connects in the browser: cast integrations connect ${provider}` };
     }
-    if (provider === "kaneo") return { ok: false, error: "Kaneo connects in Settings, Integrations: it needs a base URL the CLI has no flag for" };
+    if (provider === "kaneo" || provider === "jira") return { ok: false, error: `${APP_DESCRIPTORS[provider].name} connects in Settings, Integrations: it needs a base URL the CLI has no flag for` };
     const scope = scopeArg(args.scope, provider);
     if (typeof scope !== "string") return { ok: false, error: scope.error };
     return await ctx.runAction(api.tokenConnectors.connectWithToken, {

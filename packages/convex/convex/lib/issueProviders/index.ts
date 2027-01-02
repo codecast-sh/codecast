@@ -4,6 +4,7 @@
 
 import type { IssueProvider } from "../issueMapping";
 import { githubAdapter } from "./github";
+import { jiraAdapter } from "./jira";
 import { kaneoAdapter } from "./kaneo";
 import { linearAdapter } from "./linear";
 import type { IssueProviderAdapter } from "./types";
@@ -17,6 +18,7 @@ export const ISSUE_ADAPTERS: Record<IssueProvider, IssueProviderAdapter> = {
   get linear() { return linearAdapter; },
   get github() { return githubAdapter; },
   get kaneo() { return kaneoAdapter; },
+  get jira() { return jiraAdapter; },
 };
 
 /** The adapter for a provider id. An id nobody registered is a bug, not input, so it throws. */
