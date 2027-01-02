@@ -39,7 +39,7 @@ At the bottom, **Read exactly what your agent reads** unfolds the full text the 
 
 Features that need a one-time step on the machine, like [Browser](/documentation/browser) (pair the Chrome extension) and [Computer](/documentation/computer) (two macOS permissions), show that step right on the card and in the detail as soon as you switch them on.
 
-**Texting** lets an agent text your phone and hear back in the same session. It needs a paired phone, so its card shows **Pair your phone** until you have one. Pairing turns Texting on for each of your machines, and unpairing or texting STOP turns it off. If you switch it off on a machine, it stays off there.
+**Texting** lets an agent text your phone and hear back in the same session. It needs a paired phone, so its card shows **Pair your phone** until you have one. Pairing turns Texting on for each of your machines, and unpairing or texting STOP turns it off. If you switch it off on a machine, it stays off there. Agents on that machine are no longer told about texting, though one you ask to text you still can. To stop every text, unpair your phone or text STOP.
 
 ## New features
 

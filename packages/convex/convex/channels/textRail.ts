@@ -9,7 +9,7 @@ import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { HOLD_WHILE_ACTIVE_MS, MAX_MACHINE_HOLD_MS, readPresence } from "../pushRouter";
 import { queueRowWaits, ringsPhone, sessionLabel } from "../lib/decisionRing";
-import { agentTextBody, decisionText } from "../lib/linqProtocol";
+import { agentTextBody, askRepeatsCard, decisionText } from "../lib/linqProtocol";
 import { matchHandle, teamRoster } from "../lib/mentionResolve";
 import { memberHandle } from "@codecast/shared/chat";
 import { sendTextNow, textablePhoneLink, textKindOn } from "../lib/textRail";
@@ -25,21 +25,32 @@ async function decisionStillWaits(ctx: { db: any }, decisionId: Id<"session_deci
 }
 
 /**
- * Whether this session's own card texts the ask its blocked pin repeats.
- * "sent": an open card has gone, or is about to go, to this person's phone.
- * "checking": its readers have a card they may yet pass, which texts nobody
- * until they do; one they refused texts nobody, so the blocked text speaks.
+ * Where the text of this session's own card stands, when that card asks what
+ * the blocked pin asks (askRepeatsCard). "arrived": on the person's phone.
+ * "sent": handed over, not yet confirmed there. "coming": queued, on its way,
+ * or with the readers, who may yet pass it. Null when no card speaks for the
+ * ask: an unrelated one, one the readers refused, or one whose text failed.
  */
-async function cardTexts(ctx: { db: any }, conversationId: Id<"conversations">, userId: Id<"users">, link: any): Promise<"sent" | "checking" | null> {
-  const cards = (status: string) => ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", status)).collect();
+async function cardTextFor(ctx: { db: any }, conversationId: Id<"conversations">, ask: string, userId: Id<"users">, link: any): Promise<"arrived" | "sent" | "coming" | null> {
+  const cards = async (status: string) =>
+    (await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", status)).collect())
+      .filter((d: any) => askRepeatsCard(ask, d));
+  const found = new Set<string>();
   for (const d of await cards("pending")) {
     if (!(await decisionStillWaits(ctx, d._id, userId))) continue;
     const texts = await ctx.db.query("channel_messages").withIndex("by_decision", (q: any) => q.eq("decision_id", d._id)).collect();
-    if (texts.some((r: any) => r.direction === "outbound" && r.user_id === userId && r.status !== "skipped" && r.status !== "failed")) return "sent";
+    for (const r of texts) if (r.direction === "outbound" && r.user_id === userId) found.add(r.status);
   }
+  if (found.has("delivered") || found.has("read")) return "arrived";
+  if (found.has("sent")) return "sent";
+  if (found.has("queued") || found.has("sending") || found.has("held")) return "coming";
   if (!textKindOn(link, "decision")) return null;
-  const mayPass = (d: any) => ringsPhone({ ...d, status: "pending" }) && !(d.checks ?? []).some((c: any) => c.verdict !== "pass");
-  return (await cards("checking")).some(mayPass) ? "checking" : null;
+  // The people it will ask are on the card, so one meant for somebody else holds nobody's text.
+  const mayPass = (d: any) =>
+    ringsPhone({ ...d, status: "pending" }) &&
+    (d.asked_user_ids ?? [d.user_id]).some((id: any) => String(id) === String(userId)) &&
+    !(d.checks ?? []).some((c: any) => c.verdict !== "pass");
+  return (await cards("checking")).some(mayPass) ? "coming" : null;
 }
 
 export async function performTextFlush(ctx: any, messageId: Id<"channel_messages">): Promise<"sent" | "held" | "skipped" | "noop"> {
@@ -72,10 +83,12 @@ export async function performTextFlush(ctx: any, messageId: Id<"channel_messages
     if (!conv || conv.thread_state_status !== "blocked") return skip("session no longer blocked");
     ask = row.body as string;
     if (conv.texted_ask === ask) return skip("already texted this ask");
-    // A session that posts a card and then pins itself blocked asks once: the card's text is the one they can answer.
-    const card = await cardTexts(ctx, conv._id, row.user_id, link);
-    if (card === "sent") return skip("its decision card texts this ask");
-    if (card === "checking" && now - row.created_at < MAX_MACHINE_HOLD_MS) {
+    // A session that posts a card and then pins itself blocked on it asks once: the card's text is the one they can
+    // answer. Until that text is on the phone this one waits beside it, and goes if the card's never does.
+    const card = await cardTextFor(ctx, conv._id, ask, row.user_id, link);
+    const waited = now - row.created_at >= MAX_MACHINE_HOLD_MS;
+    if (card === "arrived" || (card === "sent" && waited)) return skip("its decision card texts this ask");
+    if (card && !waited) {
       await ctx.db.patch(row._id, { due_at: now + HOLD_WHILE_ACTIVE_MS, updated_at: now });
       await ctx.scheduler.runAfter(HOLD_WHILE_ACTIVE_MS, internal.channels.textRail.flush, { message_id: messageId });
       return "held";
