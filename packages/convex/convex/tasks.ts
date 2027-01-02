@@ -2211,16 +2211,6 @@ export const update = mutation({
       ? await resolveSessionConversation(ctx, auth.userId, args.conversation_id)
       : null;
     const priorityNote = agentPriorityNote({ agent: !!args.conversation_id, from: task.priority, to: args.priority, reason: args.priority_reason }); // refuses before any write
-    // A session handing off a task held by a decision (L5): the evidence is
-    // recorded and the task stays at its station, where the person's answer
-    // moves it. Any other session move of a held task is refused below.
-    const heldHandoff = conv && args.verification_evidence !== undefined
-      ? await holdingDecisionFor(ctx, task, statusWrite.status, statusWrite.statusId)
-      : null;
-    if (heldHandoff) {
-      statusWrite.status = undefined;
-      statusWrite.statusId = { set: false };
-    }
     // A review approve inside a live run is one station, not the end: the
     // run decides when the task is done (LE16, runEndStatus), so it stays in
     // review. An approve that closed the task left it done after Land then
@@ -2228,6 +2218,16 @@ export const update = mutation({
     // is still not landed: a change off the default branch waits in review.
     const approveWaits = args.review_verdict === "approve" && statusWrite.status === "done" && ((await liveRun(ctx, task)) || (!isTerminalTaskStatus(task.status) && (await unlandedChange(ctx, task))));
     if (approveWaits) statusWrite.status = "in_review";
+    // A session's handoff or review verdict on a task held by a decision (L5)
+    // is recorded and the task stays at its station, where the person's answer
+    // moves it. Any other session move of a held task is refused below.
+    const heldRecord = conv && (args.verification_evidence !== undefined || args.review_verdict)
+      ? await holdingDecisionFor(ctx, task, statusWrite.status, statusWrite.statusId)
+      : null;
+    if (heldRecord) {
+      statusWrite.status = undefined;
+      statusWrite.statusId = { set: false };
+    }
     const nextStatus = statusWrite.status;
 
     const now = Date.now();
@@ -2536,7 +2536,7 @@ export const update = mutation({
       // session that picked it by name, not from `ready`, learns it.
       open_blockers: nextStatus === "in_progress" ? await openBlockersOf(ctx, task) : undefined,
       // A handoff recorded on a held task, which stayed at its station (L5).
-      held: heldHandoff ? { decision: heldHandoff.short_id ?? String(heldHandoff._id), station: heldHandoff.station } : undefined,
+      held: heldRecord ? { decision: heldRecord.short_id ?? String(heldRecord._id), station: heldRecord.station } : undefined,
       unbound: conv && !linkedConvId && nextStatus === "in_progress" && !args.review_verdict ? "workspace" as const : undefined,
     };
   },
