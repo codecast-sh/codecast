@@ -1,0 +1,26 @@
+{
+  "name": "settle own-question-beside-an-ask-held-elsewhere",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:own-question-beside-an-ask-held-elsewhere"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:own-question-beside-an-ask-held-elsewhere",
+    "title": "settle own-question-beside-an-ask-held-elsewhere"
+  },
+  "asOf": "2027-01-02T14:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/own-question-beside-an-ask-held-elsewhere.json"
+  },
+  "judge": null,
+  "notes": "one ask is another session's, the other is asked only here: the row still needs the person",
+  "tags": [],
+  "id": "f07d5a96-1c3e-4b82-a9d4-6e58b2c0714f",
+  "createdAt": "2027-01-02T14:00:00.000Z"
+}
