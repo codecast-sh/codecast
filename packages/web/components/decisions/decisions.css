@@ -217,13 +217,17 @@
 }
 .decision-dock {
   position: sticky;
-  bottom: 0;
+  /* Held only while the feed has 10rem left for the tabs and some of the card.
+     In a shorter one this falls far below zero, and the answers wait at the card's end. */
+  bottom: min(0px, calc((var(--dock-room, 100vh) - var(--conv-sticky-h, 0px) - 10rem) * 99));
   z-index: 5;
   padding: 0.625rem 1rem 0.625rem;
   border-top: 1px solid color-mix(in srgb, var(--sol-border) 70%, transparent);
   border-radius: 0 0 0.5rem 0.5rem;
   background: color-mix(in srgb, var(--sol-card) 40%, var(--sol-bg));
 }
+/* A phone's keyboard shortens the feed: the field being typed in stays put. */
+.decision-dock:focus-within { bottom: 0; }
 .decision-dock [data-option-list] {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));

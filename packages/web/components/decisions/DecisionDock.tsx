@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { useLayoutFlag } from "../../hooks/useOverflows";
 import { useT } from "../../hooks/useI18n";
@@ -25,10 +25,30 @@ function useLiftComposerFade(ref: RefObject<HTMLElement | null>) {
   }, [id]);
 }
 
+/** Publishes the height the feed has left over the dock as --dock-room, which decides whether the dock holds (decisions.css).
+ *  A dock opened whole keeps the room it had cut, so the press that opens it never lets it go. */
+function useDockRoom(ref: RefObject<HTMLElement | null>) {
+  useLayoutEffect(() => {
+    const dock = ref.current;
+    const feed = dock?.closest<HTMLElement>("[data-sv-feed]");
+    if (!dock || !feed || typeof ResizeObserver === "undefined") return;
+    let height = 0;
+    const measure = () => {
+      if (!height || dock.dataset.whole === undefined) height = dock.offsetHeight;
+      dock.style.setProperty("--dock-room", `${feed.clientHeight - height}px`);
+    };
+    const watch = new ResizeObserver(measure);
+    watch.observe(feed);
+    watch.observe(dock);
+    return () => watch.disconnect();
+  }, []);
+}
+
 /** A settled card's answer, held where its choices were, with the way on beside it. */
 export function DecisionDockAnswer({ children, end }: { children: ReactNode; end?: ReactNode }) {
   const dock = useRef<HTMLDivElement>(null);
   useLiftComposerFade(dock);
+  useDockRoom(dock);
   return (
     <div ref={dock} className="decision-dock flex items-center gap-3" data-decision-dock data-settled="">
       <div className="min-w-0 flex-1" data-decision-answer>{children}</div>
@@ -53,8 +73,9 @@ export function DecisionDock({ children }: { children: ReactNode }) {
     !whole,
   );
   useLiftComposerFade(dock);
+  useDockRoom(dock);
   return (
-    <div ref={dock} className="decision-dock" data-decision-dock data-whole={whole ? "" : undefined}>
+    <div ref={dock} className="decision-dock"data-decision-dock data-whole={whole ? "" : undefined}>
       <div ref={ref}>{children}</div>
       {(cut || whole) && (
         <button type="button" onClick={() => setWhole((w) => !w)} aria-expanded={whole} aria-label={whole ? t("Collapse") : t("Expand")} className="absolute bottom-3 right-4 text-sol-text-dim hover:text-sol-text" data-decision-dock-toggle>
