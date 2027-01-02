@@ -396,7 +396,7 @@ test("how to cite is said once, after the excerpts", () => {
 test("the session's opening request is shown even when nothing in it matches and the budget is tight", () => {
   const lines = [
     line(1, { kind: "context", text: "setup" }),
-    line(2, { kind: "human", text: "Please get the export under ten minutes." }),
+    line(2, { kind: "human", text: `Please get the export under ten minutes. ${"Why: ".repeat(200)}` }),
     ...Array.from({ length: 200 }, (_, i) => line(i + 3, { text: "export ".repeat(40), hits: [0] })),
   ];
   const ctx = selectAskContext(lines, { budget: 4_000, termCount: 1 });
