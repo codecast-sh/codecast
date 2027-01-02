@@ -87,6 +87,32 @@ const VERSION_TIMEOUT_MS = 20_000;
 // has taken 30 s. Aborting sooner never records the version, so every tick
 // asks again and the server does the whole decrypt each minute for nothing.
 const VALUES_TIMEOUT_MS = 120_000;
+/** The most of one step that silentFor counts. */
+const QUIET_STEP_MS = 1_000;
+
+/**
+ * Aborts once the server has said nothing for `ms` of this process's own
+ * waking time; `heard` starts the count again. A plain timeout also counts the
+ * time the process was frozen or starved, and on a loaded machine dropped
+ * replies that were already here, for the server to build again from nothing.
+ */
+export function silentFor(ms: number): { signal: AbortSignal; heard: () => void; stop: () => void } {
+  const controller = new AbortController();
+  const step = Math.min(QUIET_STEP_MS, ms / 4);
+  let quiet = 0;
+  const timer = setInterval(() => {
+    quiet += step;
+    if (quiet >= ms) controller.abort(new DOMException("the server did not answer in time", "TimeoutError"));
+  }, step);
+  return { signal: controller.signal, heard: () => { quiet = 0; }, stop: () => clearInterval(timer) };
+}
+
+/** A reply's JSON, or null for a body that is none. Every chunk counts as the server being heard. */
+async function jsonOf(res: Response, heard: () => void): Promise<any> {
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of (res.body ?? []) as AsyncIterable<Uint8Array>) { heard(); chunks.push(chunk); }
+  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return null; }
+}
 type Page = DigestFeed & { version?: string; next?: string | null };
 
 /**
@@ -117,18 +143,24 @@ export function vaultRedactionSource(deps: VaultRedactionDeps): VaultRedactionSo
   let queued: Promise<boolean> | null = null;
 
   const post = async (siteUrl: string, apiToken: string, urlPath: string, timeoutMs = VERSION_TIMEOUT_MS, more = {}): Promise<any> => {
-    const res = await doFetch(`${siteUrl}${urlPath}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ api_token: apiToken, ...more }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (res.status === 401 || res.status === 403) throw new Refused();
-    if (res.status === 404) throw new NoVault();
-    const json = (await res.json().catch(() => null)) as any;
-    if (/^Unauthorized/.test(String(json?.error ?? ""))) throw new Refused();
-    if (!res.ok || !json || json.error) throw new BadAnswer(res.status, urlPath);
-    return json;
+    const quiet = silentFor(timeoutMs);
+    try {
+      const res = await doFetch(`${siteUrl}${urlPath}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ api_token: apiToken, ...more }),
+        signal: quiet.signal,
+      });
+      quiet.heard();
+      if (res.status === 401 || res.status === 403) throw new Refused();
+      if (res.status === 404) throw new NoVault();
+      const json = await jsonOf(res, quiet.heard);
+      if (/^Unauthorized/.test(String(json?.error ?? ""))) throw new Refused();
+      if (!res.ok || !json || json.error) throw new BadAnswer(res.status, urlPath);
+      return json;
+    } finally {
+      quiet.stop();
+    }
   };
 
   const clear = (why: string): boolean => {
@@ -157,7 +189,8 @@ export function vaultRedactionSource(deps: VaultRedactionDeps): VaultRedactionSo
       if (sent) {
         const read = Date.now() - began;
         const { digestPages } = await import("../digestMatcher.js");
-        digests = await digestPages(sent);
+        // Nothing syncs before the first list is in force, so that one is not built around other work.
+        digests = await digestPages(sent, !settled);
         held = [];
         // The first page's: a change after it moves the server's past this one, and the next poll reads again.
         version = String(sent[0]!.version ?? current);

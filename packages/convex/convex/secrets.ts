@@ -1417,11 +1417,9 @@ export const redactionRows = internalQuery({
   handler: async (ctx, args) => {
     const now = Date.now();
     const judge = await vaultAccessFor(ctx, args.user_id);
-    const rows: FeedRow[] = [];
-    for (const r of await rowsFor(ctx, args.user_id)) {
-      const row = await feedRow(ctx, r, args.user_id, judge, now);
-      if (row) rows.push(row);
-    }
+    // Judged side by side: each row takes a few reads of its own, and a person holds over a thousand.
+    const judged = await Promise.all((await rowsFor(ctx, args.user_id)).map((r) => feedRow(ctx, r, args.user_id, judge, now)));
+    const rows: FeedRow[] = judged.filter((row) => row !== null);
     return { version: await redactionVersionFor(ctx, args.user_id), rows };
   },
 });
