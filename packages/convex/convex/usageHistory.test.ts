@@ -98,6 +98,17 @@ describe("the pool", () => {
     expect((runway.dry_at! - w.now) / HOUR).toBeCloseTo(10, 0);
   });
 
+  test("a latest reading with the week alone keeps the five hour limit its history shows", async () => {
+    const w = await world();
+    const { session: _session, ...weekOnly } = w.usage(5);
+    await w.device(w.ada, "mac", [{ name: "one", email: "one@x.com", usage: weekOnly }, { name: "new", email: "new@x.com" }]);
+    const at = w.now - 2 * HOUR, session_reset = w.now + HOUR;
+    await w.insert("account_meter_days", { user_id: w.ada, provider: "claude", email: "one@x.com", day_start: dayStartUtc(at), points: [{ at, week: 5, week_reset: w.now + 5 * DAY, session: 100, session_reset }] });
+    const [claude] = await w.pool();
+    expect(claude!.accounts.map((a) => a.usage?.session?.percent)).toEqual([100, undefined]);
+    expect(poolRunway(claude!, w.now)).toMatchObject({ state: "unknown", with_room: 0, unread: 1, room_at: session_reset });
+  });
+
   test("one account on two machines is one account, and a reservation on either holds", async () => {
     const w = await world();
     await w.device(w.ada, "mac", [{ name: "one", email: "one@x.com", usage: w.usage(80), login_expired_at: 5 }, { name: "two", email: "two@x.com", usage: w.usage(5) }]);

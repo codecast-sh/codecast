@@ -717,6 +717,16 @@ describe("the runway under each provider's accounts", () => {
     expect(renderAccountUsage(got, now, c)).toContain("Runway: 1 of 1 account with room; at the last day's pace they run out in 10h, and the next reset that helps is in 4d. Add an account: Settings > Claude Accounts");
   });
 
+  test("an account with no reading is said to be unread, never full", () => {
+    const of = (accounts: any[]) => withRunways(rows, [{ provider: "claude", accounts, pace, line: [] }], now);
+    const alone = of([account("w@x.com", null)]);
+    expect(alone[0]!.pool_runway).toMatchObject({ state: "unknown", accounts: 1, with_room: 0, unread: 1 });
+    expect(renderAccountUsage(alone, now, c)).toContain("Runway: no account is known to have room, and 1 of 1 has no reading");
+    const mixed = of([account("w@x.com", null), account("v@x.com", week(100, 20))]);
+    expect(mixed[0]!.pool_runway).toMatchObject({ state: "unknown", unread: 1 });
+    expect(renderAccountUsage(mixed, now, c)).not.toContain("Add an account");
+  });
+
   test("with room to spare it asks for nothing, and without the server the rows stand alone", () => {
     const got = withRunways(rows, [{ provider: "claude", accounts: [account("w@x.com", week(10, 20))], pace: { ...pace, week: 0.1 }, line: [] }], now);
     expect(renderAccountUsage(got, now, c)).toContain("resets keep up for the next 7 days");

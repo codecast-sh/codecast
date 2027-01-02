@@ -7,7 +7,7 @@
 // the CLI (@codecast/shared/contracts accountRunway.ts).
 import { v } from "convex/values";
 import {
-  canCarrySessions, mergeReadings, meterMoved, meterPoint, poolLine, poolPace,
+  canCarrySessions, mergeReadings, meterMoved, meterPoint, poolLine, poolPace, withKnownWindows,
   type MeterPoint, type PoolAccount, type ProviderPool,
 } from "@codecast/shared/contracts";
 import { internal } from "./_generated/api";
@@ -197,7 +197,9 @@ export const pool = query({
       const of = (keep: (state: PoolAccount["state"]) => boolean) => readings.flatMap((r) => (keep(r.state) ? [r.points] : []));
       return [{
         provider,
-        accounts: all.map(([, { owner: _owner, email: _email, provider: _provider, ...a }], i) => ({ ...a, key: `${provider}-${i}` })),
+        accounts: all.map(([, { owner: _owner, email: _email, provider: _provider, ...a }], i) => ({
+          ...a, key: `${provider}-${i}`, ...(a.usage ? { usage: withKnownWindows(a.usage, readings[i]!.points) } : {}),
+        })),
         // Work done on an account that has since signed out moves to the others; a kept account's is not the pool's.
         pace: poolPace(of((state) => state !== "reserved"), now),
         line: poolLine(of((state) => state === "usable"), now, LINE_DAYS * DAY_MS),

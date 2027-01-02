@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { accountRunway, meterMoved, needsAccount, poolLine, poolPace, poolRunway, type MeterPoint } from "./accountRunway";
+import { accountRunway, meterMoved, needsAccount, poolLine, poolPace, poolRunway, withKnownWindows, type MeterPoint } from "./accountRunway";
 import type { CcUsage } from "./usageLimits";
 
 const H = 3600_000, D = 24 * H;
@@ -32,6 +32,17 @@ describe("poolPace", () => {
     expect(poolPace([[p(5 * D, 40)]], NOW)!.week).toBe(0);
     expect(poolPace([[p(2 * H, 10), p(H, 20)]], NOW)).toBeNull();
     expect(poolPace([], NOW)).toBeNull();
+  });
+
+  test("a reading that leaves a window out does not lose the value that window had, across a reset and the day's edge", () => {
+    const s = (ago: number, session?: number, resetAgo?: number): MeterPoint =>
+      ({ at: NOW - ago, week: 10, week_reset: NOW + D, ...(session !== undefined ? { session, session_reset: NOW - resetAgo! } : {}) });
+    const full = [s(4 * H, 10, 1.5 * H), s(2 * H, 95, 1.5 * H), s(0, 45, -4 * H)];
+    const gaps = [full[0]!, s(3 * H), full[1]!, s(H), full[2]!];
+    expect(poolPace([gaps], NOW)!.session).toBeCloseTo((85 + 45) / 4);
+    expect(poolPace([gaps], NOW)).toEqual(poolPace([full], NOW));
+    // Measured at 26 hours ago and 22 hours ago, with a week alone between: half the rise is inside the day.
+    expect(poolPace([[s(26 * H, 0, -H), s(25 * H), s(22 * H, 40, -H)]], NOW)!.session).toBeCloseTo(20 / 24);
   });
 
   test("the last day alone counts: older history does not stretch it", () => {
@@ -78,8 +89,30 @@ describe("accountRunway", () => {
     expect(accountRunway([usage(100, -H)], null, NOW)).toMatchObject({ state: "measuring", with_room: 1 });
   });
 
-  test("an account never read counts as an account and not as room", () => {
-    expect(accountRunway([null, usage(100, D)], null, NOW)).toMatchObject({ state: "empty", accounts: 2, with_room: 0 });
+  test("an account with no reading is neither room nor full", () => {
+    expect(accountRunway([null], null, NOW)).toMatchObject({ state: "unknown", accounts: 1, with_room: 0, unread: 1 });
+    const mixed = accountRunway([null, usage(100, D)], pace(1), NOW);
+    expect(mixed).toMatchObject({ state: "unknown", accounts: 2, with_room: 0, unread: 1, room_at: NOW + D });
+    expect(mixed.dry_at).toBeUndefined();
+    expect(needsAccount(mixed)).toBe(false);
+    expect(accountRunway([null, usage(10, D)], null, NOW)).toMatchObject({ state: "measuring", with_room: 1, unread: 1 });
+  });
+
+  test("an account a limit turned away is full, with no meter read", () => {
+    expect(accountRunway([{ fetched_at: NOW, blocked_until: NOW + 2 * H }], null, NOW)).toMatchObject({ state: "empty", unread: 0, room_at: NOW + 2 * H });
+  });
+
+  test("a latest reading with the week alone keeps the five hour limit the account is known to have", () => {
+    const weekOnly: CcUsage = { fetched_at: NOW, weekly: { percent: 5, resets_at: NOW + 6 * D } };
+    const read = (reset: number): MeterPoint[] => [{ at: NOW - 2 * H, week: 5, week_reset: NOW + 6 * D, session: 40, session_reset: reset }, { at: NOW - H, week: 5, week_reset: NOW + 6 * D }];
+    expect(accountRunway([weekOnly], pace(0, 30), NOW).state).toBe("lasts");
+    // Its window has reset since: 100 points at 30 an hour.
+    const reopened = accountRunway([withKnownWindows(weekOnly, read(NOW - H))], pace(0, 30), NOW);
+    expect(reopened.state).toBe("short");
+    expect(hours(reopened.dry_at)).toBeCloseTo(10 / 3, 0);
+    // Still open at 40%: 60 points.
+    expect(hours(accountRunway([withKnownWindows(weekOnly, read(NOW + 3 * H))], pace(0, 30), NOW).dry_at)).toBeCloseTo(2, 0);
+    expect(withKnownWindows(weekOnly, [])).toEqual(weekOnly);
   });
 
   test("a wait of minutes before a reset is not a shortage", () => {
