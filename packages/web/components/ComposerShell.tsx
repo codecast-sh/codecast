@@ -54,7 +54,8 @@ export function ComposerShell({
   /** The pinned state, on the status line: it takes the line while `meta` has
    *  nothing live to say, and shrinks to a pin while it does. */
   state?: ReactNode;
-  /** One press that follows the status words or the pinned state ("Continue"). */
+  /** One press that follows the resting words or the pinned state ("Continue").
+   *  Never drawn while `meta` says something live. */
   action?: ReactNode;
   /** The status line's right side (the permission mode dot). */
   metaEnd?: ReactNode;
@@ -95,7 +96,7 @@ export function ComposerShell({
             <div data-cc-composer-meta data-cc-status-live={live ? "" : undefined} className={`mx-auto mb-1 min-h-[18px] flex justify-between items-center ${colClass} ${lightboxOpen ? "hidden" : ""}`}>
               {/* Drawn after the words by its order; first here so the styles
                   can tell the words and the pin to end where they end. */}
-              {action}
+              {!live && action}
               {state}
               <p className="text-meta text-sol-text-muted pl-1">
                 {meta}
