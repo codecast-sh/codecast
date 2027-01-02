@@ -27,10 +27,12 @@ import type { TouchLedger } from "./ledger.js";
 import {
   GONE_PROJECT_REASON,
   AGENT_CONTEXT_ROOTS, CONTEXT_SIZE_CAP, INSTRUCTION_FILE_RE, LOCAL_BIN_ROOT, LOCAL_BIN_SCRIPT_CAP, SHELL_ENV_FILES, SKILL_STATE_FILES, commandCompatibilityWarnings, configPatterns,
-  activeContextReferences, isPortableScript, contextReferences, isAccessError, isAccountDataPath, isContextEntry, isActiveConfig, isDefaultExcluded, isDeniedPath, isNativeBinary, isReferencedDirectory, matchesContextPattern, portableHooks,
+  activeContextReferences, isPortableScript, contextReferences, isAccessError, isAccountDataPath, isContextEntry, isActiveConfig, isDefaultExcluded, isDeniedPath, isNativeBinary, isReferencedDirectory, portableHooks,
 } from "./discovery.js";
+import { matchesContextPattern } from "./contextPattern.js";
 
-export { CONTEXT_DENYLIST as MIRROR_DENYLIST, DEFAULT_EXCLUDES, globToRegExp, isDeniedPath, isDefaultExcluded } from "./discovery.js";
+export { CONTEXT_DENYLIST as MIRROR_DENYLIST, DEFAULT_EXCLUDES, isDeniedPath, isDefaultExcluded } from "./discovery.js";
+export { globToRegExp } from "./contextPattern.js";
 export const MIRROR_MANAGED_ROOTS: readonly string[] = AGENT_CONTEXT_ROOTS;
 export const MIRROR_SOURCES = AGENT_CONTEXT_ROOTS.map((path) => ({ path, kind: "verbatim" as const, dir: true }));
 export const MIRROR_SIZE_CAP = CONTEXT_SIZE_CAP;

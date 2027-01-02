@@ -9,6 +9,7 @@ import { INSTALLABLE_CLIENTS } from "../../remote/agentAuth.js";
 import { GH_WRAPPER_REL } from "../ghWrapper.js";
 import { MAX_MIRROR_BODY_BYTES } from "./bundle.js";
 import { CREDENTIAL_NAME_PATTERNS, isCredentialFilePath } from "../../secretPatterns.js";
+import { globToRegExp, matchesContextPattern } from "./contextPattern.js";
 import { executeContextAsync, executeContextSync, type ContextOperation, type ContextSteps } from "./contextOps.js";
 import { credentialContentReason, homeRelative, isActiveConfig, kindForPath, parseJsonLoose, portableText, transformByKind, type MirrorKind } from "./transform.js";
 export { isActiveConfig } from "./transform.js";
@@ -198,53 +199,6 @@ export const DEFAULT_EXCLUDES: readonly string[] = [
   ".claude/plugins/plugin-directory-cache*.json", ".claude/mcp-needs-auth-cache.json",
   ".config/opencode/package.json", ".config/opencode/package-lock.json", ".opencode/package.json", ".opencode/package-lock.json",
 ];
-
-const globCache = new Map<string, RegExp>();
-
-export function globToRegExp(glob: string): RegExp {
-  const cached = globCache.get(glob);
-  if (cached) return cached;
-  let re = "";
-  for (let i = 0; i < glob.length; i++) {
-    const c = glob[i]!;
-    if (c === "*") {
-      if (glob[i + 1] === "*") {
-        i++;
-        if (glob[i + 1] === "/") { i++; re += "(?:.*/)?"; } else re += ".*";
-      } else re += "[^/]*";
-    } else if (c === "?") re += "[^/]";
-    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  }
-  const compiled = new RegExp(`^${re}$`);
-  globCache.set(glob, compiled);
-  return compiled;
-}
-
-// A mirror build asks every pattern about every path it walks (tens of
-// thousands per build, a build every few minutes), so each pattern is parsed
-// once into its test.
-const patternMatchers = new Map<string, (rel: string, isDir: boolean) => boolean>();
-
-function patternMatcher(pattern: string): (rel: string, isDir: boolean) => boolean {
-  let matcher = patternMatchers.get(pattern);
-  if (matcher) return matcher;
-  const glob = /[*?]/.test(pattern);
-  if (glob && !pattern.includes("/")) {
-    const re = globToRegExp(pattern);
-    matcher = (rel, isDir) => !isDir && re.test(path.posix.basename(rel));
-  } else {
-    const base = pattern.replace(/\/\*\*$/, "");
-    const prefix = `${base}/`;
-    const re = glob ? globToRegExp(pattern) : null;
-    matcher = (rel) => rel === base || rel.startsWith(prefix) || !!re && re.test(rel);
-  }
-  patternMatchers.set(pattern, matcher);
-  return matcher;
-}
-
-export function matchesContextPattern(pattern: string, rel: string, isDir = false): boolean {
-  return patternMatcher(pattern)(rel, isDir);
-}
 
 // The verdicts below depend on the path alone (fixed lists, no config, no
 // disk), and the mirror process lives for the daemon's lifetime, so a path is
