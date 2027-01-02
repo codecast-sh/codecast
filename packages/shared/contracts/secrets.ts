@@ -11,8 +11,8 @@
 import { isPublicSuffix, siteOf } from "./productView";
 import { GIVE_FOR_SESSION, type AccessSummary, type VaultRole } from "./secretAccess";
 import { ENV_NAME_RE, envNameProblem, isMissingValue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
-import { FILE_PIECE_MIN, filePieces, isAddress, keyLines } from "./filePieces";
-export { isAddress };
+import { FILE_PIECE_MIN, filePieces, isEmailAddress, isIpAddress, keyLines } from "./filePieces";
+export { isIpAddress };
 export { SECRET_NAME_RE, ENV_NAME_RE, secretNameProblem, envNameIssue, envNameProblem, isMissingValue, type EnvNameIssue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine, VAULT_DEVICE_HEADER, VAULT_TRIGGER_HEADER } from "./secretRules";
 
 export const SECRET_KINDS = ["key", "login", "signin", "file"] as const;
@@ -511,8 +511,9 @@ const wellFormedParts = (v: string) => (/[\uD800-\uDFFF]/u.test(v) ? v.split(/[\
  *  secrets in it (filePieces), a multi-line key line by line too, a sign-in's
  *  session cookies (holdsSession) and the storage that may hold its token
  *  (storagePieces). A key or a file piece too long to match whole goes in as
- *  redactionChunks. Usernames, urls and addresses (isAddress) are not secret,
- *  nor is the word a program writes for a missing value (isMissingValue). */
+ *  redactionChunks. Usernames and urls are not secret, nor is a machine's IP
+ *  address (isIpAddress) or the word a program writes for a missing value
+ *  (isMissingValue). */
 /** Bump whenever redactionValuesOf would return different values for the same secret: it is part of the redaction feed's version, so every daemon refetches instead of keeping values the old rules produced. */
 export const REDACTION_RULES_VERSION = 7;
 
@@ -527,7 +528,7 @@ export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): str
   };
   if (kind === "key") {
     const value = (payload as KeyPayload).value;
-    if (!isAddress(value)) pushLong(value);
+    if (!isIpAddress(value)) pushLong(value);
     if (value.includes("\n")) for (const piece of [...keyLines(value), ...filePieces(value)]) pushLong(piece);
   } else if (kind === "login") {
     const p = payload as LoginPayload;
@@ -539,12 +540,13 @@ export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): str
   } else if (kind === "file") {
     const content = (payload as FilePayload).content;
     // A longer one is not cut into chunks: of a document those are 64 characters of plain text.
-    if (!isAddress(content)) push(content.trim());
+    if (!isIpAddress(content)) push(content.trim());
     for (const piece of filePieces(content)) pushLong(piece);
   } else {
     const p = payload as SigninPayload;
-    for (const c of p.cookies) if (holdsSession(c) && !isAddress(c.value)) push(c.value);
-    for (const piece of storagePieces(p.local_storage)) if (!isAddress(piece)) push(piece);
+    for (const c of p.cookies) if (holdsSession(c)) push(c.value);
+    // A site stores who is signed in beside the token, and no site issues a token that is an email.
+    for (const piece of storagePieces(p.local_storage)) if (!isEmailAddress(piece)) push(piece);
   }
   return [...new Set(out.flatMap(wellFormedParts))].filter((v) => !isMissingValue(v));
 }

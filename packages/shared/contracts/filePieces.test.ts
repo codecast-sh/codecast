@@ -66,6 +66,14 @@ describe("what stays redacted wherever it is printed", () => {
     expect(pieces(doc("password: winterland"))).toContain("winterland");
   });
 
+  test("a literal assigned to a credential's name, even one that reads like a setting, an email or a word", () => {
+    for (const line of ["DB_PASSWORD=WINTER_BLUE_HORSE", "DB_PASSWORD=Winter2027@example.com", "API_TOKEN=BlueWinterBird", "API_TOKEN=winterbird", "export DB_PASSWORD='Hunter(2)x;'"]) {
+      const v = line.replace(/^.*?=/, "").replace(/'/g, "");
+      for (const text of [`NAME=app\n${line}\n`, doc(line)]) expect(pieces(text)).toContain(v);
+    }
+    expect(pieces(doc("DB_PASSWORD=$(pass show db)", "API_TOKEN=$SERVICE_TOKEN", "AUTH_MODE=browser", "AUTH_HOST=api.example.com"))).toEqual([]);
+  });
+
   test("a token inside a command, and a password inside a url", () => {
     const v = from(ALNUM, 36, 7);
     expect(pieces(doc(`curl -H "Authorization: Bearer ${v}" https://api.example.com`))).toContain(v);
@@ -107,7 +115,8 @@ describe("what stays redacted wherever it is printed", () => {
   });
 
   test("a file of two or three lines is taken to be the credential", () => {
-    expect(pieces("ana\ncorrect-horse-battery-staple\n")).toEqual(["correct-horse-battery-staple"]);
+    for (const v of ["correct-horse-battery-staple", "abcd/efgh/ijkl/mnop", "qzxkvw/mrtplkjh/bnvcxz", "wallets/correct-horse-battery-staple", "passwords/bluewinterhorse"]) expect(pieces(`docs/guides/welcome.md\n${v}\n`)).toEqual([v]);
+    expect(pieces("docs/guides/welcome.md\nservices/backend2/src\n/services/Backend\n")).toEqual([]);
   });
 });
 

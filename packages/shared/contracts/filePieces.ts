@@ -22,10 +22,20 @@ const FILE_PATH_RE = /^(?:~|\/(?:Users|home|root|tmp|private|var|opt|usr|etc|srv
 /** An id this product gives every record (32 lowercase letters and digits), and an image's digest. */
 const RECORD_ID_RE = /^(?=.*[g-z])[j-t][a-z0-9]{31}$|@?sha(?:256|512)[:-]/;
 
-/** Where something is, not how to get in: an IP address, a host's name, an email or `user@host`. */
-export function isAddress(value: string): boolean {
-  const v = value.trim();
-  return HOST_RE.test(v) || /^(?:[\w.+-]+@)?(?:\d{1,3}(?:\.\d{1,3}){3}|ip(?:-\d{1,3}){4}(?:\.[a-z0-9.-]+)?)(?::\d{1,5})?$/i.test(v) || /^[a-z0-9._+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,12}$/i.test(v);
+/** A machine's IP address, or a cloud host's name made of one, with or without a user before it. No credential reads like this. */
+export const isIpAddress = (value: string) => /^(?:[\w.+-]+@)?(?:\d{1,3}(?:\.\d{1,3}){3}|ip(?:-\d{1,3}){4}(?:\.[a-z0-9.-]+)?)(?::\d{1,5})?$/i.test(value.trim());
+/** An email address. A person may choose a password that reads like one, so this says nothing of a value named or stored as a credential. */
+export const isEmailAddress = (value: string) => /^[a-z0-9._+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,12}$/i.test(value.trim());
+/** Where something is, in a document's text: an IP address, a host's name or an email. */
+export const isAddress = (value: string) => HOST_RE.test(value.trim()) || isIpAddress(value) || isEmailAddress(value);
+
+/** Folder names and file extensions with no vowel in them. */
+const VOWELLESS_PATH_WORDS = new Set(["src", "ts", "tsx", "js", "jsx", "mjs", "md", "mdx", "py", "sh", "css", "scss", "html", "sql", "txt", "yml", "svg", "png"]);
+/** A path made of ordinary words (`services/backend2`). A passphrase, a host, letters no word has or a credential's name make it no plain path. */
+function isWordPath(line: string): boolean {
+  if (!/^(?:[~.]{0,2}\/)?[a-z]+\d{0,2}(?:[-_][a-z]+\d{0,2}){0,2}(?:\/[a-z]+\d{0,2}(?:[-_.][a-z]+\d{0,2}){0,2})+\/?$/i.test(line) || mentionsCredential(line)) return false;
+  const words = spaced(line).toLowerCase().split(/[^a-z]+/).filter(Boolean);
+  return words.some((w) => w.length >= 5) && words.every((w) => VOWELLESS_PATH_WORDS.has(w) || (w.length <= 12 && /[aeiouy]/.test(w) && !/[^aeiouy]{4}/.test(w)));
 }
 
 /** Words that name a credential beyond isCredentialName. A bare `key`, `session` or `login` names too many other things, so those are judged by the value's shape. */
@@ -38,6 +48,15 @@ const mentionsCredential = (text: string) => isCredential(text) || CREDENTIAL_WO
 const ID_NAME_RE = /(?:^|[_\-. ])(?:ids?|sha\d*|commit|hash|digest|checksum|etag|revision|uuid)$|[a-z](?:Ids?|Sha|Hash|Uuid)$/i;
 /** How long a value under one of CREDENTIAL_WORD_RE, or a line under a credential's label, must be. */
 const NAMED_PIECE_MIN = 8;
+
+/** What stands for a value even where a literal is expected: a shell's expansion, a program's lookup, a placeholder. */
+const isStandIn = (v: string) =>
+  /^\$(?:[({]|[A-Z_][A-Z0-9_]*$|[a-z_]+$|\d$)|\$\{/.test(v) ||
+  /^(?:process\.env|os\.environ|import\.meta\.env|[A-Za-z_][\w.]*\(.*\)$)/.test(v) ||
+  /^(?:null|undefined|true|false|none|secret|password|token|credential|placeholder|changeme|redacted|example|xxx+|\*+|<[^<>]*>)$|(?:\.\.\.|…)$/i.test(v) ||
+  v.includes("[redacted:");
+/** A name that ends by saying the value is the credential (`DB_PASSWORD`, `apiKey`), where `AUTH_MODE` is about one. */
+const NAMES_VALUE_RE = /(?:secret|token|pass(?:word|wd|phrase|code)?|pwd|credentials?|key)s?$/i;
 
 /** Program text where a value would stand: a variable, a call, a type, a flag, a word for no value. */
 const isCode = (v: string) =>
@@ -137,10 +156,15 @@ export function filePieces(content: string): string[] {
   const out: string[] = [];
   const texts = [content];
   /** `exact`: the value was quoted, so it is one value even with spaces and marks in it. */
-  const named = (name: string, raw: string, exact: boolean) => {
+  const named = (name: string, raw: string, exact: boolean, assigned = false) => {
     const v = raw.trim();
     // A multi-line value (a key's PEM) is one printed whole by `jq -r`, and read line by line.
     if (v.includes("\n")) texts.push(v);
+    // An assignment in an env file holds the credential itself, whatever it reads like: a setting's name, an email, a word.
+    if (assigned && isCredential(name) && NAMES_VALUE_RE.test(name) && !URL_RE.test(v) && !isIpAddress(v)) {
+      if (v.length >= SECRET_REDACTION_MIN && !isStandIn(v)) out.push(v);
+      return;
+    }
     if (!v || (!exact && isProse(v)) || URL_RE.test(v) || isAddress(v) || isCode(v)) return;
     const min = isCredential(name) ? SECRET_REDACTION_MIN : mentionsCredential(name) ? NAMED_PIECE_MIN : Infinity;
     // A program makes a token or an API key, so a plain word under that name (`auth: browser`) is a setting. A person makes a password, so there it counts.
@@ -194,7 +218,7 @@ export function filePieces(content: string): string[] {
       const yaml = env ? null : YAML_PAIR_RE.exec(line);
       if (env || yaml) {
         labelled = false;
-        if (env) named(env[0], env[1], /=\s*["']/.test(line));
+        if (env) named(env[0], env[1], /=\s*["']/.test(line), /^(?:export\s+)?[\w.-]+=\S/.test(line));
         else {
           const [name, value] = [yaml![1]!, yaml![2]!.trim()];
           const bare = value.replace(/^(["'`])(.*)\1[,;.]?$/, "$2");
@@ -216,7 +240,7 @@ export function filePieces(content: string): string[] {
       if (looksSecret(code) && (labelled || !inIdList(code))) out.push(code);
       else if (!/\s/.test(code)) {
         const min = labelled && /[^A-Za-z]/.test(code) ? NAMED_PIECE_MIN : FILE_PIECE_MIN;
-        if (!opens && (block || labelled || (short && !code.includes("/"))) && code.length >= min && !URL_RE.test(code) && !isAddress(code) && !FILE_PATH_RE.test(code) && !isCode(code)) out.push(code);
+        if (!opens && (block || labelled || (short && !isWordPath(code))) && code.length >= min && !URL_RE.test(code) && !isAddress(code) && !FILE_PATH_RE.test(code) && !isCode(code)) out.push(code);
       } else if (labelled && !code.startsWith("#")) {
         // The words right under the label may be the phrase it names; a sentence ends with a mark or starts with a capital.
         if (/^[a-z]+(?: [a-z]+){2,}$/.test(code)) out.push(code);

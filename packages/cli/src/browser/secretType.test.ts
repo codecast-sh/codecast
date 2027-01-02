@@ -77,6 +77,8 @@ describe("fieldFor and valueFor", () => {
     expect(await valueFor(login({ password: "hunter2-long" }), "password")).toBe("hunter2-long");
     await expect(valueFor(login({ password: "abc" }), "password")).rejects.toThrow(/too short to redact/);
     expect(await valueFor({ ...login({}), kind: "key", payload: { value: "sk-test-1234567" } }, "value")).toBe("sk-test-1234567");
+    expect(await valueFor({ ...login({}), kind: "key", payload: { value: "Winter2027@example.com" } }, "value")).toBe("Winter2027@example.com");
+    await expect(valueFor({ ...login({}), kind: "key", payload: { value: "203.0.113.7" } }, "value")).rejects.toThrow(/is an IP address/);
   });
   test("a username is typed as is; otp comes from the seed", async () => {
     expect(await valueFor(login({ username: "ada" }), "username")).toBe("ada");

@@ -334,19 +334,29 @@ describe("env and redaction", () => {
     expect(got.some((v) => v === "-----BEGIN PRIVATE KEY-----" || v.startsWith("https://") || v === "service_account")).toBe(false);
   });
 
-  test("a key, a login and a sign-in are kept whatever they look like, unless they are only an address", () => {
+  test("a key, a login and a sign-in are kept whatever they look like, unless it is a machine's address", () => {
     const v = "winter/orange/horse";
     const cookies = (value: string) => ({ cookies: [{ name: "sid", value, domain: ".acme.dev", path: "/", secure: true, httpOnly: true }] }) as any;
     expect(redactionValuesOf("key", { value: v })).toEqual([v]);
     expect(redactionValuesOf("key", { value: `docs/guides/welcome.md\n${v}` })).toContain(v);
     expect(redactionValuesOf("login", { username: "ana", password: v })).toEqual([v]);
     expect(redactionValuesOf("signin", cookies(v))).toEqual([v]);
-    for (const at of ["203.0.113.7", "ubuntu@203.0.113.7", "ip-10-0-0-12.ec2.internal", "ana@example.com", "db.example.com:5432"]) {
+    for (const at of ["203.0.113.7", "ubuntu@203.0.113.7", "ip-10-0-0-12.ec2.internal"]) {
       expect(redactionValuesOf("key", { value: at })).toEqual([]);
       expect(redactionValuesOf("file", { content: `${at}\n` })).toEqual([]);
-      expect(redactionValuesOf("signin", cookies(at))).toEqual([]);
       expect(redactionValuesOf("login", { username: "ana", password: at })).toEqual([at]);
     }
+    // A password may read like an email or a host.
+    for (const own of ["Winter2027@example.com", "winter.example.com"]) {
+      expect(redactionValuesOf("key", { value: own })).toEqual([own]);
+      expect(redactionValuesOf("file", { content: `${own}\n` })).toEqual([own]);
+      expect(redactionValuesOf("signin", cookies(own))).toEqual([own]);
+    }
+    // Who is signed in, beside the token a site stores.
+    const local_storage = { "https://x.com": { user: JSON.stringify({ email: "ana.lovelace7@example.com", token: "at_9f8e7d6c5b4a3210" }) } };
+    const got = redactionValuesOf("signin", { cookies: [], captured_from: "chrome", local_storage } as any);
+    expect(got).toContain("at_9f8e7d6c5b4a3210");
+    expect(got).not.toContain("ana.lovelace7@example.com");
   });
 
   test("a dotenv-shaped card file redacts its number, never its holder's name, address or a note", () => {
