@@ -4,7 +4,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import type { MutationCtx } from "../functions";
-import { isWorker } from "./priorityPassSchedule";
+import { finishedChild, isOrphanOrSubagent, isRunLog, waitReachedPeople } from "@codecast/shared/contracts";
 
 /** While the agent works, a rewrite waits for this much news and this long since the last. */
 export const BUSY_MESSAGES = 60;
@@ -23,12 +23,18 @@ export const IDLE_WAIT_MS = 24 * 60 * 60_000;
 /** The write failed because the model could not be reached, which says nothing of the session: the next look may try again. */
 export const UNREACHED = "MODEL_UNREACHED";
 
-type Followed = Parameters<typeof isWorker>[0] & Pick<Doc<"conversations">, "message_count" | "last_person_turn_at" | "is_workflow_sub" | "inbox_dismissed_at" | "inbox_killed_at">;
+type Followed = Parameters<typeof standsInInbox>[0] & Pick<Doc<"conversations">, "message_count" | "last_person_turn_at" | "inbox_dismissed_at" | "inbox_killed_at">;
 type Written = Pick<Doc<"session_narratives">, "status" | "asked_at" | "error_code" | "written_at" | "covered_at" | "narrative">;
 
-/** Whether a session nobody has open should have an overview written for whoever opens it next. Every session that stands in an inbox has one, whoever or whatever started it and whether or not the panel is open anywhere; a worker nested under its lead has none until someone looks. */
+/** Whether a session stands as a row of its own in someone's inbox, by the inbox's own rules. A nested one does once a person took it up, owns it, was brought its wait, or its lead let go of it unfinished. */
+function standsInInbox(c: Parameters<typeof isRunLog>[0] & Parameters<typeof isOrphanOrSubagent>[0] & Parameters<typeof finishedChild>[0] & Pick<Doc<"conversations">, "parent_released_at" | "owner_user_id">): boolean {
+  if (isRunLog(c)) return false;
+  return !isOrphanOrSubagent(c) || waitReachedPeople(c) || (!!(c.parent_released_at || c.owner_user_id) && !finishedChild(c));
+}
+
+/** Whether a session nobody has open should have an overview written for whoever opens it next. Every session that stands in an inbox has one, whoever or whatever started it and whether or not the panel is open anywhere; a worker nested under its lead has none until someone looks, and nor has the log of a workflow run, which is no conversation. */
 export function keepsReady(c: Followed, row: Written | null | undefined, now: number): boolean {
-  if (isWorker(c) || c.is_workflow_sub || c.inbox_dismissed_at || c.inbox_killed_at || !c.message_count) return false;
+  if (!standsInInbox(c) || c.inbox_dismissed_at || c.inbox_killed_at || !c.message_count) return false;
   const wrote = c.last_person_turn_at ?? 0;
   const wait = now - wrote > FOLLOWED_MS ? IDLE_WAIT_MS : READY_WAIT_MS;
   // One the model would not write is not asked for again at every turn.

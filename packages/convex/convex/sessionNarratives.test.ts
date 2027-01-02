@@ -241,9 +241,13 @@ describe("session overview", () => {
     expect(prompts[1]).toContain("Make it red.");
   });
 
-  test("nothing is written ahead for a worker, a closed session, or a workspace without the overview", async () => {
-    for (const patch of [{ is_subagent: true }, { is_workflow_sub: true }, { inbox_dismissed_at: 1 }, { inbox_killed_at: 1 }]) {
-      const s = await followed({}, patch);
+  test("nothing is written ahead for a worker, a run's log, a closed session, or a workspace without the overview", async () => {
+    for (const patch of [{ is_subagent: true }, { is_workflow_sub: true }, "run log" as const, { inbox_dismissed_at: 1 }, { inbox_killed_at: 1 }]) {
+      const s = await followed({}, typeof patch === "string" ? {} : patch);
+      if (patch === "run log") await s.t.run(async (ctx) => {
+        const run = await ctx.db.insert("workflow_runs", { user_id: s.owner, status: "running", node_statuses: [], created_at: 1 } as any);
+        await ctx.db.patch(s.conv, { is_workflow_primary: true, workflow_run_id: run } as any);
+      });
       await s.t.run((ctx) => scheduleNarrativeRefresh(ctx as any, s.conv));
       expect(await s.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).toEqual([]);
       await s.refresh();
@@ -254,6 +258,19 @@ describe("session overview", () => {
     await off.prepare(off.owner);
     expect(await off.row()).toBeNull();
     expect(prompts).toHaveLength(0);
+  });
+
+  test("a worker or a flow's station that stands alone in the inbox has one: taken up by a person, owned by one, or let go of by its lead", async () => {
+    for (const nested of [{ is_subagent: true }, { is_workflow_sub: true }]) {
+      for (const own of [{ inbox_adopted_at: 5 }, { parent_released_at: 5 }, { owner_user_id: "owner" }]) {
+        prompts = [];
+        const s = await followed({}, nested);
+        await s.patchConv("owner_user_id" in own ? { owner_user_id: s.owner } : own);
+        await s.prepare(s.owner);
+        expect((await s.settled()).status).toBe("ready");
+        expect(prompts).toHaveLength(1);
+      }
+    }
   });
 
   test("a session no person wrote in lately, or ever, has one too, written again once a day at most", async () => {
