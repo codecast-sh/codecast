@@ -37,6 +37,7 @@ import { answeredWords, openToViewer, useDecisionAnswer } from '@/components/dec
 import { PLAN_OPEN_OPTIONS, planOfDecision } from '@/lib/planReviewRoute';
 import { isOwnWordsTalk } from '@codecast/web/lib/decisionAnswer';
 import { useOpenSessionAfterTalk } from '@/hooks/useOpenSessionAfterTalk';
+import { usePushPickAnswer } from '@/hooks/usePushPickAnswer';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
 
 const NO_SET: readonly string[] = [];
@@ -62,7 +63,7 @@ export default function DecisionScreen() {
 
   // The document body, the asking people and an answered row all come from
   // the detail feed; the queue item paints first from the store.
-  const { gone } = useSyncDecisionDetail(id);
+  const { gone, decision: fresh } = useSyncDecisionDetail(id);
   const detail = useDecisionDetail(id);
   const row: SessionDecisionItem | undefined = useInboxStore((s) => {
     if (!id) return undefined;
@@ -109,6 +110,9 @@ export default function DecisionScreen() {
     goNext();
   }, [item?.conversationId, item?.runId, row, openAfterTalk, goNext]);
   const answer = useDecisionAnswer(source, decisionId, afterAnswer);
+  // A number pressed on the push answers and stays: the card then reads "Answered: …", which is the receipt.
+  const answerFromPush = useDecisionAnswer(source, decisionId);
+  usePushPickAnswer(fresh, !!item, answerFromPush);
 
   const inSet = scope.kind === 'set' ? setPosition(scope.set, [id, row?.short_id, row?._id]) : null;
   // A set is flipped through both ways, settled decisions included, as web's ‹ › does.

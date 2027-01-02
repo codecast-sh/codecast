@@ -61,9 +61,10 @@ export async function refetchDecisionsOfDocs(convex: { query: (fn: any, args: an
 // paints from cache on the next visit. Returns readiness only; the page reads
 // the store (useDecisionDetail). `missing` is any empty answer. `gone` is one
 // given to a signed-in reader: the decision was deleted or is no longer theirs,
-// so a page hides the copy it holds. An empty answer while the socket has no
+// so a page hides the copy it holds. `decision` is the server's answer this
+// view got, for a reader that must not act on a cached copy. An empty answer while the socket has no
 // identity says nothing about the decision, and the copy stays on screen.
-export function useSyncDecisionDetail(ref: string | undefined): { ready: boolean; missing: boolean; gone: boolean; error?: Error } {
+export function useSyncDecisionDetail(ref: string | undefined): { ready: boolean; missing: boolean; gone: boolean; decision?: DecisionDetailItem["decision"]; error?: Error } {
   const signedIn = useServerAuthenticated();
   const { data, error } = useQueryNoThrow(api.sessionDecisions.getWithDoc, ref ? { decision_id: ref } : "skip");
   useConvexSync(
@@ -73,7 +74,7 @@ export function useSyncDecisionDetail(ref: string | undefined): { ready: boolean
       syncDecisionDetails([{ _id: payload.decision._id, ...payload }]);
     }, []),
   );
-  return { ready: data !== undefined, missing: data === null, gone: data === null && signedIn, error };
+  return { ready: data !== undefined, decision: data?.decision, missing: data === null, gone: data === null && signedIn, error };
 }
 
 /** Open decisions whose page context the host keeps cached, newest first; getWithDocMany reads at most this many. */

@@ -19,6 +19,7 @@ import { BOOT_SERVER, DEFAULT_CONVEX_URL, otherServerSignedIn, readServerList } 
 import { refreshServerStamps, switchServer } from '@/lib/serverSwitch';
 import { activeStamp, knownServers, pushServerTarget, stampsUnreported, type PushServerTarget } from '@/lib/pushServer';
 import { showNotice } from '@/lib/undoBar';
+import { holdPushPick } from '@/lib/pushPick';
 import { stashPendingTap, takePendingTap, tapAlreadyHandled } from '@/lib/pendingPushTap';
 import {
   CALL_PUSH_ACTION_DECLINE,
@@ -27,7 +28,10 @@ import {
   CALL_PUSH_CATEGORY,
   CALL_PUSH_TYPE_MISSED,
   CALL_PUSH_TYPE_RING,
+  DECISION_PUSH_CATEGORIES,
+  decisionPushPick,
   parseCallRingPush,
+  parseDecisionPushAnswer,
   parseRecordingSummaryPush,
 } from '@codecast/shared/contracts';
 
@@ -243,6 +247,10 @@ export function usePushNotifications() {
         } as never);
         return;
       }
+      // A number pressed on a decision's push: the card opens as on a tap, and answers with it (usePushPickAnswer).
+      const answerable = parseDecisionPushAnswer(data);
+      const index = answerable && decisionPushPick(response.actionIdentifier, answerable);
+      if (answerable && index !== null) holdPushPick({ ...answerable, index });
       // Every other push opens the same screen its row in the bell list does.
       const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
       openAppRoute(router, mobileNotificationRoute({
@@ -321,6 +329,17 @@ async function registerForPushNotificationsAsync() {
       options: { opensAppToForeground: false },
     },
   ]).catch(() => {});
+
+  // A decision's push lists its options by number; these are the numbers. Each
+  // opens the app: iOS hands a background press to nobody when the app is
+  // closed, and an answer must not be lost without a word.
+  for (const { id, actions } of DECISION_PUSH_CATEGORIES) {
+    await Notifications.setNotificationCategoryAsync(id, actions.map((a) => ({
+      identifier: a.id,
+      buttonTitle: a.label,
+      options: { opensAppToForeground: true, isAuthenticationRequired: true },
+    }))).catch(() => {});
+  }
 
   if (Platform.OS === 'android') {
     await Notifications.setNotificationChannelAsync('default', {

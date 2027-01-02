@@ -1,5 +1,5 @@
 import { personNameFor } from "./lib/personNaming";
-import { closeReturnsOnDone, isClosedSession, isSettleVerdictCurrent, openDialogOf, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
+import { closeReturnsOnDone, isClosedSession, isSettleVerdictCurrent, openDialogOf, parseDecisionPushAnswer, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
 import { staysHiddenOnStall, isTeamOwnedConversation, resurfaceViewerClosesOnSettle, resurfaceViewerTriageOnStall } from "./lib/viewerTriage";
 import { mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
 import { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn } from "./lib/sessionNotify";
@@ -92,7 +92,9 @@ export const sendPushNotification = internalAction({
     });
     const stripped = relay || privacy.strip ? stripPushContent({ title: args.title, subtitle: args.subtitle, body: args.body, data: args.data }, privacy.project) : null;
     const content: PushContent = privacy.strip ? stripped! : { title: args.title, subtitle: args.subtitle, body: args.body, data: relay ? stripped!.data : args.data };
-    const message = buildExpoPushMessage(args, content);
+    // Number buttons go out only beside the options they name: stripping takes both the words and what the phone checks a number against.
+    const numbersGone = !!parseDecisionPushAnswer(args.data) && !content.data?.answer;
+    const message = buildExpoPushMessage(numbersGone ? { ...args, category_id: undefined } : args, content);
     const wire = serializeExpoPushMessage(message);
     const wireLimit = expoWireLimit(!!relay);
     if (utf8ByteLength(wire) > wireLimit) {
