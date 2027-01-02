@@ -24,8 +24,11 @@ describe("precheck gate", () => {
   it("at over, checks watches on the first poll and wakes only on a positive check", async () => {
     const watch = { watch: true, interval_ms: 60_000, run_at: Date.now() - 1 };
     const tasks = [injectTask("exit 0", watch), injectTask("exit 1", { ...watch, _id: "quiet" }),
-      ...[{ precheck: " " }, { watch: false }, { requested_run_source: "manual" }, { retry_count: 1 },
-        { parked_run_session_uuid: "parked" }].map((edit, i) => injectTask("exit 0", { ...watch, _id: String(i), ...edit }))];
+      injectTask("exit 0", { ...watch, _id: "no watch", watch: false }),
+      injectTask("exit 0", { ...watch, _id: "retry that checks again", retry_count: 1 }),
+      // Each of these would start a fresh session without running its check.
+      ...[{ precheck: " " }, { requested_run_source: "manual" }, { retry_count: 1 }, { parked_run_session_uuid: "parked" }]
+        .map((edit, i) => injectTask("exit 0", { ...watch, _id: String(i), originating_conversation_id: undefined, ...edit }))];
     const { scheduler, calls } = makeScheduler(tasks, { claimResult: (t) => t });
     const before = governor.level;
     try {
@@ -37,6 +40,33 @@ describe("precheck gate", () => {
     expect(calls.claimed).toEqual(["t1", "quiet"]);
     expect(calls.injected).toEqual(["conv123"]);
     expect(calls.skipped.map((skip) => skip.taskId)).toEqual(["quiet"]);
+  });
+
+  it("at over, a retry into a session starts only when its check will not run again", async () => {
+    const retry = { retry_count: 1, run_at: Date.now() - 1 };
+    const { scheduler, calls } = makeScheduler([injectTask("exit 1", retry),
+      ...["changes", "state"].map((precheck_mode) => injectTask("exit 1", { ...retry, _id: precheck_mode, precheck_mode }))], { claimResult: (t) => t });
+    const before = governor.level;
+    try {
+      governor.level = "over";
+      await scheduler.poll();
+    } finally {
+      governor.level = before;
+    }
+    expect(calls.claimed).toEqual(["changes", "state"]);
+    expect(calls.injected).toHaveLength(2);
+    expect(calls.skipped).toEqual([]);
+  });
+
+  it("messages to sessions and other runs hold separate starting places, so neither keeps the other waiting", async () => {
+    const message = (i: number) => ({ ...spawnTask(`message${i}`), originating_conversation_id: "conv123", schedule_type: "once" });
+    const check = (i: number) => injectTask("exit 1", { _id: `check${i}` });
+    for (const [kind, first, other] of [["check", message, check], ["message", check, message]] as const) {
+      const { scheduler, calls } = makeScheduler([...Array.from({ length: 8 }, (_, i) => first(i + 1)), other(0)], { claimResult: (t) => t });
+      await scheduler.poll();
+      expect(calls.claimed).toContain(`${kind}0`);
+      expect(calls.claimed).toHaveLength(7);
+    }
   });
 
   it("the command knows its trigger, and not one the daemon was started under", async () => {

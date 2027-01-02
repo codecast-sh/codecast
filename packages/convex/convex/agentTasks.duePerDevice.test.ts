@@ -41,6 +41,14 @@ test("an offline device's backlog cannot hide another device's due triggers (ct-
   expect(ids.slice(0, 10)).toEqual(offline.slice(0, 10).map((t) => t._id));
 });
 
+test("runs held for room cannot hide a trigger that only messages a session, nor the other way round", async () => {
+  const held = Array.from({ length: 12 }, (_, i) => task(i + 1, "dev"));
+  const messages = Array.from({ length: 12 }, (_, i) => ({ ...task(i + 20, "dev"), originating_conversation_id: "conversations_home" }));
+  const ids = await due([...held, ...messages, task(40, "dev")], 10);
+  expect(ids.filter((id) => held.some((t) => t._id === id))).toHaveLength(10);
+  expect(ids.filter((id) => messages.some((t) => t._id === id))).toHaveLength(10);
+});
+
 test("a poll reads the due triggers alone, not finished, future or event ones", async () => {
   const t = convexTest(schema, allModules);
   const now = Date.now();
