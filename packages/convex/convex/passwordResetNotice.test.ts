@@ -99,7 +99,7 @@ test("a completed reset lets the person sign in again after too many failed trie
   await blockSignIn(t, other.email);
   await signIn(t, { flow: "reset-verification", code, newPassword: "new-password-2" });
   expect((await signIn(t, { flow: "signIn", password: "new-password-2" })).tokens).toBeTruthy();
-  await expect(signIn(t, { ...other, flow: "signIn" })).rejects.toThrow("TooManyFailedAttempts");
+  await expect(signIn(t, { ...other, flow: "signIn" })).rejects.toThrow("Invalid credentials");
 });
 
 test("asking for a reset, or sending a wrong code, leaves the failed tries counted", async () => {
@@ -107,5 +107,21 @@ test("asking for a reset, or sending a wrong code, leaves the failed tries count
   await blockSignIn(t, EMAIL);
   await signIn(t, { flow: "reset" });
   await signIn(t, { flow: "reset-verification", code: "WRONG0", newPassword: "new-password-2" }).catch(() => null);
-  await expect(signIn(t, { flow: "signIn", password: "old-password-1" })).rejects.toThrow("TooManyFailedAttempts");
+  await expect(signIn(t, { flow: "signIn", password: "old-password-1" })).rejects.toThrow("Invalid credentials");
+});
+
+test("sign-in and reset answer alike for an address with an account and one without", async () => {
+  const t = convexTest(schema, allModules);
+  await signIn(t, { flow: "signUp", password: "old-password-1" });
+  const said = (params: Record<string, string>) => signIn(t, params).then((r: any) => r, (e: any) => ({ data: e.data, message: e.message }));
+  const wrong = await said({ flow: "signIn", password: "not-the-password" });
+  expect(wrong.data).toBe("Invalid credentials");
+  expect(await said({ flow: "signIn", password: "not-the-password", email: "nobody@example.com" })).toEqual(wrong);
+  // A blocked account is refused in the same words.
+  for (let i = 0; i < 12; i++) expect(await said({ flow: "signIn", password: "not-the-password" })).toEqual(wrong);
+  mails = [];
+  const unknown = await said({ flow: "reset", email: "nobody@example.com" });
+  expect(mails).toEqual([]);
+  expect(unknown).toEqual(await said({ flow: "reset" }));
+  expect(mails.map((m) => m.to).flat()).toEqual([EMAIL]);
 });

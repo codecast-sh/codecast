@@ -326,8 +326,8 @@ export const handing = internalQuery({
  * The review a machine says the product refused. It need not run there still:
  * a refusal the machine could not send for longer than its lease is as true
  * then, while the review waits its turn again or runs elsewhere. Null when the
- * review is gone. It takes the word of the judge's publisher, whose machines
- * alone lease it, or of the person whose own machine runs it now: the device
+ * review is gone. It takes the word of the judge's publisher while they are in
+ * its workspace, whose machines alone lease it, or of the person whose own machine runs it now: the device
  * id is only what the caller says, so by itself it proves nothing.
  */
 export const refusing = internalQuery({
@@ -338,7 +338,7 @@ export const refusing = internalQuery({
     const review: Doc<"agent_reviews"> | null = await ctx.db.query("agent_reviews").withIndex("by_short_id", (q: any) => q.eq("short_id", args.review)).first();
     if (!review) return null;
     const here = review.status === "running" && review.claim_device === args.device_id && (await ownDevice(ctx, auth.userId, args.device_id));
-    if (!here && (await ctx.db.get(review.judge_id))?.publisher_user_id !== auth.userId) throw new Error("Unauthorized");
+    if (!here && !(await runsJudge(ctx, auth.userId, await ctx.db.get(review.judge_id)))) throw new Error("Unauthorized");
     return review._id;
   },
 });

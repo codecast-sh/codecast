@@ -7,6 +7,7 @@ import { verifyApiToken } from "./apiTokens";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query } from "./functions";
 import { recordedRepoForFolder } from "./lib/checkoutRepository";
+import { holdsFlow } from "./lib/flowOwner";
 import { flowRepository } from "./lib/flowRoute";
 import { ANY_MACHINE, placeAnywhere } from "./lib/anyMachine";
 import { checkoutOriginOf, flowNeeds, missingAgentOn, takesNoRounds } from "./lib/linePlacement";
@@ -51,9 +52,20 @@ export async function assertStartsHere(ctx: { db: any }, userId: Id<"users">, de
   if (refusal) throw new Error(`${o.what} did not start: ${refusal}`);
 }
 
-/** The person's own flow of that name, which a start that names no row runs. */
-export const flowNamed = async (ctx: { db: any }, userId: Id<"users">, name: string | undefined): Promise<any> =>
-  (await ctx.db.query("workflows").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect()).find((w: any) => w.name === name);
+/** The person's own flow of that name, which a start that names no row runs: never one of a team they have left. */
+export async function flowNamed(ctx: { db: any }, userId: Id<"users">, name: string | undefined): Promise<any> {
+  const own: any[] = await ctx.db.query("workflows").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  for (const row of own) if (row.name === name && (await holdsFlow(ctx, userId, row))) return row;
+}
+
+/** The flow a start runs: the row it names (the caller's own, or one its workspace's library holds), else their flow of that name. */
+export async function flowToStart(ctx: { db: any }, userId: Id<"users">, id: string | undefined, name: string | undefined): Promise<any> {
+  if (!id) return await flowNamed(ctx, userId, name);
+  const rowId = ctx.db.normalizeId("workflows", id);
+  const row = rowId ? await ctx.db.get(rowId) : null;
+  if (!row || !(await holdsFlow(ctx, userId, row))) throw new Error("Workflow not found");
+  return row;
+}
 
 /** The repository of the folder a run was asked for from: what its machine reports, else what the person's sessions
  *  there recorded, since a machine can hold a checkout it does not report. */

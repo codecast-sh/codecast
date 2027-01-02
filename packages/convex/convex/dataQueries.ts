@@ -234,6 +234,8 @@ async function checkAlerts(ctx: any, row: Doc<"data_queries">): Promise<void> {
     const alert = dashboard.readAlert(block)!;
     const setter = alert.by ? ctx.db.normalizeId("users", alert.by) : null;
     const to: Id<"users"> = setter && (await workspaceGrantsAccess(ctx, setter, workspaceOf(doc))) ? setter : doc.user_id;
+    // The line names the number, so it goes only to someone who may read the sheet it came from.
+    if ((await withoutClosedCells(ctx, row, row.source, to)).error === CLOSED_SHEET) continue;
     await emitNotification(ctx, {
       event_type: "metric_alert",
       entity_type: "doc",

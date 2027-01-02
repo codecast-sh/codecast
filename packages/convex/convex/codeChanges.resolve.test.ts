@@ -261,6 +261,11 @@ describe("a change that is over", () => {
     const replaced = () => w.t.mutation(api.codeChanges.replacedFromCli, { api_token: w.tokenOf(w.ann), change: "chg-1", by: "chg-2" });
     expect(await replaced()).toEqual({ short_id: "chg-1", landed: false }); // the wider one has not landed
     await land(w, wide.change_id);
+    // A teammate reads both and may say nothing of either; and a change that is no checkout's pass carries no other.
+    const say = (who: string, change: string, by: string) => refused(w.t.mutation(api.codeChanges.replacedFromCli, { api_token: w.tokenOf(who), change, by }));
+    expect(await say(w.bob, "chg-1", "chg-2")).toBe("chg-2 is not a change of your own checkout");
+    expect(await say(w.ann, "chg-2", "chg-1")).toBe("chg-1 is not a change of your own checkout");
+    expect((await w.row(one.change_id)).landed_at).toBeUndefined();
     expect(await replaced()).toEqual({ short_id: "chg-1", landed: true });
     expect(await w.row(one.change_id)).toMatchObject({ landed_at: 5, landed_sha: "a".repeat(40) });
     expect((await replaced()).landed).toBe(false);

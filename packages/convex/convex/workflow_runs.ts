@@ -23,7 +23,6 @@ import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
 import { owedBy } from "@codecast/shared/changeLifecycle";
 import { landingSince, type ShippingRun, type ShippingRuns, type ShippingShipper } from "@codecast/shared/contracts/deployTargets";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
-import { holdsFlow } from "./lib/flowOwner";
 import { canAccessConversation, canAccessTask, canAccessPlan, canReadRun, computeWorkspaceKey, linkReaderFor, type LinkReader, parseWorkspaceKey, requireAccessiblePlan, requireAccessibleTask, resolveWorkspaceKey, RUNNER_LEFT, runnerLeft, workspaceGrantsAccess } from "./lib/access";
 import { patchTask } from "./lib/taskWrite";
 import { repairedClosedAt, repairedLineStatus, statusHistory } from "./lib/lineCauseRepair";
@@ -48,7 +47,7 @@ import { notStarted } from "./lineRefusal";
 import { checkoutOriginOf, flowNeeds } from "./lib/linePlacement";
 import { PUSH_NEED } from "./lib/pushAccess";
 import { flowRepository } from "./lib/flowRoute";
-import { askedCheckout, flowNamed, placeNamedRun, roundFirstOf, assertStartsHere, unfitFor } from "./runPlacement";
+import { askedCheckout, flowToStart, placeNamedRun, roundFirstOf, assertStartsHere, unfitFor } from "./runPlacement";
 import { ANY_MACHINE, anywhereRow, bindStart, movedOff, moveStart } from "./lib/anyMachine";
 import { withRunnerNames } from "./lib/runnerNames";
 import { placeName } from "./lib/runDevicePlace";
@@ -800,15 +799,7 @@ export const createFromCli = mutation({
       ? await findConversationByAnyRef(ctx, args.spawner_session, userId)
       : born.no_memory ? null : await projectLeadSession(ctx, taskRow);
 
-    // Resolve workflow_id — either passed directly (the caller's own, or one
-    // its workspace's library holds) or look up by name
-    let workflowDocId: any = args.workflow_id ? (args.workflow_id as any) : undefined;
-    if (workflowDocId) {
-      const namedId = ctx.db.normalizeId("workflows", workflowDocId);
-      const named: any = namedId ? await ctx.db.get(namedId) : null;
-      if (!named || !(await holdsFlow(ctx, userId, named))) throw new Error("Workflow not found");
-    }
-    if (!workflowDocId) workflowDocId = (await flowNamed(ctx, userId, args.workflow_name))?._id;
+    let workflowDocId: any = (await flowToStart(ctx, userId, args.workflow_id, args.workflow_name))?._id;
     let workflowName = args.workflow_name;
     // A line run the daemon executes takes the problem's line version (workflows.lineRouteFor), and a teammate's own
     // copy of a flow its team keeps in the library takes the team's (flowVersions.teamLibraryFlowFor, sd-6638); a run

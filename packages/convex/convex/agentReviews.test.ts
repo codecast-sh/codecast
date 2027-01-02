@@ -322,6 +322,20 @@ describe("agent reviews", () => {
     }
   }, 120_000);
 
+  test("the judge's publisher refuses nothing once they have left its workspace", async () => {
+    textDeletion.on = true;
+    const { t, scope, extract } = await setup();
+    await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1"] });
+    await extract();
+    const review = await t.run(async (ctx) => {
+      for (const m of await ctx.db.query("team_memberships").collect()) await ctx.db.delete(m._id);
+      for (const j of await ctx.db.query("judges").collect()) if (!j.workspace?.startsWith("team:")) await ctx.db.patch(j._id, { workspace: `team:${await ctx.db.insert("teams", { name: "Left", invite_code: "left", created_at: T0 } as any)}` } as any);
+      return (await ctx.db.query("agent_reviews").collect())[0]!;
+    });
+    await expect(t.action(api.agentReviews.doneForCli, { api_token: TOKEN, device_id: "host-1", review: review.short_id, ok: false, refused: true })).rejects.toThrow("Unauthorized");
+    expect((await t.run((ctx) => ctx.db.get(review._id)))!.status).toBe("queued");
+  }, 120_000);
+
   test("a refusal ends a review another machine runs, though that machine never answers again and the moment is read anew", async () => {
     const { t, scope, extract } = await setup();
     await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1"] });
