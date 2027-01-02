@@ -22,7 +22,7 @@ import { canAccessTask } from "./access";
 import { insertTask } from "./triggerInsert";
 import { BATCH_FIRST_WAIT_MS, MAX_WAKE_RETRIES, PICKUP_GRACE_MS, SHEPHERD_MAX_RUNTIME_MS, chainLive, newChainMark, wakeRetryDelay } from "./prWakeRetry";
 import { triggerBusy } from "./prWakeUnread";
-import { gatherBrief } from "./taskShepherdBrief";
+import { gatherBrief, keptStanding } from "./taskShepherdBrief";
 import { buildStandingPrompt, buildTaskWakePrompt } from "./taskWakePrompt";
 
 type Row = Doc<"task_shepherds">;
@@ -176,13 +176,23 @@ export async function recordWait(ctx: Ctx, row: Row, wait: Wait, now: number): P
 
 /** Keep something on a row that may not wake the session: no chain starts, it goes out with the next message. */
 export async function recordKept(ctx: Ctx, row: Row, item: Kept, now: number): Promise<void> {
-  await ctx.db.patch(row._id, { kept: withKept(row.kept ?? [], item), updated_at: now });
+  await ctx.db.patch(row._id, { kept: withKept(await keptStanding(ctx, row.kept), item), updated_at: now });
 }
 
+/** Which kept things a press sends: one comment, the changes no comment carries, or everything (the CLI's `tell`). */
+export type KeptPick = { comment_id: Id<"task_comments"> } | { changes: true } | undefined;
+
 /** Move what is kept into the waits, so the session hears it now: the person's own say, which needs no other check. */
-export async function tellKept(ctx: Ctx, row: Row, now: number): Promise<number> {
-  const kept = row.kept ?? [];
-  if (kept.length === 0) return 0;
+export async function tellKept(ctx: Ctx, row: Row, now: number, pick?: KeptPick): Promise<number> {
+  const standing = await keptStanding(ctx, row.kept);
+  const chosen = (k: Kept) => !pick || ("comment_id" in pick ? String(k.comment_id ?? "") === String(pick.comment_id) : !k.comment_id);
+  const kept = standing.filter(chosen);
+  if (kept.length === 0) {
+    // Nothing to send, but a comment that was deleted leaves the list all the same.
+    if (standing.length !== (row.kept ?? []).length) await ctx.db.patch(row._id, { kept: standing.length ? standing : undefined });
+    return 0;
+  }
+  const rest = standing.filter((k) => !chosen(k));
   let waits: Wait[] = row.waits ?? [];
   let cut = 0;
   for (const k of kept) {
@@ -193,7 +203,7 @@ export async function tellKept(ctx: Ctx, row: Row, now: number): Promise<number>
     waits = next.waits;
     cut += next.cut;
   }
-  await ctx.db.patch(row._id, { waits, kept: undefined, ...(cut ? { waits_cut: (row.waits_cut ?? 0) + cut } : {}), updated_at: now });
+  await ctx.db.patch(row._id, { waits, kept: rest.length ? rest : undefined, ...(cut ? { waits_cut: (row.waits_cut ?? 0) + cut } : {}), updated_at: now });
   const rows: Row[] = await ctx.db.query("task_shepherds").withIndex("by_conversation", (q: any) => q.eq("conversation_id", row.conversation_id)).collect();
   await startChain(ctx, row, rows, now);
   return kept.length;

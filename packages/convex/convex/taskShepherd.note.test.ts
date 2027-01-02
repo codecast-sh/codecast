@@ -118,7 +118,7 @@ describe("a comment that came from a tracker", () => {
       expect(await note(w, { comment_id: id, author: { provider, id: "u1", name: "Mia", bot: false } })).toEqual({ waits: 0, kept: 1 });
       expect((await shepherdRow(w)).kept).toMatchObject([{ why: "unnamed", where: provider, who: "Mia", comment_id: id }]);
       const line = await w.as(w.ids.owner).query(taskShepherdApi.forTask, { task_id: "ct-1" });
-      expect(line.kept).toEqual([{ who: "Mia", where: provider, what: "comment" }]);
+      expect(line.kept).toEqual([{ who: "Mia", where: provider, what: "comment", why: "unnamed", comment_id: String(id) }]);
       // Kept is not a wake: nothing waits, and no chain starts.
       expect((await shepherdRow(w)).waits ?? []).toEqual([]);
       expect((await shepherdRow(w)).chain_until).toBeUndefined();

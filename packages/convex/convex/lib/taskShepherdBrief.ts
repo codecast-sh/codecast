@@ -15,6 +15,15 @@ type Wait = NonNullable<Row["waits"]>[number];
 /** Comments read from the newest back for one message. Past it the message says how many are not shown. */
 export const READ_CAP = 300;
 
+type Kept = NonNullable<Row["kept"]>[number];
+
+/** What is kept, less the comments that were deleted since: a comment that is gone has nothing left to tell. */
+export async function keptStanding(ctx: Ctx, kept: readonly Kept[] | undefined): Promise<Kept[]> {
+  const out: Kept[] = [];
+  for (const k of kept ?? []) if (!k.comment_id || (await ctx.db.get(k.comment_id))) out.push(k);
+  return out;
+}
+
 const providerName = (p: string) => (p === "github" ? "GitHub" : p === "linear" ? "Linear" : p === "kaneo" ? "Kaneo" : p);
 
 /** Are these the owner's or codecast's own words, or a session's, or already told to the session directly? */
@@ -82,12 +91,13 @@ export async function gatherBrief(ctx: Ctx, row: Row, task: Doc<"tasks">, now: n
   const told = new Set(waitComments.map((c) => String(c._id)));
   const waits = ownWaits.filter((w) => (w.reason !== "comment" || (w.comment_id && told.has(String(w.comment_id)))) && !later.includes(w));
   const edited = waits.some((w) => w.reason === "edited" && /description/.test(w.detail ?? ""));
-  const kept = (row.kept ?? []).map((k) => ({ label: keptLabel(k), what: KEPT_WHAT[k.comment_id ? "comment" : k.reason ?? "edited"] ?? "did something" }));
+  const standing = await keptStanding(ctx, row.kept);
+  const kept = standing.map((k) => ({ label: keptLabel(k), what: KEPT_WHAT[k.comment_id ? "comment" : k.reason ?? "edited"] ?? "did something" }));
   const sent = row.sent_at;
   const fresh = sent == null
     || waits.some((w) => w.at > sent)
     || [...waitComments, ...others].some((c) => c._creationTime > sent)
-    || (row.kept ?? []).some((k) => k.at > sent);
+    || standing.some((k) => k.at > sent);
   return {
     waits,
     later,

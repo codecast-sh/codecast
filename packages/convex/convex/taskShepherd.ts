@@ -15,7 +15,7 @@ import { canAccessConversation, canAccessTask } from "./lib/access";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { makePermanent } from "./lib/accessKeys";
-import { TASK_WAKES_PER_HOUR, ensureTrigger, fireSession, liveStamps, recordKept, recordWait, retireTrigger, settleBeforeOff, settleRow, startChain, tellKept, triggerOfSession } from "./lib/taskShepherdWake";
+import { TASK_WAKES_PER_HOUR, type KeptPick, ensureTrigger, fireSession, liveStamps, recordKept, recordWait, retireTrigger, settleBeforeOff, settleRow, startChain, tellKept, triggerOfSession } from "./lib/taskShepherdWake";
 import { shepherdLine } from "./lib/taskShepherdLine";
 import { isTeammate, ownerOf, trackerCommentVerdict, type TrackerWho } from "./lib/taskWakeAuthor";
 
@@ -122,12 +122,20 @@ export type LinePayload = {
   last_wake_at?: number;
   last_wake_reason?: string;
   wake_count?: number;
-  kept?: Array<{ who?: string; where: string; what: string }>;
+  /** The owner's kept things (nobody else sees them): each names why it did not wake the session, and the comment when it is one. */
+  kept?: Array<{ who?: string; where: string; what: string; why: "role" | "unnamed"; comment_id?: string }>;
   session?: { id: string; short_id?: string; title?: string };
   trigger_short_id?: string;
   /** The session's trigger, for the Resume press of a paused line. */
   trigger_id?: string;
 };
+
+/** The line's kept things without the comments deleted since, as the payload's own field. */
+async function standingLine(ctx: Ctx, kept: NonNullable<LinePayload["kept"]>): Promise<{ kept?: NonNullable<LinePayload["kept"]> }> {
+  const out: NonNullable<LinePayload["kept"]> = [];
+  for (const k of kept) if (!k.comment_id || (await ctx.db.get(k.comment_id as Id<"task_comments">))) out.push(k);
+  return out.length ? { kept: out } : {};
+}
 
 async function linePayload(ctx: Ctx, viewer: Id<"users">, row: Row): Promise<LinePayload> {
   const mine = String(row.user_id) === String(viewer);
@@ -148,7 +156,7 @@ async function linePayload(ctx: Ctx, viewer: Id<"users">, row: Row): Promise<Lin
     per_hour: line.per_hour,
     ...(row.last_wake_at ? { last_wake_at: row.last_wake_at, last_wake_reason: row.last_wake_reason } : {}),
     wake_count: row.wake_count ?? 0,
-    ...(line.kept ? { kept: line.kept } : {}),
+    ...(mine && line.kept ? await standingLine(ctx, line.kept) : {}),
     session: conversation ? { id: String(conversation._id), short_id: conversation.short_id, title: conversation.title } : undefined,
     ...(trigger?.short_id ? { trigger_short_id: trigger.short_id } : {}),
     ...(mine && trigger ? { trigger_id: String(trigger._id) } : {}),
@@ -196,21 +204,21 @@ export const set = mutation({
  * Send what is kept now: it moves into the waits and starts a chain. It is the person's own say, so it needs no other
  * check than that the shepherd is theirs and on. Returns how many things it moved.
  */
-export async function tellShepherd(ctx: Ctx, userId: Id<"users">, task: Doc<"tasks">): Promise<number> {
+export async function tellShepherd(ctx: Ctx, userId: Id<"users">, task: Doc<"tasks">, pick?: KeptPick): Promise<number> {
   const row = await rowOf(ctx, task._id);
   if (!row?.enabled) throw new Error(`${task.short_id} has no shepherd on`);
   if (String(row.user_id) !== String(userId)) throw new Error("Only the person who turned the shepherd on can tell its session");
-  return await tellKept(ctx, row, Date.now());
+  return await tellKept(ctx, row, Date.now(), pick);
 }
 
-/** The web line's "Tell the session". */
+/** The web's "Tell the session" on a kept comment (`comment_id`), "Send kept changes" (`changes`), or everything when neither is given. */
 export const tell = mutation({
-  args: { task_id: v.string() },
+  args: { task_id: v.string(), comment_id: v.optional(v.id("task_comments")), changes: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<LinePayload | null> => {
     const userId = await requireCaller(ctx);
     const task = await taskByAnyRef(ctx, args.task_id);
     if (!task || !(await canAccessTask(ctx, userId, task))) throw new Error("Task not found");
-    await tellShepherd(ctx, userId, task);
+    await tellShepherd(ctx, userId, task, args.comment_id ? { comment_id: args.comment_id } : args.changes ? { changes: true } : undefined);
     const row = await rowOf(ctx, task._id);
     return row ? await linePayload(ctx, userId, row) : null;
   },

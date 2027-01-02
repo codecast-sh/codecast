@@ -17,14 +17,14 @@ export type ShepherdLine = {
   /** When the hour allows the next message, while limited. */
   limited_until?: number;
   per_hour: number;
-  /** What is kept because it may not wake the session, short: who and where, and what they did. */
-  kept?: Array<{ who?: string; where: string; what: "comment" | "reopened" | "assigned" | "edited" | "unblocked" }>;
+  /** What is kept because it may not wake the session: who and where, what they did, why it did not wake it, and the comment itself when it is one. */
+  kept?: Array<{ who?: string; where: string; what: "comment" | "reopened" | "assigned" | "edited" | "unblocked"; why: "role" | "unnamed"; comment_id?: string }>;
 };
 
 export function shepherdLine(row: Row, trigger: Pick<Doc<"agent_tasks">, "status" | "run_at" | "last_run_at" | "firing_claimed_at"> | null, stamps: number[], now: number): ShepherdLine {
   // What the last message carried is told already once a run read it, or while one is reading it, settled or not.
   const told = delivered(row, trigger) || beingRead(row, trigger);
-  const kept = (row.kept ?? []).filter((k) => !told || k.at > row.sent_at!).map((k) => ({ ...(k.who ? { who: k.who } : {}), where: k.where, what: k.comment_id ? ("comment" as const) : (k.reason ?? "edited") }));
+  const kept = (row.kept ?? []).filter((k) => !told || k.at > row.sent_at!).map((k) => ({ ...(k.who ? { who: k.who } : {}), where: k.where, what: k.comment_id ? ("comment" as const) : (k.reason ?? "edited"), why: k.why, ...(k.comment_id ? { comment_id: String(k.comment_id) } : {}) }));
   const base = { per_hour: TASK_WAKES_PER_HOUR, ...(kept.length ? { kept } : {}) };
   if (!row.enabled) return { state: "off", waiting: 0, ...base };
   const waits = row.waits ?? [];

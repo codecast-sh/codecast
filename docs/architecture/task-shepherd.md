@@ -63,7 +63,9 @@ What each tracker gives, in short:
 
 Something that may not wake the session and is no agent's, bot's or owner's word (`role` and `unnamed`, for comments and for changes) is kept on the row as a small capped list (`kept`, at most 10, one entry per comment or change, who and where and when). It goes out with the next message whatever starts it, in a "Kept for this briefing, not a reason to wake you" line, and it is dropped once that message is read. A comment seen again with more to say (an email the first sighting lacked) is judged anew.
 
-The line shows it short and in structure, for example "1 kept: mia, Linear". Beside it is one press, "Tell the session", which only the person whose shepherd it is can use (`taskShepherd.tell`, or `cast task shepherd <task> tell`). It moves what is kept into the waits and starts a chain. The text of a kept comment stays fenced with its author.
+The owner's line payload carries each kept thing with who, where, what, why it did not wake the session (`role` or `unnamed`) and the comment's id when it is a comment. Nobody else gets it, a teammate who can open the session included. A comment deleted since is left out of the payload, dropped at the next keep or press, and not named in a message.
+
+The press is `taskShepherd.tell`, for the owner only, with three picks: one comment (`comment_id`), the changes no comment carries (`changes`), or everything (neither, which is what `cast task shepherd <task> tell` sends). A pick moves just those into the waits and starts a chain, and the rest stay kept. Kept things wake nothing by themselves. A change kept while nothing else happens therefore waits until the person sends it (`taskShepherd.tell.test.ts` proves it). When something else does wake the session, the kept things ride along as a line in the message, and a kept comment's words ride with every other comment since the last message, because the message reads the task's thread. The text of a kept comment stays fenced with its author.
 
 ## T5. One trigger per session
 
