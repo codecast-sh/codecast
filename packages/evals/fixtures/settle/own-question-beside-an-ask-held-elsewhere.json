@@ -1,0 +1,38 @@
+{
+  "asOf": "2027-01-02T14:00:00.000Z",
+  "notes": "one ask is another session's, the other is asked only here: the row still needs the person",
+  "label": {
+    "verdict": "needs_input"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "Three of the four shop tills print receipts again.\n\n**Still needed from you:**\n- The sign-in at the card company, in jx7bank.\n- Till 2 has a broken print head. May I order a new one for $85, or do you want to run the shop on three? I order nothing until you say."
+      },
+      {
+        "role": "assistant",
+        "content": "Till 4 prints again. I'm looking at till 2."
+      },
+      {
+        "role": "user",
+        "content": "Fix the tills and make sure everything runs smoothly."
+      }
+    ],
+    "context": {
+      "requests": [
+        "Fix the tills and make sure everything runs smoothly."
+      ],
+      "pin": {
+        "status": "dormant",
+        "text": "Shop tills: three of four print again\nNext: the sign-in at the card company is asked in jx7bank; I look again at 9 AM"
+      },
+      "people": [
+        "Theo Fixture"
+      ],
+      "askers": [
+        "jx7bank"
+      ]
+    }
+  }
+}

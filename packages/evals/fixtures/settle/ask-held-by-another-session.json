@@ -1,0 +1,38 @@
+{
+  "asOf": "2027-01-02T14:00:00.000Z",
+  "notes": "the sign-in is asked in another session, which has its own row in Needs You; this one repeats it as still needed",
+  "label": {
+    "verdict": ["machine_wait", "done"]
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "All four shop tills print receipts again. The last one came back at 6:20 this morning.\n\n- The two orders that were stuck went out.\n- A helper is fixing the slow start on till 2, and I look again in an hour.\n\n**Still needed from you:** the sign-in at the card company, and your yes to the larger plan, in jx7bank. Till 3 is the urgent one."
+      },
+      {
+        "role": "assistant",
+        "content": "Till 4 prints again. I'm checking the stuck orders."
+      },
+      {
+        "role": "user",
+        "content": "Fix the tills and make sure everything runs smoothly."
+      }
+    ],
+    "context": {
+      "requests": [
+        "Fix the tills and make sure everything runs smoothly."
+      ],
+      "pin": {
+        "status": "dormant",
+        "text": "Shop tills: all four print again\nWaiting: a helper fixes the slow start on till 2; I look again at 9 AM\nNext: the sign-in at the card company is asked in jx7bank"
+      },
+      "people": [
+        "Theo Fixture"
+      ],
+      "askers": [
+        "jx7bank"
+      ]
+    }
+  }
+}

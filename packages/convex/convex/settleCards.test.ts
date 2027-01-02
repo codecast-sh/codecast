@@ -4,6 +4,7 @@ import schema from "./schema";
 import { internal } from "./_generated/api";
 import { placeProjectableRow } from "@codecast/shared/contracts/inboxPlacement";
 import { buildSettlePrompt, parseSettleReply } from "./idleSummary";
+import { settleAskers } from "./lib/settleCards";
 import { allModules } from "./testModules.testkit";
 
 const S0 = 1_000_000;
@@ -18,6 +19,43 @@ function filed(reply: string, pin: { status?: string; text?: string }, wake?: "o
   } as any, false, S0 + 60_000).bucket;
 }
 const reply = (verdict: string, need = "none") => `VERDICT: ${verdict}\nNEED: ${need}\nSUMMARY: Say what happens next.`;
+
+/** Which of the sessions Theo's session names the check is told are asking, with jx7bank as `bank` has it. */
+async function askers(bank: Record<string, unknown>, opts: { owner?: "mara"; twin?: boolean; text?: string } = {}) {
+  const t = convexTest(schema, allModules);
+  return await t.run(async (ctx) => {
+    const add = (table: string, row: Record<string, unknown>) => ctx.db.insert(table as any, row as any);
+    const theo = await add("users", { name: "Theo" });
+    const mara = await add("users", { name: "Mara" });
+    const conv = (short_id: string, extra: Record<string, unknown> = {}) => add("conversations", { user_id: theo, agent_type: "claude_code", session_id: short_id, short_id, started_at: S0, updated_at: S0, message_count: 1, is_private: true, status: "active", ...extra });
+    const id = await conv("jx7till", ASKS);
+    await conv("jx7bank", { ...(opts.owner ? { user_id: mara } : {}), ...bank });
+    if (opts.twin) await conv("jx7bank");
+    return await settleAskers(ctx, (await ctx.db.get(id as any)) as any, [String(theo)], [opts.text ?? "The sign-in is asked in jx7bank, and jx7till is this one."]);
+  });
+}
+const ASKS = { thread_state: "Two disks are full\nYou: sign in at the card company", thread_state_status: "blocked", thread_state_at: S0, last_turn_at: S0 - 10 };
+
+test("the check is told which sessions it names are asking the same person", async () => {
+  expect(await askers(ASKS)).toEqual(["jx7bank"]);
+  expect(await askers(ASKS, { text: "Nothing is asked anywhere else." })).toEqual([]);
+  // The pin says blocked and not on what; the last check found the ask.
+  const bare = { ...ASKS, thread_state: "Two disks are full" };
+  expect(await askers(bare)).toEqual([]);
+  expect(await askers({ ...bare, settle_verdict: "needs_input", settle_verdict_at: S0, settle_ask: { need: "access", text: "Sign in." } })).toEqual(["jx7bank"]);
+  // Put down as a wait, perhaps on this very session: if this one then left too, nobody would ask.
+  expect(await askers({ ...bare, settle_verdict: "machine_wait", settle_verdict_at: S0 })).toEqual([]);
+});
+
+test("a named session that is not in the person's Needs You is never told as asking", async () => {
+  for (const status of ["dormant", "done", "working"]) expect(await askers({ ...ASKS, thread_state_status: status })).toEqual([]);
+  // It has taken a turn since it asked.
+  expect(await askers({ ...ASKS, last_turn_at: S0 + 1 })).toEqual([]);
+  for (const gone of ["inbox_killed_at", "inbox_dismissed_at", "inbox_stashed_at", "inbox_snoozed_until"]) expect(await askers({ ...ASKS, [gone]: S0 })).toEqual([]);
+  expect(await askers({ ...ASKS, is_subagent: true })).toEqual([]);
+  expect(await askers(ASKS, { owner: "mara" })).toEqual([]);
+  expect(await askers(ASKS, { twin: true })).toEqual([]);
+});
 
 /** Theo's session in a team, which asked sd-1 and names sd-2 and the answered sd-3 of another session, and what the check is told of them. */
 async function told(opts: { asker?: Record<string, unknown>; other?: Record<string, unknown>; card?: Record<string, unknown>; coOwner?: boolean; starter?: "mara" | "lena"; holder?: "theo"; otherTeam?: boolean } = {}) {

@@ -8,9 +8,8 @@ import { routeUpWaitingSession, type RoutedWait } from "./lib/roleRouteUp";
 import { agentOwnerFor, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
 import { escalateWait } from "./lib/inboxOwners";
 import { deriveConversationVerdict } from "./lib/conversationVerdict";
-import { sessionOwnerFactsOf } from "./sessionOwners";
 import { ridesLead } from "./lib/ridesLead";
-import { settleCards, type SettleCard } from "./lib/settleCards";
+import { settleAskers, settleCards, settlePeople, type SettleCard } from "./lib/settleCards";
 import { declaredBlocked } from "@codecast/shared/contracts/inboxPlacement";
 import { compareValues, v, type Value } from "convex/values";
 import { scheduleClearOnSettle } from "./lib/prClearSettle";
@@ -359,8 +358,10 @@ export type SettleContext = {
   openAsk?: string | null;
   /** Whose inbox the session is in, by name. */
   people?: string[];
-  /** The open decision cards the session asked or names, and whose answer each waits for. */
+  /** The decision cards the session asked or names: whose answer each waits for, or that it is closed. */
   cards?: SettleCard[];
+  /** Other sessions it names that wait on the same person, each with a row of its own in Needs You (lib/settleCards.ts settleAskers). */
+  askers?: string[];
 };
 
 type AskRow = Pick<Doc<"conversations">, "settle_verdict" | "settle_verdict_at" | "settle_verdict_wording" | "thread_state_status" | "thread_state_at" | "settle_ask" | "last_turn_origin" | "last_person_turn_at">;
@@ -394,14 +395,6 @@ export function withAskSource(tail: SettleTailMessage[], rowsThen: Parameters<ty
     .filter((m) => m.content !== final)
     .reverse();
   return tail.length ? [...source, ...tail] : tail;
-}
-
-/** The names of the people whose inbox a session is in: its owners, else who started it. */
-async function settlePeople(ctx: any, conv: Doc<"conversations">): Promise<{ ids: string[]; names: string[] }> {
-  const { rows, starter, user_id } = await sessionOwnerFactsOf(ctx, conv);
-  const ids = rows.length ? rows.map((r) => String(r.user_id)) : [starter ?? String(user_id)];
-  const people = await Promise.all(ids.map((id) => ctx.db.get(id)));
-  return { ids, names: people.flatMap((p) => (p?.name && !p.is_bot ? [p.name as string] : [])) };
 }
 
 export const SETTLE_REQUESTS = 3;
@@ -442,12 +435,14 @@ export const getMessagesForSummary = internalQuery({
     const prompts = () => ctx.db.query("messages").withIndex("by_conversation_nav_prompt", (q) => q.eq("conversation_id", args.conversation_id).eq("nav_prompt", true));
     const pin: SettleContext["pin"] = conv.thread_state ? { status: conv.thread_state_status ?? null, text: conv.thread_state } : null;
     const people = await settlePeople(ctx, conv);
+    const said = [pin?.text ?? "", unansweredAsk(conv) ?? "", ...tail.map((m) => m.content)];
     const context: SettleContext = {
       requests: settleRequests(await prompts().order("desc").take(SETTLE_REQUEST_SCAN), await prompts().order("asc").first()),
       pin,
       openAsk: unansweredAsk(conv),
       people: people.names,
-      cards: await settleCards(ctx, conv, people.ids, [pin?.text ?? "", unansweredAsk(conv) ?? "", ...tail.map((m) => m.content)]),
+      cards: await settleCards(ctx, conv, people.ids, said),
+      askers: await settleAskers(ctx, conv, people.ids, said),
     };
     // Nothing but passes as far back as one read goes: the verdict reached among
     // them holds. An older one may precede a turn this read never saw.
@@ -485,6 +480,9 @@ export function buildSettlePrompt(messages: SettleTailMessage[], context?: Settl
   const cards = context?.cards ?? [];
   const cardFacts = cards.length ? `Decision cards, as codecast has them now\n${cards.map((c) => `- ${c.id}: ${c.closed ?? `open${c.elsewhere ? ", asked in another session" : ""}${c.holder ? `, waiting for ${c.holder}` : ""}`}`).join("\n")}\n\n` : "";
   const cardRule = cards.length ? `A question or approval that is on an open decision card (sd-N) is asked only of the one the card waits for, as the evidence lists it, whoever the agent says may also answer or press it. Waiting for a card that waits for someone other than ${who} is machine_wait, also when the pin says blocked or puts it on a "You:" line. So is waiting for one asked in another session, ${who} included: it is in front of them there, and this session need not ask it again. A card listed as answered or withdrawn asks nothing of anyone, whatever the agent last said of it, and work the agent held back for an answer that has come is now its own to do: LEFT, and stalled. Anything else the agent needs from ${who}, which no such card carries, is still theirs.\n\n` : "";
+  const askers = context?.askers ?? [];
+  const askerFacts = askers.length ? `Other sessions named here that are asking ${who} for something, as codecast has them now\n${askers.map((s) => `- ${s}`).join("\n")}\n\n` : "";
+  const askerRule = askers.length ? `An ask the agent says is to be met in one of the other sessions the evidence lists as asking is already in front of ${who} there. It is that session's ask, and the wait for it here is machine_wait, also when the agent repeats it as still needed from them. An answer or a step it needs from ${who} beside that one is still theirs, and the verdict is then needs_input.\n\n` : "";
   const openAsk = context?.openAsk ? `Asked of the person earlier, and they have not written since\n${context.openAsk}\n\n` : "";
   const asks = [context?.pin?.status === "blocked" ? "the pinned status, which says blocked: the agent waits on the person for what it asks there" : "", context?.openAsk ? "what was asked of the person earlier" : ""].filter(Boolean);
   const open = asks.length ? `Settle this before the rest. The evidence includes an open ask: ${asks.join(", and ")}. Look for a later message, or a line in the pin, that answers it, drops it, or shows it is someone else's to answer. An agent that has since done the very step the ask was holding up, without the answer, no longer needs it; progress on other parts of the request does not settle it. If the ask still stands, it is LEFT and the verdict is needs_input, even when the agent also stopped before work of its own (not stalled) or has a check scheduled (not machine_wait), and SUMMARY puts the ask to ${who}.\n\n` : "";
@@ -499,7 +497,7 @@ VERDICT follows from LEFT. When LEFT is nothing it is done, whatever is schedule
 - machine_wait: something is left, and the next event belongs to a machine, a schedule, another agent or a colleague the agent names as the one to answer or approve${shared ? `, someone other than ${who} unless a card asks them` : ""}. The person has nothing to do before it.
 - stalled: something is left, and it is the agent's own to do. It announced its next step, left part of the request broken, or wrote a plan for a change it was asked to make, and then it stopped with nothing running and nothing set to bring it back.
 
-${shared}${cardRule}${open}What another agent writes here is addressed to this agent, which has to act on it: a choice or a fix it asks for is this agent's own to make, never the person's, and while the agent has not made it the verdict is stalled, not machine_wait. The final message is the agent's latest word and outdates earlier plans and waits. Messages shown after it are newer still, and a question one of them answers is closed, in the pin too: a message that opens with "Decision:" is the answer the person already gave, never a request for one. The pinned status is the agent's own statement of who acts next, written with the whole session in view. Keep to it unless the final message plainly shows otherwise. Dormant means it waits on something other than the person, and blocked that it waits on them. An item any pin holds open for the person by name or as "You:" is a question the agent still has for them until a later message settles it, even in a done pin and when the final message does not repeat it; what a pin only reports as not working or not done is no such item. Otherwise a done pin is wrong only when the final message asks for something the request still needs, or says a question it put to the person is still theirs to decide. An ask the agent itself drops, or says it will not repeat, is closed. An approval it reports for a change that another session carries is that session's to ask for. If you cannot tell whether the person is needed, choose needs_input.
+${shared}${cardRule}${askerRule}${open}What another agent writes here is addressed to this agent, which has to act on it: a choice or a fix it asks for is this agent's own to make, never the person's, and while the agent has not made it the verdict is stalled, not machine_wait. The final message is the agent's latest word and outdates earlier plans and waits. Messages shown after it are newer still, and a question one of them answers is closed, in the pin too: a message that opens with "Decision:" is the answer the person already gave, never a request for one. The pinned status is the agent's own statement of who acts next, written with the whole session in view. Keep to it unless the final message plainly shows otherwise. Dormant means it waits on something other than the person, and blocked that it waits on them. An item any pin holds open for the person by name or as "You:" is a question the agent still has for them until a later message settles it, even in a done pin and when the final message does not repeat it; what a pin only reports as not working or not done is no such item. Otherwise a done pin is wrong only when the final message asks for something the request still needs, or says a question it put to the person is still theirs to decide. An ask the agent itself drops, or says it will not repeat, is closed. An approval it reports for a change that another session carries is that session's to ask for. If you cannot tell whether the person is needed, choose needs_input.
 
 NEED is only for needs_input, else none
 - decision: choose or approve something
@@ -517,12 +515,12 @@ NEED: <decision | answer | access | step | none>
 SUMMARY: <one sentence>
 
 ----------
-${people}${requests}${pin}${cardFacts}${openAsk}Conversation
+${people}${requests}${pin}${cardFacts}${askerFacts}${openAsk}Conversation
 ${messageText}`;
 }
 
 /** Names the current wording: it changes with the prompt, so a sharper classifier corrects what it judged before. */
-export const SETTLE_WORDING = fnv1a32(buildSettlePrompt([], { requests: [""], pin: { status: "blocked", text: "" }, openAsk: "-", people: ["", ""], cards: [{ id: "", holder: "-", elsewhere: true }] }) + CHEAP_MODEL);
+export const SETTLE_WORDING = fnv1a32(buildSettlePrompt([], { requests: [""], pin: { status: "blocked", text: "" }, openAsk: "-", people: ["", ""], cards: [{ id: "", holder: "-", elsewhere: true }], askers: [""] }) + CHEAP_MODEL);
 
 /** Room for the thinking (about 700 tokens at low effort) and the five lines. */
 export const SETTLE_MAX_TOKENS = 4000;
