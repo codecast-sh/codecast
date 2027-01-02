@@ -86,7 +86,10 @@ export async function allocatePorts(
   const maxExtensions = opts.maxExtensions ?? 9;
   // No index past the one whose ports still fit under 65535.
   const highest = Math.min(...Object.values(manifest.ports).map((spec) => (spec.range > 0 ? Math.floor((65535 - spec.base) / spec.range) : Infinity)));
-  const lastIndex = Math.max(startIndex, Math.min(startIndex + poolSize * (maxExtensions + 1) - 1, highest));
+  if (startIndex > highest) {
+    throw new RangeError(`workspace index ${startIndex} requires a port above 65535`);
+  }
+  const lastIndex = Math.min(startIndex + poolSize * (maxExtensions + 1) - 1, highest);
 
   // Trivial case: no ports declared.
   if (Object.keys(manifest.ports).length === 0) {
@@ -106,7 +109,7 @@ export async function allocatePorts(
       const from = startIndex + block * poolSize;
       return {
         ports, env: portsToEnv(ports), resourceIndex: i,
-        ...(block > 0 ? { extendedRange: { poolSize, from, to: from + poolSize - 1 } } : {}),
+        ...(block > 0 ? { extendedRange: { poolSize, from, to: Math.min(lastIndex, from + poolSize - 1) } } : {}),
       };
     }
     lastConflicts = conflicts;
