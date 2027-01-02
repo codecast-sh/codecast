@@ -330,7 +330,11 @@ async function prepareDelivery(
       if (sameServer && !panes.includes(newParts[2])) throw new TmuxDeliveryUncertainError("terminal inventory could not be verified");
       oldPaneGone = !panes.includes(oldParts[2]) || await generationFor(oldParts[2], exec, oldServer) !== prior.generation;
     }
-    if (oldPaneGone) {
+    // A settled paste never had Enter pressed on it, so nothing of it can still
+    // submit from the old pane, even one that lives on: a conversation switched
+    // from Codex to Claude kept its Codex terminal, and its message was held for
+    // it without end (jx75h5f, 2027-01-02).
+    if (oldPaneGone || (settled && prior.phase === "paste")) {
       if (settled) journal.release(identity.messageId);
       else journal.abandonUnsubmitted(identity.messageId);
       prior = null;

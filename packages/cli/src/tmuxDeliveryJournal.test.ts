@@ -52,6 +52,26 @@ test("a replaced pane allows an unsubmitted write only after the old pane is def
   expect(store.begin(identity, resolved.generation, "continue").fresh).toBe(true);
 });
 
+test("an unsubmitted write left in a pane that lives on stops holding its message once it has settled", async () => {
+  const store = open();
+  store.begin(identity, generation, "continue");
+  const exec = async (argv: string[]) => {
+    const args = argv[0] === "-S" ? argv.slice(2) : argv;
+    if (args[0] === "list-panes") return { stdout: "%1\n%2\n" };
+    return { stdout: args[3] === "%1" ? "100|/socket|%1|200|300|0" : "100|/socket|%2|201|301|0" };
+  };
+  // Still inside its window, the write may yet show at the old prompt.
+  const early = await prepareTmuxDelivery("new", identity, exec, async () => false, store);
+  expect(() => store.begin(identity, early.generation, "continue")).toThrow("not been reconciled");
+  const late = await prepareTmuxDelivery("new", identity, exec, async () => false, store, { settleMs: 0 });
+  expect(late.prior).toBeNull();
+  expect(store.begin(identity, late.generation, "continue").fresh).toBe(true);
+  // With Enter pressed the old agent may have taken it: that one keeps its hold.
+  store.advance(identity.messageId, "submit");
+  const back = await prepareTmuxDelivery("old", identity, async (argv) => exec(argv[0] === "display-message" ? [...argv.slice(0, 3), "%1", ...argv.slice(4)] : argv), async () => false, store, { settleMs: 0 });
+  expect(() => store.begin(identity, back.generation, "continue")).toThrow("not been reconciled");
+});
+
 test("an unreadable old pane and a submit with unknown outcome never authorize replay", async () => {
   const store = open();
   store.begin(identity, generation, "continue");

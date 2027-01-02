@@ -16569,13 +16569,18 @@ export function stripTmuxFaintText(pane: string): string {
   }).join("\n");
 }
 
+// The row Codex draws under its model line: key hints, and a warning count that
+// stays while the prompt holds text. Unrecognized, it made the model line read
+// as draft text, and no long paste ever matched (jx7f3w3, 2027-01-02).
+const CODEX_HINT_ROW = /^ {2,}(?:.*\? for shortcuts\s*|.*⚠ \d+ warnings? · f2 to view\s*)$/;
+
 export async function captureTmuxComposerPane(exec: typeof tmuxExec, target: string, lines: number): Promise<string> {
   const { stdout } = await exec(["capture-pane", "-p", "-e", "-J", "-t", target, "-S", `-${lines}`]);
   const rows = stdout.split("\n");
   const plain = rows.map(stripAnsi);
   const footer = plain.findIndex((line, index) => index > 0 && !plain[index - 1].trim()
     && /^ {2}\S.*\s·\s(?:~\/|\/|[A-Za-z]:[\\/])/.test(line)
-    && plain.slice(index + 1).every(rest => !rest.trim()));
+    && plain.slice(index + 1).every(rest => !rest.trim() || CODEX_HINT_ROW.test(rest)));
   const body = footer === -1 ? stdout : rows.slice(0, footer).join("\n");
   return stripTmuxFaintText(dropGreySuggestion(body));
 }
