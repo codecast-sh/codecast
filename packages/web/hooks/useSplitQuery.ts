@@ -206,7 +206,7 @@ export async function settleSplitPush(
 
 /**
  * A subscription that rests while its answers come close together. An answer that differs from the last one and follows
- * it within two rests lets go of the subscription for `rest` ms. The first change after a quiet spell still arrives at
+ * it within two rests, or ends a rest, lets go of the subscription for `rest` ms. The first change after a quiet spell still arrives at
  * once, and a rest that missed nothing ends in a live subscription. Without `rest` it is useQueryNoThrow.
  */
 function useRestingQuery(query: FunctionReference<"query">, args: Record<string, any> | "skip", rest: number | undefined) {
@@ -232,7 +232,8 @@ function useRestingQuery(query: FunctionReference<"query">, args: Record<string,
       last.current = { value, at: now, rested: false };
       return;
     }
-    const busy = !!prev && now - prev.at < 2 * rest;
+    // After a rest, a different answer is enough: a large account takes seconds to answer, which is no quiet spell.
+    const busy = !!prev && (prev.rested || now - prev.at < 2 * rest);
     last.current = { value, at: now, rested: busy };
     setHeld(value);
     if (busy) setResting(true);
