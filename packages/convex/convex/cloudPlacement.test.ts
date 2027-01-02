@@ -399,6 +399,15 @@ describe("a start never goes to a laptop that is known to refuse it", () => {
     const created = fixture({ devices: fleet() });
     await plain(created, await (dispatch as any)._handler(handlerCtx(created), { action: "createSession", args: [{ session_id: "stub-1", agent_type: "claude_code", project_path: path, git_root: path, cloud_device_id: "host", target_device_id: "host", model: "opus", effort: "high" }] }));
 
+    // Asked for the host's own checkout, which nobody holds: its own row, there before the check, is not in its way.
+    const sharing = fixture({ devices: fleet() });
+    const first = await (dispatch as any)._handler(handlerCtx(sharing), { action: "createSession", args: [{ session_id: "stub-2", agent_type: "claude_code", project_path: path, git_root: path, cloud_device_id: "host", cloud_workspace: "shared" }] });
+    expect((await sharing.get(first)).session_error).toBeUndefined();
+    expect(starts(sharing).map((c: any) => c.target_device_id)).toEqual(["host"]);
+    const second = await (dispatch as any)._handler(handlerCtx(sharing), { action: "createSession", args: [{ session_id: "stub-3", agent_type: "claude_code", project_path: path, git_root: path, cloud_device_id: "host", cloud_workspace: "shared" }] });
+    expect((await sharing.get(second)).session_error).toContain("is in use by session");
+    expect(starts(sharing)).toHaveLength(1);
+
     const row = (over: Record<string, any> = {}) => blankRow({ agent_type: "claude_code", project_path: path, git_root: path, model: "claude-opus", effort: "high", ...over });
     const parked = { owner_device_id: "host", cloud_placement: "pending", cloud_placement_token: "tok", cloud_workspace: "isolated" };
     for (const pick of [{ cloud_device_id: "host" }, { target_device_id: "host" }]) {
