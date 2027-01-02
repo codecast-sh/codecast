@@ -8,7 +8,7 @@ import { internalMutation, mutation } from "../functions";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { HOLD_WHILE_ACTIVE_MS, MAX_MACHINE_HOLD_MS, readPresence } from "../pushRouter";
-import { cardsForAsk, decisionStillWaits } from "../lib/blockedAsk";
+import { blockedAsksStill, cardsForAsk, decisionStillWaits } from "../lib/blockedAsk";
 import { sessionLabel } from "../lib/decisionRing";
 import { agentTextBody, decisionText } from "../lib/linqProtocol";
 import { matchHandle, teamRoster } from "../lib/mentionResolve";
@@ -64,7 +64,7 @@ export async function performTextFlush(ctx: any, messageId: Id<"channel_messages
   let ask: string | null = null;
   if (row.kind === "blocked" && row.conversation_id) {
     const conv = await ctx.db.get(row.conversation_id);
-    if (!conv || conv.thread_state_status !== "blocked") return skip("session no longer blocked");
+    if (!(await blockedAsksStill(ctx, conv, row.user_id))) return skip("session no longer blocked on this person");
     ask = row.body as string;
     if (conv.texted_ask === ask) return skip("already texted this ask");
     // A session that posts a card and then pins itself blocked on it asks once: the card's text is the one they can

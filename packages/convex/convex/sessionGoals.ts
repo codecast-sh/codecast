@@ -26,6 +26,7 @@ import { runModelCall, sessionCallBudget, type SessionCallBudget } from "./model
 import { parseJsonBlock } from "./lib/anthropic";
 import { ACTIVE_AGENT_STATUSES, clearedThreadStateFields } from "@codecast/shared/contracts";
 import { writeWaitingOn } from "./lib/waitingOn";
+import { forgetBlockedAsk } from "./lib/blockedTold";
 import {
   GOAL_IDLE_LIMIT_MS,
   GOAL_MAX_ROUNDS,
@@ -96,6 +97,7 @@ async function cancelQueuedLoop(ctx: MutationCtx, goal: Goal) {
 /** The pin the loop left (met, blocked, paused) comes down when the person resumes or clears the goal. */
 async function takeDownGoalPin(ctx: MutationCtx, conv: Doc<"conversations">) {
   if (!isGoalOutcomeState(conv.thread_state)) return;
+  await forgetBlockedAsk(ctx, conv);
   await ctx.db.patch(conv._id, clearedThreadStateFields());
   await writeWaitingOn(ctx, conv, null);
 }

@@ -1,5 +1,6 @@
 import { Id } from "./_generated/dataModel";
 import { makePermanent } from "./lib/accessKeys";
+import { forgetBlockedAsk } from "./lib/blockedTold";
 import { dropViewerTriage, mayBeTeamOwned, viewerTriageFor, viewerTriageMap } from "./lib/viewerTriage";
 import { ownersOf, parentLinkOf, type SessionOwnerFacts } from "@codecast/shared/contracts/sessionOwners";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
@@ -369,7 +370,10 @@ export async function syncPrimaryOwnerCache(
 ): Promise<Id<"users"> | undefined> {
   const owners = await listSessionOwnerIds(ctx, conversationId);
   const primary = (preferred && owners.find((id) => id.toString() === preferred.toString())) || owners[0];
-  const stamp = await ownersModelOn(ctx, await ctx.db.get(conversationId)) ? { owners_changed_at: Date.now() } : {};
+  const conv = await ctx.db.get(conversationId);
+  const stamp = await ownersModelOn(ctx, conv) ? { owners_changed_at: Date.now() } : {};
+  // What it asked the person it reported to is not theirs to answer any more.
+  if (conv && String(conv.owner_user_id ?? conv.user_id) !== String(primary ?? conv.user_id)) await forgetBlockedAsk(ctx, conv);
   await ctx.db.patch(conversationId, { owner_user_id: primary ?? undefined, ...stamp });
   return primary;
 }

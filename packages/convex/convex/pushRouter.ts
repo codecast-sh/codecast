@@ -39,7 +39,8 @@ import type { Id } from "./_generated/dataModel";
 import { PUSH_TYPE_LABELS } from "./lib/pushPrivacy";
 import { serverStamp } from "./lib/expoPushMessage";
 import { DECISION_PUSH_TYPE, liveDecisionPush, numberedDecisionPush, settleDecisionWaiting } from "./lib/decisionRing";
-import { BLOCKED_PUSH_TYPE, blockedPushVerdict } from "./lib/blockedAsk";
+import { blockedPushVerdict } from "./lib/blockedAsk";
+import { BLOCKED_PUSH_TYPE } from "./lib/blockedTold";
 
 // Client heartbeats every ~30s while visible; background browser tabs get
 // throttled to ~1/min, so "fresh" tolerates two missed beats. Sleeping the

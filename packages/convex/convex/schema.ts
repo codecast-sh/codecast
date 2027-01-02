@@ -1266,6 +1266,9 @@ export default defineSchema({
     // The ask last texted to this session's person (channels/textRail), so a
     // pin rewritten around it is not texted again; cleared once they answer.
     texted_ask: v.optional(v.string()),
+    // The person whose bell holds what this session is blocked on (lib/blockedTold);
+    // cleared once they answer, or the session is somebody else's.
+    blocked_told: v.optional(v.id("users")),
     // Under the session_owners team feature: when the session's current wait
     // reached its people (server time), because its agent owner (its role, or
     // the session it works for) could not be told or passed it up; the

@@ -1,19 +1,37 @@
 // What a blocked session asks of its person, and whether its alert still
 // should go: the part its text (channels/textRail) and its phone push
-// (pushRouter) share. A leaf, like decisionRing: no pushRouter import, so the
+// (pushRouter) share. Like decisionRing it has no pushRouter import, so the
 // push flush can re-check a staged push without closing a cycle through
 // lib/blockedPush.ts.
 import { decisionPushOn } from "@codecast/shared/contracts";
 import { askRepeatsCard } from "@codecast/shared/contracts/askRepeatsCard";
 import type { Doc, Id } from "../_generated/dataModel";
+import { blockedRowsOf } from "./blockedTold";
 import { lineNoticesCard, queueRowWaits, ringsPhone } from "./decisionRing";
+import { waitAudienceOf } from "./inboxOwners";
+import { sessionNotifyLevel } from "./sessionWatch";
 
 type Ctx = { db: any };
 
-export const BLOCKED_PUSH_TYPE = "session_blocked";
+/**
+ * The person a session's own pin speaks to now: its primary owner, else who
+ * runs it, as long as its wait reaches them (waitAudienceOf), else the first
+ * person it does reach.
+ */
+export async function blockedPersonOf(ctx: Ctx, conv: Doc<"conversations">): Promise<Id<"users"> | null> {
+  const first = (conv.owner_user_id ?? conv.user_id) as Id<"users">;
+  const audience = await waitAudienceOf(ctx, conv, { agentReachable: false });
+  if (!audience || audience.people.some((id) => String(id) === String(first))) return first;
+  return (audience.people[0] as Id<"users"> | undefined) ?? null;
+}
 
-/** The person a session's own pin speaks to. */
-export const blockedPersonOf = (conv: Pick<Doc<"conversations">, "owner_user_id" | "user_id">): Id<"users"> => (conv.owner_user_id ?? conv.user_id) as Id<"users">;
+/** Whether a staged alert still has its reader: the session is blocked, asks this person, and they have not muted it. */
+export async function blockedAsksStill(ctx: Ctx, conv: Doc<"conversations"> | null, userId: Id<"users">): Promise<boolean> {
+  if (!conv || conv.thread_state_status !== "blocked" || conv.inbox_killed_at) return false;
+  if (String(await blockedPersonOf(ctx, conv)) !== String(userId)) return false;
+  const user = await ctx.db.get(userId);
+  return !!user && (await sessionNotifyLevel(ctx, user, conv)) !== "muted";
+}
 
 /** A decision that still asks something of this person, or null. */
 export async function decisionStillWaits(ctx: Ctx, decisionId: Id<"session_decisions">, userId: Id<"users">): Promise<any | null> {
@@ -49,55 +67,14 @@ export async function cardSpeaksFor(ctx: Ctx, conversationId: Id<"conversations"
   return reading ? "maybe" : "no";
 }
 
-/** This person's bell rows for what the session is blocked on, newest first. */
-export async function blockedRowsOf(ctx: Ctx, conversationId: Id<"conversations">, userId: Id<"users">): Promise<any[]> {
-  const rows = (await ctx.db
-    .query("notifications")
-    .withIndex("by_recipient_conversation", (q: any) => q.eq("recipient_user_id", userId).eq("conversation_id", conversationId))
-    .collect()).filter((n: any) => n.type === BLOCKED_PUSH_TYPE);
-  return rows.sort((a: any, b: any) => b.created_at - a.created_at);
-}
-
-/** The push still staged for one of these bell rows. */
-export async function stagedBlockedPush(ctx: Ctx, userId: Id<"users">, rows: any[]): Promise<any | null> {
-  if (rows.length === 0) return null;
-  const ids = new Set(rows.map((n) => String(n._id)));
-  const outbox = await ctx.db.query("push_outbox").withIndex("by_user", (q: any) => q.eq("user_id", userId)).collect();
-  return outbox.find((r: any) => r.type === BLOCKED_PUSH_TYPE && ids.has(String(r.notification_id))) ?? null;
-}
-
-/** Whether "waiting for you" would repeat the ask this session's pin already put to this person. */
-export async function blockedAskRang(ctx: Ctx, conv: Doc<"conversations"> | null, userId: Id<"users">): Promise<boolean> {
-  if (conv?.thread_state_status !== "blocked" || String(blockedPersonOf(conv)) !== String(userId)) return false;
-  return (await blockedRowsOf(ctx, conv._id, userId)).length > 0;
-}
-
-/**
- * The session's blocked pin is coming down (answered, withdrawn, or the
- * session moved on): the bell stops asking. An ask whose push never went is
- * forgotten whole, so it can still ring when it comes back. `conv` is the row
- * before the pin changes.
- */
-export async function settleBlockedAsk(ctx: Ctx, conv: Pick<Doc<"conversations">, "_id" | "owner_user_id" | "user_id" | "thread_state_status">): Promise<void> {
-  if (conv.thread_state_status !== "blocked") return;
-  const userId = blockedPersonOf(conv);
-  const rows = await blockedRowsOf(ctx, conv._id, userId);
-  const staged = await stagedBlockedPush(ctx, userId, rows);
-  if (staged) await ctx.db.delete(staged._id);
-  for (const n of rows) {
-    if (staged && String(n._id) === String(staged.notification_id)) await ctx.db.delete(n._id);
-    else if (!n.read) await ctx.db.patch(n._id, { read: true });
-  }
-}
-
 /**
  * A staged blocked push as the flush finds it. "drop": the session no longer
- * waits, or its own card rings for the same ask, which is the one a person can
+ * waits on this person, or its own card rings for the same ask, which is the one a person can
  * answer. "hold": that card is still with its readers.
  */
 export async function blockedPushVerdict(ctx: Ctx, row: { user_id: Id<"users">; data?: any }, user: { notification_preferences?: any }): Promise<"send" | "hold" | "drop"> {
   const conv = row.data?.conversationId ? await ctx.db.get(row.data.conversationId) : null;
-  if (!conv || conv.thread_state_status !== "blocked" || conv.inbox_killed_at) return "drop";
+  if (!(await blockedAsksStill(ctx, conv, row.user_id))) return "drop";
   // Switched off since it was staged.
   if (!decisionPushOn(user.notification_preferences)) return "drop";
   const ask = (await blockedRowsOf(ctx, conv._id, row.user_id))[0]?.message;
