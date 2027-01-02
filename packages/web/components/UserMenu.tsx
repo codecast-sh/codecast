@@ -8,6 +8,7 @@ import { useCurrentUser } from "../hooks/useCurrentUser";
 import { bridge, isDesktopShell } from "../lib/desktop";
 import { MenuKeyCaps, ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { TopbarButton } from "./TopbarButton";
+import { firstPress } from "../lib/firstPress";
 import { useWorkspaceFeature } from "../lib/teamFeatures";
 import { useTheme } from "./ThemeProvider";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
@@ -119,7 +120,7 @@ export function UserMenu() {
     <div className="relative" ref={menuRef}>
       <ShortcutTooltip label={t("Account & settings")}>
       <TopbarButton
-        onClick={() => setOpen(!open)}
+        onClick={firstPress(() => setOpen(!open))}
         active={open}
         aria-label={t("User menu")}
         aria-haspopup="menu"

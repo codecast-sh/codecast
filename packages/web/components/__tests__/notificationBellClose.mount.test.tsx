@@ -23,6 +23,7 @@ const { createRoot } = await import("react-dom/client");
 const { MemoryRouter } = await import("react-router");
 const { useInboxStore } = await import("../../store/inboxStore");
 const { NotificationBell } = await import("../NotificationBell");
+const { firstPress } = await import("../../lib/firstPress");
 
 const id = (n: number) => `n${String(n).padStart(31, "0")}`;
 const row = (n: number, over: Record<string, unknown> = {}) => ({
@@ -38,12 +39,15 @@ beforeEach(() => {
   useInboxStore.getState()._setDispatch(async (action: string, args: any) => { dispatches.push({ action, args }); });
 });
 
-async function withBell(run: (press: () => Promise<void>, host: HTMLElement) => Promise<void>) {
+async function withBell(run: (press: (count?: number) => Promise<void>, host: HTMLElement) => Promise<void>) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   await act(async () => root.render(<MemoryRouter><NotificationBell /></MemoryRouter>));
-  const press = () => act(async () => { (host.querySelector('[aria-label="Notifications"]') as HTMLElement).click(); });
+  // `count`: which press of a quick run it is, as the browser says it; 0 is the keyboard's.
+  const press = (count = 0) => act(async () => {
+    host.querySelector('[aria-label="Notifications"]')!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, detail: count }));
+  });
   try { await run(press, host); } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -108,4 +112,43 @@ describe("closing the bell", () => {
     expect(readWrites().at(-1)).toEqual({ action: "markNotificationsRead", args: [[id(1)]] });
     expect(readWrites()).toHaveLength(2);
   });
+});
+
+describe("a double-click on the bell", () => {
+  const open = (host: HTMLElement) => !!host.textContent?.includes("Line 1");
+
+  test("leaves the list open with every line unread, and one later press shuts it and marks them", async () => {
+    load([row(1), row(2)]);
+    await withBell(async (press, host) => {
+      await press(1);
+      await press(2);
+      await press(3);
+      expect(open(host)).toBe(true);
+      expect(readWrites()).toEqual([]);
+      expect(unread()).toEqual([id(1), id(2)]);
+      await press(1);
+      expect(open(host)).toBe(false);
+    });
+    expect(readWrites()).toHaveLength(1);
+    expect(unread()).toEqual([]);
+  });
+
+  test("on an open list shuts it once", async () => {
+    load([row(1)]);
+    await withBell(async (press, host) => {
+      await press(1);
+      await press(1);
+      await press(2);
+      expect(open(host)).toBe(false);
+    });
+    expect(readWrites()).toHaveLength(1);
+  });
+});
+
+// The account menu and Recently viewed toggle through the same guard.
+test("firstPress passes the first press and the keyboard's, and no later press of a run", () => {
+  const passed: number[] = [];
+  const press = firstPress((e) => passed.push(e.detail));
+  for (const detail of [0, 1, 2, 3]) press({ detail } as any);
+  expect(passed).toEqual([0, 1]);
 });

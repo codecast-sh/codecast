@@ -9,6 +9,7 @@ import { useCollectionRows } from "../hooks/useCollectionRows";
 import { useT } from "../hooks/useI18n";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { TopbarButton } from "./TopbarButton";
+import { firstPress } from "../lib/firstPress";
 import { notificationHref, notificationRoute } from "../lib/notificationTypes";
 import { linkOpenUrl } from "../lib/publishedPageUrls";
 import { inAppPath } from "../lib/openIntent";
@@ -136,7 +137,7 @@ export function NotificationBell() {
   return (
     <div className="relative" ref={dropdownRef}>
       <ShortcutTooltip label={t("Notifications")}>
-      <NotificationBellButton onClick={() => setIsOpen(!isOpen)} active={isOpen} unreadCount={unreadCount} />
+      <NotificationBellButton onClick={firstPress(() => setIsOpen(!isOpen))} active={isOpen} unreadCount={unreadCount} />
       </ShortcutTooltip>
 
       {isOpen && (

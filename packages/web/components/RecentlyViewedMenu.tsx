@@ -2,6 +2,7 @@ import { memo, useMemo, useRef, useState, useCallback } from "react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { History, ArrowUpRight, ExternalLink, Link2 } from "lucide-react";
 import { TopbarButton } from "./TopbarButton";
+import { firstPress } from "../lib/firstPress";
 import { toast } from "sonner";
 import { useInboxStore } from "../store/inboxStore";
 import { resolveRecentVisits, visitHref, type ResolvedVisit } from "../lib/recentVisits";
@@ -72,7 +73,7 @@ export const RecentlyViewedMenu = memo(function RecentlyViewedMenu({ onSelectSes
     <div ref={menuRef} data-cc-recents className="relative">
       <ShortcutTooltip label="Recently viewed" action="recents.open">
         <TopbarButton
-          onClick={(e) => { toggle(); tipActions.whisper("recents.open", e); }}
+          onClick={firstPress((e) => { toggle(); tipActions.whisper("recents.open", e); })}
           active={open}
           aria-label="Recently viewed"
           aria-expanded={open}
