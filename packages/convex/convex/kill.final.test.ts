@@ -83,21 +83,37 @@ test("a plain kill stays wakeable, and --final locks it afterwards", async () =>
   await expect(s.send({ wake: true })).rejects.toThrow(DONE_SEND_REFUSAL);
 });
 
-test("a kill sends its own stop while a machine is still finishing an earlier one", async () => {
+/** A session killed once, with the kills sent for it since. */
+async function killedOnce() {
   const s = await killed({});
   const kills = () => s.t.run(async (ctx) => (await ctx.db.query("daemon_commands").collect()).filter((c: any) => c.command === "kill_session" && JSON.parse(c.args).conversation_id === String(s.ids.conv)));
   const kill = () => s.t.mutation(api.conversations.cliSetSessionVisibility, { ...s.cli, session: String(s.ids.conv), action: "kill", final: true });
-  const [first] = await kills();
-  // Nobody has taken the first yet, so it still stops whatever runs.
-  await kill();
   expect(await kills()).toHaveLength(1);
-  // The machine took it and ended the agent; a wake started another before it reported back.
+  return { ...s, kills, kill };
+}
+
+// A machine runs a kill even when its claim request fails, so a kill nobody claimed may have run already.
+test("a kill after a wake sends its own stop, whether or not a machine claimed the one before", async () => {
+  const s = await killedOnce();
+  await s.send({ wake: true });
+  expect((await s.row()).inbox_killed_at).toBeUndefined();
+  await s.kill();
+  expect(await s.kills()).toHaveLength(2);
+  // Asked again with nothing in between, it is the same stop.
+  await s.kill();
+  expect(await s.kills()).toHaveLength(2);
+});
+
+test("a repeated kill sends a new stop only once a machine has started on the last one", async () => {
+  const s = await killedOnce();
+  const [first] = await s.kills();
+  await s.kill();
+  expect(await s.kills()).toHaveLength(1);
   await s.t.mutation(api.users.claimDaemonCommand, { ...s.cli, command_id: first._id, boot_id: "boot", device_id: "mac" });
-  await kill();
-  expect(await kills()).toHaveLength(2);
-  // The second waits for the machine, so a third adds nothing.
-  await kill();
-  expect(await kills()).toHaveLength(2);
+  await s.kill();
+  expect(await s.kills()).toHaveLength(2);
+  await s.kill();
+  expect(await s.kills()).toHaveLength(2);
 });
 
 test("the app's own stop of a hidden session ends it for good too", async () => {
