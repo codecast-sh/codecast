@@ -26,6 +26,9 @@ export const secondRunNotes = (log: string): string[] => [PASSED_AGAIN, FAILED_A
 
 const EXCERPT_LINES = 40;
 const EXCERPT_CHARS = 4000;
+/** An assertion's: bun prints the whole value a `toContain` searched, so one over a source file was 2 MB (2027-01-02). */
+const ASSERTION_CHARS = 1000;
+const cutAssertion = (text: string) => (text.length > ASSERTION_CHARS ? `${text.slice(0, ASSERTION_CHARS)}…` : text);
 
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 const STAMP = /^﻿?\d{4}-\d\d-\d\dT[\d:.]+Z ?/;
@@ -66,7 +69,7 @@ function bunFailure(job: string, test: string, block: string[], group: string | 
   const at = block.map((l) => /\bat .*?\(?(\/[^\s()]+?\.[cm]?[jt]sx?):(\d+):\d+\)?\s*$/.exec(l)).filter((m) => m !== null);
   const own = at.find((m) => /\.(test|spec)\./.test(m![1]!)) ?? at[0];
   if (own) { file = repoPath(own[1]!); line = Number(own[2]); }
-  return { job, test, assertion, file, line, excerpt: excerptOf(block) };
+  return { job, test, assertion: assertion && cutAssertion(assertion), file, line, excerpt: excerptOf(block) };
 }
 
 /** A failure with the identity it is matched to main's by: its file (as bun groups it) and test, or `step:<the step's Run header>` for one the log cannot name. */

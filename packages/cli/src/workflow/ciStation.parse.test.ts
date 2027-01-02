@@ -163,3 +163,11 @@ ${STEP_END()}`;
     for (const bad of ["1.5h", "soon", "", "0m"]) expect(parseDeadline(bad)).toBeNull();
   });
 });
+
+test("a failure that prints a whole file keeps the start of it", () => {
+  const log = ["packages/a/src/big.test.ts:", `error: expect(received).toContain(expected) ${"x".repeat(50_000)}`, "", "      at <anonymous> (/home/o/work/r/r/packages/a/src/big.test.ts:3:5)", "(fail) a file holds a line [1.00ms]"].join("\n");
+  const [f] = parseFailures("test-a", log);
+  expect(f!.test).toBe("a file holds a line");
+  expect(f!.assertion).toMatch(/^expect\(received\)\.toContain/);
+  expect(f!.assertion!.length).toBeLessThan(1_100);
+});
