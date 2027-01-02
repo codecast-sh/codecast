@@ -39,9 +39,10 @@ export type GhLook = { repository: string; problem?: WatchProblem };
  * with no such pull request) proves gh is signed in and lifts "signed out", and lifts the repository's own "no
  * access" too unless it is the one that said so. A rate limit says nothing of who gh is. Only repositories in `open`
  * are kept. The same state is written again, with a new time, only when a look of this call supports it and the last
- * is old, so a machine that stopped polling cannot hold "signed out" for good and a poll that changes nothing writes nothing.
+ * is old, or when this call wrote a problem on a card (`told`): the mark there and the fix on the devices page grow old
+ * together, or the mark would lead to a page with nothing to fix. So a machine that stopped polling cannot hold "signed out" for good and a poll that changes nothing writes nothing.
  */
-export function ghAfter(prev: GhWatch | undefined | null, looks: readonly GhLook[], now: number, open: ReadonlySet<string>): { next: GhWatch | undefined; write: boolean } {
+export function ghAfter(prev: GhWatch | undefined | null, looks: readonly GhLook[], now: number, open: ReadonlySet<string>, told = false): { next: GhWatch | undefined; write: boolean } {
   const answered = looks.some((l) => l.problem !== "signed_out" && l.problem !== "rate_limited");
   const signedLook = looks.some((l) => l.problem === "signed_out");
   const signed = signedLook || (prev?.problem === "signed_out" && !answered);
@@ -56,7 +57,7 @@ export function ghAfter(prev: GhWatch | undefined | null, looks: readonly GhLook
   const same = prev?.problem === shape.problem && JSON.stringify(prev.repos ?? []) === JSON.stringify(shape.repos ?? []);
   if (same) {
     const supported = signed ? signedLook : looks.some((l) => l.problem === "no_access" && list.includes(l.repository));
-    if (!supported || now - prev!.at < LOOK_REFRESH_MS) return { next: prev!, write: false };
+    if (!supported || (!told && now - prev!.at < LOOK_REFRESH_MS)) return { next: prev!, write: false };
   }
   return { next: { ...shape, at: now }, write: true };
 }

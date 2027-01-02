@@ -128,6 +128,8 @@ async function sayLimited(opts: PollOptions, deps: PollDeps, list: Listed[], now
 /** Look at one batch and report what is due. How many were reported, or null when this cycle is over. */
 async function lookAndReport(opts: PollOptions, deps: PollDeps, list: Listed[], now: number): Promise<number | null> {
   const targets: WatchTarget[] = list.map((t) => ({ id: t.id, repository: t.repository, number: t.number, since: t.since }));
+  // The age of a look counts from here, not from the start of the cycle: an earlier batch may have taken a minute.
+  const lookedAt = deps.now();
   const { looks, rateLimited } = await lookAt(targets, deps as LookDeps);
 
   if (rateLimited) {
@@ -147,7 +149,7 @@ async function lookAndReport(opts: PollOptions, deps: PollDeps, list: Listed[], 
   });
   if (due.length === 0) return 0;
 
-  const sent = await exchange(opts, deps, due.map(({ target, look }) => reportOf(target, look, now, deps.now())), now);
+  const sent = await exchange(opts, deps, due.map(({ target, look }) => reportOf(target, look, lookedAt, deps.now())), now);
   if (!sent) return null;
   for (const { target, look } of due) {
     if (look.ok && look.truncated) opts.log(`watched pull requests: ${target.repository}#${target.number} had more new comments than one look reads, the oldest of them were left out`);

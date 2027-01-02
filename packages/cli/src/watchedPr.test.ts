@@ -107,6 +107,14 @@ describe("the checks of a pull request", () => {
     expect((await checksOf(withRollup(failing, "FAILURE"))).map((c) => c.name)).toEqual(["job 1"]);
   });
 
+  test("a look a minute later reads the same: neither the stand-in nor a queued check is stamped with the time of the look", async () => {
+    const queued = { ...run(1, "QUEUED", null), startedAt: null, completedAt: null };
+    for (const pr of [withRollup([run(2, "COMPLETED", "SUCCESS")], "FAILURE", true), withRollup([queued], "PENDING")]) {
+      const at = async (now: number) => (await lookAt([target(1)], { ...deps(fakeGh(answer([pr])).run), now: () => now })).looks.get(0);
+      expect(await at(T0 + 60_000)).toEqual(await at(T0));
+    }
+  });
+
   test("with every check read, a cancelled one is not turned into a failure by GitHub's own word for the whole", async () => {
     const checks = await checksOf(withRollup([run(1, "COMPLETED", "SUCCESS"), run(2, "COMPLETED", "CANCELLED")], "FAILURE"));
     expect(checks.map((c) => c.name).sort()).toEqual(["job 1", "job 2"]);

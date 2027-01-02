@@ -125,20 +125,22 @@ export async function watchPoll(ctx: Ctx, args: { api_token: string; device_id?:
   const device = args.device_id && args.device_id.length <= 128 ? await ownDevice(ctx, userId, args.device_id) : null;
   const results: Array<{ id: Id<"watched_pull_requests">; result: string }> = [];
   const looks: GhLook[] = [];
+  let told = false;
   for (const report of reports) {
     const row = await mineById(ctx, userId, report.id);
     const result = row ? await applyReport(ctx, row, report, now, device?.device_id ?? "") : "gone";
     results.push({ id: report.id, result });
+    if (report.problem && result === "applied") told = true;
     if (row && result !== "gone" && result !== "stale") looks.push({ repository: row.repository, ...(report.problem ? { problem: report.problem } : {}) });
   }
   // Disabled rows are left out of the read, so none pushes a live one off the list.
-  const rows: Watched[] = await ctx.db.query("watched_pull_requests").withIndex("by_user_repository_number", (q: any) => q.eq("user_id", userId)).filter((q: any) => q.eq(q.field("shepherd_enabled"), true)).take(LIMITS.perUser + 1);
-  const open = rows.filter((r) => r.state === "open").slice(0, LIMITS.perUser);
+  const rows: Watched[] = await ctx.db.query("watched_pull_requests").withIndex("by_user_repository_number", (q: any) => q.eq("user_id", userId)).filter((q: any) => q.eq(q.field("shepherd_enabled"), true)).take(LIMITS.perPoll);
+  const open = rows.filter((r) => r.state === "open");
   // What the machine's gh comes to: written when it changes, and while a problem lasts once in a while. With nothing left to watch there is nothing to mend.
   if (device && !open.length && device.gh_watch) await ctx.db.patch(device._id, { gh_watch: undefined });
   else if (device && (looks.length || device.gh_watch)) {
     // Only repositories still watched are kept, so turning one off lifts its "no access" even when nothing else looked.
-    const { next, write } = ghAfter(device.gh_watch, looks, now, new Set(open.map((r) => r.repository)));
+    const { next, write } = ghAfter(device.gh_watch, looks, now, new Set(open.map((r) => r.repository)), told);
     if (write) await ctx.db.patch(device._id, { gh_watch: next });
   }
   return {

@@ -218,28 +218,31 @@ const NOT_FAILED = new Set(["success", "neutral", "skipped", "cancelled"]);
  * stored state is never green while the whole is not. With all of them read the list decides alone: the rollup also
  * calls a cancelled check a failure, which wakes nobody.
  */
-function checksOf(pr: any, now: number): ReportRead["checks"] {
+function checksOf(pr: any): ReportRead["checks"] {
   const rollup = pr?.commits?.nodes?.[0]?.commit?.statusCheckRollup;
   const nodes = rollup?.contexts?.nodes;
   if (!Array.isArray(nodes)) return undefined;
+  // A check with no time of its own (one still queued) gets one that stays the same: a look that says nothing new must read as the last one did.
+  const still = ms(pr.createdAt) ?? 0;
   const all = nodes.map((c: any) => {
     if (c?.__typename === "StatusContext") {
       const pending = c.state === "PENDING" || c.state === "EXPECTED";
-      return { name: String(c.context), status: pending ? "in_progress" : "completed", ...(pending ? {} : { conclusion: c.state === "SUCCESS" ? "success" : "failure" }), url: c.targetUrl ?? undefined, updated_at: ms(c.createdAt) ?? now };
+      return { name: String(c.context), status: pending ? "in_progress" : "completed", ...(pending ? {} : { conclusion: c.state === "SUCCESS" ? "success" : "failure" }), url: c.targetUrl ?? undefined, updated_at: ms(c.createdAt) ?? still };
     }
-    return { name: String(c.name), status: lower(c.status) ?? "queued", conclusion: lower(c.conclusion), url: c.detailsUrl ?? undefined, updated_at: ms(c.completedAt) ?? ms(c.startedAt) ?? now, ...(c.databaseId != null ? { external_id: String(c.databaseId) } : {}) };
+    return { name: String(c.name), status: lower(c.status) ?? "queued", conclusion: lower(c.conclusion), url: c.detailsUrl ?? undefined, updated_at: ms(c.completedAt) ?? ms(c.startedAt) ?? still, ...(c.databaseId != null ? { external_id: String(c.databaseId) } : {}) };
   });
   const failing = (c: { status: string; conclusion?: string }) => c.status === "completed" && !!c.conclusion && !NOT_FAILED.has(c.conclusion);
   const running = (c: { status: string }) => c.status !== "completed";
   const rank = (c: { status: string; conclusion?: string }) => (failing(c) ? 0 : running(c) ? 1 : 2);
   const sorted = all.map((c: any, i: number) => ({ c, i })).sort((a: any, b: any) => rank(a.c) - rank(b.c) || a.i - b.i).map((x: any) => x.c);
+  const newest = all.reduce((at: number, c: any) => Math.max(at, c.updated_at), still);
   const state = rollup.contexts.pageInfo?.hasNextPage && typeof rollup.state === "string" ? rollup.state : "";
-  if ((state === "FAILURE" || state === "ERROR") && !sorted.some(failing)) sorted.unshift({ name: "other checks", status: "completed", conclusion: "failure", updated_at: now });
-  else if ((state === "PENDING" || state === "EXPECTED") && !sorted.some((c: any) => failing(c) || running(c))) sorted.unshift({ name: "other checks", status: "in_progress", updated_at: now });
+  if ((state === "FAILURE" || state === "ERROR") && !sorted.some(failing)) sorted.unshift({ name: "other checks", status: "completed", conclusion: "failure", updated_at: newest });
+  else if ((state === "PENDING" || state === "EXPECTED") && !sorted.some((c: any) => failing(c) || running(c))) sorted.unshift({ name: "other checks", status: "in_progress", updated_at: newest });
   return sorted.slice(0, PAGE.checks);
 }
 
-export function readOf(pr: any, now: number): ReportRead | null {
+export function readOf(pr: any): ReportRead | null {
   const created = ms(pr?.createdAt);
   const updated = ms(pr?.updatedAt);
   if (!pr || created === undefined || updated === undefined || !pr.author?.login) return null;
@@ -250,7 +253,7 @@ export function readOf(pr: any, now: number): ReportRead | null {
     draft: !!pr.isDraft, head_ref: pr.headRefName, base_ref: pr.baseRefName, head_sha: pr.headRefOid,
     mergeable, mergeable_state: lower(pr.mergeStateStatus), review_decision: lower(pr.reviewDecision),
     author_login: pr.author.login, ...(pr.author.databaseId != null ? { author_id: String(pr.author.databaseId) } : {}),
-    created_at: created, updated_at: updated, checks: checksOf(pr, now),
+    created_at: created, updated_at: updated, checks: checksOf(pr),
   };
 }
 
@@ -327,7 +330,7 @@ export async function lookAt(targets: WatchTarget[], deps: LookDeps): Promise<{ 
   };
   const reads = new Map<number, ReportRead | null>();
   const reader = data.viewer?.login ? { reader_login: String(data.viewer.login), ...(data.viewer.databaseId != null ? { reader_id: String(data.viewer.databaseId) } : {}) } : {};
-  for (const { index, pr } of pending) { const read = readOf(pr, now); reads.set(index, read && { ...read, ...reader }); reach(index, pr.comments, pr.reviews); }
+  for (const { index, pr } of pending) { const read = readOf(pr); reads.set(index, read && { ...read, ...reader }); reach(index, pr.comments, pr.reviews); }
 
   for (let page = 0; page < PAGE.extraPages; page++) {
     const wants = [...cursors.entries()].filter(([, c]) => c.comments || c.reviews).map(([index, c]) => ({ index, target: targets[index], ...c }));

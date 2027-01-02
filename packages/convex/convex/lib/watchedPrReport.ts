@@ -26,6 +26,8 @@ type Ctx = { db: any; scheduler?: any };
 export const LIMITS = {
   /** Open pull requests one person may have watched. */
   perUser: 30,
+  /** Read by one poll: more than may be turned on, since the undo of a killed session brings its rows back past the limit. */
+  perPoll: 60,
   /** Reports in one call. */
   reports: REPORTS_PER_CALL,
   /** Notes in one report, and the notes a row keeps for its briefing. */

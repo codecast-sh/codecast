@@ -137,6 +137,17 @@ describe("how a report tells its time, and one the server did not take", () => {
     expect(JSON.stringify(cc.posts)).not.toContain("read_at");
   });
 
+  test("the second batch of ten counts from its own look, not from the start of the cycle", async () => {
+    const list = Array.from({ length: 12 }, (_, i) => row(i + 1));
+    const cc = codecast(list);
+    const gh = fakeGh(answer(list.slice(0, 10).map(() => pullRequest())), answer(list.slice(10).map(() => pullRequest())));
+    // Each answer of gh takes forty seconds.
+    const slow: PollDeps = { ...deps(gh, cc), run: async (args, stdin) => { now += 40_000; return gh.run(args, stdin); } };
+    await watchedPrTick(opts(), slow);
+    expect(reports(cc)).toHaveLength(12);
+    expect(reports(cc).map((r) => r.read_ago_ms)).toEqual(Array(12).fill(40_000));
+  });
+
   test("a look the server took for a stale one was not heard, so it is sent again next time", async () => {
     const gh = fakeGh(answer([pullRequest()]));
     const cc = codecast([row()]);

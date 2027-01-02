@@ -103,6 +103,26 @@ describe("a problem that is said again, and one that is not", () => {
   });
 });
 
+describe("the mark and the fix it leads to", () => {
+  test("grow old together: a card that says the problem again renews the fix on the devices page, whenever that was last written", async () => {
+    const w = await world();
+    await w.on("ada");
+    await w.on("ada", { number: 8 });
+    const t0 = Date.now();
+    setSystemTime(t0);
+    await say(w, 7, { read: undefined, problem: "signed_out" });
+    setSystemTime(t0 + LOOK_REFRESH_MS / 2);
+    await say(w, 8, { read: undefined, problem: "signed_out" });
+    // Number 7 is due again and says so; the last thing the machine says before it goes off is number 8.
+    setSystemTime(t0 + LOOK_REFRESH_MS);
+    await say(w, 7, { read: undefined, problem: "signed_out" });
+    setSystemTime(t0 + LOOK_REFRESH_MS * 1.5);
+    await say(w, 8, { read: undefined, problem: "signed_out" });
+    expect((await rowOf(w, 8)).problem_at).toBe(t0 + LOOK_REFRESH_MS * 1.5);
+    expect((await gh(w)).at).toBe((await rowOf(w, 8)).problem_at);
+  });
+});
+
 describe("a check that fails again", () => {
   const failing = (over: Record<string, unknown> = {}) => read({ checks: [{ name: "build", status: "completed", conclusion: "failure", updated_at: 3_000 }], ...over });
   test("the same check failing on a new commit is news, and on the same commit it is not", async () => {
@@ -150,6 +170,9 @@ describe("a trigger that ends", () => {
     await expect(w.on("ada", { number: 99 })).rejects.toThrow(/At most/);
     const out = await w.t.mutation(api.prShepherd.watchLooks, { ...w.who("ada"), reports: [] } as any);
     expect(out.watch).toHaveLength(LIMITS.perUser);
+    // The undo brings the killed one back past the limit: the machine still hears of every one.
+    await w.t.run((ctx: any) => ctx.db.patch(kept[0]._id, { shepherd_enabled: true }));
+    expect((await w.t.mutation(api.prShepherd.watchLooks, { ...w.who("ada"), reports: [] } as any)).watch).toHaveLength(LIMITS.perUser + 1);
     expect(out.watch.some((r: any) => r.number === 7)).toBe(false);
   });
 
