@@ -538,7 +538,7 @@ import { beforePrompt, blankCodexRecoveryParams, buildLaunchArgs, claudeNeverAsk
 import { reconciledStatus, reconciledStatusWithTasks, type TranscriptTurnState } from "./statusReconcile.js";
 export { reconciledStatus, reconciledStatusWithTasks, type TranscriptTurnState } from "./statusReconcile.js";
 import type { AgentClientId, AgentDefinitionSpec, CloudSessionSource, HeartbeatTeamPolicy, AgentPaneReadiness, AgentStatus, LivenessVerdict, OpenTaskReport, PaneTerminalModes, ResourceProcess, StableLaunchPrefs } from "@codecast/shared/contracts";
-import { planGatedSnippets } from "./gatedSnippets";
+import { planGatedSnippets, undecidedAfterOff } from "./gatedSnippets";
 import { declaredPinStatus, readThreadStateStamp } from "./threadStateStamp.js";
 import { compactionVerdict, noteCompactionStatus, spendCompactionVerdict } from "./idleCompactionVerdict.js";
 import { classifyTranscriptTail, classifyTranscriptTailFor, isInterruptControlMessage, transcriptTailEndsInterrupted, transcriptTailLastRealRole, transcriptTailLastRealTimestamp, transcriptTailTurnStartTs, transcriptTurnStartTs } from "./transcriptTurnStart.js";
@@ -6490,9 +6490,10 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
  * daemon mid-operation. Awaiting the child's 'exit' event yields to the loop so
  * heartbeats keep flowing. A hard timeout guards against a truly hung child.
  */
-// Team-gated snippets (chat, calls) follow their team feature flag. The
-// heartbeat carries, per gated slug, whether ANY of the user's teams has the
-// feature on; planGatedSnippets (gatedSnippets.ts) decides what changed and
+// Gated snippets follow the server: chat and calls their team feature flag,
+// texting the person's paired phone. The heartbeat carries, per gated slug,
+// whether ANY of the user's teams has the feature on, or a phone takes texts;
+// planGatedSnippets (gatedSnippets.ts) decides what changed and
 // this runs each change through the same `cast install` the web toggle and a
 // human use — install on the way up, disable on the way down.
 let gatedReconcileInFlight = false;
@@ -6510,10 +6511,12 @@ async function reconcileGatedSnippets(avail: Record<string, boolean>): Promise<v
     const next = { ...plan.next };
     for (const { slug, enable } of plan.actions) {
       const cliArgs = enable ? ["install", slug] : ["install", slug, "--disable"];
-      log(`[SNIPPET] ${enable ? "installing" : "disabling"} ${slug} (team feature ${enable ? "on" : "off"})`);
+      const undecided = undecidedAfterOff(slug);
+      const why = undecided ? (enable ? "your phone is paired" : "no phone takes texts now") : `a team turned ${slug} ${enable ? "on" : "off"}`;
+      log(`[SNIPPET] ${enable ? "installing" : "disabling"} ${slug} (${why})`);
       const res = await runCastCommand(cliArgs, {
         timeoutMs: 60 * 1000,
-        env: harnessCauseEnv({ why: `a team turned ${slug} ${enable ? "on" : "off"}`, automatic: true }),
+        env: harnessCauseEnv({ why, automatic: true }),
       });
       if (res.code !== 0) {
         // Left unrecorded on purpose: the next beat retries it.
@@ -6521,6 +6524,7 @@ async function reconcileGatedSnippets(avail: Record<string, boolean>): Promise<v
         if (prev[slug] === undefined) delete next[slug]; else next[slug] = prev[slug];
         continue;
       }
+      if (!enable && undecided) patchConfig({ [undecided]: undefined });
       touched = true;
     }
     patchConfig({ snippet_availability: next });

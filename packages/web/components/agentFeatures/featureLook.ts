@@ -3,7 +3,7 @@
 // the upsells, so a feature reads the same in every place it appears.
 import {
   AlarmClock, AppWindow, Blocks, Brain, CheckCheck, Gauge, GitFork, GitPullRequest, Globe, KeyRound, Layers, LayoutDashboard,
-  ListChecks, MessagesSquare, Monitor, Network, Phone, Pin, Puzzle, Scale, Send, Smartphone, SquareSlash, Workflow,
+  ListChecks, MessageCircle, MessagesSquare, Monitor, Network, Phone, Pin, Puzzle, Scale, Send, Smartphone, SquareSlash, Workflow,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { snippetBySlug, type SnippetCategory } from "@codecast/shared/contracts";
@@ -16,6 +16,7 @@ const ICONS: Record<string, LucideIcon> = {
   forks: GitFork,
   decide: Scale,
   chat: MessagesSquare,
+  texting: MessageCircle,
   calls: Phone,
   tasks: ListChecks,
   triggers: AlarmClock,

@@ -64,6 +64,7 @@ import { backlogFieldsPatch } from "./heartbeatBacklog";
 import { activeEnrollmentTeam, heartbeatTeamPolicy } from "./lib/teamPolicyGuard";
 import { agentCommentLevelValidator } from "./threadReads";
 import { gatedSnippetAvailability, userTeams } from "./lib/teamFeatureGuard";
+import { textablePhoneLink } from "./lib/textRail";
 import { startAccountDeletion } from "./accountDelete";
 import { readLocalViewRevision } from "./localFirstCommands";
 import { daemonLastSeenStale } from "./lib/daemonLiveness";
@@ -754,8 +755,9 @@ export const daemonHeartbeat = mutation({
       // Feature-gated agent snippets this user's teams make available (chat,
       // calls). The daemon reconciles its installed snippets to this on every
       // beat, so a team flipping a feature reaches offline machines when they
-      // wake — no pushed command to miss.
-      snippet_availability: gatedSnippetAvailability(teams),
+      // wake — no pushed command to miss. Texting follows the person's phone
+      // instead: paired, and not opted out with STOP.
+      snippet_availability: { ...gatedSnippetAvailability(teams), texting: !!(await textablePhoneLink(ctx, auth.userId)) } as Record<string, boolean>,
       // Live replies are on for any of the user's teams, so the daemon knows
       // whether to install the MessageDisplay hook and push at all. Each push
       // still checks its own conversation's workspace.

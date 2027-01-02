@@ -7,10 +7,12 @@ import { useInboxStore } from "../store/inboxStore";
 import { useDevices } from "../components/DeviceBadge";
 import { applyAgentFeatures, setPendingAgentFeatures } from "../components/onboarding/agentFeatures";
 
-/** The agent features this person can have, given their teams' switches. */
+/** The agent features this person can turn on here, given their teams'
+ *  switches. One that turns on by itself after a setup of its own (texting,
+ *  once a phone is paired) is not among them. */
 export function useAvailableAgentFeatures(): SnippetDescriptor[] {
   const teams = useInboxStore((s) => s.teams);
-  return useMemo(() => SNIPPET_CATALOG.filter((s) => snippetAvailableForTeams(s.slug, teams || [])), [teams]);
+  return useMemo(() => SNIPPET_CATALOG.filter((s) => !s.needs && snippetAvailableForTeams(s.slug, teams || [])), [teams]);
 }
 
 /** The Agents step's state, shared by every flow that hosts it: which

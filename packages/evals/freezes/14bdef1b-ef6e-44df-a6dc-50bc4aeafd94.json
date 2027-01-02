@@ -1,0 +1,26 @@
+{
+  "name": "guidance text-when-asked",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:text-when-asked"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:text-when-asked",
+    "title": "guidance text-when-asked"
+  },
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/text-when-asked.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "14bdef1b-ef6e-44df-a6dc-50bc4aeafd94",
+  "createdAt": "2027-01-02T02:41:35.370Z"
+}

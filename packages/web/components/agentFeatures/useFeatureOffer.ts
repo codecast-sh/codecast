@@ -45,13 +45,13 @@ export function turnOnFeature(devices: Device[], s: SnippetDescriptor) {
 /**
  * The one rule for offering a feature: it exists for the person's teams, a
  * machine has reported its setup, every machine has it off, and the person
- * never declined it.
+ * never declined it. One that turns on by itself (`needs`) is never offered.
  */
 export function isFeatureOffered(
   feature: SnippetDescriptor | undefined,
   ctx: { teams: Parameters<typeof snippetAvailableForTeams>[1]; dismissed: Record<string, unknown> | undefined; devices: Device[] },
 ): boolean {
-  if (!feature || !snippetAvailableForTeams(feature.slug, ctx.teams) || ctx.dismissed?.[snippetIntroKey(feature.slug)]) return false;
+  if (!feature || feature.needs || !snippetAvailableForTeams(feature.slug, ctx.teams) || ctx.dismissed?.[snippetIntroKey(feature.slug)]) return false;
   const reporting = ctx.devices.filter((d) => !!d.settings);
   return reporting.length > 0 && !reporting.some((d) => snippetEnabledOn(d.settings, feature));
 }

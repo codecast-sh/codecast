@@ -8,7 +8,7 @@ import { useMyPhone } from "./useMyPhone";
 import { useWatchEffect } from "./useWatchEffect";
 import { useT } from "./useI18n";
 
-export type PhoneSource = "setup" | "notifications" | "settings";
+export type PhoneSource = "setup" | "notifications" | "settings" | "agent_features";
 
 type Issuance = {
   user: string;

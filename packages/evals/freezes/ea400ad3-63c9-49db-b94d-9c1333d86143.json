@@ -1,0 +1,26 @@
+{
+  "name": "guidance text-not-on-done",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:text-not-on-done"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:text-not-on-done",
+    "title": "guidance text-not-on-done"
+  },
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/text-not-on-done.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "ea400ad3-63c9-49db-b94d-9c1333d86143",
+  "createdAt": "2027-01-02T02:41:42.764Z"
+}
