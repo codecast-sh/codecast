@@ -210,7 +210,7 @@ The climb then runs:
   with find and replace pairs over the rendered text. A pair is applied only
   when its text sits exactly once in the template source, and is otherwise
   refused, with the refusal fed back. The rewriter is told the size budget
-  (`GUIDANCE_MAX_CHARS`, `GUIDANCE_SECTION_MAX_CHARS` in `snippets.ts`). A
+  (`GUIDANCE_MAX_CHARS`, `GUIDANCE_SECTION_MAX_CHARS` in `guidanceBudget.ts`). A
   round that leaves the file over it, or larger than it was when already
   over, is refused before replay. A round replays the training freezes at
   `--reps` (3) and is kept only when it is complete and their mean rises by

@@ -6,12 +6,11 @@ import {
   FORKS_SNIPPET,
   guideText,
   guideTopics,
-  GUIDANCE_MAX_CHARS,
-  GUIDANCE_SECTION_MAX_CHARS,
   renderGuidanceFile,
   stubSectionBody,
   LIMITS_SNIPPET,
 } from "./snippets";
+import { GUIDANCE_MAX_CHARS, GUIDANCE_SECTION_MAX_CHARS } from "./guidanceBudget";
 import { MESSAGING_POLICIES } from "./messagingPolicy";
 
 describe("snippet catalog", () => {
