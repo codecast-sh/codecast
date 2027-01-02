@@ -811,9 +811,8 @@ export class SyncService {
     email?: string,
     reason?: string,
     // A sign-in that repaired one saved profile's own store (no keychain
-    // change, nothing to revive on the keychain).
+    // change, nothing to revive on the keychain), or the account an add saved.
     profile?: string,
-    // An added account this machine was already using.
     already?: boolean,
   ): Promise<number> {
     await this.throttle();
@@ -823,14 +822,11 @@ export class SyncService {
       status,
       ...(email ? { email } : {}),
       ...(reason ? { reason } : {}),
-      ...(profile ? { profile } : {}),
-      ...(already ? { already } : {}),
+      ...(profile ? { profile, ...(already ? { already } : {}) } : {}),
     });
     return res?.revived ?? 0;
   }
 
-  // The login flow's sign-in URL (the code-paste one), so a person on another
-  // device can open it and paste the code back (submitLoginCode).
   // An MCP server sign-in on this machine (mcp_login command): the
   // authorization URL its CLI printed, then the outcome (convex/mcpLogin.ts).
   async reportMcpLoginUrl(startedAt: number, url: string): Promise<void> {
@@ -854,15 +850,12 @@ export class SyncService {
     });
   }
 
+  // The login flow's sign-in URL (the code-paste one), so a person on another
+  // device can open it and paste the code back (submitLoginCode).
   // `code`: what that page asks for, when the sign-in prints one (Codex).
   async reportLoginFlowUrl(url: string, code?: string): Promise<void> {
     await this.throttle();
-    await this.mutate("accountSwitch:reportLoginFlowUrl" as any, {
-      api_token: this.apiToken,
-      device_id: deviceId(),
-      url,
-      ...(code ? { code } : {}),
-    });
+    await this.mutate("accountSwitch:reportLoginFlowUrl" as any, { api_token: this.apiToken, device_id: deviceId(), url, ...(code ? { code } : {}) });
   }
 
   // Report a setup-token mint's state (switch_account {mint}): pending with

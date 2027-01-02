@@ -419,6 +419,7 @@ import { attachProjectStubDraft, createInitiativeSlice, detachProjectStubDraft, 
 import { createProjectUpdatesSlice, type ProjectUpdatesSliceActions } from "./projectUpdatesSlice";
 import { createRepoIconsSlice, type RepoIconsSliceActions } from "./repoIconsSlice";
 import { createProjectRepoLinksSlice, type ProjectRepoLinksSliceActions } from "./projectRepoLinksSlice";
+import { createAccountSignInSlice, type AccountSignInSlice } from "./accountSignInSlice";
 import { createVoiceSettingsSlice, type VoiceSettingsSliceActions, type VoiceSettingsSliceState } from "./voiceSettingsSlice";
 import { createModelSettingsSlice, type ModelSettingsSliceActions } from "./modelSettingsSlice";
 import { createPhoneSettingsSlice, type PhoneSettingsSliceActions, type PhoneSettingsSliceState } from "./phoneSettingsSlice";
@@ -6547,7 +6548,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, PlanReviewActions, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, TemporarySettingsState, TemporarySliceActions, ModelSettingsSliceActions, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, CodeChangesSliceActions, TrialSliceActions, ExpectationsSliceActions, ClosedDocsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, AccountSignInSlice, PlanReviewActions, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, TemporarySettingsState, TemporarySliceActions, ModelSettingsSliceActions, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, CodeChangesSliceActions, TrialSliceActions, ExpectationsSliceActions, ClosedDocsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -7760,16 +7761,6 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, PlanReviewActio
   // arrangement underneath is not rewritten, so leaving restores it exactly.
   stageWide: { tabId: string; leafId: string | null } | null;
   setStageWide: (wide: { tabId: string; leafId: string | null } | null) => void;
-  // -- Saved-account sign-in dialog (components/ProfileSignInDialog) --
-  // Window level, not inside the hover panel that opens it: the sign-in
-  // happens in a browser, and the panel closes the moment the pointer leaves.
-  // Ephemeral (a modal toggle, never persisted).
-  profileSignIn: { deviceId: string; profile: string; start?: boolean } | null;
-  openProfileSignIn: (target: { deviceId: string; profile: string; start?: boolean }) => void;
-  closeProfileSignIn: () => void;
-  // The same, for signing in to an account no machine holds yet (components/AddAccountDialog).
-  addAccount: "claude" | "codex" | null;
-  setAddAccount: (provider: "claude" | "codex" | null) => void;
   closePeopleWall: () => void;
   togglePeopleWall: () => void;
 
@@ -16052,11 +16043,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
   peopleWallOpen: false,
   stageWide: null,
   setStageWide: (wide: { tabId: string; leafId: string | null } | null) => set({ stageWide: wide }),
-  profileSignIn: null,
-  openProfileSignIn: (target: { deviceId: string; profile: string; start?: boolean }) => set({ profileSignIn: target }),
-  closeProfileSignIn: () => set({ profileSignIn: null }),
-  addAccount: null,
-  setAddAccount: (provider: "claude" | "codex" | null) => set({ addAccount: provider }),
   closePeopleWall: () => set({ peopleWallOpen: false }),
   togglePeopleWall: () => set({ peopleWallOpen: !get().peopleWallOpen }),
 
@@ -16829,6 +16815,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     }
     return { transcriptId, seq, key };
   }),
+  ...createAccountSignInSlice(set),
   // Settings › Voice and Settings › Phone (voiceSettingsSlice, phoneSettingsSlice), and the models a person picks from (modelSettingsSlice).
   ...createVoiceSettingsSlice(),
   ...createPhoneSettingsSlice(),
