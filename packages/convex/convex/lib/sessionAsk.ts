@@ -349,6 +349,7 @@ export function renderAskLine(l: AskLine, brief: boolean): string {
  * Pick the lines a model needs to answer, under a character budget, in order
  * of how much each kind of line matters to a question about where a session
  * ended up:
+ *   0. the session's opening request, which every later line answers to,
  *   1. the lines that match the question best,
  *   2. every LATER line on the same terms or files, newest first, because a
  *      later line is what revises or reverts an earlier answer,
@@ -414,6 +415,7 @@ export function selectAskContext(lines: AskLine[], opts: AskContextOptions): Ask
       used += rendered.length + 1;
     }
   };
+  offer(lines.filter((l) => l.kind === "human").slice(0, 1), false);
   offer(anchors, false, 0.4);
   offer(later, false, 0.75);
   offer(humansAfter, false, 0.85);
@@ -513,8 +515,6 @@ export interface AskPromptInput {
   /** Lines read; with `unread`, the head and tail counts of an incomplete read. */
   totalLines: number;
   shownLines: number;
-  /** The `cast read` number of the earliest message shown. */
-  firstShown: number;
   excerpts: string;
   unread?: { headLines: number; tailLines: number };
 }
@@ -526,10 +526,9 @@ const EXCERPTS_TAG = "session_excerpts";
  *  labelled each stage of a long session with a range (msg 1–433) the model had
  *  mostly not been shown. The rule for a partial read says nothing of ranges:
  *  measured, naming them there, even to limit them, brought them back. */
-function citationRule(allShown: boolean, firstShown: number): string {
-if (allShown) return `Each bullet cites the messages it rests on. Cite a message as msg <number>, copied from the bracketed marker of a message shown above. The reader opens it with cast read to check you, so it has to say what you say it does. You were shown every message, so several that bear on one point together can share a range, as msg <from>–<to>.`;
-  const opening = firstShown === 1 ? "" : ` Nothing before msg ${firstShown} is above: what you know of how the session opened, you read in a later message, so that later message is the one to cite.`;
-  return `Each bullet makes one point and ends with the one message that shows it best, as (msg <number>), the number copied from that message's own markers above. The reader opens it with cast read to check you, and one message that says what you say it does is all they need. When the point is a stretch of work, that message is the one that set it going; the stretch needs no end, because the message that set the next one going shows where it stopped. The opening sentences carry no numbers.${opening}`;
+function citationRule(allShown: boolean): string {
+  if (allShown) return `Each bullet cites the messages it rests on. Cite a message as msg <number>, copied from the bracketed marker of a message shown above. The reader opens it with cast read to check you, so it has to say what you say it does. You were shown every message, so several that bear on one point together can share a range, as msg <from>–<to>.`;
+  return `Each bullet makes one point and ends with the one message that shows it best, as (msg <number>), the number copied from that message's own markers above. The reader opens it with cast read to check you, and one message that says what you say it does is all they need. When the point is a stretch of work, that message is the one that set it going; the stretch needs no end, because the message that set the next one going shows where it stopped. Its routine work, a run of edits or tests, is told in words and gets no numbers: some of it was left out of the excerpts, and numbering it would claim you read it all. The opening sentences carry no numbers.`;
 }
 
 export function buildAskPrompt(input: AskPromptInput): string {
@@ -551,7 +550,7 @@ ${excerpts}
 
 Question again: ${input.question}
 
-${citationRule(allShown, input.firstShown)}${input.unread ? `\nThe messages between msg ${input.unread.headLines} and msg -${input.unread.tailLines} were not read: end the answer by naming that stretch, since whatever it holds could change the answer and the reader cannot tell otherwise.` : ""}`;
+${citationRule(allShown)}${input.unread ? `\nThe messages between msg ${input.unread.headLines} and msg -${input.unread.tailLines} were not read: end the answer by naming that stretch, since whatever it holds could change the answer and the reader cannot tell otherwise.` : ""}`;
 }
 
 // ── The two requests ──────────────────────────────────────────────────────
@@ -594,7 +593,6 @@ export function askAnswerRequest(input: AskAnswerInput): { context: AskContext; 
     title: input.title,
     totalLines: read.lines.length,
     shownLines: context.shownLines.length,
-    firstShown: context.shownLines[0],
     excerpts: context.text,
     unread,
   });
