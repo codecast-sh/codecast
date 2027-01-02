@@ -98,11 +98,12 @@ test("a change to the org shows at once and keeps the figures in hand", async ()
   expect(drawn).toMatchObject({ name: "Marketing", total: 3 });
 });
 
+/** One loaded page of the Sessions tab. */
+const useUnder = (cursor?: string) => useOrgSessionsUnder({ parent: { kind: "role", role_id: "r1" }, ...(cursor ? { cursor } : {}), limit: 50 }).data?.sessions.map((s) => s.title);
 /** The Overview's feed as ScopeFeed mounts it, and two loaded pages of the Sessions tab. */
 function Lists() {
   const feed = useScopeFeedStream({ role_id: "r1" });
-  const under = (cursor?: string) => useOrgSessionsUnder({ parent: { kind: "role", role_id: "r1" }, ...(cursor ? { cursor } : {}), limit: 50 }).data?.sessions.map((s) => s.title);
-  drawn = { feed: feed.rows.map((r) => r.title), more: feed.loadMore, first: under(), second: under("50") };
+  drawn = { feed: feed.rows.map((r) => r.title), more: feed.loadMore, first: useUnder(), second: useUnder("50") };
   return feed.loaders;
 }
 /** Two pages of each list, every row stamped with the read it came from. */
