@@ -2,17 +2,19 @@
 // components/decisions/DesignStage): what the person came to look at, straight
 // under the question. Several designed options are versions: they swipe, the
 // next one peeking in, each with its pick under it. One is a design to ship or
-// not: its screens stack. A tap opens a picture at full size in the gallery
+// not: its screens swipe, its answers under them. Either way the pictures are as
+// large as one screen holds with an answer in view (contracts/designLayout). A tap opens a picture at full size in the gallery
 // (ImageGallery: pinch, page, drag away), where the labels step between
 // versions, a version with a page can be tried, and the one on screen picked.
 //
 // Who may pick and what a pick does are the answer controls' (AnswerControls):
 // `row` draws an option's own answer row, `pick` is a press of it.
-import { useMemo, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Feather from '@expo/vector-icons/Feather';
-import { designFrames, designOptionName, designOptions, designScreen, isTallShot, type DesignFrame, type DesignShot } from '@codecast/shared/contracts/designCard';
+import { designFrames, designOptionName, designOptions, designScreen, designTiles, type DesignFrame, type DesignShot } from '@codecast/shared/contracts/designCard';
+import { SWIPE, swipePicture } from '@codecast/shared/contracts/designLayout';
 import { pageEmbedUrl } from '@codecast/shared/contracts';
 import type { SessionDecisionItem } from '@codecast/web/store/inboxStore';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
@@ -35,15 +37,24 @@ const WebViewComp: any = optionalNative('RNCWebViewModule', () => require('react
 export type DesignDecision = Pick<SessionDecisionItem, 'options' | 'today_shots'>;
 export type DesignPick = { onPick: (index: number) => void; held?: (index: number) => string | undefined; toggles?: boolean; picked?: (index: number) => boolean };
 
-/** Half of a phone's width would be too small to judge a screen by; this leaves the next one showing at the edge. */
-const PEEK = 0.78;
 const GAP = 12;
+/** An answer under a picture stays readable at this width. */
+const MIN_CELL = 180;
+/** An answer row's height until it is measured, and the Today and New switch with its gap. */
+const ROW = 56;
+const FLIP = 54;
 
-export function DesignStage({ decision, decisionId, row, pick, chosen }: {
+const ratioOf = (s: DesignShot | undefined): number | undefined => (s?.width && s.height ? s.width / s.height : undefined);
+/** The shape of a frame whose picture's size is not known, and of one that holds a page. */
+const shapeOf = (size: DesignShot | undefined): number => ratioOf(size) ?? (size ? 1.6 : 0.6);
+
+export function DesignStage({ decision, decisionId, row, below = 0, pick, chosen }: {
   decision: DesignDecision;
   decisionId: string;
   /** An option's answer row, under its picture. Absent where the decision is only read. */
   row?: (index: number) => ReactNode;
+  /** The height of one design's answers, which stand under its pictures. */
+  below?: number;
   pick?: DesignPick;
   /** The options answered with, where the decision is only read. */
   chosen?: readonly number[];
@@ -56,14 +67,33 @@ export function DesignStage({ decision, decisionId, row, pick, chosen }: {
   const [view, setView] = useState<{ index: number; live: boolean } | null>(null);
   const versions = designed.length > 1;
   const open = (option: number | null, nth: number, live: boolean) => setView({ index: Math.max(0, frames.findIndex((f) => f.option === option && f.nth === nth)), live });
+  const screen = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const stage = useRef<View>(null);
+  // Where the stage starts before anything is scrolled or opened above it, and the tallest answer row. What the person
+  // opens later never resizes the pictures.
+  const [top, setTop] = useState<number>();
+  const [under, setUnder] = useState(0);
+  const screens = versions ? designed.map((i) => [i, 0] as const) : designed.flatMap((i) => Array.from({ length: Math.max(1, decision.options[i]!.shots?.length ?? 0) }, (_, nth) => [i, nth] as const));
+  const ratios = screens.map(([i, nth]) => shapeOf(designScreen(decision, i, nth, false).size));
+  const widest = Math.max(...ratios);
+  const most = screens.length > 1 ? width * (versions ? SWIPE.versions : SWIPE.one) : width;
+  const picture = swipePicture({
+    ratios,
+    width: most,
+    // A card in a transcript can start anywhere; it is read near the top of the screen.
+    height: screen.height - Math.min(top ?? Infinity, screen.height * 0.3) - insets.bottom - (decision.today_shots?.length ? FLIP : 0) - (versions ? 0 : below) - GAP * 2,
+    under: versions ? (under || ROW) + 10 : 0,
+  });
   const shot = (i: number, nth: number) => {
     const { shot, page, absent, size } = designScreen(decision, i, nth, today);
-    const ratio = size?.width && size.height ? size.width / size.height : undefined;
-    if (absent) return <View style={[styles.shot, styles.absent, { aspectRatio: ratio ?? 1.6 }]}><Text style={styles.flipText}>Not there today</Text></View>;
+    const ratio = shapeOf(size);
+    const box = { width: Math.round(Math.min(most, picture * ratio)) || undefined, aspectRatio: ratio, alignSelf: 'center' as const };
+    if (absent) return <View style={[styles.shot, styles.absent, box]}><Text style={styles.flipText}>Not there today</Text></View>;
     return (
       <Shot
         shot={shot}
-        ratio={ratio}
+        box={box}
         name={shot?.alt ?? designOptionName(decision.options[i])}
         page={page}
         decisionId={decisionId}
@@ -71,18 +101,26 @@ export function DesignStage({ decision, decisionId, row, pick, chosen }: {
       />
     );
   };
-  const wide = Math.round(width * PEEK);
+  const wide = Math.round(Math.min(most, Math.max(MIN_CELL, picture * widest)));
 
   return (
-    <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)} style={{ gap: 12 }} testID="design-stage">
+    <View
+      ref={stage}
+      onLayout={(e) => {
+        setWidth(e.nativeEvent.layout.width);
+        if (top === undefined) stage.current?.measureInWindow?.((_x, y) => setTop(Math.max(0, y)));
+      }}
+      style={{ gap: GAP }}
+      testID="design-stage"
+    >
       {versions ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} snapToInterval={wide ? wide + GAP : undefined} decelerationRate="fast" contentContainerStyle={{ gap: GAP }} testID="design-versions">
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} snapToInterval={wide ? wide + GAP : undefined} decelerationRate="fast" contentContainerStyle={styles.swipe} testID="design-versions">
           {designed.map((i) => {
             const on = !!chosen?.includes(i);
             return (
               <View key={i} style={[{ width: wide || undefined, gap: 10 }, !!chosen?.length && !on && { opacity: 0.35 }]} testID={`design-option-${i}`}>
                 {shot(i, 0)}
-                {row ? row(i) : (
+                {row ? <View onLayout={(e) => { const h = e.nativeEvent.layout.height; setUnder((was) => Math.max(was, h)); }}>{row(i)}</View> : (
                   <View style={styles.named}>
                     {on ? <Feather name="check" size={15} color={Theme.green} /> : null}
                     <Text style={styles.name}>{designOptionName(decision.options[i])}</Text>
@@ -93,7 +131,7 @@ export function DesignStage({ decision, decisionId, row, pick, chosen }: {
                     {decision.options[i]!.shots!.slice(1).map((s, k) => {
                       const { shot } = designScreen(decision, i, k + 1, today);
                       return shot ? (
-                        <Pressable key={k} onPress={() => open(today ? null : i, k + 1, false)} accessibilityRole="imagebutton" accessibilityLabel={shot.alt} style={[styles.small, { aspectRatio: s.width && s.height ? s.width / s.height : 1.6 }]}>
+                        <Pressable key={k} onPress={() => open(today ? null : i, k + 1, false)} accessibilityRole="imagebutton" accessibilityLabel={shot.alt} style={[styles.small, { aspectRatio: shapeOf(s) }]}>
                           <Picture shot={shot} />
                         </Pressable>
                       ) : null;
@@ -104,9 +142,11 @@ export function DesignStage({ decision, decisionId, row, pick, chosen }: {
             );
           })}
         </ScrollView>
-      ) : designed.map((i) => Array.from({ length: Math.max(1, decision.options[i]!.shots?.length ?? 0) }, (_, nth) => (
-        <View key={`${i}:${nth}`} style={isTallShot(decision.options[i]!.shots?.[nth]) ? { width: '72%', alignSelf: 'center' } : undefined}>{shot(i, nth)}</View>
-      )))}
+      ) : (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.swipe, { alignItems: 'center' }]} testID="design-screens">
+          {screens.map(([i, nth]) => <View key={`${i}:${nth}`}>{shot(i, nth)}</View>)}
+        </ScrollView>
+      )}
       {decision.today_shots?.length ? (
         <View style={styles.flip}>
           {[true, false].map((t) => (
@@ -121,10 +161,10 @@ export function DesignStage({ decision, decisionId, row, pick, chosen }: {
   );
 }
 
-function Shot({ shot, ratio, name, page, decisionId, onOpen }: { shot?: DesignShot; ratio?: number; name: string; page?: string; decisionId: string; onOpen: (live: boolean) => void }) {
+function Shot({ shot, box, name, page, decisionId, onOpen }: { shot?: DesignShot; box: ViewStyle; name: string; page?: string; decisionId: string; onOpen: (live: boolean) => void }) {
   return (
-    <View>
-      <Pressable onPress={() => onOpen(!shot)} accessibilityRole="imagebutton" accessibilityLabel={name} accessibilityHint="Opens it full size" style={[styles.shot, { aspectRatio: ratio ?? (shot ? 1.6 : 0.6) }]}>
+    <View style={{ width: box.width, alignSelf: box.alignSelf }}>
+      <Pressable onPress={() => onOpen(!shot)} accessibilityRole="imagebutton" accessibilityLabel={name} accessibilityHint="Opens it full size" style={[styles.shot, { aspectRatio: box.aspectRatio }]}>
         {shot ? <Picture shot={shot} /> : page ? <View style={StyleSheet.absoluteFill} pointerEvents="none"><LivePage slug={page} decisionId={decisionId} /></View> : null}
       </Pressable>
       {page ? (
@@ -262,14 +302,34 @@ export function DesignHead({ children, words }: { children: ReactNode; words?: R
   );
 }
 
-/** The pictures in one small row, where the card is docked over a conversation; a tap opens the decision. */
-export function DesignStrip({ decision, onOpen }: { decision: DesignDecision; onOpen: () => void }) {
-  const shots = designOptions(decision).flatMap((i) => decision.options[i]!.shots ?? []).slice(0, 5);
-  if (!shots.length) return null;
+/** How tall a folded card's pictures are: enough to tell versions apart, with the conversation still in view. */
+const TILE = 168;
+
+/** The pictures in a row, each with its name, where the card is docked over a conversation. A tap opens one full size,
+ *  where it can be picked. */
+export function DesignStrip({ decision, decisionId, pick }: { decision: DesignDecision; decisionId: string; pick?: DesignPick }) {
+  const Theme = useTheme();
+  const frames = useMemo(() => designFrames(decision), [decision]);
+  const [view, setView] = useState<{ index: number; live: boolean } | null>(null);
+  const [width, setWidth] = useState(0);
   return (
-    <Pressable onPress={onOpen} accessibilityRole="button" accessibilityLabel="Look at the designs" style={styles.strip} testID="design-strip">
-      {shots.map((s, k) => <View key={k} style={[styles.small, { height: 88, aspectRatio: s.width && s.height ? s.width / s.height : 1.6 }]}><Picture shot={s} /></View>)}
-    </Pressable>
+    <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: GAP }} testID="design-strip">
+        {designTiles(decision).map(({ option, nth, shot, name }) => {
+          const ratio = shapeOf(shot);
+          const wide = Math.min(TILE * ratio, (width || 320) * SWIPE.versions);
+          return (
+            <Pressable key={`${option}:${nth}`} onPress={() => setView({ index: frames.findIndex((f) => f.option === option && f.nth === nth), live: !shot })} accessibilityRole="imagebutton" accessibilityLabel={name} accessibilityHint="Opens it full size" style={[styles.tile, { width: Math.max(96, wide) }]} testID={`design-tile-${option}`}>
+              <View style={[styles.tilePicture, { width: wide, aspectRatio: ratio }]}>
+                {shot ? <Picture shot={shot} /> : <Feather name="play" size={22} color={Theme.textMuted} />}
+              </View>
+              <Text style={styles.tileName} numberOfLines={2}>{name}</Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+      {view ? <DesignViewer decision={decision} decisionId={decisionId} frames={frames} start={view} pick={pick} onClose={() => setView(null)} /> : null}
+    </View>
   );
 }
 
@@ -280,7 +340,10 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   name: { fontSize: 15, fontWeight: '600', color: Theme.text, flexShrink: 1 },
   more: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   small: { height: 64, borderRadius: 8, overflow: 'hidden', backgroundColor: Theme.bgAlt, borderWidth: StyleSheet.hairlineWidth, borderColor: Theme.borderLight },
-  strip: { flexDirection: 'row', gap: 8, overflow: 'hidden' },
+  swipe: { flexGrow: 1, justifyContent: 'center', gap: GAP },
+  tile: { gap: 6 },
+  tileName: { fontSize: 13, lineHeight: 17, fontWeight: '500', color: Theme.text },
+  tilePicture: { borderRadius: 10, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', backgroundColor: Theme.bgAlt, borderWidth: StyleSheet.hairlineWidth, borderColor: Theme.borderLight },
   flip: { flexDirection: 'row', alignSelf: 'center', padding: 3, borderRadius: 99, backgroundColor: Theme.bgAlt },
   flipSide: { minHeight: 36, paddingHorizontal: 18, borderRadius: 99, justifyContent: 'center' },
   flipOn: { backgroundColor: Theme.card },

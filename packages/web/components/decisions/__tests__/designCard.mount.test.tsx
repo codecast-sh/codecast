@@ -12,6 +12,7 @@ mock.module("../../../hooks/useQueryNoThrow", () => ({ useQueryNoThrow: () => ({
 import { useInboxStore, type SessionDecisionItem, type DecisionAnswerInput } from "../../../store/inboxStore";
 import { DecisionAnswerControls } from "../DecisionAnswerControls";
 import { DecisionCompactCardView } from "../DecisionCompactCard";
+import { DesignStrip } from "../DesignStage";
 import { OptionPages } from "../OptionPages";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true, url: "https://codecast.sh/decisions" });
@@ -92,7 +93,7 @@ test("one design to ship: its screens fill the stage and its own answer comes la
     { label: "Ship :: live".split(" ::")[0]!, shots: [shot("desk", 1280, 800, "Desktop"), shot("phone", 390, 760, "Phone")] },
     { label: "No" }, { label: "Revise" },
   ] }));
-  expect([...document.querySelectorAll(".design-screen")].map((s) => s.hasAttribute("data-tall"))).toEqual([false, true]);
+  expect([...document.querySelectorAll(".design-screen img")].map((s) => s.getAttribute("alt"))).toEqual(["desk screen", "phone screen"]);
   const foot = [...document.querySelectorAll("[data-design-foot] [data-option-answer]")].map((b) => b.getAttribute("data-option-answer"));
   // The open line is the Revise, so it has no button of its own.
   expect(foot).toEqual(["1", "0"]);
@@ -156,6 +157,49 @@ test("full size: arrows step the versions, today's first, and the version is pic
   await unmount();
 });
 
+test("the pictures take the height the pane leaves them, so every pick shows", async () => {
+  // jsdom lays nothing out: a 1000 by 600 pane with the stage 100 down, and picks 48 tall.
+  const proto = dom.window.HTMLElement.prototype;
+  const own = (k: string) => Object.getOwnPropertyDescriptor(proto, k) ?? Object.getOwnPropertyDescriptor(dom.window.Element.prototype, k);
+  const was = { offsetHeight: own("offsetHeight")!, clientWidth: own("clientWidth")!, clientHeight: own("clientHeight")!, getBoundingClientRect: own("getBoundingClientRect")! };
+  const get = (f: (el: HTMLElement) => number) => ({ configurable: true, get(this: HTMLElement) { return f(this); } });
+  Object.defineProperties(proto, {
+    offsetHeight: get((el) => (el.classList.contains("design-pick") ? 48 : 0)),
+    clientWidth: get(() => 1000),
+    clientHeight: get(() => 600),
+    getBoundingClientRect: { configurable: true, value(this: HTMLElement) { return { top: this.classList.contains("design-stage") ? 100 : 0 }; } },
+  });
+  try {
+    const pane = (d: SessionDecisionItem) => <div style={{ overflowY: "auto" }}><DecisionAnswerControls decision={d} onAnswer={() => {}} /></div>;
+    const m = await mount(pane(card({})));
+    const style = () => $(".design-stage").style;
+    expect(style().getPropertyValue("--design-columns")).toBe("2");
+    // 600, less 100 above, the pick and its gap (60) and the air under it (12).
+    expect(style().getPropertyValue("--design-picture")).toBe("428px");
+    await m.unmount();
+  } finally {
+    for (const [k, d] of Object.entries(was)) Object.defineProperty(proto, k, d);
+  }
+});
+
+test("a folded card names each version, opens it full size, and is answered there", async () => {
+  const sent: number[] = [];
+  const m = await mount(<DesignStrip decision={card({})} pick={{ onPick: (i) => sent.push(i) }} />);
+  expect([...document.querySelectorAll("[data-design-tile]")].map((b) => b.textContent)).toEqual(["Big photo", "Name card"]);
+  await click('[data-design-tile="1"]');
+  expect($("[data-design-picture] img").getAttribute("alt")).toBe("name screen");
+  await click("[data-design-pick]");
+  expect(sent).toEqual([1]);
+  expect($("[data-design-viewer]")).toBeNull();
+  await m.unmount();
+});
+
+test("a folded card of one design names its screens", async () => {
+  const m = await mount(<DesignStrip decision={card({ options: [{ label: "Ship", shots: [shot("desk", 1280, 800, "Desktop"), shot("phone", 390, 760, "Phone")] }, { label: "No" }] })} />);
+  expect([...document.querySelectorAll("[data-design-tile]")].map((b) => b.textContent)).toEqual(["Desktop", "Phone"]);
+  await m.unmount();
+});
+
 test("Escape closes the full size view and nothing under it", async () => {
   const { sent, unmount } = await controls(card({}));
   let under = 0;
@@ -178,6 +222,8 @@ test("a version with a page opens it usable, one tap from its picture, and keeps
   expect(page().querySelector("iframe")!.getAttribute("src")).toContain("/cli/a/proto?");
   expect(page().hasAttribute("data-phone")).toBe(true);
   const frame = page().querySelector("iframe");
+  // The message embed's class keeps a frame invisible until that embed says it loaded.
+  expect(frame!.className).not.toContain("page-embed");
   await click("[data-design-live]");
   expect(page().hidden).toBe(true);
   expect($("[data-design-picture] img").getAttribute("alt")).toBe("name screen");

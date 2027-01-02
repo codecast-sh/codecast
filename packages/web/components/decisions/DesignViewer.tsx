@@ -133,9 +133,10 @@ function LivePage({ slug, decisionId, shown, phone, title }: { slug: string; dec
   // Its address is fixed when it is first framed: a comment or a republish under the reader never reloads what they are trying.
   const [src, setSrc] = useState<string>();
   if (!src && info && !state) setSrc(pageEmbedSrc(slug, theme, keys, info.version));
+  // Its own class: the one frameAttributes gives hides a frame until the message embed around it marks it loaded.
   return (
     <div className="design-view-page" hidden={!shown} data-phone={phone ? "" : undefined} data-design-page={slug}>
-      {state ? <PageNote slug={slug} state={state} /> : src && <iframe {...frameAttributes({ src })} src={src} title={title} />}
+      {state ? <PageNote slug={slug} state={state} /> : src && <iframe {...frameAttributes({ src })} className="block" src={src} title={title} />}
     </div>
   );
 }

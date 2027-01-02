@@ -5,7 +5,7 @@ import React, { useState } from 'react';
 const host = (name: string) => name;
 const Pressable = (props: any) => React.createElement('Pressable', { ...props, style: undefined, onPress: props.disabled ? undefined : props.onPress });
 const TextInput = React.forwardRef((props: any, ref: any) => { React.useImperativeHandle(ref, () => ({ focus: () => {} })); return React.createElement('TextInput', props); });
-mock.module('react-native', () => ({ View: host('View'), Image: host('Image'), ScrollView: host('ScrollView'), ActivityIndicator: host('ActivityIndicator'), Pressable, TextInput, StyleSheet: { create: <T,>(s: T) => s, hairlineWidth: 1, absoluteFill: {} } }));
+mock.module('react-native', () => ({ View: host('View'), Image: host('Image'), ScrollView: host('ScrollView'), ActivityIndicator: host('ActivityIndicator'), Pressable, TextInput, useWindowDimensions: () => ({ width: 390, height: 844 }), StyleSheet: { create: <T,>(s: T) => s, hairlineWidth: 1, absoluteFill: {} } }));
 mock.module('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) }));
 mock.module('convex/react', () => ({ useConvexAuth: () => ({ isAuthenticated: true }) }));
 mock.module('@/components/Themed', () => ({ Text: host('Text'), TextInput }));
@@ -38,22 +38,24 @@ mock.module('@codecast/web/hooks/useDecisionDraft', () => ({
 
 let TestRenderer: typeof import('react-test-renderer');
 let AnswerControls: typeof import('./AnswerControls').AnswerControls;
+let DesignStrip: typeof import('./DesignStage').DesignStrip;
 beforeAll(async () => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   const error = console.error;
   console.error = (...args: unknown[]) => { if (!String(args[0]).includes('react-test-renderer is deprecated')) error(...args); };
   TestRenderer = await import('react-test-renderer');
   ({ AnswerControls } = await import('./AnswerControls'));
+  ({ DesignStrip } = await import('./DesignStage'));
 });
 
 const look: any = new Proxy({ radius: 8 }, { get: (t: any, k) => t[k] ?? '#000' });
 const shot = (name: string, width = 390, height = 760) => ({ src: `https://pics.test/${name}.png`, alt: name, width, height });
 const versions = { kind: 'single' as const, options: [{ label: 'Big photo', shots: [shot('photo')] }, { label: 'Name card', shots: [shot('name')], page_slug: 'proto' }, { label: 'Neither' }], today_shots: [shot('today')] };
 
-function mount(decision: any) {
+function mount(decision: any, ui?: (sent: any[]) => React.ReactElement) {
   const sent: any[] = [];
   let r!: import('react-test-renderer').ReactTestRenderer;
-  TestRenderer.act(() => { r = TestRenderer.create(<AnswerControls decisionId="d1" decision={decision} onAnswer={(a) => sent.push(a)} look={look} ownWords />); });
+  TestRenderer.act(() => { r = TestRenderer.create(ui ? ui(sent) : <AnswerControls decisionId="d1" decision={decision} onAnswer={(a) => sent.push(a)} look={look} ownWords />); });
   const all = (type: string) => r.root.findAll((n) => (n.type as unknown) === type);
   const says = (n: any, words: string) => n.findAll((c: any) => (c.type as unknown) === 'Text' && [c.props.children].flat().join('') === words).length > 0;
   const button = (words: string, within = r.root) => within.findAll((n) => (n.type as unknown) === 'Pressable' && says(n, words)).at(-1)!;
@@ -107,7 +109,7 @@ test('full size: labels step between versions, a page is tried there, and the on
   expect(m.all('Gallery')).toHaveLength(0);
 });
 
-test('one design to ship: its screens stack, and what should change goes back as Revise', () => {
+test('one design to ship: its screens swipe, and what should change goes back as Revise', () => {
   const m = mount({ kind: 'single', options: [{ label: 'Build it', shots: [shot('wide', 1280, 800), shot('phone')] }, { label: 'No' }, { label: 'Revise' }] });
   expect(m.images()).toEqual(['wide.png', 'phone.png']);
   expect(m.button('Revise')).toBeUndefined();
@@ -128,4 +130,28 @@ test('a multi ticks under the pictures and sends them together', () => {
   m.press(m.button('Name card'));
   m.press(m.button('Send this answer'));
   expect(m.sent).toEqual([{ json: [1] }]);
+});
+
+test('a version and its answer fit one screen, whatever shape its picture is', () => {
+  for (const [w, h] of [[390, 844], [1280, 800], [390, 2400]] as const) {
+    const m = mount({ kind: 'single', options: [{ label: 'A', shots: [shot('a', w, h)] }, { label: 'B', shots: [shot('b', w, h)] }] });
+    const stage = m.r.root.findAll((n) => (n.type as unknown) === 'View' && n.props.testID === 'design-stage')[0]!;
+    TestRenderer.act(() => { stage.props.onLayout({ nativeEvent: { layout: { width: 358 } } }); });
+    const column = m.r.root.findAll((n) => (n.type as unknown) === 'View' && n.props.testID === 'design-option-0')[0]!;
+    const box = column.findAll((n) => (n.type as unknown) === 'View' && n.props.style?.width && n.props.style.alignSelf === 'center')[0]!.props.style;
+    // A third of the screen for what stands above, and an answer row under it; the next version shows at the edge.
+    expect(box.width / (w / h)).toBeLessThanOrEqual(844 * 0.7 - 56);
+    expect(column.props.style[0].width).toBeLessThanOrEqual(Math.round(358 * 0.78));
+    expect(column.props.style[0].width).toBeGreaterThanOrEqual(180);
+  }
+});
+
+test('a docked card names each version, opens it full size, and is answered there', () => {
+  const m = mount(null, (sent) => <DesignStrip decision={versions as any} decisionId="d1" pick={{ onPick: (i) => sent.push(i) }} />);
+  expect(m.images()).toEqual(['photo.png', 'name.png']);
+  m.press(m.button('Name card'));
+  const gallery = m.all('Gallery')[0]!;
+  expect(gallery.props.alt).toBe('name');
+  m.press(m.button('Pick Name card', gallery));
+  expect(m.sent).toEqual([1]);
 });

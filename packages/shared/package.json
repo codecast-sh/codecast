@@ -148,6 +148,7 @@
     "./contracts/pagePictures": "./contracts/pagePictures.ts",
     "./contracts/closedPictures": "./contracts/closedPictures.ts",
     "./contracts/designCard": "./contracts/designCard.ts",
+    "./contracts/designLayout": "./contracts/designLayout.ts",
     "./contracts/picturePass": "./contracts/picturePass.ts",
     "./contracts/replay": "./contracts/replay.ts",
     "./contracts/replayPlayer": "./contracts/replayPlayer.ts",
