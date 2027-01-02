@@ -1025,6 +1025,7 @@ import type * as lib_stationStay from "../lib/stationStay.js";
 import type * as lib_statuslessWake from "../lib/statuslessWake.js";
 import type * as lib_storageUrl from "../lib/storageUrl.js";
 import type * as lib_storyScreens from "../lib/storyScreens.js";
+import type * as lib_storyStanding from "../lib/storyStanding.js";
 import type * as lib_suggestionInputRanking from "../lib/suggestionInputRanking.js";
 import type * as lib_suggestionOutcomeWrite from "../lib/suggestionOutcomeWrite.js";
 import type * as lib_summaryProse from "../lib/summaryProse.js";
@@ -2581,6 +2582,7 @@ declare const fullApi: ApiFromModules<{
   "lib/statuslessWake": typeof lib_statuslessWake;
   "lib/storageUrl": typeof lib_storageUrl;
   "lib/storyScreens": typeof lib_storyScreens;
+  "lib/storyStanding": typeof lib_storyStanding;
   "lib/suggestionInputRanking": typeof lib_suggestionInputRanking;
   "lib/suggestionOutcomeWrite": typeof lib_suggestionOutcomeWrite;
   "lib/summaryProse": typeof lib_summaryProse;

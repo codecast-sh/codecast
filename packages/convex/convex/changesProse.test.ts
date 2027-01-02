@@ -8,6 +8,7 @@
 // live edition waits out its hour, and a reply whose inputs moved is dropped.
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test, setSystemTime } from "bun:test";
 import { convexTest } from "convex-test";
+import { getFunctionName } from "convex/server";
 import schema from "./schema";
 import { internal } from "./_generated/api";
 import { PROSE_ATTEMPTS, STORY_PROMPT_VERSION } from "./changes";
@@ -21,13 +22,11 @@ import {
   DAILY_CAP_USD,
   PROSE_WALL_MS,
   EDITION_INTERVAL_MS,
-  SETTLE_MS,
   editionRequest,
   parseEditionReply,
   parseStoryReply,
-  settlesAt,
   sentences,
-  skipHeadline,
+  runProse,
   storyPromptInput,
   articleBody,
   storyRequest,
@@ -35,6 +34,7 @@ import {
   type GatedSession,
   type StoryFacts,
 } from "./changesProse";
+import { SETTLE_MS, settlesAt, skipHeadline } from "./lib/storyStanding";
 
 setDefaultTimeout(60_000);
 
@@ -569,6 +569,28 @@ describe("runProse through rebuildDay", () => {
     // Later passes keep the first mark.
     await s.rebuild();
     expect((await s.digest())!.capped_at).toBe(edition.capped_at);
+  });
+
+  test("at the cap a story with sessions is judged by its own row, and its sessions are not read", async () => {
+    const s = await setup();
+    await s.day(PAST);
+    await s.t.action(internal.changes.buildDay, { team_id: s.ids.team, repository: REPO, date: PAST });
+    const capped = await s.byShas("d1");
+    await s.t.run(async (ctx) => ctx.db.patch(capped._id, { cost_usd: DAILY_CAP_USD, cap_version: STORY_PROMPT_VERSION, cap_cost_usd: DAILY_CAP_USD }));
+    const read: string[] = [];
+    const ctx: any = {
+      runQuery: (f: any, args: any) => { if (getFunctionName(f) === "changesProse:readStory") read.push(String(args.story_id)); return s.t.query(f, args); },
+      runMutation: (f: any, args: any) => s.t.mutation(f, args),
+    };
+    const pending = (await s.stories()).filter((r) => r.prose_status === "pending");
+    const result = await runProse(ctx, { team_id: s.ids.team, repository: REPO, date: PAST, pending: pending.map((r) => r._id) });
+    expect(result.capped).toBeGreaterThan(1);
+    expect(result.capped + result.skipped).toBe(pending.length);
+    // Read whole: branch work, and single commits without a session, whose subject may be the headline.
+    const rows = new Map(pending.map((r) => [String(r._id), r]));
+    expect(read.every((id) => !rows.get(id)!.on_default_branch || rows.get(id)!.conversation_ids.length === 0)).toBe(true);
+    expect(read).toContain(String((await s.byShas("e1"))._id));
+    expect(read).not.toContain(String((await s.byShas("a1"))._id));
   });
 
   test("a written edition the cap stops keeps its prose and is marked capped", async () => {

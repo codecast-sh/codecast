@@ -24,14 +24,12 @@ import {
   DEK_MAX,
   HEADLINE_MAX,
   areaOf,
-  cleanSubject,
   clip,
   clipToSentence,
   splitArea,
   fitProse,
   splitSentences,
   hash64,
-  subjectKind,
   type ChangeCommit,
   type ChangeKind,
 } from "@codecast/shared/changes";
@@ -39,6 +37,7 @@ import { callModel, modelCost, parseJsonBlock, type SurfaceRequest } from "./lib
 import { PROSE_MODEL } from "./lib/changesProseModel";
 import { teamVisibleInputs, type ChangesInputMode, type TeamVisibleInput } from "./lib/changesAccess";
 import { teamVisibleMedia, type ChangesMedia } from "./lib/changesMedia";
+import { maySkip, settlesAt, skipHeadline, standingOf, type StoryStanding } from "./lib/storyStanding";
 import { screensOf, storyScreenValidator } from "./lib/storyScreens";
 import { changesZone, markDayDirty } from "./lib/changesDirty";
 import { teamDayBounds } from "./lib/teamDay";
@@ -50,8 +49,6 @@ import { changeGuideOutline } from "@codecast/shared/contracts/changeGuide";
 
 export const EDITION_PROMPT_VERSION = "edition-4";
 
-/** A story is written once no commit has joined it for this long, or once its day has ended (spec 7.4). */
-export const SETTLE_MS = 20 * 60_000;
 /** A live day's edition is rewritten at most this often; after the day ends it is written once more as final. */
 export const EDITION_INTERVAL_MS = 60 * 60_000;
 /** What one team day's prose may spend, stories and editions together (spec 7.8). */
@@ -84,8 +81,6 @@ const RISK_LINE_CHARS = 320;
 /** The article a story opens to: words the prompt asks for, and the characters a reply is cut to. */
 const BODY_WORDS = 400;
 export const BODY_CHARS = 5000;
-/** A single fix or feature commit with a subject this long already reads as a headline (the skip path). */
-export const SKIP_SUBJECT_CHARS = 60;
 
 /** Edition prompt inputs (spec 7.5). */
 const EDITION_STORIES = 80;
@@ -104,6 +99,8 @@ export const STANDFIRST_WORDS = 60;
 
 /** Commits per read: a commit someone opened on /commit carries its patches. */
 const COMMIT_READ_CHUNK = 8;
+/** Story rows per read of where they stand. */
+const STANDING_READ_CHUNK = 100;
 
 const KINDS: readonly ChangeKind[] = ["feature", "fix", "perf", "infra", "docs", "test", "release", "revert"];
 
@@ -513,33 +510,6 @@ export function parseStoryReply(text: string, input: Pick<StoryPromptInput, "ses
 
 // ── Story rules: skip, settle ────────────────────────────────────────────
 
-/**
- * The skip path (spec 7.4): a story of one whole fix or feature commit with no
- * session, whose subject is already a sentence, takes the subject as its
- * headline with no call. A slice of a batch commit never does: its subject
- * describes the whole batch. Neither does a subject that lists several changes
- * or would have to be clipped to fit.
- */
-export function skipHeadline(story: Pick<Doc<"change_stories">, "commit_shas" | "conversation_ids" | "area_counts">, commits: readonly ChangeCommit[]): string | null {
-  if (story.commit_shas.length !== 1 || story.conversation_ids.length) return null;
-  const c = commits.find((x) => x.sha === story.commit_shas[0]);
-  if (!c || Object.keys(c.areas).some((a) => !(a in story.area_counts))) return null;
-  const kind = subjectKind(c.subject);
-  const cleaned = cleanSubject(c.subject);
-  if (kind !== "fix" && kind !== "feature") return null;
-  return cleaned.length >= SKIP_SUBJECT_CHARS && cleaned.length <= HEADLINE_MAX && namesOneChange(cleaned) ? cleaned : null;
-}
-
-/** A subject that lists several changes ("a, b; c") is a batch summary, not a headline. */
-function namesOneChange(subject: string): boolean {
-  return !/[;,]\s/.test(subject);
-}
-
-/** When a story may be written: 20 minutes after its last commit, or when its day ends, whichever is first. */
-export function settlesAt(story: Pick<Doc<"change_stories">, "last_at">, dayEnd: number): number {
-  return Math.min(story.last_at + SETTLE_MS, dayEnd);
-}
-
 // ── Edition prompt ───────────────────────────────────────────────────────
 
 export type EditionStory = {
@@ -790,6 +760,19 @@ export const readStory = internalQuery({
     const story = await ctx.db.get(args.story_id);
     if (!story || story.prose_status !== "pending") return null;
     return await loadStoryRead(ctx, story);
+  },
+});
+
+/**
+ * The still pending stories among `story_ids`, off their own rows. Every commit rebuilds its day, and a day past its cap
+ * holds most of its stories unwritten: each was read whole, 650 documents of sessions, to be told so (2027-01-02, 160
+ * reads a minute for 17 writes).
+ */
+export const readStandings = internalQuery({
+  args: { story_ids: v.array(v.id("change_stories")) },
+  handler: async (ctx, args): Promise<StoryStanding[]> => {
+    const rows = await Promise.all(args.story_ids.map((id) => ctx.db.get(id)));
+    return rows.flatMap((s) => (s?.prose_status === "pending" ? [standingOf(s)] : []));
   },
 });
 
@@ -1196,7 +1179,25 @@ type StoryStep = "written" | "skipped" | "failed" | "stale" | "deferred" | "capp
 /** A deployment without a model key writes no prose and marks nothing failed: the stories wait for one. */
 export const hasModelKey = () => !!process.env.ANTHROPIC_API_KEY;
 
-async function proseForStory(ctx: ActionCtx, storyId: Id<"change_stories">, dayEnd: number, now: number, budget: Budget, settle: number[]): Promise<StoryStep> {
+/** Why no call may be made now: the day is at its cap, or there is no model key. */
+const callRefused = (budget: Budget): "capped" | "held" | null =>
+  budget.spent >= DAILY_CAP_USD ? "capped" : hasModelKey() ? null : "held";
+
+async function proseForStory(ctx: ActionCtx, standing: StoryStanding, dayEnd: number, now: number, budget: Budget, settle: number[]): Promise<StoryStep> {
+  const storyId = standing._id;
+  /** What the row alone says keeps the story waiting. */
+  const waits = (s: StoryStanding): StoryStep | null => {
+    if (!s.on_default_branch) return null;
+    const at = settlesAt(s, dayEnd);
+    if (at > now) {
+      settle.push(at);
+      return "deferred";
+    }
+    return maySkip(s) ? null : callRefused(budget);
+  };
+  const waiting = waits(standing);
+  if (waiting) return waiting;
+
   const read: StoryRead | null = await ctx.runQuery(internal.changesProse.readStory, { story_id: storyId });
   if (!read) return "gone";
   const { story, sessions, prs } = read;
@@ -1211,16 +1212,14 @@ async function proseForStory(ctx: ActionCtx, storyId: Id<"change_stories">, dayE
   };
 
   if (!story.on_default_branch) return await write({ status: "branch" });
-  const at = settlesAt(story, dayEnd);
-  if (at > now) {
-    settle.push(at);
-    return "deferred";
-  }
+  // The row may have moved since it was listed.
+  const moved = waits(story);
+  if (moved) return moved;
   const commits = await readStoryCommits(ctx, story);
   const skip = skipHeadline(story, commits);
   if (skip) return await write({ status: "skipped", headline: skip });
-  if (budget.spent >= DAILY_CAP_USD) return "capped";
-  if (!hasModelKey()) return "held";
+  const refused = callRefused(budget);
+  if (refused) return refused;
 
   const input = storyPromptInput(story, commits, sessions, prs);
   const req = storyRequest(input);
@@ -1296,18 +1295,23 @@ export async function runProse(
   const result: ProseResult = { written: 0, skipped: 0, failed: 0, stale: 0, deferred: 0, capped: 0, held: 0, edition: "none", spent_usd: 0 };
   const startSpent = budget.spent;
 
+  const pending: StoryStanding[] = [];
+  for (let i = 0; i < args.pending.length; i += STANDING_READ_CHUNK) {
+    pending.push(...(await ctx.runQuery(internal.changesProse.readStandings, { story_ids: args.pending.slice(i, i + STANDING_READ_CHUNK) })));
+  }
+
   let unfinished = false;
-  for (let i = 0; i < args.pending.length; i += STORY_PARALLEL) {
+  for (let i = 0; i < pending.length; i += STORY_PARALLEL) {
     if (Date.now() - now > PROSE_WALL_MS) {
       unfinished = true;
       settle.push(Date.now() + 60_000);
       break;
     }
-    const steps = await Promise.all(args.pending.slice(i, i + STORY_PARALLEL).map(async (id) => {
+    const steps = await Promise.all(pending.slice(i, i + STORY_PARALLEL).map(async (story) => {
       try {
-        return await proseForStory(ctx, id, day.end, now, budget, settle);
+        return await proseForStory(ctx, story, day.end, now, budget, settle);
       } catch (error) {
-        console.error("Changes story prose failed:", String(id), error);
+        console.error("Changes story prose failed:", String(story._id), error);
         return "gone" as const;
       }
     }));

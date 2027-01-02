@@ -5,7 +5,6 @@ import { DEK_MAX, HEADLINE_MAX } from '@codecast/shared/changes';
 import {
   BODY_CHARS,
   parseStoryReply,
-  skipHeadline,
   storyPromptInput,
   storyRequest,
   type GatedSession,
@@ -13,6 +12,7 @@ import {
   type StoryProse,
   type WhySource,
 } from '../../../../convex/convex/changesProse';
+import { skipHeadline } from '../../../../convex/convex/lib/storyStanding';
 import type { Doc } from '../../../../convex/convex/_generated/dataModel';
 import { parseJsonBlock } from '../../../../convex/convex/lib/anthropic';
 import { gate, type SurfaceImpl, type SurfaceRequest } from '../../surface';
