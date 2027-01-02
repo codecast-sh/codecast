@@ -123,8 +123,9 @@ export interface AppDescriptor {
    * headers beside the token. Both are stored encrypted and never shown again
    * (docs/architecture/issue-sync.md S11). `{base_url}` in `tokenHelp.createUrl`
    * is what was typed. `label` names the address field (default "Base URL"),
-   * `headers: false` leaves the headers out of the form (the server still takes
-   * them, for the CLI), and `first` puts the address above the settings.
+   * `headers: false` is for a service with one known address and no gateway in
+   * front of it: the form then offers no headers. `first` puts the address above
+   * the settings.
    */
   endpoint?: { placeholder: string; required: boolean; label?: string; headers?: false; first?: true };
   /**
