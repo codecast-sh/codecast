@@ -15,7 +15,7 @@ import { canAccessConversation, canAccessTask } from "./lib/access";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { makePermanent } from "./lib/accessKeys";
-import { TASK_WAKES_PER_HOUR, type KeptPick, ensureTrigger, fireSession, liveStamps, keepWhileClosed, recordKept, recordWait, retireTrigger, settleBeforeOff, settleRow, startChain, tellKept, triggerOfSession } from "./lib/taskShepherdWake";
+import { TASK_WAKES_PER_HOUR, type KeptPick, ensureTrigger, fireSession, liveStamps, keepWhileClosed, pressedWaits, recordKept, recordWait, retireTrigger, settleBeforeOff, settleRow, startChain, tellKept, triggerOfSession } from "./lib/taskShepherdWake";
 import { shepherdLine } from "./lib/taskShepherdLine";
 import { hiddenSessions, sessionLeftOut, wordOf } from "./lib/searchSelf";
 import { isTeammate, ownerOf, trackerCommentVerdict, type TrackerWho } from "./lib/taskWakeAuthor";
@@ -54,7 +54,7 @@ const rowsOfSession = (ctx: Ctx, conversationId: Id<"conversations">): Promise<R
  */
 async function switchOff(ctx: Ctx, row: Row, reason: NonNullable<Row["off_reason"]>, keep = false): Promise<void> {
   const settled = await settleBeforeOff(ctx, row);
-  await ctx.db.patch(row._id, { enabled: false, off_reason: reason, chain_until: undefined, sent_at: undefined, told_at: settled.told_at, ...(keep ? {} : { waits: undefined, ...(reason === "done" || reason === "dropped" ? {} : { kept: undefined }) }), updated_at: Date.now() });
+  await ctx.db.patch(row._id, { enabled: false, off_reason: reason, chain_until: undefined, sent_at: undefined, told_at: settled.told_at, ...(keep ? {} : reason === "done" || reason === "dropped" ? { waits: pressedWaits(settled.waits) } : { waits: undefined, kept: undefined }), updated_at: Date.now() });
   if (!(await rowsOfSession(ctx, row.conversation_id)).some((r) => r.enabled && r._id !== row._id)) await retireTrigger(ctx, row.conversation_id);
 }
 
@@ -287,6 +287,8 @@ async function reviveOnReopen(ctx: Ctx, row: Row, task: Doc<"tasks">): Promise<b
   const trigger = await ensureTrigger(ctx, conversation, [{ short_id: task.short_id ?? "", title: task.title ?? "" }]);
   await ctx.db.patch(row._id, { trigger_id: trigger?._id });
   await keepWhileClosed(ctx, { ...row, trigger_id: trigger?._id } as Row, task, Date.now());
+  // What the person pressed before the close is sent with the reopen, whoever reopened it.
+  if (row.waits?.length) await startChain(ctx, (await ctx.db.get(row._id)) as Row, await rowsOfSession(ctx, row.conversation_id), Date.now());
   return true;
 }
 
@@ -435,6 +437,9 @@ export const triggerChanged = internalMutation({
         // The killed trigger's message is settled (heard, or owed again) before the stamp goes, and the row holds the rearmed trigger.
         const settled = await settleBeforeOff(ctx, row);
         await ctx.db.patch(row._id, { enabled: true, off_reason: undefined, sent_at: undefined, told_at: settled.told_at, waits: settled.waits, kept: settled.kept, trigger_id: args.trigger_id, updated_at: now });
+        // What came while it was killed is kept as it would have been had the row been on.
+        const task: Doc<"tasks"> | null = await ctx.db.get(row.task_id);
+        if (task) await keepWhileClosed(ctx, { ...row, told_at: settled.told_at, kept: settled.kept } as Row, task, now);
         moved++;
       } else if (args.mode === "ended" && row.enabled) {
         const trigger = await ctx.db.get(args.trigger_id);

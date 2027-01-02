@@ -194,6 +194,12 @@ export async function keepWhileClosed(ctx: Ctx, row: Row, task: Doc<"tasks">, no
   await ctx.db.patch(row._id, { kept: kept.length ? kept : undefined, updated_at: now });
 }
 
+/** What a close keeps of the waits: what the person pressed, for the reopen to send. The rest is judged anew when it comes. */
+export const pressedWaits = (waits: readonly Wait[] | undefined): Wait[] | undefined => {
+  const kept = (waits ?? []).filter((w) => w.pressed);
+  return kept.length ? kept : undefined;
+};
+
 /** Which kept things a press sends: one comment, the changes no comment carries, or everything (the CLI's `tell`). */
 export type KeptPick = { comment_id: Id<"task_comments"> } | { changes: true } | undefined;
 
@@ -215,7 +221,7 @@ export async function tellKept(ctx: Ctx, row: Row, now: number, pick?: KeptPick)
   for (const k of kept) {
     const wait: Wait = k.comment_id
       ? { reason: "comment", at, detail: k.who, comment_id: k.comment_id, pressed: true }
-      : { reason: k.reason ?? "edited", at, detail: k.detail };
+      : { reason: k.reason ?? "edited", at, detail: k.detail, pressed: true };
     const next = withWait(waits, wait);
     waits = next.waits;
     cut += next.cut;
@@ -254,7 +260,7 @@ export async function fireSession(ctx: Ctx, conversationId: Id<"conversations">,
     if (off || !task) {
       // What the last message said and was heard is settled before the row goes off: a reopen must not tell it again.
       const settled = await settleBeforeOff(ctx, row);
-      await ctx.db.patch(row._id, { enabled: false, off_reason: off, waits: undefined, ...(off === "done" || off === "dropped" ? {} : { kept: undefined }), sent_at: undefined, chain_until: undefined, ...(settled.told_at !== row.told_at ? { told_at: settled.told_at } : {}), updated_at: now });
+      await ctx.db.patch(row._id, { enabled: false, off_reason: off, ...(off === "done" || off === "dropped" ? { waits: pressedWaits(settled.waits) } : { waits: undefined, kept: undefined }), sent_at: undefined, chain_until: undefined, ...(settled.told_at !== row.told_at ? { told_at: settled.told_at } : {}), updated_at: now });
     } else live.push({ row, task });
   }
   if (live.length === 0) { await retireTrigger(ctx, conversationId); await clearChain(); return { woken: false, reason: "disabled" }; }

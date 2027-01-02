@@ -50,9 +50,16 @@ export function commentJudge(ctx: Ctx, task: Doc<"tasks">, owner: Doc<"users"> |
   const byAuthor = new Map<string, Promise<Judged>>();
   const judge = async (c: Doc<"task_comments">): Promise<Judged> => {
     if (c.author_user_id) {
-      const writer: Doc<"users"> | null = await ctx.db.get(c.author_user_id);
-      if (!writer) return { go: false, why: "unnamed", where: "codecast", who: c.author };
-      return writer.is_bot || (await canAccessTask(ctx as any, writer._id, task)) ? { go: true } : { go: false, why: "role", where: "codecast", who: writer.name ?? c.author };
+      // One writer is asked about once however many comments they wrote.
+      const key = `user|${c.author_user_id}`;
+      if (!byAuthor.has(key)) {
+        byAuthor.set(key, (async (): Promise<Judged> => {
+          const writer: Doc<"users"> | null = await ctx.db.get(c.author_user_id!);
+          if (!writer) return { go: false, why: "unnamed", where: "codecast", who: c.author };
+          return writer.is_bot || (await canAccessTask(ctx as any, writer._id, task)) ? { go: true } : { go: false, why: "role", where: "codecast", who: writer.name ?? c.author };
+        })());
+      }
+      return await byAuthor.get(key)!;
     }
     const ext = c.external;
     if (!ext) return { go: false, why: "own", where: "codecast" };
@@ -129,7 +136,10 @@ export async function gatherBrief(ctx: Ctx, row: Row, task: Doc<"tasks">, now: n
   }
   const waitComments = [...waited.values()].filter((c) => !isOwnWords(c, row, owner)).sort((a, b) => a._creationTime - b._creationTime);
 
-  const shownWaited = waitComments.slice(-MAX_BRIEF_COMMENTS);
+  // What the person pressed takes the room first, however old: past the cap the rest is not shown, but a press must be.
+  const pressed = new Set(ownWaits.filter((w) => w.pressed && w.comment_id).map((w) => String(w.comment_id)));
+  const byRoom = [...waitComments].sort((a, b) => Number(pressed.has(String(b._id))) - Number(pressed.has(String(a._id))) || b._creationTime - a._creationTime);
+  const shownWaited = byRoom.slice(0, MAX_BRIEF_COMMENTS);
   const shownOthers = others.slice(0, Math.max(0, MAX_BRIEF_COMMENTS - shownWaited.length));
   const shown = [...shownWaited, ...shownOthers].sort((a, b) => a._creationTime - b._creationTime);
   const comments: BriefComment[] = [];
@@ -137,7 +147,9 @@ export async function gatherBrief(ctx: Ctx, row: Row, task: Doc<"tasks">, now: n
 
   const told = new Set(waitComments.map((c) => String(c._id)));
   const waits = ownWaits.filter((w) => (w.reason !== "comment" || (w.comment_id && told.has(String(w.comment_id)))) && !later.includes(w));
-  const edited = waits.some((w) => w.reason === "edited" && /description/.test(w.detail ?? ""));
+  // The description is printed only when nothing unconfirmed touched it: a kept edit of it is in the text as it stands now, and the message says only that it changed.
+  const keptDescription = standing.some((k) => !k.comment_id && k.reason === "edited" && /description/.test(k.detail ?? ""));
+  const edited = !keptDescription && waits.some((w) => w.reason === "edited" && /description/.test(w.detail ?? ""));
   const kept = standing.map((k) => ({ label: keptLabel(k), what: KEPT_WHAT[k.comment_id ? "comment" : k.reason ?? "edited"] ?? "did something" }));
   const sent = row.sent_at;
   const fresh = sent == null
