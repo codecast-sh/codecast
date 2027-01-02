@@ -266,7 +266,7 @@ export async function findUnsyncedFilesAsync(
   const ledger = store().getAll();
   const positions = loadPositions();
   const now = Date.now();
-  const unsynced: string[] = [];
+  const unsynced: Array<{ path: string; mtimeMs: number }> = [];
   await walkFiles(
     baseDir,
     {
@@ -276,8 +276,11 @@ export async function findUnsyncedFilesAsync(
       fileFilter: (rel) => rel.endsWith(".jsonl") && (!!policy || !includeFile || includeFile(path.join(baseDir, rel))),
     },
     (f) => {
-      if ((!includeFile || includeFile(f.path, f)) && isUnsynced(f.path, f.stat, now, maxAgeMs, ledger, positions)) unsynced.push(f.path);
+      if ((!includeFile || includeFile(f.path, f)) && isUnsynced(f.path, f.stat, now, maxAgeMs, ledger, positions)) unsynced.push({ path: f.path, mtimeMs: f.stat.mtimeMs });
     },
   );
-  return unsynced;
+  // Newest first: after a restart somebody waits on the session that wrote last
+  // (a landing on its reviewer's answer, a sender on its message), and a slow
+  // backlog of 91 older files kept one review unread for 18 minutes (2027-01-02).
+  return unsynced.sort((a, b) => b.mtimeMs - a.mtimeMs).map((f) => f.path);
 }

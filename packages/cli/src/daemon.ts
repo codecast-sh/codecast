@@ -55,6 +55,7 @@ export { releasePidFileIfOwned, tryAcquirePidFileLock };
 import { countingSemaphore } from "./semaphore.js";
 import { setSlowSyncSink, timeSyncFs, stepTimes } from "./slowSync.js";
 import { raiseThreadToInteractiveQos } from "./threadQos.js";
+import { HostPriority } from "./hostPriority.js";
 import { AccountLifecycleGate } from "./accountLifecycleGate.js";
 import { CODEX_RECOVERY_EXHAUSTED, applyPolicyInPlace, appendAppServerPartialDelta, buildAppServerPartialMessages, buildAppServerProgressSignature, buildAppServerStreamingTailMessages, codexResumeParams, persistedPolicyFor, recoverCodexTurn, registerPolicyPersistenceHandlers, rememberAppServerPartialStart, removeAppServerPartial, settledCodexRecord, loadedThreadProfile, recordedCodexPin, type AppServerStreamingPartial, type AppServerTurnProgress, type PersistedCodexThread } from "./codexTurnRecovery.js";
 import { descendantRows, findOtherDaemonRows, isAgentCommand, killProcessTree, liveTmuxServerPid, parseProcessTable, reapTargets, restoreTmuxServerSocket, sameProcess, snapshotProcessTableAsync, staleTmuxServerKillPlan, terminalOfPath, type ProcRow } from "./processTable.js";
@@ -25591,6 +25592,7 @@ async function collectResourceSnapshotNow(): Promise<void> {
       return undefined;
     });
     if (processSnapshot && processCaptureFailing) { processCaptureFailing = false; log(`[RESOURCES] Process details back after ${Date.now() - collectionStartedAt}ms`); }
+    if (processSnapshot) void hostPriority.raiseAgents(processSnapshot);
     const machine = await collectMachineResources(deviceId(), processSnapshot, sessionPids);
     machine.collectionDurationMs = Math.round(performance.now() - collectionStartedMono);
     machine.sample.governor = governor.level;
@@ -31390,6 +31392,8 @@ async function tickHerd(titleCache: TitleCache): Promise<void> {
   }
 }
 
+const hostPriority = new HostPriority(log);
+
 async function main(): Promise<void> {
   // Refuse before any state, lock, or exit-handler setup: on Windows the daemon
   // spawned a visible console window per background child (git, codex, cast) —
@@ -31436,6 +31440,7 @@ async function main(): Promise<void> {
   }
 
   keepSessionsAtDaemonStart(log);
+  void hostPriority.raiseDaemon();
 
   // Publish the version before any slow boot work. The watchdog and CLI
   // can see our pid as soon as we acquire the lock.
