@@ -59,6 +59,19 @@ describe("a change nobody named a machine for", () => {
     expect(await w.orders()).not.toContain("no-rounds");
   });
 
+  test("goes to a busy machine that said it can push before a free one that has not said, and to that one when it is all there is", async () => {
+    const pushes = (id: string) => box(id, { git_plane: [{ root: `/src/${id}`, origin: "https://github.com/codecast-sh/codecast", origin_ok: true, push_ok: true }] });
+    const land = (w: any) => w.t.run((ctx: any) => ctx.db.insert("workflows", { user_id: w.me, slug: "change", name: "change", source: "", nodes: [{ id: "land", type: "command" }], edges: [], created_at: 1, updated_at: 1 } as any));
+    const w = await world([box("unsaid-1"), box("unsaid-2"), { ...pushes("can"), reserved_for: "load too high" }]);
+    await land(w);
+    const { run_id } = (await w.start()) as any;
+    expect((await w.run(run_id)).anywhere.needs).toContain("push");
+    expect((await w.run(run_id)).runner_device).toBe("can");
+    const only = await world([box("unsaid-1")]);
+    await land(only);
+    expect((await only.run(((await only.start()) as any).run_id)).runner_device).toBe("unsaid-1");
+  });
+
   test("keeps the repository's name and nothing else of a remote that holds a password", async () => {
     const w = await world([box("a")]);
     const { run_id } = (await w.start({ place_origin: "https://ada:s3cr@t-word@github.com/codecast-sh/codecast.git" })) as any;

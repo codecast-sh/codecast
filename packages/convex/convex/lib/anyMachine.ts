@@ -10,7 +10,7 @@ import { isDeviceOnline } from "../ccAccountsShared";
 import { outOfUsage } from "./deviceUsage";
 import { growPool } from "./poolGrowth";
 import { missingAgentOn, takesNoRounds } from "./linePlacement";
-import { cannotPush } from "./pushAccess";
+import { cannotPush, PUSH_NEED, pushAccess } from "./pushAccess";
 import { conditionOver, overloaded, RESTART_MIN_DISK_BYTES } from "./machineCondition";
 import { placeRunOnDevice, type DevicePlace } from "./runDevicePlace";
 import { runWorkflowCommandsSince } from "./runMachine";
@@ -88,7 +88,7 @@ export async function placeAnywhere(ctx: Ctx, userId: unknown, o: Ask): Promise<
   const none = { refusal: "no machine can take the change right now" };
   if (!o.origin || !flowRepositoryOf(o.origin)) return none;
   const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
-  const fit: Array<{ place: Extract<DevicePlace, { device: string }>; rank: number[] }> = [];
+  const fit: Array<{ place: Extract<DevicePlace, { device: string }>; unsaid: number; rank: number[] }> = [];
   const full: Array<Extract<DevicePlace, { device: string }>> = [];
   const asleepToo: string[] = [];
   for (const d of devices) {
@@ -102,9 +102,12 @@ export async function placeAnywhere(ctx: Ctx, userId: unknown, o: Ask): Promise<
     const reading = asleep ? null : await readingOf(ctx, d, o.now);
     if (asleep) asleepToo.push(d.device_id);
     if (asleep || shortOfRoom(machineHoldRow(d, devices), reading, o.now)) { full.push(place); continue; }
-    fit.push({ place, rank: await reluctance(ctx, d, reading, o.now) });
+    // One that has not said whether it can push comes after every one that said it can: it may find out only at its start,
+    // and three such in a row end the run (chg-282, 2027-01-02).
+    const unsaid = o.needs.includes(PUSH_NEED) && pushAccess(d, o.origin) !== true ? 1 : 0;
+    fit.push({ place, unsaid, rank: await reluctance(ctx, d, reading, o.now) });
   }
-  fit.sort((a, b) => a.rank.map((r, i) => r - b.rank[i]).find((d) => d !== 0) ?? 0);
+  fit.sort((a, b) => a.unsaid - b.unsaid || (a.rank.map((r, i) => r - b.rank[i]).find((d) => d !== 0) ?? 0));
   const best = fit[0];
   // The best left is out of usage, overloaded or carries a full load: it takes this one, and the next should find more room.
   if (best) return { ...best.place, ...(best.rank.slice(0, 4).some(Boolean) || best.rank[4] >= FULL_RUNS ? { crowded: true as const, asleep: asleepToo } : {}) };
