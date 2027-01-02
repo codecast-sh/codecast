@@ -5,6 +5,7 @@ import {
   citedLines,
   citationTargets,
   readSession,
+  renderAskLine,
   heldLineBytes,
   ASK_HELD_BYTES,
   type AskCursor,
@@ -392,9 +393,19 @@ test("how to cite is said once, after the excerpts", () => {
   expect(ASK_SYSTEM_PROMPT).not.toContain("msg <");
 });
 
-test("a partial read is told where its excerpts begin", () => {
-  const prompt = buildAskPrompt({ question: "q?", title: "T", totalLines: 60, shownLines: 20, firstShown: 29, excerpts: "x" });
-  expect(prompt).toContain("The earliest message you were shown is msg 29");
+test("a partial read is told where its excerpts begin, unless they begin at the start", () => {
+  const from = (firstShown: number) => buildAskPrompt({ question: "q?", title: "T", totalLines: 60, shownLines: 20, firstShown, excerpts: "x" });
+  expect(from(29)).toContain("Nothing before msg 29 is above");
+  expect(from(1)).not.toContain("Nothing before");
+});
+
+test("a message carries its number at both ends", () => {
+  for (const brief of [true, false]) {
+    const text = renderAskLine(line(7, { text: "x".repeat(900), tools: ["Bash ls"] }), brief);
+    expect(text).toMatch(/^\[msg 7 · agent\]/);
+    expect(text).toMatch(/\n\[end of msg 7\]$/);
+  }
+  expect(renderAskLine(line(31, { ref: -30 }), true)).toContain("[end of msg -30]");
 });
 
 test("a range is offered only when every message was shown", () => {
@@ -403,8 +414,8 @@ test("a range is offered only when every message was shown", () => {
   expect(cites({})).toContain("You were shown every message");
   expect(cites({})).toContain("msg <from>–<to>");
   for (const partial of [cites({ shownLines: 59, firstShown: 2 }), cites({ unread: { headLines: 30, tailLines: 30 } })]) {
-    expect(partial).toContain("one number to a pair of brackets");
-    expect(partial).toContain("(from msg <number>)");
+    expect(partial).toContain("the one message that shows it best, as (msg <number>)");
+    expect(partial).toContain("the stretch needs no end");
     expect(partial).not.toContain("range");
     expect(partial).not.toContain("every message");
   }

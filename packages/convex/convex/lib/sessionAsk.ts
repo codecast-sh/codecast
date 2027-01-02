@@ -333,13 +333,15 @@ const KIND_LABEL: Record<AskLineKind, string> = {
   context: "injected context",
 };
 
-/** One line as the model reads it. `brief` drops tool results and keeps a head of the prose. */
+/** One line as the model reads it. `brief` drops tool results and keeps a head of the prose.
+ *  Its number closes the line too: read only at the top, it was often cited one or two off. */
 export function renderAskLine(l: AskLine, brief: boolean): string {
   const text = brief && l.text.length > BRIEF_TEXT_CHARS ? `${clipText(l.text, BRIEF_TEXT_CHARS)} […]` : l.text;
   const out = [`[msg ${l.ref ?? l.line} · ${KIND_LABEL[l.kind]}${l.error ? ", error" : ""}]${text ? ` ${text}` : ""}`];
   for (const t of l.tools) out.push(`  tool call: ${t}`);
   if (!brief) for (const r of l.results) out.push(`  result: ${r}`);
   else if (l.error && l.results[0]) out.push(`  result: ${clipText(l.results[0], ERROR_RESULT_CHARS)}`);
+  out.push(`[end of msg ${l.ref ?? l.line}]`);
   return out.join("\n");
 }
 
@@ -503,7 +505,7 @@ Weigh evidence by what it is. A tool call records what the agent attempted, not 
 
 The excerpts are a selection from the session: the messages that bear most on the question, with the rest left out as marked gaps. The gaps are how every answer is read, so say nothing of them: not where they fall, how long they run, or what was probably in them. If the excerpts do not answer the question, say plainly that it is not found in this session, and name the closest lines if any are useful. Never fill a gap with a plausible guess.
 
-Lead with the direct answer in a sentence or three. Then give the evidence as short bullets, each citing the session messages it rests on in the form set out after the excerpts. Line numbers inside the excerpts, such as those in a file the agent read, are not message numbers. When the answer changed during the session, say so: what was said first, what replaced it, and the message that changed it. Plain text, no preamble.`;
+Lead with the direct answer in a sentence or three. Then give the evidence as short bullets, in the form set out after the excerpts. Line numbers inside the excerpts, such as those in a file the agent read, are not message numbers. When the answer changed during the session, say so: what was said first, what replaced it, and the message that changed it. Plain text, no preamble.`;
 
 export interface AskPromptInput {
   question: string;
@@ -525,10 +527,9 @@ const EXCERPTS_TAG = "session_excerpts";
  *  mostly not been shown. The rule for a partial read says nothing of ranges:
  *  measured, naming them there, even to limit them, brought them back. */
 function citationRule(allShown: boolean, firstShown: number): string {
-  const form = allShown ? "msg <number>" : "(msg <number>), one number to a pair of brackets";
-  const rule = `Cite a message as ${form}, copied from the bracketed marker of a message shown above. The reader opens it with cast read to check you, so it has to say what you say it does.`;
-  if (allShown) return `${rule} You were shown every message, so several that bear on one point together can share a range, as msg <from>–<to>.`;
-  return `${rule} The routine work of a stretch, a run of edits or tests, is told in words and gets no numbers: some of it was left out of the excerpts, and numbering it would claim you read it all. The stretch itself has only a start: place it as (from msg <number>), the message shown above that set it going, in a heading as in a sentence. It needs no end, because the start of the next stretch shows the reader where it stopped. The earliest message you were shown is msg ${firstShown}, so the first stretch is placed from there.`;
+if (allShown) return `Each bullet cites the messages it rests on. Cite a message as msg <number>, copied from the bracketed marker of a message shown above. The reader opens it with cast read to check you, so it has to say what you say it does. You were shown every message, so several that bear on one point together can share a range, as msg <from>–<to>.`;
+  const opening = firstShown === 1 ? "" : ` Nothing before msg ${firstShown} is above: what you know of how the session opened, you read in a later message, so that later message is the one to cite.`;
+  return `Each bullet makes one point and ends with the one message that shows it best, as (msg <number>), the number copied from that message's own markers above. The reader opens it with cast read to check you, and one message that says what you say it does is all they need. When the point is a stretch of work, that message is the one that set it going; the stretch needs no end, because the message that set the next one going shows where it stopped. The opening sentences carry no numbers.${opening}`;
 }
 
 export function buildAskPrompt(input: AskPromptInput): string {

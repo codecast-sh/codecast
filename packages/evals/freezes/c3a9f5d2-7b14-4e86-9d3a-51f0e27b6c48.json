@@ -1,0 +1,26 @@
+{
+  "name": "ask long-session-many-turns",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:long-session-many-turns"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "ask:long-session-many-turns",
+    "title": "ask long-session-many-turns"
+  },
+  "asOf": "2026-01-14T09:00:00.000Z",
+  "trigger": {
+    "type": "ask"
+  },
+  "meta": {
+    "surface": "ask",
+    "visibility": "public",
+    "snapshot": "fixtures/ask/long-session-many-turns.json"
+  },
+  "judge": "says the reminder went from a text message, to a Monday email listing every loan because only 31 in 100 members have a mobile number, to one email per book because the Monday email barely moved late returns, to that email only for loans of two weeks or more because families with one week loans got up to twelve emails a week; says briefly what was worked on in each; cites the messages behind each change",
+  "notes": null,
+  "tags": [],
+  "id": "c3a9f5d2-7b14-4e86-9d3a-51f0e27b6c48",
+  "createdAt": "2027-01-02T03:20:00.000Z"
+}
