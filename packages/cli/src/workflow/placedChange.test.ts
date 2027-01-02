@@ -437,7 +437,16 @@ describe("a change placed on another machine", () => {
     const change: FrozenChange = { source: "branch", base: git(box, "rev-parse", "main"), tip, branch: "no-push", worktree: "np", paths: ["np.ts"], shared: [], held: [], pushed: true, lands: true };
     expect(await pushDenied(box, "no-push", tip)).toBeNull();
     says("ERROR: Permission to acme/app denied to deploy key");
-    await expect(preparePlacedChange(box, path.join(sandbox, "rd4"), change, fakeCast(sandbox))).rejects.toThrow(/cannot push to origin.*denied to deploy key/);
+    // Another session takes the name while the push is asked, and its edits are there after the refusal.
+    const cast = fakeCast(sandbox);
+    let taken = "";
+    const takes: CastRun = async (args, cwd) => {
+      const r = await cast(args, cwd);
+      if (args[1] === "acquire") fs.writeFileSync(path.join((taken = (await cast(["ws", "path", "np"], cwd)).out.trim()), "theirs.txt"), "unsaved");
+      return r;
+    };
+    await expect(preparePlacedChange(box, path.join(sandbox, "rd4"), change, takes)).rejects.toThrow(/cannot push to origin.*denied to deploy key/);
+    expect(fs.readFileSync(path.join(taken, "theirs.txt"), "utf-8")).toBe("unsaved");
     // An origin that did not answer says nothing about access.
     says("ssh: connect to host example.com port 22: Connection timed out");
     expect(await pushDenied(box, "no-push", tip)).toBeNull();
