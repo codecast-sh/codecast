@@ -437,9 +437,25 @@ export function selectAskContext(lines: AskLine[], opts: AskContextOptions): Ask
     parts.push(`[… NOT READ: every message between msg ${refOf(unread)} and msg ${refOf(unread + 1)} …]`);
     skipped(unread + 1, to);
   };
+  // A session shown in part opens each stretch, from one human turn to the
+  // next, with how much of it is here. Without that, a stretch with every second
+  // message left out reads as unbroken, and answers cited it end to end.
+  const unreadAfter = opts.unreadAfter ?? 0;
+  const partial = ordered.length < n || unreadAfter > 0;
+  const opens = (line: number, i: number) => i === 0 || byLine.get(line)!.kind === "human" || (line > unreadAfter && ordered[i - 1] <= unreadAfter);
+  const starts = partial ? ordered.filter(opens) : [];
+  const headings = new Map(starts.map((start, i) => {
+    const next = (starts[i + 1] ?? lines[n - 1].line + 1) - 1;
+    const end = start <= unreadAfter ? Math.min(next, unreadAfter) : next;
+    const total = end - start + 1;
+    const shown = ordered.filter((l) => l >= start && l <= end).length;
+    return [start, `── A stretch from msg ${refOf(start)}: ${shown} of its ${total} ${total === 1 ? "message is" : "messages are"} shown ──`];
+  }));
   let prev = 0;
   for (const line of ordered) {
     gap(prev + 1, line - 1);
+    const heading = headings.get(line);
+    if (heading) parts.push(heading);
     parts.push(chosen.get(line)!);
     prev = line;
   }
