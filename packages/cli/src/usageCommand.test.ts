@@ -714,7 +714,7 @@ describe("the runway under each provider's accounts", () => {
     const got = withRunways(rows, [{ provider: "claude", accounts: [account("w@x.com", week(60, 100)), account("k@x.com", week(0, 100), "reserved")], pace, line: [] }], now);
     expect(got[0]!.pool_runway).toMatchObject({ state: "short", accounts: 1, with_room: 1 });
     expect(got[0]!.pool_runway).not.toHaveProperty("line");
-    expect(renderAccountUsage(got, now, c)).toContain("Runway: 1 of 1 account with room; at the last day's pace they run out in 10h, and the next reset that helps is in 4d. Add an account: Settings > Account pool");
+    expect(renderAccountUsage(got, now, c)).toContain("Runway: 1 of 1 account with room; at the last day's pace they run out in 10h; room again in 4d. Add an account: Settings > Account pool");
   });
 
   test("an account with no recent reading is said to be unread, never full", () => {
@@ -732,7 +732,7 @@ describe("the runway under each provider's accounts", () => {
     const got = withRunways(rows, [{ provider: "claude", accounts: [account("w@x.com", week(100, 72)), account("v@x.com", old)], pace, line: [] }], now);
     expect(got[0]!.pool_runway).toMatchObject({ state: "empty", with_room: 0, unread: 1, add_account: true });
     const out = renderAccountUsage(got, now, c);
-    expect(out).toContain("no account is known to have room (1 of 2 with no recent reading); the next reset that helps is in 3d. Add an account");
+    expect(out).toContain("no account is known to have room (1 of 2 with no recent reading); room again in 3d. Add an account");
     expect(out).not.toContain("no account has room");
   });
 

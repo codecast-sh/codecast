@@ -63,12 +63,12 @@ test("the view says when each provider runs out, and which accounts are no room"
   const claude = host.querySelector("[data-runway=claude]")!;
   expect(claude.getAttribute("data-runway-state")).toBe("short");
   expect(claude.textContent).toContain("Runs out in 10h");
-  expect(claude.textContent).toContain("1 of 1 account with room · next reset in 5d");
+  expect(claude.textContent).toContain("1 of 1 account with room · room again in 5d");
   expect([...claude.querySelectorAll("[data-runway-account]")].map((r) => r.getAttribute("data-runway-account"))).toEqual(["usable", "reserved", "signed_out"]);
   expect(claude.textContent).toContain("kept for reviews");
   const codex = host.querySelector("[data-runway=codex]")!;
   expect(codex.textContent).toContain("Room all week");
-  expect(codex.textContent).not.toContain("next reset");
+  expect(codex.textContent).not.toContain("room again");
 });
 
 test("an account not read for days is not room, and its week draws no number", async () => {
@@ -91,7 +91,7 @@ test("full accounts beside one not read lately still warn, without calling it fu
   expect(row("old@x.com")).toBe("old@x.com––");
   expect(row("spent@x.com")).toContain("100%5d");
   const warning = host.querySelector("[data-runway-warning]")!.textContent;
-  expect(warning).toContain("No Claude account is known to have room · 1 not read · next reset in 5d");
+  expect(warning).toContain("No Claude account is known to have room · 1 not read · room again in 5d");
   expect(button("Add account")).toBeTruthy();
 });
 
@@ -102,7 +102,7 @@ test("the warning is silent while there is room or no reading, and offers Add ac
   await act(async () => root.render(null));
   seed([pool("claude", [account("one@x.com", { usage: usage(100) })], 1), pool("codex", [account("gpt@x.com")], 0.1)]);
   await render(<AccountRunwayWarning />);
-  expect(host.textContent).toContain("No Claude account has room · next reset in 5d");
+  expect(host.textContent).toContain("No Claude account has room · room again in 5d");
   expect(host.textContent).not.toContain("Codex");
   await press("Add account");
   expect(useInboxStore.getState().addAccount).toBe("claude");

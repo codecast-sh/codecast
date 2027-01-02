@@ -31,13 +31,13 @@ export function withRunways(rows: AccountUsageRow[], pools: readonly ProviderPoo
 /** The runway in one line. With nothing to do about it, only how long the room lasts. */
 function describeRunway(r: Omit<Runway, "line">, provider: ProviderPool["provider"], now: number): string {
   const room = `${r.with_room} of ${r.accounts} account${r.accounts === 1 ? "" : "s"} with room${r.unread ? ` (${r.unread} with no recent reading)` : ""}`;
-  const back = r.room_at ? `the next reset that helps is in ${formatCountdown(r.room_at - now)}` : "no known reset helps";
+  const back = r.room_at ? `room again in ${formatCountdown(r.room_at - now)}` : "no known reset helps";
   const add = needsAccount(r) ? `. Add an account: ${provider === "codex" ? "cast accounts codex add" : "Settings > Account pool"}` : "";
   switch (r.state) {
     case "none": return "no account here may carry sessions";
     case "empty": return `${r.unread ? `no account is known to have room (${r.unread} of ${r.accounts} with no recent reading)` : "no account has room"}; ${back}${add}`;
     case "unknown": return `no account is known to have room, and ${r.unread} of ${r.accounts} ${r.unread === 1 ? "has" : "have"} no recent reading`;
-    case "short": return `${room}; at the last day's pace they run out in ${formatCountdown(r.dry_at! - now)}, and ${back}${add}`;
+    case "short": return `${room}; at the last day's pace they run out in ${formatCountdown(r.dry_at! - now)}; ${back}${add}`;
     case "measuring": return `${room}; the pace is still being measured`;
     case "lasts": return `${room}; at the last day's pace resets keep up for the next 7 days`;
   }
