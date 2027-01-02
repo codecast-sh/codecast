@@ -8,7 +8,6 @@ import {
   findVault,
   homeForConfigDir,
   listVaults,
-  locateVault,
   projectVaults,
   registeredVaults,
   removeVault,
@@ -16,6 +15,7 @@ import {
   setVaultNoteCount,
   vaultId,
 } from "./vaultRegistry.js";
+import { locateVault } from "./vaultLocate.js";
 
 let base = "";
 let configDir = "";
