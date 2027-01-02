@@ -194,3 +194,16 @@ describe("a machine that cannot start it", () => {
     expect(told.filter((m) => m.includes("cannot start a session without memory"))).toHaveLength(1);
   });
 });
+
+// A commit makes an ephemeral session an ordinary one, so Ship it and Ephemeral never ride together: the later press wins.
+test("Ship it and Ephemeral turn each other off, and leave Isolated alone", () => {
+  useInboxStore.setState({ sessions: { [STUB]: { _id: STUB, agent_type: "claude_code" } } } as any);
+  const row = () => useInboxStore.getState().sessions[STUB] as any;
+  const st = useInboxStore.getState();
+  st.setStubNoMemory(STUB, true);
+  st.setStubTemporary(STUB, true);
+  st.setStubFireAndForget(STUB, true);
+  expect([row()._fireAndForget, !!row()._temporary, row().no_memory]).toEqual([true, false, true]);
+  st.setStubTemporary(STUB, true);
+  expect([!!row()._fireAndForget, row()._temporary, row().no_memory]).toEqual([false, true, true]);
+});

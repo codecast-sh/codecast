@@ -12,17 +12,22 @@
 // the team, and none of the three for an activity-only level. Team session is
 // offered only where that team has Team sessions on. A pick is local to the
 // not-yet-started session (setStubVisibility, setStubTeam) until the first
-// send folds it into the create (createSessionFromStub). No team to see it,
-// no menu.
-import { BarChart2, ChevronDown, Users, type LucideIcon } from "lucide-react";
+// send folds it into the create (createSessionFromStub).
+//
+// How long the session lives is the same question's other half, so Ephemeral is
+// the menu's last row: on, the session is only yours and deletes itself. With no
+// team to see it, that row is the whole menu.
+import type { ReactNode } from "react";
+import { BarChart2, ChevronDown, Timer, Users, type LucideIcon } from "lucide-react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { isConvexId, useInboxStore } from "../../store/inboxStore";
 import { isTemporaryStub } from "../../store/temporarySlice";
-import { useT } from "../../hooks/useI18n";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { TEAM_SHARE_MODE_LABEL, type TeamShareMode } from "../../lib/teamFeedRows";
 import { TEAM_SHARE_MODES } from "../../lib/teamShareModes";
 import { FOOT_PICK } from "../ModelEffortPicker";
+import { useEphemeralInfo, useIdleLimitShort } from "../../hooks/useLaunchModes";
+import { LaunchFactsTip, LaunchModeItem } from "./launchModes";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
 
 const api = _api as any;
@@ -52,7 +57,6 @@ function RowGlyph({ glyph, className }: { glyph: Glyph; className: string }) {
 }
 
 export function NewSessionSharing({ conversationId }: { conversationId: string }) {
-  const t = useT();
   const sig = useInboxStore((st) => {
     const row: any = (st.sessions as any)[conversationId] ?? (st.conversations as any)?.[conversationId];
     return [row?._visibility ?? "", row?._team === "team" ? "1" : "", row?.git_root || row?.project_path || "", row?._start?.priority ?? "", isTemporaryStub(row) ? "1" : ""].join("\u0001");
@@ -61,15 +65,32 @@ export function NewSessionSharing({ conversationId }: { conversationId: string }
   // A Start names its priority: a folder no rule names goes to the priority's
   // team, so the menu names that team (the same args as StartLinkNotice's).
   const destination = useQueryNoThrow(api.sessionVisibilityPreview.creationTeam, priority ? { path: path || undefined, priority } : { path: path || undefined }).data;
-  if (isConvexId(conversationId) || !destination) return null;
-  // A temporary session is private (nobody else sees it), whatever was picked: the menu says so and takes no pick while the switch is on.
-  if (temporary) {
-    const only = TEAM_SHARE_MODES.find((m) => m.value === "private");
-    return (
-      <button type="button" disabled data-new-session-sharing="private" data-temporary-override className={`${FOOT_PICK} cursor-default opacity-70`} title={t("A temporary session is only yours")}>
-        {only && <RowGlyph glyph={{ path: only.icon }} className={`w-3.5 h-3.5 shrink-0 ${only.tone ?? ""}`} />}
-        {TEAM_SHARE_MODE_LABEL.private}
-      </button>
+  const ephemeral = useEphemeralInfo();
+  const limit = useIdleLimitShort();
+  if (isConvexId(conversationId)) return null;
+
+  const setTemporary = (on: boolean) => useInboxStore.getState().setStubTemporary(conversationId, on);
+  const ephemeralItem = <LaunchModeItem id="ephemeral" info={ephemeral} on={!!temporary} onToggle={() => setTemporary(!temporary)} />;
+  const menu = (trigger: ReactNode, state: string, title: string | undefined, content: ReactNode) => (
+    <DropdownMenu>
+      <LaunchFactsTip info={temporary ? ephemeral : null} side="top">
+        <DropdownMenuTrigger asChild>
+          <button type="button" data-new-session-sharing={state} data-temporary-override={temporary ? "" : undefined} className={`${FOOT_PICK} ${temporary ? `!${ephemeral.tone}` : ""}`} title={temporary ? undefined : title}>
+            {trigger}
+            <ChevronDown className="w-3 h-3 opacity-50" />
+          </button>
+        </DropdownMenuTrigger>
+      </LaunchFactsTip>
+      <DropdownMenuContent align="start" className="min-w-[16rem]">{content}</DropdownMenuContent>
+    </DropdownMenu>
+  );
+  // An ephemeral session is private (nobody else sees it), whatever was picked; the earlier pick is back when it goes off.
+  const ephemeralWords = <><Timer className="w-3.5 h-3.5 shrink-0" />{TEAM_SHARE_MODE_LABEL.private}{limit && ` · ${limit}`}</>;
+  // No team to see it: only how long it lives is left to pick. Until the folder's team is known nothing is claimed about who sees it.
+  if (!destination) {
+    return menu(
+      temporary ? ephemeralWords : destination === null ? <><RowGlyph glyph={ROWS[0].glyph} className="w-3.5 h-3.5 shrink-0" />{TEAM_SHARE_MODE_LABEL.private}</> : <Timer className="w-3.5 h-3.5 shrink-0" />,
+      "private", undefined, ephemeralItem,
     );
   }
 
@@ -93,38 +114,35 @@ export function NewSessionSharing({ conversationId }: { conversationId: string }
     st.setStubVisibility(conversationId, key);
   };
 
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button type="button" data-new-session-sharing={current ?? "activity"} className={FOOT_PICK} title={`What ${name} sees of this session`}>
-          <RowGlyph glyph={glyph} className={`w-3.5 h-3.5 shrink-0 ${now?.tone ?? ""}`} />
-          {words}
-          <ChevronDown className="w-3 h-3 opacity-50" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-[15rem]">
-        <DropdownMenuLabel className="text-mark uppercase tracking-wider text-sol-text-dim">{name} sees</DropdownMenuLabel>
-        {rows.map((r) => {
-          const on = r.key === current;
-          return (
-            <div key={r.key} className="contents">
-              {r.key === "team" && <DropdownMenuSeparator />}
-              <DropdownMenuItem
-                role="menuitemradio"
-                aria-checked={on}
-                data-share-option={r.key}
-                onSelect={() => { if (!on) pick(r.key); }}
-                className="flex items-center gap-2 text-xs"
-              >
-                <span className={`w-3 text-center ${on ? "text-sol-cyan" : "text-transparent"}`}>●</span>
-                <RowGlyph glyph={r.glyph} className={`w-3.5 h-3.5 shrink-0 ${on ? r.tone : "text-sol-text-dim"}`} />
-                <span className={on ? "text-sol-text font-medium" : ""}>{r.label}</span>
-                <span className="ml-auto pl-3 text-meta text-sol-text-dim">{r.hint}</span>
-              </DropdownMenuItem>
-            </div>
-          );
-        })}
-      </DropdownMenuContent>
-    </DropdownMenu>
+  return menu(
+    temporary ? ephemeralWords : <><RowGlyph glyph={glyph} className={`w-3.5 h-3.5 shrink-0 ${now?.tone ?? ""}`} />{words}</>,
+    temporary ? "private" : current ?? "activity",
+    `What ${name} sees of this session`,
+    <>
+      <DropdownMenuLabel className="text-mark uppercase tracking-wider text-sol-text-dim">{name} sees</DropdownMenuLabel>
+      {rows.map((r) => {
+        const on = temporary ? r.key === "private" : r.key === current;
+        return (
+          <div key={r.key} className="contents">
+            {r.key === "team" && <DropdownMenuSeparator />}
+            <DropdownMenuItem
+              role="menuitemradio"
+              aria-checked={on}
+              disabled={!!temporary}
+              data-share-option={r.key}
+              onSelect={() => { if (!on) pick(r.key); }}
+              className="flex items-center gap-2 text-xs"
+            >
+              <span className={`w-3 text-center ${on ? "text-sol-cyan" : "text-transparent"}`}>●</span>
+              <RowGlyph glyph={r.glyph} className={`w-3.5 h-3.5 shrink-0 ${on ? r.tone : "text-sol-text-dim"}`} />
+              <span className={on ? "text-sol-text font-medium" : ""}>{r.label}</span>
+              <span className="ml-auto pl-3 text-meta text-sol-text-dim">{r.hint}</span>
+            </DropdownMenuItem>
+          </div>
+        );
+      })}
+      <DropdownMenuSeparator />
+      {ephemeralItem}
+    </>,
   );
 }

@@ -19,15 +19,15 @@ export function NoMemoryChip({ conversationId }: { conversationId: string | null
   if (!mark) return null;
   return (
     <Pressable
-      onPress={() => appAlert(t('No memory'), noMemoryWords(mark.agentType, t).details.join('\n\n'))}
+      onPress={() => appAlert(t('Isolated'), noMemoryWords(mark.agentType, t).details.join('\n\n'))}
       style={styles.chip}
       hitSlop={{ top: HIT_SLOP, bottom: HIT_SLOP, left: HIT_SLOP, right: HIT_SLOP }}
       accessibilityRole="button"
-      accessibilityLabel={t('No memory')}
+      accessibilityLabel={t('Isolated')}
       testID="no-memory-chip"
     >
-      <FontAwesome name="eye-slash" size={11} color={Theme.violet} />
-      <RNText style={styles.text} maxFontSizeMultiplier={CHROME_FONT_CAP} numberOfLines={1} ellipsizeMode="clip">{t('No memory')}</RNText>
+      <FontAwesome name="chain-broken" size={11} color={Theme.violet} />
+      <RNText style={styles.text} maxFontSizeMultiplier={CHROME_FONT_CAP} numberOfLines={1} ellipsizeMode="clip">{t('Isolated')}</RNText>
     </Pressable>
   );
 }

@@ -20,6 +20,7 @@ export function useNewSessionGate(stubId: string | undefined, onNewSessionPage: 
   const toRole = onNewSessionPage && roleSend.recipient;
   return {
     roleSend,
+    ships: !toRole && shipOn,
     gate: toRole ? sendToRole : shipOn ? shipSend : undefined,
     placeholder: toRole ? `Ask ${roleSend.recipient!.name} for anything…` : shipOn ? "What should change? It ships to production on its own" : undefined,
   };

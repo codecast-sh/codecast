@@ -374,7 +374,7 @@ describe('temporary chip', () => {
     expect(textOf(chip())).toBe('12 min left');
     expect(chip().props.disabled).toBe(false);
     TestRenderer.act(() => { state.temporarySessions = { [ID]: { ...active, phase: 'expired', delete_at: NOW + 86_400_000 } }; (globalThis as any).__tempListeners.forEach((l: () => void) => l()); });
-    expect(words).toBe('Sending brings it back, still temporary');
+    expect(words).toBe('Sending brings it back, still ephemeral');
   });
 
   // The sheet of a countdown says what happens when it runs out and when the rows go, in the words the web tooltip reads.
@@ -667,7 +667,7 @@ describe('composer words', () => {
     state.temporarySessions = { [ID]: { ...active, phase: 'kept' } };
     expect(words(ID)).toBeNull();
     state.temporarySessions = { [ID]: { ...active, phase: 'expired', delete_at: NOW + 1 } };
-    expect(words(ID)).toBe('Sending brings it back, still temporary');
+    expect(words(ID)).toBe('Sending brings it back, still ephemeral');
     expect(words(undefined)).toBeNull();
   });
   test('the session screen puts the chip first in its row and the words in its composer', () => {
@@ -752,10 +752,10 @@ describe('new session switch', () => {
   test('says what happens from the person\'s own idle limit, and follows a change of it', () => {
     const r = render(<NewSessionTemporaryRow value={false} onValueChange={() => {}} />);
     const row = () => byId(r.root, 'new-session-temporary')[0];
-    expect(textOf(row())).toBe('Delete after sitting idle');
+    expect(textOf(row())).toBe('EphemeralDelete after sitting idle');
     TestRenderer.act(() => { state.temporarySettings = { idle_ms: 4 * 3_600_000 }; (globalThis as any).__tempListeners.forEach((l: () => void) => l()); });
-    expect(textOf(row())).toBe('Delete after 4 hours idle');
-    expect(r.root.findAllByType('SettingsSwitch' as never)[0].props.accessibilityLabel).toBe('Delete after 4 hours idle');
+    expect(textOf(row())).toBe('EphemeralDelete after 4 hours idle');
+    expect(r.root.findAllByType('SettingsSwitch' as never)[0].props.accessibilityLabel).toBe('Ephemeral');
   });
 });
 

@@ -67,12 +67,6 @@ afterEach(async () => {
 });
 afterAll(() => closeDomWindow(dom));
 
-test("no team to see it draws nothing", async () => {
-  destination = null;
-  await render();
-  expect(trigger()).toBeNull();
-});
-
 test("the trigger names who sees it, opening on the folder's default", async () => {
   destination = team("full");
   await render();
@@ -151,32 +145,63 @@ test("a Team pick in a folder that no longer offers it stays visible", async () 
   expect(rows()).toEqual(["private", "summary", "full", "team"]);
 });
 
-test("a temporary session shows Only you and takes no pick, whatever the folder or an earlier pick says", async () => {
+const ephemeralRow = () => document.querySelector<HTMLElement>('[data-launch-mode="ephemeral"]');
+const pressEphemeral = async () => {
+  if (!ephemeralRow()) await open();
+  await act(async () => { ephemeralRow()!.dispatchEvent(new window.MouseEvent("click", { bubbles: true })); });
+};
+const idle = (idle_ms: number | null) => useInboxStore.setState({ temporarySettings: idle_ms === null ? null : { idle_ms, default_idle_ms: 3_600_000 } } as any);
+
+test("Ephemeral is the menu's last row: on, the trigger says only you and for how long, and the levels take no pick", async () => {
   destination = team("full");
+  idle(3_600_000);
   await render();
   await pick("summary");
-  expect(words()).toBe("Acme · Summary");
-  useInboxStore.setState({ sessions: { ...useInboxStore.getState().sessions, [STUB]: { ...row(), _temporary: true } } } as any);
-  await render();
-  expect(words()).toBe("Only you");
+  await pressEphemeral();
+  expect(row()._temporary).toBe(true);
+  expect(words()).toBe("Only you · 1 hr");
   expect(state()).toBe("private");
-  expect(trigger()!.hasAttribute("disabled")).toBe(true);
-  await open();
-  expect(options()).toEqual([]);
+  // The press keeps the menu open, so what it changed above is seen.
+  expect(checked()).toEqual(["private"]);
+  expect(options().every((o) => o.hasAttribute("data-disabled"))).toBe(true);
+  expect(ephemeralRow()!.getAttribute("aria-checked")).toBe("true");
+  // Off again, the earlier pick is back.
+  await pressEphemeral();
+  expect(row()._temporary).toBe(false);
+  expect(words()).toBe("Acme · Summary");
 });
 
-test("the temporary session's tooltip follows the interface language", async () => {
+test("the time follows the person's own limit, and none is named before it has loaded", async () => {
   destination = team("full");
-  useInboxStore.setState({ sessions: { ...useInboxStore.getState().sessions, [STUB]: { ...row(), _temporary: true } } } as any);
-  const locale = (code: "en" | "zh-CN") => useInboxStore.setState({ clientState: { ui: { locale: code } } } as any);
-  try {
-    locale("en");
-    await render();
-    expect(trigger()!.title).toBe("A temporary session is only yours");
-    locale("zh-CN");
-    await render();
-    expect(trigger()!.title).toBe("临时会话只有你自己可见");
-  } finally {
-    locale("en");
-  }
+  useInboxStore.getState().setStubTemporary(STUB, true);
+  idle(null);
+  await render();
+  expect(words()).toBe("Only you");
+  await act(async () => idle(4 * 3_600_000));
+  expect(words()).toBe("Only you · 4 hr");
+});
+
+test("with no team to see it, Ephemeral is the whole menu", async () => {
+  destination = null;
+  idle(3_600_000);
+  await render();
+  expect(words()).toBe("Only you");
+  await open();
+  expect(rows()).toEqual([]);
+  await pressEphemeral();
+  expect(words()).toBe("Only you · 1 hr");
+});
+
+test("until the folder's team is known, nothing is said about who sees it", async () => {
+  destination = undefined;
+  await render();
+  expect(words()).toBe("");
+  await open();
+  expect(ephemeralRow()).not.toBeNull();
+});
+
+test("a session that exists has no menu", async () => {
+  destination = team("full");
+  await act(async () => root.render(<NewSessionSharing conversationId="k17sharingconversationid00000000" />));
+  expect(trigger()).toBeNull();
 });

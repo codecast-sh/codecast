@@ -38,12 +38,12 @@ function askingConvIds(s: ReturnType<typeof useInboxStore.getState>): Set<string
 export function TemporaryRowMark({ id, color }: { id: string; color: string }) {
   const { t } = useI18n();
   const active = useInboxStore((s) => s.temporarySessions?.[id]?.phase === 'active');
-  return active ? <FontAwesome name="clock-o" size={10} color={color} accessibilityLabel={t('Temporary')} /> : null;
+  return active ? <FontAwesome name="clock-o" size={10} color={color} accessibilityLabel={t('Ephemeral')} /> : null;
 }
 
 /** The mark of a session that runs without memory on its list row (the row's own `no_memory`, set at birth and never off). */
 export function NoMemoryRowMark({ id, color }: { id: string; color: string }) {
   const { t } = useI18n();
   const on = useInboxStore((s) => (s.sessions[id] as { no_memory?: boolean } | undefined)?.no_memory === true);
-  return on ? <FontAwesome name="eye-slash" size={10} color={color} accessibilityLabel={t('No memory')} /> : null;
+  return on ? <FontAwesome name="chain-broken" size={10} color={color} accessibilityLabel={t('Isolated')} /> : null;
 }

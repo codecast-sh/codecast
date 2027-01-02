@@ -12,6 +12,8 @@ export type NoMemoryWords = {
   line: string;
   /** The full text, opened on demand: one sentence each, in the order read. */
   details: string[];
+  /** Whether the launch turns the agent's own notes off, as the table knows it. */
+  notesOff: boolean;
 };
 
 /** The words for the agent a person picked (a conversation's agent_type, "claude_code" and the like). Only what the table knows:
@@ -29,7 +31,7 @@ export function noMemoryWords(agentType: string | null | undefined, t: NoMemoryT
     ...(row ? [t(row.notCovered)] : []),
     t("This is not a sandbox. The agent can still open old transcripts and notes as files."),
   ];
-  return { line, details };
+  return { line, details, notesOff: !!row?.covers };
 }
 
 /** A machine as the roster holds it: the heartbeat's settings say whether its daemon can start a session without memory. */
