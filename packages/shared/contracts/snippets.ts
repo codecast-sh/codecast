@@ -1815,8 +1815,14 @@ export function guideTopics(): SnippetDescriptor[] {
  * not, cards that were their designs went from 0 of 24 to 24 of 24; on a
  * refund policy, a deletion, a message's wording and a price, none was in
  * either version (32 of 32, 32 of 32). Opus 5.6 took the same forms, 21 of 21.
+ * 40.7k: the Texting section. Opus 5.5 over five guidance freezes, 8 reps a side,
+ * went from 32 to 37 of 40 (separated: better, p = 0.0243). Told of urgent news
+ * for a person out with only their phone, 0 of 8 texted it without the section
+ * and 8 of 8 did with it. On an urgent choice every rep still posts the decision
+ * card, and 3 of 8 text the question as well. An earlier wording that did not
+ * send questions to the card lost it in 7 of 8.
  */
-export const GUIDANCE_MAX_CHARS = 40_200;
+export const GUIDANCE_MAX_CHARS = 40_700;
 /** Each section body's budget, so detail stays in the reference `cast guide` serves. 4.4k: the designs paragraph of
  *  Asking for a decision, whose eval is the 40.2k entry above. */
 export const GUIDANCE_SECTION_MAX_CHARS = 4_400;
