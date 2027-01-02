@@ -1,7 +1,7 @@
 // Which sessions' overviews to read ahead (hooks/useOverviewAhead).
 
 export type AheadSession = { id: string; count: number };
-/** What the last read of a session found: its message count then and since when it has stood there, how many messages its overview was written from, and when that was read. */
+/** What the last read of a session found: its message count then, since when it has been watched there (it moved, or was asked for), how many messages its overview was written from, when that was read, and when one was last asked for. */
 export type AheadHeld = { count: number; since: number; covers?: number; readAt: number; asked?: number };
 
 /** How many sessions one round reads. */
@@ -15,12 +15,12 @@ const WATCH_MS = 30 * 60_000;
 /** One that still has none is read, and asked for, again after this: its write failed, its agent was mid-turn, or the day's share was spent. */
 export const ASK_AGAIN_MS = 60 * 60_000;
 
-/** The next sessions to read: in inbox order those never read, then those that moved since, longest unread first, so the busy ones never keep the rest from a turn; then those still waiting for the overview of
- *  their last turn, longest unread first. The last read of a wait comes after it is over, so a window hidden through it still looks once. */
+/** The next sessions to read: in inbox order those never read, then those that moved since and those still waiting for the
+ *  overview of their last turn, longest unread first, so the busy ones never keep the rest from a turn. The last read of a wait comes after it is over, so a window hidden through it still looks once. */
 export function overviewsToFetch(sessions: readonly AheadSession[], held: ReadonlyMap<string, AheadHeld>, now: number): string[] {
   const unread: string[] = [];
   const moved: AheadHeld[] = [];
-  const behind: AheadHeld[] = [];
+  const waiting: AheadHeld[] = [];
   const idOf = new Map<AheadHeld, string>();
   for (const { id, count } of sessions) {
     if (!count) continue;
@@ -29,12 +29,12 @@ export function overviewsToFetch(sessions: readonly AheadSession[], held: Readon
     idOf.set(h, id);
     if (h.count !== count) { moved.push(h); continue; }
     const watched = h.readAt - h.since;
-    if (!h.covers && now - h.readAt >= ASK_AGAIN_MS) { behind.push(h); continue; }
+    if (!h.covers && now - (h.asked ?? 0) >= ASK_AGAIN_MS) { waiting.push(h); continue; }
     if ((h.covers ?? 0) >= count || watched >= WATCH_MS || (watched >= SOON_MS && now - h.readAt < LATER_MS)) continue;
-    behind.push(h);
+    waiting.push(h);
   }
-  const longestUnread = (held: AheadHeld[]) => held.sort((a, b) => a.readAt - b.readAt).map((h) => idOf.get(h)!);
-  return [...unread, ...longestUnread(moved), ...longestUnread(behind)].slice(0, AHEAD_BATCH);
+  const again = [...moved, ...waiting].sort((a, b) => a.readAt - b.readAt).map((h) => idOf.get(h)!);
+  return [...unread, ...again].slice(0, AHEAD_BATCH);
 }
 
 /** What a read says of the rows a window holds: those to store, and those whose overview is gone (its words were deleted, or the

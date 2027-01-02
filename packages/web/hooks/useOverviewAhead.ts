@@ -45,7 +45,8 @@ export async function overviewRound(convex: Pick<ConvexReactClient, "query" | "m
   dropNarratives(gone);
   const without = ids.filter((id) => !covers.get(id) && now - (held.get(id)!.asked ?? 0) >= ASK_AGAIN_MS);
   if (!without.length) return;
-  for (const id of without) held.get(id)!.asked = now;
+  // Asked for again, it is watched again for what comes of it.
+  for (const id of without) Object.assign(held.get(id)!, { asked: now, since: now });
   await convex.mutation((api as any).sessionNarrativeAsk.prepare, { conversation_ids: without });
 }
 
