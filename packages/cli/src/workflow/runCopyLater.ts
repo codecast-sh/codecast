@@ -253,14 +253,19 @@ async function tryInChild(run: string): Promise<string> {
   });
 }
 
+// Add a machine only once its protected copies are on its never-touch list.
+const BACKLOG_MACHINES: readonly string[] = ["39fb0c61ff273cac"];
+
 export async function heldRunCopyHost(machine?: () => string | null): Promise<boolean> {
   const { thisMachine } = await import("../workspace/ownCopy.js");
   const { RUN_COPY_MACHINES } = await import("./runOwnCopy.js");
   const { readTreePolicy } = await import("../workspace/treePolicy.js");
   const policy = readTreePolicy();
   if ("unreadable" in policy || !policy.hold.host) return false;
-  try { return RUN_COPY_MACHINES.includes((machine ?? thisMachine)() ?? ""); }
-  catch { return false; } // No readable hardware binding.
+  try {
+    const id = (machine ?? thisMachine)() ?? "";
+    return BACKLOG_MACHINES.includes(id) && RUN_COPY_MACHINES.includes(id);
+  } catch { return false; } // No readable hardware binding.
 }
 
 let discovering = false;
