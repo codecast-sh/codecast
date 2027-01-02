@@ -142,6 +142,21 @@ test("an inbox row names its plan and task only to a reader who may open them", 
   expect((await inbox(s.ada)).row(s.rows.toPrivate)).toMatchObject({ active_plan: { title: "private plan" }, active_task: { title: "private task" } });
 });
 
+test("a team board asked for again sends nothing until it changed", async () => {
+  const s = await seed();
+  for (const query of [api.conversations.listTeamInboxSessions, api.conversations.teamSessionsLiveness] as any[]) {
+    const ask = (held?: string): Promise<any> => s.as(s.bo).query(query, { activeTeamId: s.team, held });
+    const whole = await ask();
+    expect(whole.sessions ?? whole.liveness).toBeDefined();
+    expect(await ask(whole.digest)).toEqual({ same: true, digest: whole.digest });
+    expect(await ask("another")).toEqual(whole);
+  }
+  const before: any = await s.as(s.bo).query(api.conversations.listTeamInboxSessions, { activeTeamId: s.team });
+  await s.t.run((ctx) => ctx.db.patch(s.rows.toSummary, { title: "renamed" }));
+  const after: any = await s.as(s.bo).query(api.conversations.listTeamInboxSessions, { activeTeamId: s.team, held: before.digest });
+  expect(after.sessions.map((r: any) => r.title)).toContain("renamed");
+});
+
 test("the text about a session's work names its plan, that plan's tasks and its task's parent only to a reader who may open them", async () => {
   const s = await seed();
   const cwd = "/repo";

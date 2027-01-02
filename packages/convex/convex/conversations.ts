@@ -52,7 +52,7 @@ import type { AgentStatus } from "@codecast/shared/contracts";
 import { PATCHABLE_CONVERSATION_FIELDS, dialogAsks, dialogRowFields, forkSeedClientId, isCompactionSummaryMessage, openToolBlocker } from "@codecast/shared/contracts";
 import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { normalizeCharacterFields } from "@codecast/shared/contracts/sessionCharacter";
-import { isHotRow, packLivenessResult, packWireMap, splitRows } from "@codecast/shared/contracts/inboxSplit";
+import { isHotRow, packLivenessResult, packWireMap, splitRows, unlessHeld } from "@codecast/shared/contracts/inboxSplit";
 import {
   openTasksVouchForWaiting,
   LOOP_OVERDUE_GRACE_MS,
@@ -10283,6 +10283,8 @@ export const listTeamInboxSessions = query({
     show_all: v.optional(v.boolean()),
     include_liveness: v.optional(v.boolean()),
     fast_fields_in_overlay: v.optional(v.boolean()),
+    // The digest of the answer the caller holds: the same one again comes back without its rows (unlessHeld).
+    held: v.optional(v.string()),
     _probe: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
@@ -10296,7 +10298,7 @@ export const listTeamInboxSessions = query({
       fastFieldsInOverlay: args.fast_fields_in_overlay,
       teamScope,
     });
-    return { ...result, team_id: teamScope.toString() };
+    return unlessHeld({ ...result, team_id: teamScope.toString() }, args.held);
   },
 });
 
@@ -11291,6 +11293,7 @@ export const sessionsLiveness = query({
 export const teamSessionsLiveness = query({
   args: {
     activeTeamId: v.optional(v.id("teams")),
+    held: v.optional(v.string()), // as on listTeamInboxSessions
     _probe: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
@@ -11299,7 +11302,7 @@ export const teamSessionsLiveness = query({
     const teamScope = await resolveInboxTeamScope(ctx, userId, args.activeTeamId);
     if (!teamScope) return { liveness: {} };
     // Packed: a team board's map passes Convex's 1024-field object limit.
-    return packLivenessResult(await computeSessionsLiveness(ctx, userId, teamScope));
+    return unlessHeld(packLivenessResult(await computeSessionsLiveness(ctx, userId, teamScope)), args.held);
   },
 });
 

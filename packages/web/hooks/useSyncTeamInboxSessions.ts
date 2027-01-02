@@ -1,19 +1,23 @@
 import { livenessMapOf } from "@codecast/shared/contracts/inboxSplit";
 import { useCallback, useRef } from "react";
-import { useRestingQuery } from "./useSplitQuery";
+import { useClockedQuery } from "./useClockedQuery";
 import { useConvex } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useInboxStore, InboxSession, isConvexId } from "../store/inboxStore";
 import { useConvexSync } from "./useConvexSync";
-import { INBOX_RECOVERY_STALE_MS, useRecoveryPoll } from "./useRecoveryPoll";
+import { useRecoveryPoll } from "./useRecoveryPoll";
 import { queryWithSignal } from "../lib/queryWithSignal";
 
 import { useWatchEffect } from "./useWatchEffect";
 
-/** Any teammate's session write re-runs both team queries (about 1 s and 3,000 documents each), so while changes come
- *  close together each is read once per rest instead of held live (useRestingQuery). */
-export const TEAM_INBOX_REST_MS = 5_000;
+/** How often the team's sessions are read. Any teammate's session write re-runs both queries (about 1 s and 3,000
+ *  documents each), mostly to the same answer, so they are read on a clock. An answer names its digest, and the next ask
+ *  names the one held: a team where nothing changed answers in a few bytes instead of 1.9 MB. */
+export const TEAM_INBOX_EVERY_MS = 15_000;
+const TEAM_READ = { every: TEAM_INBOX_EVERY_MS, again: (answer: any) => (answer.digest ? { held: answer.digest } : {}) };
+/** An answer that says "the same" is a sign of life too, so only a clock that stopped is recovered from. */
+const TEAM_RECOVERY_STALE_MS = 4 * TEAM_INBOX_EVERY_MS;
 
 // Record the team-mode active id set, change-guarded so an identical payload
 // doesn't allocate a new Set and re-render every subscriber. The panel gates the
@@ -83,12 +87,12 @@ export function useSyncTeamInboxSessions() {
   const active = scope === "team" && (!activeTeamId || isConvexId(String(activeTeamId)));
   const teamArgs = active ? teamInboxArgs(activeTeamId) : "skip";
 
-  const teamSessions = useRestingQuery(api.conversations.listTeamInboxSessions, teamArgs, TEAM_INBOX_REST_MS).data;
-  const teamLiveness = useRestingQuery(
+  const teamSessions = useClockedQuery(api.conversations.listTeamInboxSessions, teamArgs, TEAM_READ).data as any;
+  const teamLiveness = useClockedQuery(
     api.conversations.teamSessionsLiveness,
     active ? { activeTeamId: activeTeamId as Id<"teams"> | undefined } : "skip",
-    TEAM_INBOX_REST_MS,
-  ).data;
+    TEAM_READ,
+  ).data as any;
 
   const lastSyncRef = useRef(Date.now());
   const lastLivenessRef = useRef(Date.now());
@@ -96,13 +100,13 @@ export function useSyncTeamInboxSessions() {
   useConvexSync(teamSessions, useCallback((data: any) => {
     // Team rows warm through the store-driven loop (startWarmLoop): the board's
     // cards are the rows on screen in team scope.
-    if (!applyTeamListPayload(data, (activeTeamId as string | undefined) ?? null)) return;
+    if (!data?.same && !applyTeamListPayload(data, (activeTeamId as string | undefined) ?? null)) return;
     lastSyncRef.current = Date.now();
   }, [activeTeamId]), { coalesceMs: 300 });
 
   // Liveness overlay into the team projection slot (applyTeamLivenessPayload).
   useConvexSync(teamLiveness, useCallback((data: any) => {
-    if (!applyTeamLivenessPayload(activeTeamId, data)) return;
+    if (!data?.same && !applyTeamLivenessPayload(activeTeamId, data)) return;
     lastLivenessRef.current = Date.now();
   }, [activeTeamId]), { coalesceMs: 300 });
 
@@ -131,7 +135,7 @@ export function useSyncTeamInboxSessions() {
     if (signal.aborted) return;
     if (!applyTeamListPayload(fresh, (activeTeamId as string | undefined) ?? null)) return;
     lastSyncRef.current = Date.now();
-  }, [convex, active, activeTeamId]), INBOX_RECOVERY_STALE_MS);
+  }, [convex, active, activeTeamId]), TEAM_RECOVERY_STALE_MS);
 
   useRecoveryPoll(lastLivenessRef, useCallback(async (signal: AbortSignal) => {
     if (!active) return;
@@ -144,7 +148,7 @@ export function useSyncTeamInboxSessions() {
     // Same applier as the subscription: a recovery pass must not fork shapes.
     if (!applyTeamLivenessPayload(activeTeamId, fresh)) return;
     lastLivenessRef.current = Date.now();
-  }, [convex, active, activeTeamId]), INBOX_RECOVERY_STALE_MS);
+  }, [convex, active, activeTeamId]), TEAM_RECOVERY_STALE_MS);
 
   return teamSessions;
 }
