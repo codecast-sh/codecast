@@ -40,7 +40,6 @@ import { stdinText } from "./sendBody.js";
 import { workOriginStamp } from "./sessionIdentity.js";
 import { readTaskPulseFor } from "./taskPulse.js";
 import type { HeldPark } from "./taskParkHint.js";
-import { registerTaskShepherdCommand } from "./taskShepherdCommand.js";
 
 /** What the commands here need from index.ts. */
 export type GraphDeps = {
@@ -483,7 +482,14 @@ export function planWorkspace(plan: { workspace?: string; team_id?: string } | u
 // ---------------------------------------------------------------------------
 
 export function registerTaskGraphCommands(work: Command, plan: Command, deps: GraphDeps): void {
-  registerTaskShepherdCommand(work, deps);
+  work
+    .command("shepherd")
+    .description("Have a session hear the answer on a task: it wakes when a person comments, the task is reopened or reassigned, its title or description changes, or its last blocker finishes")
+    .argument("<task>", "Task short ID")
+    .argument("<action>", "on, off, status or tell (send what was kept now)")
+    .option("--for <session>", "The session that shepherds it (default: this one)")
+    .option("--json", "Output the answer as JSON")
+    .action(async (shortId: string, action: string, options: { for?: string; json?: boolean }) => (await import("./taskShepherdCommand.js")).runTaskShepherd(shortId, action, options, deps));
 
   work
     .command("supersede")

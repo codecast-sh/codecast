@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Command } from "commander";
-import { NO_ROUTE_TEXT, registerTaskShepherdCommand, shepherdWords } from "./taskShepherdCommand";
-import type { GraphDeps } from "./taskGraphCommands";
+import { readFileSync } from "node:fs";
+import { NO_ROUTE_TEXT, shepherdWords } from "./taskShepherdCommand";
+import { registerTaskGraphCommands, type GraphDeps } from "./taskGraphCommands";
 
 const NOW = Date.UTC(2026, 11, 25, 12);
 const strip = (lines: string[]) => lines.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
@@ -52,7 +53,7 @@ describe("cast task shepherd", () => {
       sessionId: () => "own-session", cwd: () => "/x", printJson: (v) => out.push(JSON.stringify(v)), workspace: async () => ({ workspace: "personal" }), ...over,
     };
     const program = new Command().exitOverride();
-    registerTaskShepherdCommand(program.command("task"), deps);
+    registerTaskGraphCommands(program.command("task"), program.command("plan"), deps);
     await program.parseAsync(["node", "cast", "task", "shepherd", ...args]);
     return posts;
   };
@@ -94,5 +95,13 @@ describe("cast task shepherd", () => {
     expect(err[0]).toBe("Task not found: ct-9");
     await expect(run(["ct-1", "maybe"])).rejects.toThrow("exit 1");
     expect(err[1]).toContain('Say on, off, status or tell');
+  });
+});
+
+describe("the command is off the boot graph", () => {
+  test("taskGraphCommands declares it and imports its code only when it runs", () => {
+    const source = readFileSync(new URL("./taskGraphCommands.ts", import.meta.url), "utf8");
+    expect(source).not.toMatch(/^import .*from "\.\/taskShepherdCommand(\.js)?";/m);
+    expect(source).toContain('await import("./taskShepherdCommand.js")');
   });
 });

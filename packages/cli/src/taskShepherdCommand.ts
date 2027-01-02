@@ -1,7 +1,6 @@
 // `cast task shepherd <task> on|off|status|tell`: a session that asked a question on a task and ended its turn hears the
 // answer when it comes (docs/architecture/task-shepherd.md). The line it prints is the one the web task page shows.
 
-import type { Command } from "commander";
 import { c, fmt } from "./colors.js";
 import type { GraphDeps } from "./taskGraphCommands.js";
 
@@ -71,39 +70,31 @@ export function shepherdWords(shortId: string, line: ShepherdLine | null | undef
 /** A server without the route answers 404: say so, instead of a status line. */
 export const NO_ROUTE_TEXT = "the server does not know task shepherd yet, so nothing was changed. Update the server and run this again";
 
-export function registerTaskShepherdCommand(work: Command, deps: GraphDeps): void {
-  work
-    .command("shepherd")
-    .description("Have a session hear the answer on a task: it wakes when a person comments, the task is reopened or reassigned, its title or description changes, or its last blocker finishes")
-    .argument("<task>", "Task short ID")
-    .argument("<action>", "on, off, status or tell (send what was kept now)")
-    .option("--for <session>", "The session that shepherds it (default: this one)")
-    .option("--json", "Output the answer as JSON")
-    .action(async (shortId: string, action: string, options: { for?: string; json?: boolean }) => {
-      if (action !== "on" && action !== "off" && action !== "status" && action !== "tell") {
-        console.error(`Say on, off, status or tell, not "${action}"`);
-        process.exit(1);
-      }
-      const session = options.for ?? deps.sessionId() ?? undefined;
-      if (action === "on" && !session) {
-        console.error("Name the session with --for <session>: this terminal is not in one");
-        process.exit(1);
-      }
-      let answer: { task: { short_id: string; title: string } | null; shepherd: ShepherdLine | null };
-      try {
-        answer = await deps.cliPost("/cli/work/shepherd", { short_id: shortId, action, ...(action === "on" ? { session } : {}) }, { throwOnError: true });
-      } catch (error) {
-        const status = (error as { status?: number })?.status;
-        console.error(status === 404 ? NO_ROUTE_TEXT : `Error: ${String((error as Error)?.message ?? error)}`);
-        process.exit(1);
-      }
-      if (!answer?.task) {
-        console.error(`Task not found: ${shortId}`);
-        process.exit(1);
-      }
-      if (options.json) return deps.printJson(answer);
-      const [first, ...rest] = shepherdWords(answer.task.short_id, answer.shepherd);
-      console.log(`${action === "status" ? "" : `${c.green}ok${c.reset} `}${first}`);
-      for (const line of rest) console.log(line);
-    });
+/** What `cast task shepherd <task> <action>` does. The command is declared in taskGraphCommands.ts and loads this file only when it runs, so every other `cast` call stays off it (bench/bootGraph.guard.test.ts). */
+export async function runTaskShepherd(shortId: string, action: string, options: { for?: string; json?: boolean }, deps: GraphDeps): Promise<void> {
+  if (action !== "on" && action !== "off" && action !== "status" && action !== "tell") {
+    console.error(`Say on, off, status or tell, not "${action}"`);
+    process.exit(1);
+  }
+  const session = options.for ?? deps.sessionId() ?? undefined;
+  if (action === "on" && !session) {
+    console.error("Name the session with --for <session>: this terminal is not in one");
+    process.exit(1);
+  }
+  let answer: { task: { short_id: string; title: string } | null; shepherd: ShepherdLine | null };
+  try {
+    answer = await deps.cliPost("/cli/work/shepherd", { short_id: shortId, action, ...(action === "on" ? { session } : {}) }, { throwOnError: true });
+  } catch (error) {
+    const status = (error as { status?: number })?.status;
+    console.error(status === 404 ? NO_ROUTE_TEXT : `Error: ${String((error as Error)?.message ?? error)}`);
+    process.exit(1);
+  }
+  if (!answer?.task) {
+    console.error(`Task not found: ${shortId}`);
+    process.exit(1);
+  }
+  if (options.json) return deps.printJson(answer);
+  const [first, ...rest] = shepherdWords(answer.task.short_id, answer.shepherd);
+  console.log(`${action === "status" ? "" : `${c.green}ok${c.reset} `}${first}`);
+  for (const line of rest) console.log(line);
 }
