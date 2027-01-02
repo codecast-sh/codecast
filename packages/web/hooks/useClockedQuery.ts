@@ -1,7 +1,7 @@
 // A feeder's subscription, held live or read on a clock. useSyncCollection is built on it; a feeder that applies its
 // answer by hand (useSyncTasks' working agents) uses it directly.
 import { useRef, useState } from "react";
-import type { FunctionArgs, FunctionReference, FunctionReturnType } from "convex/server";
+import type { FunctionArgs, FunctionReference } from "convex/server";
 import { useInboxStore } from "../store/inboxStore";
 import { useServerAuthSettled } from "./useServerAuthSettled";
 import { useQueryNoThrow } from "./useQueryNoThrow";
@@ -44,17 +44,17 @@ function useClockLanding(every: number | undefined, { of, setRead }: ReturnType<
  * `data` is what the subscription holds now (undefined while it rests), `answer` the last one in hand. With `every`, the
  * subscription goes after each answer and asks again that many milliseconds later; without it, it stays live. A `stamp`
  * (a cheap live mark of what the answer is made of) ends the rest at once when it changes. `again` adds to the args of
- * each later ask, from the answer in hand, so a server can say that nothing changed. Nothing is
+ * each ask (what the caller holds, say, so a server can answer that nothing changed). Nothing is
  * asked until the server has confirmed the caller ("skip" is also how a caller says it has no scope yet).
  */
 export function useClockedQuery<Query extends FunctionReference<"query">>(
   query: Query,
   args: FunctionArgs<Query> | "skip",
-  opts?: { every?: number; stamp?: string; again?: (answer: FunctionReturnType<Query>) => Partial<FunctionArgs<Query>>; breakAfterMs?: number },
+  opts?: { every?: number; stamp?: string; again?: () => Partial<FunctionArgs<Query>>; breakAfterMs?: number },
 ) {
   const authSettled = useServerAuthSettled();
   const clock = useReadClock(opts?.every, args, opts?.stamp);
-  const ask = args !== "skip" && opts?.again && clock.answer !== undefined ? { ...args, ...opts.again(clock.answer as FunctionReturnType<Query>) } : args;
+  const ask = args !== "skip" && opts?.again ? { ...args, ...opts.again() } : args;
   const { data, error, retry } = useQueryNoThrow(query, authSettled && !clock.resting ? ask : "skip", opts?.breakAfterMs ? { breakAfterMs: opts.breakAfterMs } : undefined);
   useClockLanding(opts?.every, clock, data);
   return { data, answer: data === undefined ? clock.answer : data, error, retry };

@@ -1,5 +1,5 @@
 import { livenessMapOf } from "@codecast/shared/contracts/inboxSplit";
-import { useCallback, useRef } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useClockedQuery } from "./useClockedQuery";
 import { useConvex } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
@@ -13,11 +13,32 @@ import { useWatchEffect } from "./useWatchEffect";
 
 /** How often the team's sessions are read. Any teammate's session write re-runs both queries (about 1 s and 3,000
  *  documents each), mostly to the same answer, so they are read on a clock. An answer names its digest, and the next ask
- *  names the one held: a team where nothing changed answers in a few bytes instead of 1.9 MB. */
+ *  names the one the store holds: a team where nothing changed answers in a few bytes instead of 1.9 MB. */
 export const TEAM_INBOX_EVERY_MS = 15_000;
-const TEAM_READ = { every: TEAM_INBOX_EVERY_MS, again: (answer: any) => (answer.digest ? { held: answer.digest } : {}) };
 /** An answer that says "the same" is a sign of life too, so only a clock that stopped is recovered from. */
 const TEAM_RECOVERY_STALE_MS = 4 * TEAM_INBOX_EVERY_MS;
+
+/** The account and team whose answer the store holds. */
+const boardOf = (teamId: string | undefined) => {
+  const s = useInboxStore.getState();
+  return `${s.syncLogFloorEpoch}|${s.currentUser?._id ?? ""}|${teamId ?? ""}`;
+};
+
+/**
+ * The digest of the last answer of one team read that the store took in. An answer can arrive and never be applied
+ * (useConvexSync drops it while the server has lost the caller), so only `took` makes a digest one to ask with, and a
+ * "same" counts only while it is still the one held.
+ */
+function heldAnswer() {
+  let held: { board: string; digest: string } | null = null;
+  const digestFor = (teamId: string | undefined) => (held?.board === boardOf(teamId) ? held.digest : undefined);
+  return {
+    ask: (teamId: string | undefined) => ({ held: digestFor(teamId) }),
+    isSame: (teamId: string | undefined, data: any) => !!data?.same && data.digest === digestFor(teamId),
+    took: (teamId: string | undefined, data: any) => { held = data?.digest ? { board: boardOf(teamId), digest: data.digest } : null; },
+    drop: () => { held = null; },
+  };
+}
 
 // Record the team-mode active id set, change-guarded so an identical payload
 // doesn't allocate a new Set and re-render every subscriber. The panel gates the
@@ -87,11 +108,15 @@ export function useSyncTeamInboxSessions() {
   const active = scope === "team" && (!activeTeamId || isConvexId(String(activeTeamId)));
   const teamArgs = active ? teamInboxArgs(activeTeamId) : "skip";
 
-  const teamSessions = useClockedQuery(api.conversations.listTeamInboxSessions, teamArgs, TEAM_READ).data as any;
+  const [list] = useState(heldAnswer);
+  const [overlay] = useState(heldAnswer);
+  // Leaving the board empties its active set, so coming back asks for the whole of it.
+  useWatchEffect(() => () => { list.drop(); overlay.drop(); }, [active, activeTeamId, list, overlay]);
+  const teamSessions = useClockedQuery(api.conversations.listTeamInboxSessions, teamArgs, { every: TEAM_INBOX_EVERY_MS, again: () => list.ask(activeTeamId) }).data as any;
   const teamLiveness = useClockedQuery(
     api.conversations.teamSessionsLiveness,
     active ? { activeTeamId: activeTeamId as Id<"teams"> | undefined } : "skip",
-    TEAM_READ,
+    { every: TEAM_INBOX_EVERY_MS, again: () => overlay.ask(activeTeamId) },
   ).data as any;
 
   const lastSyncRef = useRef(Date.now());
@@ -100,15 +125,22 @@ export function useSyncTeamInboxSessions() {
   useConvexSync(teamSessions, useCallback((data: any) => {
     // Team rows warm through the store-driven loop (startWarmLoop): the board's
     // cards are the rows on screen in team scope.
-    if (!data?.same && !applyTeamListPayload(data, (activeTeamId as string | undefined) ?? null)) return;
+    if (!list.isSame(activeTeamId, data)) {
+      if (data?.same || !applyTeamListPayload(data, (activeTeamId as string | undefined) ?? null)) return;
+      list.took(activeTeamId, data);
+    }
     lastSyncRef.current = Date.now();
-  }, [activeTeamId]), { coalesceMs: 300 });
+  }, [activeTeamId, list]), { coalesceMs: 300 });
 
   // Liveness overlay into the team projection slot (applyTeamLivenessPayload).
   useConvexSync(teamLiveness, useCallback((data: any) => {
-    if (!data?.same && !applyTeamLivenessPayload(activeTeamId, data)) return;
+    if (overlay.isSame(activeTeamId, data)) useInboxStore.getState().advanceInboxProjection(`team:${activeTeamId ?? ""}`, data.epoch);
+    else {
+      if (data?.same || !applyTeamLivenessPayload(activeTeamId, data)) return;
+      overlay.took(activeTeamId, data);
+    }
     lastLivenessRef.current = Date.now();
-  }, [activeTeamId]), { coalesceMs: 300 });
+  }, [activeTeamId, overlay]), { coalesceMs: 300 });
 
   // Leaving team mode, or switching to another team, clears the active set
   // (the teammate rows stay in the never-prune cache; the scope filter is what
@@ -134,8 +166,9 @@ export function useSyncTeamInboxSessions() {
     }, signal);
     if (signal.aborted) return;
     if (!applyTeamListPayload(fresh, (activeTeamId as string | undefined) ?? null)) return;
+    list.took(activeTeamId, fresh);
     lastSyncRef.current = Date.now();
-  }, [convex, active, activeTeamId]), TEAM_RECOVERY_STALE_MS);
+  }, [convex, active, activeTeamId, list]), TEAM_RECOVERY_STALE_MS);
 
   useRecoveryPoll(lastLivenessRef, useCallback(async (signal: AbortSignal) => {
     if (!active) return;
@@ -147,8 +180,9 @@ export function useSyncTeamInboxSessions() {
     if (!fresh?.liveness) return;
     // Same applier as the subscription: a recovery pass must not fork shapes.
     if (!applyTeamLivenessPayload(activeTeamId, fresh)) return;
+    overlay.took(activeTeamId, fresh);
     lastLivenessRef.current = Date.now();
-  }, [convex, active, activeTeamId]), TEAM_RECOVERY_STALE_MS);
+  }, [convex, active, activeTeamId, overlay]), TEAM_RECOVERY_STALE_MS);
 
   return teamSessions;
 }

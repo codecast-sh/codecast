@@ -6653,6 +6653,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, AccountSignInSl
   // with a receipt time from the monotonic clock (payload age never trusts a
   // server timestamp or the device wall clock).
   applyInboxLivenessPayload: (scopeKey: string, payload: any) => void;
+  /** An unchanged overlay's new epoch: its placements hold at that minute too. */
+  advanceInboxProjection: (scopeKey: string, epoch: number) => void;
   // The host's projection slots, arriving over cross-window replication. The
   // receipt clock is re-stamped here: performance.now() is per window, so the
   // host's value means nothing to a follower.
@@ -10550,6 +10552,12 @@ const inboxStoreConfig = (set: any, get: any) => ({
         unstamped,
       };
     }
+  }),
+  advanceInboxProjection: sync(function (this: Draft, scopeKey: string, epoch: number) {
+    const slot = this.sessionsProjection[scopeKey];
+    if (!slot || slot.epoch === epoch) return;
+    slot.epoch = epoch;
+    slot.receivedAtMono = monotonicNow();
   }),
   applyReplicatedProjection: sync(function (this: Draft, slots: Record<string, SessionsProjectionSlot>) {
     if (!slots || typeof slots !== "object") return;
