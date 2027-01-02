@@ -34,7 +34,8 @@ export function SharedBlockerCard({
     | null
     | undefined;
   const machineName = machine ? deviceDisplayName(machine as any) : null;
-  const canAct = machine?.is_mine !== false;
+  // Wait for permission before either hook sends a setup command.
+  const canAct = machine?.is_mine === true;
   // The same check the panel below runs (one per machine and tool, shared):
   // once the setup is done the headline stops saying it is missing.
   const ready = !!useAgentToolSetup({ conversationId: first._id }, group.tool, canAct).status?.ready;

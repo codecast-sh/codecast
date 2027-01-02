@@ -35,7 +35,8 @@ export function AgentToolSetupCard({ tool, conversationId }: { tool: AgentSetupT
       tool={tool}
       target={{ conversationId }}
       machineName={machine ? deviceDisplayName(machine as any) : null}
-      canAct={machine?.is_mine !== false}
+      // A loading or failed lookup grants no permission to probe the runner.
+      canAct={machine?.is_mine === true}
       className="mt-1 ml-1"
       afterReady={(sawMissing) =>
         sawMissing && !continued && (
