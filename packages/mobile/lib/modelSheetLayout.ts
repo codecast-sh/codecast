@@ -22,6 +22,20 @@ export function profilesMaxHeight(cap: number): number {
   return Math.floor(cap / 3);
 }
 
+/**
+ * The height of a profile list longer than its share. An edge between two rows cuts no name, so nothing says the list
+ * goes on: the list ends in the middle of a row, or at its own end, whichever is nearest its share. `rows` are its rows
+ * top to bottom, `undefined` for one not measured yet; until all are, it takes the share.
+ */
+export function profilesHeight(share: number, rows: Array<RowBox | undefined>): number {
+  const boxes = rows.filter((r) => r !== undefined);
+  const last = boxes.at(-1);
+  if (!last || boxes.length < rows.length) return share;
+  const end = last.y + last.height;
+  if (end <= share) return share;
+  return [...boxes.map((r) => r.y + r.height / 2), end].reduce((best, y) => Math.abs(y - share) < Math.abs(best - share) ? y : best);
+}
+
 /** The side of each control (Apple asks for 44 points); the controls sit side by side with no hit slop, so no two overlap. */
 export const MODEL_CONTROL_SIZE = 44;
 
@@ -55,3 +69,19 @@ export function keepPlaceAnchor(keys: string[], rows: ReadonlyMap<string, RowBox
   const key = drawn.find((k) => rows.get(k)!.y >= offset) ?? drawn.at(-1);
   return key === undefined ? null : { key, above: rows.get(key)!.y - offset };
 }
+
+/** Whether rows lie under the list's lower edge (a point of slack, so the end counts as the end). */
+export function hasMoreBelow(offset: number, content: number, viewport: number): boolean {
+  return viewport > 0 && offset + viewport < content - 1;
+}
+
+/** The depth of the fade over the list's lower edge: most of a row, so a row's name is cut by it and says the list goes on. */
+export const LIST_FADE_HEIGHT = 36;
+
+/**
+ * How far a model's name and hint grow with the phone's text size (the sheet's
+ * other text holds to CHROME_FONT_CAP). Free, a row at the largest accessibility
+ * size is 180 to 290 points tall and one model fills the list; at this cap three
+ * fit on the smallest phone and the names still grow by more than half.
+ */
+export const MODEL_FONT_CAP = 1.6;

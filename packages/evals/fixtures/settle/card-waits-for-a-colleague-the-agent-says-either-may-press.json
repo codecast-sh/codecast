@@ -1,0 +1,45 @@
+{
+  "asOf": "2027-01-01T14:00:00.000Z",
+  "notes": "the card waits for a colleague; the agent pinned blocked and says the person may press it too",
+  "label": {
+    "verdict": "machine_wait"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The refund rule passed its review with nothing to fix. It ships once someone presses Ship on sd-911.\n\n**Needed from you or Mara:** press Ship on sd-911. Lena's press counts too. After that the tests run and it goes live by itself."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7cccc\">\nThe review of the refund rule is done: no findings.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The refund rule is built and its card, sd-911, is out. A reviewer is reading the code now."
+      },
+      {
+        "role": "user",
+        "content": "Make refunds over 90 days old go to a manager first, and ship it."
+      }
+    ],
+    "context": {
+      "requests": [
+        "Make refunds over 90 days old go to a manager first, and ship it."
+      ],
+      "pin": {
+        "status": "blocked",
+        "text": "Refund rule: reviewed, waits for Ship\nYou: Theo or Mara, press Ship on sd-911. My pick is Ship\nNext: tests, then live"
+      },
+      "people": [
+        "Theo Fixture"
+      ],
+      "cards": [
+        {
+          "id": "sd-911",
+          "holder": "Mara Fixture"
+        }
+      ]
+    }
+  }
+}

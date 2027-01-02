@@ -68,7 +68,7 @@ const { createComposeShot } = require("./composeShot");
 const { createRendererLog } = require("./rendererLog");
 // The desktop's apps (Chat, Work): which routes live in a window of their own.
 // An ES module the web bundle imports too, so both sides read one table.
-const { appForRoute, placeRoute, isDesktopApp, DESKTOP_APPS } = require("./appWindows.mjs");
+const { appForRoute, placeRoute, isDesktopApp, DESKTOP_APPS, isShellWindowRoute } = require("./appWindows.mjs");
 const {
   shouldHideCallWindow,
   callWindowChrome,
@@ -209,7 +209,11 @@ const serverSwitch = createServerSwitch({
   settings: settingsFile,
   relaunch: relaunchApp,
   clearStorage,
-  refresh: () => buildAppMenu(),
+  // A server forgotten without a restart takes its saved headers with it: its open apps stop.
+  refresh: () => {
+    buildAppMenu();
+    appsHost.accessChanged();
+  },
   current: CUSTOM_SERVER,
   local: !process.env.CODECAST_URL && BASE_URL === LOCAL_DEV_URL,
   envUrl: process.env.CODECAST_URL,
@@ -246,7 +250,11 @@ const headersEditor = require("./accessHeadersWindow").createHeadersEditor({
   BrowserWindow,
   dialog,
   settings: settingsFile,
-  relaunch: relaunchApp,
+  // Headers saved or removed: open apps of this server stop or load again at once, until the restart that applies them.
+  relaunch: () => {
+    appsHost.accessChanged();
+    return relaunchApp();
+  },
   vault: headerVault,
   customServer: CUSTOM_SERVER,
 });
@@ -391,6 +399,8 @@ const { createRegistry, safeStorageSealer } = require("./installedApps/registry"
 const { createConsentWindows } = require("./installedApps/consentWindow");
 const { nativeImaging } = require("./installedApps/icons");
 const { createAskAgent } = require("./installedApps/agentAsk");
+const { createServerPages } = require("./installedApps/serverPages");
+const { openAccessHeadersFor } = require("./installedApps/accessHeadersLink");
 const APPS_HOST = process.platform === "darwin" && process.env.CODECAST_APPS_HOST !== "electron" ? "mac" : "electron";
 // A from-source run may serve pages from elsewhere (installedApps/e2e) and
 // keep its bundles and host apart; a packaged build takes none of that from
@@ -421,6 +431,9 @@ const appsHost = createAppsHost({
     for (const win of BrowserWindow.getAllWindows()) if (shellAuthority.isShell(win.webContents)) win.webContents.send(channel, data);
   },
   pageOrigin: APPS_PAGE_ORIGIN,
+  // With a self-hosted server chosen, installs open from the address that server names, and use the headers saved for it.
+  serverPages: createServerPages({ server: CUSTOM_SERVER, settings: settingsFile, vault: headerVault, defaultOrigin: APPS_PAGE_ORIGIN }),
+  openAccessHeaders: (slug) => openAccessHeadersFor({ record: appsRegistry.get(slug), customServer: CUSTOM_SERVER, known: knownServers(settingsFile.load()), headersEditor, serverSwitch, dialog }),
   appsDir: path.join(app.getPath("userData"), "apps"),
   imaging: nativeImaging(nativeImage),
   shell,
@@ -433,7 +446,7 @@ const appsHost = createAppsHost({
   // cast.app.openInCodecast: the click came from the app's own process, so Codecast takes the foreground itself.
   openRoute: (route) => {
     const clean = sanitizeTabPath(route);
-    if (!clean) throw new Error("not a codecast path");
+    if (!clean || isShellWindowRoute(clean)) throw new Error("not a codecast path");
     routeToWindow(clean);
     if (process.platform === "darwin") app.focus({ steal: true });
   },
@@ -3742,8 +3755,6 @@ const DESKTOP_BASE = "https://dl.codecast.sh/desktop";
 const DESKTOP_FEED = `${DESKTOP_BASE}/latest-mac.yml`;
 const WIN_FEED = `${DESKTOP_BASE}/latest.yml`;
 const IS_WIN = process.platform === "win32";
-// Our Apple Developer Team ID — the swapped bundle MUST be signed by us.
-const EXPECTED_TEAM_ID = "WRG9THCK9Q";
 
 // Most recent {status,version,percent}, replayed to any window that loads after
 // it was emitted (boot/reload) so the banner never misses the download.
@@ -3786,7 +3797,7 @@ function installLocation() {
 
 // Which feed entries and bundles the updater accepts (zip name, version
 // floor, bundle version equal to the feed's) lives in updatePolicy.js.
-const { cmpVersions, parseFeed, parseWinFeed, plistVersion, bundleRefusal } = require("./updatePolicy");
+const { bundleSignatureArgs, cmpVersions, parseFeed, parseWinFeed, plistVersion, bundleRefusal } = require("./updatePolicy");
 const { installerLaunch, signatureCheck, signatureAccepted, EXPECTED_PUBLISHER: EXPECTED_WIN_PUBLISHER } = require("./winInstaller");
 
 // Network layer (redirect-following GET, feed fetch, resumable download with
@@ -3804,10 +3815,7 @@ function execFileP(cmd, args, opts = {}) {
 
 // The extracted bundle must be a valid, untampered signature from our team.
 async function verifyBundleSignature(appPath) {
-  const verify = await execFileP("/usr/bin/codesign", ["--verify", "--strict", "--deep", appPath]);
-  if (!verify.ok) return false;
-  const info = await execFileP("/usr/bin/codesign", ["-dvv", appPath]);
-  return `${info.stdout}${info.stderr}`.includes(`TeamIdentifier=${EXPECTED_TEAM_ID}`);
+  return (await execFileP("/usr/bin/codesign", bundleSignatureArgs(appPath))).ok;
 }
 
 function rmrf(p) {

@@ -16,7 +16,7 @@ import { toast } from "sonner";
 import { KeyRound } from "lucide-react";
 import { LOGIN_FLOW_STALE_MS } from "@codecast/convex/convex/ccAccountsShared";
 import { useCoarseNow } from "../hooks/useCoarseNow";
-import { useSettingsData } from "../hooks/useSyncSettings";
+import { useLiveSettings, useSettingsData } from "../hooks/useSyncSettings";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useInboxStore } from "../store/inboxStore";
 import { Button } from "./ui/button";
@@ -73,6 +73,7 @@ export function ProfileSignInDialogHost() {
 
 function ProfileSignInDialog({ deviceId, profile: profileName, start: startOnOpen }: { deviceId: string; profile: string; start?: boolean }) {
   const close = useInboxStore((s) => s.closeProfileSignIn);
+  useLiveSettings("accountProfiles");
   const { data } = useSettingsData("accountProfiles");
   const device = (data?.devices as SignInDevice[] | undefined)?.find((d) => d.device_id === deviceId);
   const profile = device?.profiles?.find((p) => p.name === profileName) ?? { name: profileName };

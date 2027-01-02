@@ -11,7 +11,7 @@ import type { JobResult } from "./local";
 
 /** More failing files than this is the change, not the load: they all stay red, and nothing runs again. */
 export const MAX_RERUNS = 5;
-const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
+export const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
 /** Jobs whose failures no test run cures: a lint or type error in a test file is still there when the file passes. */
 const NOT_TESTS = new Set(["lint", "typecheck", "ci-station"]);
 /**

@@ -36,8 +36,7 @@ test("a list of every workspace carries each row's owner's face; timing answers 
   expect(await as.query(pri.timing, { workspace: `user:${ada}` })).toEqual({ behind_by_ms: null, next_pass_at: nextDailyPass(Date.now()) });
   // A workspace the viewer does not hold times nothing.
   expect(await as.query(pri.timing, { workspace: "team:nobody" })).toEqual({ behind_by_ms: null, next_pass_at: null });
-  // In the priority-sessions rollout no pass runs for her, so nothing says it is behind or when it runs next.
+  // The priority_sessions experiment takes nobody's pass away.
   await t.run((ctx) => ctx.db.patch(ada, { experiments: ["priority_sessions"] } as any));
-  expect(await as.query(pri.timing, { workspace: ws })).toEqual({ behind_by_ms: null, next_pass_at: null });
-  expect((await as.query(pri.list, { workspace: ws })).behind_by_ms).toBeNull();
+  expect(Math.floor((await as.query(pri.timing, { workspace: ws })).behind_by_ms / HOUR)).toBe(8);
 });

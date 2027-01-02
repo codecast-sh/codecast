@@ -321,7 +321,7 @@ export const DECISIONS_PART: AcmePart = {
     // The Decisions page's Team view: the same open questions, stamped with the workspace they were read from.
     "sessionDecisions:getWithDoc": (a) => detailOf(String(a?.decision_id ?? "")),
     "sessionDecisions:getWithDocMany": (a) => ((a?.decision_ids ?? []) as string[]).map(detailOf).filter(Boolean),
-    "decisionTeamList:listForTeam": () => DECISIONS(Date.now()).map((d) => ({ ...d, team_workspace: WORKSPACE })),
+    "decisionTeamList:listForTeam": () => ({ rows: DECISIONS(Date.now()).map((d) => ({ ...d, team_workspace: WORKSPACE })), capped: false }),
   },
   seed: (s, now) => {
     installScenes(s);

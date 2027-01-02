@@ -3,7 +3,8 @@
 // shared strings and date formats). No dependency: an .xlsx is a zip of XML,
 // read here with the browser's DecompressionStream.
 import { detectSeparator, parseDelimited, parseRectA1, serialToDate, shiftFormulaBy, type CellStyle, type CondRule, type DelimitedCap, type ImportTable, type PaletteColor, type Rect } from "@codecast/shared/artifacts/sheets";
-import { PALETTE_HEX } from "./paletteHex";
+import { snapColor } from "./paletteHex";
+import { unescape, unescapeUpTo } from "../filePreview/unescape";
 import { SheetFileError, unzip, type ZipLimits } from "./xlsxZip";
 
 export { SheetFileError, type ZipLimits };
@@ -55,37 +56,7 @@ const IMPORT_ZIP_LIMITS: ZipLimits = { entries: 10_000, entryBytes: 256 * 1024 *
 
 // ── Workbook XML ────────────────────────────────────────────────────────────
 
-export const unescape = (s: string) =>
-  s.replace(/&(lt|gt|amp|quot|apos|#\d+|#x[0-9a-f]+);/gi, (_m, e: string) => {
-    if (e === "lt") return "<";
-    if (e === "gt") return ">";
-    if (e === "amp") return "&";
-    if (e === "quot") return '"';
-    if (e === "apos") return "'";
-    const code = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-    // A number past the last code point is not a character, and String.fromCodePoint would throw on it.
-    return Number.isInteger(code) && code <= 0x10ffff ? String.fromCodePoint(code) : "\uFFFD";
-  });
-/**
- * The first `max` characters of a text a file wrote, unescaped. A file can spend 240 KB on 47 MB of `&lt;`, so the
- * raw text is cut before it is unescaped: ten raw characters a kept one cover every entity but one written with
- * leading zeros. A cut inside an entity drops the half entity, so no `&#x4` is left in what is kept.
- */
-export function unescapeUpTo(raw: string, max: number): string {
-  if (max <= 0) return "";
-  const room = max * 10;
-  let s = raw;
-  if (s.length > room) {
-    s = s.slice(0, room);
-    const at = s.lastIndexOf("&");
-    if (at >= 0 && /^&#?[0-9a-z]*$/i.test(s.slice(at))) s = s.slice(0, at);
-  }
-  const out = unescape(s);
-  if (out.length <= max) return out;
-  // Whole characters only: a cut between the halves of a surrogate pair would leave half a character.
-  const last = out.charCodeAt(max - 1);
-  return out.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
-}
+export { snapColor, unescape, unescapeUpTo };
 /** Characters of text an import may still keep, across the workbook. The editor's import never cuts a cell, so past this it refuses the file. */
 export type TextRoom = { left: number };
 const spend = (kept: string, room: TextRoom) => {
@@ -256,22 +227,6 @@ export type CellKind = "date" | "time" | "datetime" | "percent" | "currency";
  * text to keep, because Excel prints it in the reader's regional format.
  */
 export type Styles = Map<number, CellKind> & { symbols?: Map<number, string>; looks?: Map<number, CellStyle>; dateCodes?: Map<number, string>; systemDates?: Set<number> };
-
-/** The palette color nearest an Excel ARGB, among fills or text colors; none for the defaults (white fill, black text). */
-export function snapColor(argb: string | undefined, as: "fill" | "text"): PaletteColor | undefined {
-  if (!argb || argb.length < 6) return undefined;
-  const rgb = (h: string) => [0, 2, 4].map((i) => parseInt(h.slice(-6).slice(i, i + 2), 16));
-  const [r, g, b] = rgb(argb);
-  if (as === "fill" ? r + g + b > 750 : r + g + b < 120) return undefined;
-  let best: PaletteColor | undefined;
-  let bestD = Infinity;
-  for (const [name, hex] of Object.entries(PALETTE_HEX)) {
-    const [pr, pg, pb] = rgb(hex[as]);
-    const d = (r - pr) ** 2 + (g - pg) ** 2 + (b - pb) ** 2;
-    if (d < bestD) [best, bestD] = [name as PaletteColor, d];
-  }
-  return best;
-}
 
 /** How each cell style looks: bold, italic, underline, colors snapped to the sheet's palette, alignment and wrap. */
 function styleLooks(stylesXml: string, xfs: string[]): Map<number, CellStyle> {

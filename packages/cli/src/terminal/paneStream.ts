@@ -28,6 +28,7 @@
 // as the program wrote it, with colors stripped and wrapped rows rejoined, so
 // a value wider than the pane is caught too.
 
+import { vaultSettled } from "../knownValueRedaction.js";
 import { redactSecrets } from "../redact.js";
 import { tmuxRun } from "../tmux.js";
 import { hasSessionServer, sessionServerSockets, targetSession, withTmuxSession } from "../tmuxRoute.js";
@@ -277,7 +278,7 @@ export function clipboardWatch(deps: PaneClipboardDeps, now: () => number, log?:
       until = now() + PANE_CLIPBOARD_WINDOW_MS;
     },
     tick() {
-      if (now() >= until || now() - lastCheck < PANE_CLIPBOARD_POLL_MS) return;
+      if (!vaultSettled() || now() >= until || now() - lastCheck < PANE_CLIPBOARD_POLL_MS) return;
       lastCheck = now();
       const names = list();
       known = names;
@@ -412,8 +413,10 @@ function cellWidth(text: string): number {
  * is rewritten as its redacted text, wrapped back into the same rows without
  * colors; every other row keeps its colors and still goes through
  * redactSecrets, which also covers a value inside an escape (a link's URL).
+ * Until the first Vault poll after a start no screen goes out; keystrokes still come in.
  */
 export function redactFrame(frame: string, cols: number): string {
+  if (!vaultSettled()) return "This screen shows once this machine has loaded the Vault list.";
   const rows = frame.split("\n");
   const plain = rows.map((r) => r.replace(ESCAPE_RE, ""));
   const lines: Array<{ start: number; end: number; text: string }> = [];

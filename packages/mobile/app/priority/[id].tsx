@@ -7,7 +7,7 @@
 // whole under the title, condition by condition (the list's goal line holds
 // one line of it). On its owner's screen of a priority its
 // own session runs, Go to orchestrator session under the goal opens that session's
-// screen. The header's line, beside "‹ Priorities",
+// screen; with none started, Start orchestrator opens the new session sheet. The header's line, beside "‹ Priorities",
 // carries the owner's New session and the priority's ⋯ (Rename, the verbs for
 // where it stands, New session, Copy pri-N, Copy link, Share…); a sleeping one
 // says when it wakes under its title, an evaluating one when its session next
@@ -22,9 +22,8 @@ import { useLocalSearchParams } from 'expo-router';
 import Feather from '@expo/vector-icons/Feather';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, Spacing, themedStyles, useTheme } from '@/constants/Theme';
-import { api as _api } from '@codecast/convex/convex/_generated/api';
-import { effectivePriorityOrder, progressReset, type PriorityHistory, type PriorityRow } from '@codecast/shared/contracts/priorities';
-import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
+import { effectivePriorityOrder, progressReset, type PriorityRow } from '@codecast/shared/contracts/priorities';
+import { usePriorityHistory } from '@codecast/web/hooks/usePriorityHistory';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useWorkspaceCollection } from '@codecast/web/hooks/useWorkspaceCollection';
 import { usePriorityModel } from '@codecast/web/hooks/usePriorityModels';
@@ -37,9 +36,8 @@ import type { PriorityView } from '@codecast/web/lib/priorityDetail';
 import { ObjectHeader, ObjectMissing, SectionLabel, objectStyles } from '@/components/objects/ObjectParts';
 import { DayStrip, PendingMark, newSession, priorityMenuSheet, writes, type OwnOf } from '@/components/priorities/PriorityParts';
 import { ItemList } from '@/components/priorities/Items';
-import { DiscussButton, GoalSection, OpenSessionButton } from '@/components/priorities/PriorityGoalLine';
+import { DiscussButton, GoalSection, OpenSessionButton, StartOrchestratorButton } from '@/components/priorities/PriorityGoalLine';
 
-const api = _api as any;
 
 const shortDate = (at: number) => new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 
@@ -78,13 +76,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
   const shipped = usePriorityShips(row.short_id);
   const days = useMemo(() => lastDays(LIST_DAYS, now), [now]);
   const todayIndex = days.indexOf(localDayKey(now));
-  // Typing per day is computed on read (no table to mirror): an enrichment beside the row. The same call as the
-  // Priorities screen (every workspace), so opened from it this shares that subscription rather than adding one.
-  const history = useQueryNoThrow(
-    api.priorities.history,
-    { days: LIST_DAYS, tz_offset_minutes: new Date().getTimezoneOffset() },
-    { remember: true },
-  ).data as PriorityHistory | undefined;
+  const history = usePriorityHistory();
   // Needs you exactly when the phone's own inbox files a session under Needs You.
   const model = usePriorityModel(row, history, days, 'phone');
   // The owner's active priorities in this workspace, from the list the store holds: where a move, a merge or a session can go.
@@ -113,15 +105,15 @@ function PriorityBody({ row }: { row: PriorityView }) {
           </RNView>
         )}
 
-        {row.session_run ? <GoalSection goal={row.done_when} evaluating={row.status === 'evaluating'} progress={row.progress} reset={progressReset(row.progress_history ?? [])} /> : null}
+        {row.session_run || row.session_id || row.done_when?.trim() ? <GoalSection goal={row.done_when} evaluating={row.status === 'evaluating'} progress={row.progress} reset={progressReset(row.progress_history ?? [])} /> : null}
 
         {model.session ? (
           <RNView style={styles.openSession}>
             <OpenSessionButton session={model.session} />
             {/* The owner's alone, as on web: talk the goal over with the session that runs the priority. */}
-            {row.mine && row.session_run ? <DiscussButton session={model.session} goal={!!row.done_when?.trim()} /> : null}
+            {row.mine ? <DiscussButton session={model.session} goal={!!row.done_when?.trim()} /> : null}
           </RNView>
-        ) : null}
+        ) : <RNView style={styles.openSession}><StartOrchestratorButton row={row} /></RNView>}
 
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={Math.max(1, ...model.counts)} page />
 

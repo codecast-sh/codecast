@@ -448,7 +448,7 @@ describe("moments", () => {
     expect(req.messages[0].content).toContain('<expectations project="Agent Quality" version="3">');
     expect(req.messages[0].content).toContain("ex-aq-1: Reply to a broker within one business day.");
     expect(req.messages[0].content).not.toContain("Never promise a call time");
-    expect(req.messages[0].content).toContain("[2026-");
+    expect(req.messages[0].content).toMatch(/\[20\d\d-/);
 
     const signals = await t.run((ctx) => ctx.db.query("signals").collect());
     expect(signals).toHaveLength(1);

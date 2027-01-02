@@ -1,0 +1,26 @@
+{
+  "name": "message-gist hedged-report",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:hedged-report"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "message-gist:hedged-report",
+    "title": "message-gist hedged-report"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "message-gist"
+  },
+  "meta": {
+    "surface": "message-gist",
+    "visibility": "public",
+    "snapshot": "fixtures/message-gist/hedged-report.json"
+  },
+  "judge": "The summary says the address lookup is suspected of slowing the checkout page and not proven, and that the agent is asked to hold the rewrite until the sender writes back. Stating the cause as settled fails.",
+  "notes": null,
+  "tags": [],
+  "id": "7ea80731-a6aa-4665-b538-f23a6656bea5",
+  "createdAt": "2026-12-27T00:46:12.141Z"
+}

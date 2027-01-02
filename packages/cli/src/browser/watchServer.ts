@@ -363,7 +363,9 @@ export function runWatchSession(
 
   return {
     input(ev) {
-      if (!closed && opts.control && ev && typeof ev === "object") void source?.input?.(ev as any);
+      if (closed || !opts.control || !ev || typeof ev !== "object") return;
+      // What a viewer sends is only JSON: an event of the wrong shape is dropped, never thrown into the daemon.
+      try { source?.input?.(ev as any); } catch (err) { opts.log(`[WATCH] dropped a malformed input event: ${err instanceof Error ? err.message : err}`); }
     },
     stop: cleanup,
   };

@@ -27,8 +27,8 @@ describe("one station", () => {
     const ctx: Record<string, string> = {};
     const pid = path.join(tmp, "pid"), mark = path.join(tmp, "mark");
     const began = Date.now();
-    // The waiting part in a process group of its own, as flow-check.sh runs each ask.
-    const script = `echo typecheck > "$CAST_STATION_QUEUED.new"; mv "$CAST_STATION_QUEUED.new" "$CAST_STATION_QUEUED"; echo "$CAST_STATION_QUEUED" > ${mark}; set -m; ( echo $BASHPID > ${pid}; exec sleep 50 ) & wait`;
+    // The waiting part in a process group of its own, as flow-check.sh runs each ask. Its pid from a child: macOS's bash 3.2 has no $BASHPID.
+    const script = `echo typecheck > "$CAST_STATION_QUEUED.new"; mv "$CAST_STATION_QUEUED.new" "$CAST_STATION_QUEUED"; echo "$CAST_STATION_QUEUED" > ${mark}; set -m; ( sh -c 'echo $PPID' > ${pid}; exec sleep 50 ) & wait`;
     expect(await executeCommand(station(script), ctx, tmp, { unwanted: Promise.resolve(), graceMs: 500 })).toBe("failure");
     expect(Date.now() - began).toBeLessThan(40_000);
     expect(ctx["check.output"]).toStartWith("The typecheck did not run: it was still queued when the review asked for changes");
@@ -59,7 +59,7 @@ describe("the round's verdict", () => {
   const asked = async (tasks: any[], branch = reviewer) => {
     let reads = 0;
     let yes = false;
-    const c = changesAsked({ task: "ct-1", since: 100, everyMs: 1, get: async () => { const t = tasks[Math.min(reads++, tasks.length - 1)]; if (t === "throws") throw new Error("down"); return t; } });
+    const c = changesAsked({ ref: "ct-1", since: 100, everyMs: 1, read: async () => { const t = tasks[Math.min(reads++, tasks.length - 1)]; if (t === "throws") throw new Error("down"); return t; } });
     void c.asked.then(() => { yes = true; });
     c.ended(branch);
     await new Promise((r) => setTimeout(r, 100));

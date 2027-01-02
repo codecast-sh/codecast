@@ -5,6 +5,7 @@
 // it. `mine` adds the viewer's own queue from every workspace, and what they
 // parked out of it (until a time or a thing finishing), which is what Mine and Parked read.
 import { useMemo } from "react";
+import { untilSig } from "@codecast/shared/contracts/decisionUntil";
 import type { SessionDecisionItem } from "../store/inboxStore";
 import { useCollectionRows } from "./useCollectionRows";
 import { useActiveWorkspaceKey } from "./useWorkspaceCollection";
@@ -18,7 +19,7 @@ export const decisionRowSig = (d: SessionDecisionItem): string => [
   d.status, d.question, d.short_id, d.blocking ? 1 : 0, d.holder_key, d.passed_to ? `${d.passed_to.kind}:${d.passed_to.id}` : "",
   (d.asked_user_ids ?? []).join(","), d.escalated ? `${d.escalated.at}` : "", d.area_project_id, d.source_flow, d.problem_severity, d.problem_findings, d.problem_reach,
   d.card ? 1 : 0, d.gate_node_id, d.category, d.created_at, d.resolved_at, `${d.in_queue}`, d.stack_id, d.snoozed_until ?? 0, d.parked_on?.ref ?? "", d.park_note ?? "", d.team_workspace, d.line_workspace,
-  d.options.map((o) => o.label).join("\u0001"), d.session_title, d.kind,
+  d.options.map((o) => o.label).join("\u0001"), d.session_title, d.kind, untilSig(d.until),
 ].join("\u0002");
 
 export const inWorkspaceList = (d: SessionDecisionItem, key: string | null) => !!key && (d.team_workspace === key || d.line_workspace === key);

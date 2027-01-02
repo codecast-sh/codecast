@@ -9,7 +9,7 @@ import { applyTaskUpdate } from "./agentTasks";
 import { insertTask } from "./lib/triggerInsert";
 import { collectOrgSessions, requireWorkspaceCaller } from "./org";
 import { looseSessionsOf } from "./lib/orgSessionFiling";
-import { HEAD_INBOX_EVERY_MS, HEAD_INBOX_PROMPT, HEAD_INBOX_TITLE, headInboxPrecheck, isLiveTrigger } from "./lib/orgRoutine";
+import { HEAD_INBOX_EVERY_MS, HEAD_INBOX_PROMPT, HEAD_INBOX_TITLE, headInboxPrecheck, seatTasksOf, isLiveTrigger } from "./lib/orgRoutine";
 import { isHeadOfPeopleRole } from "./lib/orgAccess";
 
 type Ctx = { db: any; scheduler?: any };
@@ -17,7 +17,7 @@ type Ctx = { db: any; scheduler?: any };
 /** The role's inbox look in whatever status, a live one first, found by title
  *  and this role's id like its agenda (orgAgenda.findRoleAgenda). */
 export async function findInboxLook(ctx: Ctx, role: { _id: any }, standing: { _id: any }): Promise<any | null> {
-  const rows: any[] = await ctx.db.query("agent_tasks").withIndex("by_originating_conversation", (q: any) => q.eq("originating_conversation_id", standing._id)).collect();
+  const rows = await seatTasksOf(ctx, standing._id, role._id);
   const mine = rows.filter((t) => t.title === HEAD_INBOX_TITLE && (isLiveTrigger(t) || String(t.role_id ?? "") === String(role._id)));
   return mine.find((t) => t.status === "scheduled" || t.status === "running") ?? mine.find((t) => t.status === "paused") ?? mine[0] ?? null;
 }
@@ -62,11 +62,11 @@ export function newSinceLook<T extends { started_at: number | null; last_active_
 }
 
 export const loose = query({
-  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")) },
+  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), agent_read: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const userId = await requireWorkspaceCaller(ctx, args.api_token, args.team_id);
     if (!userId) return null;
-    const scan = await collectOrgSessions(ctx as any, userId, args.team_id, Date.now());
+    const scan = await collectOrgSessions(ctx as any, userId, args.team_id, Date.now(), args.agent_read);
     const found = await looseSessionsOf(ctx, scan, userId);
     const last = await lastLookAt(ctx, scan);
     return { ...found, last_look_at: last, new: newSinceLook(found.rows, last).map((r) => r.short_id) };

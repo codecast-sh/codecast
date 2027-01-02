@@ -19,6 +19,8 @@ const found: Record<string, [string, Make]> = {
   "a fork": ["fork", insert("conversations", (w, c) => ({ forked_from: c, user_id: w.me, session_id: "fork" }))],
   "a restored copy": ["fork", insert("conversations", (w, c) => ({ restored_from_conversation_id: String(c), user_id: w.me, session_id: "restored" }))],
   "a commit": ["commit", insert("commits", (_w, c) => ({ conversation_id: c }))],
+  "a part of a code change": ["commit", insert("code_change_writers", (_w, c) => ({ conversation_id: c }))],
+  "a code change it ships": ["workflow", insert("code_changes", (_w, c) => ({ writer_conversation_id: c }))],
   "a task link": ["task", insert("entity_conversations", (w, c) => ({ conversation_id: c, entity_type: "task", user_id: w.me }))],
   "a plan link": ["plan", insert("entity_conversations", (w, c) => ({ conversation_id: c, entity_type: "plan", user_id: w.me }))],
   "a finished schedule it made": ["task", insert("agent_tasks", (w, c) => ({ originating_conversation_id: c, user_id: w.me, status: "completed" }))],
@@ -80,10 +82,10 @@ describe("what the write paths do at once", () => {
   test("a commit added to the session, or linked to it", async () => {
     const w = await setup();
     const added = await temporary(w, 60_000);
-    await w.as(w.me).mutation(api.commits.addCommit, { conversation_id: added, sha: "a1", message: "m", author_name: "n", author_email: "e", timestamp: 1, files_changed: 1, insertions: 1, deletions: 0 } as any);
+    await w.as(w.me).mutation(api.commits.addCommit, { conversation_id: added, sha: "a1".repeat(20), message: "m", author_name: "n", author_email: "e", timestamp: 1, files_changed: 1, insertions: 1, deletions: 0 } as any);
     await permanentAs(w, added, "commit");
     const linked = await temporary(w, 60_000);
-    await w.t.run((ctx: any) => row(ctx, "commits", { sha: "b2" }));
+    await w.t.run((ctx: any) => row(ctx, "commits", { sha: "b2", team_id: w.team }));
     await w.as(w.me).mutation(api.commits.linkCommitToSession, { commit_sha: "b2", conversation_id: linked });
     await permanentAs(w, linked, "commit");
   });
@@ -176,6 +178,6 @@ describe("what the write paths do at once", () => {
 describe("the list of traces", () => {
   test("every trace the sweep is meant to find by index has a test above, and the rest say where they are caught", () => {
     const indexed = Object.entries(TEMPORARY_TRACES).filter(([, t]) => t.index).map(([table]) => table);
-    expect(indexed.sort()).toEqual(["agent_tasks", "chat_messages", "collab_grants", "commits", "conversation_read_grants", "conversations", "docs", "entity_conversations", "artifacts", "event_groups", "session_decisions", "pending_messages", "plans", "projects", "pull_request_sessions", "pull_requests", "session_guests", "session_owners", "session_team_owners", "task_shepherds", "tasks", "workflow_runs"].sort());
+    expect(indexed.sort()).toEqual(["agent_tasks", "chat_messages", "code_change_writers", "code_changes", "collab_grants", "commits", "conversation_read_grants", "conversations", "docs", "entity_conversations", "artifacts", "event_groups", "session_decisions", "pending_messages", "plans", "projects", "pull_request_sessions", "pull_requests", "session_guests", "session_owners", "session_team_owners", "task_shepherds", "tasks", "workflow_runs"].sort());
   });
 });

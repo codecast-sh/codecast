@@ -2,7 +2,7 @@
 // (no pushRouter import), so the push flush can re-check a staged card push
 // without closing a cycle through lib/decisionPush.ts.
 import { parkedNow, type ParkFields } from "@codecast/shared/contracts/decisionPark";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
 import { decisionPushOn } from "@codecast/shared/contracts";
 
@@ -11,6 +11,16 @@ type Ctx = { db: any };
 export const DECISION_PUSH_TYPE = "decision_waiting";
 
 type Card = { _id: any; question: string; short_id?: string; status: string; blocking: boolean; silent?: boolean; trial?: boolean };
+
+/** A person's own pending cards from before asked_user_ids existed: they have no
+ *  queue row, so the owner index is the only way to them. The index names the
+ *  absent field, since a card is about 17 KB and a runner can hold a hundred
+ *  newer ones, which their queue rows already carry. */
+export function ownPendingBeforeAsked(ctx: Ctx, userId: Id<"users">): Promise<Doc<"session_decisions">[]> {
+  return ctx.db.query("session_decisions")
+    .withIndex("by_user_status_asked", (q: any) => q.eq("user_id", userId).eq("status", "pending").eq("asked_user_ids", undefined))
+    .collect();
+}
 
 /** Whether a person parked their queue row (snoozed to a time, or on a thing) and it has not come back yet. */
 export { parkedNow };

@@ -1,8 +1,10 @@
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../convex/convex/_generated/api.js";
 import { cleanNotificationBody } from "../lib/notificationText";
+import { sharedMoments } from "../lib/changes/sharedMoments";
 import { sharePath, type ShareKind } from "@codecast/shared/entities";
 import { CONVEX_URL } from "./convexUrl";
+import { PUBLIC_CHANGE_TITLE } from "@codecast/shared/contracts/codeChange";
 import { GUEST_LINK_REFUSAL_TEXT, guestJoinPath, guestNoticeSentence, type GuestLinkRefusal } from "@codecast/shared/contracts";
 import { meetingTitle } from "../lib/calls/roomGuests";
 import { weekRangeLabel, type WeekCardStats } from "@codecast/shared/contracts/weeklyCard";
@@ -58,10 +60,12 @@ const SHARE_QUERIES: Record<ShareKind, (token: string) => Promise<unknown>> = {
   trigger: (t) => convex.query(api.publicShare.getSharedTrigger, { share_token: t }),
   run: (t) => convex.query(api.publicShare.getSharedRun, { share_token: t }),
   card: (t) => convex.query(api.publicShare.getSharedCard, { share_token: t }),
+  change: (t) => convex.query(api.codeChanges.getShared, { share_token: t }),
 };
 
-/** A link to single messages stops the moment its owner turns it off, so no copy of one is kept, here or in front of us. */
-export const cachesShare = (kind: ShareKind): boolean => kind !== "message";
+/** A link to single messages or to a change stops the moment its owner turns it off, so no copy of one is kept, here or
+ *  in front of us. A change also moves while it is watched, and a copy would open on a stage it has left. */
+export const cachesShare = (kind: ShareKind): boolean => kind !== "message" && kind !== "change";
 
 /** The shared object behind a token, through the cache. `null` = query failed;
  * `{ value: null }` = the token resolved to nothing. */
@@ -169,6 +173,16 @@ export function shareMeta(
         type: "article",
         image: `${baseUrl}/og/card/${token}.png`,
       };
+    }
+    case "change": {
+      // A chat keeps the card as it was pasted, so it says when the change last got somewhere, never what it is doing now.
+      const last = d.now ? sharedMoments(d).at(-1) : undefined;
+      const when = last && `${last.label} ${new Date(last.at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })}`;
+      // What it is is said once: in the title of one with no words of its own, else here.
+      const title = d.title || PUBLIC_CHANGE_TITLE;
+      const kind = title === PUBLIC_CHANGE_TITLE ? when ?? "" : when ? `Code change, ${when[0]!.toLowerCase()}${when.slice(1)}` : "Code change";
+      const description = [kind && `${kind}.`, cleanNotificationBody(d.summary || "", 150)].filter(Boolean).join(" ");
+      return { title: `Codecast: ${title}`, description, url, type: "article" };
     }
     case "run": {
       const nodes: any[] = Array.isArray(d.nodes) ? d.nodes : [];

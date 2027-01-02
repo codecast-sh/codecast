@@ -1,0 +1,26 @@
+{
+  "name": "guidance state-asks-of-both",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:state-asks-of-both"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:state-asks-of-both",
+    "title": "guidance state-asks-of-both"
+  },
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/state-asks-of-both.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "75f46a76-bef5-4d1b-a34d-0cd99b527561",
+  "createdAt": "2027-01-01T17:27:52.052Z"
+}

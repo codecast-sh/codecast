@@ -5,7 +5,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { applyMirrorBundle, mirrorVerifyAnswer, readStamp, verifyMirrorStamp, withMirrorLock } from "./apply";
 import { parseMirrorBundle } from "./bundle";
-import { buildHomeMirror, mirrorHomeToHost, resetBuildCache, runMirrorTick, type LocalMirrorStamps, type MirrorDeps } from "./push";
+import { buildHomeMirror, mirrorHomeToHost, resetBuildCache, runMirrorTick, type MirrorDeps } from "./push";
+import type { LocalMirrorStamps } from "./laptopStamps";
 
 // Version skew between the laptop's mirror and a host's receiver (red-list #11,
 // ct-55711). The laptop runs the mirror from source, so a narrower discovery

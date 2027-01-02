@@ -123,7 +123,11 @@ function CommentRailImpl({ conversationId, onJumpToMessage }: { conversationId: 
   // it so the rail never covers the header or the transcript, and the floating
   // scroll arrows slide clear of it.
   useWatchEffect(() => {
-    setWidth(conversationId, open && railEnabled ? width : 0);
+    // A closed rail owns no width. Its mount and cleanup must not publish
+    // zero on every session switch and wake all the store's subscribers.
+    // Closing an open rail clears its width through the previous cleanup.
+    if (!open || !railEnabled) return;
+    setWidth(conversationId, width);
     return () => setWidth(conversationId, 0);
   }, [conversationId, open, width, railEnabled, setWidth]);
 

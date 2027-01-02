@@ -9,6 +9,7 @@ import { tourSeenId } from "../../tours/seen";
 import { TIPS } from "../../tips/registry";
 import { SNIPPET_CATALOG } from "@codecast/shared/contracts";
 import { snippetIntroKey } from "../newSnippets";
+import { NUDGE_STEPS, nudgeSnoozeKey } from "../setupProgress";
 import { placeAcmeInbox, seedAcmeWorld } from "../acmeWorld/seed";
 
 export function seedDocsShots(ui: Record<string, unknown>) {
@@ -20,6 +21,9 @@ export function seedDocsShots(ui: Record<string, unknown>) {
       ios_app: true,
       has_used_desktop: true,
       notif_nudge: Date.now(),
+      // The team setup strip and the sidebar's setup meter, both put off with "Later".
+      ...Object.fromEntries(NUDGE_STEPS.map((key) => [nudgeSnoozeKey(key), Date.now()])),
+      setup_meter: Date.now(),
       ...Object.fromEntries(SNIPPET_CATALOG.map((s) => [snippetIntroKey(s.slug), true])),
     },
   };

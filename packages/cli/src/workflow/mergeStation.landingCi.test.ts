@@ -13,7 +13,7 @@ delete process.env.task_id;
 type Pool = { asks: any[]; branchSeen: boolean[] };
 
 /** A fake pool whose runs of the tip end, in turn, as `outcomes` ("pending" never ends). */
-function pool(s: ReturnType<typeof setup>, outcomes: string[]): Pool {
+function pool(s: ReturnType<typeof setup>, outcomes: string[], note?: string): Pool {
   const out: Pool = { asks: [], branchSeen: [] };
   let runs = 0;
   let current: { status: string; conclusion: string | null } | null = null;
@@ -32,7 +32,7 @@ function pool(s: ReturnType<typeof setup>, outcomes: string[]): Pool {
     requests: current ? [{ lane: "linux", run_kind: "landing", landing: "land/run_1", ...current }] : [],
     runs: current?.conclusion === "failure"
       ? [{ kind: "runner", run_kind: "landing", name: "acme-ci", status: "completed", conclusion: "failure", started_at: runs,
-        jobs: [{ name: "test-cli", conclusion: "failure", counts: true, failing: [{ file: "src/sum.test.ts", line: 3, test: "adds", assertion: "expected 2, got 3" }] }] }]
+        jobs: [{ name: "test-cli", conclusion: "failure", counts: true, ...(note ? { note } : {}), failing: [{ file: "src/sum.test.ts", line: 3, test: "adds", assertion: "expected 2, got 3" }] }] }]
       : [],
   });
   return out;
@@ -76,6 +76,22 @@ describe("cast ship land with the landing gate on", () => {
       expect(existsSync(join(s.root, "deployed"))).toBe(false);
       expect(p.asks.map((a) => a.again === true)).toEqual([false, true]);
     } finally { s.done(); }
+  }, T);
+
+  // chg-166, 2027-01-01: a guard failed in both runs of its job, and a second whole run held the line 7 minutes more.
+  test("red on a test that failed again in its job's own second run: exit 7 after that one run; on one that only says what passed again, CI runs once more", async () => {
+    for (const [note, asks] of [["Unit tests: failed; failed again when run once more: src/sum.test.ts > adds", 1], ["Unit tests: failed; flaky, passed when run again: src/other.test.ts", 2]] as const) {
+      const s = setup();
+      try {
+        const main = s.main();
+        const p = pool(s, ["failure", "failure"], note);
+        const r = await s.land(s.branch("feature.txt", "new\n"), fast);
+        expect(r.code).toBe(7);
+        expect(r.line).toContain("src/sum.test.ts:3  adds: expected 2, got 3");
+        expect(s.originMain()).toBe(main);
+        expect(p.asks.length).toBe(asks);
+      } finally { s.done(); }
+    }
   }, T);
 
   test("red then green lands, and says the test is flaky", async () => {

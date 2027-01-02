@@ -10,9 +10,11 @@ import { runnerDeviceOf } from "./runnerDevice";
 import { syncPrimaryOwnerCache } from "../sessionOwners";
 import { withdrawMember } from "./changesDirty";
 import { purgeChatMembership } from "./chatMembershipPurge";
+import { endCallSeats } from "./callSeatEnd";
 import { removeFromTeamHosts } from "../teamHosts";
 import { scheduleSeatSync } from "./teamSeats";
 import { rerouteEscalatedWait } from "./inboxOwners";
+import { endSlackAccess } from "./slackPersonalAccess";
 
 // An owner row on a session another account runs steers that account's
 // daemon, and it was granted inside one team: starting the session on a
@@ -113,6 +115,10 @@ export async function handOnEscalatedWaits(ctx: { db: any }, userId: Id<"users">
 }
 const ESCALATIONS_PER_LEAVE = 200;
 
+/** The secrets a team's admins reach, after someone became one or stopped being one: in pages, since a team can hold a thousand. */
+export const settleVaultRole = (ctx: { scheduler: any }, userId: Id<"users">, teamId: Id<"teams">, actor: Id<"users">, was_admin: boolean) =>
+  ctx.scheduler.runAfter(0, internal.vaultAccess.settleMember, { user_id: userId, team_id: teamId, actor, was_admin, cursor: null });
+
 // End one user's membership in one team, and everything that rides on it:
 // the roster row, chat state (reads, follows, room seats, queued pushes), the
 // directory mappings that would keep stamping new conversations with the team,
@@ -140,14 +146,13 @@ export async function endMembership(
   // Only a restricted secret has anyone to narrow; a team with none skips the Vault.
   const vaultWork = rows.length > 0 && !opts.teamDeleted && (await ctx.db.query("secrets").withIndex("by_workspace", (q: any) => q.eq("workspace", `team:${String(teamId)}`)).collect())
     .some((r: any) => !r.managed_by && r.access && r.access.team !== "manage");
-  // In this transaction, through runMutation so teams.ts does not load the Vault's writes and the decisions they withdraw.
-  const vault = vaultWork ? await ctx.runMutation(internal.vaultAccess.leaveSnapshot, { team_id: teamId }) : [];
+  // In this transaction, through runMutation so teams.ts does not load the Vault's writes. Before the rows below go: it reads the role they gave.
+  if (vaultWork) await ctx.runMutation(internal.vaultAccess.leaveVault, { user_id: userId, team_id: teamId, actor });
   for (const row of rows) await ctx.db.delete(row._id);
   // Their Vault group rows go whether or not the team holds a restricted secret yet, so rejoining revives no group.
   if (rows.length && !opts.teamDeleted) {
     for (const m of await ctx.db.query("team_group_members").withIndex("by_team_user", (q: any) => q.eq("team_id", teamId).eq("user_id", userId)).collect()) await ctx.db.delete(m._id);
   }
-  if (vaultWork) await ctx.runMutation(internal.vaultAccess.afterLeave, { user_id: userId, team_id: teamId, snapshot: vault, actor });
   if (rows.length) await scheduleSeatSync(ctx as any, teamId, "member_left");
   if (rows.length) {
     await recordAuthorityEvent(ctx, {
@@ -156,6 +161,8 @@ export async function endMembership(
     });
   }
   await purgeChatMembership(ctx as any, userId, teamId);
+  await endCallSeats(ctx, userId, (seat) => String(seat.team_id) === String(teamId));
+  await endSlackAccess(ctx, userId, teamId, opts);
   // Their logins on the team's machines go too (locked, home kept).
   await removeFromTeamHosts(ctx as any, userId, teamId);
   const mappings = await ctx.db

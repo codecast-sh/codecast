@@ -137,7 +137,7 @@ describe("cast flow save", () => {
       return {};
     };
     const flow = new Command("flow").exitOverride();
-    registerFlowVersionCommands(flow, { cliPost, realCwd: () => root, readWorkspace: async () => ({ kind: "team", teamId: "t1", name: "Acme" }) as never });
+    registerFlowVersionCommands(flow, { cliPost, realCwd: () => root, readWorkspace: async () => ({ kind: "team", teamId: "t1", name: "Acme" }) as never, directoryWorkspace: async () => ({}) as never, writeWorkspace: async () => ({}) as never });
     const out = spyOn(console, "log").mockImplementation(() => {});
     const err = spyOn(console, "error").mockImplementation(() => {});
     try {

@@ -81,6 +81,17 @@ describe("cast pr shepherd --wake", () => {
     expect(bodies.find((b) => b.path === "/cli/pr/shepherd")!.body.wakes).toBeUndefined();
   });
 
+  test("a choice saved on a paused trigger says that nothing wakes it, and how to resume", async () => {
+    answer = shepherdAnswer({ wakes: "everything", trigger_status: "paused" });
+    await cast("on", "12", "--repo", "codecast-sh/codecast", "--wake", "everything");
+    expect(exitCode).toBeUndefined();
+    expect(out.join("\n")).toContain("its trigger is paused, so nothing wakes it");
+    out = [];
+    answer = shepherdAnswer({ wakes: "everything", trigger_status: "scheduled" });
+    await cast("on", "12", "--repo", "codecast-sh/codecast", "--wake", "everything");
+    expect(out.join("\n")).not.toContain("paused");
+  });
+
   test("a server that answers without the choice is not claimed to have taken it", async () => {
     answer = shepherdAnswer({});
     await cast("on", "12", "--repo", "codecast-sh/codecast", "--wake", "everything");
@@ -99,6 +110,13 @@ describe("cast pr shepherd --wake", () => {
     answer = shepherdAnswer({ wakes: "everything", state: "ci_red" });
     await cast("status", "12", "--repo", "codecast-sh/codecast");
     expect(out.join("\n")).toContain("wakes on everything");
+  });
+
+  test("status of a shepherd whose trigger is paused says paused, not what it would wake on", async () => {
+    answer = shepherdAnswer({ wakes: "everything", trigger_status: "paused" });
+    await cast("status", "12", "--repo", "codecast-sh/codecast");
+    expect(out.join("\n")).toContain("paused");
+    expect(out.join("\n")).not.toContain("wakes on");
   });
 
   test("--wake goes with on only", async () => {

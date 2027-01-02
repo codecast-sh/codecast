@@ -119,6 +119,9 @@ function senderMayCarry(details, origins, { pagesOnly = false } = {}) {
   } catch {
     return false;
   }
+  // A page's first requests can arrive before this process hears that its frame loaded it: the frame is there with an
+  // empty url. Chromium still names the origin that sent the request, so that decides, and nothing goes when it is absent.
+  if (url === "" && details.resourceType !== "subFrame") url = details.initiatorOrigin;
   const origin = originOf(url);
   return origin !== null && origins.has(origin);
 }
@@ -161,6 +164,20 @@ function resolveAccess({ settings, customServer, vault }) {
   } catch {
     return none;
   }
+}
+
+/**
+ * The pairs saved for `server`, which need not be the one this run loads: the
+ * chosen server's record, or the one parked for it in the book when the person
+ * switched away (customServer.js switchPatch keeps it, sealed, under
+ * settings.servers[origin].access). Read fresh on every call, so a removal
+ * takes effect at once. Returns { pairs, convex } with pairs null when there
+ * are none or a value no longer opens.
+ */
+function resolveAccessFor({ settings, server, vault }) {
+  const stored = settings?.customServer === server ? settings.customServerAccess : settings?.servers?.[server]?.access;
+  const access = resolveAccess({ settings: { customServerAccess: stored }, customServer: server, vault });
+  return { pairs: access.origins.get(server) ?? null, convex: access.convex };
 }
 
 /** The names saved for the server this run loads, for the form (never a value). */
@@ -223,6 +240,7 @@ module.exports = {
   senderMayCarry,
   createVault,
   resolveAccess,
+  resolveAccessFor,
   savedNames,
   sealAccess,
   urlPatterns,

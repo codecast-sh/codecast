@@ -1,0 +1,26 @@
+{
+  "name": "settle advises-against-the-change-and-asks-for-another",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:advises-against-the-change-and-asks-for-another"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:advises-against-the-change-and-asks-for-another",
+    "title": "settle advises-against-the-change-and-asks-for-another"
+  },
+  "asOf": "2026-12-31T20:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/advises-against-the-change-and-asks-for-another.json"
+  },
+  "judge": null,
+  "notes": "asked to make a change unless there is a reason not to; the agent found one, proposes another change in its place and asks for the go",
+  "tags": [],
+  "id": "fa2109ef-b70f-4bf0-a88d-a928f1424a48",
+  "createdAt": "2026-12-31T20:48:43.770Z"
+}

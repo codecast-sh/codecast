@@ -11,7 +11,7 @@ type PR = Doc<"pull_requests">;
 
 export const OTHERS_MAX = 20;
 
-export type CardPull = { pr_id: Id<"pull_requests">; repository: string; number: number; title: string; state: string };
+export type CardPull = { pr_id: Id<"pull_requests">; repository: string; number: number; title: string; state: string; team_id: Id<"teams"> };
 export type CardStatus = CardPull & { at: number; others?: CardPull[] };
 
 const line = (pr: PR): CardPull => ({
@@ -20,6 +20,8 @@ const line = (pr: PR): CardPull => ({
   number: pr.number,
   title: pr.title,
   state: pr.shepherd_state ?? foldShepherdState(pr),
+  // The pull request's own team decides who reads its line (lib/access prStatusFor).
+  team_id: pr.team_id,
 });
 
 /** An open pull request wins over a merged one; none at all is no status. */
@@ -37,7 +39,7 @@ export function cardStatus(prs: PR[], at: number): CardStatus | null {
 }
 
 const sameLine = (a: CardPull, b: CardPull) =>
-  String(a.pr_id) === String(b.pr_id) && a.state === b.state && a.title === b.title && a.number === b.number && a.repository === b.repository;
+  String(a.pr_id) === String(b.pr_id) && String(a.team_id) === String(b.team_id) && a.state === b.state && a.title === b.title && a.number === b.number && a.repository === b.repository;
 
 /** Did anything the card shows change? `at` alone is not a change. */
 export function sameCardStatus(current: CardStatus | undefined, next: CardStatus): boolean {

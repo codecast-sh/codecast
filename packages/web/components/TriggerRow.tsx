@@ -26,7 +26,7 @@ import { WAKE_BADGE, RUNNING_BADGE_TONE } from "../lib/triggerBadges";
 //     Finished one-times wear "done" / "failed" in the same slot.
 
 import { memo, useState } from "react";
-import { schedAccent, type SchedAccent } from "../lib/triggerAccent";
+import { accentWhileRunning, schedAccent, type SchedAccent } from "../lib/triggerAccent";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -44,10 +44,11 @@ import { threadStateView } from "../lib/threadState";
 import { sessionCardTitle } from "../lib/sessionCard";
 import { getLabelColor } from "../lib/labelColors";
 import { copyToClipboard } from "../lib/utils";
-import { fmtClock, fmtDuration, describeTaskCadence, isTaskOverdue, readableTimes, taskStateLabel } from "./triggerCadence";
-import { triggerEndVerb, triggerEndWords, taskDisplayTitle, taskGist, lastRunHeadline, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
+import { fmtClock, fmtDuration, describeTaskCadence, isTaskOverdue, readableTimes, stoppedByCloseText, taskStateLabel } from "./triggerCadence";
+import { runNowOffered, triggerEndVerb, triggerEndWords, taskDisplayTitle, taskGist, lastRunHeadline, triggerChildArrowLabel, type TriggerRow, type TriggerHomeGroup, type TaskRow } from "./triggerTasks";
 import { TriggerRunList, useTriggerRuns, type TriggerRun } from "./TriggerRunHistory";
 import { isTriggerEditable } from "../lib/triggerEditable";
+import { usePausedRunGoing } from "../hooks/usePausedRunGoing";
 
 const SCHED_ACCENT: Record<SchedAccent, string> = {
   running: "border-l-sol-green",
@@ -89,8 +90,9 @@ export function SchedChildArrow({ label, className, slot = false, markId = "inbo
 
 // The health dot beside a schedule's name: green pulse while a run is live,
 // red when the last run failed or flagged itself; nothing at rest.
-export function SchedHealthDot({ accent, task }: { accent: SchedAccent; task: { last_run_failed?: boolean } }) {
-  if (accent === "running") {
+// `runLive`: a paused trigger whose run is still going wears the same pulse beside its paused look (usePausedRunGoing).
+export function SchedHealthDot({ accent, task, runLive = false }: { accent: SchedAccent; task: { last_run_failed?: boolean }; runLive?: boolean }) {
+  if (accent === "running" || runLive) {
     return (
       <Mark id="inbox.running">
         <span className="relative flex h-2 w-2 shrink-0 items-center justify-center">
@@ -110,6 +112,13 @@ export function SchedHealthDot({ accent, task }: { accent: SchedAccent; task: { 
   return null;
 }
 
+// The dot in a collapsed chip: only a bad outcome earns one (a run under way has its word beside it), and the run going comes
+// before a failed last run, as on a running row.
+export function ChipHealthDot({ task }: { task: TaskRow }) {
+  const accent = schedAccent(task);
+  return <SchedHealthDot accent={accentWhileRunning(accent === "running" ? "normal" : accent, usePausedRunGoing(task))} task={task} />;
+}
+
 // The next-fire badge — one tone function, one label function, so every
 // surface shows the same countdown for the same schedule. Memoized on its own
 // label-keyed clock: a badge re-renders only when its text would change.
@@ -127,6 +136,8 @@ export const SchedFireBadge = memo(function SchedFireBadge({ task, className = "
       {taskStateLabel(task, now)}
     </span>
   );
+  const stopped = stoppedByCloseText(task, now);
+  if (stopped) return <ShortcutTooltip label={stopped}>{badge}</ShortcutTooltip>;
   if (task.status !== "scheduled") return badge;
   const cadence = describeTaskCadence(task);
   return (
@@ -164,10 +175,13 @@ const VERB_BTN = "p-1 rounded transition-[color,background-color,transform] dura
 export type TriggerVerbAction = (taskId: string, verb: "pause" | "resume" | "runNow" | "cancel" | "reactivate") => void;
 
 export const TriggerRowItem = memo(function TriggerRowItem({
-  row, variant = "roster", activeSessionId, onOpen, highlighted, isNext, onNavigated, onEdit, onDuplicate, onDelete, actions, history,
+  row, variant = "roster", hostSession, activeSessionId, onOpen, highlighted, isNext, onNavigated, onEdit, onDuplicate, onDelete, actions, history,
 }: {
   row: TriggerRow;
   variant?: TriggerRowVariant;
+  // The session card or home group this row sits under (null under a project
+  // group), so the child arrow says how the trigger relates to that host.
+  hostSession?: Pick<InboxSession, "_id" | "agent_task_id"> | null;
   activeSessionId?: string | null;
   // The row's primary click. Rosters open the conversation behind the
   // schedule; the page opens the trigger's own page.
@@ -184,7 +198,7 @@ export const TriggerRowItem = memo(function TriggerRowItem({
   onDuplicate?: () => void;
   onDelete?: () => void;
   // Replaces the store's triggerAction for every verb. The server toasts
-  // ("Run queued", "Trigger canceled") belong to the store path and stay off.
+  // ("Runs within a minute", "Trigger canceled") belong to the store path and stay off.
   actions?: TriggerVerbAction;
   // Replaces the store's run history and what opening a run does (the
   // marketing hero shows fixture runs and opens none of them).
@@ -214,7 +228,7 @@ export const TriggerRowItem = memo(function TriggerRowItem({
   // the right-click menu.
   const openPageLabel = "Open trigger page";
   const taskId = task._id as Id<"agent_tasks">;
-  const runNow = () => { triggerAction(taskId, "runNow"); confirm(() => toast.success("Run queued")); };
+  const runNow = () => { triggerAction(taskId, "runNow"); confirm(() => toast.success("Runs within a minute")); };
   const runAgain = () => { triggerAction(taskId, "reactivate"); confirm(() => toast.success("Re-armed: runs within ~30s")); };
   const pause = () => triggerAction(taskId, "pause");
   const resume = () => triggerAction(taskId, "resume");
@@ -227,7 +241,8 @@ export const TriggerRowItem = memo(function TriggerRowItem({
   const terminal = endVerb === "delete";
   const editable = !isPseudo && !!onEdit && isTriggerEditable(task.status);
   const isActive = !!row.openId && row.openId === activeSessionId;
-  const accent = schedAccent(task);
+  const runLive = usePausedRunGoing(task);
+  const accent = accentWhileRunning(schedAccent(task), runLive);
   const title = taskDisplayTitle(task);
   const gist = taskGist(task);
   const pagePath = `/triggers/${task.short_id ?? task._id}`;
@@ -287,7 +302,7 @@ export const TriggerRowItem = memo(function TriggerRowItem({
           <span className="text-sol-text-dim">
             {task.status === "scheduled" && task.run_at !== undefined && task.run_at > now
               ? `no runs yet · first fires ${fmtClock(task.run_at)}`
-              : "no runs yet"}
+              : stoppedByCloseText(task, now) ?? "no runs yet"}
           </span>
         </>
       )}
@@ -334,14 +349,14 @@ export const TriggerRowItem = memo(function TriggerRowItem({
           onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(); }}
           className={`w-full text-left cursor-pointer transition-[background-color,opacity] hover:bg-sol-amber/[0.05] ${
             page ? "px-4 py-2.5" : attached ? "pl-2 pr-3 py-1" : "pl-2.5 pr-3 py-1.5"
-          } ${paused ? "opacity-55 hover:opacity-90" : ""}`}
+          } ${paused ? `${runLive ? "opacity-80" : "opacity-55"} hover:opacity-90` : ""}`}
         >
           <div className="flex gap-1.5 min-w-0">
-            {arrow && <SchedChildArrow label={row.kind === "loop" ? "Loop: the agent wakes itself in this session" : "Trigger: fires into this session"} />}
+            {arrow && <SchedChildArrow label={triggerChildArrowLabel([row], hostSession ?? null)} />}
             <div className={`min-w-0 flex-1 ${page ? "space-y-1" : "space-y-0.5"}`}>
               {/* ── Line 1: name · cadence · next fire ── */}
               <div className="flex items-center gap-1.5 min-w-0">
-                <SchedHealthDot accent={accent} task={task} />
+                <SchedHealthDot accent={accent} task={task} runLive={runLive} />
                 {/* The name is the link to the trigger's own page: hover
                     underlines it and grows the ↗. Attached rows recede to the
                     same muted treatment the subagent child rows use. */}
@@ -432,7 +447,7 @@ export const TriggerRowItem = memo(function TriggerRowItem({
                   <RotateCcw className="w-3.5 h-3.5" />
                 </button>
               </ShortcutTooltip>
-            ) : task.status !== "running" && (
+            ) : runNowOffered(task) && (
               <ShortcutTooltip label="Run now" side="top">
                 <button aria-label="Run now" onClick={(e) => { stop(e); runNow(); }} className={`${VERB_BTN} text-sol-text-dim hover:text-sol-amber hover:bg-sol-amber/10`}>
                   <Play className="w-3.5 h-3.5" fill="currentColor" strokeWidth={0} />
@@ -492,7 +507,7 @@ export const TriggerRowItem = memo(function TriggerRowItem({
               <CtxHeader title={title} id={task.short_id} />
               {terminal ? (
                 <CtxItem icon={RotateCcw} onSelect={runAgain}>Run again</CtxItem>
-              ) : task.status !== "running" && (
+              ) : runNowOffered(task) && (
                 <CtxItem icon={Play} onSelect={runNow}>Run now</CtxItem>
               )}
               {!terminal && (
@@ -573,7 +588,7 @@ export function TriggerHomeHeader({ group, home, now, isActive, showProject, onO
     ? sessionCardTitle(home)
     : group.rows[0].task.originating_conversation_title || "Session";
   const stateLine = home ? threadStateView(home, home.message_count, now)?.cardLine : undefined;
-  const stateWord = home ? `${meta.label}${hidden ? " · stashed" : ""}` : "not loaded";
+  const stateWord = home ? `${meta.label}${hidden ? " · hidden" : ""}` : "not loaded";
   return (
     <ShortcutTooltip label={stateLine ?? title} hint={stateLine ? `${meta.label} · open session` : "open session"} side="top">
       <button onClick={onOpen} className={shell} data-trigger-home={group.homeId}>

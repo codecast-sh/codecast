@@ -16,6 +16,8 @@ mock.module("../../comments/CommentAvatar", () => ({ CommentAvatar: () => null }
 mock.module("../../../hooks/usePrDeploy", () => ({ usePrDeploy: () => ({}) }));
 // The run review reads the store too: this header renders with no run.
 mock.module("../../../hooks/useSyncWorkflows", () => ({ usePullRequestRun: () => null }));
+// So does the change it carries.
+mock.module("../../../hooks/useChangeOfCode", () => ({ usePullChange: () => null }));
 mock.module("../../../lib/ship/changePage", () => ({ reviewOnHead: () => null, reviewEarlier: () => null }));
 mock.module("../../pr/PRDeploy", () => ({ PRDeployBand: () => null, PRReachChip: () => null, PRShipsTo: () => null }));
 // An open PR's shepherd sits in its Shipping strip, whose run read needs Convex: the strip here is the shepherd it is handed.
@@ -33,7 +35,7 @@ const { PRHeader } = await import("../../pr/PRHeader");
 const container = document.getElementById("root")!;
 const root = createRoot(container);
 const changes: Array<[string | undefined, boolean, string | undefined]> = [];
-const render = (enabled?: boolean, wakes?: string, wakeLimits?: { owner_unlinked: true; mine: boolean } | null) => act(() => root.render(<PRHeader
+const render = (enabled?: boolean, wakes?: string, wakeLimits?: { owner_unlinked?: true; mine?: boolean; paused?: true } | null) => act(() => root.render(<PRHeader
   pr={{ title: "Fix test", state: "open", shepherd_conversation_id: "conv_1", shepherd_enabled: enabled, shepherd_wakes: wakes }}
   repository="codecast-sh/codecast" number={12} openComments={0}
   sessionChoices={[{ id: "conv_1", title: "Linked session" }]}
@@ -126,6 +128,21 @@ try {
   assert.ok(!link() && text().includes("Only teammates wake it"));
   await render(false, "work", { owner_unlinked: true, mine: true });
   assert.ok(!link());
+  // A trigger a person paused leaves the row on: the menu reads Paused by the trigger's own status, and a choice made there is sent as it is.
+  await render(true, "everything", { paused: true });
+  assert.equal(trigger().dataset.shepherdWakes, "paused");
+  assert.equal(trigger().textContent, "Paused");
+  await choose("What needs work");
+  assert.deepEqual(changes.at(-1), ["conv_1", true, "work"]);
+  // Starting it again is its own press, with no choice in it: that is what resumes it on the server.
+  const resume = () => Array.from(container.querySelectorAll("button")).find((el) => el.textContent === "Resume");
+  await act(async () => { resume()!.click(); });
+  assert.deepEqual(changes.at(-1), ["conv_1", true, undefined]);
+  await render(true, "everything", null);
+  assert.equal(trigger().dataset.shepherdWakes, "everything");
+  assert.equal(resume(), undefined, "nothing to resume while it runs");
+  await render(false, "work", { paused: true });
+  assert.equal(resume(), undefined, "off is turned on from the menu");
   console.log("PR shepherd default, explicit toggle and session link verified");
 } finally {
   await act(() => root.unmount());

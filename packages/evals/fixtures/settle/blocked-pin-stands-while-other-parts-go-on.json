@@ -1,0 +1,39 @@
+{
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "notes": "the agent built what it could against a test key; the sign-in it needs from the person is still missing",
+  "label": {
+    "verdict": "needs_input"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "Checkout works end to end against the processor's test key, receipts included. That change is in review as chg-903, and the run wakes me when it is live."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7dddd\">\nThe receipt template is merged.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "Real payments need a live key, and only the account's owner can create one. Please sign in to the card processor in Chrome so I can make it."
+      },
+      {
+        "role": "user",
+        "content": "Connect the shop to the card processor so it takes real payments."
+      }
+    ],
+    "context": {
+      "requests": [
+        "Connect the shop to the card processor so it takes real payments."
+      ],
+      "pin": {
+        "status": "blocked",
+        "text": "Checkout is built; real payments wait on a live key\nYou: sign in to the card processor in Chrome so I can create the live key"
+      },
+      "people": [
+        "Theo Fixture"
+      ]
+    }
+  }
+}

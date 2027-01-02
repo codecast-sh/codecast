@@ -9,6 +9,31 @@
 // A leaf module (no store import) so the store itself can await an upload.
 export const pendingImageUploads = new Map<string, Promise<string | null>>();
 
+/** The pictures those uploads are carrying. A sign-in that ends meanwhile keeps their bytes (store/typedInput.ts). */
+export const pendingUploadFiles = new Map<string, File>();
+
+/** Record an upload in flight, and its picture until it settles. */
+export function trackUpload(previewUrl: string, file: File, upload: Promise<string | null>): void {
+  pendingImageUploads.set(previewUrl, upload);
+  pendingUploadFiles.set(previewUrl, file);
+  const done = () => { pendingUploadFiles.delete(previewUrl); };
+  upload.then(done, done);
+}
+
+// Pictures a sign-in's end cut off, back under a new address. Everything that finds an upload by its address (a
+// composer mounting over the draft, a chat line) finds this one; hooks/useResumeTypedInput.ts carries it out.
+type AdoptedPicture = { previewUrl: string; file: File; settle: (storageId: string | null) => void };
+const adopted: AdoptedPicture[] = [];
+export function adoptKeptPicture(kept: { name: string; type: string; bytes: ArrayBuffer }): string {
+  const file = new File([kept.bytes], kept.name, { type: kept.type });
+  const previewUrl = URL.createObjectURL(file);
+  let settle!: AdoptedPicture["settle"];
+  trackUpload(previewUrl, file, new Promise((resolve) => { settle = resolve; }));
+  adopted.push({ previewUrl, file, settle });
+  return previewUrl;
+}
+export const takeAdoptedPictures = (): AdoptedPicture[] => adopted.splice(0);
+
 /** The upload's storage id, or null when it failed or nothing is uploading. */
 export function awaitUpload(previewUrl: string | undefined): Promise<string | null> {
   return (previewUrl && pendingImageUploads.get(previewUrl)) || Promise.resolve(null);

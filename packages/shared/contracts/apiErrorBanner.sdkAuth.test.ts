@@ -40,3 +40,7 @@ describe("subscription refusals", () => {
     expect(classifyApiErrorBanner("The banner said Claude Code can't use your Claude subscription, so I switched accounts.")).toBeNull();
   });
 });
+
+test("a Codex session whose login changed under it is signed out, not merely stopped", () => {
+  expect(classifyApiErrorBanner("⚠ Turn stopped: Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.")).toBe("auth");
+});

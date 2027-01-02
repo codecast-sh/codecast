@@ -12,7 +12,7 @@ mock.module('react-native', () => ({
 }));
 mock.module('@/components/Themed', () => ({ Text: host('Text') }));
 const palette = new Proxy({}, { get: (_t, k) => `color:${String(k)}` });
-mock.module('@/constants/Theme', () => ({ CHROME_FONT_CAP: 1.2, themedStyles: (build: (t: unknown) => unknown) => build(palette) }));
+mock.module('@/constants/Theme', () => ({ CHROME_FONT_CAP: 1.2, themedStyles: (build: (t: unknown) => unknown) => build(palette), useTheme: () => palette }));
 mock.module('@/lib/solColor', () => ({ mixColor: (a: string, pct: number, b: string) => `mix(${a},${pct},${b})` }));
 
 let TestRenderer: typeof import('react-test-renderer');

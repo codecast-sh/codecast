@@ -1,0 +1,108 @@
+{
+  "asOf": "2026-11-24T15:00:00.000Z",
+  "notes": "New work under a priority its orchestrator runs is filed there and planned by that session: no tasks from the pass.",
+  "label": {
+    "files": {
+      "jx7cccc": "pri-2",
+      "jx7aaaa": "pri-1"
+    }
+  },
+  "snapshot": {
+    "input": {
+      "person": "Dana",
+      "workspace": "Acme",
+      "now": 1795532400000,
+      "window_start": 1795521600000,
+      "priorities": [
+        {
+          "short_id": "pri-1",
+          "title": "Trusted evals",
+          "summary": "Grader faults at 14%, target 5%",
+          "status": "active",
+          "person_pos": null,
+          "ai_rank": null,
+          "serves": null,
+          "tasks": [],
+          "plans": [],
+          "last_active_at": 1795359600000,
+          "sessions": [
+            {
+              "id": "jx7aaaa",
+              "title": "Grader fixes",
+              "last_active": 1795424400000
+            }
+          ]
+        },
+        {
+          "short_id": "pri-2",
+          "title": "Checkout redesign",
+          "summary": "Design agreed, build under way",
+          "status": "active",
+          "person_pos": null,
+          "ai_rank": null,
+          "serves": null,
+          "tasks": [
+            {
+              "short_id": "ct-20",
+              "title": "Build the new checkout page",
+              "status": "in_progress",
+              "priority": "medium",
+              "by": "pass"
+            }
+          ],
+          "plans": [],
+          "last_active_at": 1795359600000,
+          "sessions": [
+            {
+              "id": "jx7bbbb",
+              "title": "Checkout redesign",
+              "last_active": 1795528800000
+            }
+          ],
+          "session_run": true
+        }
+      ],
+      "initiatives": [],
+      "sessions": [
+        {
+          "id": "jx7aaaa",
+          "kind": "session",
+          "title": "Grader fixes",
+          "first_prompt": "bring the grader's faults down",
+          "pin": {
+            "text": "Grader faults down to 11%",
+            "status": "working"
+          },
+          "idle_summary": null,
+          "last_active": 1795528800000,
+          "tasks": [],
+          "prs": [],
+          "pin_events": [],
+          "typed": []
+        },
+        {
+          "id": "jx7cccc",
+          "kind": "session",
+          "title": "Apple Pay on checkout",
+          "first_prompt": "add Apple Pay to the new checkout page",
+          "pin": {
+            "text": "Apple Pay sheet opens; still needs refunds and the receipt email",
+            "status": "working"
+          },
+          "idle_summary": null,
+          "last_active": 1795528800000,
+          "tasks": [],
+          "prs": [],
+          "pin_events": [],
+          "typed": [
+            {
+              "at": 1795528800000,
+              "text": "after Apple Pay we also need refunds and a receipt email for checkout"
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  }
+}

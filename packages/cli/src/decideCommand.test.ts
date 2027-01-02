@@ -56,6 +56,14 @@ describe("cast decide --impact", () => {
   });
 });
 
+describe("cast decide --until", () => {
+  it("ls and show say an open card's time, and a closed card's no more", () => {
+    const until = { at: 10_000_000_000_000, then: "The booking lapses." };
+    expect(formatDecisionList([row({ until })], 2)).toContain("Without an answer: The booking lapses.");
+    expect(formatDecisionList([row({ until, status: "answered", answer_index: 0 })], 2)).not.toContain("Without an answer");
+  });
+});
+
 describe("cast decide edit/cancel target", () => {
   it("an explicit id always wins", () => {
     expect(pickDecisionTarget([], "k57abcdefghijklmnopqrstuv")).toEqual({ id: "k57abcdefghijklmnopqrstuv" });
@@ -361,6 +369,17 @@ describe("cast decide answer from a plain shell on the wire", () => {
     expect(answer).toBeDefined();
     expect("session_id" in answer!.body).toBe(false);
     expect(answer!.body.answer_index).toBe(0);
+  });
+
+  // tr-39404 and tr-44799 gate on this read; a precheck runs under the daemon, where no session is detected.
+  it("shows a decision with no session", async () => {
+    const { Command } = await import("commander");
+    const { registerDecideCommand } = await import("./decideCommand.js");
+    const program = new Command();
+    program.exitOverride();
+    registerDecideCommand(program, deps);
+    await program.parseAsync(["node", "cast", "decide", "show", "sd-1"]);
+    expect(calls).toEqual([{ path: "/cli/decide/show", body: { decision_id: "sd-1" } }]);
   });
 });
 

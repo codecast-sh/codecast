@@ -3,6 +3,7 @@
 // opens its pull request, or finds the one already open, which the push has
 // just updated. It leaves `$run_dir/pr.json` and prints the same JSON, so every
 // later station reads `$pr.json.<field>`.
+import { hooklessAdd } from "../workspace/starter.js";
 import { GIT_PUSH } from "../gitPush.js";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
@@ -10,6 +11,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { defaultExec, type Exec } from "../lineMerge.js";
 import { reviewedHeads } from "./changeVerdicts.js";
+import type { Shown } from "./landingAsk.js";
 import { chainBetween, recordRebase, type RebaseLink } from "./rebaseRecord.js";
 import { readFrozenChange } from "./flowChangeFile.js";
 import { unpushedBody } from "./unpushedCommits.js";
@@ -32,9 +34,10 @@ export type StandingReview = { verdict: "ship"; head_sha: string };
 
 /**
  * A person's approval of a CI edit as the server reads it: `card` the approval read (absent when none was ever given),
- * `head_sha` the head it was asked on, `grown` the CI files the change edits now that it did not then.
+ * `head_sha` the head it was asked on, `grown` the CI files the change edits now that it did not then, `shown` the
+ * recorded rebases it holds through, which Merge checks in git.
  */
-export type CiApproval = { held: boolean; why: string; card?: string; head_sha?: string; grown?: string[] };
+export type CiApproval = { held: boolean; why: string; card?: string; head_sha?: string; grown?: string[]; shown?: Shown };
 
 /** What the server holds for the run's current attempt (`/cli/workflow-runs/merge-proof`): the review Merge clears on. */
 export type MergeProof = {
@@ -73,7 +76,7 @@ export function writePr(dir: string, pr: PrRecord): PrRecord {
 function replay(exec: Exec, cwd: string, onto: string, from: string, local: string): { sha: string } | { reason: string } {
   const at = fs.mkdtempSync(path.join(os.tmpdir(), "cast-flow-pr-"));
   try {
-    const add = exec("git", ["worktree", "add", "--quiet", "--detach", at, onto], cwd);
+    const add = exec("git", [...hooklessAdd(cwd, onto), "worktree", "add", "--quiet", "--detach", at, onto], cwd);
     if (add.status !== 0) return { reason: `could not make a worktree to replay in: ${firstLine(add)}` };
     const pick = exec("git", ["cherry-pick", "--allow-empty", `${from}..${local}`], at);
     if (pick.status !== 0) {

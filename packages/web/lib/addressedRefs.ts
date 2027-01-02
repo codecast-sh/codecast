@@ -60,6 +60,7 @@ const NOTIFICATION_ENTITY: Record<string, EntityType> = {
   plan: "plan",
   doc: "doc",
   deploy: "deploy",
+  change: "change",
   metric_watch: "metric",
 };
 

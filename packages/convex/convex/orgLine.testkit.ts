@@ -10,10 +10,17 @@ export const ROLE = "org_roles_growth";
 const ANCHOR = "anchors_growth";
 export const STANDING = "conversations_standing";
 const PROJECT = "projects_p1";
-// The real clock: recordHandStart (spawn.ts) stamps counters with Date.now(),
+// The real clock: recordHandStart (lib/roleStart.ts) stamps counters with Date.now(),
 // so a fixed timestamp would put the cap check on a different day.
-export const NOW = Date.now();
-export const TODAY = new Date(NOW).toISOString().slice(0, 10);
+// Each test takes it at its start (`beforeEach(takeNow)`, unless the file sets the clock to NOW itself): in one process
+// over the whole suite, a time taken when this file loads is minutes old by the time a test runs. A fixture that
+// holds NOW is built inside the test, by a function.
+export let NOW = Date.now();
+export let TODAY = new Date(NOW).toISOString().slice(0, 10);
+export function takeNow() {
+  NOW = Date.now();
+  TODAY = new Date(NOW).toISOString().slice(0, 10);
+}
 
 type Overrides = { role?: Record<string, any>; task?: Record<string, any>; extra?: Record<string, any[]> };
 
@@ -32,6 +39,15 @@ export function task(over: Record<string, any> = {}) {
     created_at: NOW - 1000,
     updated_at: NOW - 1000,
     ...over,
+  };
+}
+
+/** A flow the team keeps in its library, its current version saved by `by`. */
+export function libraryFlow(slug: string, nodes: any[], by = HOST) {
+  const id = `workflows_${slug}_library`;
+  return {
+    workflow: { _id: id, user_id: by, name: slug, slug, nodes, edges: [], workspace: `team:${TEAM}`, team_id: TEAM, runs_from: "library", updated_at: 1 },
+    version: { _id: `workflow_versions_${slug}`, workflow_id: id, graph_hash: slug, nodes: [], changed: [], by, at: 1, snapshot: { name: slug, source: "", nodes, edges: [], file: `${slug}.cast`, files: [] } },
   };
 }
 

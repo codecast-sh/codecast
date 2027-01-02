@@ -47,6 +47,7 @@ export interface LineFlags {
   reps?: number;
   model?: string;
   budget?: number;
+  parallel?: number;
   out?: string;
   repsOut?: string;
   dry?: boolean;
@@ -284,6 +285,7 @@ export interface TreeCheck {
   reps?: number;
   model?: string;
   budget?: number;
+  parallel?: number;
   dry?: boolean;
   notes: string;
   freeze?: string[];
@@ -303,6 +305,7 @@ export const checkArgs = (ids: string[], batch: string, o: TreeCheck): string[] 
   ...(o.reps != null ? ['--reps', String(o.reps)] : []),
   ...(o.model ? ['--model', o.model] : []),
   ...(o.budget != null ? ['--budget', String(o.budget)] : []),
+  ...(o.parallel != null ? ['--parallel', String(o.parallel)] : []),
   ...(o.dry ? ['--dry'] : []),
   ...(o.cadence ? ['--cadence', o.cadence] : []),
   ...(o.stopFile ? ['--stop-file', o.stopFile] : []),
@@ -447,7 +450,7 @@ export async function runLine(flags: LineFlags, sources: EvalSources): Promise<n
       for (const why of baseFailure.values()) console.log(fmt.warning(why));
       const ready = toRun.filter((id) => !baseFailure.has(id));
       if (ready.length) {
-        const r = spawnSync('bun', [join(tool, 'packages', 'evals', 'src', 'index.ts'), ...checkArgs(ready, batches.base, { freeze: only, reps: flags.reps, model: flags.model, budget: flags.budget, dry: flags.dry, notes: 'line base run' })], { cwd: wt, stdio: 'inherit', env: { ...process.env, CODECAST_EVALS_REPO_ROOT: wt } });
+        const r = spawnSync('bun', [join(tool, 'packages', 'evals', 'src', 'index.ts'), ...checkArgs(ready, batches.base, { freeze: only, reps: flags.reps, model: flags.model, budget: flags.budget, parallel: flags.parallel, dry: flags.dry, notes: 'line base run' })], { cwd: wt, stdio: 'inherit', env: { ...process.env, CODECAST_EVALS_REPO_ROOT: wt } });
         if (r.status !== 0) {
           const exit = r.status ?? r.signal ?? r.error?.message;
           const scored = new Map(await Promise.all(ready.map(async (id) => [id, (await surfaceRuns(id)).filter((x) => x.batch === batches.base && x.status !== 'unscored').length] as const)));
@@ -465,7 +468,7 @@ export async function runLine(flags: LineFlags, sources: EvalSources): Promise<n
       if (wt) dropBaseTree(wt);
     }
     console.log(fmt.bold(`\nbranch (${repsFile.head.sha.slice(0, 9)}${repsFile.head.dirty ? ', with the checkout' : ''}): ${ids.join(', ')}`));
-    await runCheck(ids, { freeze: only, reps: flags.reps, model: flags.model, budget: flags.budget, dry: flags.dry, batch: batches.branch, state: false, notes: 'line branch run' }, sources);
+    await runCheck(ids, { freeze: only, reps: flags.reps, model: flags.model, budget: flags.budget, parallel: flags.parallel, dry: flags.dry, batch: batches.branch, state: false, notes: 'line branch run' }, sources);
   }
   for (const meta of metas) {
     const why = skipped.get(meta.id);
@@ -499,6 +502,7 @@ export function registerLine(program: Command, sources: EvalSources): void {
     .option('--reps <n>', 'reps per freeze per side (default: the surface meta)', positiveNumber('--reps', true))
     .option('--model <id>', 'ablate the model under test on both sides')
     .option('--budget <usd>', 'per side, as check', positiveNumber('--budget'))
+    .option('--parallel <n>', 'reps in flight at once, as check', positiveNumber('--parallel', true))
     .option('--out <file>', 'where to write the result', 'eval-result.json')
     .option('--reps-out <file>', 'where to write the reps the result is built from (default: reps.json beside --out)')
     .option('--dry', 'canned model output on both sides: proves the wiring, spends nothing')

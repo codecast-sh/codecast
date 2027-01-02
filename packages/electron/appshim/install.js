@@ -87,7 +87,7 @@ function windowKeys(window = {}) {
   };
 }
 
-function infoPlist({ slug, name, pageUrl, hostBundleId, socketPath, hostVersion, sealKey, window = {}, tray = {}, version = "1" }) {
+function infoPlist({ slug, name, pageUrl, hostBundleId, socketPath, hostVersion, sealKey, window = {}, tray = {}, version = "1", proxyCookie = false }) {
   return plist({
     CFBundleIdentifier: bundleId(slug),
     CFBundleName: name.slice(0, 64),
@@ -108,6 +108,10 @@ function infoPlist({ slug, name, pageUrl, hostBundleId, socketPath, hostVersion,
     CodecastSocketPath: socketPath,
     CodecastHostVersion: hostVersion,
     CodecastSealKey: sealKey,
+    // Only an app from a self-hosted server behind an access proxy: its page runs in a
+    // store that keeps nothing on disk, and the proxy's cookie lives in memory (main.swift).
+    // An app from codecast.sh has no such key and keeps the store it has.
+    CodecastProxyCookie: proxyCookie ? true : undefined,
     ...windowKeys(window),
     CodecastTrayWidth: tray.width,
     CodecastTrayHeight: tray.height,

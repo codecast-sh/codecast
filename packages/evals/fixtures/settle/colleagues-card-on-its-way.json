@@ -1,0 +1,32 @@
+{
+  "asOf": "2026-12-30T12:00:00.000Z",
+  "notes": "the final message is all about an approval card on its way to a colleague; the other thing left is another session's",
+  "label": {
+    "verdict": "machine_wait"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "Tomas's approval card for the booking agent is ready. Two readers check it first, and it reaches him when both pass. I read the card and it matches what we built.\n\nThe card tells him plainly that this version can't take a booking yet:\n- **It can't read messages.** That comes in a later change.\n- **It has never run on a real model.** Twelve test cases must pass before the first one is switched on.\n\nShipping it creates no booking agents and contacts nobody.\n\nTwo things now stand between us and the landing line: Tomas's yes and the fix to the landing tool, which is still being built."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7aaaa\">\nThe booking agent card is written, \"Ship the booking agent, switched off?\", to Tomas alone. Nobody has been asked yet: two readers read it first.\n</session-message>"
+      }
+    ],
+    "context": {
+      "requests": [
+        "build the booking agent idea from my call with Tomas",
+        "continue"
+      ],
+      "people": [
+        "Mara Lind"
+      ],
+      "pin": {
+        "status": "dormant",
+        "text": "Booking agent: approved by two reviewers. Tomas's card reaches him once two readers have checked it. The landing tool is being fixed. Not live. Next check in 40 minutes."
+      }
+    }
+  }
+}

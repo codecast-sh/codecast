@@ -68,7 +68,12 @@ async function decide(root: string, entry: DiffEntry, w: string | null, base: st
   if (w === entry.dst) return { kind: "absorb", entry };
   // HEAD's own content is untouched here whatever base was recorded for it (a landed copy its session put back).
   if (w === base || w === entry.src) return { kind: "write", entry, seen: w };
-  if (!w || !base || !entry.dst || entry.dstMode === SYMLINK || entry.srcMode === SYMLINK) return null;
+  if (!w) return null;
+  // Nothing to merge from or to, but an older upstream version is upstream's own work here too, not an edit: a file
+  // added upstream since HEAD, then changed again, held a checkout for an hour while its first shipped version sat here.
+  if (!base || !entry.dst || entry.dstMode === SYMLINK || entry.srcMode === SYMLINK) {
+    return (await upstreamHadBlob(root, range, entry.path, w)) ? { kind: "write", entry, seen: w } : null;
+  }
   let current: Buffer;
   try { current = fs.readFileSync(path.join(root, entry.path)); } catch { return null; }
   const merged = await mergeFile(root, base, current, entry.dst);
@@ -270,7 +275,7 @@ function removeFile(root: string, rel: string): void {
   }
 }
 
-type LevelOptions = { rewritten?: boolean; dryRun?: boolean; from?: string; worktreeBase?: Map<string, string | null>; onWrite?: (rel: string) => void };
+type LevelOptions = { rewritten?: boolean; dryRun?: boolean; from?: string; worktreeBase?: Map<string, string | null>; saved?: Map<string, string | null>; onWrite?: (rel: string) => void };
 
 /**
  * Run `fn` as the only level of the checkout at `cwd`. Git locks each index write separately; this holds the checkout
@@ -303,6 +308,9 @@ export async function withLevelLock<T>(cwd: string, fn: (root: string, gitDir: s
  * `from` is the HEAD the caller built `target` and `worktreeBase` on: a
  * checkout that has moved off it is refused, since levelling it would take
  * back whatever moved it.
+ *
+ * `saved` names, per path, content kept elsewhere (setAside.ts): a file that
+ * would conflict takes target's version while its disk still holds exactly that.
  */
 export async function levelCheckout(cwd: string, target: string, opts: LevelOptions = {}): Promise<LevelResult> {
   return withLevelLock(cwd, (root) => levelLocked(root, target, opts));
@@ -328,11 +336,13 @@ export async function levelLocked(root: string, target: string, opts: LevelOptio
 
   const entries = await treeDiff(root, from, to);
   const baseOf = (e: DiffEntry) => (opts.worktreeBase?.has(e.path) ? opts.worktreeBase.get(e.path)! : e.src);
+  const plan = async (e: DiffEntry, w: string | null): Promise<Action | null> =>
+    (await decide(root, e, w, baseOf(e), { from, to })) ?? (opts.saved?.has(e.path) && opts.saved.get(e.path) === w ? { kind: "write", entry: e, seen: w } : null);
   const seen = await worktreeBlobs(root, entries.map((e) => e.path));
   const actions: Action[] = [];
   const conflicts: string[] = [];
   for (const entry of entries) {
-    const a = await decide(root, entry, seen.get(entry.path) ?? null, baseOf(entry), { from, to });
+    const a = await plan(entry, seen.get(entry.path) ?? null);
     if (a) actions.push(a);
     else conflicts.push(entry.path);
   }
@@ -368,7 +378,7 @@ export async function levelLocked(root: string, target: string, opts: LevelOptio
     for (let attempt = 0; ; attempt++) {
       const current: string | null = (await worktreeBlobs(root, [a.entry.path])).get(a.entry.path) ?? null;
       if (current === a.seen) break;
-      const again: Action | null = attempt < 3 ? await decide(root, a.entry, current, baseOf(a.entry), { from, to }) : null;
+      const again: Action | null = attempt < 3 ? await plan(a.entry, current) : null;
       if (!again) { raced.push(a.entry.path); gaveUp = true; a = { kind: "keep", entry: a.entry, seen: current }; break; }
       a = again;
       if (a.kind === "absorb" || a.kind === "keep") break;

@@ -8,7 +8,7 @@ import { initGoogleAds } from "../lib/googleAds";
 import { armChunkReloadGuardReset, installStaleChunkReload } from "../lib/chunkReloadGuard";
 import { installIdleAnimationPause, isDesktop } from "../lib/desktop";
 import { hasStoredAuthToken } from "../lib/localAuth";
-import { serviceWorkerHooks } from "@platform/update-prompt";
+import { createReloadWhenAway, IDLE_RELOAD_MS, serviceWorkerHooks } from "@platform/update-prompt";
 import { App } from "./App";
 import { useInboxStore } from "../store/inboxStore";
 import { inHuddle } from "../lib/calls/huddlePresence";
@@ -137,13 +137,15 @@ idle(() => {
         // whichever one the user was looking at, and reset the palette popup
         // mid-compose) with a reload when the window is next hidden, never
         // during a call. A browser tab also reloads after a few minutes
-        // untouched; a desktop window does not, since web deploys land every
-        // few minutes and that reloaded windows people were reading. A window
+        // untouched. A desktop window waits an hour: web deploys land every
+        // few minutes, and a short wait reloaded windows people were reading,
+        // but one left in view kept old code, and its old queries, for a day
+        // (2027-01-01). A window
         // that is always in use also gets lib/updatePrompt's card, but only
         // for a release that asked for it or an update a day old.
         ...serviceWorkerHooks(() => {
           void import("../lib/updatePrompt").then((m) => m.noteUpdateWaiting()).catch(() => {});
-        }, { busy: liveCallHere, idle: !isDesktop() }),
+        }, { reloadWhenAway: createReloadWhenAway(undefined, undefined, { busy: liveCallHere, idleMs: isDesktop() ? 60 * 60 * 1000 : IDLE_RELOAD_MS }) }),
       })
     )
     .catch(() => {});

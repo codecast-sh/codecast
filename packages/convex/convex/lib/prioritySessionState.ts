@@ -1,10 +1,10 @@
 // A mapped session's state as a priority reads it: off its conversation for
-// the lists (linkedSessionState), and with its running process for the work
+// the lists (listedSessionState), and with its running process for the work
 // path (pathSessionState), which must tell a working session from an idle one.
 
 import type { Doc } from "../_generated/dataModel";
 import { rowPinStale } from "@codecast/shared/contracts/inboxPlacement";
-import { ACTIVE_AGENT_STATUSES, HEARTBEAT_ALIVE_MS, isSettleVerdictCurrent, trustedAgentStatus } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, HEARTBEAT_ALIVE_MS, isClosedHidden, isFireAndForgetHidden, isSettleVerdictCurrent, trustedAgentStatus } from "@codecast/shared/contracts";
 import type { PrioritySessionState } from "@codecast/shared/contracts/priorities";
 
 /**
@@ -21,6 +21,17 @@ export function linkedSessionState(c: Doc<"conversations">, now: number): Priori
   const woken = (c.parked_wake_kind ?? "none") !== "none" || (c.armed_trigger_kind ?? "none") !== "none";
   if (pin === "dormant" || (c.inbox_snoozed_until ?? 0) > now || woken) return "dormant";
   return settledDone(c) ? "done" : "idle";
+}
+
+/**
+ * A session's state as a priority lists it: one the person closed stays closed
+ * while a machine wake runs it out of sight (shared isClosedHidden), until
+ * something brings it back. The work path reads linkedSessionState instead, so
+ * that run still counts as in flight. A fire-and-forget session is born with
+ * the same hide and nobody closed it, so it keeps its own state.
+ */
+export function listedSessionState(c: Doc<"conversations">, now: number): PrioritySessionState {
+  return isClosedHidden(c) && !isFireAndForgetHidden(c) ? "killed" : linkedSessionState(c, now);
 }
 
 /**

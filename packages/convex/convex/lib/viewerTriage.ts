@@ -3,14 +3,33 @@
 // the rest of the team. Those four live per person in session_viewer_triage
 // and are laid over the row each viewer reads; the conversation's own stamps
 // stay for what ends it for everyone (Done, kill). A leaf module.
-import { closeWakeFields, pinHideFields, settleHideFields, viewerStallHideFields } from "@codecast/shared/contracts";
-import type { Id } from "../_generated/dataModel";
+import { isClosedHidden, isStashHidden, closeWakeFields, pinHideFields, settleHideFields, viewerStallHideFields } from "@codecast/shared/contracts";
+import type { Doc, Id } from "../_generated/dataModel";
 
 type Db = { db: any };
 
 /** The conversation fields that are one person's own on a team session. */
 export const VIEWER_TRIAGE_FIELDS = ["inbox_dismissed_at", "inbox_closed_at", "inbox_stashed_at", "inbox_stash_hidden", "inbox_dimmed_at", "inbox_snoozed_until", "inbox_pinned_at"] as const;
 export type ViewerTriage = Partial<Record<(typeof VIEWER_TRIAGE_FIELDS)[number], any>>;
+
+/** The stamps that put a session away or bring it back, as every inbox row
+ *  carries them. inbox_killed_at is the retired marker: classifyWorkState keeps
+ *  a killed row out of Working whatever stale flags it still carries. */
+export function putAwayRowFields(conv: Doc<"conversations">) {
+  return {
+    inbox_dismissed_at: conv.inbox_dismissed_at ?? null,
+    inbox_stashed_at: conv.inbox_stashed_at ?? null,
+    inbox_snoozed_until: conv.inbox_snoozed_until ?? null,
+    inbox_stash_hidden: conv.inbox_stash_hidden ?? null,
+    fire_and_forget: conv.fire_and_forget ?? null,
+    one_brief: conv.one_brief,
+    inbox_dimmed_at: conv.inbox_dimmed_at ?? null,
+    inbox_killed_at: conv.inbox_killed_at ?? null,
+    inbox_closed_at: conv.inbox_closed_at ?? null,
+    inbox_adopted_at: conv.inbox_adopted_at ?? null,
+    inbox_stash_ride: conv.inbox_stash_ride ?? null,
+  };
+}
 
 /** False when a full conversation doc says no team owns it (its
  *  team_owner_team_id copy), so the caller skips the read. */
@@ -125,12 +144,17 @@ export async function resurfaceViewerTriageOnPin(ctx: Db, conversation: any, sta
   return patchTriageRows(ctx, conversation, (row) => pinHideFields(row, status, returnsOnDone));
 }
 
+/** Hide survives process exits and missed heartbeats. A prompt still needs an answer. */
+export function staysHiddenOnStall(row: ViewerTriage, asksPerson: boolean): boolean {
+  return !asksPerson && isStashHidden(row) && !isClosedHidden(row);
+}
+
 /** A team session that stalls (an open question, a permission prompt, a dead
  *  process) comes back for each person who hid it, a close included
  *  (viewerStallHideFields), as the row's own hide does on a stall
  *  (notifications performNeedsInputCheck). True when it brought any back. */
-export async function resurfaceViewerTriageOnStall(ctx: Db, conversation: any): Promise<boolean> {
-  return patchTriageRows(ctx, conversation, viewerStallHideFields);
+export async function resurfaceViewerTriageOnStall(ctx: Db, conversation: any, asksPerson = true): Promise<boolean> {
+  return patchTriageRows(ctx, conversation, (row) => staysHiddenOnStall(row, asksPerson) ? null : viewerStallHideFields(row));
 }
 
 /** A woken turn that ended with no pin brings a team session back for each

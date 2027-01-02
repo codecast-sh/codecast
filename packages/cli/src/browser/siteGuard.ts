@@ -246,7 +246,7 @@ export function signInLandingNote(
   const host = signInHost(url);
   if (!host) return null;
   if (o.real) {
-    return `landed on a sign-in page (${host}) in the human's own Chrome: they are signed out of this site there. ${VAULT_SIGN_IN} Otherwise the sign-in is theirs: \`cast browser handoff "Sign in to ${host}"\` and continue in this same tab when it wakes you. Never type a credential as an argument, copy cookies or move to another browser.`;
+    return `landed on a sign-in page (${host}) in the human's own Chrome: they are signed out of this site there. ${VAULT_SIGN_IN} Otherwise the sign-in is theirs: \`cast browser handoff "Sign in to ${host}" --sign-in ${host}\` and continue in this same tab when it wakes you. Never type a credential as an argument, copy cookies or move to another browser.`;
   }
   const why = keepsOwn(host)
     ? "the agent browser keeps its own login for this site (never copied from your Chrome — a shared one signs both out; Chrome normally signs it in from your account on launch)"

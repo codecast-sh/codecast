@@ -6,6 +6,7 @@
 // saved branch is reused), and only the review's own button starts the run.
 import { useState, type ReactNode } from "react";
 import { useInboxStore } from "../../../store/inboxStore";
+import { serverErrorText } from "../../../lib/errorCause";
 import { isRefusedDispatchError } from "../../../store/mutativeMiddleware";
 import { aboutWords, useRunDuration } from "../../../lib/line/runDuration";
 import { SwitchReview } from "../../consequential/ConsequentialSwitch";
@@ -48,7 +49,7 @@ export function StartRunAct({ taskId, projectId, problem, label = "Start again",
     setState("starting");
     before?.();
     useInboxStore.getState().startLineCause(taskId).catch((e: unknown) => {
-      if (isRefusedDispatchError(e)) setState({ error: (e instanceof Error ? e.message : String(e)).replace(/^.*ConvexError:\s*/, "").split("\n")[0] || "The server refused it" });
+      if (isRefusedDispatchError(e)) setState({ error: serverErrorText(e).split("\n")[0] || "The server refused it" });
     });
   };
   return (

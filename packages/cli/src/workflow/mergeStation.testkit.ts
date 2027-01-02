@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { defaultExec, type Exec } from "../lineMerge";
 import { runMergeStation, type MergeStationArgs } from "./mergeStation";
 import type { ScratchTree } from "./mergeScratch";
+import type { CiApproval } from "./prStation";
 
 export const BRANCH = "change";
 export const PR = 7;
@@ -138,11 +139,11 @@ export function setup(opts: { lie?: boolean; advance?: { file: string; text: str
   writeFileSync(join(root, "fake-gh.js"), FAKE_GH);
   writeFileSync(join(bin, "gh"), `#!/bin/bash\nexec bun ${JSON.stringify(join(root, "fake-gh.js"))} ${JSON.stringify(stateFile)} ${JSON.stringify(origin)} "$@"\n`);
   chmodSync(join(bin, "gh"), 0o755);
-  // `cast task …` (a red verdict's blocker comment) is recorded, never sent to a real task; anything else goes on to
+  // `cast task …` and `cast flow note` (a red verdict's blocker comment) is recorded, never sent to a real task; anything else goes on to
   // the cast on PATH, as it did before.
   const castLog = join(root, "cast-calls.log");
   const realCast = spawnSync("bash", ["-c", "command -v cast"], { encoding: "utf-8" }).stdout.trim();
-  writeFileSync(join(bin, "cast"), `#!/bin/bash\nif [ "$1" = task ]; then printf '%s\\x1f' "$@" >> ${JSON.stringify(castLog)}; printf '\\x1e' >> ${JSON.stringify(castLog)}; exit 0; fi\n${realCast ? `exec ${JSON.stringify(realCast)} "$@"` : "exit 127"}\n`);
+  writeFileSync(join(bin, "cast"), `#!/bin/bash\nif [ "$1" = task ] || [ "$1 $2" = "flow note" ]; then printf '%s\\x1f' "$@" >> ${JSON.stringify(castLog)}; printf '\\x1e' >> ${JSON.stringify(castLog)}; exit 0; fi\n${realCast ? `exec ${JSON.stringify(realCast)} "$@"` : "exit 127"}\n`);
   chmodSync(join(bin, "cast"), 0o755);
   /** The `cast task …` calls the station made, each as its arguments. */
   const casts = () => (existsSync(castLog) ? readFileSync(castLog, "utf-8").split("\x1e").filter(Boolean).map((l) => l.split("\x1f").slice(0, -1)) : []);
@@ -157,8 +158,8 @@ export function setup(opts: { lie?: boolean; advance?: { file: string; text: str
     writeFileSync(join(runDir, "review.json"), JSON.stringify({ verdict: "ship", head_sha: reviewed, round: "r1", findings: [] }));
     proof.review = { verdict: "ship", head_sha: reviewed, node_id: "review" };
   };
-  /** What the server holds for the run: the reviewer's recorded verdict and head, and the recorded rebase links. */
-  const proof: { review: { verdict: string; head_sha: string; node_id: string } | null; rebases: Array<{ from: string; to: string }> } = { review: null, rebases: [] };
+  /** What the server holds for the run: the reviewer's recorded verdict and head, the recorded rebase links, and an approval of its CI edit. */
+  const proof: { review: { verdict: string; head_sha: string; node_id: string } | null; rebases: Array<{ from: string; to: string }>; ci_held?: CiApproval } = { review: null, rebases: [] };
 
   // A plain detached worktree in place of an acquired one: the station's own scratch checkout, removed after.
   const trees: string[] = [];
@@ -173,6 +174,7 @@ export function setup(opts: { lie?: boolean; advance?: { file: string; text: str
   const answers: Record<string, (body: any) => any> = {
     "/cli/workflow-runs/clear": () => ({ node_id: "merge" }),
     "/cli/line/merge/check": () => ({ allowed: true, reason: null }),
+    "/cli/workflow-runs/ask-landing": () => ({ refused: null }),
     "/cli/line/merge/record": () => ({ used: 0, limit: null }),
     "/cli/deploys/ship-pass": () => ({ pass: "p1", deploys: [] }),
     "/cli/repo-lease": (body) => (body.op === "release" ? { released: true } : { held: true, expires_at: Date.now() + 600_000 }),

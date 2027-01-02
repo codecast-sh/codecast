@@ -1,4 +1,4 @@
-This session's change ($task_id) is on the default branch at $landed.json.sha, but its documented deploy failed: $deploy.json.note
+This session's change ($run_ref) is on the default branch at $landed.json.sha, but its documented deploy failed: $deploy.json.note
 
 What the deploy station ran, as JSON (each command with the line of the doc that names it, and its exit code):
 

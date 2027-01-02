@@ -14,6 +14,7 @@ import {
   emptySharded,
   forEachLock,
   forEachRow,
+  isSharded,
   lockOf,
   lockRowId,
   rowCount,
@@ -93,6 +94,8 @@ function sameGroups(a: DocGroups, b: DocGroups): boolean {
 
 /** Land one write's liveElements patches on the twin and check it against `state`. */
 export function checkLiveShadow(patches: readonly any[], state: any, action = "sync"): void {
+  // Registered large, the store is itself what the twin stands in for: there is no flat side to check.
+  if (isSharded(state?.[KEY])) return;
   const rowIds = new Set<string>();
   const lockKeys = new Set<string>();
   let wholeRows = false;

@@ -275,9 +275,26 @@ export function psAncestryRow(pid: number): AncestryRow | null {
   }
 }
 
+/** A process's name as ps has it, spaces included (on macOS its full path); null when it is gone or ps fails. Asked for alone, because a row of several columns splits a name at its spaces. */
+export function psCommandName(pid: number): string | null {
+  try {
+    return (execFileSync("ps", ["-o", "comm=", "-p", String(pid)], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 }) as string).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 /** The agent this command runs under, read from the live process tree; the walk stops at `stopAt`. */
 export function findAgentAncestor(stopAt?: number | null): { pid: number; bin: string; args: string } | null {
   return agentAncestor(process.ppid, psAncestryRow, stopAt);
+}
+
+/** The session an agent's own command line names (`--session-id`, `--resume`, `--session`, `-s`), else null.
+ *  A flag after a bare `--resume` is no id, nor is the sandbox Codex's own `-s` takes. */
+export function sessionIdInArgs(args: string): string | null {
+  const m = args.match(/(?:--resume|--session(?:-id)?|-s)\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i)
+    || args.match(/(?:--resume|--session(?:-id)?|-s)\s+(?!(?:workspace-write|danger-full-access)(?:\s|$))([a-z0-9][a-z0-9_-]{9,})/i);
+  return m ? m[1]! : null;
 }
 
 /** A terminal device path (tmux `#{pane_tty}`) as ps prints it: `tdev`'s
@@ -501,6 +518,10 @@ export interface StaleTmuxServer {
   ambiguous: boolean;
 }
 
+/** A tmux argument that names a socket: -L or -S, alone, with its value attached,
+ *  or grouped behind flags that take no value (`-uL private`). */
+const TMUX_SOCKET_FLAG = /^-[2CDNUVhlquv]*[LS]/;
+
 /** tmux SERVER processes on the default socket: daemonized (ppid 1) `tmux`
  *  rows not pinned to another socket with -L/-S. Clients attached from a shell
  *  keep their shell as parent and never match.
@@ -515,7 +536,7 @@ export function tmuxServerRows(procs: ProcRow[], ownerUid?: number): ProcRow[] {
     const argv = p.command.trim().split(/\s+/);
     const base = argv[0]?.split("/").pop();
     if (base !== "tmux") return false;
-    return !argv.some((a, i) => i > 0 && (a === "-L" || a === "-S" || a.startsWith("-L") || a.startsWith("-S")));
+    return !argv.some((a, i) => i > 0 && TMUX_SOCKET_FLAG.test(a));
   });
 }
 
@@ -536,8 +557,7 @@ export function findStaleTmuxServers(procs: ProcRow[], livePid: number | null, o
 /**
  * What the daemon's unattended sweep may kill.
  *
- * Three guards, all here so they can be tested without a process table or a
- * tmux.
+ * The guards are all here so they can be tested without a process table or a tmux.
  *
  * No live pid means no kills at all: findStaleTmuxServers reports EVERY server
  * when it cannot name the live one, because none of them can be it, so a tmux
@@ -545,6 +565,11 @@ export function findStaleTmuxServers(procs: ProcRow[], livePid: number | null, o
  *
  * Only this user's servers are candidates, because on a shared agent box
  * another account's server is neither stale nor ours.
+ *
+ * Only a server that `onDefaultSocket` shows sat on the default socket can be
+ * its leftover. One started under a TMUX_TMPDIR of its own has the same command
+ * line and is somebody's running work (a test backend, 2026-12-28), so it is
+ * neither killed nor signalled, and nor is one whose socket cannot be read.
  *
  * And a server whose tree holds this process is refused outright. A daemon
  * started from inside a tmux pane, which is the ordinary from-source shape,
@@ -563,7 +588,8 @@ export function findStaleTmuxServers(procs: ProcRow[], livePid: number | null, o
 export function staleTmuxServerKillPlan(
   procs: ProcRow[],
   livePid: number | null,
-  ownerUid?: number,
+  ownerUid: number | undefined,
+  onDefaultSocket: (pid: number) => boolean,
   selfPid: number = process.pid,
 ): { kill: StaleTmuxServer[]; restore: StaleTmuxServer[]; selfHosted: StaleTmuxServer[]; refused: "tmux-unreachable" | "owner-unknown" | null } {
   if (!Number.isInteger(livePid) || livePid! <= 1) return { kill: [], restore: [], selfHosted: [], refused: "tmux-unreachable" };
@@ -572,6 +598,7 @@ export function staleTmuxServerKillPlan(
   const kill: StaleTmuxServer[] = [];
   const selfHosted: StaleTmuxServer[] = [];
   for (const server of findStaleTmuxServers(procs, livePid, ownerUid)) {
+    if (!onDefaultSocket(server.pid)) continue;
     // An ambiguous server is spared for the same reason a self-hosting one is:
     // its tree walk returned nothing, so the table cannot say what it holds,
     // and "holds nothing" and "holds this daemon" look identical from here.
@@ -608,6 +635,10 @@ export async function restoreTmuxServerSocket(pid: number, waitMs = 10_000): Pro
 /** The pid of the tmux server behind the default socket, or null when tmux is
  *  not installed or no server is running.
  *
+ *  It names the socket, because a caller started inside a pane of a private
+ *  server inherits that server's TMUX, and a plain `tmux` would answer for it:
+ *  the real default server would then read stale and be killed.
+ *
  *  Async because the daemon's hourly stale-generation sweep asks for it on the
  *  main event loop, where a tmux that takes seconds to answer would block every
  *  session's delivery. Through tmuxRunAsync, not a bare execFileAsync, because
@@ -615,7 +646,7 @@ export async function restoreTmuxServerSocket(pid: number, waitMs = 10_000): Pro
  *  /opt/homebrew/bin, so a bare `tmux` is simply not found and every server
  *  reads stale. */
 export async function liveTmuxServerPid(): Promise<number | null> {
-  const { status, stdout } = await tmuxRunAsync(["display-message", "-p", "#{pid}"], { timeout: 10_000 });
+  const { status, stdout } = await tmuxRunAsync(["-L", "default", "display-message", "-p", "#{pid}"], { timeout: 10_000 });
   const pid = parseInt(String(stdout ?? "").trim(), 10);
   return status === 0 && Number.isFinite(pid) && pid > 0 ? pid : null;
 }

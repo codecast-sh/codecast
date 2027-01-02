@@ -285,6 +285,21 @@ describe("planRewind", () => {
     expect(p.left_alone).toEqual(expect.arrayContaining([".env", outside]));
   });
 
+  test("a file named like a credential that the session edited and committed is listed as left alone, not restored", async () => {
+    const { cwd, s } = await scene();
+    put(cwd, ".env.production", "v1\n");
+    git(cwd, ["add", "-A"]);
+    git(cwd, ["commit", "-qm", "settings"]);
+    const at = await s.ask();
+    await s.write(".env.production", "v2\n");
+    await s.write("a.txt", "a turn4\n");
+    git(cwd, ["commit", "-qam", "both"]);
+    await s.end();
+    const p = await planRewind(cwd, "conv", s.rows, at, s.edits, SLACK);
+    expect(p.files.map((f) => f.path)).toEqual(["a.txt"]);
+    expect(p.left_alone).toContain(".env.production");
+  });
+
   test("a message that arrived mid-turn is refused: its turn began at an earlier message", async () => {
     const { cwd, s } = await scene();
     await s.ask();

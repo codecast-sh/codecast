@@ -66,6 +66,7 @@ export const daemonHeartbeatArgs = {
     fetched_at: v.optional(v.number()),
     repaired_from: v.optional(v.string()),
     needs_access: v.optional(v.boolean()),
+    push_ok: v.optional(v.boolean()),
     identity: v.optional(v.string()),
     error: v.optional(v.string()),
   }))),
@@ -85,6 +86,10 @@ export const daemonHeartbeatArgs = {
   managed_provider_ids: v.optional(v.array(v.string())),
   // What keeps this machine from reading each cloud agent provider (schema devices.cloud_agent_blocks).
   cloud_agent_blocks: v.optional(cloudAgentBlocksValidator),
+  // The agent CLIs installed on this machine (schema devices.agent_clis).
+  agent_clis: v.optional(v.array(v.string())),
+  // An OpenCode store here has neither generation's tables (schema devices.opencode_store_unreadable). False clears it.
+  opencode_store_unreadable: v.optional(v.boolean()),
   // Installed agent-feature snippets (by slug) + stable mode on this device.
   settings: v.optional(deviceSettingsValidator),
   // A newer release the daemon could update to; "" once it checked and found
@@ -99,6 +104,8 @@ export const daemonHeartbeatArgs = {
   can_self_update: v.optional(v.boolean()),
   distribution: v.optional(distributionValidator),
   update_status: v.optional(updateStatusValidator),
+  // The daemon keeps a session on its trigger's pin (schema devices.run_pins).
+  run_pins: v.optional(v.boolean()),
   // Live model inventory for dynamic clients (opencode/pi) — the daemon sends
   // it only when its hash changes.
   model_inventory: v.optional(modelInventoryValidator),

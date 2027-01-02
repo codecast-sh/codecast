@@ -45,7 +45,7 @@ export function useSyncPlans(statusFilter?: string) {
  *  _id, never the URL param (a short id would store a second copy). */
 export function ingestPlanDetail(d: any): void {
   if (!d || typeof d._id !== "string") return;
-  const { tasks, sessions, doc_content, comments, author, ...row } = d;
+  const { tasks, sessions, doc_content, doc_round_hash, comments, author, ...row } = d;
   useInboxStore.getState().syncRecord("plans", String(row._id), row);
 }
 
@@ -67,12 +67,12 @@ export function useSyncMentionPlans() {
 // were read at, so the read-ahead knows a stale one.
 const planJoins = (d: any) => {
   if (!d || typeof d._id !== "string") return [];
-  const { tasks, sessions, doc_content, comments, author } = d;
-  return [{ _id: String(d._id), tasks, sessions, doc_content, comments, author, plan_updated_at: d.updated_at ?? 0 }];
+  const { tasks, sessions, doc_content, doc_round_hash, comments, author } = d;
+  return [{ _id: String(d._id), tasks, sessions, doc_content, doc_round_hash: doc_round_hash ?? null, comments, author, plan_updated_at: d.updated_at ?? 0 }];
 };
 const planRow = (d: any) => {
   if (!d || typeof d._id !== "string") return [];
-  const { tasks, sessions, doc_content, comments, author, ...row } = d;
+  const { tasks, sessions, doc_content, doc_round_hash, comments, author, ...row } = d;
   return [row];
 };
 const PLAN_DETAIL = { select: planJoins };
@@ -94,13 +94,14 @@ export function usePlanDetail(ref: string | undefined): any | null | undefined {
 const PREFETCHED_PLAN_DETAILS = 40;
 const planDetailRead = new Map<string, number>();
 const isOpenPlan = (p: any) => p?._id && p.status !== "done" && p.status !== "abandoned";
+const prefetchPlanSig = (p: any) => `${p.status}|${p.updated_at ?? 0}`;
 
 /** Feeder, sync host: the joins of the workspace's most recently updated
  *  open plans, read once per plan update, so a plan opened from the inbox,
  *  a hover card or the palette shows its charter and comments at once. */
 export function useSyncPlanDetailsAhead(): void {
   const convex = useConvex();
-  const plans = useWorkspaceCollection<any>("plans", (p) => `${p.status}|${p.updated_at ?? 0}`);
+  const plans = useWorkspaceCollection<any>("plans", prefetchPlanSig);
   const wanted = useMemo(
     () => plans.filter(isOpenPlan).sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0)).slice(0, PREFETCHED_PLAN_DETAILS),
     [plans],

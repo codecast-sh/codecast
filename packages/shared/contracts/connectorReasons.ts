@@ -30,12 +30,16 @@ const REASONS: Readonly<Record<string, string>> = {
   not_a_team_member: "You are no longer a member of that team, so the install has nowhere to bind.",
   install_not_authorized: "GitHub did not confirm who you are. Start the install again and approve the authorization step.",
   installer_does_not_control_installation:
-    "That installation belongs to an account you do not administer on GitHub.",
+    "That installation is on an account you do not own on GitHub. One of its owners has to install the app.",
   install_verification_unconfigured:
     "This deployment cannot verify GitHub installs yet (GITHUB_APP_CLIENT_ID / GITHUB_APP_CLIENT_SECRET).",
   install_verification_failed: "GitHub could not be reached to verify the install. Try again.",
+  install_owner_unconfirmed:
+    "GitHub would not say whether you own that organization. The Codecast app needs permission to read its members, and an organization owner has to finish the install.",
+  install_requested: "An owner of that organization has to approve the install. GitHub has asked them.",
   install_not_fresh:
     "That GitHub installation existed before this install started. Uninstall the Codecast app on GitHub, then install it again from the GitHub card.",
+  too_many_installs: "That was a lot of installs in a short time. Wait an hour, then start again.",
   not_authorized: "You no longer have access to that workspace, so the connection was not activated.",
   not_a_member: "You are no longer a member of that workspace.",
   not_the_owner: "Only the person who made this connection can remove it.",

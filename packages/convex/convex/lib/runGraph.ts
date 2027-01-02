@@ -4,6 +4,7 @@
 // (workflow_runs.graph_version_id; a library run's flow_versions), and every
 // reader of a run's stations reads that version, never the row. A run from
 // before pins, or one whose version kept no content, reads the row as before.
+import { flowRunAttr, sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
 import type { Doc, Id } from "../_generated/dataModel";
 
 type Ctx = { db: any };
@@ -167,4 +168,43 @@ export async function repinToReported(ctx: Ctx, run: Pick<Doc<"workflow_runs">, 
   const recent: Doc<"workflow_versions">[] = await ctx.db.query("workflow_versions").withIndex("by_workflow_line", (q: any) => q.eq("workflow_id", run.workflow_id).eq("line", pinned.line)).order("desc").take(20);
   const hit = recent.find((v) => v.graph_hash === hash && holdsGraph(v));
   return hit ? { graph_version_id: hit._id } : {};
+}
+
+type GraphRun = Parameters<typeof runWorkflowOf>[1];
+/** The source of the graph a run executes, when it kept one. */
+export const sourceOf = async (ctx: Ctx, run: GraphRun): Promise<string | undefined> => ((await runWorkflowOf(ctx, run)) as { source?: string } | null)?.source;
+/** Whether a run's flow is known to ship what it is on. */
+export const takesChange = async (ctx: Ctx, run: GraphRun): Promise<boolean> => sourceTakesSessionChange(await sourceOf(ctx, run));
+/** Whether a run puts code on the default branch, whether or not its flow takes a change: anything but a segment that only checks, reviews or evaluates. A flow nobody can read is taken to. */
+export async function shipsChange(ctx: Ctx, run: GraphRun): Promise<boolean> {
+  const source = await sourceOf(ctx, run);
+  return !source || flowRunAttr(source, "kind") !== "segment" || sourceTakesSessionChange(source);
+}
+
+/** Whether an edge path leads from station `from` to station `to` in the run's graph, by way of no station in `not`. */
+export function leadsTo(graph: any, from: string, to: string, not: ReadonlySet<string> = new Set()): boolean {
+  const edges: Array<{ from: string; to: string }> = graph?.edges ?? [];
+  const seen = new Set([from, ...not]);
+  for (const queue = [from]; queue.length; ) {
+    const at = queue.shift();
+    for (const e of edges.filter((x) => x.from === at)) {
+      if (e.to === to) return true;
+      if (!seen.has(e.to)) { seen.add(e.to); queue.push(e.to); }
+    }
+  }
+  return false;
+}
+
+/** The graph's reviewer stations that lead to `station`, or all of them for a run at none. */
+export const reviewersBefore = (graph: any, station: string | undefined): string[] =>
+  (graph?.nodes ?? []).filter((n: any) => n.reviewer === true && (!station || leadsTo(graph, n.id, station))).map((n: any) => n.id);
+
+/** The verdicts after which a flow that reviews once goes on. */
+export const REVIEWED: ReadonlySet<string> = new Set(["ship", "changes"]);
+
+/** Whether the flow lands a fix with no second review: what it does on "changes" leads to `station` past no reviewer. */
+export function reviewsOnce(graph: any, station: string | undefined): boolean {
+  const not = new Set<string>((graph?.nodes ?? []).filter((n: any) => n.reviewer === true).map((n: any) => n.id));
+  const fixes = (graph?.edges ?? []).filter((e: any) => not.has(e.from) && !not.has(e.to) && /\breview_verdict = changes\b/.test(e.condition ?? ""));
+  return !!station && fixes.some((e: any) => e.to === station || leadsTo(graph, e.to, station, not));
 }

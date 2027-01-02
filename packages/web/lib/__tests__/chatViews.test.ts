@@ -10,6 +10,7 @@ import {
   memberName,
   mentionsViewer,
   threadRollups,
+  threadViewMarker,
   toMessageView,
   toMessageViews,
   type ChatMember,
@@ -33,6 +34,23 @@ const row = (over: Partial<ChatMessageRow>): ChatMessageRow => ({
   created_at: 1000,
   updated_at: 1000,
   ...over,
+});
+
+describe("threadViewMarker", () => {
+  const id = (c: string) => c.repeat(32);
+  const reply = (over: Partial<ChatMessageRow>) => toMessageView(row(over), { members: byId, viewerId: ME._id });
+
+  it("is the newest reply shown, or the root of a thread with none", () => {
+    expect(threadViewMarker(id("r"), [reply({ _id: id("a") }), reply({ _id: id("b") })])).toBe(id("b"));
+    expect(threadViewMarker(id("r"), [])).toBe(id("r"));
+    expect(threadViewMarker("chatstub-1", [])).toBeUndefined();
+  });
+
+  it("skips a send the server has not named, and stops above an answer still being written", () => {
+    expect(threadViewMarker(id("r"), [reply({ _id: id("a") }), reply({ _id: "chatstub-1" })])).toBe(id("a"));
+    const writing = [reply({ _id: id("a") }), reply({ _id: id("b"), agent_status: "thinking" }), reply({ _id: id("c") })];
+    expect(threadViewMarker(id("r"), writing)).toBe(id("a"));
+  });
 });
 
 describe("memberHandles", () => {

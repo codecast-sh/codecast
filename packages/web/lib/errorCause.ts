@@ -75,6 +75,10 @@ export function describeError(error: unknown): string {
  */
 export function serverErrorText(error: unknown): string {
   const raw = errorSummary(error).trim();
+  // A ConvexError carries its words as data, whatever its message was wrapped in.
+  const data = (rootError(error) as { data?: { message?: unknown } | string }).data;
+  const said = typeof data === "string" ? data : data?.message;
+  if (typeof said === "string" && said.trim()) return said.trim();
 
   // Drop the envelope: [CONVEX A(fn)] [Request ID: x] Server Error, and the
   // "Uncaught Error:" chain the runtime prepends however many times.
@@ -82,7 +86,7 @@ export function serverErrorText(error: unknown): string {
     .replace(/^\[CONVEX[^\]]*\]\s*/i, "")
     .replace(/^\[Request ID:[^\]]*\]\s*/i, "")
     .replace(/^Server Error\s*/i, "")
-    .replace(/^(?:Uncaught\s+Error:\s*)+/i, "")
+    .replace(/^(?:Uncaught\s+(?:Convex)?Error:\s*)+/i, "")
     .trim();
 
   // Cut the server's own stack, which starts at the first frame marker.

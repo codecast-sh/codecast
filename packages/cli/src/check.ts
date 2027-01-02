@@ -40,11 +40,9 @@
 
 import { spawnScoped } from "./memoryScope.js";
 import { entryArgv } from "./bunIsolation.js";
-import { codecastPath } from "./codecastDir.js";
 import { CHECK_CONFIG_REL_PATH } from "./checkConfigPath.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "./proc.js";
 import { acquireFileLock, LockWaitError } from "./lockFile.js";
 import { isPidAlive } from "./workspace/chrome.js";
@@ -54,8 +52,11 @@ import { CHECK_HEAP_ENV, TSC_HEAP_MB, heapCapMb, heapDeath, isHeapFatal, isNativ
 import { CheckFailure, deathKind, phantomErrors, type ModuleResolver } from "./checkOutcome.js";
 import { peakOfPids, recordPeak, type Peak } from "./watcherMemory.js";
 import { EVICTED_LINE, REPLACED_LINE, repoOf, startWhenSlotFrees, withRoomNow } from "./checkCapacity.js";
+import { checkHome, treeFolderName } from "./checkPlaces.js";
 import { diskVersionsPath, missingRoots, filesNotAsChecked, treeTypeScript, unlistedChanges } from "./checkFreshness.js";
 export * from "./checkCapacity.js";
+export { checkHome } from "./checkPlaces.js";
+export * from "./checkBunRuns.js";
 import { projectHeapMb, readCheckConfig, type CheckProject } from "./checkConfig.js";
 
 export * from "./checkConfig.js";
@@ -297,14 +298,9 @@ export function repoRoot(cwd = process.cwd()): string {
   return out || cwd;
 }
 
-export function checkHome(): string {
-  return codecastPath("typecheck");
-}
-
 /** One directory per tree and project: the state, the log, the lock. */
 export function watchDir(root: string, project: string): string {
-  const key = createHash("sha256").update(root).digest("hex").slice(0, 12);
-  return path.join(checkHome(), `${key}-${path.basename(root)}`, project);
+  return path.join(checkHome(), treeFolderName(root), project);
 }
 
 export const statePath = (dir: string): string => path.join(dir, "state.json");
@@ -312,6 +308,8 @@ export const outputPath = (dir: string): string => path.join(dir, "diagnostics.t
 export const logPath = (dir: string): string => path.join(dir, "watch.log");
 /** tsc's incremental state for the program, rewritten by tsc after every pass. */
 export const buildInfoPath = (dir: string): string => path.join(dir, "tsbuildinfo");
+/** The files a bun run's program held (checkBun.ts), as `{ fileNames }`: bun's own build info is a format only bun reads. */
+export const bunProgramPath = (dir: string): string => path.join(dir, "bun-program.json");
 /** Left by --fresh: the next watcher builds cold rather than seed from another checkout's pass. */
 export const noSeedPath = (dir: string): string => path.join(dir, "no-seed");
 
@@ -330,17 +328,7 @@ export function discardBuildState(dir: string): void {
   fs.writeFileSync(noSeedPath(dir), "");
 }
 
-/**
- * The checkout a worktree was made from: the directory holding the shared
- * git dir. Null for a tree that is its own main checkout, or outside git.
- */
-export function mainCheckoutOf(root: string): string | null {
-  const r = spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: root, encoding: "utf-8", timeout: 10_000 });
-  const common = (r.stdout ?? "").trim();
-  if (!common || path.basename(common) !== ".git") return null;
-  const main = path.dirname(common);
-  return path.resolve(main) === path.resolve(root) ? null : main;
-}
+export { mainCheckoutOf } from "./mainCheckout.js";
 
 /**
  * Remove the state file only while it is still `pid`'s. A watcher stopped to
@@ -738,7 +726,7 @@ export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeou
 export async function checkProject(
   target: CheckProject,
   root: string,
-  opts: { start?: WatcherStarter; budgetMs?: number; fresh?: boolean; note?: (line: string) => void; maxWatchers?: number; kill?: (pid: number) => void; protect?: ReadonlySet<string>; unseenGraceMs?: number; queueWaitMs?: number; conversation?: string; /** Called once its watcher runs. */ onUp?: () => void } = {},
+  opts: { start?: WatcherStarter; budgetMs?: number; fresh?: boolean; note?: (line: string) => void; maxWatchers?: number; kill?: (pid: number) => void; protect?: ReadonlySet<string>; unseenGraceMs?: number; queueWaitMs?: number; stayFirstMs?: number; conversation?: string; /** Called once its watcher runs. */ onUp?: () => void } = {},
 ): Promise<CheckResult> {
   const project = target.name;
   const dir = watchDir(root, project);

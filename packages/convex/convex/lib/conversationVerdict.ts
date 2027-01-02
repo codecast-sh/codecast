@@ -1,8 +1,9 @@
 // A conversation's settle verdict from its row alone. A leaf, so idleSummary
 // reads it without loading notifications.ts.
 import { type WorkState, deriveSessionActivity, HEARTBEAT_ALIVE_MS, trustedAgentStatus, childProducingNow, classifyWorkState, userRestOf, isSettleVerdictCurrent } from "../inboxFilters";
-import { openTasksVouchForWaiting } from "@codecast/shared/contracts";
+import { dialogAsks, openTasksVouchForWaiting } from "@codecast/shared/contracts";
 import { rowArmedHomes, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
+import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 
 // ── The single-row verdict ───────────────────────────────────────────────────
 //
@@ -57,6 +58,7 @@ export async function deriveConversationVerdict(
     daemonAlive,
     activity: conv.activity,
     agentType: conv.agent_type,
+    runsInParent: runsInParentProcess(conv),
     now,
   });
   let isIdle = activity.isIdle;
@@ -66,7 +68,8 @@ export async function deriveConversationVerdict(
   // unanswered (an answer would be a later tool_result), overriding the raced
   // agent_status.
   let awaitingInput = false;
-  if (!isIdle && lastMsg?.role === "assistant" &&
+  // A terminal dialog outlives the status it raised, until its process stops.
+  if ((!isIdle || dialogAsks(conv, agentStatus)) && lastMsg?.role === "assistant" &&
       lastMsg.tool_calls?.some((tc: any) => tc.name === "AskUserQuestion")) {
     awaitingInput = true;
     isIdle = true;
@@ -95,7 +98,7 @@ export async function deriveConversationVerdict(
     declaredStatus: conv.thread_state_status ?? null,
     ...rowWakeInputs({
       ...conv,
-      open_tasks: session?.open_tasks, open_tasks_at: session?.open_tasks_at, last_heartbeat: session?.last_heartbeat,
+      open_tasks: session?.open_tasks, open_tasks_at: session?.open_tasks_at, last_heartbeat: session?.last_heartbeat, turn_completed_at: session?.turn_completed_at,
     }, { trusted: agentStatus, raw: session?.agent_status }, now, childProducing),
     sessionBoundary: boundary,
   });

@@ -14,7 +14,7 @@ export const KEYED = [
   "requestFolderExport", "pushReplyStream", "reportFolderDrift", "noteFolderDrift", "reportPeerTransfer", "folderExportOutcomes",
   "discardFolderBundle", "requestSessionExport", "sessionExportOutcomes", "discardSessionBundle", "ingestLocalRepo", "updateGitState",
   "recordGitActivity", "answerLocalRead", "executionControlMutation", "executionControlQuery", "subscribeExecutionControlQuery",
-  "enqueueUserMessage", "markInteractive", "recordOpencodeStoreProfile", "linkSessions", "killFinishedConversation", "linkSpawnedBy",
+  "enqueueUserMessage", "transferLoop", "markInteractive", "recordOpencodeStoreProfile", "linkSessions", "killFinishedConversation", "linkSpawnedBy",
   "linkPlanHandoff", "syncPlanFromPlanMode", "syncTaskFromPlanMode", "updateTaskStatus", "getPlanSnippet", "addMessage", "addMessages",
   "deleteMessagesByUuid", "updateSyncCursor", "getSyncCursor", "updateTitle", "updateAgentTitle", "setCloudAgentArchived",
   "setAvailableSkills", "updateProjectPath", "updateSessionId", "getInjectFrame", "getSessionFiling", "getConversationOwner",
@@ -22,7 +22,7 @@ export const KEYED = [
   "heartbeatManagedSession", "reportSessionMetrics", "getProjectInfo", "resetInjectedMessages", "updateMessageStatus", "releaseQueued",
   "cancelPendingMessage", "reportPaneRefused", "retryMessage", "getPendingMessageStatus", "claimPendingMessageForDelivery",
   "sendMessageToSession", "reportMergeBack", "reportCommandRun", "setSessionError", "reportLocalMirror", "reportCloudPlacementFailure",
-  "claimSession", "recordCodexAccount", "pinForResume", "claimConversationForStart", "markSessionCompleted", "markSessionActive",
+  "claimSession", "recordCodexAccount", "pinForResume", "claimConversationForStart", "markSessionCompleted", "handBackMove", "markSessionActive",
   "updateSessionAgentStatus", "checkManagedSession", "createPermissionRequest", "checkPermission", "cancelPermissionRequest",
   "cancelPendingPermissions", "getPermissionDecision", "createSessionNotification", "completeTaskRun", "failTaskRun", "linkRunConversation",
   "offloadFiles", "offloadImages", "rescueLocalImageLinks", "existingMessageUuids", "withConversationLock",
@@ -33,7 +33,7 @@ export const MACHINE = [
   "setUserId", "setApiToken", "reviveRemoteAuthBlocked", "completeLoginFlow", "reportMcpLoginUrl", "reportMcpLoginNotice",
   "completeMcpLogin", "reportLoginFlowUrl", "reportMintFlow", "uploadImage", "uploadBytes", "claimDeviceAccount", "findLocalCheckouts",
   "getSyncSettings", "getMinCliVersion", "getMinDesktopVersion", "claimTask", "resolveAgentDefinition",
-  "renewTaskLease", "skipTaskRun", "passTaskPrecheck", "reportCloudHost", "reportRepoIcon", "recordPeerLink",
+  "renewTaskLease", "handBackFirings", "skipTaskRun", "passTaskPrecheck", "reportCloudHost", "reportRepoIcon", "recordPeerLink",
 ] as const;
 
 /** Helpers of the class itself that nothing outside calls. */

@@ -93,5 +93,12 @@ export const cloudPlacementProgressValidator = v.object({
   started_at: v.number(),
   lines: v.array(v.string()),
   failed_at: v.optional(v.number()),
+  no_room: v.optional(v.object({
+    why: v.string(),
+    need: v.optional(v.string()),
+    changes: v.optional(v.boolean()),
+    rooms: v.array(v.object({ host_id: v.string(), host_device_id: v.optional(v.string()), free_gb: v.optional(v.number()) })),
+  })),
+  placed_at: v.optional(v.number()),
   at: v.number(),
 });

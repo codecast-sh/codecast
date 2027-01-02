@@ -580,7 +580,7 @@ export type ChatSendResult = {
 export type ChatSliceActions = {
   /** Paints the message and hands back its client id — the row id the list
    *  renders, the retry handle, and the server's dedupe key. */
-  sendChatMessage: (channelId: string, content: string, opts?: ChatSendOptions) => string;
+  sendChatMessage: (channelId: string, content: string, opts?: ChatSendOptions, clientId?: string) => string;
   /** The durable half of a send. Called by sendChatMessage and by retry; never
    *  call it directly — the client id has to exist first. */
   dispatchChatSend: (channelId: string, content: string, clientId: string, opts?: ChatSendOptions) => Promise<any>;
@@ -643,6 +643,8 @@ export type ChatSliceActions = {
   /** Clears one thread's unread the moment it is opened; the mutation moves the
    *  server mark to the thread's newest activity. */
   markThreadRead: (kind: ThreadKind, rootKey: string) => void;
+  /** The open thread was on screen down to this message. */
+  markChatThreadViewed: (rootId: string, messageId: string) => void;
   /** The card's "done": archives the caller's follow — the row leaves the
    *  inbox now (threads.dismiss deletes the server row); the next qualifying
    *  reply files a fresh one. */
@@ -863,8 +865,8 @@ export function createChatSlice(set: any, get: any): ChatSliceImpl {
 
     // ── Sending ─────────────────────────────────────────────────────────────
 
-    sendChatMessage: (channelId: string, content: string, opts?: ChatSendOptions) => {
-      const clientId = newChatMessageClientId();
+    // `clientId` names a line sent before (hooks/useResumeTypedInput), so the server takes it once.
+    sendChatMessage: (channelId: string, content: string, opts?: ChatSendOptions, clientId: string = newChatMessageClientId()) => {
       const { onSent, ...journaled } = opts ?? {};
       const deliver = (text: string, sendOpts: ChatSendOptions | undefined) => {
         const sent = driveChatSend(get, channelId, text, clientId, sendOpts);
@@ -1200,6 +1202,10 @@ export function createChatSlice(set: any, get: any): ChatSliceImpl {
       row.unread_capped = false;
       row.updated_at = Date.now();
     }),
+
+    // Nothing here draws how far a thread was read (the Threads inbox counts
+    // from its own rows), so there is no local copy: the server keeps the mark.
+    markChatThreadViewed: action(function (this: ChatDraft, _rootId: string, _messageId: string) {}),
 
     // The exclude tombstone is what keeps the card gone: the live listMine
     // subscription can push a page that predates the server delete, and a

@@ -1,0 +1,40 @@
+{
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "notes": "two people share the session and its open card waits on one of them: that one's queue holds it, so the session asks nobody",
+  "label": {
+    "verdict": "machine_wait"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The letter tests finished and match what I gave you earlier. The change still waits on Mara, who has to answer sd-901 before it goes out. The test letters stay on file in case Mara picks Revise."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7bbbb\">\nThe letter tests finished: 12 of 12 pass.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The new letter is written and tested. Its approval card, sd-901, is with Mara."
+      },
+      {
+        "role": "user",
+        "content": "Fix the late-fee letter and get it out."
+      }
+    ],
+    "context": {
+      "requests": [
+        "Fix the late-fee letter and get it out."
+      ],
+      "pin": {
+        "status": "dormant",
+        "text": "Late-fee letter: ready\nNext: Mara answers sd-901, which wakes me"
+      },
+      "people": [
+        "Theo Fixture",
+        "Mara Fixture"
+      ]
+    }
+  }
+}

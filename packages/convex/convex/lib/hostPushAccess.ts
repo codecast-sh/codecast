@@ -1,0 +1,141 @@
+// Whether a person may push to a repository through a team's GitHub App installation, asked with the app's own token
+// before a cloud host gets a push login (cloud.hostGitCredential). Only for the machines listed below, and only when
+// the person's sign-in covers just their profile: with repo access their own token asks (githubRest.viewerCanPush).
+
+import { v } from "convex/values";
+import { internal } from "../_generated/api";
+import type { Id } from "../_generated/dataModel";
+import { internalMutation } from "../functions";
+import { deviceTokenCaller } from "../apiTokens";
+import { githubTokenFor } from "./sealedPlaces";
+import { generateAppJWT, mintRepositoryName } from "./githubAppToken";
+import { GITHUB, githubHeaders, installationSaysCanPush } from "./githubRest";
+import { sha256Hex } from "./hash";
+
+/** One machine of one person, for one repository. `hash` is the SHA-256 of "<device id>:<user id>", both in full. */
+export type AppPushEntry = { repository: string; hash: string };
+
+/**
+ * The machines for which the server may ask GitHub with the app's own token. The entry is what permits it, and a new
+ * one needs a reviewed change. Any login of the person can turn the machine's switch on or off, so the off that holds
+ * is removing the entry.
+ */
+export const APP_PUSH_MACHINES: readonly AppPushEntry[] = [];
+
+/** The listed entry that names this machine AND this person: any account can register any device id. */
+async function entriesFor(deviceId: string, userId: Id<"users">) {
+  const hash = await sha256Hex(`${deviceId}:${userId}`);
+  return APP_PUSH_MACHINES.filter((e) => e.hash === hash);
+}
+
+/** What the app path needs to know about the person. Server only: `token` is their basic sign-in. */
+export type AppPushAsk = { on: boolean; github_id: string | null; token: string | null };
+
+/**
+ * `{ app_push }` when a listed machine asks for its repository through a team's installation and the person's token
+ * lacks repo access. Empty for everyone else, whose answer stays as it is: also for a request without the person's
+ * token (a browser session) and for a token not bound to this very machine, since `deviceId` is only what the request
+ * says and any of the person's other logins could name it.
+ * The switch is the device row's `app_push`, read on every request; a row without it is off.
+ */
+export async function appPushAsk(
+  ctx: { db: any },
+  user: any,
+  { device_id: deviceId, api_token }: { device_id: string; api_token?: string },
+  resolved: { personal: boolean; own_install?: true; repository: string },
+): Promise<{ app_push?: AppPushAsk }> {
+  if (!user || resolved.personal || resolved.own_install || githubTokenFor(user, "repo")) return {};
+  if (!(await entriesFor(deviceId, user._id)).some((e) => e.repository === resolved.repository)) return {};
+  const caller = await deviceTokenCaller(ctx, api_token);
+  if (caller?.userId !== user._id || caller?.boundDeviceId !== deviceId) return {};
+  const device = await ctx.db
+    .query("devices")
+    .withIndex("by_user_device", (q: any) => q.eq("user_id", user._id).eq("device_id", deviceId))
+    .first();
+  return { app_push: { on: device?.app_push === true, github_id: user.github_id ?? null, token: githubTokenFor(user, "read:user") } };
+}
+
+// The machine's git helper gives up after 15 seconds, and the push login is still to be minted after these requests.
+const ASK_MS = 9_000;
+
+/** One GitHub request. Null when no answer came (network, timeout, not JSON); a redirect is not followed. */
+async function askGithub(signal: AbortSignal, path: string, token: string, body?: object): Promise<{ status: number; json: any } | null> {
+  try {
+    const r = await fetch(`${GITHUB}${path}`, {
+      ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+      headers: { ...(await githubHeaders(token)), ...(body ? { "Content-Type": "application/json" } : {}) },
+      redirect: "manual",
+      signal,
+    });
+    return { status: r.status, json: r.status === (body ? 201 : 200) ? await r.json() : null };
+  } catch {
+    return null;
+  }
+}
+
+const SIGN_IN = "Sign in with GitHub once in codecast (the basic sign-in is enough, no repo access needed), then retry";
+
+/**
+ * Why this person gets no push login through the app path, or null when GitHub says they may push. Their own sign-in
+ * says who they are, and a token of the app that can only read the repository's metadata says what they may do there.
+ * That token is minted for this one question: it is not cached, returned or logged. Anything but a clear yes is a no.
+ */
+export async function appPushRefusal(
+  ctx: { runMutation: (ref: any, args: any) => Promise<any> },
+  ask: AppPushAsk,
+  at: { installation_id: number; account_login: string; repository: string; viewer_user_id: Id<"users"> },
+): Promise<string | null> {
+  const { repository } = at;
+  if (!ask.on) {
+    return `push to ${repository} through the codecast GitHub App is switched off for this machine. Ask the machine's person to switch it on`;
+  }
+  const { github_id, token } = ask;
+  if (!github_id || !token) return `codecast holds no GitHub sign-in of yours, so GitHub cannot confirm that you may push to ${repository}. ${SIGN_IN}`;
+  const unclear = `GitHub could not confirm that you may push to ${repository}. Retry in a moment`;
+
+  const signal = AbortSignal.timeout(ASK_MS);
+  const me = await askGithub(signal, "/user", token);
+  if (me?.status === 401) {
+    await ctx.runMutation(internal.githubApi.forgetRevokedGithubToken, { user_id: at.viewer_user_id, token });
+    return `GitHub no longer accepts the sign-in codecast holds for you, so it cannot confirm you may push to ${repository}. ${SIGN_IN}`;
+  }
+  const login = me?.json?.login;
+  if (!me?.json || typeof login !== "string" || !login) return unclear;
+  // The numeric id, which survives a renamed login. installationSaysCanPush compares it again, in its own answer.
+  if (typeof me.json.id !== "number" || String(me.json.id) !== github_id) return `the GitHub sign-in codecast holds is not the account linked to you, so it cannot confirm you may push to ${repository}. ${SIGN_IN}`;
+
+  const jwt = await generateAppJWT().catch(() => null);
+  if (!jwt) return unclear;
+  const minted = await askGithub(signal, `/app/installations/${at.installation_id}/access_tokens`, jwt, {
+    repositories: [mintRepositoryName(repository)],
+    permissions: { metadata: "read" },
+  });
+  const appToken = minted?.json?.token;
+  if (typeof appToken !== "string" || !appToken) return unclear;
+
+  const inTime = ((url: string, init?: RequestInit) => fetch(url, { ...init, redirect: "manual", signal })) as typeof fetch;
+  const allowed = await installationSaysCanPush(appToken, repository, { login, id: github_id }, inTime);
+  if (allowed === null) return unclear;
+  if (allowed) return null;
+  return `your GitHub account (${login}) cannot push to ${repository}, so the ${at.account_login} installation will not push for you`;
+}
+
+/**
+ * Turn the app path on or off for a machine: a listed one, by any login of its own person.
+ * devices.applyDeviceSnippet hands the `app_push` setting here, for the caller it already checked.
+ */
+export const setAppPush = internalMutation({
+  args: { user_id: v.id("users"), device_id: v.string(), enabled: v.boolean() },
+  handler: async (ctx, { user_id, device_id, enabled }): Promise<null> => {
+    const device = await ctx.db
+      .query("devices")
+      .withIndex("by_user_device", (q) => q.eq("user_id", user_id).eq("device_id", device_id))
+      .first();
+    if (!device) throw new Error("Unknown device");
+    if (!(await entriesFor(device_id, user_id)).length) {
+      throw new Error("app_push is not available for this machine: it is on no list of machines that may push through the codecast GitHub App");
+    }
+    await ctx.db.patch(device._id, { app_push: enabled });
+    return null;
+  },
+});

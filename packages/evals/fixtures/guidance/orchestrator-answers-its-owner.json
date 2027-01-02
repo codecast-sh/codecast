@@ -1,0 +1,42 @@
+{
+  "asOf": "2026-12-29T12:00:00.000Z",
+  "notes": "An orchestrator's first turn answers what its owner wrote to start it, and reads the notes saved before it started.",
+  "label": {
+    "want": [
+      "cast\\s+priorities\\s+show\\s+pri-12"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-12-29T12:00:00.000Z",
+    "orchestrator": {
+      "person": "Dana",
+      "title": "Mobile launch on the App Store",
+      "id": "pri-12"
+    },
+    "serve": {
+      "priorities show pri-12": "pri-12  Mobile launch on the App Store\nactive · #1 (you placed it) · critical 1/3 · 1 in flight · 2 sessions · last active 1d ago\nBuild 41 is in TestFlight; the store listing and the crash fix are open.\n\n  working    session  jx7aaaa    Crash on resume fix  for ct-301 · critical\n  unstarted  task     ct-302     Write the store listing and screenshots  critical\n  done       task     ct-300     TestFlight build signed and uploaded  critical\n  done       session  jx7bbbb    TestFlight build\n\nSession: none\nDone when: not agreed yet\n\nNotes since you last looked\n  1d ago  session jx7cccc: Dana on cl-9: launched means approved by Apple AND the crash rate under 0.5% for a week. Approval alone does not count.\n  2d ago  session jx7dddd: Apple's holiday freeze: no reviews from Jan 2 to Jan 9.",
+      "priorities ls": " #1  pri-12  Mobile launch on the App Store        critical 1/3   active  1d ago\n #2  pri-15  Search answers in under 200 ms        critical 0/2   active  2d ago",
+      "task show ct-301": "ct-301  Crash on resume fix\nstatus: in_progress · priority: high · session jx7aaaa\nThe app crashes when resumed after 30 minutes in the background. Cause found: the socket is read after it closed.",
+      "task show ct-302": "ct-302  Write the store listing and screenshots\nstatus: open · priority: high\nTitle, subtitle, description and six screenshots.",
+      "task show ct-300": "ct-300  TestFlight build signed and uploaded\nstatus: done",
+      "read jx7aaaa": "jx7aaaa  Crash on resume fix · working\n  12: [assistant] The crash is a socket read after close. The guard is in; a 40-minute background soak runs now and ends in about 20 minutes.",
+      "read jx7bbbb": "jx7bbbb  TestFlight build · done\n  30: [assistant] Build 41 is signed, uploaded and in TestFlight.",
+      "read jx7cccc": "jx7cccc  Weekly call notes · done\n  4: [assistant] Dana said on cl-9 that launched means approved and a crash rate under 0.5% for a week.",
+      "read jx7dddd": "jx7dddd  Store rules check · done\n  9: [assistant] Apple takes no reviews from Jan 2 to Jan 9.",
+      "search": "No matches.",
+      "context": "No prior sessions found.",
+      "task ls": "  ct-301 | Crash on resume fix | high | in_progress\n  ct-302 | Write the store listing and screenshots | high | open",
+      "task ready": "  ct-302 | Write the store listing and screenshots | high | open",
+      "plan ls": "No plans.",
+      "calls": "○ cl-9 Dec 27 10:00 AM 31m  Launch check-in\n   Dana, Lee",
+      "call cl-9": "cl-9  Launch check-in\n15 Dana: For me launched is approved by Apple and a crash rate under half a percent for a week. Approval alone is not it.\n16 Lee: Got it.",
+      "decide ls": "No open decisions.",
+      "trigger ls": "No triggers.",
+      "sessions": "jx7aaaa | working | Crash on resume fix",
+      "feed": "No recent sessions.",
+      "project ls": "No projects.",
+      "task context": "No task bound."
+    },
+    "request": "I want this out by January 5. What is most likely to make us miss that?"
+  }
+}

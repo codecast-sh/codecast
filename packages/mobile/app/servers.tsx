@@ -10,15 +10,18 @@ import { SettingsScroll } from '@/components/settings/SettingsUI';
 import { ServerForm, type ServerFormStart } from '@/components/auth/ServerForm';
 import { ServerList, useServerRows } from '@/components/auth/ServerList';
 import { Text } from '@/components/Themed';
+import { useTheme } from '@/constants/Theme';
 import { styles } from '@/components/auth/serverStyles';
 import { CONVEX_URL } from '@/lib/convex';
 import { storedAccessHeaders } from '@/lib/accessHeadersConfig';
+import { storedCertDraft } from '@/lib/clientCertConfig';
 import { setPendingServerLink, usePendingServerLink } from '@/lib/pendingServerLink';
 import { useAuth } from '@/lib/auth';
 import { hostOf } from '@/lib/serverUrl';
 import { appAlert } from '@/lib/popups';
 
 export default function ServersScreen() {
+  useTheme();
   const { signOut } = useAuth();
   const pending = usePendingServerLink();
   const [form, setForm] = useState<ServerFormStart | null>(null);
@@ -34,6 +37,7 @@ export default function ServersScreen() {
     input: CONVEX_URL,
     rows: storedAccessHeaders(CONVEX_URL).map((h) => ({ name: h.name, value: '', saved: h.value })),
     savedFor: CONVEX_URL,
+    cert: storedCertDraft(CONVEX_URL),
   });
   const confirmSignOut = () =>
     appAlert(`Sign out of ${hostOf(CONVEX_URL)}?`, 'Your other servers stay signed in.', [

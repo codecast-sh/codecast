@@ -7,6 +7,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { requireUser } from "./lib/auth";
 import { generateShareToken } from "./conversations";
 import { claimShareToken } from "./lib/shareToken";
+import { leavesNoMemory } from "./lib/searchSelf";
 import { readLocalViewRevision, runLocalCommand } from "./localFirstCommands";
 import {
   BOOKMARKS_GRANT_KEY,
@@ -209,6 +210,8 @@ export const listFromCLI = mutation({
     api_token: v.string(),
     project_path: v.optional(v.string()),
     limit: v.optional(v.number()),
+    // An agent is asking (the request names its session): a bookmark in a session without memory is left out (lib/noMemory.ts).
+    agent_read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const result = await verifyApiToken(ctx, args.api_token);
@@ -243,7 +246,7 @@ export const listFromCLI = mutation({
     for (const bookmark of bookmarks) {
       const conversation = await ctx.db.get(bookmark.conversation_id);
       const message = await ctx.db.get(bookmark.message_id);
-      if (!conversation || !message) continue;
+      if (!conversation || !message || (args.agent_read && leavesNoMemory(conversation))) continue;
 
       if (args.project_path && conversation.project_path !== args.project_path) {
         continue;

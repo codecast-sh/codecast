@@ -34,6 +34,7 @@
 // the direct child it was handed to (its parent pid) running this same command.
 import * as fs from "node:fs";
 import * as os from "node:os";
+import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import { compareVersions } from "@platform/cli-kit/update";
 import { spawn, spawnSync } from "../proc.js";
@@ -133,7 +134,7 @@ export function stationCli(opts: StationCliOptions = {}): StationCli {
       if (!installed || sameImage(installed, started) || passed.some((p) => sameImage(p, installed))) return;
       const newer = installedVersion();
       if (!newer || compareVersions(newer, version) <= 0) { passed.push(installed); return; }
-      const ack = path.join(os.tmpdir(), `cast-station-${process.pid}-${Date.now()}.ack`);
+      const ack = path.join(os.tmpdir(), `cast-station-${randomUUID()}.ack`);
       const run = command(args);
       const child = spawn(run.executablePath, run.args, {
         stdio: "inherit",

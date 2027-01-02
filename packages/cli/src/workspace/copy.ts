@@ -18,11 +18,13 @@
  *   - On macOS the bytes are cloned, not written: APFS gives every worktree a
  *     copy-on-write view of the same blocks, so a credential directory costs
  *     nothing to duplicate. Other filesystems fall back to a plain copy.
+ *   - Settings the project lists in .codecast/leave-out are not in the copy (leftOut.ts).
  */
 
-import { execSync } from "../proc.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { HeldBack, leftOutNames, trimmedCopy } from "./leftOut.js";
+import { starterFilter, startersAtHand } from "./starter.js";
 import type { WorkspaceManifest } from "./types.js";
 
 export interface CopyOptions {
@@ -49,6 +51,10 @@ export interface CopyResult {
   copied: string[];
   skippedMissing: string[];
   skippedExisting: string[];
+  /** Files not copied for the project's leave-out list, each with why. */
+  held: HeldBack[];
+  /** Starter paths, or links leading to one: never copied ([setup.starter], starter.ts). */
+  skippedStarter: string[];
 }
 
 /** Copy files declared in manifest.setup.copy from one worktree to another. */
@@ -63,11 +69,28 @@ export function copyFiles(
     copied: [],
     skippedMissing: [],
     skippedExisting: [],
+    held: [],
+    skippedStarter: [],
   };
+  if (!manifest.setup.copy.length) return result;
+  // Applied again here, whatever list the manifest carries (a record saved before the table existed included):
+  // a starter path any manifest at hand names is never copied, nor a link that leads to one's file.
+  const isStarter = starterFilter(fromRoot, startersAtHand([fromRoot, toWorktree], [manifest]));
+  const keep = isStarter && ((abs: string): boolean => {
+    if (!isStarter(abs)) return true;
+    result.skippedStarter.push(path.relative(fromRoot, abs));
+    return false;
+  });
 
+  const names = leftOutNames(fromRoot);
   for (const pattern of manifest.setup.copy) {
     const src = path.join(fromRoot, pattern);
     const dest = path.join(toWorktree, pattern);
+
+    if (isStarter?.(src)) {
+      result.skippedStarter.push(pattern);
+      continue;
+    }
 
     if (!fs.existsSync(src)) {
       result.skippedMissing.push(pattern);
@@ -82,14 +105,7 @@ export function copyFiles(
 
     try {
       fs.mkdirSync(path.dirname(dest), { recursive: true });
-      const mode = copyFileMode(opts.platform);
-      const stat = fs.statSync(src);
-      if (stat.isDirectory()) {
-        copyDirRecursive(src, dest, mode);
-      } else {
-        // copyFileSync follows symlinks by default — good for portability.
-        copyFileCloning(src, dest, mode);
-      }
+      copySetupEntry(src, dest, pattern, names, copyFileMode(opts.platform), (held) => { result.held.push(held); log(held.message); }, keep);
       result.copied.push(pattern);
     } catch (err) {
       // Don't fail the whole copy on one bad file — log and continue. The
@@ -100,6 +116,46 @@ export function copyFiles(
   }
 
   return result;
+}
+
+/** Copy one setup file or folder without the settings in `names`. A file they cannot be taken out of goes to `hold` and is not copied; one in a folder that `keep` refuses stays out. */
+export function copySetupEntry(src: string, dest: string, rel: string, names: readonly string[], mode: number, hold: (held: HeldBack) => void, keep?: (src: string) => boolean): void {
+  const stat = fs.statSync(src);
+  if (!stat.isDirectory()) {
+    let trimmed: Buffer | null;
+    try { trimmed = trimmedCopy(src, rel, names); } catch (err) {
+      if (!(err instanceof HeldBack)) throw err;
+      return hold(err);
+    }
+    // copyFileSync follows symlinks by default — good for portability.
+    if (trimmed) writeCopy(dest, trimmed, stat.mode & 0o777);
+    else copyFileCloning(src, dest, mode);
+    return;
+  }
+  if (!names.length) return copyDirRecursive(src, dest, mode, keep);
+  // File by file, so a listed setting never lands even for a moment. A link is followed: kept as one it would lead back to the whole file.
+  const real = fs.realpathSync(src);
+  fs.mkdirSync(dest, { recursive: true });
+  for (const name of fs.readdirSync(src)) {
+    const from = path.join(src, name);
+    if (keep && !keep(from)) continue;
+    const target = fs.statSync(from, { throwIfNoEntry: false });
+    if (!target || (!target.isDirectory() && !target.isFile())) continue;
+    if (target.isDirectory() && `${real}${path.sep}`.startsWith(`${fs.realpathSync(from)}${path.sep}`)) continue;
+    copySetupEntry(from, path.join(dest, name), `${rel}/${name}`, names, mode, hold, keep);
+  }
+}
+
+/** Write a trimmed copy whole or not at all, with the source's permissions. */
+function writeCopy(dest: string, bytes: Buffer, mode: number): void {
+  const part = `${dest}.cast-copy-${process.pid}`;
+  try {
+    fs.writeFileSync(part, bytes, { mode });
+    fs.chmodSync(part, mode);
+    fs.renameSync(part, dest);
+  } finally {
+    fs.rmSync(part, { force: true });
+  }
 }
 
 /**
@@ -120,16 +176,10 @@ function copyFileCloning(src: string, dest: string, mode: number): void {
 }
 
 /**
- * Recursive directory copy. Falls back to `cp -r` if the source is large or
- * contains symlinks that fs.cpSync can't handle.
+ * Recursive directory copy, links kept as links.
  */
-function copyDirRecursive(src: string, dest: string, mode = 0): void {
-  if (typeof fs.cpSync !== "function") {
-    // Older Node — shell out.
-    execSync(`cp -R ${JSON.stringify(src)} ${JSON.stringify(dest)}`, { stdio: "ignore" });
-    return;
-  }
-  const opts = { recursive: true, dereference: false, mode };
+function copyDirRecursive(src: string, dest: string, mode = 0, keep?: (src: string) => boolean): void {
+  const opts = { recursive: true, dereference: false, mode, ...(keep ? { filter: keep } : {}) };
   try {
     fs.cpSync(src, dest, opts);
   } catch (err) {

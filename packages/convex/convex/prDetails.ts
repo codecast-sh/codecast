@@ -24,13 +24,13 @@ export const apply = internalMutation({
       patch.commits_count = args.commits.length === 250 ? Math.max(pr.commits_count ?? 0, 250) : args.commits.length;
     }
     if (args.checks) {
-      const recent = (pr.checks ?? []).filter((check) => check.updated_at >= args.started_at);
+      const recent = (pr.checks ?? []).filter((check) => check.updated_at >= args.started_at && (!check.sha || check.sha === args.head_sha));
       patch.checks = [
         ...args.checks.filter((check) => !recent.some((entry) =>
           (!!entry.external_id && entry.external_id === check.external_id) || (entry.name === check.name && entry.suite_id === check.suite_id),
         )).map((check) => {
           const previous = pr.checks?.find((entry) => entry.external_id === check.external_id);
-          return { ...check, event: previous?.event ?? check.event };
+          return { ...check, event: previous?.event ?? check.event, ...(args.head_sha ? { sha: args.head_sha } : {}) };
         }),
         ...recent,
       ];

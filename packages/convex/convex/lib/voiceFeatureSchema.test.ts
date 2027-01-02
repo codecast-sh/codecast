@@ -7,5 +7,5 @@ import { voiceFeatureFields } from "./voiceFeatureSchema";
 test("the users table carries the voice switches, as the leaf module defines them", () => {
   const fields = (schema.tables.users as any).validator.fields;
   for (const name of Object.keys(voiceFeatureFields)) expect(fields[name]).toBe((voiceFeatureFields as any)[name]);
-  expect(Object.keys(voiceFeatureFields).sort()).toEqual(["dictation_enabled", "read_aloud"]);
+  expect(Object.keys(voiceFeatureFields).sort()).toEqual(["dictation_enabled", "read_aloud", "read_aloud_replies"]);
 });

@@ -7,6 +7,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isTriggerFrameOf } from "@codecast/shared/contracts";
 import { buildTriggerFrame } from "./triggerFrame.js";
 import { buildBootGraph, importChain, repoRootFrom } from "./bench/bootGraph.js";
 
@@ -43,6 +44,16 @@ describe("buildTriggerFrame", () => {
   for (const c of golden.cases) {
     test(`matches the pre-refactor frame: ${c.name}`, () => {
       expect(buildTriggerFrame(c.task, golden.now)).toBe(c.frame);
+    });
+  }
+
+  // The server reads a parked run's messages for this frame to tell its trigger's own resume from somebody else's (isTriggerFrameOf).
+  for (const c of golden.cases) {
+    test(`the server recognises the frame as its own task's, and no other's: ${c.name}`, () => {
+      const id = String(c.task._id);
+      expect(isTriggerFrameOf(c.frame, id)).toBe(true);
+      expect(isTriggerFrameOf(c.frame, `${id}x`)).toBe(false);
+      expect(isTriggerFrameOf(`> ${c.frame}`, id)).toBe(false);
     });
   }
 

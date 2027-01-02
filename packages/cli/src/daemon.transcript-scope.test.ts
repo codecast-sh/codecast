@@ -1,9 +1,8 @@
 // A session outside the sync scope is never uploaded, whichever agent wrote it.
-// Claude and Cursor are placed by their watchers before a pass runs. Codex,
-// OpenCode, pi, grok and muse name their folder inside the transcript, and
-// Gemini by where it keeps the transcript, so their passes are driven here
-// directly: the same entry the directory watchers, the watchdog and a retry
-// all use.
+// Claude's folder comes with the pass, Cursor's from its own records. Codex,
+// OpenCode, pi, grok and muse name theirs inside the transcript, and Gemini by
+// where it keeps the transcript. Every pass is driven here directly: the same
+// entry the directory watchers, the watchdog and a retry all use.
 
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -12,9 +11,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  claudeTranscriptRetrySync,
   processCodexSession,
+  processCursorSession,
+  processCursorTranscriptFile,
   processGeminiSession,
   processOpencodeSession,
+  processSessionFile,
   processTranscriptDeltaSession,
   repairProjectPaths,
   setActiveConfigForTests,
@@ -24,7 +27,8 @@ import { setPosition } from "./positionTracker.js";
 import type { Config } from "./config/types.js";
 import type { RetryQueue } from "./retryQueue.js";
 import type { SyncService } from "./syncService.js";
-import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
+import { markLaunched } from "./syncScope.js";
+import { isolateCodecastDir, realCodecastDir } from "./test-helpers/codecastDir.js";
 import { strictStub } from "./test-helpers/strictStub.js";
 
 const SELECTED = "/work/app";
@@ -36,6 +40,8 @@ const ALL: Config = { sync_mode: "all" };
 const AT = "2026-09-05T12:00:00.000Z";
 const PROMPT = "Add a retry to the upload job.";
 
+// The run's sandbox, where daemon.ts fixed its state files as it loaded (the preload set it).
+const daemonDir = process.env.CODECAST_DIR!;
 const isolated = isolateCodecastDir("transcript-scope-");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "transcript-scope-"));
 const previousHome = process.env.HOME;
@@ -160,7 +166,45 @@ function museSession(cwd: string): Session {
   return { pass: (server) => processTranscriptDeltaSession("muse", file, sessionId, server, "user", undefined, {}, queue, {}, () => {}) };
 }
 
+const claudeRow = (sessionId: string, cwd: string, uuid: string, content: string) =>
+  ({ type: "user", sessionId, cwd, uuid, timestamp: AT, message: { role: "user", content } });
+
+function claudeTranscript(cwd: string, parent?: string): { sessionId: string; file: string; pass: Pass } {
+  const sessionId = randomUUID();
+  const file = transcript(`claude/${parent ? `${parent}/subagents/` : ""}${sessionId}.jsonl`, [claudeRow(sessionId, cwd, `${sessionId}-1`, PROMPT)]);
+  return { sessionId, file, pass: (server, conversations = {}) => processSessionFile(file, sessionId, cwd, server, "user", undefined, conversations, queue, {}, {}, () => {}) };
+}
+
+// Cursor keeps a chat's folder in ~/.cursor/chats/<bucket>/<chat>/meta.json, never in the transcript.
+function cursorSession(cwd: string, format: "jsonl" | "txt"): Session {
+  const sessionId = randomUUID();
+  const chat = path.join(scratch, "home", ".cursor", "chats", "bucket", sessionId);
+  fs.mkdirSync(chat, { recursive: true });
+  fs.writeFileSync(path.join(chat, "meta.json"), JSON.stringify({ cwd }));
+  const file = path.join(scratch, "cursor", `${sessionId}.${format}`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, format === "txt"
+    ? `user:\n<user_query>\n${PROMPT}\n</user_query>\n\nassistant:\nAdded.\n\nuser:\n<user_query>\nThanks.\n</user_query>\n`
+    : JSON.stringify({ role: "user", message: { content: [{ type: "text", text: `<user_query>\n${PROMPT}\n</user_query>` }] } }) + "\n");
+  return { pass: (server) => processCursorTranscriptFile(file, sessionId, server, "user", undefined, {}, queue, {}, () => {}) };
+}
+
+function cursorDatabase(cwd: string): Session {
+  const sessionId = randomUUID();
+  const file = path.join(scratch, `cursor-${sessionId}.vscdb`);
+  const db = new Database(file);
+  db.run("CREATE TABLE ItemTable(key TEXT,value TEXT)");
+  db.run("INSERT INTO ItemTable VALUES(?,?)", ["workbench.panel.aichat.view.aichat.chatdata", JSON.stringify({ tabs: [{ bubbles: [{ type: "user", id: "b1", initText: PROMPT, contextCacheTimestamp: Date.parse(AT) }] }] })]);
+  db.close();
+  return { pass: (server) => processCursorSession(file, sessionId, cwd, server, "user", undefined, {}, queue, {}, () => {}) };
+}
+
 const AGENTS: Array<[string, (cwd: string) => Session]> = [
+  ["Claude", claudeTranscript],
+  ["a Claude subagent", (cwd) => claudeTranscript(cwd, randomUUID())],
+  ["Cursor", (cwd) => cursorSession(cwd, "jsonl")],
+  ["Cursor's older text transcript", (cwd) => cursorSession(cwd, "txt")],
+  ["Cursor's workspace database", cursorDatabase],
   ["Codex", codexSession],
   ["OpenCode", opencodeSession],
   ["pi", piSession],
@@ -232,6 +276,49 @@ test("the startup path repair sends the server no folder of a session outside th
   expect([...repaired.values()].filter(projectPath => projectPath !== SELECTED)).toEqual([]);
 }, 90_000);
 
+test("a second start sends nothing the server already answered for, rows it has and rows it does not", async () => {
+  const known = claudeSession(SELECTED);
+  const unknown = claudeSession(SELECTED);
+  let sent: string[] = [];
+  const server = strictStub<SyncService>("SyncService", {
+    updateProjectPath: async (sessionId) => {
+      sent.push(sessionId);
+      return { updated: false, known: sessionId !== unknown };
+    },
+  });
+  await repairProjectPaths(server, ONLY_SELECTED);
+  expect(sent).toEqual(expect.arrayContaining([known, unknown]));
+  sent = [];
+  await repairProjectPaths(server, ONLY_SELECTED);
+  expect(sent).toEqual([]);
+}, 90_000);
+
+// A conversation's row holds one session id, so an older id this daemon still maps to it has no row of its own.
+test("an older id of a conversation this daemon holds is sent on one start and not the next", async () => {
+  expect(path.resolve(daemonDir)).not.toBe(realCodecastDir());
+  const older = claudeSession(SELECTED);
+  const cache = path.join(daemonDir, "conversations.json");
+  const before = fs.existsSync(cache) ? fs.readFileSync(cache, "utf-8") : null;
+  fs.writeFileSync(cache, JSON.stringify({ [older]: "conversation-shared" }));
+  try {
+    let sent: string[] = [];
+    const server = strictStub<SyncService>("SyncService", {
+      updateProjectPath: async (sessionId) => {
+        sent.push(sessionId);
+        return { updated: false, known: false };
+      },
+    });
+    await repairProjectPaths(server, ONLY_SELECTED);
+    expect(sent).toContain(older);
+    sent = [];
+    await repairProjectPaths(server, ONLY_SELECTED);
+    expect(sent).toEqual([]);
+  } finally {
+    if (before === null) fs.rmSync(cache, { force: true });
+    else fs.writeFileSync(cache, before);
+  }
+}, 90_000);
+
 test("Codex: a conversation gets no more messages once its folder leaves the selected projects", async () => {
   const { sessionId, file, pass } = codexSession(OUTSIDE);
   const conversations = { [sessionId]: "conversation-synced-earlier" };
@@ -266,4 +353,61 @@ test("Codex: a rollout's cwd is read once per file, and again when the file is r
   fs.renameSync(`${file}.tmp`, file);
   await pass(server.syncService);
   expectUploaded(server.calls);
+}, 90_000);
+
+test("Claude: a pass waiting to retry sends nothing once its folder leaves the selected projects", async () => {
+  const { sessionId, file } = claudeTranscript(OUTSIDE);
+  const server = recordingServer();
+  let failures = 0;
+  const syncService = new Proxy(server.syncService, {
+    get: (target, method, receiver) => method === "createConversation" && failures === 0
+      ? async () => {
+          failures++;
+          // The person says no before the retry, which can come at once, the session goes on, and the server is back.
+          setActiveConfigForTests(ONLY_SELECTED);
+          fs.appendFileSync(file, JSON.stringify(claudeRow(sessionId, OUTSIDE, `${sessionId}-2`, "Now cover the timeout.")) + "\n");
+          throw new Error("backend unavailable");
+        }
+      : Reflect.get(target, method, receiver),
+  });
+  const deps = { config: { user_id: "user" }, syncService, conversationCache: {}, retryQueue: queue, pendingMessages: {}, titleCache: {}, updateState: () => {} };
+  setActiveConfigForTests(BOTH_SELECTED);
+  const owner = claudeTranscriptRetrySync(new Map(), file, sessionId, () => OUTSIDE, deps as Parameters<typeof claudeTranscriptRetrySync>[4]);
+
+  await owner.invalidateAndAwait();
+  expect(failures).toBe(1);
+
+  expect(server.calls.filter((call) => call === "createConversation" || call === "addMessages")).toEqual([]);
+}, 90_000);
+
+test("Claude: a followed transcript is judged by the folder it records, not the one first guessed", async () => {
+  const { sessionId, file } = claudeTranscript(SELECTED);
+  const server = recordingServer();
+  const deps = { config: { user_id: "user" }, syncService: server.syncService, conversationCache: {}, retryQueue: queue, pendingMessages: {}, titleCache: {}, updateState: () => {} };
+  setActiveConfigForTests(ONLY_SELECTED);
+  let folder = OUTSIDE; // the guess, from a directory name that cannot tell my_app from my/app
+  const owner = claudeTranscriptRetrySync(new Map(), file, sessionId, () => folder, deps as Parameters<typeof claudeTranscriptRetrySync>[4]);
+  await owner.invalidateAndAwait();
+  expect(server.calls).toEqual([]);
+  folder = SELECTED;
+  await owner.invalidateAndAwait();
+  expectUploaded(server.calls);
+}, 90_000);
+
+test("Claude: a session codecast started still syncs outside the selected projects, its subagents with it", async () => {
+  const started = claudeTranscript(OUTSIDE);
+  const subagent = claudeTranscript(OUTSIDE, started.sessionId);
+  markLaunched({ sessionId: started.sessionId });
+  setActiveConfigForTests(ONLY_SELECTED);
+  for (const { pass } of [started, subagent]) {
+    const server = recordingServer();
+    await pass(server.syncService);
+    expectUploaded(server.calls);
+  }
+
+  setActiveConfigForTests({ ...ONLY_SELECTED, excluded_paths: OUTSIDE });
+  const excluded = recordingServer();
+  fs.appendFileSync(started.file, JSON.stringify(claudeRow(started.sessionId, OUTSIDE, "later", "And the docs.")) + "\n");
+  await started.pass(excluded.syncService);
+  expect(excluded.calls).toEqual([]);
 }, 90_000);

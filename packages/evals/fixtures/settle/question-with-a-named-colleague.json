@@ -1,0 +1,31 @@
+{
+  "asOf": "2026-12-30T12:00:00.000Z",
+  "notes": "a choice that a named colleague already has on a card, not this person",
+  "label": {
+    "verdict": "machine_wait"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The refund wording is with Tomas now, as the card I posted to him this morning. When he picks A or B I ship it. The January stock count is on schedule."
+      },
+      {
+        "role": "user",
+        "content": "<scheduled-task title=\"Look at the refund wording\">Check whether the refund wording can ship.</scheduled-task>"
+      }
+    ],
+    "context": {
+      "requests": [
+        "get the refund page wording fixed, Tomas decides the wording"
+      ],
+      "people": [
+        "Mara Lind"
+      ],
+      "pin": {
+        "status": "dormant",
+        "text": "Refund page wording is built\nTomas: pick A or B on the card\nNext: his answer wakes me and I ship it"
+      }
+    }
+  }
+}

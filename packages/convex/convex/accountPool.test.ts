@@ -113,7 +113,8 @@ describe("sharing an account into the team's pool", () => {
     expect(await targetsOf(db)).toEqual(["ashot-host", "jason-laptop", "jason-line", "line-host"]);
     const shareId = db._tables.account_shares[0]._id;
     expect((await store(db, shareId, ["line-host", "jason-line", "stranger-line"])).stored).toBe(2);
-    expect((await poolFor(db, ASHOT, "line-host")).copies).toMatchObject([{ share_id: shareId, name: "pool-claude4" }]);
+    expect((await poolFor(db, ASHOT, "line-host")).copies).toMatchObject([{ share_id: shareId, name: "pool-claude4", own: true }]);
+    expect((await poolFor(db, JASON, "jason-line")).copies).toMatchObject([{ own: false }]);
     expect((await (listPool as any)._handler(as(db, ASHOT), {}))[0].pools).toEqual(["line"]);
   });
 
@@ -270,9 +271,10 @@ describe("sharing an account into the team's pool", () => {
     );
     const meters = (db: Db) => (poolMetersForDevice as any)._handler(as(db, JASON), { device_id: "jason-laptop" });
     const rows = await meters(db);
-    expect(rows.map((r: any) => [r.name, r.usage?.session?.percent])).toEqual([["pool-claude4", 12]]);
+    const copies = (list: any[]) => list.filter((r) => r.pool_share_id).map((r) => [r.name, r.usage?.session?.percent]);
+    expect(copies(rows)).toEqual([["pool-claude4", 12]]);
     await share(db, []);
-    expect(await meters(db)).toEqual([]);
+    expect(copies(await meters(db))).toEqual([]);
     expect(await (poolMetersForDevice as any)._handler(as(db, JASON), { device_id: "someone-elses" })).toEqual([]);
   });
 
@@ -327,6 +329,20 @@ describe("sharing an account into the team's pool", () => {
     expect(rows[0]).toMatchObject({ email: "claude4@x.com", contributor_name: "Ashot", mine: false, profile_name: "claude4", usage: { session: { percent: 12 } } });
     // Only team members appear in the split.
     expect(rows[0].split).toEqual([{ user_id: JASON, name: "Jason", tokens: 1000 }]);
+  });
+
+  // Every share read its holder's whole devices list again, one share after another: 16 MB and 0.93 s p50 in prod (2027-01-01).
+  test("the pool list reads each holder's machines once, however many accounts they share, and keeps its order", async () => {
+    const db = fixture();
+    await share(db);
+    const first = db._tables.account_shares[0];
+    db._tables.account_shares.push({ ...first, _id: "account_shares_b", email: "claude7@x.com" }, { ...first, _id: "account_shares_c", email: "ashot@x.com" });
+    let devices = 0;
+    const counted = new Proxy(db, { get: (t: any, k) => k === "query" ? (table: string) => { if (table === "devices") devices++; return t.query(table); } : typeof t[k] === "function" ? t[k].bind(t) : t[k] });
+    const rows = await (listPool as any)._handler(as(counted, JASON), {});
+    expect(rows.map((r: any) => [r.email, r.contributor_name, r.usage.session.percent])).toEqual([["claude4@x.com", "Ashot", 12], ["claude7@x.com", "Ashot", 5], ["ashot@x.com", "Ashot", 40]]);
+    // The reader's own machines, for the names they may read, and the holder's.
+    expect(devices).toBe(2);
   });
 
   test("a usage rebuild leaves the per-account rows as live counting wrote them", async () => {
@@ -414,6 +430,26 @@ describe("the personal pool: every account on every one of the owner's machines"
     expect(await targetsOf(db)).toEqual(["line-host"]);
     Object.assign(host, own({}));
     expect(await targetsOf(db)).toEqual(["line-host"]);
+  });
+
+  test("a computer that gets its own live token back drops the pool's copy, and has it again if that token dies", async () => {
+    const db = fixture();
+    await beat(db);
+    const shareId = db._tables.account_shares[0]._id;
+    const own = (extra: object) => ({ cc_accounts: { profiles: [{ name: "four", email: "Claude4@x.com", login_expired_at: NOW - DAY, ...extra }] } });
+    const live = own({ setup_token: { stored_at: NOW, expires_at: NOW + 365 * DAY } });
+    db._tables.devices.push({ _id: "d_second", user_id: ASHOT, device_id: "ashot-second", last_seen: NOW, provider_key_pubkey: "pk-second", ...own({}) } as any);
+    const second = db._tables.devices.find((d: any) => d.device_id === "ashot-second");
+    const host = db._tables.devices.find((d: any) => d.device_id === "ashot-host");
+    await store(db, shareId, ["ashot-second", "ashot-host"]);
+    expect((await poolFor(db, ASHOT, "ashot-second")).copies).toHaveLength(1);
+    Object.assign(second, live);
+    expect((await poolFor(db, ASHOT, "ashot-second")).copies).toEqual([]);
+    Object.assign(second, own({}));
+    expect((await poolFor(db, ASHOT, "ashot-second")).copies).toHaveLength(1);
+    // A host runs only on pool copies, so its own token does not cost it one.
+    Object.assign(host, live);
+    expect((await poolFor(db, ASHOT, "ashot-host")).copies).toHaveLength(1);
   });
 
   test("a heartbeat with the same accounts writes nothing until the hour turns, then restores a lost row", async () => {
@@ -524,5 +560,16 @@ describe("the personal pool: every account on every one of the owner's machines"
     const took = await (storePoolCopies as any)._handler(as(db, ASHOT), { device_id: "ashot-laptop2", share_id: shareId, token_stored_at: NOW, copies: [{ device_id: "ashot-host", sealed: SEALED }] });
     expect(took.stored).toBe(1);
     expect(db._tables.account_shares[0].holder_device_id).toBe("ashot-laptop2");
+  });
+});
+
+describe("the cloud label", () => {
+  test("opens a teammate's cloud hosts, which a plain team share does not", async () => {
+    const db = fixture();
+    await db.insert("devices", { user_id: JASON, device_id: "jason-cloud", is_remote: true, last_seen: NOW, provider_key_pubkey: "pk-jcloud" });
+    await share(db);
+    expect(await targetsOf(db)).toEqual(["ashot-host", "jason-laptop"]);
+    await share(db, [TEAM], "claude4@x.com", { [TEAM]: ["cloud"] });
+    expect(await targetsOf(db)).toEqual(["ashot-host", "jason-cloud", "jason-laptop", "jason-line"]);
   });
 });

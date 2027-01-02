@@ -7,8 +7,10 @@
  *   2. .codecast/workspace.toml file
  *
  * Per-field rules:
- *   - setup.{copy,share,install,generate,migrate}: file replaces detection per field
- *     if present, else detection is kept. (Replace, not append — explicit lists
+ *   - setup.copy: a written list replaces detection, `copy = []` included,
+ *     which copies none; a missing key keeps detection's list.
+ *   - setup.{share,install,generate,migrate}: file replaces detection per field
+ *     if non-empty, else detection is kept. (Replace, not append — explicit lists
  *     mean "this is the full set"; otherwise users couldn't remove a
  *     misdetected step.)
  *   - ports / services / env: per-key merge. File's keys override detection's
@@ -27,6 +29,7 @@ import { readLocalConfig } from "../config/readLocalConfig.js";
 import { detectProject } from "./detect.js";
 import { DEFAULT_BROWSER, MANIFEST_REL_PATH, parseManifest } from "./manifest.js";
 import { setupMayFill } from "./share.js";
+import { startersAtHand, withStartersAtHand } from "./starter.js";
 import type { BrowserSpec, SetupSpec, WorkspaceManifest } from "./types.js";
 
 export { MANIFEST_REL_PATH };
@@ -48,7 +51,10 @@ export function resolveManifest(repoRoot: string, inputRoot = repoRoot): Workspa
     detected.setup.share = fromInput.setup.share;
   }
   const file = parseManifest(path.join(inputRoot, MANIFEST_REL_PATH));
-  return withAgentConfigCopies(mergeManifests(detected, file), inputRoot ?? repoRoot, { isInputRoot: inputRoot !== repoRoot });
+  const merged = withAgentConfigCopies(mergeManifests(detected, file), inputRoot ?? repoRoot, { isInputRoot: inputRoot !== repoRoot });
+  // Last, after the agent files: a starter path any manifest at hand names (the input root's, this checkout's,
+  // its main checkout's) is never copied, whichever list put it there.
+  return withStartersAtHand(merged, startersAtHand([inputRoot, repoRoot], [merged]));
 }
 
 export const AGENT_CONFIG_COPY_CANDIDATES: readonly string[] = [
@@ -83,25 +89,22 @@ export function mergeManifests(
     ({ ...setup, share: setup.share.filter((rel) => !setupMayFill([...setup.install, ...setup.generate, ...setup.migrate], rel)) });
   if (!override) return { ...base, setup: withDetectedShare(base.setup) };
 
-  // Per-field: if the override declared the field non-empty, it replaces.
-  // We treat "field present and non-empty in override" as "user intends this".
-  // Empty arrays in override are interpreted as "user has no commands here",
-  // which still wins (i.e., they wanted to silence detection).
+  // copy: the parser marks a written key (copyWritten), so a written list wins
+  // whole, `copy = []` included: the project copies none. A missing key keeps
+  // detection's list. The marker is not carried into the result, so a resolved
+  // manifest and the records saved from one keep their shape.
   //
-  // To distinguish "absent" from "explicitly empty", parser uses arity:
-  //   - absent in TOML → default to [] in parseManifest
-  //   - present but [] in TOML → also [] in parseManifest
-  //
-  // For v1 we accept this ambiguity: an empty array in the manifest means
-  // "use detection's value" (i.e., treat empty as "not set"). Users who want
-  // to explicitly silence a step should set it via a no-op like ["true"].
-  // This is documented in resolver.test.ts.
+  // The other lists cannot tell a written [] from a missing key: parseManifest
+  // gives [] for both, and an empty list keeps detection's value. A project
+  // that wants to silence one of those steps sets a no-op like ["true"].
+  // resolver.test.ts covers both meanings.
   const setup: SetupSpec = {
-    copy: replaceArrayIfNonEmpty(override.setup.copy, base.setup.copy),
+    copy: override.setup.copyWritten ? override.setup.copy : replaceArrayIfNonEmpty(override.setup.copy, base.setup.copy),
     share: replaceArrayIfNonEmpty(override.setup.share, base.setup.share),
     install: replaceArrayIfNonEmpty(override.setup.install, base.setup.install),
     generate: replaceArrayIfNonEmpty(override.setup.generate, base.setup.generate),
     migrate: replaceArrayIfNonEmpty(override.setup.migrate, base.setup.migrate),
+    ...((override.setup.starter ?? base.setup.starter) ? { starter: override.setup.starter ?? base.setup.starter } : {}),
   };
 
   const host = override.host ?? base.host;

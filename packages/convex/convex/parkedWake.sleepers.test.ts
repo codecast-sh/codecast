@@ -3,7 +3,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { internal } from "./_generated/api";
-import { makeParkedWakeDb } from "./lib/parkedWake";
+import { makeParkedWakeDb, priorityHoldsAsleep } from "./lib/parkedWake";
 import { placeProjectableRow } from "@codecast/shared/contracts/inboxPlacement";
 
 setDefaultTimeout(30_000);
@@ -46,19 +46,19 @@ describe("parked_wake_kind: a worker asleep on its own wake", () => {
     const w = await sleeper(s, { armed_trigger_kind: "standing" });
     expect(await s.kind()).toBe("none");
     await s.write((db) => db.patch(w, { thread_state_status: "dormant", thread_state_at: NOW + 1_000 }));
-    expect(await s.kind()).toBe("worker");
+    expect(await s.kind()).toBe("worker_rest");
     // Its trigger is cancelled: nothing wakes it, so nothing wakes the lead.
     await s.write((db) => db.patch(w, { armed_trigger_kind: "none" }));
     expect(await s.kind()).toBe("none");
     await s.write((db) => db.patch(w, { armed_trigger_kind: "standing" }));
-    expect(await s.kind()).toBe("worker");
+    expect(await s.kind()).toBe("worker_rest");
     // A turn after the pin, not re-pinned: the pin is no longer its word.
     await s.write((db) => db.patch(w, { last_turn_at: NOW + 5_000, last_turn_origin: "person" }));
     expect(await s.kind()).toBe("none");
     await s.write((db) => db.patch(w, { thread_state_status: "done", thread_state_at: NOW + 6_000 }));
     expect(await s.kind()).toBe("none");
     await s.write((db) => db.patch(w, { thread_state_status: "dormant", thread_state_at: NOW + 7_000 }));
-    expect(await s.kind()).toBe("worker");
+    expect(await s.kind()).toBe("worker_rest");
     await s.write((db) => db.patch(w, { inbox_killed_at: NOW + 8_000 }));
     expect(await s.kind()).toBe("none");
   });
@@ -84,9 +84,29 @@ describe("parked_wake_kind: a worker asleep on its own wake", () => {
     const s = await setup();
     // A machine turn after the pin carries it (rowPinCarried).
     const w = await sleeper(s, { armed_trigger_kind: "standing", thread_state_status: "dormant", thread_state_at: NOW - 1_000 });
-    expect(await s.kind()).toBe("worker");
+    expect(await s.kind()).toBe("worker_rest");
     await s.write((db) => db.patch(w, { last_turn_origin: "person" }));
     expect(await s.kind()).toBe("none");
+  });
+
+  test("a sleeping worker's trigger going while its own stamp stays leaves the lead on the stamp", async () => {
+    const s = await setup();
+    const w = await sleeper(s, { armed_trigger_kind: "standing", parked_wake_kind: "run", thread_state_status: "dormant", thread_state_at: NOW + 1_000 });
+    expect(await s.kind()).toBe("worker_rest");
+    await s.write((db) => db.patch(w, { armed_trigger_kind: "none" }));
+    expect(await s.kind()).toBe("worker");
+  });
+
+  // jx70vcwd (2027-01-01): its worker's hourly check was armed, yet it came back to the person after 72 quiet hours.
+  test("a lead stays dormant behind a worker's armed trigger however long it is quiet, and behind a held slot for 72h", () => {
+    const at = NOW - 100 * HOUR;
+    const place = (parked_wake_kind: string) => placeProjectableRow({
+      _id: "lead", status: "active", message_count: 9, updated_at: at, last_turn_at: at - 5_000, last_turn_origin: "machine",
+      thread_state_status: "dormant", thread_state: "One measurement remains", thread_state_at: at, is_idle: true, parked_wake_kind,
+      settle_verdict: "machine_wait", settle_verdict_at: at + 1_000,
+    } as any, false, NOW).bucket;
+    expect(place("worker_rest")).toBe("dormant");
+    expect(place("worker")).toBe("needs_input");
   });
 
   test("a dormant worker with no wake of its own does not park the lead", async () => {
@@ -158,6 +178,17 @@ describe("parked_wake_kind: a priority's sleep comes first", () => {
     );
     expect(await s.kind()).toBe("priority");
   });
+
+  // jx7975r (2026-12-31): the pass marked pri-178 quiet, and the first change its
+  // session asked Ashot to pick stayed under Sleeping, as if the person had snoozed it.
+  test("only the person's own set aside or snooze is their sleep; a quiet or evaluating priority rests", () => {
+    const at = (p: Record<string, unknown>) => priorityHoldsAsleep(p as any, NOW);
+    expect(at({ status: "set_aside" })).toBe("priority");
+    expect(at({ status: "active", snoozed_until: NOW + 1 })).toBe("priority");
+    expect(at({ status: "quiet" })).toBe("priority_rest");
+    expect(at({ status: "evaluating", check_at: NOW + 1 })).toBe("priority_rest");
+    for (const p of [{ status: "active", snoozed_until: NOW }, { status: "evaluating", check_at: NOW }, { status: "done" }]) expect(at(p)).toBeNull();
+  });
 });
 
 describe("parked_wake_kind backfill: wakes that live on another record", () => {
@@ -184,23 +215,51 @@ describe("parked_wake_kind backfill: wakes that live on another record", () => {
     });
     const kindOf = (id: any) => s.t.run(async (ctx: any) => (await ctx.db.get(id)).parked_wake_kind ?? "none");
     const walk = async (dry: boolean) => {
-      const stamped = { spawn: 0, worker: 0 };
+      const stamped = { spawn: 0, worker_rest: 0 };
       let args: any = { dry };
       while (args) {
         const r: any = await s.t.mutation(internal.parkedWakeBackfill.backfill, args);
         stamped.spawn += r.stamped.spawn;
-        stamped.worker += r.stamped.worker;
+        stamped.worker_rest += r.stamped.worker_rest;
         args = r.next ? { dry, ...r.next } : null;
       }
       return stamped;
     };
-    expect(await walk(true)).toEqual({ spawn: 1, worker: 1 });
+    expect(await walk(true)).toEqual({ spawn: 1, worker_rest: 1 });
     expect(await kindOf(s.conv)).toBe("none");
     expect(await kindOf(lead)).toBe("none");
-    expect(await walk(false)).toEqual({ spawn: 1, worker: 1 });
+    expect(await walk(false)).toEqual({ spawn: 1, worker_rest: 1 });
     expect(await kindOf(s.conv)).toBe("spawn");
-    expect(await kindOf(lead)).toBe("worker");
+    expect(await kindOf(lead)).toBe("worker_rest");
     expect(await kindOf(worker)).toBe("none");
-    expect(await walk(false)).toEqual({ spawn: 0, worker: 0 });
+    expect(await walk(false)).toEqual({ spawn: 0, worker_rest: 0 });
+  });
+});
+
+describe("parked_wake_kind: the session's own open card", () => {
+  test("a blocking card it asked parks it, through its readers' check, until it is answered", async () => {
+    const s = await setup();
+    let card: any;
+    const ask = (fields: Record<string, any>) => s.write(async (db) => {
+      card = await db.insert("session_decisions", { conversation_id: s.conv, user_id: s.user, question: "Ship the letter?", options: [], status: "checking", blocking: true, created_at: NOW, ...fields });
+    });
+    await ask({ blocking: false });
+    expect(await s.kind()).toBe("none");
+    await ask({ silent: true });
+    expect(await s.kind()).toBe("none");
+    await ask({});
+    expect(await s.kind()).toBe("wait");
+    await s.write((db) => db.patch(card, { status: "pending" }));
+    expect(await s.kind()).toBe("wait");
+    const conv = await s.t.run(async (ctx: any) => ctx.db.get(s.conv));
+    const place = (extra: Record<string, any> = {}) => placeProjectableRow({ ...conv, agent_status: "idle", is_idle: true, message_count: 10, thread_state_status: "dormant", thread_state_at: NOW + 1, last_turn_at: NOW, last_turn_origin: "machine", ...extra } as any, false, NOW + 3 * HOUR).bucket;
+    expect(place()).toBe("dormant");
+    expect(place({ parked_wake_kind: "none" })).toBe("needs_input");
+    await s.write((db) => db.patch(card, { status: "answered" }));
+    expect(await s.kind()).toBe("none");
+    await ask({});
+    expect(await s.kind()).toBe("wait");
+    await s.write((db) => db.delete(card));
+    expect(await s.kind()).toBe("none");
   });
 });

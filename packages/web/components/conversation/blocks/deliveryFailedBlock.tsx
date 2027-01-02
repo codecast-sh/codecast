@@ -4,9 +4,9 @@
 // sent again as a new message.
 import { useState } from "react";
 import { AlertTriangle, ChevronDown, ChevronRight, Zap } from "lucide-react";
-import { parseScheduledTask } from "@codecast/shared/contracts";
 import type { DeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import { useInboxStore } from "../../../store/inboxStore";
+import { useRerunnableTrigger } from "../../../hooks/useRerunnableTrigger";
 import { EntityIdPill } from "../../EntityIdPill";
 import { formatFullTimestamp, formatRelativeTime } from "../../../lib/conversationFormat";
 import { ScheduledTaskBlock } from "./triggerRunBlock";
@@ -18,14 +18,14 @@ export function DeliveryFailedBlock({ notice, conversationId, timestamp }: { not
   const [open, setOpen] = useState(false);
   const [done, setDone] = useState(false);
   const modern = useIsModernStyle();
-  const frame = parseScheduledTask(notice.message);
+  const { frame, rerunnable } = useRerunnableTrigger(notice.message);
   const neverReached = notice.submitted === false;
   const cause = neverReached ? "never reached the agent" : notice.submitted ? "submitted, never echoed · may have run" : "never echoed · may have run";
   const what = frame ? frame.title : notice.message.trim().split("\n")[0];
   // A trigger runs again from its own row (its prompt is rebuilt for the new
   // run); any other message needs all of its text to be sent again.
   const action = frame?.task_id
-    ? { label: "Run again", doneLabel: "Run queued", run: () => useInboxStore.getState().triggerAction(frame.task_id!, "runNow") }
+    ? (rerunnable ? { label: "Run again", doneLabel: "Runs within a minute", run: () => useInboxStore.getState().triggerAction(frame.task_id!, "runNow") } : null)
     : notice.complete && conversationId
       ? {
           label: "Send again",

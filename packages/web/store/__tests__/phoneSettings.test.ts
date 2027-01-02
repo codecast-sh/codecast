@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../inboxStore";
 import type { MyPhone } from "../phoneSettingsSlice";
-import { liveAgentBlock, makeAgentPrivate, phoneScreen } from "../../lib/phoneSettings";
+import { agentLeavesTeam, liveAgentBlock, makeAgentPrivate, pairingText, phoneScreen, smsLink } from "../../lib/phoneSettings";
 
 // Settings › Phone in the store (myPhone, localFirst): a pairing press shows
 // the number as pairing in the same tick and hands the server's code back to
@@ -34,6 +34,14 @@ describe("Settings › Phone", () => {
     }, { owner });
   });
   afterEach(() => st()._clearDispatch(owner));
+
+  it("returns a token to the caller without storing it or sending a number", async () => {
+    const pairing = { pairing_id: "fixture-id", token: "CC7-ABCD-EFGH-JKMN", expires_at: Date.now() + 900_000, line: LINE };
+    answer = () => pairing;
+    expect(await st().startPhoneTokenPairing()).toEqual(pairing);
+    expect(calls).toEqual([{ action: "startPhoneTokenPairing", args: [] }]);
+    expect(st().myPhone).toEqual(base());
+  });
 
   it("pairing shows the typed number as pairing at once, resolves with the code, and the feed flips it to paired", async () => {
     answer = (a) => (a === "startPhonePairing" ? { code: "123456", expires_at: Date.now() + 900_000, line: LINE } : null);
@@ -86,8 +94,26 @@ describe("Settings › Phone", () => {
     expect(calls.map((c) => [c.action, c.args])).toEqual([["setPrivacy", [AGENT, true]], ["setShareLink", [AGENT, null]]]);
   });
 
+  it("the fix takes the agent from a team only where one can open it: a share link alone does not", () => {
+    const held = (row: object) => ({ conversations: { [AGENT]: row }, sessions: {} }) as any;
+    const shared = { _id: AGENT, team_id: "t1", is_private: false, team_visibility: "full" };
+    const mine = { _id: AGENT, team_id: "t1", is_private: true, team_visibility: "private", share_token: "tok" };
+    expect([agentLeavesTeam(held(shared), AGENT, "share_link"), agentLeavesTeam(held(mine), AGENT, "share_link")]).toEqual([true, false]);
+    // The server's word, where this window does not hold the row.
+    expect(agentLeavesTeam({ conversations: {}, sessions: {} }, AGENT, "team_visible")).toBe(true);
+  });
+
   it("blocks one press cannot clear stay named", () => {
     expect(liveAgentBlock(base({ agent_block: "co_owned" }), { is_private: true, team_visibility: "private" })).toBe("co_owned");
     expect(liveAgentBlock(base({ agent_block: "no_anchor", agent_id: null }), null)).toBe("no_anchor");
   });
+});
+
+it("prefills the same message on iPhone, Android and a desktop QR", () => {
+  const body = pairingText("CC7-ABCD-EFGH-JKMN");
+  const encoded = "Pair%20my%20phone%20with%20codecast%3A%20CC7-ABCD-EFGH-JKMN";
+  expect(smsLink(LINE, body, "ios")).toBe(`sms:${LINE}&body=${encoded}`);
+  expect(smsLink(LINE, body, "android")).toBe(`sms:${LINE}?body=${encoded}`);
+  expect(smsLink(LINE, body, "qr")).toBe(`sms:${LINE}?&body=${encoded}`);
+  expect(smsLink(LINE, "A+B & C?", "android")).toEndWith("A%2BB%20%26%20C%3F");
 });

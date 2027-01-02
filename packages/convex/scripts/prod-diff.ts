@@ -18,8 +18,9 @@
 //   bun packages/convex/scripts/prod-diff.ts [--json] [--out <file>]
 //     Summary on stderr; with --json, {adds, drops, read_at, tree_ms, prod_ms} on
 //     stdout; --out writes the same JSON to a file. Exit 0 when the diff ran,
-//     drops or not; exit 3 when the tree or prod could not be read (callers
-//     fail open), the reason on stderr.
+//     drops or not; exit 3 when the tree or prod could not be read, the
+//     reason on stderr. Callers go ahead either way, except where
+//     held-list.ts refuses.
 //     Each drop names the recorded push that put it there (`cast ship
 //     added-by`), when cast can say.
 //   bun packages/convex/scripts/prod-diff.ts --tree-only
@@ -39,7 +40,7 @@ export const EXIT_UNREADABLE = 3;
 const DEFAULT_URL = "https://convex.codecast.sh";
 const PROD_TIMEOUT_MS = 30_000;
 const TREE_TIMEOUT_MS = 120_000;
-const FUNCTIONS_DIR = join(import.meta.dir, "..", "convex");
+export const FUNCTIONS_DIR = join(import.meta.dir, "..", "convex");
 const ENV_FILE = join(import.meta.dir, "..", ".env.local");
 
 // ---------------------------------------------------------------- naming
@@ -199,7 +200,7 @@ function addersOf(drops: string[]): AddedBy[] | undefined {
 
 // ---------------------------------------------------------------- tree side
 
-function listModules(dir: string): string[] {
+export function listModules(dir: string): string[] {
   const out: string[] = [];
   const walk = (d: string) => {
     for (const e of readdirSync(d, { withFileTypes: true })) {

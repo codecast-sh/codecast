@@ -1,5 +1,5 @@
 "use client";
-import { useRef, useState, useCallback } from "react";
+import { useRef, useState, useCallback, useMemo } from "react";
 import { CollabDocEditor } from "./editor/CollabDocEditor";
 import { AppLoader } from "./AppLoader";
 import { useMentionQuery, useActiveMentionScope } from "../hooks/useMentionQuery";
@@ -8,6 +8,8 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { ContextChatInput } from "./ContextChatInput";
 import { MessageReview } from "./MessageReview";
 import { MarkdownBlocks } from "./tools/MarkdownRenderer";
+import { PlanChangesLayer } from "./PlanChangesLayer";
+import type { ChangesView } from "../lib/planChanges";
 import { DOC_MD_REMARK_PLUGINS } from "../lib/markdownPlugins";
 import { DOC_MD_COMPONENTS } from "../lib/docMarkdownComponents";
 import { DocReviewBar } from "./DocReviewBar";
@@ -71,6 +73,11 @@ interface DocumentDetailLayoutProps {
   /** Mount in edit mode. Defaults true: editing IS the doc surface; the
    *  quotable read view is the opt-in Review mode. */
   defaultEditing?: boolean;
+  /** The bar of a document under review (a plan an agent waits on): it opens the page in Review mode and takes the
+   *  place of the review submit bar and the context chat while the page reads. */
+  reviewBar?: React.ReactNode;
+  /** A plan's Changes view while it is switched on (hooks/usePlanChanges): the page draws what changed since an earlier round on its own blocks. */
+  changes?: ChangesView | null;
   /** Mounted inside another page (a role's brief on the scope page): no back
    *  link and no close, since the host page owns navigation. */
   embedded?: boolean;
@@ -100,6 +107,8 @@ export function DocumentDetailLayout({
   contentReady = true,
   ownerConversationId,
   defaultEditing = true,
+  reviewBar,
+  changes,
   embedded = false,
   drafting,
 }: DocumentDetailLayoutProps) {
@@ -119,6 +128,9 @@ export function DocumentDetailLayout({
   // annotate and send to the agent).
   const [isEditing, setIsEditing] = useState(defaultEditing && initialEditable);
   const reviewKey = `doc:${docId}`;
+  // A review that arrives after the page opened (the plan's cards load after its text) takes the page to Review mode once.
+  const underReview = !!reviewBar;
+  useWatchEffect(() => { if (underReview || !initialEditable) setIsEditing(false); }, [underReview, initialEditable]);
   // The review submit bar replaces the context chat only while a batch of
   // pending notes exists — quoting a first block summons it, sending/clearing
   // the batch dismisses it.
@@ -162,6 +174,8 @@ export function DocumentDetailLayout({
   // separate field and the body is the whole content.
   const shownTitle = (titleInBody ? leadingHeading(markdownContent) : null) || title || "Untitled";
   const bodyMarkdown = titleInBody ? stripTitleHeading(markdownContent) : markdownContent;
+  // The Changes view draws the same blocks through the same renderer and marks them (PlanChangesLayer), so every quote unit is the normal view's.
+  const renderBlock = useMemo(() => (changes ? (content: string) => (<>{renderDocBlocks(content)}<PlanChangesLayer view={changes} reviewKey={reviewKey} /></>) : renderDocBlocks), [changes, reviewKey]);
 
   const handleCopyMarkdown = () => {
     const md = getMarkdownRef.current?.() ?? markdownContent;
@@ -347,10 +361,11 @@ export function DocumentDetailLayout({
                 onDoubleClick={initialEditable ? () => setIsEditing(true) : undefined}
               >
                 <MessageReview
+                  key={changes ? `changes:${changes.id}` : "plain"}
                   conversationId={reviewKey}
                   messageId={reviewKey}
                   content={bodyMarkdown}
-                  renderBlock={renderDocBlocks}
+                  renderBlock={renderBlock}
                 />
               </div>
             )}
@@ -371,7 +386,9 @@ export function DocumentDetailLayout({
             {footerContent}
           </div>
         )}
-        {hasReviewNotes && !isEditing ? (
+        {reviewBar && !isEditing ? (
+          reviewBar
+        ) : hasReviewNotes && !isEditing ? (
           <DocReviewBar
             reviewKey={reviewKey}
             docId={docId}

@@ -36,8 +36,8 @@ export const SEVERITY = [
 export const WAKE_TABLE: { event: string; wakes: boolean; note: string }[] = [
   { event: "A check fails", wakes: true, note: "check_failed" },
   { event: "A person requests changes, or leaves a review with a body", wakes: true, note: "changes_requested" },
-  { event: "A person comments on a line", wakes: true, note: "review_comment_created" },
-  { event: "A person comments on the pull request page", wakes: true, note: "issue_comment_created" },
+  { event: "A person comments on a line on GitHub", wakes: true, note: "review_comment_created" },
+  { event: "A person comments on the pull request on GitHub", wakes: true, note: "issue_comment_created" },
   { event: "The branch no longer merges cleanly", wakes: true, note: "conflict" },
   { event: "The branch falls behind its base", wakes: false, note: "recorded as pr_behind" },
   { event: "Checks go green, an approval without text, a bot's review or comment, an edited comment", wakes: false, note: "only on Everything" },

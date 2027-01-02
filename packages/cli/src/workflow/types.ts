@@ -62,6 +62,12 @@ export interface WorkflowNode {
   // Session nodes: the hand reviews the bound task (the-line.md L3). It is
   // spawned as the task's reviewer, never as the running role's hand.
   reviewer?: boolean;
+  // Session nodes: nothing automatic reaches the hand after its brief. One out of usage does not go on as the other
+  // agent, one that ends with no verdict or handoff is not asked for it, and one that stopped or died is not woken by
+  // the run, account recovery or the crash revive: the station fails minutes later, so the flow can start another. For
+  // a reviewer whose verdict counts only when nothing reached it. A person's Continue on that one session, and a
+  // message somebody sends it, still get through.
+  one_brief?: boolean;
   // A named agent definition (cast agent ls): client, model, effort, tools
   // and prompt. Node-level agent/model/reasoning_effort override its parts.
   definition?: string;
@@ -113,8 +119,8 @@ export interface WorkflowNode {
   // gets a note and the run's owner hears it, never followers as a blocker.
   machine?: boolean;
   // A stop that says the shared pipeline is broken (main red, CI or a deploy
-  // down), not this change: the same stop on two changes is one incident for the
-  // workspace's @release, and the runs it stopped resume when it closes (convex
+  // down), not this change: the same stop on two changes is one incident for
+  // whoever's change caused it, and the runs it stopped resume when it closes (convex
   // flowStops.ts). The value names the breakage (`shared="main_red"`), so every
   // flow composing one segment, and every exit that means the same breakage, is
   // one incident; a bare `shared=true` names it by the exit's own id. A segment
@@ -134,6 +140,9 @@ export interface WorkflowNode {
   // A subject station that waits on, rather than sends back to be checked, a change its turn left as it was and
   // disputed nothing of (subjectHold.ts).
   hold_unchanged?: boolean;
+  // A station of a segment composed with its `dry_run` param set (Union's change-proof): it lands nothing, so the run
+  // never says it landed a change, even one main already holds (runner.ts landingIds).
+  dry_run?: boolean;
   // A stop whose own words say all of how the change stands (it left the run, a fix the run cannot take): the run's
   // end message adds no "was not merged, run it again" to them (subjectStation.ts runEndMessage).
   whole_stop?: boolean;

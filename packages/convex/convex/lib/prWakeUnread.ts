@@ -9,14 +9,15 @@
 
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
+import { firingDriven } from "@codecast/shared/contracts/triggerAgent";
 import { triggerSpent } from "./agentTaskRows";
 import { isCurrentWakeReason } from "./prWakeReasons";
 import { BATCH_FIRST_WAIT_MS, PICKUP_GRACE_MS, chainLive, newChainMark } from "./prWakeRetry";
 
 type PR = Doc<"pull_requests">;
-type Task = Pick<Doc<"agent_tasks">, "status" | "run_at" | "last_run_at">;
+type Task = Pick<Doc<"agent_tasks">, "status" | "run_at" | "last_run_at" | "lease_holder" | "lease_expires_at">;
 /** What a give-back reads of the trigger: its row as it was before the write that ended or paused it. */
-export type HeldTrigger = Pick<Doc<"agent_tasks">, "_id" | "originating_conversation_id" | "status" | "run_at" | "last_run_at">;
+export type HeldTrigger = Pick<Doc<"agent_tasks">, "_id" | "originating_conversation_id" | "status" | "run_at" | "last_run_at" | "lease_holder" | "lease_expires_at">;
 type Ctx = { db: any; scheduler?: any };
 
 /** The trigger that carried this pull request's last wake: the lead's when one message covered several. */
@@ -35,7 +36,7 @@ export const triggerBusy = (task: { status: string; run_at?: number } | null | u
  * price is that a comment the session did read may be listed once more there, or after a run that failed late.
  */
 export function holdsUnread(pr: Pick<PR, "shepherd_last_wake_at">, task: Omit<Task, "run_at"> | null | undefined): boolean {
-  if (!task || task.status === "running" || pr.shepherd_last_wake_at == null) return false;
+  if (!task || firingDriven(task, Date.now()) || pr.shepherd_last_wake_at == null) return false;
   return (task.last_run_at ?? 0) < pr.shepherd_last_wake_at;
 }
 
@@ -54,18 +55,20 @@ export const unreadWake = (pr: Pick<PR, "shepherd_last_wake_at">, task: Task | n
 /** Past its grace, an unread message is not a run to wait for any more: the next message takes it back. */
 export const takeBackDue = (task: Task, now: number): boolean => now - task.run_at! >= PICKUP_GRACE_MS;
 
-/** The reasons a pull request has again once its unread message is taken back: what it was woken for, if still true, then what waits now. */
+/**
+ * The reasons a pull request has again once its unread message is taken back: everything it was woken for, those still
+ * true, then what waits now. A row written before the full list was kept has only the headline.
+ */
 export function reasonsAfterTakeBack(pr: PR): string[] {
   const out: string[] = [];
-  const last = pr.shepherd_last_wake_reason;
-  if (last && isCurrentWakeReason(pr, last)) out.push(last);
-  for (const r of pr.shepherd_pending_reasons ?? []) if (isCurrentWakeReason(pr, r) && !out.includes(r)) out.push(r);
+  const headline = pr.shepherd_last_wake_reason ? [pr.shepherd_last_wake_reason] : [];
+  for (const r of [...headline, ...(pr.shepherd_last_wake_reasons ?? []), ...(pr.shepherd_pending_reasons ?? [])]) if (isCurrentWakeReason(pr, r) && !out.includes(r)) out.push(r);
   return out;
 }
 
 /** The row of a pull request whose last wake reached nobody: no wake at all, except that what it stamped as listed was not (lib/prWakeContext). */
 export const unheardWake = (pr: Pick<PR, "shepherd_last_wake_at">) => ({
-  shepherd_wake_task_id: undefined, shepherd_last_wake_at: undefined, shepherd_last_wake_reason: undefined, shepherd_unheard_at: pr.shepherd_last_wake_at,
+  shepherd_wake_task_id: undefined, shepherd_last_wake_at: undefined, shepherd_last_wake_reason: undefined, shepherd_last_wake_reasons: undefined, shepherd_unheard_at: pr.shepherd_last_wake_at,
 });
 
 /** Start a chain for `p` unless one is live: its message is built within the first wait. */

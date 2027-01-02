@@ -5,6 +5,11 @@ import * as os from "os";
 import * as path from "path";
 import { spawnSync } from "./proc.js";
 import { isRemoteDevice } from "./remote/device.js";
+import { RUN_CONVERSATION_ENV, SESSION_ID_KEYS } from "./sessionIdentity.js";
+import { NO_MEMORY_ENV, NO_MEMORY_VARS, noMemorySwitches } from "@codecast/shared/contracts/noMemoryLaunch";
+import type { AgentClientId } from "@codecast/shared/contracts";
+import { agyEnvWords } from "./agyUpdates.js";
+import { TRIGGER_ENV } from "@codecast/shared/contracts/triggerPrecheck";
 
 // Env a daemon-launched agent must NOT inherit from whatever started it.
 //
@@ -45,8 +50,9 @@ export const SDK_SESSION_ENV = "CODECAST_SDK_SESSION";
 // caps every MCP tool call, which fails cast's long running tools and a
 // permission prompt that waits on a person. The selector would otherwise
 // reach a daemon a session's command starts; the session marker would
-// silence the status hook of a pane that inherited it.
-export const AGENT_LAUNCH_UNSET_ENV = ["MCP_TOOL_TIMEOUT", SDK_BACKEND_ENV, SDK_SESSION_ENV] as const;
+// silence the status hook of a pane that inherited it. A trigger's precheck
+// names its trigger to its own commands only, and may be what starts tmux.
+export const AGENT_LAUNCH_UNSET_ENV = ["MCP_TOOL_TIMEOUT", SDK_BACKEND_ENV, SDK_SESSION_ENV, TRIGGER_ENV] as const;
 
 // A shell-level effort override beats `--effort`, so it is dropped whenever
 // codecast picks the effort.
@@ -70,12 +76,14 @@ export const CLOUD_ENV_VAR = "CODECAST_CLOUD";
 
 // Launch prefix typed into every agent pane. Besides dropping the markers it
 // pins transcript persistence ON, so no marker that slips past the scrub can
-// silence a daemon-launched claude, and on a cloud host it names the host.
+// silence a daemon-launched claude, and on a cloud host it names the host. On
+// a held host it turns the Antigravity CLI's updates off (agyUpdates.ts), so it
+// is built for each launch and never kept.
 // Pane-content detection keys off the literal "env -u CLAUDECODE" head
 // (daemon.ts findLaunchLine) — keep it first.
 export function agentEnvScrub(remote = isRemoteDevice(), opts: { effortSet?: boolean } = {}): string {
   const unset = [...AGENT_SCRUBBED_ENV_VARS, ...AGENT_LAUNCH_UNSET_ENV, ...(opts.effortSet ? [EFFORT_OVERRIDE_ENV] : [])];
-  return `env ${unset.map((v) => `-u ${v}`).join(" ")} ${FORCE_PERSISTENCE_VAR}=1${remote ? ` ${CLOUD_ENV_VAR}=1` : ""}`;
+  return `env ${unset.map((v) => `-u ${v}`).join(" ")} ${FORCE_PERSISTENCE_VAR}=1${remote ? ` ${CLOUD_ENV_VAR}=1` : ""}${agyEnvWords().map((w) => ` ${w}`).join("")}`;
 }
 export const AGENT_ENV_SCRUB = agentEnvScrub();
 
@@ -113,8 +121,45 @@ export function scrubAgentEnv<T extends Record<string, string | undefined>>(env:
   delete env[SDK_SESSION_ENV];
   delete env.PASEO_AGENT_ID;
   delete env.CODECAST_SERVER;
+  delete env[TRIGGER_ENV];
   for (const v of Object.keys(env)) if (v.startsWith("HERDR_")) delete env[v];
   return env;
+}
+
+// The daemon belongs to no session. When the shell that started it ran inside an
+// agent (a Codex or managed session, whose ids scrubAgentEnv leaves), the daemon's
+// own calls would name that agent to the server, and a session started without
+// memory is refused its listings: its reads would fail or come back shorter. Not
+// among the markers above, which `cast doctor` reports as leaks. What the daemon
+// hands an agent it launches names that agent explicitly, never by inheritance.
+// The same goes for that shell's no-memory flag: every launch asks the server row,
+// and an inherited one would start ordinary sessions without memory.
+export const SESSION_NAMING_ENV_VARS: readonly string[] = [...SESSION_ID_KEYS, "CODECAST_CONVERSATION_ID", RUN_CONVERSATION_ENV];
+export function dropSessionNames<T extends Record<string, string | undefined>>(env: T): T {
+  for (const v of SESSION_NAMING_ENV_VARS) delete env[v];
+  return dropNoMemory(env);
+}
+
+/** Drop the flag of a session without memory and the agents' switches that came with it. A switch without the flag is the person's own setting and stays. */
+export function dropNoMemory<T extends Record<string, string | undefined>>(env: T): T {
+  if (env[NO_MEMORY_ENV] === undefined) return env;
+  for (const v of NO_MEMORY_VARS) delete env[v];
+  return env;
+}
+
+// The switches of a session started without memory (shared/contracts/noMemoryLaunch.ts) as ` K=V` words for a launch line
+// after `env`, or "" for a session with memory. Fixed tokens, shell-safe.
+export function noMemoryEnvPrefix(agent: AgentClientId, noMemory: boolean): string {
+  return noMemory ? Object.entries(noMemorySwitches(agent).env).map(([k, v]) => ` ${k}=${v}`).join("") : "";
+}
+
+/**
+ * `cmd` with the words that append the no-memory line to Claude's system prompt. Claude keeps only the last
+ * `--append-system-prompt`, so a command that already carries one (the person's own arguments) stays as it is:
+ * their prompt matters more than the line, and the switches and the server's refusals do not depend on it.
+ */
+export function withLineWords(cmd: string, words: string | undefined): string {
+  return words && !/(^|\s)--append-system-prompt(?=[\s=]|-file)/.test(cmd) ? `${cmd}${words}` : cmd;
 }
 
 // Markers currently persisted in the tmux server's global environment.
@@ -184,14 +229,19 @@ export function ensureClaudeSettingsPersistence(home: string = process.env.HOME 
   return parsed.env?.[FORCE_PERSISTENCE_VAR] === "1" ? "already-pinned" : "left-alone";
 }
 
-/** The name /etc/passwd gives a uid: `name:x:uid:…`, the first line that carries it, as getpwuid reads it. */
-export function passwdName(passwd: string, uid: number): string | null {
+/** The line /etc/passwd holds for a uid, split: `name:x:uid:…:home:shell`, the first that carries it, as getpwuid reads it. */
+function passwdFields(passwd: string, uid: number): string[] | null {
   for (const line of passwd.split("\n")) {
-    const [name, , id] = line.split(":");
-    if (name && id === String(uid)) return name;
+    const fields = line.trim().split(":");
+    if (fields[0] && fields[2] === String(uid)) return fields;
   }
   return null;
 }
+
+export const passwdName = (passwd: string, uid: number): string | null => passwdFields(passwd, uid)?.[0] ?? null;
+
+/** The home folder: the field before the shell, also in the longer line macOS's `id -P` prints. */
+export const passwdHome = (passwd: string, uid: number): string | null => passwdFields(passwd, uid)?.at(-2) || null;
 
 let known: string | undefined;
 
@@ -212,18 +262,61 @@ export function osUserName(): string {
   return (known = name || os.userInfo().username);
 }
 
+let knownHome: string | null | undefined;
+
+/**
+ * The home folder the machine gives the user this process runs as, whatever $HOME says; null when it knows none (a
+ * container's bare uid, Windows). Bun's os.homedir() and os.userInfo().homedir both answer $HOME.
+ */
+export function osUserHome(): string | null {
+  if (knownHome !== undefined) return knownHome;
+  const uid = process.getuid?.();
+  if (uid === undefined) return (knownHome = null);
+  let home: string | null = null;
+  try { home = passwdHome(fs.readFileSync("/etc/passwd", "utf-8"), uid); } catch { /* ask the directory */ }
+  if (!home) {
+    const [command, args] = process.platform === "darwin" ? ["/usr/bin/id", ["-P"]] as const : ["getent", ["passwd", String(uid)]] as const;
+    const entry = spawnSync(command, args, { encoding: "utf-8", timeout: 5_000 });
+    home = entry.status === 0 ? passwdHome(String(entry.stdout), uid) : null;
+  }
+  return (knownHome = home);
+}
+
 /** Give an environment without USER its user's name: cron starts a process with none, and what it starts inherits the gap. */
 export function nameUser<T extends Record<string, string | undefined>>(env: T): T {
   if (!env.USER && process.platform !== "win32") (env as Record<string, string | undefined>).USER = osUserName();
   return env;
 }
 
+/** What a tmux server's global environment says about the no-memory flag (`tmux show-environment -g`'s text): every variable of a session without memory when the flag is set there, else none, since a switch without the flag is the person's own setting. */
+export function quietLeakVars(showEnvironmentOutput: string): readonly string[] {
+  return showEnvironmentOutput.split("\n").some((l) => l.startsWith(`${NO_MEMORY_ENV}=`)) ? NO_MEMORY_VARS : [];
+}
+
 /**
  * The global environment of a tmux server that is already running, which every new pane starts from: drop the markers a
- * Claude session left there, and name the user, since a server first started from cron has no USER to give.
+ * Claude session or a trigger's precheck left there, and the flag of a session without memory with the switches that came with it, and name the
+ * user, since a server first started from cron has no USER to give. `tmux` must answer with the command's text.
  */
 export function cleanTmuxGlobalEnv(tmux: (args: string[]) => unknown, user = osUserName()): void {
-  for (const args of [...AGENT_SCRUBBED_ENV_VARS.map((v) => ["set-environment", "-gu", v]), ["set-environment", "-g", "USER", user]]) {
+  let shown = "";
+  try { shown = String(tmux(["show-environment", "-g"]) ?? ""); } catch { /* no server */ }
+  for (const args of [...[...AGENT_SCRUBBED_ENV_VARS, ...new Set([NO_MEMORY_ENV, ...quietLeakVars(shown)]), TRIGGER_ENV].map((v) => ["set-environment", "-gu", v]), ["set-environment", "-g", "USER", user]]) {
     try { tmux(args); } catch { /* no server, or the marker is not set */ }
   }
+}
+
+export const homeHere = (): string => process.env.HOME || os.homedir();
+
+/** Whether $HOME is a folder other than the home of the user cast runs as: a test's, or somebody else's. */
+export const inAnotherHome = (home = homeHere(), userHome = osUserHome()): boolean => !!userHome && real(home) !== real(userHome);
+
+/** Why this process installs no forced release either, or null. The machine's own daemon, in the user's own home, installs it for everyone. */
+export function forcedUpdateRefusal(managed: boolean, otherHome = inAnotherHome()): string | null {
+  if (managed) return "installed by the organization's MDM, so waiting for a newer Codecast.pkg";
+  return otherHome ? "HOME is not the user's home folder, so the daemon in that home installs it" : null;
+}
+
+function real(dir: string): string {
+  try { return fs.realpathSync(dir); } catch { return path.resolve(dir); }
 }

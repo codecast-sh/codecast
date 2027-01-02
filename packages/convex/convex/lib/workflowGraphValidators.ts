@@ -49,6 +49,7 @@ export const workflowNodeValidator = v.object({
   // local run, so every attribute the runner reads is stored.
   definition: v.optional(v.string()),
   reviewer: v.optional(v.boolean()),
+  one_brief: v.optional(v.boolean()),
   timeout: v.optional(v.number()),
   temperature: v.optional(v.number()),
   doc: v.optional(v.string()),
@@ -74,6 +75,7 @@ export const workflowNodeValidator = v.object({
   whole_stop: v.optional(v.boolean()),
   keep_subject: v.optional(v.boolean()),
   hold_unchanged: v.optional(v.boolean()),
+  dry_run: v.optional(v.boolean()),
   // A station's machine slot and where no place goes, seconds of quiet before it reads silent, a station re-made on
   // resume, and how many free_visit entries it takes without spending a visit.
   machine_slot: v.optional(v.string()),

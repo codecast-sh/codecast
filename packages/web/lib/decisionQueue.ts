@@ -75,6 +75,8 @@ export type QueueItem = {
   impact?: number;
   impactReason?: string;
   createdAt: number;
+  // The time the card is good until (source "decide" only).
+  until?: SessionDecisionItem["until"];
   // conversation.message_count at ask time (source "decide") — with the live
   // session row's count, "messages since the ask".
   askedMessageCount?: number;
@@ -292,7 +294,7 @@ export function queuesDecision(d: Parameters<typeof isStackedAsk>[0] & Parameter
  *  prompt as placement reads it (placeInboxRows' pending_send overlay files the row Working), so the queue, the rail
  *  and the mark agree even in a window that lost its local answered mark (a reload, another window). */
 export function queuesOwnAsk(row: InboxSession, resolutions: Parameters<typeof sessionHasOpenQuestion>[1], inFlight?: ReadonlySet<string>): boolean {
-  return !agentAnswersRow(row as any) && !inFlight?.has(String(row._id)) && sessionHasOpenQuestion(row, resolutions);
+  return sessionHasOpenQuestion(row, resolutions) && !agentAnswersRow(row as any) && !inFlight?.has(String(row._id));
 }
 
 /** Whether a decision is the viewer's own, in or out of the queue: one their Close of its session took out of the queue
@@ -366,6 +368,7 @@ export function decisionQueueItems(
       impact: d.impact,
       impactReason: d.impact_reason,
       createdAt: d.created_at,
+      until: d.until,
       askedMessageCount: d.asked_message_count,
       decisionId: d._id,
       heldByRole: d.holder?.kind === "role",
@@ -562,13 +565,4 @@ export const decisionGroupKey = (item: QueueItem, priorityCard: boolean) => (pri
 export function askingOutsideQueue<T extends { _id: string }>(queue: readonly QueueItem[], extraSessions: readonly T[]): T[] {
   const covered = new Set(queue.map((i) => i.conversationId));
   return extraSessions.filter((s) => !covered.has(s._id));
-}
-
-/** The Decisions section's cards (InboxDecisionQueue): one per group of asks,
- *  one per asking session outside the queue. The rail's Filter counts read it
- *  (GlobalSessionPanel cardsFor). */
-export function decisionCardCount(fullQueue: readonly QueueItem[], priorityCard: (decisionId: string) => boolean, matches: ((conversationId: string) => boolean) | undefined, extraSessions: readonly { _id: string }[]): number {
-  const queue = numberedQueue(fullQueue, matches).map(({ item }) => item);
-  const groups = new Set(queue.map((item) => decisionGroupKey(item, !!item.decisionId && priorityCard(item.decisionId))));
-  return groups.size + askingOutsideQueue(queue, extraSessions).length;
 }

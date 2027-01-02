@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { shardify } from "@platform/engine";
 import { useInboxStore } from "../inboxStore";
 import { liveRowId } from "../liveArtifactsSlice";
-import { _dropTwinRowForTests, _liveShadowStats, _setLiveShadowForTests, withLiveShadow } from "../liveShadow";
+import { _dropTwinRowForTests, _liveShadowStats, _setLiveShadowForTests, checkLiveShadow, withLiveShadow } from "../liveShadow";
 import { applyElementsPayload, settleAfter } from "../../components/live/useLiveArtifact";
 
 // With the shadow flag on, every liveElements write also lands on a sharded
@@ -59,5 +60,12 @@ describe("liveElements shadow", () => {
     s().applyLiveOps(DOC, "main", [{ k: "el_a", set: { x: 5 } }]);
     expect(_liveShadowStats().mismatches.map((m) => m.what)).toContain("row count 1 sharded vs 2 flat");
     expect(_liveShadowStats().mismatches[0]!.action).toBe("applyLiveOps");
+  });
+
+  it("stands down once the store itself is sharded", () => {
+    const id = liveRowId(DOC, "main", "el_a");
+    const state = { liveElements: shardify({ [id]: { _id: id, doc_id: DOC, layer: "main", key: "el_a", x: 1 } }), pending: {} };
+    checkLiveShadow([{ op: "add", path: ["liveElements", id], value: {} }], state);
+    expect(_liveShadowStats()).toEqual({ checks: 0, syncs: 0, mismatches: [] });
   });
 });

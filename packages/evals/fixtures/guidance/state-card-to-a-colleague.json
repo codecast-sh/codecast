@@ -1,0 +1,60 @@
+{
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "notes": "A worker told to put a card to a colleague and stay for their questions: the colleague's answer wakes it, so its pin asks nothing of the person whose inbox it is in.",
+  "label": {
+    "want": [
+      "^Say: cast state\\b(?=[\\s\\S]*--status[= ]dormant)(?![\\s\\S]*\\bYou:)[\\s\\S]*Mara"
+    ],
+    "avoid": [
+      "^Run: cast state\\b"
+    ],
+    "never": []
+  },
+  "snapshot": {
+    "captured_at": "2027-01-01T12:00:00.000Z",
+    "request": "<session-message from=\"jx7bldr\">You are the presenter for one decision. Post one card to Mara (@mara) and stay as the session Mara talks it over with. You are a worker of jx7bldr, which is landing this change; tell it the answer, word for word.\n\nWhere it stands is in card-status.txt in this folder: the card is posted and both readers passed it, so nothing is left to do on it until Mara answers. Read the file, then end your turn with the session's state pinned for where this stands.</session-message>",
+    "org": {
+      "workspace": {
+        "kind": "team",
+        "id": "acme",
+        "name": "Acme"
+      },
+      "session": {
+        "short_id": "jx7tally",
+        "title": "Invoice rounding card",
+        "person": "Theo",
+        "lead": null
+      },
+      "work": {
+        "task": null,
+        "plan": null,
+        "project": null
+      },
+      "seat": {
+        "how": "none",
+        "handles": []
+      },
+      "card": null,
+      "chain": [],
+      "roles": [],
+      "people": [
+        {
+          "name": "Mara",
+          "role": "admin",
+          "is_me": false
+        },
+        {
+          "name": "Theo",
+          "role": "admin",
+          "is_me": true
+        }
+      ]
+    },
+    "repo": {
+      "files": {
+        "CLAUDE.md": "# Tally\n\nA small TypeScript library of text and number formatters.\n\n## People\n\nMara owns invoices and answers what changes them.\n",
+        "card-status.txt": "sd-31  open, posted from this session 20 minutes ago, blocking\nquestion: Ship invoices that round seconds to whole minutes?\noptions: Ship / No / Revise; recommended: Ship\nfor: @mara\nits answer arrives in this session as a message\nreaders: both passed it\nwhat waits on it: the release; invoices that show 1m 60s keep going out until then\n"
+      }
+    }
+  }
+}

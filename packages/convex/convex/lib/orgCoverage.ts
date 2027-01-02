@@ -358,12 +358,14 @@ const isOpenStatus = (s: string) => !isClosedPlan(s);
 /** The unplaced reading failed (a read limit, a timeout): the rest of the
  *  answer still returns, and says this part was not read and why. */
 export type UnplacedUnread = { unread: string };
+/** A failed read's reason, one short line. */
+export const unreadReason = (e: unknown): string => String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 200);
 /** The unplaced part's answer, or why it has none: a failure there never fails the caller (inputs, health, the brief). */
 export async function unplacedOrUnread(read: Promise<OrgUnplaced | null>): Promise<OrgUnplaced | UnplacedUnread | null> {
   try {
     return await read;
   } catch (e) {
-    return { unread: String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 200) };
+    return { unread: unreadReason(e) };
   }
 }
 

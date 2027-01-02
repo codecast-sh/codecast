@@ -3,9 +3,9 @@ import { isConvexId } from "./entityLinks";
 
 /** A session not created on the server yet that has no folder to run in.
  *  ensureSessionCreated refuses to create one. Forks inherit the parent's
- *  folder, and the hosted assistant has none by design. */
-export function stubNeedsFolder(id: string, row: { project_path?: string | null; git_root?: string | null; agent_type?: string | null; forked_from?: unknown } | undefined): boolean {
-  return !!row && !isConvexId(id) && !row.forked_from && !row.project_path && !row.git_root && !isHostedAgentType(row.agent_type ?? undefined);
+ *  folder, and the hosted assistant and a priority's orchestrator have none by design. */
+export function stubNeedsFolder(id: string, row: { project_path?: string | null; git_root?: string | null; agent_type?: string | null; forked_from?: unknown; _start?: { orchestrator?: boolean } } | undefined): boolean {
+  return !!row && !isConvexId(id) && !row.forked_from && !row.project_path && !row.git_root && !isHostedAgentType(row.agent_type ?? undefined) && !row._start?.orchestrator;
 }
 
 /** Where picking a folder is what unblocks a session, so the composer holds

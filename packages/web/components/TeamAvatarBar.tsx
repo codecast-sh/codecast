@@ -3,10 +3,11 @@ import { useCallsAvailable } from "../lib/teamFeatures";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useRef } from "react";
 import { toast } from "sonner";
-import { UserRound, Filter, Link2, PanelTop } from "lucide-react";
+import { UserRound, Filter, Link2, Headphones, PanelTop } from "lucide-react";
 import { useInboxStore } from "../store/inboxStore";
 import { useSyncTeamMembers } from "../hooks/useSyncTeamMembers";
 import { useFaceRow, useIdleSelfFace } from "../hooks/useFaceRow";
+import { useT } from "../hooks/useI18n";
 import { copyToClipboard, shareOrigin } from "../lib/utils";
 import { DOCK_FACES_TITLE, useFacesFloating } from "../lib/desktop";
 import { ContextMenu, useContextMenu, CtxItem, CtxHeader } from "./ui/context-menu";
@@ -16,6 +17,7 @@ import { EngagementCard } from "./faces/EngagementCard";
 import { isCallCard } from "../lib/faces/faceRow";
 import { CallCardAccessories } from "./calls/CallCardAccessories";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
+import { TopbarButton } from "./TopbarButton";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { peopleOf } from "@codecast/shared/team/memberKind";
 import { objectHref, personRefOf } from "../lib/entityLinks";
@@ -49,11 +51,12 @@ export function TeamMembersPump({ teamId }: { teamId: Id<"teams"> | undefined })
  *
  * What the bar adds is the shell's own chrome around the row: the hover card
  * with a person's activity, follow and profile; the context menu; the count of
- * faces that did not fit; the huddle and pop out buttons; and, while a call is
+ * faces that did not fit; the huddle button; and, while a call is
  * up, the door to the full stage. Popped out, the row lives in the floating
  * window and the header keeps one chip that brings it back.
  */
 export function TeamAvatarBar({ teamId: propTeamId }: TeamAvatarBarProps) {
+  const t = useT();
   const router = useRouter();
   const searchParams = useSearchParams();
   const memberFilter = searchParams.get("member");
@@ -191,10 +194,9 @@ export function TeamAvatarBar({ teamId: propTeamId }: TeamAvatarBarProps) {
       </FaceRow>
       {/* The faces that did not fit, counted right after the ones that did:
           the count belongs to the roster, not to the controls after it. On a
-          team of 23 it sat past the huddle and the pop out buttons, two
-          controls away from the people it counts. It keeps the row's own
-          rhythm (6px, the face gap: the bar's 4px and 2px of its own); the
-          controls after the roster are top bar buttons, 2px apart. */}
+          team of 23 it sat past the controls, away from the people it counts.
+          It keeps the row's own rhythm (6px, the face gap: the bar's 4px and
+          2px of its own). */}
       {hidden > 0 && (
         <ShortcutTooltip label={`${hidden} more team members`}>
           <button
@@ -204,6 +206,20 @@ export function TeamAvatarBar({ teamId: propTeamId }: TeamAvatarBarProps) {
           >
             +{hidden}
           </button>
+        </ShortcutTooltip>
+      )}
+      {/* Group huddle: the row is where the people are, so ringing several of
+          them starts here, in the same new-huddle field New opens. */}
+      {callsEnabled && rosterCount > 1 && (
+        <ShortcutTooltip label={t("Start huddle")}>
+          <TopbarButton
+            onClick={() => useInboxStore.getState().openCreateModal("huddle")}
+            data-huddle
+            className="ml-1"
+            aria-label={t("Start huddle")}
+          >
+            <Headphones />
+          </TopbarButton>
         </ShortcutTooltip>
       )}
       {selectedMember && (

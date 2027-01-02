@@ -25,6 +25,7 @@ import {
 } from "@codecast/shared/tasks";
 import { rowPinPredatesTurn } from "@codecast/shared/contracts/inboxPlacement";
 import { taskName } from "./taskName";
+import { shipsAChange } from "./changeTasks";
 
 type Ctx = MutationCtx;
 type Task = Doc<"tasks">;
@@ -82,10 +83,12 @@ export async function parkOn(ctx: Ctx, convId: Id<"conversations">, task: Task):
 
 /** The session parked on a wait `by` sets on `task`: the caller's own session
  *  holding another task, which nothing else wakes when the wait settles. One
- *  holding this task hears as its owner; one holding none is wiring the graph. */
+ *  holding this task hears as its owner; one holding none is wiring the graph,
+ *  unless it is shipping a change no task names. */
 export async function parkingSession(ctx: Ctx, userId: Id<"users">, task: Task, by: TaskChangeBy): Promise<Id<"conversations"> | undefined> {
   const conv = by.conversation_id ? await ctx.db.get(by.conversation_id) : null;
-  if (!conv || String(conv.user_id) !== String(userId) || !conv.active_task_id || reviewsHeld(conv)) return undefined;
+  if (!conv || String(conv.user_id) !== String(userId) || reviewsHeld(conv)) return undefined;
+  if (!conv.active_task_id) return (await shipsAChange(ctx, conv._id)) ? conv._id : undefined;
   return String(conv.active_task_id) === String(task._id) ? undefined : conv._id;
 }
 

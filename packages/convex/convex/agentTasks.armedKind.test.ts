@@ -228,7 +228,7 @@ import { join } from "path";
 const ARMED_RELEVANT = [
   "status", "schedule_type", "interval_ms", "event_filter",
   "last_run_failed", "last_run_needs_attention", "originating_conversation_id",
-  "canceled_on_kill_at",
+  "canceled_on_kill_at", "canceled_on_kill_from",
 ];
 
 // Every `ctx.db.patch(…)` call in the file with its full, paren-balanced text.
@@ -260,7 +260,7 @@ describe("every agent_tasks writer restamps the home (exhaustive)", () => {
 
   test("the patchTask chokepoint exists and restamps", () => {
     expect(src).toContain("async function patchTask");
-    expect(src).toMatch(/await ctx\.db\.patch\(task\._id, patch\);\s*\n\s*if \(String\(home\) === String\(newHome\)\) \{[\s\S]{0,250}if \(home && ends\) await refreshArmedTriggerKind\(ctx, home\);\s*\n\s*else if \(home\) await followArmedTrigger\(ctx, home, before, after\);/);
+    expect(src).toMatch(/await ctx\.db\.patch\(task\._id, \{ \.\.\.patch, touched_at: Date\.now\(\) \}\);[\s\S]{0,200}else if \(String\(home\) === String\(newHome\)\) \{[\s\S]{0,250}if \(home && ends\) await refreshArmedTriggerKind\(ctx, home\);\s*\n\s*else if \(home\) await followArmedTrigger\(ctx, home, before, after\);/);
   });
 
   test("no raw ctx.db.patch outside patchTask writes an armed-relevant field", () => {
@@ -298,10 +298,11 @@ describe("every agent_tasks writer restamps the home (exhaustive)", () => {
     // One insert site (insertTask), restamped right after by its caller path.
     expect(src.match(/\.insert\("agent_tasks"/g)?.length).toBe(1);
     expect(src).toMatch(/await followArmedTrigger\(ctx, args\.originating_conversation_id as Id<"conversations">, "none", /);
-    // One delete site (deleteTaskCascade), restamping the old home.
+    // One delete site (deleteTaskRow), whose one caller (deleteTaskCascade) restamps the old home.
+    expect(src.match(/await deleteTaskRow\(/g)?.length).toBe(1);
     const deleteSites = src.match(/ctx\.db\.delete\(task\._id\)/g) ?? [];
     expect(deleteSites.length).toBe(1);
-    expect(src).toMatch(/await ctx\.db\.delete\(task\._id\);\s*\n\s*if \(task\.originating_conversation_id\) await refreshArmedTriggerKind\(ctx, task\.originating_conversation_id\);/);
+    expect(src).toMatch(/await deleteTaskRow\(ctx, task\);\s*\n\s*if \(task\.originating_conversation_id\) await refreshArmedTriggerKind\(ctx, task\.originating_conversation_id\);/);
     // webDelete routes through the cascade.
     expect(src).toMatch(/export const webDelete[\s\S]{0,400}deleteTaskCascade\(ctx, task\)/);
   });

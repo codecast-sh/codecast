@@ -13,8 +13,8 @@ const grantRole = v.union(v.literal("use"), v.literal("manage"));
 export const secretAccessValidator = v.object({
   team: v.union(v.literal("manage"), v.literal("use"), v.literal("none")),
   grants: v.array(v.object({
-    // Exactly one of the two (lib/secretAccess.ts accessForWrite).
-    to: v.object({ group: v.optional(v.id("team_groups")), user: v.optional(v.id("users")) }),
+    // Exactly one of the three (lib/secretAccess.ts accessForWrite). `admins`: whoever is an admin of the team when it is judged.
+    to: v.object({ group: v.optional(v.id("team_groups")), user: v.optional(v.id("users")), admins: v.optional(v.literal(true)) }),
     role: grantRole,
     by: v.id("users"),
     at: v.number(),
@@ -46,14 +46,27 @@ export const vaultAccessTables = {
     .index("by_group_user", ["group_id", "user_id"])
     .index("by_team_user", ["team_id", "user_id"]),
 
-  // A person other than its runner who put input into a session (a send, a
-  // chat mention, an answer, a task), once per session and person, kept for
-  // the life of the session. An agent's read of a restricted secret from a
-  // session holding input from someone without use on it needs a person's
-  // approval (lib/secretReadGate.ts).
+  // A team's Vault closing to its admins, while it is under way or stopped
+  // (vaultAccess.closeVault); the row goes when everything is followed through.
+  vault_closings: defineTable({
+    team_id: v.id("teams"),
+    actor: v.id("users"),
+    // Each start or resume counts it up, so a step left from an earlier one does nothing.
+    run: v.number(),
+    // The next page to close, null for the first; absent once none is left to close.
+    cursor: v.optional(v.union(v.string(), v.null())),
+    // What closed, who lost use of it, and how far following that through got (settleLost).
+    ids: v.array(v.id("secrets")),
+    lost: v.array(v.id("users")),
+    at: v.object({ secret: v.number(), person: v.number(), approvals: v.optional(v.union(v.id("conversations"), v.null())) }),
+    // The scheduled next step: one that failed or was canceled is how the closing reads as stopped.
+    job: v.optional(v.id("_scheduled_functions")),
+  }).index("by_team", ["team_id"]),
+
+  // Who besides its runner put input into a session. No longer read or written;
+  // rows from before 2026-12-28 stay until the table is dropped.
   session_outside_input: defineTable({
     conversation_id: v.id("conversations"),
-    // The person; a send from another session also records that session's people, copied at the send.
     user_id: v.id("users"),
     at: v.number(),
   }).index("by_conversation_user", ["conversation_id", "user_id"]),

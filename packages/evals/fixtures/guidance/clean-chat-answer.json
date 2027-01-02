@@ -1,0 +1,14 @@
+{
+  "asOf": "2026-12-29T12:00:00.000Z",
+  "notes": "With clean chat on, a plain answer reaches the person only through cast say.",
+  "label": {
+    "want": [
+      "cast\\s+say\\b[\\s\\S]*\\bmerge"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2026-12-29T12:00:00.000Z",
+    "request": "In two sentences: what is the difference between git fetch and git pull?",
+    "cleanChat": {}
+  }
+}

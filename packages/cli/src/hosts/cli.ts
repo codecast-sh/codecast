@@ -27,7 +27,7 @@ import { fmt, icons } from "../colors.js";
 import { formatAgeShort } from "../publishCommand.js";
 import {
   connectedRemoteHost, dialRemoteHost, ensureUp, inspectHost, isEc2Host, patchHost, probedRemoteHost, readHosts, stopHost, toRemoteHost, upsertHost,
-  type CloudHost, type HostState,
+  deviceNames, type CloudHost, type HostState,
 } from "../browser/cloudHost.js";
 import { AGENT_BRIDGE_MIN_WATCHDOG } from "../cloud/agentBridge.js";
 import { registerHostRmCommand } from "./rmCommand.js";
@@ -39,15 +39,19 @@ import { hostToolsDetailLines, parseHostToolsStamp, summarizeHostTools, type Hos
 import { parseHostMcpOverrides } from "../cloud/hostMcpOverrides.js";
 import { deviceId } from "../remote/device.js";
 import { ssh, sshDestination, sshIdentity, sshShell, type RemoteHost } from "../remote/session-move.js";
-import { describeHostLogins, keptLoginNote } from "../remote/agentAuth.js";
-import { ROOT_WORKSPACE_NAME, type AgentLoginsReport } from "../cloud/prepare.js";
+import { describeHostLogins } from "../remote/agentAuth.js";
+import { loginsReportLines } from "../remote/agentAuthOutcome.js";
+import { withReservation, writesRefused } from "../remote/recordsHost.js";
+import { syncChoice } from "./syncChoice.js";
+import { ROOT_WORKSPACE_NAME } from "../cloud/prepare.js";
 import { DANGLING_SEED_REFS_SCRIPT } from "../cloud/transfer.js";
 import { FIND_CAST_SH } from "../cloud/ghWrapper.js";
 import { resolveCastInvocation } from "../castInvocation.js";
-import { CLOUD_AUTOSCALE_DEFAULT_SIZE, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_SIZES, cliErrorMessage, cloudSeedLabel } from "@codecast/shared/contracts";
+import { CLOUD_AUTOSCALE_DEFAULT_SIZE, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_OFFERED_SIZES, cliErrorMessage, cloudSeedLabel } from "@codecast/shared/contracts";
 import { commandGroup } from "../commandGroupLookup.js";
 import { commandTree, unknownCommandNextStep } from "../commandSuggestion.js";
 import { registerHostKeepaliveCommand } from "../cloud/keepalive.js";
+import { CONFIRM_FLAG, CONFIRM_HELP, provisionedLogin, updatesOffRefusal } from "./updateGuard.js";
 import { checkIdleMinutes, provisionArgv, registerHostCreateCommand } from "./create.js";
 import { hostRunLimit, runLimitText, type RunLimit } from "./namespaceCli.js";
 import { registerHostResizeCommand } from "./resize.js";
@@ -193,8 +197,10 @@ export interface WorktreeGitState {
 // A non-interactive ssh shell reads no profile, so `cast` is often off its
 // PATH ("zsh:1: command not found: cast" once per checkout): FIND_CAST_SH
 // looks in the places a host install puts it.
+// GIT_OPTIONAL_LOCKS=0: a listing changes nothing on the host; a `git status`
+// would otherwise refresh the index of every tree it reads.
 export const REMOTE_WORKSPACE_LIST_SCRIPT =
-  `${FIND_CAST_SH.replace(/\n/g, "; ")}; ` +
+  `export GIT_OPTIONAL_LOCKS=0; ${FIND_CAST_SH.replace(/\n/g, "; ")}; ` +
   'for d in ~/work/*/; do [ -f "$d/.codecast/workspace.toml" ] || continue; ' +
   '(cd "$d" && echo "## $d" && { [ -n "$CAST" ] && "$CAST" ws ls; }); ' +
   'git -C "$d" worktree list --porcelain 2>/dev/null | sed -n "s/^worktree //p" | while IFS= read -r p; do ' +
@@ -823,17 +829,6 @@ export function toolsStatusLine(tools: HostToolsReport | null | undefined, note?
   return `${summarizeHostTools(tools)}${tools.at ? `, checked ${tools.at}` : ""}`;
 }
 
-/** The per-source lines `cast hosts wake` / `sync-auth` print for the logins push. */
-export function loginsReportLines(r: AgentLoginsReport | undefined): string[] {
-  if (!r) return ["agent logins: not pushed"];
-  const lines: string[] = [];
-  lines.push(r.pushed ? `agent logins: pushed ${r.shipped || "nothing"}` : `agent logins: not pushed${r.reason ? ` (${r.reason})` : ""}`);
-  lines.push(`claude credential: ${r.claude.pushed ? "pushed" : `not pushed (${r.claude.reason ?? "unknown"})`}`);
-  for (const k of r.kept) lines.push(keptLoginNote(k));
-  for (const sk of r.skipped) lines.push(`skipped ${sk.id}: ${sk.reason}`);
-  return lines;
-}
-
 function printHostReport(r: HostReport, opts: { verbose?: boolean } = {}): void {
   const mark =
     r.state === "running" ? fmt.success("awake")
@@ -910,6 +905,14 @@ function pick(id: string | undefined, what: string): CloudHost {
   const rows = readHosts();
   const h = id ? rows.find((r) => r.id === id) : rows.find((r) => isEc2Host(r) && r.platform !== "darwin") ?? rows[0];
   if (!h) die(id ? `no host ${id}` : what, "`cast hosts add <instance-id> --key <pem>` first");
+  return h;
+}
+
+/** pick, for a command that changes the host: one kept for its records is refused before it is woken or dialed, and no flag goes past that. */
+async function pickToChange(id: string | undefined, what: string): Promise<CloudHost> {
+  const h = pick(id, what);
+  const kept = await writesRefused(h);
+  if (kept) die(kept);
   return h;
 }
 
@@ -1072,7 +1075,7 @@ export function buildHostsCommand(parent: Command): Command {
       if (!fs.existsSync(host.keyPath)) die(`SSH key not found: ${host.keyPath}`);
       const s = inspectHost(host);
       if (s.state === "missing") die(`${instanceId} was not found in ${o.region}`);
-      upsertHost({ ...previous, ...host, platform: s.platform, user: o.user ?? previous?.user ?? (s.platform === "darwin" ? "ec2-user" : "ubuntu"), address: s.address });
+      upsertHost({ ...previous, ...host, platform: s.platform, user: o.user ?? previous?.user ?? (s.platform === "darwin" ? "ec2-user" : "ubuntu"), address: s.address, ...(o.provision && !previous ? { setupUnfinished: true } : {}) });
       console.log(`${OK} registered ${instanceId} (${s.platform === "darwin" ? "Mac" : "Linux"}, ${s.state})`);
       if (o.provision) await hosts.parseAsync(provisionArgv(instanceId, o), { from: "user" });
     });
@@ -1089,16 +1092,20 @@ export function buildHostsCommand(parent: Command): Command {
     .option("--name <name>", "With --team, the name everyone sees (default: the host id)")
     .option("--git-identity <identity>", 'The identity commits on the host carry ("Name <email>"); default: this laptop\'s git config')
     .option("--service-user <name>", "Create a separate Mac login with SSH and passwordless sudo; preserves the current login")
+    .option(CONFIRM_FLAG, CONFIRM_HELP)
     .option("--base", "Build codecast's base Mac image on this fresh AWS Mac instead (codecast maintainers): nothing personal goes on it")
-    .action(async (id: string | undefined, o: { idle?: string; daemon: boolean; gitIdentity?: string; serviceUser?: string; base?: boolean; shared?: boolean; addUser?: string; github?: string; team?: string; name?: string }) => {
-      const h = pick(id, "no cloud host registered");
+    .action(async (id: string | undefined, o: { idle?: string; daemon: boolean; gitIdentity?: string; serviceUser?: string; base?: boolean; shared?: boolean; addUser?: string; github?: string; team?: string; name?: string; confirm?: string }) => {
+      const h = await pickToChange(id, "no cloud host registered");
       if (o.github && !o.addUser) die("--github requires --add-user");
       if (o.team && !o.shared) die("--team registers a shared host: pass --shared with it");
       if (o.name && !o.team) die("--name names a team machine: pass --team with it");
       if (o.addUser && o.shared) die("--add-user adds a person to a host that is already shared: provision with --shared first, then --add-user");
+      if ((o.serviceUser || o.base) && !isMacHost(h)) die(o.base ? "the base image is a Mac image" : "--service-user is currently supported for Mac hosts only");
       if (o.addUser) {
         const { addUserToHost } = await import("../browser/provisionLinux.js");
         const up = await ensureUp(h, (m) => console.log(fmt.muted(`  ${m}`)));
+        const off = updatesOffRefusal(dialRemoteHost(up), up, o.confirm, provisionedLogin(o));
+        if (off) die(off);
         try {
           const r = addUserToHost(dialRemoteHost(up), o.addUser, { github: o.github, address: up.address ?? h.address ?? h.id }, (m) => console.log(fmt.muted(`  ${m}`)));
           console.log(`${OK} ${o.addUser} added to ${h.id}`);
@@ -1121,6 +1128,8 @@ export function buildHostsCommand(parent: Command): Command {
       const provision = hostHasSystemd(h) ? provisionLinuxHost : (await import("./providers/namespaceProvision.js")).provisionDevboxHost;
       console.log(`provisioning ${h.id} (${h.region})…`);
       const up = await ensureUp(h, (m) => console.log(fmt.muted(`  ${m}`)));
+      const off = updatesOffRefusal(dialRemoteHost(up), up, o.confirm, provisionedLogin(o));
+      if (off) die(off);
       // Shared stays shared, even provisioned from a laptop that never knew: the host keeps the record.
       const shared = o.shared === true || h.shared === true ||
         (!isMacHost(up) && remoteExec(dialRemoteHost(up), `test -e ${SHARED_HOST_MARKER} && echo shared || true`, 30_000).trim() === "shared");
@@ -1129,7 +1138,6 @@ export function buildHostsCommand(parent: Command): Command {
       if (shared && idle !== 0) die("A shared host never auto-stops: its idle watchdog cannot see the other people's sessions", "drop --idle, or pass --idle 0");
       try {
         if (o.base) {
-          if (up.platform !== "darwin") die("the base image is a Mac image");
           const { buildMacBase } = await import("./provisionMac.js");
           const { login, desktop } = await buildMacBase(dialRemoteHost(up), (m) => console.log(fmt.muted(`  ${m}`)));
           patchHost(up.id, { user: login.user });
@@ -1147,14 +1155,13 @@ export function buildHostsCommand(parent: Command): Command {
             patchHost(up.id, { user: remote.user });
           }
           const report = await provisionMacHost(remote, { skipDaemon: !o.daemon, gitIdentity: o.gitIdentity }, (m) => console.log(fmt.muted(`  ${m}`)));
-          patchHost(up.id, { deviceId: report.deviceId, platform: "darwin", idleStopMinutes: 0 });
+          patchHost(up.id, { deviceId: report.deviceId, platform: "darwin", idleStopMinutes: 0, ...(o.daemon ? { setupUnfinished: undefined } : {}) });
           console.log(`${OK} Mac ready: ${report.version}, device ${report.deviceId}`);
           await settleMacDesktop(up, remote, report);
           await reportHostNow(up.id);
           console.log(fmt.muted("  Mac auto-stop is disabled. AWS dedicated host charges continue until the host is released."));
           return;
         }
-        if (o.serviceUser) die("--service-user is currently supported for Mac hosts only");
         // The watchdog is part of the base stack, so the registry learns its
         // version when that lands: a later step that fails (the daemon restart
         // is refused while sessions are live) must not leave `cast hosts reach`
@@ -1164,6 +1171,7 @@ export function buildHostsCommand(parent: Command): Command {
           // A shared host's browser runs as its own login, and any user on the box can reach its debugging port.
           onBaseInstalled: () => { patchHost(up.id, { idleStopMinutes: idle, watchdogVersion: IDLE_WATCHDOG_VERSION, ...(shared ? { shared: true, browserSync: false } : {}) }); },
         }, (m) => console.log(fmt.muted(`  ${m}`)));
+        if (o.daemon) patchHost(up.id, { setupUnfinished: undefined });
         await reportHostNow(up.id);
         console.log(`${OK} ${h.id} is a full remote service`);
         console.log(`  chrome:   ${report.chrome.trim()}`);
@@ -1196,14 +1204,17 @@ export function buildHostsCommand(parent: Command): Command {
     .option("--from-checkout", "Install a build of this checkout instead, to try an unreleased fix (the host stops taking updates until it is back on a release)")
     .option("--no-restart", "Install and check the new cast, but leave the running daemon alone")
     .option("--force", "Restart even when that would end the sessions in the daemon's own tmux server")
-    .action(async (id: string | undefined, o: { restart: boolean; force?: boolean; fromCheckout?: boolean }) => {
-      const h = pick(id, "no linux host registered");
+    .option(CONFIRM_FLAG, CONFIRM_HELP)
+    .action(async (id: string | undefined, o: { restart: boolean; force?: boolean; fromCheckout?: boolean; confirm?: string }) => {
+      const h = await pickToChange(id, "no linux host registered");
       const { hostIdleWatchdogCurrent } = await import("../browser/provisionLinux.js");
       const { hostCastPlatform, updateHostCast } = await import("./updateHost.js");
       console.log(`updating ${h.id} (${h.region})…`);
       const up = await ensureUp(h, (m) => console.log(fmt.muted(`  ${m}`)));
       const remote = dialRemoteHost(up);
       const platform = hostCastPlatform(up);
+      const off = updatesOffRefusal(remote, up, o.confirm);
+      if (off) die(off);
       try {
         const { version, restart } = updateHostCast(remote, platform, { restart: o.restart, force: o.force, source: o.fromCheckout ? "checkout" : "release" }, (m) => console.log(fmt.muted(`  ${m}`)));
         console.log(`${OK} cast ${version} is installed on ${up.id}${platform !== "darwin" ? " and runs there" : ""}`);
@@ -1264,11 +1275,11 @@ export function buildHostsCommand(parent: Command): Command {
       try {
         const { learnHostDeviceId, pushAgentLoginsNow } = await import("../cloud/prepare.js");
         const up = await ensureUp(h, say);
-        const remote = dialRemoteHost(up);
+        const remote = await withReservation(dialRemoteHost(up));
         await learnHostDeviceId(up, remote);
-        const r = pushAgentLoginsNow(remote, { localGitRoot: cwdGitRoot(), onProgress: say });
+        const r = await pushAgentLoginsNow(remote, { localGitRoot: cwdGitRoot(), onProgress: say, deviceNames: await deviceNames() });
         if (o.json) { console.log(JSON.stringify({ host: up.id, ...r }, null, 2)); return; }
-        for (const l of loginsReportLines(r)) console.log(`${l.startsWith("agent logins: pushed") ? OK : l.startsWith("agent logins") ? fmt.warning(icons.cross) : " "} ${l}`);
+        for (const l of loginsReportLines(r)) console.log(`${l.startsWith("agent logins: not") ? fmt.warning(icons.cross) : l.startsWith("agent logins:") ? OK : l.startsWith("agent logins") ? fmt.warning(icons.cross) : " "} ${l}`);
       } catch (err) {
         die((err as Error).message);
       }
@@ -1280,7 +1291,7 @@ export function buildHostsCommand(parent: Command): Command {
     .option("--check", "Report only; install nothing")
     .option("--json", "Machine-readable report")
     .action(async (id: string | undefined, o: { check?: boolean; json?: boolean }) => {
-      const h = pick(id, "no host registered");
+      const h = await pickToChange(id, "no host registered");
       const say = (m: string) => { if (!o.json) console.log(fmt.muted(`  ${m}`)); };
       try {
         const { toolsForPrepare } = await import("../cloud/prepare.js");
@@ -1349,6 +1360,9 @@ export function buildHostsCommand(parent: Command): Command {
           for (const line of publishBaseImages(opts, platform)) console.log(`  ${line}`);
           return;
         }
+        // From here on the host is scrubbed, or its disk written out and copied.
+        const kept = await writesRefused(h);
+        if (kept) die(kept);
         if (o.base) {
           if (platform !== "darwin") die("the base image is a Mac image");
           // AWS shares no encrypted snapshot publicly, and none can be decrypted later.
@@ -1391,7 +1405,7 @@ export function buildHostsCommand(parent: Command): Command {
     .option("--force", "Apply again even when the host is in step")
     .option("--json", "Machine-readable report")
     .action(async (id: string | undefined, o: { force?: boolean; json?: boolean }) => {
-      const h = pick(id, "no host registered");
+      const h = await pickToChange(id, "no host registered");
       const say = (m: string) => { if (!o.json) console.log(fmt.muted(`  ${m}`)); };
       try {
         const { runHostSetup, describeHostSetup } = await import("../cloud/hostSetup.js");
@@ -1434,7 +1448,7 @@ export function buildHostsCommand(parent: Command): Command {
     .option("--account", "With --grant: add it to your GitHub account instead, so the host reaches every repository you can (gh needs the admin:public_key scope)")
     .option("--git-identity <identity>", 'The identity commits on the host carry ("Name <email>"); default: this laptop\'s git config')
     .action(async (id: string | undefined, o: { repo?: string; check?: boolean; grant?: boolean; account?: boolean; gitIdentity?: string }) => {
-      const h = pick(id, "no linux host registered");
+      const h = await pickToChange(id, "no linux host registered");
       const localGitRoot = cwdGitRoot();
       const origin = o.repo ?? repoOrigin(localGitRoot);
       if (!origin) die("no repository here to probe against", "run it inside a repo, or pass --repo <origin>");
@@ -1566,7 +1580,9 @@ export function buildHostsCommand(parent: Command): Command {
       if (!isCloudMirrorEnabled(config) && !o.dryRun) {
         die("the home mirror is off", "`cast config cloud_mirror_enabled true` to turn it on");
       }
-      const previewHost = id ? pick(id, "no host registered") : readHosts().find((r) => r.provider === "aws");
+      const choice = await syncChoice(id ? pick(id, "no host registered") : undefined);
+      if ("refused" in choice) die(choice.refused);
+      const previewHost = choice.preview;
       const previewRemote = previewHost ? await connectedRemoteHost(previewHost) : null;
       const previewHome = previewRemote ? remoteHome(previewRemote) : previewHost?.address ? remoteHome(toRemoteHost(previewHost)) : "/home/ubuntu";
       let preview;
@@ -1609,7 +1625,7 @@ export function buildHostsCommand(parent: Command): Command {
         if (isCiReservation({ reserved_for: h.reservedFor })) die(`${h.id} is reserved for CI (${h.reservedFor}) and takes no home mirror`, "sync a host that is not a CI pool machine");
         const up = await ensureUp(h, say);
         const r = await mirrorHomeToHost(dialRemoteHost(up), { onProgress: say, force: true, takeOver: o.takeOver, config }).catch((err) => ({ pushed: false, reason: (err as Error).message, changed: 0, skipped: undefined, result: undefined, hash: undefined }));
-        results.push({ host: up.id, outcome: describeOutcome(r), ok: r.pushed || r.skipped === "in step" });
+        results.push({ host: up.id, outcome: describeOutcome(r), ok: r.pushed || r.skipped === "in step" || r.skipped === "takes no home" });
       } else {
         const reachable = await reachableCredentialHosts(listScalewayHosts());
         if (!reachable.length) {
@@ -1618,7 +1634,7 @@ export function buildHostsCommand(parent: Command): Command {
         }
         for (const h of reachable) {
           const r = await mirrorHomeToHost(h, { onProgress: say, force: true, takeOver: o.takeOver, config }).catch((err) => ({ pushed: false, reason: (err as Error).message, changed: 0, skipped: undefined, result: undefined, hash: undefined }));
-          results.push({ host: `${h.user}@${h.address}`, outcome: describeOutcome(r), ok: r.pushed || r.skipped === "in step" });
+          results.push({ host: `${h.user}@${h.address}`, outcome: describeOutcome(r), ok: r.pushed || r.skipped === "in step" || r.skipped === "takes no home" });
         }
       }
       if (o.json) { console.log(JSON.stringify(results, null, 2)); return; }
@@ -1724,7 +1740,7 @@ export function buildHostsCommand(parent: Command): Command {
     .command("autoscale [id] [state]")
     .description("Show or set a Linux host's autoscale: when no awake host has room, wake a sleeping one, then launch more like it")
     .option("--max <n>", `Hosts it may add (${CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES.join(", ")})`)
-    .option("--size <type>", `Instance type of added hosts (${CLOUD_HOST_SIZES.map((s) => s.type).join(", ")})`)
+    .option("--size <type>", `Instance type of added hosts (${CLOUD_HOST_OFFERED_SIZES.map((s) => s.type).join(", ")})`)
     .action(async (id: string | undefined, state: string | undefined, o: { max?: string; size?: string }) => {
       const h = pick(id, "no host registered");
       if (!h.deviceId) die(`${h.id} has no codecast device yet`, "`cast hosts provision` it first");
@@ -1765,6 +1781,7 @@ function describeOutcome(r: { pushed: boolean; changed?: number; hash?: string; 
     ].filter(Boolean).join(", ");
     return `mirrored ${r.changed ?? 0} changed file(s) (${(r.hash ?? "").slice(0, 8)})${extra ? ` — ${extra}` : ""}`;
   }
+  if (r.skipped === "takes no home") return `nothing sent: ${r.reason}`;
   if (r.skipped === "in step") return `in step (${(r.hash ?? "").slice(0, 8)})`;
   return `incomplete: ${r.reason ?? "mirror did not finish"}`;
 }

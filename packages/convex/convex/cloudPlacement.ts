@@ -1,4 +1,4 @@
-import { isClosedSession } from "@codecast/shared/contracts";
+import { formatScheduledTask, isClosedSession, noRoomText, type CloudPlacementProgress } from "@codecast/shared/contracts";
 /**
  * Parking a session on the cloud host: the leaf every creator goes through.
  *
@@ -13,21 +13,25 @@ import { isClosedSession } from "@codecast/shared/contracts";
  * cloudPlacementFor predicate), and the catch-up a laptop runs when it comes
  * back online (reissueStrandedCloudSpawns).
  *
- * Imports only deviceRouting, sessionRelease, the policy guard and the shared contracts, so
+ * Imports only deviceRouting, sessionRelease, the policy guard, the hold rule and the shared contracts, so
  * devices.ts / conversations.ts / dispatch.ts can all import it.
  */
+import { refuseNewWorkOn, requirePlaceable } from "./lib/recordsMachine";
 import { v } from "convex/values";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { Id } from "./_generated/dataModel";
-import { DEVICE_ONLINE_MS, pathUnderRoot } from "./deviceRouting";
+import { DEVICE_ONLINE_MS, isOffReservation, pathUnderRoot } from "./deviceRouting";
+import { distinctShortRef } from "./conversationSessionLookup";
 import { releasePreviousOwner } from "./sessionRelease";
 import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuard";
 import { assertNotRegisterOnly } from "./lib/registerOnly";
+import { leaveRefusal } from "./lib/machineChange";
 import {
   CLOUD_START_RUN_MS,
   cloudHostManaged,
   cloudPlacementFor,
   deviceDisplayName,
+  listedDeviceNames,
   deviceServesPath,
   deviceWakesOnUse,
   normalizeCloudStartFrom,
@@ -124,9 +128,11 @@ export async function findSharedCheckoutOccupant(
 /**
  * The caller's own wake-on-use device, or a throw. Validated under the OWNER
  * (the account that runs the session): a team agent box is another user's
- * device and a bot cannot own a cloud park.
+ * device and a bot cannot own a cloud park. `conv` is the session that goes
+ * there, whose own placement asks requirePlaceable; without one the host gets a
+ * new session, refused on a machine reserved for its records.
  */
-export async function resolveCloudDevice(ctx: Ctx, ownerUserId: Id<"users">, deviceId: string): Promise<any> {
+export async function resolveCloudDevice(ctx: Ctx, ownerUserId: Id<"users">, deviceId: string, conv?: { _id: Id<"conversations"> }): Promise<any> {
   const device = await ctx.db
     .query("devices")
     .withIndex("by_user_device", (q: any) => q.eq("user_id", ownerUserId).eq("device_id", deviceId))
@@ -135,6 +141,7 @@ export async function resolveCloudDevice(ctx: Ctx, ownerUserId: Id<"users">, dev
   if (!device || !deviceWakesOnUse(device) || owner?.is_bot) {
     throw new Error("Not a cloud host you own");
   }
+  if (!conv) await refuseNewWorkOn(ctx, ownerUserId, deviceId);
   return device;
 }
 
@@ -215,6 +222,9 @@ export async function unparkForMove(ctx: Ctx, conv: any, target: any): Promise<P
   return { ...CLOUD_UNPARK_PATCH };
 }
 
+/** The laptops that may prepare a cloud host: they send it their checkout, which a held one may not. */
+const preparers = (devices: any[]): any[] => devices.filter((d) => !d.is_remote && !leaveRefusal(d));
+
 const byRecency = (a: any, b: any) => b.last_seen - a.last_seen;
 
 /**
@@ -227,8 +237,10 @@ const byRecency = (a: any, b: any) => b.last_seen - a.last_seen;
  * case parks the row with a "waiting" session_error rather than failing the
  * create: that laptop's next heartbeat (users.daemonHeartbeat's offline→online
  * transition) re-issues the command, so a 5-minute command TTL cannot strand
- * the row. Throws only for an account with no local device at all — nothing
- * could ever prepare the host.
+ * the row. A laptop kept for its records or switched off sends nothing, so it
+ * is never picked; `cast cloud start` asks again before it copies. Throws only
+ * for an account with no local device that may send — nothing could prepare
+ * the host.
  */
 export async function enqueueCloudSpawn(
   ctx: Ctx,
@@ -258,9 +270,10 @@ export async function enqueueCloudSpawn(
     .query("devices")
     .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
     .collect();
-  const locals = devices.filter((d: any) => !d.is_remote);
+  const locals = preparers(devices);
   if (locals.length === 0) {
-    throw new Error("No laptop can prepare the cloud host — run the codecast daemon on a machine that has the repo");
+    const held = leaveRefusal(devices.find((d: any) => !d.is_remote));
+    throw new Error(held ? `No laptop can prepare the cloud host: ${held}` : "No laptop can prepare the cloud host — run the codecast daemon on a machine that has the repo");
   }
   const online = locals.filter((d: any) => now - d.last_seen < DEVICE_ONLINE_MS).sort(byRecency);
   const paths = [opts.gitRoot, opts.projectPath].filter((p): p is string => !!p);
@@ -286,6 +299,16 @@ export async function enqueueCloudSpawn(
   return { commandId, preparerOnline: now - preparer.last_seen < DEVICE_ONLINE_MS, preparer };
 }
 
+/** What a person calls each of their machines, told apart where two would read the same. Null for a machine they do not have. */
+export async function machineNamer(ctx: Ctx, userId: Id<"users">): Promise<(deviceId: string | undefined) => string | null> {
+  const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  const names = listedDeviceNames<any>(devices.map((d) => ({ ...d, label: d.label ?? "", platform: d.platform ?? "" })));
+  return (deviceId) => {
+    const n = deviceId ? names.get(deviceId) : undefined;
+    return n ? (n.host ? `${n.name} (${n.host})` : n.name) : null;
+  };
+}
+
 export function waitingForPreparerError(preparer: { label?: string; platform?: string; is_remote?: boolean }): string {
   const name = preparer.label ? deviceDisplayName({ label: preparer.label, platform: preparer.platform ?? "", is_remote: preparer.is_remote }) : "your laptop";
   return `Waiting for ${name} to come online to prepare the cloud host`;
@@ -307,15 +330,20 @@ export function waitingForPreparerError(preparer: { label?: string; platform?: s
  * follows (another park, through here) is what asks a laptop. Enqueueing here
  * would only make `cast cloud start` fail with "not on this machine" seconds
  * after the toggle.
+ *
+ * `machineDefault`: nobody named this host, it was only the default, so the
+ * placement may go to another one. A park without it is binding: the session
+ * runs on this host or fails saying who has room.
  */
 export async function parkOnCloudHost(
   ctx: Ctx,
   userId: Id<"users">,
   conv: any,
   cloudDeviceId: string,
-  opts: { projectPath?: string | null; gitRoot?: string | null; force?: boolean; workspace?: CloudWorkspaceMode; startFrom?: CloudStartFrom; leaveOut?: string[] } = {},
+  opts: { projectPath?: string | null; gitRoot?: string | null; force?: boolean; workspace?: CloudWorkspaceMode; startFrom?: CloudStartFrom; leaveOut?: string[]; machineDefault?: boolean | "pool" } = {},
 ): Promise<Id<"daemon_commands"> | null> {
   assertNotRegisterOnly(conv);
+  await requirePlaceable(ctx, conv, cloudDeviceId);
   // Every cloud park passes here (web creates, dispatch, moves, re-parks).
   await requireTeamPolicyAllows(ctx, { workspace: policyWorkspaceOf("conversations", conv) }, "cloud_hosts_disabled");
   // Cloud placement never waits in the work queue (workQueue.ts): a queued
@@ -352,6 +380,7 @@ export async function parkOnCloudHost(
       cloud_placement_failed_at: undefined,
       cloud_context_too_large: undefined,
       cloud_placement_progress: undefined,
+      cloud_machine_default: opts.machineDefault || undefined,
       ...(opts.startFrom ? { cloud_start_from: startFrom } : {}),
       session_error: undefined,
       updated_at: Date.now(),
@@ -366,6 +395,8 @@ export async function parkOnCloudHost(
   const seedChanged = startFrom !== effectiveStartFrom(normalizeCloudWorkspace(conv.cloud_workspace), undefined, conv.cloud_start_from);
   if (!opts.force && !modeChanged && !seedChanged && conv.cloud_placement === "pending" && conv.owner_device_id === cloudDeviceId && conv.cloud_placement_token
     && await liveCloudSpawnFor(ctx, userId, conv._id)) {
+    // Picked again by name while it is being prepared: from now on it is binding.
+    if (conv.cloud_machine_default && !opts.machineDefault) await ctx.db.patch(conv._id, { cloud_machine_default: undefined });
     return null;
   }
   await supersedeCloudSpawns(ctx, userId, conv._id);
@@ -388,6 +419,7 @@ export async function parkOnCloudHost(
     cloud_placement_failed_at: undefined,
     cloud_context_too_large: undefined,
     cloud_placement_progress: undefined,
+    cloud_machine_default: opts.machineDefault || undefined,
     ...(workspace ? { cloud_workspace: workspace } : {}),
     cloud_start_from: startFrom,
     // An isolated park never holds the root: drop a claim a failed shared
@@ -440,7 +472,7 @@ export async function cloudPlacementNeeded(
   if (!target || !cloudHostManaged(target)) return null;
   const runner = await ctx.db.get(opts.runnerUserId);
   if (runner?.is_bot) return null;
-  const locals = devices.filter((d: any) => !d.is_remote);
+  const locals = preparers(devices);
   if (locals.length === 0) return null;
   if (cloudPlacementFor({ target, locals, paths: opts.paths }) !== "park") return null;
   // Park only when some laptop has the folder (a root covering it, or the same home) and so can prepare the host.
@@ -462,15 +494,20 @@ export async function cloudPlacementNeeded(
  * an explicit re-pick. Neither is a park whose `cast cloud start` already
  * FAILED (cloud_placement_failed_at): re-issuing that one wakes the EC2 box,
  * clears the error the human is reading and fails the same way, on every
- * laptop that comes online. It waits for a re-pick too.
+ * laptop that comes online. It waits for a re-pick too. A host that is switched
+ * off is left out unless it runs all the same, since nothing here may start it.
+ * Once that is lifted, or the host comes online, its parked sessions go on
+ * through a laptop that is online (deviceReservation.startParkedSessions, which
+ * names the one host with `onlyHostId`), else when the next laptop comes online.
  */
-export async function reissueStrandedCloudSpawns(ctx: Ctx, userId: Id<"users">, localDeviceId: string): Promise<number> {
+export async function reissueStrandedCloudSpawns(ctx: Ctx, userId: Id<"users">, localDeviceId: string, onlyHostId?: string): Promise<number> {
   const devices = await ctx.db
     .query("devices")
     .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
     .collect();
+  if (preparers(devices).length === 0) return 0;
   let reissued = 0;
-  for (const host of devices.filter((d: any) => deviceWakesOnUse(d))) {
+  for (const host of devices.filter((d: any) => deviceWakesOnUse(d) && (!isOffReservation(d) || Date.now() - d.last_seen < DEVICE_ONLINE_MS) && (!onlyHostId || d.device_id === onlyHostId))) {
     const rows = await ctx.db
       .query("conversations")
       .withIndex("by_user_cloud_placement", (q: any) => q.eq("user_id", userId).eq("cloud_placement", "pending").eq("owner_device_id", host.device_id))
@@ -498,4 +535,28 @@ export async function reissueStrandedCloudSpawns(ctx: Ctx, userId: Id<"users">, 
     }
   }
   return reissued;
+}
+
+/** The error the session shows. A full host is told with the machines' own names instead of their registry ids, and the ones that have room. */
+export async function placementFailureText(ctx: { db: any }, userId: Id<"users">, p: CloudPlacementProgress | undefined, error: string): Promise<string> {
+  if (!p?.no_room) return error;
+  const named = await machineNamer(ctx, userId);
+  const nameOf = (h: { host_id: string; host_device_id?: string }) => named(h.host_device_id) ?? h.host_id;
+  return noRoomText(nameOf(p), p.no_room, nameOf);
+}
+
+/** What to tell the session that spawned this one, on every failure, and how to go on: it waits on work that will not start by itself. */
+export async function spawnerNotice(ctx: any, conv: any, error: string, token: string | undefined) {
+  const spawnerId = conv.parent_conversation_id ?? conv.spawned_by_conversation_id;
+  const spawner = spawnerId ? await ctx.db.get(spawnerId) : null;
+  if (!spawner || String(spawner.user_id) !== String(conv.user_id) || spawner.inbox_killed_at || isClosedSession(spawner) || conv.inbox_killed_at) return null;
+  const ref = await distinctShortRef(ctx, conv);
+  return { spawner, message: {
+    content: formatScheduledTask({
+      title: `${ref} did not start`,
+      body: `${ref}${conv.title ? ` "${conv.title}"` : ""} did not start: ${error}\n\nIts brief waits on it. Spawn it again with --device naming another machine and end this one with \`cast kill ${ref}\`, or have a person pick a machine on its page.`,
+    }),
+    origin: "scheduler" as const,
+    client_id: `start-failed:${conv._id}:${token ?? ""}`,
+  } };
 }

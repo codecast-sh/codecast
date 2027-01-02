@@ -16,6 +16,8 @@
 import { useMemo, useState } from "react";
 import { ShareControl } from "../../../components/ShareControl";
 import { policyTeamOf } from "@codecast/shared/contracts";
+import { triggerAgentLabel, triggerPinLabel } from "@codecast/shared/contracts/triggerAgent";
+import { TriggerRunsOn } from "../../../components/triggers/TriggerRunsOn";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
@@ -25,9 +27,10 @@ import { AuthGuard } from "../../../components/AuthGuard";
 import { PaneLoader } from "../../../components/PaneLoader";
 import { DashboardLayout } from "../../../components/DashboardLayout";
 import { ShortcutTooltip } from "../../../components/KeyboardShortcutsHelp";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../../hooks/useStoredQuery";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { useInboxStore } from "../../../store/inboxStore";
+import { PausedRunDot } from "../../../components/PausedRunDot";
 import { useTriggers, useSyncTriggerHistory } from "../../../hooks/useSyncTriggers";
 import { TriggerRunList, useTriggerRuns } from "../../../components/TriggerRunHistory";
 import { TriggerPromptView } from "../../../components/TriggerPromptView";
@@ -37,10 +40,11 @@ import {
   fmtClock,
   fmtDuration,
   readableTimes,
+  stoppedByCloseText,
   taskStateLabel,
   triggerEventLabel,
 } from "../../../components/triggerCadence";
-import { ARMED_STATUSES, isTriggerTerminal, taskDisplayTitle, type TaskRow } from "../../../components/triggerTasks";
+import { ARMED_STATUSES, isTriggerTerminal, runNowOffered, taskDisplayTitle, type TaskRow } from "../../../components/triggerTasks";
 import { isTriggerEditable } from "../../../lib/triggerEditable";
 import { SwitchReview } from "../../../components/consequential/ConsequentialSwitch";
 import { useRunCost } from "../../../components/consequential/useRunCost";
@@ -57,6 +61,7 @@ import {
   CheckCircle2,
   Copy,
   Folder,
+  CircleStop,
   MessageSquare,
   Pause,
   Pencil,
@@ -92,7 +97,7 @@ function StatusChip({ task, now }: { task: TaskRow; now: number }) {
     case "paused":
       return (
         <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-sol-border bg-sol-bg-alt/60 text-sol-text-dim text-meta font-medium ${modernPill({ tone: "neutral" })}`}>
-          <Pause className="w-3 h-3" /> paused
+          <PausedRunDot task={task} className="w-1.5 h-1.5 rounded-full bg-sol-green animate-pulse" /><Pause className="w-3 h-3" /> paused
         </span>
       );
     case "failed":
@@ -101,12 +106,14 @@ function StatusChip({ task, now }: { task: TaskRow; now: number }) {
           <XCircle className="w-3 h-3" /> failed
         </span>
       );
-    default:
+    default: {
+      const stopped = stoppedByCloseText(task, now);
       return (
         <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-sol-border bg-sol-bg-alt/60 text-sol-text-dim text-meta font-medium ${modernPill({ tone: "neutral" })}`}>
-          <Check className="w-3 h-3" /> done
+          {stopped ? <><CircleStop className="w-3 h-3" /> {stopped}</> : <><Check className="w-3 h-3" /> done</>}
         </span>
       );
+    }
   }
 }
 
@@ -158,7 +165,7 @@ export default function TriggerDetailPage() {
   // Server row: enrichment + the only source for foreign (bot-owned) triggers.
   // No-throw so a backend that predates webGet's access change degrades to the
   // store row instead of an error boundary.
-  const { data: served, error } = useQueryNoThrow(
+  const { data: served, error } = useStoredQuery(
     api.agentTasks.webGet,
     id ? entityQueryArgs("trigger", id) : "skip"
   );
@@ -277,7 +284,8 @@ export default function TriggerDetailPage() {
     cadence: describeTaskCadence(t),
     schedule: t.schedule_type,
     intervalMs: t.interval_ms ?? null,
-    agent: t.agent_type ?? null,
+    agent: t.agent_type || t.agent_definition ? triggerAgentLabel(t, { pin: false }) : null,
+    pin: triggerPinLabel(t) ?? (t.pinned ? "Pinned by its owner" : null),
     project: projectName ?? null,
     applies: t.mode === "apply",
     hosted: t.hosted_home === true,
@@ -380,7 +388,7 @@ export default function TriggerDetailPage() {
               <div className="mt-4 flex items-center gap-1.5 flex-wrap">
                 {isArmed && (
                   <>
-                    <ShortcutTooltip label="Queue a run immediately — doesn't shift the regular cadence">
+                    {runNowOffered(t) && <ShortcutTooltip label="Runs within a minute, without shifting the regular cadence">
                       <button
                         onClick={() => setReviewing("runNow")}
                         aria-haspopup="dialog"
@@ -388,7 +396,7 @@ export default function TriggerDetailPage() {
                       >
                         <Play className="w-3.5 h-3.5" /> Run now
                       </button>
-                    </ShortcutTooltip>
+                    </ShortcutTooltip>}
                     {t.status === "paused" ? (
                       <ShortcutTooltip label="Re-arm the trigger — fires resume from now">
                         <button
@@ -555,7 +563,7 @@ export default function TriggerDetailPage() {
                 ) : t.status === "running" ? (
                   <span className="text-sol-green">running now</span>
                 ) : t.status === "paused" ? (
-                  "paused"
+                  <span className="inline-flex items-center gap-1.5"><PausedRunDot task={t} className="w-1.5 h-1.5 rounded-full bg-sol-green animate-pulse" />paused</span>
                 ) : eventLabel ? (
                   `on ${eventLabel}`
                 ) : (
@@ -605,7 +613,7 @@ export default function TriggerDetailPage() {
               </StatCell>
               <StatCell
                 label="Where"
-                sub={t.agent_type ? `agent: ${t.agent_type}` : undefined}
+                sub={t.agent_type || t.agent_definition ? `agent: ${triggerAgentLabel(t, { pin: false })}` : undefined}
               >
                 {projectName ? (
                   <span className="inline-flex items-center gap-1.5 font-mono text-xs">
@@ -617,6 +625,8 @@ export default function TriggerDetailPage() {
                 )}
               </StatCell>
             </div>
+
+            <TriggerRunsOn task={t} />
 
             {/* ── Body: runs timeline + the contract ── */}
             <div className="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

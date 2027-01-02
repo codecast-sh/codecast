@@ -1,6 +1,7 @@
 // `cast flow edit <flow> <op> ...` (docs/architecture/pipeline.md PL5): the command that makes one typed edit to a
 // project's flow. flowEdit.ts plans and writes the edit; this file reads the arguments and prints the result.
 import type { Command } from "commander";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "./proc.js";
 import type { FlowDeps } from "./flowCommand.js";
@@ -21,6 +22,7 @@ It validates the flow, prints the diff, and commits nothing.
   cast flow edit change when e2e "landing/**, backend/src/routes/**"      or: when e2e always
   cast flow edit change skip decide                                       decide [skip=true]
   cast flow edit change undo review                                       back to the library's
+  cast flow edit lines/land.cast set review one_brief=true        one setting on a station of a whole graph file
 
 A new station fails the way the station before it fails back (a check after Check goes to Fix check);
 --fix <station> sends it elsewhere.
@@ -30,7 +32,7 @@ A new station fails the way the station before it fails back (a check after Chec
 export function registerFlowEditCommand(flow: Command, deps: FlowDeps): void {
   flow
     .command("edit <flow> <op> [args...]")
-    .description("Change how this project's flow differs from the library's, one typed edit at a time: add, guide, prompt, run, skip, when, undo")
+    .description("Change how this project's flow differs from the library's, one typed edit at a time: add, guide, prompt, run, skip, when, undo; or set one setting on a station of a .cast file")
     .option("--after <station>", "add: put the new station after this one on the passing path")
     .option("--before <station>", "add: put the new station before this one")
     .option("--run <command>", "add: the station runs this command")
@@ -43,12 +45,28 @@ export function registerFlowEditCommand(flow: Command, deps: FlowDeps): void {
     .option("--json", "Print the edit as JSON")
     .addHelpText("after", FLOW_EDIT_HELP)
     .action(async (name: string, op: string, args: string[], opts: { after?: string; before?: string; run?: string; agent?: string; person?: string; when?: string; label?: string; fix?: string; dryRun?: boolean; json?: boolean }) => {
-      const { planFlowEdit, applyFlowEdit, argText, FlowEditError } = await import("./flowEdit.js");
+      const { planFlowEdit, planStationSet, applyFlowEdit, argText, FlowEditError } = await import("./flowEdit.js");
       const { readStdin } = await import("./workflow/sessionFlow.js");
       const cwd = deps.realCwd();
       const root = (spawnSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf-8" }).stdout ?? "").trim();
       const fail = (msg: string): never => { console.error(`✗ ${msg}`); process.exit(1); };
       if (!root) fail("cast flow edit writes the project's flow in its repository: run it inside the checkout");
+      if (op === "set") {
+        if (!name.endsWith(".cast") || args.length !== 2) fail("usage: cast flow edit <path/to/graph.cast> set <station> one_brief=true");
+        try {
+          // The root git prints is the real path, so the file is named the same way.
+          const abs = path.resolve(fs.realpathSync(cwd), name);
+          const plan = planStationSet(root, abs, args[0], args[1]);
+          if (!opts.dryRun) applyFlowEdit(plan, { session: deps.callingSession() });
+          if (opts.json) console.log(JSON.stringify({ file: plan.file, station: args[0], set: args[1], changed: plan.changed, dry_run: !!opts.dryRun, diff: plan.diff }, null, 2));
+          else if (!plan.changed) console.log(`${plan.file} already says this; nothing to change`);
+          else console.log(`${opts.dryRun ? "would write" : "wrote"} ${plan.file}\n\n${plan.diff.trimEnd()}`);
+        } catch (err) {
+          if (err instanceof FlowEditError) fail(err.message);
+          throw err;
+        }
+        return;
+      }
       const slug = name.replace(/\.cast$/, "");
       const [station, ...rest] = args;
       const usage: Record<string, string> = {

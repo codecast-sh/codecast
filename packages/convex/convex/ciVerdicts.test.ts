@@ -22,7 +22,7 @@ async function world() {
   const t: Record<string, any[]> = {
     users: [{ _id: ME, name: "Ana" }, { _id: OUT, name: "Oz" }],
     api_tokens: [{ _id: "tok_1", user_id: ME, token_hash: await hashToken(TOKEN) }, { _id: "tok_2", user_id: OUT, token_hash: await hashToken(OUT_TOKEN) }],
-    team_memberships: [{ _id: "m1", user_id: ME, team_id: TEAM, role: "member" }, { _id: "m2", user_id: OUT, team_id: OTHER, role: "member" }],
+    team_memberships: [{ _id: "m1", user_id: ME, team_id: TEAM, role: "admin" }, { _id: "m2", user_id: OUT, team_id: OTHER, role: "member" }],
     teams: [{ _id: TEAM, name: "Acme" }, { _id: OTHER, name: "Other" }],
     // The App on acme's account routes acme/app to TEAM; OTHER publishes a checkout of it too.
     github_app_installations: [{ _id: "inst1", installation_id: 1, account_login: "acme", account_type: "Organization", team_id: TEAM }],

@@ -6,7 +6,7 @@ import { orderSections, placeSections } from "./placeTestHarness";
 // only in the window that just started it (open, a draft, a send in flight),
 // so a queued row filed there had no card in any other window and a queued
 // `cast spawn` never had one. It files as dormant, where its card says
-// "Queued · Nth", for as long as it waits.
+// "Waiting to start · Nth", for as long as it waits.
 
 const NOW = Date.now();
 const blank = (id: string, extra: Partial<InboxSession> = {}): InboxSession => ({

@@ -14,7 +14,8 @@ const CHOICES: { value: Choice; item: string; pill: string }[] = [
 
 /**
  * The three states of one pull request's shepherd: `awake` and `wakes` as the
- * row holds them (no `wakes` is "work"). The list opens in place and closes
+ * row holds them (no `wakes` is "work"), and `paused` when a person paused its
+ * trigger, which leaves the row enabled: that reads Paused as well, and picking a choice there changes it without resuming. The list opens in place and closes
  * when focus leaves it. It listens on its own element only and portals nowhere,
  * so the product film's PR header, which sits inside a sandbox that lets
  * nothing reach the document, can draw it. It opens upward over the strip it
@@ -31,10 +32,12 @@ const CHOICES: { value: Choice; item: string; pill: string }[] = [
  */
 export function ShepherdWakesMenu({
   awake,
+  paused = false,
   wakes,
   onChange,
 }: {
   awake: boolean;
+  paused?: boolean;
   wakes?: "work" | "everything" | null;
   onChange: (enabled: boolean, wakes?: "work" | "everything") => void;
 }) {
@@ -42,7 +45,7 @@ export function ShepherdWakesMenu({
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const items = useRef<Array<HTMLButtonElement | null>>([]);
-  const value: Choice = !awake ? "paused" : wakes === "everything" ? "everything" : "work";
+  const value: Choice = !awake || paused ? "paused" : wakes === "everything" ? "everything" : "work";
   const checked = CHOICES.findIndex((c) => c.value === value);
   const label = t(CHOICES[checked].pill);
 
@@ -87,10 +90,10 @@ export function ShepherdWakesMenu({
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => (open ? close() : setOpen(true))}
         className={`inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full px-2 py-0.5 transition-colors ${
-          awake ? "bg-sol-green/10 text-sol-green hover:bg-sol-green/20" : "bg-sol-bg-alt text-sol-text-dim hover:text-sol-text"
+          value !== "paused" ? "bg-sol-green/10 text-sol-green hover:bg-sol-green/20" : "bg-sol-bg-alt text-sol-text-dim hover:text-sol-text"
         }`}
       >
-        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${awake ? "bg-sol-green" : "bg-sol-text-dim"}`} />
+        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${value !== "paused" ? "bg-sol-green" : "bg-sol-text-dim"}`} />
         <span className="truncate">{label}</span>
         <ChevronDown aria-hidden className="h-3 w-3 shrink-0 opacity-70" />
       </button>

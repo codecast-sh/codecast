@@ -40,10 +40,12 @@ const JUDGED: Record<string, string> = {
   "vaultAccess.ts": "setAccess and the access queries judge manage or the admin override",
   "lib/secretAccessWrites.ts": "internal to access changes: exposure marks and the redaction feed's people",
   "lib/secretFeed.ts": "the redaction feed's rows, judged by role in feedRow; liveVersions serves callers that judged first",
+  "lib/secretVersionPurge.ts": "the scheduled purge of old versions: deletes or marks them, returns a count and no name or value",
   "secretDigests.ts": "skips restricted rows",
   "signinAutofill.ts": "skips restricted rows",
   "passkeys.ts": "presenceSubject judges the role the action needs",
   "mcpServers.ts": "its own key entries (managed_by mcp_server), never a person's secret",
+  "accountNotice.ts": "counts entries and their use per person for the one-time account mail; internal queries, no entry's value, name or id leaves",
   "lib/teamMembershipEnd.ts": "whether the team has a restricted secret, to run the Vault's leave work; no value or name leaves",
 };
 

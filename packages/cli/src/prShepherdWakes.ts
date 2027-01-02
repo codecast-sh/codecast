@@ -10,6 +10,24 @@ const WORDS: Record<WakeChoice, string> = { work: "what needs work", everything:
 export const wakesText = (wakes: string | null | undefined): string => WORDS[wakes === "everything" ? "everything" : "work"];
 
 /**
+ * What a shepherd wakes on, for its status lines. A trigger a person paused wakes nothing, whatever the choice says:
+ * `show` names that state and the one-line status says only "paused". An older server sends no trigger status.
+ */
+export const wakesOnText = (shepherd: { wakes?: string | null; trigger_status?: string | null }): string =>
+  shepherd.trigger_status === "paused" ? "nothing, its trigger is paused" : wakesText(shepherd.wakes);
+export const wakesStatusText = (shepherd: { wakes?: string | null; trigger_status?: string | null }): string =>
+  shepherd.trigger_status === "paused" ? "paused" : `wakes on ${wakesText(shepherd.wakes)}`;
+
+/** What `on` adds when a choice was saved on a paused trigger: the choice changed, and still nothing wakes the session. */
+export const PAUSED_NOTE = "its trigger is paused, so nothing wakes it. Run this again without --wake to resume it";
+
+/** Who can wake a shepherd whose owner has no linked GitHub account, and how to change that. Null when anyone with a role can, or it is off. */
+export const wakeLimit = (shepherd: { enabled?: boolean; owner_unlinked?: boolean } | null | undefined): string | null =>
+  shepherd?.enabled && shepherd.owner_unlinked
+    ? "teammates with a linked GitHub account only. Link GitHub in Settings > Accounts to let other reviewers wake it"
+    : null;
+
+/**
  * Did the server take the choice that was asked for? An older server drops an
  * option it does not know and still answers ok, so the answer is read, not
  * assumed. Null when it did, else what to tell the person.

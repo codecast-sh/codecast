@@ -1,7 +1,7 @@
 // The call action items a priority takes up (lib/priorityPass): the ids the prompt shows, and the plan's items from a reply's.
 import { describe, expect, test } from "bun:test";
 import type { PriorityPassOutput, PriorityProposal } from "@codecast/shared/contracts/priorities";
-import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SCHEMA, buildPriorityPassPrompt, mergePriorities, type PassPriority, type PriorityPassInput } from "./priorityPass";
+import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SCHEMA, PRIORITY_PASS_SCHEMA_WHY, buildPriorityPassPrompt, mergePriorities, type PassPriority, type PriorityPassInput } from "./priorityPass";
 import { fitLines } from "./priorityPassText";
 import { parsePriorityPassOutput } from "./priorityPassParse";
 
@@ -77,5 +77,51 @@ describe("call items a priority takes up", () => {
 
   test("a plan with no cited items carries none", () => {
     expect(mergePriorities(input({ calls }), out([proposal()])).call_items).toBeUndefined();
+  });
+});
+
+describe("a call the listener has already read", () => {
+  const heard = { id: "cl-7", title: "cl-7", at: NOW - H, summary: "talked", action_items: ["Jason: relaunch pricing", "Jason: fix the grader"], tasks: [{ short_id: "ct-9", title: "Pricing copy", status: "open" }], heard: true as const };
+
+  test("the prompt says so; no code drops what the reply starts beside it, and its items still go to an existing priority", () => {
+    expect(buildPriorityPassPrompt(input({ calls: [heard] })).prompt).toContain("already read for new priorities: start none from it");
+    expect(buildPriorityPassPrompt(input({ calls: [{ ...heard, heard: undefined }] })).prompt).not.toContain("already read");
+    const plan = mergePriorities(input({ calls: [heard], priorities: [priority("pri-1")] }), out([proposal({ short_id: "pri-1", calls: ["cl-7.2"] }), proposal({ title: "EU invoicing", rank: 2, calls: ["cl-7.1"] })]));
+    expect(plan.creates).toHaveLength(1);
+    expect(plan.call_items![0]).toEqual({ priority: "pri-1", items: [{ call: "cl-7", item: "Jason: fix the grader" }] });
+  });
+});
+
+test("the reply must give every priority's short_id, null on a new one: left out, an existing one came back as a second copy", () => {
+  expect(PRIORITY_PASS_SCHEMA.properties.priorities.items.required).toContain("short_id");
+  expect(PRIORITY_PASS_SCHEMA_WHY.properties.priorities.items.required).toContain("short_id");
+  const inp = input({ priorities: [priority("pri-1")] });
+  const { output } = parsePriorityPassOutput({ priorities: [proposal({ short_id: "pri-1" }), { ...proposal({ title: "New" }), short_id: null }], unassigned: [] }, inp);
+  expect(output!.priorities.map((p) => p.short_id)).toEqual(["pri-1", undefined]);
+});
+
+describe("a priority its orchestrator runs", () => {
+  const run = (over: Partial<PassPriority> = {}): PassPriority => ({ ...priority("pri-1"), session_run: true, serves: "in-1", last_active_at: NOW - 30 * 24 * H, tasks: [{ short_id: "ct-1", title: "T", status: "open", by: "pass" }], sessions: [{ id: "s1", title: "s1", last_active: NOW - 30 * 24 * H }], ...over });
+
+  test("keeps its words, status, goal, links and sessions, never goes quiet, and merges with nothing; its rank still moves", () => {
+    const inp = input({ priorities: [run(), priority("pri-2"), priority("pri-3")] });
+    const plan = mergePriorities(inp, out([
+      proposal({ short_id: "pri-1", title: "Renamed", summary: "new words", status: "quiet", serves: null, merges: ["pri-3"], new_tasks: [{ title: "More", critical: true }] }),
+      proposal({ short_id: "pri-2", rank: 2, merges: ["pri-1"], sessions: ["s1"], tasks: [{ id: "ct-1", critical: true }] }),
+    ]));
+    expect(plan.merges).toEqual([]);
+    expect(plan.sessions).toEqual([]);
+    expect(plan.links ?? []).toEqual([]);
+    expect(plan.unlinks).toBeUndefined();
+    const patch = plan.updates.find((u) => u.short_id === "pri-1")?.patch ?? {};
+    for (const k of ["title", "summary", "status", "serves"]) expect(patch).not.toHaveProperty(k);
+    expect(buildPriorityPassPrompt(inp).prompt).toContain("run by its own session");
+  });
+
+  test("one that must be rewritten is, and one with no orchestrator still goes quiet by the clock", () => {
+    const rewritten = mergePriorities(input({ priorities: [run({ needs_rewrite: true })] }), out([proposal({ short_id: "pri-1", title: "Said again" })]));
+    expect(rewritten.updates[0].patch).toMatchObject({ title: "Said again" });
+    expect(rewritten.rewritten).toEqual(["pri-1"]);
+    expect(mergePriorities(input({ priorities: [run({ session_run: undefined })] }), out([])).updates[0].patch.status).toBe("quiet");
   });
 });

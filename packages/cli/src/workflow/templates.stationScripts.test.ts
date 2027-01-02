@@ -225,7 +225,7 @@ describe("line.cast station scripts", () => {
       ["ship", "run", "--task", "ct-1"],
       // Ship's session merges its pull request later: Land waits for it, an hour at most.
       [...landedCall, "--wait", "3600", "--node", "ship__ship"],
-      ["task", "comment", "ct-1", "Merged: cast ship run exited 0 and said nothing", "-t", "progress"],
+      ["flow", "note", "Merged: cast ship run exited 0 and said nothing", "-t", "progress"],
     ]);
     fs.rmSync(log);
     const ok = run("ship", { branch, change_files: "web/a.ts", run_id: "run_1", "line.commands.ship": 'echo "squashing" >&2; echo; echo "merged $branch for $task_id ($run_id); deploy pending"' });
@@ -235,8 +235,8 @@ describe("line.cast station scripts", () => {
     expect(refused.code).toBe(1);
     expect(calls()).toEqual([
       landedCall,
-      ["task", "comment", "ct-1", "Merged: merged codecast/line-ct-1 for ct-1 (run_1); deploy pending", "-t", "progress"],
-      ["task", "comment", "ct-1", "Not merged: not merged: no green eval gate", "-t", "blocker"],
+      ["flow", "note", "Merged: merged codecast/line-ct-1 for ct-1 (run_1); deploy pending", "-t", "progress"],
+      ["flow", "note", "Not merged: not merged: no green eval gate", "-t", "blocker"],
     ]);
   });
 
@@ -256,9 +256,9 @@ describe("line.cast station scripts", () => {
     expect(spawned.code).toBe(1);
     expect(spawned.out.trim().split("\n").pop()).toBe(nothing);
     expect(fs.existsSync(path.join(runDir(), "merge.json"))).toBe(false);
-    expect(calls().filter((c) => c[0] === "task")).toEqual([
-      ["task", "comment", "ct-1", `Not merged: ${nothing}`, "-t", "blocker"],
-      ["task", "comment", "ct-1", `Not merged: ${nothing}`, "-t", "blocker"],
+    expect(calls().filter((c) => c[1] === "note")).toEqual([
+      ["flow", "note", `Not merged: ${nothing}`, "-t", "blocker"],
+      ["flow", "note", `Not merged: ${nothing}`, "-t", "blocker"],
     ]);
   });
 
@@ -293,7 +293,7 @@ describe("line.cast station scripts", () => {
     expect(fs.readFileSync(path.join(runDir(), "since"), "utf-8").trim()).toBe(fork);
     expect(JSON.parse(fs.readFileSync(path.join(runDir(), "merge.json"), "utf-8")).sha).toBe(head);
     expect(calls().find((c) => c[0] === "flow")).toEqual(["flow", "landed", "--branch", head, "--as", "restore-md", "--base", "main", "--files", "a.txt", "--since", fork, "--out", `${runDir()}/merge.json`, "--run"]);
-    expect(calls().filter((c) => c[0] === "task")).toEqual([["task", "comment", "ct-1", `Merged: live: ${head.slice(0, 7)}`, "-t", "progress"]]);
+    expect(calls().filter((c) => c[1] === "note")).toEqual([["flow", "note", `Merged: live: ${head.slice(0, 7)}`, "-t", "progress"]]);
   });
 
   test("ship exits 5 without a blocker when Ship's pull request is still open after the wait", () => {
@@ -305,7 +305,7 @@ describe("line.cast station scripts", () => {
     delete env.FAKE_LANDED_CODE;
     expect(waited.code).toBe(5);
     expect(waited.out.trim().split("\n").pop()).toBe(open);
-    expect(calls().filter((c) => c[0] === "task")).toEqual([["task", "comment", "ct-1", `Not merged: ${open}`, "-t", "progress"]]);
+    expect(calls().filter((c) => c[1] === "note")).toEqual([["flow", "note", `Not merged: ${open}`, "-t", "progress"]]);
   });
 
   test("ship passes exit 7 through with the brief the command printed as the run's own builder file, counts the run's rounds, and adds no comment of its own", () => {
@@ -322,13 +322,13 @@ describe("line.cast station scripts", () => {
     const silent = run("ship", { run_id: "run_1", "line.commands.ship": "exit 7" });
     expect(silent.code).toBe(7);
     expect(silent.json.ci_red_rounds).toBe(3);
-    expect(fs.readFileSync(path.join(dir, "run_1-ci-brief.md"), "utf-8")).toContain("read the task's latest blocker comment");
+    expect(fs.readFileSync(path.join(dir, "run_1-ci-brief.md"), "utf-8")).toContain("read the latest blocker on the change or its task");
     // The task's run dir is shared by every run on it: a later run counts its own rounds from 0.
     expect(run("ship", { ...cmd, run_id: "run_2" }).json.ci_red_rounds).toBe(1);
     expect(fs.existsSync(path.join(dir, "run_2-ci-brief.md"))).toBe(true);
     // Exit 3 still asks for a rebase.
     expect(run("ship", { "line.commands.ship": 'echo "main moved"; exit 3' }).code).toBe(3);
-    expect(calls()).toEqual([["task", "comment", "ct-1", "Rebasing again: main moved", "-t", "progress"]]);
+    expect(calls()).toEqual([["flow", "note", "Rebasing again: main moved", "-t", "progress"]]);
   });
 
   test("dissolve: a miss that did not reproduce, and findings that were the judge's own mistake", () => {

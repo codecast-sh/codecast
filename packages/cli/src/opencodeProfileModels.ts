@@ -19,6 +19,7 @@ import {
 import { parseOpencodeModels } from "./modelInventory.js";
 import { opencodeProfileDirs, opencodeProfileEnv } from "./opencodeProfileEnv.js";
 import { PROBE_TIMEOUT_MS, holdProbeMarker, launchNoteAt, launchedRecently, type ProbeMarker } from "./opencodeProfileProbeMarker.js";
+import { wholeHostHeld } from "./workspace/treePolicy.js";
 
 /** A profile's list is refreshed this often after a run that worked. */
 export const MODELS_REFRESH_MS = 6 * 60 * 60 * 1000;
@@ -96,6 +97,7 @@ async function runModels(id: string, timeoutMs: number, since: number, marker?: 
   // and every kill goes to the group: a kill of the wrapper alone would leave the binary running on the login.
   // stdin stays an open pipe nobody writes to (OpenCode's server child exits when it closes), shut in the end.
   marker?.refresh();
+  if (wholeHostHeld()) throw new Error("the host is held"); // the last look, with nothing awaited before the start
   const child = spawn(bin, ["models", "--standalone"], { env, cwd, detached: true, stdio: ["pipe", "pipe", "ignore"] });
   const chunks: Buffer[] = [];
   let size = 0;
@@ -133,12 +135,14 @@ const defaultLiveness = async (id: string) => (await import("./opencodeProfileCl
 
 /** One pass over `ids`, in order and one profile at a time. A profile is skipped when it is not due, when a session
  *  may be live in it (`unknown` counts as live, so nothing starts a second OpenCode on a login in use; it is tried
- *  again on the next pass), and while OpenCode is not v2. Returns true when some profile's list changed.
+ *  again on the next pass), and while OpenCode is not v2. A hold of the whole host ends the pass before the next client
+ *  starts, and leaves the rest due. Returns true when some profile's list changed.
  *  Never throws. A second call while a pass runs does nothing. */
 export async function refreshOpencodeProfileModels(ids: string[], deps: ModelsDeps = {}): Promise<boolean> {
   const now = deps.now ?? Date.now;
   for (const id of states.keys()) if (!ids.includes(id)) states.delete(id);
-  if (running || ids.length === 0 || now() < blockedUntil) return false;
+  // A held host starts no client by itself: one may update itself when it starts.
+  if (running || ids.length === 0 || now() < blockedUntil || wholeHostHeld()) return false;
   running = true;
   let changed = false;
   try {
@@ -146,7 +150,9 @@ export async function refreshOpencodeProfileModels(ids: string[], deps: ModelsDe
       if (!isOpencodeProfileId(id) || now() < (states.get(id)?.nextAt ?? 0)) continue;
       if ((await (deps.liveness ?? defaultLiveness)(id)) !== "not-live") continue;
       try {
-        await (deps.requireV2 ?? (async (pid) => (await import("./opencodeProfileLaunch.js")).requireOpencodeV2(pid)))(id);
+        const requireV2 = deps.requireV2 ?? (await import("./opencodeProfileLaunch.js")).requireOpencodeV2;
+        if (wholeHostHeld()) break;
+        await requireV2(id);
       } catch {
         blockedUntil = now() + MODELS_RETRY_MS;
         break;
@@ -170,6 +176,7 @@ export async function refreshOpencodeProfileModels(ids: string[], deps: ModelsDe
         }
         state.nextAt = now() + MODELS_REFRESH_MS;
       } catch {
+        if (wholeHostHeld()) break;
         state.nextAt = now() + MODELS_RETRY_MS;
       } finally {
         marker.release();

@@ -1,4 +1,4 @@
-import type { CloudHost } from "../../browser/cloudHost.js";
+import { patchHost, type CloudHost } from "../../browser/cloudHost.js";
 import { aws, ec2State } from "./aws.js";
 import type { HostBoot, HostBootHooks } from "./types.js";
 
@@ -32,6 +32,16 @@ export function hostUnreachable(err: unknown): boolean {
 }
 
 const ACCOUNT_REFUSAL = /\(Blocked\)|not recognized as a valid account/;
+
+/** Keep, or clear, the refusal on the host's registry entry: the daemon's automatic wake reads it there and waits (cloud/autoWake.ts). */
+function noteRefusal(host: CloudHost, startRefused: CloudHost["startRefused"]): void {
+  if (!startRefused && !host.startRefused) return;
+  try {
+    patchHost(host.id, { startRefused });
+  } catch {
+    // A registry that cannot be written costs one early retry, never the reason the start failed.
+  }
+}
 
 /**
  * Make sure the host's security group admits SSH from wherever we are.
@@ -172,8 +182,9 @@ export async function bootEc2(
       ops.start();
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
-      if (ACCOUNT_REFUSAL.test(detail)) throw new HostCannotStart(host, detail);
-      throw err;
+      if (!ACCOUNT_REFUSAL.test(detail)) throw err;
+      noteRefusal(host, { at: Date.now(), detail: detail.replace(/\s+/g, " ").trim().slice(0, 500) });
+      throw new HostCannotStart(host, detail);
     }
     state = "pending";
     onPhase("booting");
@@ -188,6 +199,7 @@ export async function bootEc2(
     ({ state, address } = ec2State(inst));
     if (state === "missing") throw new HostGone(host);
   }
+  noteRefusal(host, undefined);
 
   if (!address) throw new Error(`${host.id} is running but has no public address`);
   if (!wasRunning) onPhase("running");

@@ -45,7 +45,7 @@ import { deleteHeldObjects } from "../lib/replayWrites";
 import { readDomChunkEvents, readReplayChunks, storeReplayDom } from "../lib/replayChunks";
 import { connFor, fetchRecordingEvents, locateBlobAfter } from "./posthog";
 import type { R2Bucket } from "../lib/r2";
-import { REACH_UNKNOWN_MS as REPLAY_REST_UNKNOWN_MS, REST_STALL_MS, needsRest, readCarry, storeCarry, vendorRefreshHold, vendorRetryAfterMs } from "./vendorReplay";
+import { REACH_UNKNOWN_MS as REPLAY_REST_UNKNOWN_MS, REST_STALLED_HOLD_MS, REST_STALL_MS, needsRest, readCarry, storeCarry, vendorRefreshHold, vendorRetryAfterMs } from "./vendorReplay";
 
 /** Between parts: one part is about four snapshot calls, and PostHog allows twelve a minute. */
 export const REST_STEP_MS = 20_000;
@@ -147,15 +147,6 @@ export const endChain = internalMutation({
     await queueSweep(ctx, args.source_id, REST_STEP_MS, { before: args.before });
   },
 });
-
-/**
- * A stalled chain is held this long. The part that stalled is the same part on
- * the next try, and an action that ran out of memory on it runs out again, so
- * the hour a failure waits (VENDOR_REFRESH_RETRY.failed_ms) only re-ran the
- * same out-of-memory step every hour for the recording's 30 days at PostHog.
- * A week still lets a later deploy that reads parts in less memory finish it.
- */
-export const REST_STALLED_HOLD_MS = 7 * 86_400_000;
 
 /**
  * A chain the sweep found gone quiet (an action that ran out of memory says

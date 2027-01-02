@@ -250,6 +250,22 @@ describe("finishing an enrollment on the authorize page", () => {
     expect(await listed()).toMatchObject({ state: "managed" });
   });
 
+  test("a profile does not let someone an admin removed back in, on any device or address, until they are invited again", async () => {
+    const { t, admin, team, newcomer, enrollmentId, as } = await pending();
+    const finish = (enrollment_id: string, device_id: string) => as(newcomer).mutation(api.managedDevices.completeEnrollment, { enrollment_id, name: "mac", device_id });
+    await finish(enrollmentId, DEVICE);
+    await as(admin).mutation(api.teams.removeMember, { member_user_id: newcomer, team_id: team });
+    await expect(finish(enrollmentId, DEVICE)).rejects.toThrow(/removed this account/);
+    await t.run((ctx) => ctx.db.patch(newcomer, { email: "nia@elsewhere.dev" }));
+    const token = await t.run(async (ctx) => (await ctx.db.query("team_enrollment_tokens").first())!);
+    const other = await t.run((ctx) => ctx.db.insert("device_enrollments", { team_id: team, token_id: token._id, device_id: "mac-2", status: "pending", created_at: 1 }));
+    await expect(finish(other, "mac-2")).rejects.toThrow(/removed this account/);
+    expect(await t.run((ctx) => ctx.db.query("team_memberships").withIndex("by_user_team", (q) => q.eq("user_id", newcomer).eq("team_id", team)).first())).toBeNull();
+    await new Promise((r) => setTimeout(r, 2));
+    await t.run((ctx) => ctx.db.insert("team_invites", { team_id: team, email: "nia@elsewhere.dev", invite_code: "ACME1234", invited_by: admin, created_at: Date.now() }));
+    expect((await finish(other, "mac-2")).team_name).toBe("Acme");
+  });
+
   test("the enroll endpoint names the team that removed a device", async () => {
     const { t, admin, team, newcomer, enrollmentId, as } = await pending();
     await as(newcomer).mutation(api.managedDevices.completeEnrollment, { enrollment_id: enrollmentId, name: "nia-mbp", device_id: DEVICE });

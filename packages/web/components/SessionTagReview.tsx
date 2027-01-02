@@ -7,7 +7,7 @@ import { SwitchReview } from "./consequential/ConsequentialSwitch";
 import { sessionBringInLedger, tagRequestWords, type TagRequest } from "./consequential/sessionBringInLedger";
 import { useInboxStore } from "../store/inboxStore";
 import { useT } from "../hooks/useI18n";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { isConvexId } from "../lib/entityLinks";
 import { waitingOnRunner } from "../lib/sessionTagSend";
 import { api } from "@codecast/convex/convex/_generated/api";
@@ -17,7 +17,7 @@ type RequestRow = TagRequest & { grant_id: string; status: string; grantee_image
 
 /** Above the collaborator composer: what someone who is not the runner tagged here and who still waits on the runner. */
 export function TaggedWaiting({ conversationId, avatar }: { conversationId: string; avatar: (r: RequestRow) => ReactNode }) {
-  const rows = useQueryNoThrow(api.collab.collabRequests, isConvexId(conversationId) ? { conversation_id: conversationId as Id<"conversations"> } : "skip").data as RequestRow[] | undefined;
+  const rows = useStoredQuery(api.collab.collabRequests, isConvexId(conversationId) ? { conversation_id: conversationId as Id<"conversations"> } : "skip").data as RequestRow[] | undefined;
   const meId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
   const waiting = waitingOnRunner(rows ?? []);
   if (!waiting.length) return null;

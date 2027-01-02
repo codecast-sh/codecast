@@ -32,6 +32,12 @@ export function selfExecInfo(...argv: string[]): { executablePath: string; args:
   return { executablePath: execPath, args: [...flag, path.resolve(here, file + ext), ...argv] };
 }
 
+/**
+ * This process's argv as commander is to read it: without the `--` a compiled build puts before its verbs
+ * (selfExecInfo). Behind it commander takes every flag for a plain word, so a command would start without its options.
+ */
+export const commandArgv = (argv: readonly string[]): string[] => (argv[2] === "--" ? [...argv.slice(0, 2), ...argv.slice(3)] : [...argv]);
+
 export function selfExecArgv(...argv: string[]): string[] {
   const { executablePath, args } = selfExecInfo(...argv);
   if (args[0] === "--") return [executablePath, ...args];

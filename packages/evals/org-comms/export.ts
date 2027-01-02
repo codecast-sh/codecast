@@ -9,8 +9,11 @@
 // 2026-12-22). This pages newest first until a row is older than --since, and
 // exits nonzero, leaving the old file alone, when it cannot get that far.
 // --fields and --where drop the rest before anything touches the disk.
+// Who may read production is run.sh's rule, asked first (scripts/convex-prod-key-rule.sh).
+import { spawnSync } from "child_process";
 import { createWriteStream, renameSync } from "fs";
 import { once } from "events";
+import { join } from "path";
 import { parseArgs } from "util";
 import { readCredentials } from "../../convex/scripts/prod-diff";
 
@@ -26,6 +29,9 @@ if (!table || !values.out || !Number.isFinite(since)) {
 }
 const fields = values.fields?.split(",");
 const [whereField, whereValue] = values.where?.split(/=(.*)/s) ?? [];
+const asked = spawnSync("bash", [join(import.meta.dir, "../../../scripts/convex-prod-key-rule.sh"), "export.ts", table], { stdio: "inherit" });
+if (asked.error) console.error(`export.ts: the rule for the production key could not be asked, so nothing was read: ${asked.error.message}`);
+if (asked.status !== 0) process.exit(2);
 const { url, key } = readCredentials();
 if (!key) throw new Error("CONVEX_SELF_HOSTED_ADMIN_KEY is not set (env or packages/convex/.env.local)");
 

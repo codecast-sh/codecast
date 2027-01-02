@@ -16,8 +16,10 @@ import { Id } from "./_generated/dataModel";
  *
  * The command goes in the PRE-MOVE runner's queue (`queueUserId`): a daemon
  * only polls its own user's queue, and across an account boundary that user
- * is not the caller. Best-effort: an offline previous owner never picks it up
- * and the command expires after the TTL.
+ * is not the caller. It waits for the machine however long that is away: a
+ * laptop that wakes with its agent still running ends it then. A machine the
+ * session has come back to by then skips it. Answers the command, which the
+ * start on the new machine waits on (lib/moveOrder.ts).
  */
 export async function releasePreviousOwner(
   ctx: { db: any },
@@ -28,9 +30,9 @@ export async function releasePreviousOwner(
     priorDeviceId: string | undefined;
     newDeviceId: string;
   },
-): Promise<void> {
-  if (!opts.priorDeviceId || opts.priorDeviceId === opts.newDeviceId) return;
-  await ctx.db.insert("daemon_commands", {
+): Promise<Id<"daemon_commands"> | null> {
+  if (!opts.priorDeviceId || opts.priorDeviceId === opts.newDeviceId) return null;
+  return ctx.db.insert("daemon_commands", {
     user_id: opts.queueUserId,
     command: "release_session" as const,
     args: JSON.stringify({
@@ -39,6 +41,7 @@ export async function releasePreviousOwner(
     }),
     created_at: Date.now(),
     target_device_id: opts.priorDeviceId,
+    waits_for_device: true,
   });
 }
 

@@ -1,4 +1,5 @@
 // Fields of the `secrets` table kept out of schema.ts (docs/architecture/vault.md).
+import type { LoginPayload } from "@codecast/shared/contracts/secrets";
 import { v } from "convex/values";
 import { secretAccessValidator } from "../vaultAccessSchema";
 
@@ -17,3 +18,20 @@ export const secretExtraFields = {
   // different value; a kept version carries its own copy, so a restore puts it back.
   exposed_at: v.optional(v.number()),
 };
+
+export const valueFieldValidators = {
+  fingerprint: v.optional(v.string()),
+  value_digest: v.optional(v.string()),
+  signin_expires_at: v.optional(v.number()),
+  has_otp: v.optional(v.boolean()),
+};
+
+const LOGIN_FIELDS = ["username", "password", "totp_seed", "url"] as const;
+
+/** A login rotate changes only the fields it names: an absent field keeps its stored value, an empty one clears it. */
+export function mergeLogin(stored: LoginPayload, raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const next: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
+  for (const k of LOGIN_FIELDS) if (next[k] === undefined && stored[k] !== undefined) next[k] = stored[k];
+  return next;
+}

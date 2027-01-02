@@ -190,6 +190,8 @@ export type GraphTask = {
   ephemeral?: boolean | null;
   user_id?: unknown;
   created_from_conversation?: unknown;
+  /** Set on a task that only carries a change's run (changes.md CH8): nobody's to take. */
+  carrier_of?: unknown;
 };
 
 /**
@@ -200,7 +202,7 @@ export type GraphTask = {
  * `viewerSession` the asking session's conversations `_id` (null for a person).
  */
 export function ownsEphemeral(task: GraphTask, viewer: string | null, viewerSession?: string | null): boolean {
-  if (viewer == null || task.user_id == null || String(task.user_id) !== viewer) return false;
+  if (task.carrier_of || viewer == null || task.user_id == null || String(task.user_id) !== viewer) return false;
   return String(task.created_from_conversation ?? "") === String(viewerSession ?? "");
 }
 

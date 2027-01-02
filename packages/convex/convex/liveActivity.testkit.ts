@@ -51,6 +51,10 @@ export function createCtx(seed: Record<string, Rec[]>) {
           preds.push((r) => (r[field] ?? -Infinity) > val);
           return q;
         },
+        lt(field: string, val: any) {
+          preds.push((r) => (r[field] ?? -Infinity) < val);
+          return q;
+        },
       };
       let desc = false;
       const filterQ = {

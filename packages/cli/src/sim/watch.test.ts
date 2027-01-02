@@ -86,6 +86,14 @@ describe("SimInputMapper", () => {
     expect(sent).toEqual(["down 200 400", "up 200 8", "down 200 400"]);
   });
 
+  test("a button that is not one of the device's sends nothing", () => {
+    const sent: string[] = [];
+    const m = new SimInputMapper((l) => sent.push(l), () => ({ width: 100, height: 100 }));
+    m.input({ kind: "button", button: "home\ncapture /tmp/elsewhere" as never });
+    m.input({ kind: "button", button: { toString: () => "lock" } as never });
+    expect(sent).toEqual([]);
+  });
+
   test("named keys, typed text and hardware buttons", () => {
     const { m, sent } = mapper();
     m.input({ kind: "key", type: "keyDown", key: "Enter" });

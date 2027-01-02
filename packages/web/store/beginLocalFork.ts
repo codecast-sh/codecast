@@ -10,7 +10,7 @@
 // real id when the mutation lands, and useConversationMessages freezes the
 // server message sync while fork_status === "copying" so the half-copied
 // server window can never clobber the seeded one.
-import { agentSupportsFork } from "@codecast/shared/contracts";
+import { agentSupportsFork, isSessionNoticeUuid } from "@codecast/shared/contracts";
 import { useInboxStore, convBucketMap, type BucketItem, type InboxSession } from "./inboxStore";
 import { DispatchNotWiredError } from "./mutativeMiddleware";
 import { withoutUndo } from "@platform/engine";
@@ -63,7 +63,7 @@ export function seedForkSessionRow(conversation: ForkSource, convId: string, fie
 export function beginLocalFork(
   conversation: ForkSource,
   messageUuid: string,
-  { currentUser, hasMoreAbove, onError }: { currentUser: any; hasMoreAbove: boolean | undefined; onError?: (message: string) => void },
+  { currentUser, hasMoreAbove, onError }: { currentUser: any; hasMoreAbove: boolean | undefined; onError?: (message: string, error: unknown) => void },
 ): LocalFork | null {
   if (!conversation?._id) return null;
   // Honest degradation: a client with no fork mechanism (cursor/gemini/pi) would
@@ -79,7 +79,8 @@ export function beginLocalFork(
   // Parent's server rows up to and including the fork point. Optimistic/queued
   // rows are excluded — they aren't in the messages table yet, so the server
   // copy won't include them either.
-  const parentMsgs = (conversation.messages || []).filter((m: any) => !m._isOptimistic && !m._isQueued);
+  // A session notice (a line codecast wrote about the session itself) stays with the parent: the server copy leaves it out.
+  const parentMsgs = (conversation.messages || []).filter((m: any) => !m._isOptimistic && !m._isQueued && !isSessionNoticeUuid(m.message_uuid));
   const forkIdx = parentMsgs.findIndex((m: any) => m.message_uuid === messageUuid);
   const seededMsgs = forkIdx >= 0 ? parentMsgs.slice(0, forkIdx + 1) : parentMsgs;
   // Count as the user saw it on the parent: messages above the loaded window
@@ -159,7 +160,7 @@ export function beginLocalFork(
     // failed while an agent for it spawns minutes later.
     if (err instanceof DispatchNotWiredError && err.parked) return;
     useInboxStore.getState().discardForkStub(forkSessionId, parentId);
-    onError?.(err instanceof Error ? err.message : "Failed to fork");
+    onError?.(err instanceof Error ? err.message : "Failed to fork", err);
   });
   return { forkSessionId, conversationId: forkSessionId, ready };
 }

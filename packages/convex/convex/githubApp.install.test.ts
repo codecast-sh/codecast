@@ -17,14 +17,20 @@ import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "./testDb";
 import { newGithubAppInstallNonce } from "@codecast/shared/contracts";
 import { sha256Hex } from "./lib/hash";
-import { installCallbackHandler } from "./lib/githubInstallCallback";
+import { INSTALL_TRIES_PER_HOUR, installCallbackHandler } from "./lib/githubInstallCallback";
 import {
   createInstallIntent,
   consumeInstallIntent,
   storeInstallation,
   getInstallUrl,
-  linkedInstallationScope,
+  readInstallIntent,
+  readTicketIntent,
+  reserveInstallation,
+  installTicket,
+  finishTicketInstall,
 } from "./githubApp";
+import { bump } from "./ipRateLimit";
+import { confirmConnection } from "./oauthConnectors";
 
 const VICTIM = "u_victim";
 const ATTACKER = "u_attacker";
@@ -35,11 +41,13 @@ const OTHER_INSTALLATION_ID = 99;
 
 function tables() {
   return {
-    users: [{ _id: VICTIM }, { _id: ATTACKER }],
+    users: [{ _id: VICTIM, github_id: "11" }, { _id: ATTACKER, github_id: "22" }],
     teams: [{ _id: VICTIM_TEAM, name: "Victim Team" }],
     team_memberships: [{ _id: "tm_v", user_id: VICTIM, team_id: VICTIM_TEAM, role: "admin", joined_at: 1 }],
     github_app_install_intents: [] as any[],
+    github_app_install_arrivals: [] as any[],
     github_app_installations: [] as any[],
+    ip_rate_limits: [] as any[],
     github_installation_tokens: [] as any[],
   };
 }
@@ -48,7 +56,12 @@ const registry: Record<string, any> = {
   "githubApp:createInstallIntent": createInstallIntent,
   "githubApp:consumeInstallIntent": consumeInstallIntent,
   "githubApp:storeInstallation": storeInstallation,
-  "githubApp:linkedInstallationScope": linkedInstallationScope,
+  "githubApp:readInstallIntent": readInstallIntent,
+  "githubApp:readTicketIntent": readTicketIntent,
+  "githubApp:reserveInstallation": reserveInstallation,
+  "githubApp:installTicket": installTicket,
+  "githubApp:finishTicketInstall": finishTicketInstall,
+  "ipRateLimit:bump": bump,
 };
 
 /** The installation GitHub reports for INSTALLATION_ID — an account the caller
@@ -63,17 +76,23 @@ const INSTALLATION_DETAILS = {
   created_at: undefined as number | undefined,
 };
 
+/** How many of the next reads of an installation GitHub fails. */
+let gitHubDown = 0;
+
 function actionCtx(t: Record<string, any[]>) {
   const db = makeFakeDb(t);
   const scheduled: any[] = [];
   const run = async (ref: any, args: any) => {
     const name = getFunctionName(ref);
-    if (name === "githubApp:fetchInstallationDetails") return INSTALLATION_DETAILS;
+    if (name === "githubApp:fetchInstallationDetails") {
+      if (gitHubDown > 0) { gitHubDown--; throw new Error("502"); }
+      return { ...INSTALLATION_DETAILS, installation_id: args.installation_id };
+    }
     const fn = registry[name];
     if (!fn) throw new Error(`no test handler for ${name}`);
-    return (fn as any)._handler({ db }, args);
+    return (fn as any)._handler(name === "githubApp:finishTicketInstall" ? ctx : { db }, args);
   };
-  return {
+  const ctx = {
     db,
     runMutation: run,
     runQuery: run,
@@ -81,22 +100,31 @@ function actionCtx(t: Record<string, any[]>) {
     scheduler: { runAfter: async (_ms: number, ref: any, args: any) => { scheduled.push({ ref, args }); } },
     _scheduled: scheduled,
   } as any;
+  return ctx;
 }
 
+type Account = { login: string; id: number; type: "User" | "Organization" };
+const ORG: Account = { login: "victim-org", id: 7, type: "Organization" };
+
 /**
- * GitHub, answering only for the user token it issued: `controls` is the set of
- * installation ids that user may administer, which is exactly what
- * `GET /user/installations` discloses.
+ * GitHub, answering for the user token it issued. `me` is the GitHub account
+ * that finished the install. `sees` is what `GET /user/installations` lists,
+ * which is every installation that person can read one repository of. `role` is
+ * their own membership in the organization, or a status when GitHub refuses.
  */
-function stubGitHub(opts: { controls?: number[]; codeValid?: boolean } = {}) {
-  const controls = opts.controls ?? [];
+function stubGitHub(opts: { me?: number; sees?: number[]; account?: Account; role?: string | number; codeValid?: boolean } = {}) {
+  const { me = 11, sees = [INSTALLATION_ID], account = ORG, role = "admin" } = opts;
   globalThis.fetch = (async (input: any) => {
     const url = typeof input === "string" ? input : input.url;
     if (url.startsWith("https://github.com/login/oauth/access_token")) {
       return Response.json(opts.codeValid === false ? { error: "bad_verification_code" } : { access_token: "ghu_user" });
     }
+    if (url === "https://api.github.com/user") return Response.json({ id: me });
     if (url.startsWith("https://api.github.com/user/installations")) {
-      return Response.json({ installations: controls.map((id) => ({ id, account: { login: "victim-org" } })) });
+      return Response.json({ installations: sees.map((id) => ({ id, account })) });
+    }
+    if (url === `https://api.github.com/user/memberships/orgs/${account.login}`) {
+      return typeof role === "number" ? new Response("{}", { status: role }) : Response.json({ state: "active", role });
     }
     throw new Error(`unexpected fetch ${url}`);
   }) as any;
@@ -130,15 +158,17 @@ beforeEach(() => {
 });
 afterEach(() => {
   globalThis.fetch = realFetch;
-  process.env.GITHUB_APP_CLIENT_ID = savedEnv.id;
-  process.env.GITHUB_APP_CLIENT_SECRET = savedEnv.secret;
+  for (const [name, value] of [["GITHUB_APP_CLIENT_ID", savedEnv.id], ["GITHUB_APP_CLIENT_SECRET", savedEnv.secret]] as const) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
 });
 
 describe("install callback: the state names no principal", () => {
   test("a forged identity state binds nothing", async () => {
     const t = tables();
     const ctx = actionCtx(t);
-    stubGitHub({ controls: [INSTALLATION_ID] });
+    stubGitHub();
     // Exactly the state the old flow accepted: someone else's user and team.
     const forged = btoa(JSON.stringify({ user_id: VICTIM, scope: "team", team_id: VICTIM_TEAM }));
     const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: forged, code: "c" });
@@ -149,7 +179,7 @@ describe("install callback: the state names no principal", () => {
   test("a nonce nobody minted binds nothing", async () => {
     const t = tables();
     const ctx = actionCtx(t);
-    stubGitHub({ controls: [INSTALLATION_ID] });
+    stubGitHub();
     const res = await callback(ctx, {
       installation_id: String(INSTALLATION_ID), setup_action: "install", state: newGithubAppInstallNonce(), code: "c",
     });
@@ -160,7 +190,7 @@ describe("install callback: the state names no principal", () => {
   test("the intent decides the workspace, whatever the URL says", async () => {
     const t = tables();
     const ctx = actionCtx(t);
-    stubGitHub({ controls: [INSTALLATION_ID] });
+    stubGitHub();
     const nonce = await mintIntent(ctx);
     const res = await callback(ctx, {
       installation_id: String(INSTALLATION_ID), setup_action: "install", state: nonce, code: "c",
@@ -184,7 +214,7 @@ describe("install callback: the caller must control the installation", () => {
     const t = tables();
     const ctx = actionCtx(t);
     // The attacker's own intent — authentic — and someone else's installation.
-    stubGitHub({ controls: [OTHER_INSTALLATION_ID] });
+    stubGitHub({ me: 22, sees: [OTHER_INSTALLATION_ID] });
     const nonce = await mintIntent(ctx, { user_id: ATTACKER, scope: "personal", team_id: undefined });
     const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: nonce, code: "c" });
     expect(errorOf(res)).toBe("installer_does_not_control_installation");
@@ -193,20 +223,130 @@ describe("install callback: the caller must control the installation", () => {
     expect(t.github_app_install_intents[0].consumed_at).toBeUndefined();
   });
 
-  test("a callback with no user authorization code is refused", async () => {
+  test("a member who does not own the organization is refused", async () => {
     const t = tables();
     const ctx = actionCtx(t);
-    stubGitHub({ controls: [INSTALLATION_ID] });
+    stubGitHub({ role: "member" });
     const nonce = await mintIntent(ctx);
-    const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: nonce });
-    expect(errorOf(res)).toBe("install_not_authorized");
+    const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: nonce, code: "c" });
+    expect(errorOf(res)).toBe("installer_does_not_control_installation");
     expect(t.github_app_installations).toHaveLength(0);
+  });
+
+  test("an outside collaborator, whom the organization does not know, is refused", async () => {
+    const t = tables();
+    const ctx = actionCtx(t);
+    stubGitHub({ role: 404 });
+    const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: await mintIntent(ctx), code: "c" });
+    expect(errorOf(res)).toBe("installer_does_not_control_installation");
+    expect(t.github_app_installations).toHaveLength(0);
+  });
+
+  test.each([403, 401, 500])("when GitHub answers %d about who owns the organization, nothing is bound", async (role) => {
+    const t = tables();
+    const ctx = actionCtx(t);
+    stubGitHub({ role });
+    const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: await mintIntent(ctx), code: "c" });
+    expect(errorOf(res)).toBe("install_owner_unconfirmed");
+    expect(t.github_app_installations).toHaveLength(0);
+  });
+
+  test("an installation on another person's user account is refused, and on one's own is accepted", async () => {
+    const t = tables();
+    const ctx = actionCtx(t);
+    const go = async () => callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: await mintIntent(ctx), code: "c" });
+    stubGitHub({ account: { login: "someone", id: 99, type: "User" } });
+    expect(errorOf(await go())).toBe("installer_does_not_control_installation");
+    expect(t.github_app_installations).toHaveLength(0);
+    stubGitHub({ account: { login: "me", id: 11, type: "User" } });
+    expect(successOf(await go())).toBe("true");
+  });
+
+  test("the install is finished by the GitHub account linked to the person who started it", async () => {
+    const t = tables();
+    const ctx = actionCtx(t);
+    // An owner of the organization, on a link somebody else started.
+    stubGitHub({ me: 11 });
+    const nonce = await mintIntent(ctx, { user_id: ATTACKER, scope: "personal", team_id: undefined });
+    const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: nonce, code: "c" });
+    expect(errorOf(res)).toBe("github_wrong_account");
+    expect(t.github_app_installations).toHaveLength(0);
+  });
+
+  test("a person with no linked GitHub account cannot finish one", async () => {
+    const t = tables();
+    const ctx = actionCtx(t);
+    stubGitHub();
+    const nonce = await mintIntent(ctx);
+    delete (t.users[0] as any).github_id;           // unlinked meanwhile
+    const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: nonce, code: "c" });
+    expect(errorOf(res)).toBe("not_linked");
+    expect(t.github_app_installations).toHaveLength(0);
+  });
+
+  test("with no code yet, the person is sent to GitHub to say who they are, and the return binds", async () => {
+    const t = tables();
+    const ctx = actionCtx(t);
+    stubGitHub();
+    const nonce = await mintIntent(ctx);
+    const first = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: nonce });
+    const to = new URL(first.headers.get("Location")!);
+    expect(to.origin + to.pathname).toBe("https://github.com/login/oauth/authorize");
+    expect(to.searchParams.get("client_id")).toBe("Iv1.test");
+    expect(to.searchParams.get("state")).toBe(nonce);
+    expect(to.searchParams.get("redirect_uri")).toEndWith("/api/github-app/callback");
+    expect(to.href).not.toContain("client-secret");
+    expect(t.github_app_installations).toHaveLength(0);
+    expect(t.github_app_install_intents[0].consumed_at).toBeUndefined();
+    // GitHub's authorize page returns the code and the state, and no installation.
+    const second = await callback(ctx, { state: nonce, code: "c" });
+    expect(successOf(second)).toBe("true");
+    expect(t.github_app_installations[0]).toMatchObject({ team_id: VICTIM_TEAM, installation_id: INSTALLATION_ID });
+  });
+
+  test("declining on GitHub's authorize page binds nothing", async () => {
+    const t = tables();
+    const ctx = actionCtx(t);
+    stubGitHub();
+    const res = await callback(ctx, { state: await mintIntent(ctx), error: "access_denied" });
+    expect(errorOf(res)).toBe("access_denied");
+    expect(t.github_app_installations).toHaveLength(0);
+  });
+
+  describe("an install the phone app started comes back to the app", () => {
+    const go = async (over: Record<string, string>, change: (t: any) => void = () => {}) => {
+      const t = tables();
+      const ctx = actionCtx(t);
+      const state = await mintIntent(ctx, { return_to: "app" });
+      change(t);
+      const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state, code: "c", ...over });
+      return { to: res.headers.get("Location"), linked: t.github_app_installations.length };
+    };
+    const refusal = (error: string) => ({ to: `codecast://github-app?error=${error}`, linked: 0 });
+    beforeEach(() => stubGitHub());
+    afterEach(() => { gitHubDown = 0; });
+
+    test("when it worked", async () => expect(await go({})).toEqual({ to: "codecast://github-app?success=true", linked: 1 }));
+    test("on Cancel", async () => expect(await go({ error: "access_denied" })).toEqual(refusal("access_denied")));
+    test("from the wrong GitHub account", async () => {
+      stubGitHub({ me: 22 });
+      expect(await go({})).toEqual(refusal("github_wrong_account"));
+    });
+    test("when GitHub fails", async () => {
+      gitHubDown = 1;
+      expect(await go({})).toEqual(refusal("installation_failed"));
+    });
+    test("on a link that expired", async () =>
+      expect(await go({}, (t) => { t.github_app_install_intents[0].expires_at = 1; })).toEqual(refusal("intent_expired")));
+    test("after leaving the team", async () =>
+      expect(await go({}, (t) => { t.team_memberships.length = 0; })).toEqual(refusal("not_a_team_member")));
+    test("when an owner has to approve it", async () => expect(await go({ setup_action: "request" })).toEqual(refusal("install_requested")));
   });
 
   test("a code GitHub refuses to exchange is refused", async () => {
     const t = tables();
     const ctx = actionCtx(t);
-    stubGitHub({ controls: [INSTALLATION_ID], codeValid: false });
+    stubGitHub({ codeValid: false });
     const nonce = await mintIntent(ctx);
     const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: nonce, code: "stolen" });
     expect(errorOf(res)).toBe("install_not_authorized");
@@ -215,73 +355,177 @@ describe("install callback: the caller must control the installation", () => {
 
 });
 
-// With no client pair configured there is no user token to ask GitHub with, so
-// the single use intent is the only proof (a product decision, sd-234). The
-// installation_id in the callback URL is still the caller's to write, so the
-// intent may claim only an installation created after it was minted, or update
-// one already linked to the same owner.
-describe("with no client pair configured, the intent alone binds a fresh install", () => {
+// With no client pair configured there is no user token to ask GitHub with
+// (sd-234), and the installation_id in the callback URL is the caller's to
+// write. So the callback links nothing: the first arrival of a fresh
+// installation gets a one-time ticket, and the person who started the install
+// finishes it, signed in, with that ticket.
+describe("with no client pair configured, the person who started the install finishes it", () => {
   beforeEach(() => {
     delete process.env.GITHUB_APP_CLIENT_ID;
     delete process.env.GITHUB_APP_CLIENT_SECRET;
-    stubGitHub({ controls: [] });
-  });
-  afterEach(() => { INSTALLATION_DETAILS.created_at = undefined; });
-
-  test("an installation created after the intent binds to the intent's owner", async () => {
-    const t = tables();
-    const ctx = actionCtx(t);
-    const nonce = await mintIntent(ctx);
+    stubGitHub();
     INSTALLATION_DETAILS.created_at = Date.now() + 1_000;
-    const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: nonce });
-    expect(successOf(res)).toBe("true");
-    expect(t.github_app_installations[0]).toMatchObject({ team_id: VICTIM_TEAM, installed_by_user_id: VICTIM });
   });
+  afterEach(() => { INSTALLATION_DETAILS.created_at = undefined; gitHubDown = 0; });
 
-  test("an older unlinked installation is refused, and writes nothing", async () => {
+  const back = (ctx: any, state: string | undefined, over: Record<string, string> = {}) =>
+    callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", ...(state ? { state } : {}), ...over });
+  /** The ticket a callback put in the browser's address, or null. */
+  const ticketOf = (res: Response) => {
+    const to = new URL(res.headers.get("Location")!);
+    const params = to.protocol === "codecast:" ? to.searchParams : new URLSearchParams(to.hash.slice(1));
+    const [installation, confirm] = [params.get("installation"), params.get("confirm")];
+    return installation && confirm ? { installation, confirm } : null;
+  };
+  const finish = async (ctx: any, ticket: { installation: string; confirm: string } | null, userId = VICTIM) =>
+    (finishTicketInstall as any)._handler(ctx, {
+      user_id: userId, intent_id: ticket!.installation.replace("github-app:", ""), ticket_hash: await sha256Hex(ticket!.confirm),
+    });
+  const attackersIntent = (ctx: any) => mintIntent(ctx, { user_id: ATTACKER, scope: "personal", team_id: undefined });
+
+  test("the callback links nothing, and its person's finish links it to the intent's workspace", async () => {
     const t = tables();
     const ctx = actionCtx(t);
-    // The attacker's own intent, and an installation that predates it.
-    const nonce = await mintIntent(ctx, { user_id: ATTACKER, scope: "personal", team_id: undefined });
-    INSTALLATION_DETAILS.created_at = Date.now() - 24 * 3600_000;
-    const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: nonce });
-    expect(errorOf(res)).toBe("install_not_fresh");
+    const res = await back(ctx, await mintIntent(ctx));
+    const to = new URL(res.headers.get("Location")!);
+    expect(to.pathname + to.search).toBe("/settings/integrations/github-app?github=pending");
+    expect(new URLSearchParams(to.hash.slice(1)).get("provider")).toBe("github");
+    expect(t.github_app_installations).toHaveLength(0);
+    expect(ctx._scheduled).toHaveLength(0);
+    expect(JSON.stringify(t)).not.toContain(ticketOf(res)!.confirm);
+
+    expect(await finish(ctx, ticketOf(res))).toEqual({ ok: true });
+    expect(t.github_app_installations[0]).toMatchObject({ team_id: VICTIM_TEAM, installed_by_user_id: VICTIM, installation_id: INSTALLATION_ID });
+    expect(ctx._scheduled).toHaveLength(1);
+    // Spent: the same ticket finishes nothing twice.
+    expect(await finish(ctx, ticketOf(res))).toEqual({ ok: false, error: "no_such_installation" });
+  });
+
+  test("an install finished on a link somebody else sent is linked to nobody", async () => {
+    const t = tables();
+    const ctx = actionCtx(t);
+    const theirs = await attackersIntent(ctx);
+    // The organization's owner follows it, so the ticket is in the owner's browser.
+    const inOwnersBrowser = ticketOf(await back(ctx, theirs));
+    expect(await finish(ctx, inOwnersBrowser, VICTIM)).toEqual({ ok: false, error: "wrong_user" });
+    // The sender has the state and may learn the number. Neither gets a ticket.
+    expect(errorOf(await back(ctx, theirs))).toBe("intent_already_used");
+    expect(errorOf(await back(ctx, await attackersIntent(ctx)))).toBe("install_not_fresh");
+    expect(await finish(ctx, { ...inOwnersBrowser!, confirm: "guess" }, ATTACKER)).toEqual({ ok: false, error: "bad_token" });
     expect(t.github_app_installations).toHaveLength(0);
   });
 
-  test("an installation with no creation time is refused", async () => {
+  test("a number somebody else already came back with gets no ticket", async () => {
+    const t = tables();
+    const ctx = actionCtx(t);
+    const waiting = await attackersIntent(ctx);
+    const owners = ticketOf(await back(ctx, await mintIntent(ctx)));
+    expect(errorOf(await back(ctx, waiting))).toBe("install_not_fresh");
+    expect(await finish(ctx, owners)).toEqual({ ok: true });
+    expect(t.github_app_installations).toHaveLength(1);
+    expect(t.github_app_installations[0].team_id).toBe(VICTIM_TEAM);
+  });
+
+  for (const [name, state] of [["no state", () => undefined], ["a link that expired", (t: any) => { t.github_app_install_intents.at(-1).expires_at = 1; return "own"; }]] as const) {
+    test(`an install that came back with ${name} cannot be claimed by its number afterwards`, async () => {
+      const t = tables();
+      const ctx = actionCtx(t);
+      const waiting = await attackersIntent(ctx);
+      const own = await mintIntent(ctx);
+      expect(errorOf(await back(ctx, state(t) === "own" ? own : undefined))).toBe(name === "no state" ? "missing_intent" : "intent_expired");
+      expect(errorOf(await back(ctx, waiting))).toBe("install_not_fresh");
+      expect(t.github_app_installations).toHaveLength(0);
+    });
+  }
+
+  test("tries are counted per person, across links", async () => {
+    const t = tables();
+    const ctx = actionCtx(t);
+    for (let i = 0; i < INSTALL_TRIES_PER_HOUR; i++) {
+      gitHubDown = 1;             // no such number yet
+      expect(errorOf(await back(ctx, await attackersIntent(ctx), { installation_id: String(9000 + i) }))).toBe("installation_failed");
+    }
+    expect(errorOf(await back(ctx, await attackersIntent(ctx), { installation_id: "9999" }))).toBe("too_many_installs");
+    expect(ticketOf(await back(ctx, await mintIntent(ctx)))).not.toBeNull();
+  });
+
+  test("a GitHub failure costs a reload, not the install", async () => {
     const t = tables();
     const ctx = actionCtx(t);
     const nonce = await mintIntent(ctx);
-    const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: nonce });
-    expect(errorOf(res)).toBe("install_not_fresh");
+    gitHubDown = 1;
+    expect(errorOf(await back(ctx, nonce))).toBe("installation_failed");
+    const ticket = ticketOf(await back(ctx, nonce));
+    gitHubDown = 1;
+    expect(await finish(ctx, ticket)).toEqual({ ok: true });
+  });
+
+  test("a ticket ends after its time, and with the person's place in the team", async () => {
+    const t = tables();
+    const ctx = actionCtx(t);
+    const ticket = ticketOf(await back(ctx, await mintIntent(ctx)));
+    const membership = t.team_memberships.splice(0);
+    expect(await finish(ctx, ticket)).toEqual({ ok: false, error: "not_a_team_member" });
+    t.team_memberships.push(...membership);
+    t.github_app_install_intents[0].ticket_expires_at = Date.now() - 1;
+    expect(await finish(ctx, ticket)).toEqual({ ok: false, error: "expired" });
     expect(t.github_app_installations).toHaveLength(0);
   });
 
-  test("an update to an installation already linked to the same owner goes through", async () => {
+  test("an install the phone app started comes back to the app, refusals too", async () => {
     const t = tables();
     const ctx = actionCtx(t);
-    const first = await mintIntent(ctx);
-    INSTALLATION_DETAILS.created_at = Date.now() + 1_000;
-    expect(successOf(await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: first }))).toBe("true");
-    const second = await mintIntent(ctx);
-    INSTALLATION_DETAILS.created_at = Date.now() - 24 * 3600_000;
-    const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "update", state: second });
-    expect(successOf(res)).toBe("true");
+    const nonce = await mintIntent(ctx, { return_to: "app" });
+    const res = await back(ctx, nonce);
+    expect(res.headers.get("Location")).toStartWith("codecast://github-app?installation=");
+    expect(await finish(ctx, ticketOf(res))).toEqual({ ok: true });
+    expect((await back(ctx, nonce)).headers.get("Location")).toBe("codecast://github-app?error=intent_already_used");
+  });
+
+  test("the connectors' confirm call takes the ticket, and only from someone signed in", async () => {
+    const t = tables();
+    const ctx = { ...actionCtx(t), auth: { getUserIdentity: async () => null as any } };
+    const ticket = ticketOf(await back(ctx, await mintIntent(ctx)))!;
+    const args = { installation_id: ticket.installation, confirm_token: ticket.confirm };
+    expect(await (confirmConnection as any)._handler(ctx, args)).toEqual({ ok: false, error: "not signed in" });
+    ctx.auth.getUserIdentity = async () => ({ subject: `${VICTIM}|session` });
+    expect(await (confirmConnection as any)._handler(ctx, args)).toEqual({ ok: true });
     expect(t.github_app_installations).toHaveLength(1);
   });
 
-  test("an old installation linked to someone else is still refused", async () => {
+  test.each([["older than the intent", -24 * 3600_000], ["with no creation time", null]])("an unlinked installation %s is refused", async (_name, age) => {
     const t = tables();
     const ctx = actionCtx(t);
-    const victim = await mintIntent(ctx);
-    INSTALLATION_DETAILS.created_at = Date.now() + 1_000;
-    expect(successOf(await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: victim }))).toBe("true");
-    const attacker = await mintIntent(ctx, { user_id: ATTACKER, scope: "personal", team_id: undefined });
+    INSTALLATION_DETAILS.created_at = age === null ? undefined : Date.now() + age;
+    expect(errorOf(await back(ctx, await attackersIntent(ctx)))).toBe("install_not_fresh");
+    expect(t.github_app_install_arrivals).toHaveLength(0);
+  });
+
+  test("an old installation is updated by its own workspace and refused to any other", async () => {
+    const t = tables();
+    const ctx = actionCtx(t);
+    await finish(ctx, ticketOf(await back(ctx, await mintIntent(ctx))));
     INSTALLATION_DETAILS.created_at = Date.now() - 24 * 3600_000;
-    const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "update", state: attacker });
-    expect(errorOf(res)).toBe("install_not_fresh");
+    const update = { setup_action: "update" };
+    expect(errorOf(await back(ctx, await attackersIntent(ctx), update))).toBe("install_not_fresh");
+    expect(await finish(ctx, ticketOf(await back(ctx, await mintIntent(ctx), update)))).toEqual({ ok: true });
+    expect(t.github_app_installations).toHaveLength(1);
     expect(t.github_app_installations[0]).toMatchObject({ team_id: VICTIM_TEAM });
+  });
+
+  test("a person with no linked GitHub account can still install", async () => {
+    const t = tables();
+    delete (t.users[0] as any).github_id;
+    const ctx = actionCtx(t);
+    expect(await finish(ctx, ticketOf(await back(ctx, await mintIntent(ctx))))).toEqual({ ok: true });
+  });
+
+  test("arrivals past their hour are swept as new ones come", async () => {
+    const t = tables();
+    t.github_app_install_arrivals.push({ _id: "a_old", installation_id: 1, arrived_at: Date.now() - 2 * 3600_000 });
+    await back(actionCtx(t), undefined);
+    expect(t.github_app_install_arrivals.map((a) => a.installation_id)).toEqual([INSTALLATION_ID]);
   });
 });
 
@@ -289,7 +533,7 @@ describe("install intents are single use, fresh, and still authorised", () => {
   test("a replayed nonce binds once", async () => {
     const t = tables();
     const ctx = actionCtx(t);
-    stubGitHub({ controls: [INSTALLATION_ID] });
+    stubGitHub();
     const nonce = await mintIntent(ctx);
     const first = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: nonce, code: "c" });
     expect(successOf(first)).toBe("true");
@@ -301,7 +545,7 @@ describe("install intents are single use, fresh, and still authorised", () => {
   test("two callbacks racing one nonce bind once", async () => {
     const t = tables();
     const ctx = actionCtx(t);
-    stubGitHub({ controls: [INSTALLATION_ID] });
+    stubGitHub();
     const nonce = await mintIntent(ctx);
     const params = { installation_id: String(INSTALLATION_ID), setup_action: "install", state: nonce, code: "c" };
     const [a, b] = await Promise.all([callback(ctx, params), callback(ctx, params)]);
@@ -313,7 +557,7 @@ describe("install intents are single use, fresh, and still authorised", () => {
   test("an expired intent binds nothing and is dropped", async () => {
     const t = tables();
     const ctx = actionCtx(t);
-    stubGitHub({ controls: [INSTALLATION_ID] });
+    stubGitHub();
     const nonce = await mintIntent(ctx);
     t.github_app_install_intents[0].expires_at = Date.now() - 1;
     const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: nonce, code: "c" });
@@ -325,7 +569,7 @@ describe("install intents are single use, fresh, and still authorised", () => {
   test("membership is revalidated when the intent is spent, not only when it is minted", async () => {
     const t = tables();
     const ctx = actionCtx(t);
-    stubGitHub({ controls: [INSTALLATION_ID] });
+    stubGitHub();
     const nonce = await mintIntent(ctx);
     t.team_memberships.length = 0;          // removed from the team meanwhile
     const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: nonce, code: "c" });
@@ -356,7 +600,7 @@ describe("a personal install stays the installer's own", () => {
   test("it binds to the person who started it", async () => {
     const t = tables();
     const ctx = actionCtx(t);
-    stubGitHub({ controls: [INSTALLATION_ID] });
+    stubGitHub({ me: 22 });
     const nonce = await mintIntent(ctx, { user_id: ATTACKER, scope: "personal", team_id: undefined });
     const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: nonce, code: "c" });
     expect(successOf(res)).toBe("true");
@@ -367,9 +611,10 @@ describe("a personal install stays the installer's own", () => {
   test("it cannot re-point an installation another workspace already holds", async () => {
     const t = tables();
     const ctx = actionCtx(t);
-    stubGitHub({ controls: [INSTALLATION_ID] });
+    stubGitHub();
     const theirs = await mintIntent(ctx);
     await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: theirs, code: "c" });
+    stubGitHub({ me: 22 });
     const mine = await mintIntent(ctx, { user_id: ATTACKER, scope: "personal", team_id: undefined });
     const res = await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: mine, code: "c" });
     expect(errorOf(res)).toBe("installation_failed");
@@ -380,7 +625,7 @@ describe("a personal install stays the installer's own", () => {
   test("a reinstall by the same workspace refreshes the one row", async () => {
     const t = tables();
     const ctx = actionCtx(t);
-    stubGitHub({ controls: [INSTALLATION_ID] });
+    stubGitHub();
     const first = await mintIntent(ctx);
     await callback(ctx, { installation_id: String(INSTALLATION_ID), setup_action: "install", state: first, code: "c" });
     const again = await mintIntent(ctx);
@@ -410,6 +655,14 @@ describe("getInstallUrl", () => {
     expect(t.github_app_install_intents).toHaveLength(1);
     expect(t.github_app_install_intents[0]).toMatchObject({ user_id: VICTIM, team_id: VICTIM_TEAM, scope: "team" });
     expect(t.github_app_install_intents[0].nonce_hash).toBe(await sha256Hex(state));
+  });
+
+  test("a caller who has not linked GitHub is told so before going there", async () => {
+    const t = tables();
+    delete (t.users[0] as any).github_id;
+    const res = await (getInstallUrl as any)._handler(urlCtx(t, { user_id: VICTIM, team_id: VICTIM_TEAM }), { scope: "team" });
+    expect(res).toEqual({ ok: false, error: "not_linked" });
+    expect(t.github_app_install_intents).toHaveLength(0);
   });
 
   test("an anonymous caller gets no URL and mints no intent", async () => {

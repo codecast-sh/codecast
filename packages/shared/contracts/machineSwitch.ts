@@ -12,6 +12,7 @@ export const MACHINE_SWITCH_NOTICE_PREFIX = "[codecast] Now running on";
 /** First line of the destination daemon's reorientation notice (sessionMoveNotice.ts). */
 export const MACHINE_MOVE_NOTICE_PREFIX = "[codecast] This session just moved";
 
+const WHY_PREFIX = "Why: ";
 const SHORT_LINE_RE =
   /^\[codecast\] Now running on (.+?)(?: \(was (.+?)\))?\.\s*$/;
 const LONG_MACHINE_RE =
@@ -22,6 +23,8 @@ export type MachineSwitchNotice = {
   toLabel: string;
   /** Caption after "was", when the previous machine is known. */
   fromLabel?: string;
+  /** Why it moved, when the notice says. */
+  why?: string;
   /** False only for a same-machine directory move. */
   machineChanged: boolean;
 };
@@ -30,13 +33,16 @@ export type MachineSwitchNotice = {
 export function formatMachineSwitchNotice(opts: {
   toLabel: string;
   fromLabel?: string | null;
+  /** Why it moved, as a phrase: "cloud-1 stopped taking input with work waiting". */
+  why?: string | null;
 }): string {
   const toLabel = opts.toLabel.trim();
   const fromLabel = opts.fromLabel?.trim();
   const head = fromLabel && fromLabel !== toLabel
     ? `${MACHINE_SWITCH_NOTICE_PREFIX} ${toLabel} (was ${fromLabel}).`
     : `${MACHINE_SWITCH_NOTICE_PREFIX} ${toLabel}.`;
-  return `${head}\n\nThis session continues here. History above is the same thread.`;
+  const why = opts.why?.replace(/\s+/g, " ").trim();
+  return `${head}\n\n${why ? `${WHY_PREFIX}${why}\n\n` : ""}This session continues here. History above is the same thread.`;
 }
 
 export function isMachineSwitchNotice(content: string | null | undefined): boolean {
@@ -52,9 +58,11 @@ export function parseMachineSwitchNotice(
   const first = (content ?? "").trim().split("\n", 1)[0] ?? "";
   const short = first.match(SHORT_LINE_RE);
   if (short) {
+    const why = (content ?? "").split("\n").find((l) => l.startsWith(WHY_PREFIX))?.slice(WHY_PREFIX.length).trim();
     return {
       toLabel: short[1].trim(),
       ...(short[2]?.trim() ? { fromLabel: short[2].trim() } : {}),
+      ...(why ? { why } : {}),
       machineChanged: true,
     };
   }

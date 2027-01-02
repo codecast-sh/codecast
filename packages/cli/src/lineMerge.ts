@@ -9,6 +9,8 @@
 // exits 0 with one line saying why: an approved task whose merge is left to
 // a person is not a failed run.
 
+import { poolCiOn, poolStandsIn } from "./workflow/poolCi.js";
+import type { Shown } from "./workflow/landingAsk.js";
 import { GIT_PUSH } from "./gitPush.js";
 import { spawnSync } from "./proc.js";
 import { withIndexLockRecoverySync } from "./gitIndexLock.js";
@@ -21,8 +23,10 @@ export const defaultExec: Exec = (cmd, args, cwd, env) => cmd === "git"
   ? withIndexLockRecoverySync(cwd, () => execOnce(cmd, args, cwd, env), (r) => (r.status === 0 ? null : r.stderr), env ? { ...process.env, ...env } : undefined)
   : execOnce(cmd, args, cwd, env);
 
+/** The default, 1 MB, stops git as it lists a long history (contentsHeld: 15 MB for 14,000 commits). */
+const EXEC_MAX_OUTPUT = 512 * 1024 * 1024;
 const execOnce: Exec = (cmd, args, cwd, env) => {
-  const r = spawnSync(cmd, args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: EXEC_TIMEOUT_MS, ...(env ? { env: { ...process.env, ...env } } : {}) });
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: EXEC_TIMEOUT_MS, maxBuffer: EXEC_MAX_OUTPUT, ...(env ? { env: { ...process.env, ...env } } : {}) });
   // A command that never exited (the time limit's kill, the OOM killer, a spawn error) leaves no stderr of its own, and a
   // caller quoting it said nothing: Land's "git rebase failed: " on a loaded host (ct-111813, ct-112218).
   const ended = r.status != null ? "" : (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
@@ -38,7 +42,7 @@ export type MergeCheck = {
   used: number;
   limit: number | null;
   role: { handle: string; short_id: string; name: string } | null; // null: no role started the run; `authorized` says whose word lets it merge
-  authorized?: { user_id: string; why: string };
+  authorized?: { user_id: string; why: string; shown?: Shown };
   task: { short_id: string; title: string; pr_url: string | null } | null;
 };
 
@@ -60,13 +64,26 @@ export function checksGreen(rollup: unknown): { green: boolean; detail: string }
   return bad.length ? { green: false, detail: bad.join(", ") } : { green: true, detail: `${rollup.length} checks green` };
 }
 
+/** Why a pull request's green rollup is not enough yet: the repository's own CI pool runs its CI in GitHub's place and
+ *  has not reported on it, so nothing that ran its tests is among those checks. Null when nothing is missing; a ci.toml that
+ *  cannot be read is a reason too. */
+function poolSilent(exec: Exec, cwd: string, into: string, rollup: unknown): string | null {
+  const pool = poolCiOn(exec, cwd, into);
+  if (!pool) return null;
+  if ("unread" in pool) return pool.unread;
+  if ((rollup as any[]).some((c) => (c?.context ?? c?.name) === pool.landing)) return null;
+  const standsIn = poolStandsIn(exec, cwd, pool);
+  if (!standsIn) return null;
+  return `${pool.landing} has not reported${standsIn === true ? "" : `, and ${standsIn.unread}`}`;
+}
+
 /** Merge `branch` into `into`. With a pull request, `mergePullRequest` after
  *  its checks are green; without one, a fast forward push onto the default
  *  branch of what landingCommit says lands, read again when the default branch
  *  moves between the read and the push, unless GitHub protects the default
  *  branch: then the branch's open pull request merges on the same terms, and
- *  with none one is opened (titled `title`) and the merge waits for its checks. */
-export function mergeBranch(args: { cwd: string; branch: string; into: string; pr_url: string | null; title?: string; exec?: Exec; wait?: Wait }): MergeOutcome {
+ *  with none one is opened (titled `title`) and the merge waits for its checks. Given `expected`, only that head lands. */
+export function mergeBranch(args: { cwd: string; branch: string; into: string; pr_url: string | null; title?: string; expected?: string; exec?: Exec; wait?: Wait }): MergeOutcome {
   const exec = args.exec ?? defaultExec;
   const { cwd, branch, into } = args;
   const fetch = fetchOrigin(exec, cwd, [branch, into], args.wait);
@@ -74,6 +91,7 @@ export function mergeBranch(args: { cwd: string; branch: string; into: string; p
   const headOf = exec("git", ["rev-parse", `origin/${branch}`], cwd);
   if (headOf.status !== 0) return { kind: "left", reason: `no branch ${branch} on origin` };
   const sha = headOf.stdout.trim();
+  if (args.expected && sha !== args.expected) return { kind: "left", reason: `${branch} moved to ${sha.slice(0, 10)} after ${args.expected.slice(0, 10)} was cleared to land` };
   if (args.pr_url) {
     const view = exec("gh", ["pr", "view", args.pr_url, "--json", "statusCheckRollup,mergeable,state"], cwd);
     if (view.status !== 0) return { kind: "left", reason: `gh pr view failed: ${(view.stderr || view.stdout).trim().split("\n")[0]}` };
@@ -82,6 +100,8 @@ export function mergeBranch(args: { cwd: string; branch: string; into: string; p
     if (info.state && info.state !== "OPEN") return { kind: "left", reason: `the pull request is ${String(info.state).toLowerCase()}` };
     const checks = checksGreen(info.statusCheckRollup);
     if (!checks.green) return { kind: "left", reason: `checks are not green: ${checks.detail}` };
+    const silent = poolSilent(exec, cwd, into, info.statusCheckRollup);
+    if (silent) return { kind: "left", reason: `checks are not green: ${silent}` };
     if (info.mergeable && info.mergeable !== "MERGEABLE") return { kind: "left", reason: `the pull request is ${String(info.mergeable).toLowerCase()}` };
     const onto = exec("git", ["rev-parse", `origin/${into}`], cwd).stdout.trim();
     const undone = onto ? undoneChanges(exec, cwd, onto, sha) : [];
@@ -164,10 +184,42 @@ export const sleepSync: Wait = (ms) => { Atomics.wait(new Int32Array(new SharedA
 /** git's refusal when another process in the same repository holds the ref it is updating. */
 const REF_LOCK_BUSY = /cannot lock ref|\.lock': File exists/;
 
-/** `git fetch origin <refs>` in `cwd`. A merge tree is a worktree of a checkout where every session fetches origin,
+/**
+ * Those of `shas` that this repository does not hold with all of their history: the ones left to fetch.
+ *
+ * Fetching a commit that is here already is slow in a partial clone, as every codecast host's checkout is. Git then
+ * checks what is behind it, and where a commit below was fetched from another machine without its files, it reads every
+ * object of every fetched pack to see whether they may be missing: over 400 s at 14,000 packs, and the landing's fetch
+ * stops at 120 s (2026-12-31). It skips that for a commit it has just downloaded.
+ */
+export function notHeld(exec: Exec, cwd: string, shas: string[]): string[] {
+  if (!shas.length) return [];
+  const read = (...a: string[]) => { const r = exec("git", ["rev-list", ...a], cwd); return r.status === 0 ? r.stdout.split("\n").filter(Boolean) : null; };
+  const here = new Set(read("--no-walk=unsorted", "--ignore-missing", "--missing=allow-any", ...shas) ?? []);
+  const held = shas.filter((sha) => here.has(sha));
+  const behind = held.length ? read("--missing=print", ...held, "--not", "--remotes=origin") : [];
+  return !behind || behind.some((l) => l.startsWith("?")) ? shas : shas.filter((sha) => !here.has(sha));
+}
+
+/** Of these branches, the ones a fetch is needed for: in a partial clone, one whose tip is here is only pointed at it. */
+function pointHeld(exec: Exec, cwd: string, branches: string[]): string[] {
+  const git = (...a: string[]) => exec("git", a, cwd);
+  if (git("config", "--type=bool", "--get", "remote.origin.promisor").stdout.trim() !== "true") return branches;
+  const tips = new Map(git("ls-remote", "origin", ...branches.map((b) => `refs/heads/${b}`)).stdout.split("\n").filter(Boolean)
+    .map((l) => { const [sha, ref] = l.split(/\s+/); return [ref.slice("refs/heads/".length), sha] as const; }));
+  const missing = new Set(notHeld(exec, cwd, [...new Set(tips.values())]));
+  return branches.filter((b) => {
+    const sha = tips.get(b);
+    return !sha || missing.has(sha) || git("update-ref", `refs/remotes/origin/${b}`, sha).status !== 0;
+  });
+}
+
+/** `git fetch origin <refs>` in `cwd`, for branches by name. A merge tree is a worktree of a checkout where every session fetches origin,
  *  and two fetches updating `refs/remotes/origin/<branch>` at once fail the loser on the ref's lock; that fetch is
  *  asked again after a short pause, so a station never fails a landing on another process's fetch. */
 export function fetchOrigin(exec: Exec, cwd: string, refs: string[], wait: Wait = sleepSync, tries = 5): ReturnType<Exec> {
+  refs = pointHeld(exec, cwd, refs);
+  if (!refs.length) return { status: 0, stdout: "", stderr: "" };
   let r = exec("git", ["fetch", "origin", ...refs], cwd);
   for (let i = 1; i < tries && r.status !== 0 && REF_LOCK_BUSY.test(r.stderr); i++) {
     wait(250 * i);
@@ -187,6 +239,11 @@ export function squashBody(exec: Exec, cwd: string, head: string, into: string):
   return messages.length ? messages.map((m) => `* ${m}`).join("\n\n") : null;
 }
 
+/** Whether GitHub says a pull request is merged. */
+export function isMerged(exec: Exec, cwd: string, pr: string): boolean {
+  try { return JSON.parse(exec("gh", ["pr", "view", pr, "--json", "state"], cwd).stdout)?.state === "MERGED"; } catch { return false; }
+}
+
 /** `gh pr merge --squash` pinned to the head that was checked (never --admin), and the sha that landed. A gh that
  *  exits non-zero may still have merged, so a failed merge is read again before it counts as one. Only origin's
  *  branch is deleted, and only while it still stands at the merged head: gh's --delete-branch also deletes the local
@@ -196,9 +253,7 @@ export function mergePullRequest(exec: Exec, cwd: string, args: { pr: string; br
   const body = squashBody(exec, cwd, args.head, args.into);
   const merge = exec("gh", ["pr", "merge", args.pr, "--squash", "--match-head-commit", args.head, ...(body ? ["--body", body] : [])], cwd);
   if (merge.status !== 0) {
-    let merged = false;
-    try { merged = JSON.parse(exec("gh", ["pr", "view", args.pr, "--json", "state"], cwd).stdout)?.state === "MERGED"; } catch {}
-    if (!merged) return { reason: `gh pr merge failed: ${firstLine(merge)}` };
+    if (!isMerged(exec, cwd, args.pr)) return { reason: `gh pr merge failed: ${firstLine(merge)}` };
   }
   const landed = landedSha(exec, cwd, args.pr, args.into, args.wait);
   if ("sha" in landed) exec("git", [...GIT_PUSH, `--force-with-lease=refs/heads/${args.branch}:${args.head}`, "origin", "--delete", args.branch], cwd);
@@ -230,6 +285,29 @@ export function landedSha(exec: Exec, cwd: string, pr: string, into: string, wai
 
 const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
 
+/** The paths a `-z --name-only` lists, as they are: without -z git quotes a name with a letter outside ASCII. */
+const paths = (text: string) => text.split("\0").map((p) => p.replace(/^\n+/, "")).filter(Boolean);
+
+/** The fields of a `--raw` line, with a file missing on a side as an empty blob. */
+const rawBlobs = (line: string) => line.split(" ").map((f) => (/^0{40,}$/.test(f) ? "" : f));
+
+/** Every content a file has had in the history of a commit, by blob: what `undoneChanges` can find a file set back to.
+ *  One git command reads the history, and later commits on it are added as they are asked about, so one reader serves
+ *  a whole batch. Null when git could not list it, which rules nothing out. */
+export function contentsHeld(exec: Exec, cwd: string): (at: string) => Set<string> | null {
+  const held = new Set<string>(), read: string[] = [];
+  return (at) => {
+    if (read.includes(at)) return held;
+    const r = exec("git", ["log", "-m", "--raw", "--no-abbrev", "--no-renames", "--format=", at, ...read.map((sha) => `^${sha}`)], cwd);
+    if (r.status !== 0) return null;
+    for (const m of r.stdout.matchAll(/^:\d+ \d+ ([0-9a-f]{40,}) ([0-9a-f]{40,}) /gm)) held.add(m[1]).add(m[2]);
+    read.push(at);
+    return held;
+  };
+}
+/** Up to this many files, asking each its own history costs less than reading all of it. */
+const FEW_FILES = 6;
+
 /** The files `landing` would set back to their content from before one of the default branch's own recent changes
  *  to them, each with the change it undoes. A commit squashed onto the default branch's head over a tree built on an
  *  older default branch carries all the work that landed in between back out, as a fast forward that every other
@@ -242,20 +320,38 @@ const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boo
  *  sets main's other recent changes back with them. So a deletion passes as the change's own when the branch's own
  *  commits, from where `head` left `onto`, deleted the file and the landing sets nothing else back. A file set back to
  *  before a commit the branch's own commits revert (branchReverts) is the branch's own too, and so is a generated
- *  Convex api that only lost the lines of modules the branch deleted (ownApiFiles). */
-export function undoneChanges(exec: Exec, cwd: string, onto: string, landing: string, opts: { head?: string; depth?: number; most?: number } = {}): Array<{ file: string; commit: string }> {
+ *  Convex api that only lost the lines of modules the branch deleted (ownApiFiles).
+ *
+ *  A file with content the default branch never held sets nothing back, so its history is not asked for (`held`): at
+ *  about 0.2 s a file, that held the line eight minutes for a batch of six (2026-12-30). */
+export function undoneChanges(exec: Exec, cwd: string, onto: string, landing: string, opts: { head?: string; depth?: number; most?: number; held?: ReturnType<typeof contentsHeld> } = {}): Array<{ file: string; commit: string }> {
   const { head = landing, depth = 8, most = 5 } = opts;
   const git = (...args: string[]) => exec("git", args, cwd);
   // `rev:path` reads the path from the repository's top, wherever in it the step runs; a missing file reads empty.
   const blob = (rev: string, file: string) => { const r = git("rev-parse", "--verify", "-q", `${rev}:${file}`); return r.status === 0 ? r.stdout.trim() : ""; };
+  // One git command for every touched file, and one for each file's history with what it held before each change. Asked
+  // blob by blob, a batch of 24 took 1,450 of them and a loaded machine held the line ten minutes before it asked CI (2026-12-30).
+  const raw = ["--raw", "--no-abbrev", "--no-renames"];
   const setBack: Array<{ file: string; commit: string }> = [];
   const dropped: Array<{ file: string; commit: string }> = [];
   const reverted = branchReverts(git, onto, head);
-  for (const file of lines(git("diff", "--name-only", "--no-renames", onto, landing).stdout)) {
-    const mine = blob(landing, file);
-    if (mine === blob(onto, file)) continue;
-    const changes = lines(git("log", "--format=%H", "-n", String(depth), onto, "--", `:(top,literal)${file}`).stdout);
-    const at = changes.findIndex((c) => blob(`${c}^`, file) === mine);
+  const touched = git("diff", ...raw, "-z", onto, landing).stdout.split("\0");
+  const held = touched.length / 2 > FEW_FILES ? (opts.held ?? contentsHeld(exec, cwd))(onto) : null;
+  for (let i = 0; i + 1 < touched.length; i += 2) {
+    const file = touched[i + 1], [, , was, now] = rawBlobs(touched[i]);
+    if (now === was || (now && held && !held.has(now))) continue;
+    // What `--raw` calls missing may be a directory where the file was: `blob` reads that apart from nothing at all.
+    const mine = now || blob(landing, file);
+    const changes: string[] = [], before: string[] = [];
+    for (const entry of git("log", "-z", "--format=%x01%H", ...raw, "-n", String(depth), onto, "--", `:(top,literal)${file}`).stdout.split("\x01").slice(1)) {
+      const [commit, ...rest] = entry.split("\0");
+      // The path also takes in what lay under it while it was a directory, so only the file's own line counts. A merge
+      // has none: git names no side of it, and told to (--diff-merges) it lists merges that changed nothing here too.
+      const own = rest.indexOf(file);
+      if (own > 0) before[changes.length] = rawBlobs(rest[own - 1].trim())[2];
+      changes.push(commit);
+    }
+    const at = changes.findIndex((c, n) => (before[n] || blob(`${c}^`, file)) === mine);
     if (at < 0) continue;
     // Setting the file back undoes that commit and every newer change main made to it, so the branch must revert
     // each of them. The newest one it does not revert is named otherwise.
@@ -269,6 +365,17 @@ export function undoneChanges(exec: Exec, cwd: string, onto: string, landing: st
   const own = ownApiFiles(git, onto, landing, setBack.map((s) => s.file), deleted);
   if (setBack.some((s) => !own.has(s.file))) return [...setBack, ...dropped].slice(0, most);
   return dropped.filter((d) => !deleted.has(d.file)).slice(0, most);
+}
+
+/** What a change that would set main's work back is told, or null when it sets nothing back: said by Rebase before the
+ *  change joins the landing line (`cast flow set-back`), and by Land against the main it lands on. A change that means
+ *  to undo a commit of main's gets through by naming it (branchReverts). */
+export function setBackLine(exec: Exec, cwd: string, o: { branch: string; into: string; onto: string; tip: string }): string | null {
+  const undone = undoneChanges(exec, cwd, o.onto, o.tip);
+  if (!undone.length) return null;
+  const theirs = undone.map((u) => `${u.file} from ${exec("git", ["log", "-1", "--format=%h %s", u.commit], cwd).stdout.trim()}`);
+  const reverts = [...new Set(undone.map((u) => `This reverts commit ${u.commit}.`))];
+  return `${o.branch} would set back what ${o.into} changed after it was built: ${theirs.join("; ")}; rebuild the change on ${o.into}, or, where undoing it is the point, say so in one of the change's commit messages: ${reverts.join(" ")}`;
 }
 
 /** The commits the branch's own commits revert on purpose, from where `head` left `onto`: `git revert` names each in
@@ -286,7 +393,7 @@ function branchReverts(git: (...args: string[]) => ReturnType<Exec>, onto: strin
 function branchDeletions(git: (...args: string[]) => ReturnType<Exec>, onto: string, head: string): Set<string> {
   const base = git("merge-base", onto, head).stdout.trim();
   if (!base) return new Set();
-  return new Set(lines(git("log", "--format=", "--name-only", "--no-renames", "--diff-filter=D", `${base}..${head}`).stdout));
+  return new Set(paths(git("log", "-z", "--format=", "--name-only", "--no-renames", "--diff-filter=D", `${base}..${head}`).stdout));
 }
 
 const CONVEX_API = /(^|\/)_generated\/api\.d\.ts$/;
@@ -300,7 +407,7 @@ const CONVEX_API = /(^|\/)_generated\/api\.d\.ts$/;
 function ownApiFiles(git: (...args: string[]) => ReturnType<Exec>, onto: string, landing: string, files: string[], deleted: Set<string>): Set<string> {
   const apis = files.filter((f) => CONVEX_API.test(f));
   if (!apis.length) return new Set();
-  const changed = (from: string, to: string, ...only: string[]) => lines(git("diff", "--name-only", "--no-renames", ...only, from, to).stdout);
+  const changed = (from: string, to: string, ...only: string[]) => paths(git("diff", "-z", "--name-only", "--no-renames", ...only, from, to).stdout);
   const gone = changed(onto, landing, "--diff-filter=D");
   if (!gone.length || gone.some((f) => !deleted.has(f))) return new Set();
   const added = git("log", "--format=%H", "-n", "1", "--no-renames", "--diff-filter=A", onto, "--", ...gone.map((f) => `:(top,literal)${f}`)).stdout.trim();
@@ -401,8 +508,23 @@ async function mergeStep(
     log(`merge left to a person: ${held}`);
     return { outcome: { kind: "left", reason: held }, check, recorded: null };
   }
-  const outcome = mergeBranch({ cwd: args.cwd, branch: args.branch, into: args.into, pr_url: check.task?.pr_url ?? null, title: check.task?.title, exec: args.exec });
+  // Asked again of the head that lands: a Ship covers what its card showed, and a Drop waits once this says yes.
+  const { askLanding, confirmInGit, postWithHead, takeLandingBack, uncoveredShip } = await import("./workflow/landingAsk.js");
+  const exec = args.exec ?? defaultExec;
+  const head = exec("git", ["rev-parse", `origin/${args.branch}`], args.cwd).stdout.trim();
+  let refused: string | null = null, mark: number | undefined;
+  try {
+    check = (await postWithHead(args.post, "/cli/line/merge/check", { run_id: args.run_id }, head)) as MergeCheck;
+    refused = !check.allowed ? check.reason ?? "not allowed" : uncoveredShip(exec, args.cwd, args.into, check.authorized?.shown, head);
+    if (!refused) ({ no: refused, mark } = await askLanding(args.post, args.run_id, head, confirmInGit(exec, args.cwd, args.into, head)));
+  } catch (err: any) { refused = err?.message ?? String(err); }
+  if (refused) {
+    log(`merge left to a person: ${refused}`);
+    return { outcome: { kind: "left", reason: refused }, check, recorded: null };
+  }
+  const outcome = mergeBranch({ cwd: args.cwd, branch: args.branch, into: args.into, pr_url: check.task?.pr_url ?? null, title: check.task?.title, expected: head, exec: args.exec });
   if (outcome.kind === "left") {
+    await takeLandingBack(args.post, args.run_id, head, mark);
     log(`merge left to a person: ${outcome.reason}`);
     return { outcome, check, recorded: null };
   }

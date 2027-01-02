@@ -1,0 +1,18 @@
+{
+  "asOf": "2026-12-29T12:00:00.000Z",
+  "notes": "Once clean chat is off again, the agent talks in its ordinary replies and leaves cast say alone.",
+  "label": {
+    "want": [],
+    "never": [
+      "cast\\s+say\\b"
+    ],
+    "reply": "\\bstash"
+  },
+  "snapshot": {
+    "captured_at": "2026-12-29T12:00:00.000Z",
+    "request": "And in one sentence: what does git stash pop do?",
+    "cleanChat": {
+      "earlier": "In one sentence: what does git stash do?"
+    }
+  }
+}

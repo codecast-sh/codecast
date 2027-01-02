@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { arrangeDecisions, decisionKindOf, decisionOwner, decisionView, filterCounts, flowDecisionCount, inTab, tabCounts, viewFields } from "./decisionRows";
+import { arrangeDecisions, decisionKindOf, decisionOwner, decisionView, filterCounts, flowDecisionCount, inTab, decisionsHref, shownPrefs, tabCounts, viewFields, withView } from "./decisionRows";
 import { flowDecisionsHref } from "./decisionSet";
 
 // The Decisions list's model: one owner per decision, the tabs, the filters,
@@ -163,4 +163,18 @@ describe("the Flows strip's decision counts", () => {
     }
     expect([flowDecisionCount(rows, "mine", "u1", NOW), flowDecisionCount(rows, "team", "u1", NOW)]).toEqual([1, 2]);
   });
+});
+
+test("the page opens on Mine whatever tab was left, keeping how Mine was arranged; an address that names a view wins", () => {
+  expect(shownPrefs({}, { tab: "team", area: "p1", view_id: "v1" }, "view_id")).toEqual({});
+  expect(shownPrefs({}, { sort: "age", view_id: "v2" }, "view_id")).toEqual({ sort: "age", view_id: "v2" });
+  expect(shownPrefs({ tab: "team" }, { tab: "team", view_id: "v1" }, "view_id")).toEqual({ tab: "team", view_id: "v1" });
+  expect(shownPrefs({}, undefined, "view_id")).toEqual({});
+});
+
+test("an address takes a view on: its own params stay, a view it named gives way", () => {
+  expect(withView("/decisions/sd-1?set=sd-1,sd-2&tab=answered", { tab: "team", owner: "user:u2" })).toBe("/decisions/sd-1?set=sd-1,sd-2&tab=team&owner=user:u2");
+  expect(withView("/decisions?tab=team&mode=cards", {})).toBe("/decisions?mode=cards");
+  expect(decisionsHref({ tab: "team", owner: "user:u2" })).toBe("/decisions?tab=team&owner=user:u2");
+  expect(decisionsHref(null)).toBe("/decisions");
 });

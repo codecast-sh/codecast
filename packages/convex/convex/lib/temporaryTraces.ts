@@ -97,6 +97,8 @@ export async function traceOf(ctx: Ctx, conv: Doc<"conversations">, earlierSessi
   if (await first(ctx, "artifacts", "by_session_conversation", "session_conversation_id", id)) return "page";
   if (await shareTrace(ctx, conv)) return "share";
   if (await first(ctx, "commits", "by_conversation_id", "conversation_id", id)) return "commit";
+  if (await first(ctx, "code_change_writers", "by_conversation", "conversation_id", id)) return "commit";
+  if (await first(ctx, "code_changes", "by_writer", "writer_conversation_id", id)) return "workflow";
   const link = await first(ctx, "entity_conversations", "by_conversation", "conversation_id", id);
   if (link) return link.entity_type === "plan" ? "plan" : "task";
   if (await first(ctx, "pull_request_sessions", "by_conversation", "conversation_id", id)) return "pull_request";

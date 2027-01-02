@@ -1,6 +1,30 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../../store/inboxStore";
-import { behindRelease, newestRelease } from "../latestCliRelease";
+import { behindRelease, fetchLatest, newestRelease } from "../latestCliRelease";
+import { replaceGlobals } from "../../test-helpers/globals";
+
+describe("fetchLatest on the phone, whose fetch throws at once on a relative URL", () => {
+  it("a fetch that throws is a failed read, and the next one reads the manifest by its full address", async () => {
+    let refuse = true;
+    const asked: string[] = [];
+    const restore = replaceGlobals({
+      document: undefined,
+      fetch: (url: string) => {
+        asked.push(url);
+        if (refuse || !/^https?:/.test(url)) throw new Error(`Invalid URL: ${url}`);
+        return Promise.resolve(new Response(JSON.stringify({ version: "1.1.310" })));
+      },
+    });
+    try {
+      expect(await fetchLatest()).toBeNull();
+      refuse = false;
+      expect(await fetchLatest()).toBe("1.1.310");
+      expect(asked).toEqual(["https://dl.codecast.sh/latest.json", "https://dl.codecast.sh/latest.json"]);
+    } finally {
+      restore();
+    }
+  });
+});
 
 describe("behindRelease (Settings > Daemon, ct-102439)", () => {
   it("compares the running version to the manifest's release by number", () => {

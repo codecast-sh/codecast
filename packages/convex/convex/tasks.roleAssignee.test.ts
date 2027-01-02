@@ -399,6 +399,19 @@ describe("batch assign", () => {
     await (batchAssign as any)._handler(ctx, { api_token: TOKEN, short_ids: tasks.map((t) => t.short_id), assignee: "@growth" });
     expect(rosterReads).toBeLessThanOrEqual(2);
     expect(tables.tasks.every((t: any) => t.assignee === GROWTH)).toBe(true);
+    expect(tables.pending_messages).toHaveLength(tasks.length);
+  });
+
+  test("the next batch rechecks the standing runner even when the role host remains a member", async () => {
+    const { ctx, tables } = await makeCtx([task(1), task(2), task(3)]);
+    await ctx.db.patch("conversations_standing", { user_id: JASON });
+    const assign = (...short_ids: string[]) =>
+      (batchAssign as any)._handler(ctx, { api_token: TOKEN, short_ids, assignee: "@growth" });
+    await assign("ct-1");
+    expect(tables.pending_messages).toHaveLength(1);
+    await ctx.db.delete("tm_2");
+    expect((await assign("ct-2", "ct-3")).updated).toBe(2);
+    expect(tables.pending_messages).toHaveLength(1);
   });
 
   test("a batch past the cap is refused before any write", async () => {

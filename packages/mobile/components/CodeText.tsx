@@ -9,7 +9,7 @@ import { useMessageLongPress } from '@/components/MessageLongPress';
 // surfaces (lib/linkRoutes) — markdown prose, bash output and a tapped link all
 // recognise and normalise the same thing.
 import { URL_SOURCE, urlPattern, trimUrlTail, shortenUrl } from '@/lib/linkRoutes';
-import { Theme, themedStyles } from '@/constants/Theme';
+import { Theme, themedStyles, useTheme } from '@/constants/Theme';
 import { codeFont } from '@/constants/fonts';
 import { ansiSpans } from '@codecast/web/lib/ansi';
 
@@ -35,6 +35,7 @@ export function useLinkLongPress(url: string): () => void {
  * carry the same long-press-to-copy affordance.
  */
 export function LinkText({ url, label, isUser, style }: { url: string; label?: React.ReactNode; isUser?: boolean; style?: any }) {
+  useTheme();
   const onLongPress = useLinkLongPress(url);
   return (
     <RNText
@@ -74,8 +75,9 @@ export function linkifyPlainText(text: string, keyPrefix = '', isUser = false): 
 // `link: true` spans are rendered pressable instead of merely colored. The URL
 // pattern comes first so it wins the overlap merge — a URL contains `//`, `:`
 // and digits, each of which another rule would otherwise claim a piece of.
-const SYNTAX_PATTERNS: Array<{ regex: RegExp; color: string; link?: boolean }> = [
-  { regex: new RegExp(URL_SOURCE, 'g'), color: Theme.blue, link: true },
+// It has no color here: this list is made once, and the link color follows the theme.
+const SYNTAX_PATTERNS: Array<{ regex: RegExp; color?: string; link?: boolean }> = [
+  { regex: new RegExp(URL_SOURCE, 'g'), link: true },
   { regex: /\/\/.*$/gm, color: '#586e75' },
   { regex: /\/\*[\s\S]*?\*\//gm, color: '#586e75' },
   { regex: /#.*$/gm, color: '#586e75' },
@@ -89,7 +91,7 @@ const SYNTAX_PATTERNS: Array<{ regex: RegExp; color: string; link?: boolean }> =
 type CodeSpan = { text: string; color?: string; link?: boolean };
 
 function highlightSyntax(code: string): CodeSpan[] {
-  const spans: Array<{ start: number; end: number; color: string; link?: boolean }> = [];
+  const spans: Array<{ start: number; end: number; color?: string; link?: boolean }> = [];
   for (const { regex, color, link } of SYNTAX_PATTERNS) {
     regex.lastIndex = 0;
     let m;
@@ -117,6 +119,7 @@ function highlightSyntax(code: string): CodeSpan[] {
 }
 
 export function HighlightedCodeText({ content, style }: { content: string; style: any }) {
+  useTheme();
   const inMessage = !!useMessageLongPress();
   const parts = useMemo(() => highlightSyntax(content), [content]);
   return (
@@ -128,7 +131,7 @@ export function HighlightedCodeText({ content, style }: { content: string; style
           const url = trimUrlTail(p.text);
           return (
             <RNText key={i}>
-              <LinkText url={url} label={url} style={{ color: p.color, textDecorationLine: 'underline' }} />
+              <LinkText url={url} label={url} style={{ color: Theme.blue, textDecorationLine: 'underline' }} />
               {p.text.slice(url.length)}
             </RNText>
           );

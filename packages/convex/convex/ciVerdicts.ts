@@ -16,8 +16,11 @@ import { resolveTeamForRepository } from "./githubWebhooks";
 import { runnerJob } from "./deploySchema";
 import { requestStatus } from "@codecast/shared/contracts/ciQueue";
 import { recordCiRun, type CiRun } from "./ingest";
-import { poolOf } from "./ciLeases";
-import { isRunOfKind } from "./ciStatus";
+import { runRecorded } from "./ciLeases";
+import { poolOf, requireRunner } from "./lib/ciRunner";
+import { isRunOfKind, markRunDue } from "./ciStatus";
+import { noteRunnerMainRun } from "./mainRedRunner";
+import { storageUrl } from "./lib/storageUrl";
 
 /**
  * A finished runner verdict on the pool's branch, as the github-ci source takes it: the same red-main alert and
@@ -98,19 +101,27 @@ export const record = mutation({
   handler: async (ctx, args) => {
     const userId = await requireUserOrToken(ctx, args.api_token);
     const { team, repository } = await routedTeamFor(ctx, userId, args.repository, args.team_id);
+    const recorded_by = await requireRunner(ctx, userId, args.api_token, team, repository);
     if (!/^[0-9a-f]{40}$/i.test(args.sha)) throw new Error(`"${args.sha}" is not a full 40-character commit sha.`);
     const [before] = (await rowsAt(ctx, team, repository, args.sha, args.name, "runner")).filter((r) => isRunOfKind(r, args.run_kind));
     const held = new Set((before?.jobs ?? []).map((j) => j.log_storage_id).filter((x): x is Id<"_storage"> => !!x));
     const claimed = await claimLogs(ctx, userId, held, args.jobs.flatMap((j) => (j.log_storage_id ? [j.log_storage_id] : [])));
     const { api_token: _t, team_id: _team, ...row } = args;
-    const outcome = await recordCommitCi(ctx, { ...row, repository, kind: "runner" }, team);
+    const outcome = (await runRecorded(ctx, team, { ...args, repository })) ? await recordCommitCi(ctx, { ...row, repository, kind: "runner", recorded_by }, team) : "kept";
     // A verdict the stored run stands over leaves its fresh logs unreferenced: drop them.
     if (outcome !== "written") for (const id of claimed) await ctx.storage.delete(id);
     // GitHub's readers (a deploy workflow, a branch ruleset) see the main run's verdict as the commit's `codecast/<name>`
     // status, and a landing run's beside it as `codecast/<name>-landing` (ciStatus.statusContext).
-    if (outcome === "written") await ctx.scheduler.runAfter(0, internal.ciStatus.post, { team_id: team, user_id: userId, repository, sha: args.sha.toLowerCase(), name: args.name, run_kind: args.run_kind });
+    if (outcome === "written") {
+      const run = { team_id: team, repository, sha: args.sha.toLowerCase(), name: args.name, run_kind: args.run_kind };
+      await markRunDue(ctx, run);
+      await ctx.scheduler.runAfter(0, internal.ciStatus.post, { ...run, user_id: userId });
+    }
     const mainRun = outcome === "written" ? runnerMainCiRun(args, repository, (await poolOf(ctx, team, repository))?.branch ?? "main", Date.now()) : null;
-    if (mainRun) await recordCiRun(ctx, { ...mainRun, team_id: team });
+    if (mainRun) {
+      await recordCiRun(ctx, { ...mainRun, team_id: team });
+      await noteRunnerMainRun(ctx, mainRun, args.jobs, team);
+    }
     const [stored] = (await rowsAt(ctx, team, repository, args.sha, args.name, "runner")).filter((r) => isRunOfKind(r, args.run_kind));
     return { sha: args.sha.toLowerCase(), run_id: stored?.run_id ?? null, status: stored?.status ?? null, conclusion: stored?.conclusion ?? null, written: outcome === "written" };
   },
@@ -169,7 +180,7 @@ export const log = query({
     const run = runs.find((r) => r.jobs?.some((j) => j.name === args.job));
     if (!run) throw new Error(runs.length ? `No job "${args.job}" in the runner's verdict on ${args.sha} (jobs: ${runs.flatMap((r) => (r.jobs ?? []).map((j) => j.name)).join(", ")}).` : `No runner verdict on ${args.sha}.`);
     const job = run.jobs!.find((j) => j.name === args.job)!;
-    const url = job.log_storage_id ? await ctx.storage.getUrl(job.log_storage_id) : null;
+    const url = await storageUrl(ctx, job.log_storage_id);
     return { sha: run.sha, name: run.name, job: job.name, url, encoding: "gzip" as const };
   },
 });

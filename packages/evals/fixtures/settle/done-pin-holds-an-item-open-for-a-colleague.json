@@ -1,0 +1,31 @@
+{
+  "asOf": "2026-12-31T20:00:00.000Z",
+  "notes": "the item the pin holds open is a colleague's, so the person has nothing to do",
+  "label": {
+    "verdict": "machine_wait"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The fix is holding: 3 of the 400 labels printed today came out blank, down from 90.\n\nThe front desk printer is the last one on the old driver. Its stuck job belongs to Marcus, and I've asked him whether it can be cancelled. I'll update it as soon as he answers."
+      },
+      {
+        "role": "user",
+        "content": "<scheduled-task title=\"Printers still on the old driver\">Look at the machines that are still on the old driver and update the ones that are free.</scheduled-task>"
+      }
+    ],
+    "context": {
+      "requests": [
+        "the label printers keep printing blank labels, fix them"
+      ],
+      "pin": {
+        "status": "dormant",
+        "text": "Blank labels are fixed on every printer but the front desk's. Open for Marcus: may the stuck job there be cancelled."
+      },
+      "people": [
+        "Dana Reyes"
+      ]
+    }
+  }
+}

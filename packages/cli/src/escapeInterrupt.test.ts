@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ESCAPE_PRESS_MAX_AGE_MS, decideEscape, turnLooksActive } from "./escapeInterrupt.js";
+import { ESCAPE_PRESS_MAX_AGE_MS, decideEscape, interruptKeysForClient, turnLooksActive } from "./escapeInterrupt.js";
 
 const NOW = 1_800_000_000_000;
 
@@ -66,5 +66,17 @@ describe("turnLooksActive", () => {
   test("no pane means the hook status is all there is", () => {
     expect(turnLooksActive("thinking", null)).toBe(true);
     expect(turnLooksActive("idle", undefined)).toBe(false);
+  });
+});
+
+describe("interruptKeysForClient", () => {
+  test("OpenCode requires two Escapes within 5s to abort", () => {
+    expect(interruptKeysForClient("opencode")).toEqual(["Escape", "Escape"]);
+  });
+
+  test("single-Escape clients send one Escape so queued input is not aborted", () => {
+    for (const client of ["claude", "codex", "pi", "antigravity", "grok", "gemini", "cursor", "muse", undefined]) {
+      expect(interruptKeysForClient(client)).toEqual(["Escape"]);
+    }
   });
 });

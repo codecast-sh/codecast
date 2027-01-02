@@ -19,6 +19,7 @@
 // Both model calls are built by askTermsRequest and askAnswerRequest
 // (lib/sessionAsk.ts), the same builders the evals replay.
 
+import { getAuthUserId } from "@convex-dev/auth/server";
 import { action, internalAction, internalQuery } from "./functions";
 import type { ActionCtx } from "./_generated/server";
 import { ConvexError, v } from "convex/values";
@@ -269,7 +270,7 @@ export const ask = internalAction({
 export const askFromWeb = action({
   args: { conversation_id: v.string(), question: v.string() },
   handler: async (ctx, args): Promise<AskResult> => {
-    if (!(await ctx.auth.getUserIdentity())) throw accessError("Unauthorized");
+    if (!(await getAuthUserId(ctx))) throw accessError("Unauthorized");
     return answerQuestion(ctx, { api_token: "", conversation_id: args.conversation_id, question: args.question });
   },
 });

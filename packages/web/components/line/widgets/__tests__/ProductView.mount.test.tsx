@@ -149,8 +149,8 @@ test("a minted url on codecast's own site is never framed: it falls back and say
 test("a fallback that names the thing shows at once, before the view is near or minted, and when no app has the view (ct-58683)", async () => {
   answer = () => null;
   const call = { app: "union", view: "call", id: CONTACT, at: null };
-  const m = await mount(<ProductView viewRef={call} hideWhenNone fallbackNames fallback={<p data-ours>Eric called Carmit</p>} />);
-  expect(m.host.querySelector("[data-ours]")?.textContent).toBe("Eric called Carmit");
+  const m = await mount(<ProductView viewRef={call} hideWhenNone fallbackNames fallback={<p data-ours>Nils called Astrid</p>} />);
+  expect(m.host.querySelector("[data-ours]")?.textContent).toBe("Nils called Astrid");
   expect(m.host.querySelector(".pv-head")).toBeNull();
   m.unmount();
 });

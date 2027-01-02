@@ -237,7 +237,7 @@ async function verifyCompany() {
   assert.equal(ashot.querySelector("[data-person-access]")!.textContent, "owner");
   assert.equal(ashot.querySelector("[data-person-presence]")!.getAttribute("data-person-presence"), "online");
   assert.equal(ashot.querySelector("[data-person-carries]")!.textContent, "1 goal · 5 sessions at work, 4 waiting on input", "the roles are the lines right under it: not counted again; only live sessions count");
-  assert.equal(ashot.querySelector("[data-person-since]")!.textContent, "since Jan");
+  assert.match(ashot.querySelector("[data-person-since]")!.textContent!, /^since Jan( 2026)?$/, "the year shows once it is not this one");
   const quality = line("fixture-role-agent-quality")!;
   assert.deepEqual(cells(quality), GRID.filter((c) => c !== "ol-owner"), "the owner cell left empty, every other column held");
   assert.equal(quality.querySelector("[data-line-title]")!.getAttribute("href"), "/org/or-36");

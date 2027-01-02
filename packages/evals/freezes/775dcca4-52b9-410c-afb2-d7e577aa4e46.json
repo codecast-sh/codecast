@@ -1,0 +1,26 @@
+{
+  "name": "settle shared-session-waits-on-one-owners-card",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:shared-session-waits-on-one-owners-card"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:shared-session-waits-on-one-owners-card",
+    "title": "settle shared-session-waits-on-one-owners-card"
+  },
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/shared-session-waits-on-one-owners-card.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "775dcca4-52b9-410c-afb2-d7e577aa4e46",
+  "createdAt": "2026-12-31T08:27:00.270Z"
+}

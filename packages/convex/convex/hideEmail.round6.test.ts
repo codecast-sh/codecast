@@ -19,11 +19,11 @@ const PLAIN = [
   "status", "restart", "force_update", "version", "start_session", "escape", "resume_session", "kill_session", "send_keys", "set_permission_mode", "rewind",
   "config_list", "config_read", "config_write", "config_create", "config_delete", "run_workflow", "reinstall", "move_to_device", "rehearse_moves", "cloud_spawn",
   "cloud_browser_sync", "cloud_live_sync", "cloud_host_action", "fork_session", "merge_back", "run_cast", "mcp_login", "desktop_update", "apply_snippet",
-  "release_session", "set_provider_key", "org_template_bind", "cloud_agent_login", "cloud_agent_action", "get_terminal_endpoint", "stream_pane", "stream_browser",
+  "release_session", "drop_start", "set_provider_key", "org_template_bind", "cloud_agent_login", "cloud_agent_action", "get_terminal_endpoint", "stream_pane", "stream_browser",
   "hibernate_session", "retire_on_live", "migrate_sessions", "quiesce_session", "switch_claude_backend", "line_profile_edit", "rewind_files", "line_graph_edit",
   "line_try", "line_trial_reask", "run_reask", "line_deploy", "line_fixloop", "agent_tool_setup", "vault_capture_signin", "vault_check_signin", "team_host_member",
   "cap_publish", "export_folder", "export_session",
-  "peer_browser_link", "peer_browser_exec",
+  "peer_browser_link", "peer_browser_exec", "browse_folders",
 ];
 
 /** Mia hides her address and shared her login; Max holds a copy of it on `max-box` (and, with `two`, another on `max-box2`). */

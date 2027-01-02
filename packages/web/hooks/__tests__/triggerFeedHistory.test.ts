@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../../store/inboxStore";
 import { FINISHED_HISTORY_CAP } from "@codecast/shared/contracts";
-import { applyCollectionFeed } from "../useSyncCollection";
-import { cappedHistorySince, historySyncOpts, isHistoryCut, triggerSig, verifyMissingArmed } from "../useSyncTriggers";
+import { isHistoryCut, readTriggerHistory, triggerSig, verifyMissingArmed } from "../useSyncTriggers";
 
 // The app-wide trigger feed asks for armed triggers and a recent tail of
 // finished ones, so a run no longer re-sends the whole history. An armed row
@@ -51,54 +50,67 @@ describe("trigger feed keeps history", () => {
   });
 });
 
-// The triggers page asks for the history, which the server cuts at the newest
+// The triggers page reads the history once, and the server cuts it at the newest
 // FINISHED_HISTORY_CAP by creation. A trigger older than the cut leaves the
 // answer the moment it completes, fails or is cancelled, and must stay in the
 // store: History lists the ones that completed or failed.
-describe("the triggers page's history feed", () => {
+describe("the triggers page's history read", () => {
   const at = (n: number, status: string) => ({ ...row(n, status), _creationTime: n });
   const finished = (count: number) => Array.from({ length: count }, (_, i) => at(100 + i, "completed"));
-  const push = (rows: any[]) => applyCollectionFeed("agentTasks", rows, undefined, historySyncOpts);
+  const read = async (rows: any, byId: Record<string, any> = {}, current = () => true) => {
+    const { client, asked } = fakeConvex(byId);
+    const applied = await readTriggerHistory({ query: async () => rows }, client, current);
+    await flush();
+    return { applied, asked };
+  };
   const tasks = () => (useInboxStore.getState() as any).agentTasks;
+  const hold = (rows: any[]) => useInboxStore.getState().syncTable("agentTasks", rows, { isDelta: true });
   beforeEach(() => useInboxStore.setState({ agentTasks: {}, pending: {} } as any));
 
   it("keeps an old trigger that failed past the cut", async () => {
-    const full = finished(FINISHED_HISTORY_CAP);
-    push([at(1, "scheduled"), ...full]);
-    const { client } = fakeConvex({ [id(1)]: at(1, "failed") });
-    push(full);
-    verifyMissingArmed(client, full, cappedHistorySince(full)!);
-    await flush();
+    hold([at(1, "scheduled")]);
+    await read(finished(FINISHED_HISTORY_CAP), { [id(1)]: at(1, "failed") });
     expect(tasks()[id(1)].status).toBe("failed");
   });
 
   it("drops a finished trigger deleted elsewhere inside the cut, and asks about nothing older", async () => {
     const full = finished(FINISHED_HISTORY_CAP + 1);
-    push([at(2, "completed"), ...full]);
+    hold([at(2, "completed"), ...full]);
     const deleted = full[50]!;
-    const answer = full.filter((r) => r !== deleted);
-    const { client, asked } = fakeConvex({});
-    push(answer);
-    verifyMissingArmed(client, answer, cappedHistorySince(answer)!);
-    await flush();
+    const { asked } = await read(full.filter((r) => r !== deleted));
     expect(asked).toEqual([deleted._id]);
     expect(tasks()[deleted._id]).toBeUndefined();
     expect(tasks()[id(2)]).toBeDefined();
   });
 
-  it("reads as cut with cancelled triggers among the newest, which History does not list", () => {
+  it("reads as cut with cancelled triggers among the newest, which History does not list", async () => {
     const mixed = finished(FINISHED_HISTORY_CAP).map((r, i) => (i % 10 === 0 ? { ...r, status: "cancelled" } : r));
-    push([at(1, "scheduled"), ...mixed]);
+    await read(mixed);
     expect(isHistoryCut(Object.values(tasks()))).toBe(true);
     // Armed triggers never count toward the cap.
     expect(isHistoryCut([at(1, "scheduled"), ...mixed.slice(1)])).toBe(false);
   });
 
-  it("a whole history is a snapshot: a row it lacks was deleted", () => {
-    push([at(1, "completed"), ...finished(3)]);
-    push(finished(3));
+  it("a row a whole history lacks leaves the store only once the server says it is gone", async () => {
+    hold([at(1, "completed"), at(2, "completed")]);
+    const { asked } = await read(finished(3), { [id(2)]: at(2, "completed") });
+    expect(asked.sort()).toEqual([id(1), id(2)]);
     expect(tasks()[id(1)]).toBeUndefined();
-    expect(Object.keys(tasks())).toHaveLength(3);
+    expect(Object.keys(tasks())).toHaveLength(4);
+  });
+
+  it("leaves an armed row as the feeder last sent it", async () => {
+    hold([{ ...at(1, "scheduled"), run_count: 5 }]);
+    const { asked } = await read([{ ...at(1, "running"), run_count: 4 }, ...finished(2)]);
+    expect(tasks()[id(1)]).toMatchObject({ status: "scheduled", run_count: 5 });
+    expect(asked).toEqual([]);
+  });
+
+  it("files nothing when the page was left, or the server did not answer with a list", async () => {
+    hold([at(1, "completed")]);
+    expect(await read(finished(3), {}, () => false)).toEqual({ applied: false, asked: [] });
+    expect(await read(null)).toEqual({ applied: false, asked: [] });
+    expect(Object.keys(tasks())).toEqual([id(1)]);
   });
 });
 

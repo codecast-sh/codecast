@@ -5,22 +5,22 @@
 // session bound to a task, and `cast task handoff --page` all end here, so the
 // three paths cannot stamp a page differently. `computeTaskEvidence` is the one
 // object the task page and `cast task show` render: pages grouped by station,
-// docs linked to the task, images from the task's sessions, the handoff
-// fields, the PR and the review verdict.
+// images from the task's sessions, the handoff fields, the PR and the review
+// verdict.
 import { v } from "convex/values";
 import { query } from "./_generated/server";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
-import { canAccessDoc, canAccessPlan, canAccessTask } from "./lib/access";
+import { canAccessPlan, canAccessTask } from "./lib/access";
 import { linkedSessionsFor } from "./tasks";
 import { pagePictureUrl, sessionImages, type SessionImage } from "./lib/sessionMedia";
+import { mayNamePage } from "./lib/cardPages";
 import type { ChangeGuide } from "@codecast/shared/contracts/changeGuide";
 
 
 type Ctx = { db: any; storage?: any };
 
 const IMAGES_MAX = 12;
-const WORKSPACE_DOC_SCAN = 300;
 
 // `ct-N` (the short id the CLI prints) or a raw Convex id.
 export async function findTaskByRef(ctx: Ctx, ref: string): Promise<any | null> {
@@ -93,6 +93,13 @@ export async function resolveEvidenceBinding(
   return { binding, error: null };
 }
 
+/** Whether this binding would move someone else's page off the work it is on. The binding decides the page's workspace, so
+ *  moving a page that has one is its owner's to do. */
+export function movesOthersPage(page: Pick<Doc<"artifacts">, "user_id" | "task_id" | "plan_id">, userId: Id<"users">, binding: EvidenceBinding): boolean {
+  if (page.user_id === userId) return false;
+  return page.task_id ? page.task_id !== binding.task_id : !!page.plan_id && page.plan_id !== binding.plan_id;
+}
+
 /** The stored fields of a binding, for a patch or an insert. */
 export function evidencePatch(binding: EvidenceBinding): { task_id?: Id<"tasks">; plan_id?: Id<"plans">; station?: string } {
   const out: { task_id?: Id<"tasks">; plan_id?: Id<"plans">; station?: string } = {};
@@ -119,7 +126,9 @@ export type TaskEvidence = {
   task: { id: string; short_id: string; station: string };
   pages: EvidencePage[];
   stations: Array<{ station: string; pages: EvidencePage[] }>;
-  docs: Array<{ id: string; title: string; doc_type: string; updated_at: number; href: string }>;
+  /** Always empty: nothing puts task_ids on a doc, and looking for some read every doc around the task with its body, past the
+   *  64 MB a query may hold (ct-123524). A temporary alias for open tabs and installed CLIs, which read its length; ct-123528 deletes it. */
+  docs: never[];
   images: Array<{ url: string; conversation_id: string; message_id: string; timestamp: number }>;
   files_changed: string[];
   verification_evidence: string | null;
@@ -141,7 +150,7 @@ export function prUrlFromComments(comments: Array<{ text?: string; created_at: n
   return null;
 }
 
-// How many linked sessions feed the docs and images reads. The task's own
+// How many linked sessions feed the images read. The task's own
 // conversation_ids come first, then the comment trail's sessions, newest last.
 const LINKED_SESSIONS_MAX = 20;
 
@@ -151,7 +160,7 @@ export async function computeTaskEvidence(ctx: Ctx, viewerId: Id<"users">, task:
   // linkedSessionsFor unions the task's conversation_ids with the comment
   // trail's sessions and keeps only those the viewer can read in the task's
   // workspace, so a linked session that is private to its owner shows a
-  // teammate no images and no docs. Linked sessions stay linked after the
+  // teammate no images. Linked sessions stay linked after the
   // task closes (active_task_id is cleared then), so evidence survives the
   // move to done.
   const linkedConversationIds = (await linkedSessionsFor(ctx, viewerId, task, comments, LINKED_SESSIONS_MAX)).map((s) => s.conversation_id);
@@ -159,6 +168,7 @@ export async function computeTaskEvidence(ctx: Ctx, viewerId: Id<"users">, task:
   pagesRaw.sort((a, b) => b.updated_at - a.updated_at);
   const pages: EvidencePage[] = [];
   for (const a of pagesRaw) {
+    if (!(await mayNamePage(ctx, a, viewerId))) continue;
     pages.push({
       id: String(a._id),
       slug: a.slug,
@@ -178,26 +188,6 @@ export async function computeTaskEvidence(ctx: Ctx, viewerId: Id<"users">, task:
     byStation.get(key)!.push(p);
   }
   const stations = Array.from(byStation, ([station, rows]) => ({ station, pages: rows }));
-
-  // Docs carry task_ids, which no index covers: read the task's project, plan
-  // and sessions, plus the newest docs of its workspace, then keep the ones
-  // that name the task.
-  const docById = new Map<string, any>();
-  const addDocs = (rows: any[]) => { for (const d of rows) docById.set(String(d._id), d); };
-  if (task.project_id) addDocs(await ctx.db.query("docs").withIndex("by_project_id", (q: any) => q.eq("project_id", task.project_id)).collect());
-  if (task.plan_id) addDocs(await ctx.db.query("docs").withIndex("by_plan_id", (q: any) => q.eq("plan_id", task.plan_id)).collect());
-  for (const cid of linkedConversationIds) {
-    addDocs(await ctx.db.query("docs").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", cid)).collect());
-  }
-  if (task.workspace) addDocs(await ctx.db.query("docs").withIndex("by_workspace", (q: any) => q.eq("workspace", task.workspace)).order("desc").take(WORKSPACE_DOC_SCAN));
-  const docs: TaskEvidence["docs"] = [];
-  for (const d of docById.values()) {
-    if (d.archived_at) continue;
-    if (!(d.task_ids ?? []).some((id: any) => String(id) === String(task._id))) continue;
-    if (!(await canAccessDoc(ctx as any, viewerId, d))) continue;
-    docs.push({ id: String(d._id), title: d.display_title ?? d.title, doc_type: d.doc_type, updated_at: d.updated_at, href: `/docs/${d._id}` });
-  }
-  docs.sort((a, b) => b.updated_at - a.updated_at);
 
   // Images from cast image have no row of their own; the message that carries
   // them lands in conversation_images, so a linked session's images are the
@@ -228,7 +218,7 @@ export async function computeTaskEvidence(ctx: Ctx, viewerId: Id<"users">, task:
     task: { id: String(task._id), short_id: task.short_id, station: stationOf(task) },
     pages,
     stations,
-    docs,
+    docs: [],
     images,
     files_changed: task.files_changed ?? [],
     verification_evidence: task.verification_evidence ?? null,

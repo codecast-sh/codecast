@@ -13,6 +13,7 @@ import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/cod
 import { machineMemoryProbe, recordPeak, type MachineMemory, type Peak } from "./watcherMemory.js";
 import { CheckFailure, summarize } from "./checkOutcome.js";
 import { evalCondition } from "./workflow/condition.js";
+import { QUEUE_HOLDER_ENV } from "./checkPlaces.js";
 import { liveWords, shortHere } from "./checkCapacity.js";
 import { capacityFor, checkProject, COLD_BUILDS_ENV, listQueue, listWatchers, makeRoom, readWatchState, watchDir, watcherIdentity, writeWatchState, type WatchState } from "./check.js";
 
@@ -138,6 +139,23 @@ describe("an ask on a machine short of memory (this machine's own capacity, memo
     const r = await checkProject({ name: "cli", tsconfig: "x" }, root, { budgetMs: 60_000, queueWaitMs: 1_500, start: startInto(starts), note: () => {} });
     expect(starts).toEqual(["cli"]);
     expect(r.started).toBe(true);
+  });
+
+  test("a holder keeps no place after a no-room answer", async () => {
+    const saved = process.env[QUEUE_HOLDER_ENV];
+    process.env[QUEUE_HOLDER_ENV] = String(process.pid);
+    try {
+      for (const p of warm(5)) recordPeak(root, "cli", { ...p, root });
+      machineMemoryProbe.read = () => ({ availableBytes: margin + 1 * GB, swapUsedBytes: 0, swapTotalBytes: 0 });
+      const error = await checkProject({ name: "cli", tsconfig: "x" }, root, {
+        budgetMs: 60_000, queueWaitMs: 500, start: () => { throw new Error("must not start"); }, note: () => {},
+      }).catch((e) => e);
+      expect(error.kind).toBe("no-room");
+      expect(listQueue()).toEqual([]);
+    } finally {
+      if (saved === undefined) delete process.env[QUEUE_HOLDER_ENV];
+      else process.env[QUEUE_HOLDER_ENV] = saved;
+    }
   });
 
   test("memory that frees while the ask waits starts it without a refusal", async () => {

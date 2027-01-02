@@ -14,20 +14,21 @@ import { dedupeProjectsByRepoName, type MachineCandidate } from "../lib/machineP
 const NO_KEYS: string[] = [];
 
 /**
- * My ranked projects (live, else cached), plus any folder my loaded sessions
+ * My ranked projects (read as the picker shows, else cached), plus any folder my loaded sessions
  * ran in, folded into the machines' project folders and deduped by repo name,
  * then padded with the machines' never-used project folders (`suggested`).
  */
 export function useNewSessionProjects(opts: {
   machines: ReadonlyArray<Pick<MachineCandidate, "local_project_roots">>;
   /** False while the picker is mounted but hidden: skips the per-change scan
-   *  of loaded sessions, which the first visible render then does at once. */
+   *  of loaded sessions, which the first visible render then does at once, and
+   *  asks for the ranked list each time it shows. */
   active?: boolean;
 }): RecentProject[] {
   const { machines, active = true } = opts;
   // No-throw: a backend timeout degrades to the cached list instead of
   // dropping the picker into its ErrorBoundary.
-  const freshProjects = useRecentProjectsFeed();
+  const freshProjects = useRecentProjectsFeed(active);
   const cachedProjects = useInboxStore((s) => s.recentProjects);
   const currentUserId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
   // Stable primitive keys, not session objects (replaced on heartbeats).

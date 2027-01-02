@@ -13,6 +13,7 @@
 import { AlignJustify, Link2, MoreVertical, Search } from "lucide-react";
 import { useInboxStore, isConvexId, type InboxSession } from "../store/inboxStore";
 import { cleanTitle } from "../lib/conversationProcessor";
+import { heldSessionTitle } from "../lib/liveEntities";
 import { AppLoader } from "./AppLoader";
 
 function knownTitle(
@@ -26,10 +27,7 @@ function knownTitle(
   // A handle that isn't a row key names the session some other way; the scan
   // only runs while a row is missing, which is the whole time this is on screen.
   if (isConvexId(id)) return undefined;
-  const row = Object.values(sessions).find(
-    (s) => s.session_id === id || (s as { short_id?: string }).short_id === id,
-  );
-  return row?.title;
+  return heldSessionTitle({ sessions, conversations }, id) ?? Object.values(sessions).find((s) => s.session_id === id)?.title;
 }
 
 const ACTION_CLASS = "p-1 rounded text-sol-text-dim";

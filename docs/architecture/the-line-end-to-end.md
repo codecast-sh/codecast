@@ -206,6 +206,24 @@ highest priority first, while all of these hold:
   (4), counted across every line role that person runs, minus runs on pool
   machines.
 
+A library flow can belong to a repository (`workflows.repository`, named by
+the checkout it was last saved from). Its runs then take only machines that
+offer that repository, whatever folder the role's session sits in, and work at
+the checkout's root unless the role's folder is in the same repository. With
+no line machine declared for it anywhere, they run on the runner's own machine
+if the role's folder is in that repository. Otherwise they wait and say why: a
+role in another repository never starts them on its own machine, and declared
+machines that are offline, or signed out of an agent the flow's own stations
+start, are waited for. A run that waits uses no place that a problem behind it
+could take. A detached start by hand keeps its folder only when that folder is
+known to be in the flow's repository. The run records the repository
+(`workflow_runs.flow_repository`), so a queued resume goes on where it was
+placed, whatever the flow names by then. A flow that takes a branch
+(`change` and its variants, segments such as `review`), or whose graph says
+`repository="any"`, is shared: a save ties it to no repository, and clears one
+an earlier save named. A flow that names none, and any flow outside the
+library, follows the role's folder as above.
+
 A run works while it is `pending` or `running` with a task. A run paused at
 its card, or running but blocked on a pending decision, uses no machine and
 holds no slot. Decisions waiting for an answer never hold back a start: the

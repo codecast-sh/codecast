@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { claudeConfigDirs, claudeProjectsDirs, claudeProjectsDirsAsync, discoverClaudeConfigDirs, resetClaudeConfigDirsCache } from "./claudeConfigDirs.js";
+import { claudeConfigDirs, claudeConfigDirsChecked, claudeProjectsDirs, claudeProjectsDirsAsync, discoverClaudeConfigDirs, resetClaudeConfigDirsCache } from "./claudeConfigDirs.js";
 import { SessionWatcher, type SessionEvent } from "./sessionWatcher.js";
 
 // A person who runs one Claude subscription per CLAUDE_CONFIG_DIR (a shell alias
@@ -107,5 +107,38 @@ describe("claudeProjectsDirsAsync", () => {
     const found = await claudeProjectsDirsAsync(home);
     resetClaudeConfigDirsCache();
     expect(found).toEqual(claudeProjectsDirs(home));
+  });
+});
+
+describe.skipIf(process.getuid?.() === 0)("claudeConfigDirsChecked", () => {
+  test("gives the same dirs as claudeConfigDirs and says nothing was unreadable when all could be read", () => {
+    const work = configDir(".cc-work");
+    expect(claudeConfigDirsChecked()).toEqual({ dirs: [path.join(home, ".claude"), work], unreadable: false });
+    expect(claudeConfigDirsChecked().dirs).toEqual(claudeConfigDirs());
+  });
+
+  test("a hidden dir that cannot be searched is unreadable, where claudeConfigDirs drops it in silence", () => {
+    const locked = configDir(".cc-locked");
+    fs.chmodSync(locked, 0o000);
+    try {
+      expect(claudeConfigDirs()).toEqual([path.join(home, ".claude")]);
+      expect(claudeConfigDirsChecked()).toEqual({ dirs: [path.join(home, ".claude")], unreadable: true });
+    } finally {
+      fs.chmodSync(locked, 0o700);
+    }
+  });
+
+  test("a hidden dir with no .claude.json is not a config dir and is not unreadable", () => {
+    fs.mkdirSync(path.join(home, ".backup"), { recursive: true });
+    expect(claudeConfigDirsChecked()).toEqual({ dirs: [path.join(home, ".claude")], unreadable: false });
+  });
+
+  test("a home that cannot be listed is unreadable", () => {
+    fs.chmodSync(home, 0o000);
+    try {
+      expect(claudeConfigDirsChecked().unreadable).toBe(true);
+    } finally {
+      fs.chmodSync(home, 0o700);
+    }
   });
 });

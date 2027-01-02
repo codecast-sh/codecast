@@ -40,6 +40,15 @@ export interface SlotsCtx {
 export function runnerSlots(c: SlotsCtx) {
   const { fs, path, cp, crypto, sh, must, readJson, writeJson, ROOT, PLATFORM, ARCH, now, note, frame, withLock, renewLease, rmTree, killGroup, SetupError, Cancelled, INSTALL_TIMEOUT_MS, slotPath, slotMetaFile, repoKey } = c;
 
+  // A repository that speaks of [setup.starter] runs no checkout hook here: one could link the private file into a slot
+  // (workspace/starter.ts hooklessAdd, which this program cannot import).
+  const noHooks = (spec: RunSpecWire): string[] => {
+    const rel = ".codecast/workspace.toml";
+    let here = "";
+    try { here = fs.readFileSync(path.join(spec.repo, rel), "utf-8"); } catch { /* a bare repository, or none written */ }
+    return /starter/i.test(`${here}\n${sh("git", ["-C", spec.repo, "show", `${spec.sha}:${rel}`]).out}`) ? ["-c", "core.hooksPath=/dev/null"] : [];
+  };
+
   // What an install reads. workspace/reinstall.ts `depsChangedBetween` restates this rule for `cast ws install --since`
   // (this file can import nothing): change both together.
   const LOCKFILES = ["bun.lock", "bun.lockb", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"];
@@ -101,7 +110,7 @@ export function runnerSlots(c: SlotsCtx) {
       const drop = () => { sh("git", ["-C", spec.repo, "worktree", "remove", "--force", dir]); rmTree(dir); sh("git", ["-C", spec.repo, "worktree", "prune"]); };
       drop();
       fs.mkdirSync(path.dirname(dir), { recursive: true });
-      must("git", ["-C", spec.repo, "worktree", "add", "-q", "--detach", dir, spec.sha], "dependency worktree");
+      must("git", ["-C", spec.repo, ...noHooks(spec), "worktree", "add", "-q", "--detach", dir, spec.sha], "dependency worktree");
       const log = path.join(ROOT, "deps", `${key}.install.log`);
       fs.writeFileSync(log, "");
       const t = now();
@@ -242,15 +251,15 @@ export function runnerSlots(c: SlotsCtx) {
       sh("git", ["-C", spec.repo, "worktree", "prune"]);
       fs.rmSync(slot, { recursive: true, force: true });
       fs.mkdirSync(path.dirname(slot), { recursive: true });
-      must("git", ["-C", spec.repo, "worktree", "add", "-q", "--detach", slot, spec.sha], "worktree add");
-    } else if (!sh("git", ["-C", slot, "checkout", "-q", "-f", "--detach", spec.sha]).ok) {
+      must("git", ["-C", spec.repo, ...noHooks(spec), "worktree", "add", "-q", "--detach", slot, spec.sha], "worktree add");
+    } else if (!sh("git", ["-C", slot, ...noHooks(spec), "checkout", "-q", "-f", "--detach", spec.sha]).ok) {
       // A slot whose worktree link broke (pruned, or the repo recloned) is rebuilt once instead of failing every run it gets.
       const meta = readJson<SlotMeta>(slotMetaFile(spec.repo, n)) ?? {};
       writeJson(slotMetaFile(spec.repo, n), { ...detachDeps(spec.repo, n, meta), owner: meta.owner, ownerPid: meta.ownerPid, ownerStart: meta.ownerStart, since: meta.since, lane: meta.lane, daemons: meta.daemons });
       sh("git", ["-C", spec.repo, "worktree", "remove", "--force", slot]);
       rmTree(slot);
       sh("git", ["-C", spec.repo, "worktree", "prune"]);
-      must("git", ["-C", spec.repo, "worktree", "add", "-q", "--detach", slot, spec.sha], "worktree add");
+      must("git", ["-C", spec.repo, ...noHooks(spec), "worktree", "add", "-q", "--detach", slot, spec.sha], "worktree add");
     } else {
       must("git", ["-C", slot, "clean", "-q", "-ffdx", "-e", "node_modules"], "clean");
     }

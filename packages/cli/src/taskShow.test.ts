@@ -47,7 +47,6 @@ const evidence = (over: Partial<TaskEvidence> = {}): TaskEvidence => ({
   task: { id: "t1", short_id: "ct-51468", station: "in_review" },
   pages: [],
   stations: [],
-  docs: [],
   images: [],
   files_changed: [],
   verification_evidence: null,
@@ -117,12 +116,11 @@ describe("cast task show: runs", () => {
 });
 
 describe("cast task show: evidence", () => {
-  test("pages by station with /a/ urls, docs, files, PR, verification, verdict", () => {
+  test("pages by station with /a/ urls, files, PR, verification, verdict", () => {
     const page = { slug: "s1", title: "Header report", version: 2, kind: "html", station: "implement", href: "/a/s1", updated_at: now };
     const ev = evidence({
       pages: [page],
       stations: [{ station: "implement", pages: [page] }],
-      docs: [{ id: "doc1", title: "Handoff notes", doc_type: "note", updated_at: now, href: "/docs/doc1" }],
       files_changed: ["a.ts", "b.ts"],
       verification_evidence: "bun test taskShow: 6 pass\nscreenshot attached",
       pr_url: "https://github.com/x/y/pull/5",
@@ -132,7 +130,6 @@ describe("cast task show: evidence", () => {
     const out = formatTaskEvidence(ev, "https://codecast.sh/").join("\n");
     expect(out).toContain("Evidence");
     expect(out).toContain("implement  Header report  https://codecast.sh/a/s1");
-    expect(out).toContain("Handoff notes  https://codecast.sh/docs/doc1");
     expect(out).toContain("Images: 1");
     expect(out).toContain("Files changed: a.ts, b.ts");
     expect(out).toContain("PR: https://github.com/x/y/pull/5");
@@ -162,10 +159,10 @@ describe("cast workflow runs", () => {
     expect(formatRunsTable([failed], now)).not.toContain("work_state");
   });
 
-  test("one table: age, status, workflow, task, node, gate", () => {
+  test("one table: age, status, workflow, its change or task, node, gate", () => {
     const out = formatRunsTable([run(), run({ _id: "r2", status: "running", task_short_id: undefined, plan_short_id: "pl-682", current_node_label: "Implement", gate_decision_short_id: undefined, updated_at: now - 60_000 })], now);
     const lines = out.split("\n");
-    expect(lines[0]).toBe("age     status   workflow  task      node       gate");
+    expect(lines[0]).toBe("age     status   workflow  work      node       gate");
     expect(lines[1]).toBe("2m ago  paused   line      ct-51468  Review     sd-211");
     expect(lines[2]).toBe("1m ago  running  line      pl-682    Implement  -");
     expect(formatRunsTable([], now)).toBe("No runs.");
@@ -197,5 +194,36 @@ describe("task show --only and --last", () => {
     expect(pickComments(all, { last: 2 }).shown).toEqual([6, 7]);
     expect(pickComments(all, { all: true })).toEqual({ shown: all, note: "" });
     expect(pickComments([1, 2], {}).note).toBe("");
+  });
+});
+
+describe("formatTrackerFields", () => {
+  const stored = [
+    { key: "project", type: "link", text: "Mobile", url: "https://linear.app/acme/project/mobile" },
+    { key: "estimate", type: "number", number: 3 },
+    { key: "cycle", type: "hologram", text: "from a newer server" },
+  ];
+
+  test("prints the fields a tracker has, in its order, and skips a kind this build does not know", async () => {
+    const { formatTrackerFields } = await import("./taskShow");
+    const lines = formatTrackerFields("linear", stored).map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+    expect(lines).toHaveLength(2);
+    expect(lines.join("\n")).toContain("Estimate: 3");
+    expect(lines.join("\n")).toContain("Project: Mobile https://linear.app/acme/project/mobile");
+    expect(lines.join("\n")).not.toContain("newer server");
+  });
+
+  test("a date prints as the reader's day, not as the raw instant", async () => {
+    const { formatTrackerFields } = await import("./taskShow");
+    const at = new Date(2026, 11, 24).toISOString();
+    const [line] = formatTrackerFields("kaneo", [{ key: "due_date", type: "date", date: at }]);
+    expect(line).toContain(new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(2026, 11, 24)));
+    expect(line).not.toContain(at);
+  });
+
+  test("an older server sends none, and nothing prints", async () => {
+    const { formatTrackerFields } = await import("./taskShow");
+    expect(formatTrackerFields("linear", undefined)).toEqual([]);
+    expect(formatTrackerFields(undefined, stored)).toEqual([]);
   });
 });

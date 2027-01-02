@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
 import { makeFakeDb } from "./testDb";
-import { LIVE_FLOW_SHOWN, liveFlowView } from "./liveFlows";
+import { forTeam, LIVE_FLOW_SHOWN, liveFlowView } from "./liveFlows";
 import { sweepCore } from "./orgLine";
 
 // A live flow's view (liveFlows.liveFlowView) counts the machines its leads run on, then plans its queue: each count
@@ -134,6 +134,22 @@ describe("liveFlowView reads each run on the line's machines once", () => {
     // Read for the list: the runs it lists, and no others.
     const listed = tables.workflow_runs.filter((r) => reads.row(r._id) > 1).map((r) => r._id);
     expect(listed.sort()).toEqual([...view.running].sort());
+  });
+
+  // Each of a team's flows read its leads, machines and waiting tasks again: 8.2 of the 8.9 MB of machine rows in a
+  // run were repeats, and a run took 1.9 s p50 in prod (2027-01-01).
+  test("a team's flows share one read of their roles, machines and waiting tasks, and answer as each does alone", async () => {
+    const { db, tables } = fixtures();
+    tables.workflows.push({ ...tables.workflows[0], _id: "workflows_other", slug: "otherfix", name: "otherfix", label: "Other flow" });
+    tables.live_flows.push({ ...tables.live_flows[0], _id: "live_flows_2", workflow_id: "workflows_other" });
+    const alone = await Promise.all(tables.live_flows.map(async (f) => { const { entries: _e, ...row } = await liveFlowView({ db } as any, f); return row; }));
+    const reads = counting(db);
+    const rows = await (forTeam as any)._handler({ ...reads.ctx, auth: { getUserIdentity: async () => ({ subject: `${HOST}|session` }) } }, { team_id: TEAM });
+    expect(rows).toEqual(alone);
+    expect(rows).toHaveLength(2);
+    for (const table of ["devices_", "org_roles_"]) expect([table, reads.table(table).most]).toEqual([table, 1]);
+    // A waiting task is in the scored list and its project's, each read once for both flows.
+    expect(reads.table("tasks_q").most).toBeLessThanOrEqual(2);
   });
 
   test("a sweep plans through one pass too: a run on a machine that takes no start is read once, however many seats plan", async () => {

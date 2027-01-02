@@ -66,7 +66,7 @@ export function unmappedLines(map: VaultMap, rows: Pick<SecretMeta, "name">[]): 
   return Object.entries(map).filter(([, b]) => !held.has(b.secret)).map(([v, b]) => fmt.warning(`${gapLine(v, b.secret, null)}${b.required ? " (required)" : ""}`));
 }
 
-export type SecretEvent = { kind: string; at: number; purpose?: string; actor_name?: string; session_short_id?: string; session_title?: string; decision_short_id?: string };
+export type SecretEvent = { kind: string; at: number; purpose?: string; actor_name?: string; session_short_id?: string; session_title?: string; decision_short_id?: string; machine?: string; trigger?: string; unknown_session?: boolean };
 
 export function formatShow(s: SecretMeta, scope: string, events: SecretEvent[], now: number = Date.now()): string {
   const row = (label: string, value: string | undefined) => (value ? `  ${fmt.label(label.padEnd(12))}${value}` : null);
@@ -97,7 +97,7 @@ export function formatShow(s: SecretMeta, scope: string, events: SecretEvent[], 
     lines.push("", fmt.label("activity"));
     for (const e of events.slice(0, 15)) {
       const what = e.purpose ? `${e.kind} (${e.purpose})` : e.kind;
-      const where = [e.decision_short_id, e.session_short_id && `${e.session_short_id}${e.session_title ? ` ${fmt.muted(e.session_title)}` : ""}`].filter(Boolean).map((w) => `  ${w}`).join("");
+      const where = [e.decision_short_id, e.session_short_id && `${e.session_short_id}${e.session_title ? ` ${fmt.muted(e.session_title)}` : ""}`, e.unknown_session && fmt.muted("unknown session"), e.trigger, e.machine && fmt.muted(`on ${e.machine}`)].filter(Boolean).map((w) => `  ${w}`).join("");
       lines.push(`  ${fmt.muted(ago(e.at, now).padEnd(10))}${what.padEnd(16)} ${e.actor_name ?? ""}${where}`);
     }
   }

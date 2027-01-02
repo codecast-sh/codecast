@@ -140,3 +140,61 @@ export function tokenizeShellArgs(args: string): ShellToken[] {
   }
   return tokens;
 }
+
+export interface SendBody {
+  body: string;
+  kind: "literal" | "heredoc" | "dynamic";
+}
+
+// Pull the message body out of a `cast send <id> …` arg string. The transcript
+// records the command AS TYPED, so what the args contain falls into three shapes:
+//   literal — a quoted string with no shell expansion: the recorded text IS the
+//             delivered message.
+//   heredoc — `- <<'EOF' … EOF`: the delivered body is recorded verbatim in the
+//             heredoc; extract it.
+//   dynamic — `"$(cat f)"`, backticks, `$VAR`, or a bare `-` fed by a pipe or
+//             `< file` redirect: the shell computed the real payload before cast
+//             ran, so the recorded text is a recipe, NOT the delivered message.
+//             Callers must not present it as the message body.
+export function extractSendBody(args: string): SendBody {
+  const t = args.trim();
+
+  // Heredoc: `- <<'EOF'\n…\nEOF` (also <<EOF, <<-EOF, << 'EOF', flags between).
+  const hd = /^-(?:\s|$)/.test(t)
+    ? t.match(
+        /<<(-?)\s*(?:'([^'\n]+)'|"([^"\\\n]+)"|([A-Za-z0-9_.-]+))[^\n]*\n([\s\S]*)$/,
+      )
+    : null;
+  if (hd) {
+    const tag = hd[2] || hd[3] || hd[4];
+    const stripTabs = hd[1] === "-";
+    const quotedDelimiter = Boolean(hd[2] || hd[3]);
+    const bodyLines: string[] = [];
+    let foundDelimiter = false;
+    for (const line of hd[5].split("\n")) {
+      const probe = stripTabs ? line.replace(/^\t+/, "") : line;
+      if (probe === tag) {
+        foundDelimiter = true;
+        break;
+      }
+      bodyLines.push(probe);
+    }
+    const bodyText = bodyLines.join("\n");
+    // Unquoted heredocs undergo parameter, command, and arithmetic expansion,
+    // but only via `$`, backticks, and backslashes — a body with none of those
+    // is delivered byte-for-byte, so an unquoted delimiter alone is no reason
+    // to disclaim it. A missing closing delimiter never executed, so don't
+    // claim its recorded source was a delivered literal either.
+    const expandable = !quotedDelimiter && /[$`\\]/.test(bodyText);
+    return {
+      body: bodyText,
+      kind: foundDelimiter && !expandable ? "heredoc" : "dynamic",
+    };
+  }
+
+  // Bare `-`: body came from a pipe or `< file` — not recorded in the command.
+  if (/^-(\s|$)/.test(t)) return { body: t, kind: "dynamic" };
+
+  const { body, dynamic } = scanShellWord(t);
+  return { body: body || t, kind: dynamic ? "dynamic" : "literal" };
+}

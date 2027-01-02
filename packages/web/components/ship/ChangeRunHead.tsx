@@ -6,6 +6,8 @@ import { useMemo } from "react";
 import Link from "next/link";
 import type { TargetState } from "../../lib/ship/journey";
 import { changeAction, changeHeadline, changeJourney, changeLinks, changePr, currentHead, changeReachRef, endedStages, mergeHolder, mergeIsOff, type ChangeLink } from "../../lib/ship/changePage";
+import { journeyWhy } from "../../lib/ship/journeyWords";
+import { resumeAtStop } from "../../lib/ship/resumeAt";
 import { landedSha } from "../../lib/ship/runRecord";
 import { onPrHead } from "@codecast/shared/contracts/deployTargets";
 import { reachTargets } from "../../lib/ship/sessionShip";
@@ -24,8 +26,9 @@ import "./ship.css";
 const CHIP_TONE: Record<ChangeLink["tone"], "ship" | "drop" | "revise" | "default"> = { ok: "ship", bad: "drop", wait: "revise", default: "default" };
 
 /** `chips`: the page's own links (the session that ran it, the task), drawn after the change's. `newer`: a later run on
- *  the same task, where a stopped run's change went on; `newerMerged`: one that merged this run's pull request. */
-export function ChangeRunHead({ run: given, flow, now_ms, chips, newer, newerMerged }: { run: any; flow: AppFlow; now_ms: number; chips?: React.ReactNode; newer?: string | null; newerMerged?: string | null }) {
+ *  the same task, where a stopped run's change went on; `newerMerged`: one that merged this run's pull request.
+ *  `attempt`: the run's change has its own page, which says its pull request, CI, review and deploys. */
+export function ChangeRunHead({ run: given, flow, now_ms, chips, newer, newerMerged, attempt }: { run: any; flow: AppFlow; now_ms: number; attempt?: boolean; chips?: React.ReactNode; newer?: string | null; newerMerged?: string | null }) {
   const pr = changePr(given);
   // Whether GitHub merged the PR (a person may have, outside the run), and where the deploy records put the merge.
   const prMerge = usePullRequestMerge(pr) ?? null;
@@ -44,11 +47,20 @@ export function ChangeRunHead({ run: given, flow, now_ms, chips, newer, newerMer
   const head = changeHeadline(journey, run, flow, { pr: prMerge, targets, reading: !reachRead, newerMerged });
   const links = changeLinks(run, flow, targets, prMerge);
   const action = changeAction(journey, run, flow, { newer, pr: prMerge, mergeRole, targets });
+  // A stop's reason, unless the head's own words hold it, and the station it goes on from, as its change's page has both.
+  const why = journeyWhy(journey);
+  const unsaid = why && ![head.words, head.waits].some((w) => w?.toLowerCase().includes(why.toLowerCase())) ? why : null;
+  const mine = useInboxStore((s) => !!s.currentUser?._id && String(s.currentUser._id) === String(run.user_id));
+  const { now } = journey;
+  const goesOn = (now.kind === "stopped" || now.kind === "failed") && !now.landed && !now.mayHaveLanded && !newer && !prMerge?.merged;
+  // A run with no change goes on only where its stop's own words say so (rule 1): its way on is Ship again or its session.
+  const resume = goesOn && mine ? now.resume ?? (attempt || run.change_id ? resumeAtStop(run, flow.nodes, flow.slug) : null) : null;
+  const drawn = useMemo(() => (resume ? { ...journey, now: { ...journey.now, resume } as typeof journey.now } : journey), [journey, resume?.at, resume?.label]); // eslint-disable-line react-hooks/exhaustive-deps -- the station is the resume
   const subject = run.spawner_conversation_id ? String(run.spawner_conversation_id) : null;
   const subjectTitle = useInboxStore((s) => (subject ? ((s.conversations as Record<string, { title?: string }>)[subject]?.title ?? (s.sessions as Record<string, { title?: string }>)[subject]?.title ?? null) : null));
-  const act = !action ? null
-    : action.kind === "again" && subject ? <ShipAgainButton flow={flow} conversationId={subject} sessionTitle={subjectTitle ?? run.task_title ?? "its session"} primary />
-    : action.href ? <Link className="sj-act" data-primary href={action.href} data-change-act={action.kind}>{action.label}</Link>
+  const act = !action || (resume && action.kind === "again") ? null
+    : action.kind === "again" && subject ? <ShipAgainButton flow={flow} conversationId={subject} sessionTitle={subjectTitle ?? run.task_title ?? "its session"} change={sha ? null : run.change_short_id ?? null} primary />
+    : action.href ? <Link className="sj-act" data-primary={resume ? undefined : ""} href={action.href} data-change-act={action.kind}>{action.label}</Link>
     : null;
   return (
     <>
@@ -58,17 +70,18 @@ export function ChangeRunHead({ run: given, flow, now_ms, chips, newer, newerMer
           <span>{head.words}</span>
         </h2>
         {head.waits ? <p className="cr-waits" data-change-waits>{head.waits}</p> : null}
+        {unsaid ? <p className="cr-waits" data-change-why>{unsaid}</p> : null}
         <div className="mt-3 flex flex-wrap items-center gap-1.5" data-change-links>
-          {links.map((l) => (
+          {attempt ? null : links.map((l) => (
             <span key={`${l.kind}:${l.label}`} data-change-link={l.kind} className="contents">
               <ReportChip href={l.href} external={l.external} tone={CHIP_TONE[l.tone]} title={l.title}>{l.label}</ReportChip>
             </span>
           ))}
-          <CiMark repository={pr?.repository} sha={sha ?? currentHead(run)} />
+          {attempt ? null : <CiMark repository={pr?.repository} sha={sha ?? currentHead(run)} />}
           {chips}
         </div>
       </section>
-      <div className="sj cr-journey"><JourneyView journey={journey} stages={stages} run={run} now_ms={now_ms} targets={reach ? targets : undefined} act={act} onRunPage /></div>
+      <div className="sj cr-journey"><JourneyView journey={drawn} stages={stages} run={run} now_ms={now_ms} targets={reach ? targets : undefined} act={act} onRunPage /></div>
     </>
   );
 }

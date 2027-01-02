@@ -15,6 +15,7 @@ import { childDone, spawn } from "../proc.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { writeInstallStamp } from "./installStamp.js";
+import { noteBeforeSetup } from "./ownCopy.js";
 import { dropLinksSetupFills } from "./share.js";
 import type { WorkspaceManifest } from "./types.js";
 
@@ -70,6 +71,8 @@ export async function runSetup(
   fs.mkdirSync(logDir, { recursive: true });
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
   const logPath = path.join(logDir, `setup-${ts}.log`);
+  // After the time in the log's name: what is written between the two is then noted.
+  noteBeforeSetup(worktreePath, path.basename(logPath));
   const logStream = fs.createWriteStream(logPath, { flags: "w" });
 
   const env = { ...process.env, ...(opts.env ?? {}) };

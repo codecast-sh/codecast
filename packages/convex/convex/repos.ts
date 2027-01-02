@@ -20,6 +20,7 @@
 // a branch name is cached for minutes, because a branch moves.
 
 import { v } from "convex/values";
+import { PAGE_BYTES, finderWithin } from "./lib/commitRows";
 import { action, mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import { cacheKeyFor, refreshSpec, type Refresh, type SpecParams } from "./lib/repoRefreshSpec";
@@ -27,7 +28,7 @@ export { cacheKeyFor };
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { Id } from "./_generated/dataModel";
 import { requireUser } from "./lib/auth";
-import { activeTeamMembershipFor, makePermanent, canAccessCommit, canAccessConversation, canAccessPullRequest, canAccessTask, isTeamMember } from "./lib/access";
+import { activeTeamMembershipFor, makePermanent, canAccessCommit, canAccessConversation, canAccessPullRequest, canAccessTask, isTeamMember, runsForWorkspace } from "./lib/access";
 import { conversationFromSessionTrailer, extractSessionTrailer, isHarnessScratch, normalizeRepository, repositoryOwner } from "./lib/gitRefs";
 import { installationCoversRepo, installationOwner, routingTeamForInstallation } from "./githubApp";
 import { getAuthenticatedUserId } from "./pendingMessages";
@@ -134,13 +135,24 @@ async function installationForRepository(
   return null;
 }
 
-/** The checkouts publishing a repository (repos.ingestLocal), whichever team they belong to. */
+/** Whether a checkout still publishes to its team: its owner is on it. */
+const stillPublishes = (ctx: { db: any }, source: { user_id: Id<"users">; team_id: Id<"teams"> }) => runsForWorkspace(ctx, source.user_id, `team:${source.team_id}`);
+
+/** The checkouts publishing a repository (repos.ingestLocal), whichever team they belong to, by people still on it. */
 export async function localSourcesFor(ctx: { db: any }, repository: string) {
   const rows = await ctx.db
     .query("repo_sources")
     .withIndex("by_repository", (q: any) => q.eq("repository", normalizeRepository(repository)))
     .collect();
-  return rows.filter((row: any) => row.enabled);
+  const enabled = rows.filter((row: any) => row.enabled);
+  // One person publishes a repository from several machines: ask once per person and team.
+  const asked = new Map<string, Promise<boolean>>();
+  const stands = await Promise.all(enabled.map((row: any) => {
+    const k = `${row.user_id}|${row.team_id}`;
+    if (!asked.has(k)) asked.set(k, stillPublishes(ctx, row));
+    return asked.get(k)!;
+  }));
+  return enabled.filter((_: any, i: number) => stands[i]);
 }
 
 /**
@@ -508,15 +520,30 @@ export const pendingLocalReads = query({
       .query("repo_sources")
       .withIndex("by_user_root", (q: any) => q.eq("user_id", userId))
       .collect();
-    const out: { _id: Id<"repo_read_requests">; repository: string; root: string; kind: string; ref: string; path: string; params: any; created_at: number }[] = [];
-    for (const source of sources) {
-      if (!source.enabled) continue;
-      const requests = await ctx.db
+    // Every daemon holds this open and almost always nothing waits, so the
+    // requests come first, once per repository and team, and whether a checkout
+    // still publishes is asked only where one waits. That answer reads the
+    // user's row, which every daemon heartbeat writes: asked for each of 800
+    // checkouts it re-read 2,500 documents a minute per daemon to say "none".
+    const keyOf = (source: any) => `${source.repository}|${source.team_id}`;
+    const waiting = new Map<string, Promise<any[]>>();
+    const enabled = sources.filter((source: any) => source.enabled);
+    for (const source of enabled) {
+      if (waiting.has(keyOf(source))) continue;
+      waiting.set(keyOf(source), ctx.db
         .query("repo_read_requests")
         .withIndex("by_repository_status_team", (q: any) => q.eq("repository", source.repository).eq("status", "pending").eq("team_id", source.team_id))
-        .collect();
+        .collect());
+    }
+    const out: { _id: Id<"repo_read_requests">; repository: string; root: string; kind: string; ref: string; path: string; params: any; created_at: number }[] = [];
+    const publishes = new Map<string, Promise<boolean>>();
+    for (const source of enabled) {
+      const requests = (await waiting.get(keyOf(source))!).filter((request: any) => !request.declined_by?.includes(userId));
+      if (!requests.length) continue;
+      const team = String(source.team_id);
+      if (!publishes.has(team)) publishes.set(team, stillPublishes(ctx, source));
+      if (!(await publishes.get(team)!)) continue;
       for (const request of requests) {
-        if (request.declined_by?.includes(userId)) continue;
         out.push({ _id: request._id, repository: request.repository, root: source.root, kind: request.kind, ref: request.ref, path: request.path, params: request.params ?? {}, created_at: request.created_at });
       }
     }
@@ -554,7 +581,7 @@ export const answerLocalRead = mutation({
       .query("repo_sources")
       .withIndex("by_user_root", (q: any) => q.eq("user_id", userId))
       .collect();
-    if (!sources.some((s: any) => s.enabled && s.repository === request.repository && s.team_id === request.team_id)) {
+    if (!sources.some((s: any) => s.enabled && s.repository === request.repository && s.team_id === request.team_id) || !(await stillPublishes(ctx, { user_id: userId, team_id: request.team_id }))) {
       throw new Error("Forbidden: this checkout does not publish that repository");
     }
 
@@ -1283,18 +1310,12 @@ export const getLog = query({
 
     const repository = normalizeRepository(args.repository);
     const commits = [];
+    const findCommit = finderWithin(PAGE_BYTES);
     for (const commit of cached.commits ?? []) {
-      const candidates = await ctx.db
-        .query("commits")
-        .withIndex("by_sha", (q) => q.eq("sha", commit.sha))
-        .collect();
-      let row = null;
-      for (const candidate of candidates) {
-        if (candidate.repository === repository && await canAccessCommit(ctx, userId, candidate)) {
-          row = candidate;
-          break;
-        }
-      }
+      const row = await findCommit(
+        ctx.db.query("commits").withIndex("by_sha", (q) => q.eq("sha", commit.sha)),
+        async (c) => c.repository === repository && (await canAccessCommit(ctx, userId, c)),
+      );
 
       const tasks = [];
       for (const taskId of row?.task_ids ?? []) {

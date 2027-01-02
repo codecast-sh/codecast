@@ -2,6 +2,8 @@
 
 A flaky test is one that passes and fails on the same code. It costs every run that trips over it, and it teaches people to rerun red builds instead of reading them. This file lists the flaky tests that are currently skipped, so the skip is visible and has a deadline.
 
+CI runs up to five failed test files once more in the same job, and the job passes when they do. Such a file is still flaky: the job's note in `cast ci show <sha>` names it ("flaky, passed when run again"), and it is fixed or quarantined like any other.
+
 ## The rule
 
 A quarantined test is fixed or deleted within 14 days of the date it was quarantined. Fixed means the cause is found and the test passes reliably in the suite it belongs to, under `--isolate` where CI uses it. If the behavior it covered still matters and nobody can fix the test in time, delete it and file a task for the coverage gap. A test never stays skipped past its deadline, and the deadline does not move.
@@ -23,4 +25,3 @@ Before quarantining, check that the failure is a flake. A test that fails alone 
 
 | Test | Date | Owner | Symptom | Link |
 |------|------|-------|---------|------|
-| packages/electron/accessHeaders.electron.test.js > a request the server's own iframe sends as it loads carries the pairs | 2026-12-19 | ct-113779 | test-electron, codecast-ci-2 only, 3 reds on 2026-12-18 (fa4217c061, 60e8347395, 4d520142b5): `/from-inner carries the pairs`, the server's own iframe's first fetch arrived without the pairs. 0 fails in ~200 runs on macOS and Linux. Suspect: the fetch reaches onBeforeSendHeaders before the browser has the iframe's commit, so `details.frame.url` is still empty and senderMayCarry refuses (fails closed). The stranger-sender checks stay live in the test beside it | ct-113779 |
