@@ -1,13 +1,14 @@
 // A repository whose changes wait too long for a test machine asks a person to scale up: one card, held by the team's
 // infrastructure role and asked of the person that role works for. Every minute (metrics.pollDue) each CI pool is read:
-//  - the oldest landing no machine has taken (ci_leases), late after MACHINE_LATE_MS;
+//  - the oldest landing no machine has taken (ci_leases), late after MACHINE_LATE_MS: a free machine takes one within 30 seconds;
 //  - the oldest approved change still off the branch, which the runner reports for a repository that lands through a
 //    queue of its own (`/cli/ci/queue`), late after QUEUE_LATE_MS: a batch's wait alone hides the changes behind it.
-// Late with every machine at work is a shortage, and a person's to settle. Late with no run in progress is a fault, which
-// ciUnclaimed.ts tells the roles; more machines would not cure it, so no card is posted.
+// It is a shortage only while a landing waits for a machine and the machines are full, by the runner's own count where it
+// reports one. Late with machines to spare is a fault, and more machines would not cure it, so no card is posted; with no
+// run in progress at all ciUnclaimed.ts tells the roles.
 //
-// One card per shortage: it is withdrawn once nothing has been late for CLEAR_MS, and after an answer or a withdrawal the
-// next waits QUIET_MS.
+// One card per shortage. It is withdrawn once the pool was seen clear for CLEAR_MS on end; a runner that stopped
+// reporting is not seen clear. The next card waits QUIET_MS after a person's answer and RETURN_MS after a withdrawal.
 import { v } from "convex/values";
 import { internalMutation, mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -16,6 +17,7 @@ import { liveRoleByHandle } from "./lib/orgAccess";
 import { reachableRole } from "./pendingMessages";
 import { askCore, withdrawCore } from "./sessionDecisions";
 import { runnerOf } from "./ciLeases";
+import { poolOf } from "./lib/ciRunner";
 
 const MIN = 60_000;
 /** A batch waits for the one before it, which takes 6 to 9 minutes on enough machines and about 20 on one. */
@@ -24,6 +26,7 @@ export const MACHINE_LATE_MS = 15 * MIN;
 export const QUEUE_LATE_MS = 25 * MIN;
 export const CLEAR_MS = 10 * MIN;
 export const QUIET_MS = 6 * 60 * MIN;
+export const RETURN_MS = 60 * MIN;
 /** A report older than this says nothing: its runner reports every minute. */
 export const REPORT_STALE_MS = 5 * MIN;
 const LANE = "linux" as const;
@@ -31,44 +34,45 @@ const LANE = "linux" as const;
 const minutes = (ms: number) => `${Math.round(ms / MIN)} minutes`;
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
-/** What the repository's runner says of its queue: how many approved changes wait, since when the oldest does, and its machines. */
+/** What the repository's runner says of its queue: how many approved changes wait, since when the oldest does, and how many of its machines run tests. */
 export const reportQueue = mutation({
-  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), repository: v.string(), waiting: v.number(), oldest_at: v.optional(v.number()), machines: v.optional(v.number()) },
+  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), repository: v.string(), waiting: v.number(), oldest_at: v.optional(v.number()), machines: v.number(), busy: v.number() },
   handler: async (ctx, args) => {
     const { team, repository } = await runnerOf(ctx, args);
-    const pools = await ctx.db.query("ci_pools").withIndex("by_repository", (q) => q.eq("repository", repository)).take(20);
-    const pool = pools.find((p) => p.team_id === team);
+    const pool = await poolOf(ctx, team, repository);
     if (!pool) throw new Error(`${repository} has no CI pool in this team.`);
-    const { waiting, oldest_at, machines } = args;
-    await ctx.db.patch(pool._id, { queue: { waiting, ...(oldest_at !== undefined ? { oldest_at } : {}), ...(machines !== undefined ? { machines } : {}), at: Date.now() } });
+    const { waiting, oldest_at, machines, busy } = args;
+    await ctx.db.patch(pool._id, { queue: { waiting, ...(oldest_at !== undefined ? { oldest_at } : {}), machines, busy, at: Date.now() } });
     return { reported: true };
   },
 });
 
 type Shortage = { machine_ms: number; queue_ms: number; batches: number; changes: number; running: number; machines?: number };
+/** `clear`: seen with nothing late. `unknown`: late for another reason than machines, or the runner went silent. */
+type Reading = Shortage | "clear" | "unknown";
 
-/** How late the pool runs for want of machines, or null when nothing is late or no machine is at work. */
-async function shortageOf(ctx: any, pool: Doc<"ci_pools">, now: number): Promise<Shortage | null> {
+async function read(ctx: any, pool: Doc<"ci_pools">, now: number): Promise<Reading> {
   const { landings, live } = await waitingOn(ctx, { workspace: pool.workspace, repository: pool.repository, lane: LANE }, now);
-  if (!live.length) return null;
-  const queue = pool.queue && now - pool.queue.at < REPORT_STALE_MS ? pool.queue : undefined;
+  const queue = pool.queue;
+  if (queue && now - queue.at >= REPORT_STALE_MS) return "unknown";
   const machine_ms = landings.length ? now - Math.min(...landings.map(claimableSince)) : 0;
   const queue_ms = queue?.waiting && queue.oldest_at !== undefined ? now - queue.oldest_at : 0;
-  if (machine_ms < MACHINE_LATE_MS && queue_ms < QUEUE_LATE_MS) return null;
-  return { machine_ms, queue_ms, batches: landings.length, changes: queue?.waiting ?? 0, running: live.length, ...(queue?.machines ? { machines: queue.machines } : {}) };
+  if (machine_ms < MACHINE_LATE_MS && queue_ms < QUEUE_LATE_MS) return "clear";
+  if (!landings.length || !live.length || (queue && queue.busy < queue.machines)) return "unknown";
+  return { machine_ms, queue_ms, batches: landings.length, changes: queue?.waiting ?? 0, running: live.length, ...(queue ? { machines: queue.machines } : {}) };
 }
 
 export function cardWords(repository: string, s: Shortage): { question: string; context_md: string; options: Array<{ label: string; description: string }> } {
   const name = repository.split("/")[1] ?? repository;
   const waits = [
     s.queue_ms >= QUEUE_LATE_MS ? `${plural(s.changes, "approved change")} not live yet, the oldest approved ${minutes(s.queue_ms)} ago` : null,
-    s.batches ? `${plural(s.batches, "test run")} waiting for a free machine, the longest for ${minutes(s.machine_ms)}` : null,
+    `${plural(s.batches, "test run")} waiting for a free machine, the longest for ${minutes(s.machine_ms)}`,
   ].filter(Boolean);
   return {
     question: `Changes to ${name} are backed up: add test machines?`,
     context_md: [
       `**What happened:** ${waits.join("; ")}.`,
-      `**Why:** every change is tested before it goes live, and ${s.machines ? `all ${s.machines} test machines are` : "the test machines are"} busy (${plural(s.running, "test run")} in progress).`,
+      `**Why:** every change is tested before it goes live, and ${s.machines ? `all ${plural(s.machines, "test machine")} are busy` : "no free machine has taken the waiting one"} (${plural(s.running, "test run")} in progress).`,
       "**If you add machines:** more changes are tested at once. The session that runs the machines adds them and tells you the monthly cost first if it passes what you already approved.",
       "**If you do nothing:** the changes still go live, later. This card closes by itself once the queue has been clear for 10 minutes.",
     ].join("\n\n"),
@@ -81,30 +85,33 @@ export function cardWords(repository: string, s: Shortage): { question: string; 
 
 async function checkPool(ctx: any, pool: Doc<"ci_pools">, now: number): Promise<"asked" | "cleared" | null> {
   const clog = pool.clog;
-  const shortage = await shortageOf(ctx, pool, now);
+  const seen = await read(ctx, pool, now);
   const card: Doc<"session_decisions"> | null = clog ? await ctx.db.get(clog.card_id) : null;
-  if (!shortage) {
-    if (card?.status !== "pending" || now - clog!.late_at < CLEAR_MS) return null;
+  if (card?.status === "pending") {
+    const { clear_since, ...rest } = clog!;
+    if (seen !== "clear") {
+      if (clear_since !== undefined) await ctx.db.patch(pool._id, { clog: rest });
+      return null;
+    }
+    if (clear_since === undefined) await ctx.db.patch(pool._id, { clog: { ...rest, clear_since: now } });
+    if (now - (clear_since ?? now) < CLEAR_MS) return null;
     await withdrawCore(ctx, card as any, now, undefined, "The queue has been clear for 10 minutes.");
     return "cleared";
   }
-  if (card?.status === "pending") {
-    await ctx.db.patch(pool._id, { clog: { ...clog!, late_at: now } });
-    return null;
-  }
-  if (card && now - (card.resolved_at ?? clog!.asked_at) < QUIET_MS) return null;
+  if (typeof seen === "string") return null;
+  if (card && now - (card.resolved_at ?? clog!.asked_at) < (card.status === "withdrawn" ? RETURN_MS : QUIET_MS)) return null;
   const infra = await liveRoleByHandle(ctx, { team_id: pool.team_id }, "infra");
   const standing = infra ? (await reachableRole(ctx, infra._id))?.standing : null;
   if (!standing) {
     console.error(`ci clog: changes to ${pool.repository} are late for want of machines, and the team has no @infra session to ask from`);
     return null;
   }
-  const asked = await askCore(ctx, { userId: standing.user_id }, { session_id: String(standing._id), ...cardWords(pool.repository, shortage), to: [String(infra.host_user_id)], category: "limit", blocking: true, distinct: true });
+  const asked = await askCore(ctx, { userId: standing.user_id }, { session_id: String(standing._id), ...cardWords(pool.repository, seen), to: [String(infra.host_user_id)], category: "limit", blocking: true, distinct: true });
   if (asked?.error) {
     console.error(`ci clog: no card for ${pool.repository}: ${asked.error}`);
     return null;
   }
-  await ctx.db.patch(pool._id, { clog: { card_id: asked.id as Id<"session_decisions">, asked_at: now, late_at: now } });
+  await ctx.db.patch(pool._id, { clog: { card_id: asked.id as Id<"session_decisions">, asked_at: now } });
   return "asked";
 }
 
