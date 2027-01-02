@@ -321,15 +321,23 @@ export function sessionTargets(conversationId: string, targets: ReadonlyArray<De
 /** A target's name as people see it. Records, links and lookups keep `name`. */
 export const targetName = (t: Pick<DeployTargetRow, "name" | "label">): string => t.label || t.name;
 
-/** What a record calls a target (`repository#name`), as people see it. */
+/** A target as a confirm names it: what people see, then the name the press is sent to where that differs. */
+export const targetInFull = (t: Pick<DeployTargetRow, "name" | "label">): string => (t.label && t.label !== t.name ? `${t.label} (${t.name})` : t.name);
+
+/** What a record calls a target (`repository#name`), as a confirm names it. */
 export function targetNames(targets: ReadonlyArray<DeployTargetRow>): ReadonlyMap<string, string> {
-  return new Map(targets.map((t) => [`${t.repository}#${t.name}`, targetName(t)]));
+  return new Map(targets.map((t) => [`${t.repository}#${t.name}`, targetInFull(t)]));
 }
 
-/** The targets people follow, and the team's own plumbing, which the pages fold into one. Each keeps its order, so the
- *  first internal one is the one most in need of a look. */
+/** The targets people follow, and the team's own plumbing, which the pages fold into one. Each keeps its order. */
 export function splitInternal<T extends Pick<DeployTargetRow, "internal">>(targets: ReadonlyArray<T>): { main: T[]; internal: T[] } {
   return { main: targets.filter((t) => !t.internal), internal: targets.filter((t) => t.internal) };
+}
+
+/** The one that speaks for a fold of targets while it is closed: a failed one before any going out, else the first in
+ *  display order. */
+export function foldLead(targets: ReadonlyArray<DeployTargetRow>, deploys: ReadonlyArray<TeamDeployRow>): DeployTargetRow | undefined {
+  return targets.find((t) => targetTone(t, targetNow(t, deploys)) === "failed") ?? targets[0];
 }
 
 /** A target's display order: going out, failed, waiting (most commits first), then the rest by name. */

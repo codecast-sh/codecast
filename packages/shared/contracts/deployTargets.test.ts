@@ -223,6 +223,12 @@ describe("how people see a target (label, about, internal)", () => {
     expect(publishableTarget(parse({ label: "", about: "", internal: false })[0]!)).toMatchObject({ label: "", about: "", internal: false });
     for (const key of ["label", "about", "internal"]) expect(key in parse({})[0]!).toBe(false);
   });
+  test("a label another target already goes by is refused, whichever comes first", () => {
+    const two = (a: object, b: object) => () => parseDeployTargets({ target: [{ name: "production", run: "x", ...a }, { name: "backend", run: "y", ...b }] });
+    expect(two({ label: "Backend" }, {})).toThrow(/already what people see for target backend/);
+    expect(two({ label: "api" }, { label: "api" })).toThrow(/already what people see/);
+    expect(two({ label: "api" }, { label: "backend" })).not.toThrow();
+  });
   test("words that cannot stay on one line, or a wrong kind of value, are refused", () => {
     expect(() => parse({ label: "x".repeat(25) })).toThrow(/label is one line of at most 24/);
     expect(() => parse({ about: "one\ntwo" })).toThrow(/about is one line/);

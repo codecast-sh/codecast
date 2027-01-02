@@ -217,6 +217,16 @@ test("the fold says which of its targets failed without being opened", () => {
   unmount();
 });
 
+test("a failed one speaks for the fold before one going out", () => {
+  const deploys = [deploy("dp-20", NOW - MIN, { target: "line-flows", status: "running", live_at: null }), deploy("dp-21", NOW - 2 * MIN, { target: "deploy-targets", status: "failed", live_at: null })];
+  const { host, unmount } = mount({ targets: shownAs, deploys, prs: [] }, TrackView);
+  expect(host.querySelector("[data-track-internal] em")!.textContent).toBe("deploy-targets: last deploy failed");
+  unmount();
+  const chips = mount({ targets: shownAs, deploys, proofs: new Map(), picked: null, onFocus: new Set(), named: false, onTarget: () => {} }, TargetChips);
+  expect(chips.host.querySelector("[data-deploy-internal]")!.getAttribute("data-tone")).toBe("failed");
+  chips.unmount();
+});
+
 test("the list's words and steps use the shown name", () => {
   const { group, unmount } = mount({ targets: shownAs, deploys: [deploy("dp-9", NOW - 30 * MIN, { commit_rows: [{ sha: sha("c"), subject: "Went out", author: "Ben Oak" }] })] });
   expect(group("live").querySelector(".cln-words")!.textContent).not.toContain("web");

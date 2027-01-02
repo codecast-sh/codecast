@@ -16,7 +16,7 @@ import { soon, spanWords } from "../../lib/deploys/forecast";
 import { marksOf, runHref, runNow, runTitle } from "../../lib/deploys/runNow";
 import { pullsWithoutRun, standingRecords } from "../../lib/deploys/shippingChanges";
 import type { ChangeStatus } from "../../lib/deploys/status";
-import { isGoing, splitInternal, targetName, targetNow, type DeployTargetRow, type TeamDeployRow } from "../../lib/deploys/targets";
+import { foldLead, isGoing, splitInternal, targetName, targetNow, type DeployTargetRow, type TeamDeployRow } from "../../lib/deploys/targets";
 import { bySession, laneOf, stationOfChange, STATIONS, type Lane, type Station } from "../../lib/deploys/track";
 import { EntityIdPill } from "../EntityIdPill";
 import { RunBody, RunWords, Who, type RunSetting } from "./RunBody";
@@ -104,7 +104,8 @@ export function TrackView(p: EveryChangeProps & { prs: ReadonlyArray<OpenPr> | n
   // The team's own plumbing stands on the track as one: the target of it that most needs a look speaks for the rest.
   const { main: ours, internal } = splitInternal(p.targets);
   const [inside, setInside] = useState(false);
-  const ends = [...ours, ...internal.slice(0, 1)];
+  const lead = foldLead(internal, p.deploys);
+  const ends = lead ? [...ours, lead] : ours;
   const { box, lines } = useBranches(ends.length, inside);
   // Nothing read is not nothing stuck.
   const reading = !p.shipping;
@@ -161,11 +162,11 @@ export function TrackView(p: EveryChangeProps & { prs: ReadonlyArray<OpenPr> | n
             <div className="trk-main"><b>main</b><span>{owed ? t("{count} not live yet", { count: nextCount }) : main.unread.length ? null : t("all live")}</span></div>
             <ul className="trk-targets">
               {ours.map((x) => <li key={x._id}><TargetEnd x={x} main={main} deploys={p.deploys} now={now} onPress={() => p.onTarget(x)} /></li>)}
-              {internal.length ? (
+              {lead ? (
                 <li className="trk-internal">
                   <button type="button" className="trk-target" aria-expanded={inside} onClick={() => setInside(!inside)} data-track-internal={internal.length}>
                     <span className="trk-target-top"><b>{t("internal")}</b><ChevronRight aria-hidden /></span>
-                    {inside ? null : <TargetStand x={internal[0]} main={main} deploys={p.deploys} named />}
+                    {inside ? null : <TargetStand x={lead} main={main} deploys={p.deploys} named />}
                   </button>
                   {inside ? <ul>{internal.map((x) => <li key={x._id}><TargetEnd x={x} main={main} deploys={p.deploys} now={now} onPress={() => p.onTarget(x)} /></li>)}</ul> : null}
                 </li>
