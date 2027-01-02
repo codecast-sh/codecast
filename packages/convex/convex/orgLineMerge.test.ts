@@ -339,6 +339,14 @@ describe("a merge no role is behind", () => {
     await expect(say(reviewing(), { session_id: "jx7rev" })).rejects.toThrow("is not one of your sessions");
     await expect(say(reviewing(), { session_id: "hand" })).rejects.toThrow("no running run's reviewer station in this attempt");
     await expect(say(reviewing(), { session_id: undefined })).rejects.toThrow("is not one of your sessions");
+    // A Codex reviewer names itself by its thread, held by its managed session; someone else's link names nobody.
+    const codex = (owner: string) => {
+      const s = reviewing();
+      s.tables.managed_sessions = [{ _id: "managed_sessions_1", session_id: "codex-thread", conversation_id: "conversations_rev", user_id: owner }];
+      return say(s, { session_id: "codex-thread" });
+    };
+    expect(await codex(HOST)).toMatchObject({ node_id: "review__review" });
+    await expect(codex("users_other")).rejects.toThrow("is not one of your sessions");
     // The node must be a reviewer session node that ran in this attempt.
     const notReviewer = reviewing();
     notReviewer.run().node_statuses[0].node_id = "implement";
