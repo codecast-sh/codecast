@@ -661,9 +661,8 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
             triggers: isTriggers,
             ...orgRows,
             priorities: pathname === "/priorities",
-            changes: railPath === "/changes" || !!railPath?.startsWith("/changes/"),
+            changes: railPath === "/changes" || !!railPath?.startsWith("/changes/") || railPath === "/deploys",
             edition: pathname === "/edition",
-            deploys: pathname === "/deploys",
             windows: !!isWindows,
           }}
           tasks={{ items: taskViewItems, expanded: viewSectionOverride.tasks ?? isTasks, onToggle: () => setViewSectionOverride((o) => ({ ...o, tasks: !(o.tasks ?? isTasks) })), onDrill: tasksDrill ? () => drill.open("tasks") : undefined }}

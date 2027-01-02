@@ -27,7 +27,7 @@ const TASK_IDS: Record<string, { _id: string; title: string; status: string; lik
 const TARGET_OF: Record<string, string> = { "acme/billing": "api", "acme/web": "web", "acme/gateway": "gateway", "acme/keys": "gateway" };
 
 /** A commit id that is the sample's own, steady from one load to the next. */
-const shaOf = (seed: string) => { let h = 2166136261; let out = ""; for (let i = 0; out.length < 40; i++) { for (const c of `${seed}${i}`) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0; out += h.toString(16).padStart(8, "0"); } return out.slice(0, 40); };
+export const shaOf = (seed: string) => { let h = 2166136261; let out = ""; for (let i = 0; out.length < 40; i++) { for (const c of `${seed}${i}`) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0; out += h.toString(16).padStart(8, "0"); } return out.slice(0, 40); };
 export const runId = (key: string) => cid(`run${key.replace(/_/g, "")}`);
 const changeId = (key: string) => cid(`change${key.replace(/_/g, "")}`);
 const cardId = (key: string) => cid(`card${key.replace(/_/g, "")}`);
@@ -186,7 +186,7 @@ const EARLIER = ["Email a receipt in the customer's language", "Let an owner dow
   });
 
 const runs = CHANGES.flatMap((c) => c.runs.flatMap((r) => ("private" in r ? [] : [{ c, r }])));
-const runRow = ({ c, r }: (typeof runs)[number]) => ({
+export const runRow = ({ c, r }: { c: CodeChangeDetail; r: CodeChangeRun }) => ({
   ...r, workflow_id: GRAPH._id, workflow_name: "change", workflow_slug: "change", workflow_label: "Change", workspace: WORKSPACE, team_id: TEAM_ID, repository: c.repository, project_path: `/Users/alex/src/${c.repository?.split("/")[1]}`, takes_change: true, run_kind: "workflow",
   change_id: c._id, change_short_id: c.short_id, change_title: c.title, task_id: (c.task as any)?._id ?? null, task_short_id: (c.task as any)?.short_id ?? null, task_title: (c.task as any)?.title ?? null,
   spawner_conversation_id: (c.writer as any)?.conversation_id ?? null, primary_conversation_id: null, current_node_label: null, fail_reason: r.fail_reason ?? null, gate_prompt: null, gate_decision_short_id: (c.decision as any)?.short_id ?? null, gate_decision_status: r.gate_decision_status ?? null,

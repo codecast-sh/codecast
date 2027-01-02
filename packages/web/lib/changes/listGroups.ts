@@ -3,23 +3,26 @@
 // tones are the lifecycle's; nothing here names a state. Pure, with relative imports only.
 import type { RepoChange } from "../../hooks/useChangesOf";
 import { RECENT_FINISHED_MS } from "./assemble";
+import { landedAt } from "./landed";
 import { landingAsHistory, lifecycleSettled, vehicleName, type ChangeTone } from "./lifecycle";
 import { isMine, type ChangeOwners } from "./owner";
 import { codeChangeEndedAt, codeChangeOpen } from "./record";
-import { changeRowOf, groupTone, isParked } from "./rows";
+import { PARKED_AFTER_MS, changeRowOf, groupTone, isParked } from "./rows";
+import { landTurn, placeOfChange, type ChangePlace } from "./stand";
 
-export type ChangeListGroupId = "you" | "moving" | "waiting" | "shipped" | "closed";
+export { landedAt };
+export type ChangeListGroupId = "you" | ChangePlace | "parked" | "shipped" | "closed";
 
 export const LIST_GROUPS: ReadonlyArray<{ id: ChangeListGroupId; label: string; tone: ChangeTone; folded?: true }> = [
   { id: "you", label: "Needs attention", tone: "blue" },
-  { id: "moving", label: "Moving", tone: "yellow" },
-  { id: "waiting", label: "Waiting", tone: "muted" },
+  { id: "deploy", label: "Going live", tone: "yellow" },
+  { id: "land", label: "Landing", tone: "yellow" },
+  { id: "check", label: "In check", tone: "yellow" },
+  { id: "work", label: "In work", tone: "muted" },
+  { id: "parked", label: "Parked", tone: "dim", folded: true },
   { id: "shipped", label: "Shipped", tone: "green" },
   { id: "closed", label: "Closed", tone: "dim", folded: true },
 ];
-
-/** When a change reached main; null for one that has not. */
-export const landedAt = (c: RepoChange): number | null => (c.facts.land?.state === "landed" ? c.record?.landed_at ?? c.facts.land.at ?? c.updated_at : null);
 
 /** Over without landing. */
 export const isClosed = (c: RepoChange): boolean => landedAt(c) === null && (c.record ? !codeChangeOpen(c.record) : !!c.facts.closed) && c.lifecycle.now.state === "stopped";
@@ -33,16 +36,22 @@ export function asListed(c: RepoChange, now: number): RepoChange {
   return lifecycle === c.lifecycle ? c : { ...c, lifecycle };
 }
 
-/** Where a change sits: by who acts next until it is out, then with what shipped or closed. */
+/** Whether its run waits on a named person, the reader or another, as its facts record it. */
+const asksSomeone = ({ facts: { run }, lifecycle: { now } }: RepoChange): boolean => now.state === "waiting" && !!run && !run.unheard && (run.state === "gate" || run.state === "asks");
+
+/** Whether nothing moves a change until someone acts: a failure, a person's turn (the reader's or another's), or a run nothing will wake. */
+export const needsSomeone = (c: RepoChange): boolean => { const tone = groupTone(c.lifecycle); return tone === "red" || tone === "blue" || c.stand?.kind === "stalled" || c.stand?.kind === "person" || asksSomeone(c); };
+
+/** Where a change sits: with what waits on someone, else where it is on its way to live, else with what shipped or closed. */
 export function listGroupOf(c: RepoChange, now: number): ChangeListGroupId {
   if (isClosed(c)) return "closed";
-  const n = c.lifecycle.now;
-  const tone = groupTone(c.lifecycle);
   // Out, or on main and nothing read says more.
-  if (landedAt(c) !== null && (lifecycleSettled(c.lifecycle) || n.state === "unknown" || landedLongAgo(c, now))) return "shipped";
-  if (tone === "red" || tone === "blue") return "you";
-  if (tone === "yellow" || tone === "orange") return "moving";
-  return "waiting";
+  if (landedAt(c) !== null && (lifecycleSettled(c.lifecycle) || c.lifecycle.now.state === "unknown" || landedLongAgo(c, now))) return "shipped";
+  // One held or stopped on purpose goes nowhere until what it waits for clears.
+  if (c.stand?.kind === "held" && c.lifecycle.now.tone !== "blue") return "parked";
+  if (needsSomeone(c)) return "you";
+  // Work nobody has sent is parked once nobody is at it.
+  return (isParked(changeRowOf(c), now) && now - c.updated_at > PARKED_AFTER_MS) ? "parked" : placeOfChange(c);
 }
 
 const TONE_RANK: Record<ChangeTone, number> = { red: 0, blue: 1, orange: 2, yellow: 3, muted: 4, green: 5, dim: 6 };
@@ -52,20 +61,22 @@ const endedAt = (c: RepoChange) => landedAt(c) ?? (c.record && codeChangeEndedAt
 export const saidCount = (group: { changes: ReadonlyArray<RepoChange> }, reading: ReadonlySet<string>): number =>
   group.changes.reduce((n, c) => n + (reading.has(c.key) ? 0 : 1), 0);
 
-/** Every group in reading order, the empty ones too. What needs someone puts failures first; what waits puts the parked last. */
+/** Every group in reading order, the empty ones too. What needs someone puts failures first; what lands goes in its turn. */
 export function groupList(changes: ReadonlyArray<RepoChange>, now: number, groupOf: (c: RepoChange) => ChangeListGroupId = (c) => listGroupOf(c, now)) {
   const held = new Map<ChangeListGroupId, RepoChange[]>(LIST_GROUPS.map((g) => [g.id, []]));
   for (const c of changes) held.get(groupOf(c))!.push(c);
-  const parked = new Map((held.get("waiting") ?? []).map((c) => [c, isParked(changeRowOf(c), now)]));
   const newest = (a: RepoChange, b: RepoChange) => b.updated_at - a.updated_at || a.key.localeCompare(b.key);
-  const order: Record<ChangeListGroupId, (a: RepoChange, b: RepoChange) => number> = {
+  const ended = (a: RepoChange, b: RepoChange) => endedAt(b) - endedAt(a) || a.key.localeCompare(b.key);
+  // One landing with no turn read goes before the line.
+  const turn = (c: RepoChange) => landTurn(c) ?? (c.lifecycle.now.state === "active" ? 0 : Infinity);
+  const order: Partial<Record<ChangeListGroupId, (a: RepoChange, b: RepoChange) => number>> = {
     you: (a, b) => TONE_RANK[groupTone(a.lifecycle)] - TONE_RANK[groupTone(b.lifecycle)] || newest(a, b),
-    moving: newest,
-    waiting: (a, b) => Number(parked.get(a)) - Number(parked.get(b)) || newest(a, b),
-    shipped: (a, b) => endedAt(b) - endedAt(a) || a.key.localeCompare(b.key),
-    closed: (a, b) => endedAt(b) - endedAt(a) || a.key.localeCompare(b.key),
+    // Each repository has a line of its own, so two with the same turn stand side by side.
+    land: (a, b) => (turn(a) === turn(b) ? a.repository.localeCompare(b.repository) || newest(a, b) : turn(a) - turn(b)),
+    shipped: ended,
+    closed: ended,
   };
-  return LIST_GROUPS.map((g) => ({ ...g, changes: held.get(g.id)!.sort(order[g.id]) }));
+  return LIST_GROUPS.map((g) => ({ ...g, changes: held.get(g.id)!.sort(order[g.id] ?? newest) }));
 }
 
 /** When a row was last where it is: a finished change's end, else the last work on it. */

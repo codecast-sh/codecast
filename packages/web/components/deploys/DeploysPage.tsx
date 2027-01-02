@@ -5,7 +5,8 @@
 // the ones on together. This shell reads the store and the queries and hands the board plain data; a press paints at
 // once and the confirm flow (components/consequential) carries its weight.
 import { useEffect, useMemo, useState } from "react";
-import { GitCommitVertical, TrainTrack } from "lucide-react";
+import Link from "next/link";
+import { ArrowLeft } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useStoredQuery } from "../../hooks/useStoredQuery";
@@ -20,21 +21,19 @@ import { useShipPulse } from "../../hooks/useShipPulse";
 import { serviceProof } from "../../lib/deploys/status";
 import { ServiceProofs } from "../../lib/deploys/serviceProofs";
 import { orderTargets, productionOf, recordTargets, targetNow, type DeployTargetRow } from "../../lib/deploys/targets";
-import { projectsOf, projectsOn, toggleProject, type ProjectTone } from "../../lib/deploys/projects";
+import { ALL_PROJECTS, projectsOf, projectsOn, toggleProject, type ProjectTone } from "../../lib/deploys/projects";
 import { useSyncRepoIcons } from "../../hooks/useSyncRepoIcons";
 import type { BoardView } from "../../lib/deploys/board";
 import { useOpenPullRequests, useOpenPullRequestsIn, useSyncOpenPullRequests } from "../../hooks/useSyncTimeline";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useDeployPress } from "../../hooks/useDeployPress";
-import { FOCUS_PARAMS, PERSONAL_PROJECTS_FILTER, focusRef, focusRepository, focusSettled, focusTarget, pickTarget, reachAnyDeploy, targetKey, type DeployFocus, type EveryView } from "../../lib/deploys/focus";
+import { FOCUS_PARAMS, PERSONAL_PROJECTS_FILTER, focusRef, focusRepository, focusSettled, focusTarget, pickTarget, reachAnyDeploy, targetKey, type DeployFocus } from "../../lib/deploys/focus";
 import { useDeployReach } from "../../hooks/useDeployReach";
 import { focusTargets } from "../../lib/deploys/spot";
 import { useT } from "../../hooks/useI18n";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { rememberFilters } from "../../lib/rememberedFilters";
-import { CommitLine } from "./CommitLine";
 import { TargetChips, ToneMark } from "./TargetChips";
-import { TrackView } from "./TrackView";
 import { DeploysBoard } from "./DeploysBoard";
 import { RepoFace } from "./RepoFace";
 import { PageHeader } from "../ui/page-header";
@@ -48,7 +47,7 @@ function rewriteAddress(set: Record<string, string | null>) {
   window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
 }
 
-export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initialFocus, initialShow, initialMine, initialRepo, initialProjects, initialView }: { initialTarget?: string | null; initialTeam?: string | null; initialDeploy?: string | null; initialFocus?: DeployFocus | null; initialShow?: BoardView; initialMine?: boolean; initialRepo?: string | null; initialProjects?: string | null; initialView?: EveryView }) {
+export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initialFocus, initialShow, initialMine, initialRepo, initialProjects }: { initialTarget?: string | null; initialTeam?: string | null; initialDeploy?: string | null; initialFocus?: DeployFocus | null; initialShow?: BoardView; initialMine?: boolean; initialRepo?: string | null; initialProjects?: string | null }) {
   // A PR or commit named with its repository (a pill's link) knows its reach before the team is known.
   const namedReach = useDeployReach(initialRepo ? focusRef(initialFocus ?? null, initialRepo) : null) ?? null;
   const t = useT();
@@ -80,14 +79,13 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
   const [picks, setPicks] = useState<{ show: BoardView; mine: boolean; projects: string | null } | null>(null);
   const show = picks?.show ?? initialShow ?? "sessions";
   const mine = picks?.mine ?? !!initialMine;
-  const projectsParam = picks ? picks.projects : initialProjects ?? (savedProjects === undefined ? null : new URLSearchParams(savedProjects).get("projects"));
-  const [view, setView] = useState<EveryView>(initialView ?? "list");
+  const projectsParam = picks ? picks.projects : initialProjects === ALL_PROJECTS ? null : initialProjects ?? (savedProjects === undefined ? null : new URLSearchParams(savedProjects).get("projects"));
   const pickFilters = (v: BoardView, on: boolean, projects: string | null) => {
     setPicks({ show: v, mine: on, projects });
-    const set = { show: v === "sessions" ? null : v, mine: on ? "1" : null, view: view === "list" ? null : view };
+    const set = { show: v === "sessions" ? null : v, mine: on ? "1" : null };
     rememberFilters("deploys", set);
     if (personal) rememberFilters(PERSONAL_PROJECTS_FILTER, { projects });
-    rewriteAddress(personal ? { ...set, projects } : set);
+    rewriteAddress(personal ? { ...set, projects: projects ?? ALL_PROJECTS } : set);
   };
   const pickShow = (v: BoardView) => pickFilters(v, mine, projectsParam);
   const pickMine = (on: boolean) => pickFilters(show, on, projectsParam);
@@ -111,25 +109,19 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
   const shown = projects.filter((x) => !on || on.has(x.key));
   const pickProject = (key: string) => pickFilters(show, mine, toggleProject(projects, on, key));
   const priorities = useInboxStore((s) => teamHasFeature(s.teams as any[], teamId, "priorities"));
+  /** How the address names a target: with its repository where there are several. */
+  const addressOf = (t: DeployTargetRow) => ({ target: t.name, ...(new Set(allTargets.map((x) => x.repository)).size > 1 ? { repo: t.repository } : {}) });
   const clearFocus = () => {
     // The target the link opened stays open once the highlight goes.
     setPicked((was) => was ?? picked?._id ?? null);
     setFocus(null);
-    rewriteAddress(Object.fromEntries([...FOCUS_PARAMS, "repo"].map((k) => [k, null])));
+    rewriteAddress({ ...Object.fromEntries([...FOCUS_PARAMS, "repo"].map((k) => [k, null])), ...(personal ? { projects: projectsParam ?? ALL_PROJECTS } : picked ? addressOf(picked) : {}) });
   };
   // A target named in the address is held as `owner/repo#name` when the address names its repository too.
   const [pickedId, setPicked] = useState<string | null>(targetKey(initialTarget, initialRepo));
-  // A bare address opens every change in one list (CommitLine); a link to a target, a deploy or a change opens the
-  // target it is on. Each press writes the address, so a copied link opens the view on screen.
-  const [list, setList] = useState(!initialTarget && !initialDeploy && !initialFocus);
-  const openEvery = (v: EveryView) => {
-    const named = { show: show === "sessions" ? null : show, mine: mine ? "1" : null, view: v === "list" ? null : v };
-    setView(v); setList(true); setPicked(null); setFocus(null); rememberFilters("deploys", named);
-    rewriteAddress({ ...Object.fromEntries([...FOCUS_PARAMS, "repo", "target"].map((k) => [k, null])), ...named });
-  };
   const openTarget = (t: DeployTargetRow) => {
-    setList(false); setPicked(t._id);
-    rewriteAddress({ target: t.name, repo: new Set(allTargets.map((x) => x.repository)).size > 1 ? t.repository : null });
+    setPicked(t._id);
+    rewriteAddress(addressOf(t));
   };
   // A PR or commit's own reach says where it went out, so a deploy that listed only its newest commits still finds it.
   const inferredReach = useDeployReach(initialRepo ? null : focusRef(focus, focusRepository(null, allTargets))) ?? null;
@@ -142,7 +134,7 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
   useEffect(() => {
     if (!settled || !focusAt || personal) return;
     setPicked(focusAt._id);
-    rewriteAddress({ target: focusAt.name, ...(new Set(allTargets.map((t) => t.repository)).size > 1 ? { repo: focusAt.repository } : {}) });
+    rewriteAddress(addressOf(focusAt));
   }, [settled]); // eslint-disable-line react-hooks/exhaustive-deps -- pins once, the first time it settles
   // A deploy link opens at that deploy's target; a change's link opens where its reach says (focusAt), not at the deploy that found the team.
   const want = pickedId ?? (initialDeploy && where ? targetKey(where.target, where.repository) : null) ?? focusAt?._id ?? null;
@@ -150,7 +142,7 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
   const proofs = useMemo(() => new Map(ordered.filter((t) => !t.record_only).map((t) => [`${t.repository}#${t.name}`, serviceProof(t, targetNow(t, deploys), now)])), [ordered, deploys, now]);
   // Every open pull request of the picked target's repository, whether or not a Ship run carries it (Shipping draws
   // the ones no run does). The timeline's feeder reads a repository's open PRs whole.
-  const { prs, failed: prsFailed } = useOpenPullRequests(!personal && !list && picked && !picked.record_only ? picked.repository : null);
+  const { prs, failed: prsFailed } = useOpenPullRequests(!personal && picked && !picked.record_only ? picked.repository : null);
   // A personal page reads the open pull requests of every project on: one feeder each (OpenPrsFeed) says when its
   // answer is in, and the rows show once every one has answered.
   const [prFeeds, setPrFeeds] = useState<Record<string, { live: boolean; failed: boolean }>>({});
@@ -159,11 +151,11 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
       if (!st) { const { [repository]: _gone, ...rest } = was; return repository in was ? rest : was; }
       return was[repository]?.live === st.live && was[repository]?.failed === st.failed ? was : { ...was, [repository]: st };
     });
-  const shownRepos = personal ? shown.map((x) => x.repository) : list && view === "track" ? [...new Set(allTargets.map((x) => x.repository))] : [];
+  const shownRepos = personal ? shown.map((x) => x.repository) : [];
   const personalPrs = useOpenPullRequestsIn(shownRepos, shownRepos.every((r) => prFeeds[r]?.live));
   const personalPrsFailed = shownRepos.some((r) => prFeeds[r]?.failed);
   // Where each running change stands in its repository's own merge queue, asked only while something runs.
-  const { queues, asking: queuesAsked } = useMergeQueues(!runs?.some((r) => r.status === "running") ? [] : personal ? shownRepos : list ? [...new Set(allTargets.map((t) => t.repository))] : picked ? [picked.repository] : []);
+  const { queues, asking: queuesAsked } = useMergeQueues(!runs?.some((r) => r.status === "running") ? [] : personal ? shownRepos : picked ? [picked.repository] : []);
   // The targets the linked change is on are outlined, the rest dimmed: a run's change reads across every target it goes to.
   const onFocus = useMemo(() => focusTargets(allTargets, deploys, focus, reach), [allTargets, deploys, focus, reach]);
   const press = useDeployPress(teamId, deploys, productions);
@@ -172,7 +164,7 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
 
   // A viewer with teams opens either their own deploys or a team's.
   const teamPicker = teams.length > 0 && own ? (
-    <select className="dpp-team" value={workspace ?? ""} onChange={(e) => { setSpacePick(e.target.value); setPicked(null); setList(true); }} aria-label="Workspace" data-deploys-team>
+    <select className="dpp-team" value={workspace ?? ""} onChange={(e) => { setSpacePick(e.target.value); setPicked(null); }} aria-label="Workspace" data-deploys-team>
       <option value={own}>Personal</option>
       {teams.map((t) => <option key={t._id} value={`team:${t._id}`}>{t.name}</option>)}
     </select>
@@ -226,10 +218,6 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
   if (!ready && allTargets.length === 0) return <div className={frame}>{header}<div className="dpp" aria-busy><nav className="dpp-targets">{railTitle}</nav><div className="dpp-main dpp-cold" /></div></div>;
   if (allTargets.length === 0) return <div className={frame}>{header}<div className="dpp" data-deploys-none><nav className="dpp-targets">{railTitle}</nav><div className="dpp-empty">No deploys yet</div></div></div>;
 
-  const every = {
-    targets: ordered, deploys, productions, shipping: shipping.shipping, shippingError: shipping.error || shipping.failed, pulse, queues, asking: { pulse: pulseAsked, queue: queuesAsked },
-    checkouts, linesByDeploy, me: me ? String(me) : null, now,
-  };
   return (
     <div className={frame}>
     {header}
@@ -237,16 +225,11 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
       <nav className="dpp-targets" aria-label="Deploy targets">
         {railTitle}
         <ul>
-          <li className="dpp-views" role="group" aria-label={t("Every change")}>
-            <button type="button" aria-pressed={list && view === "list"} onClick={() => openEvery("list")} data-deploy-list><GitCommitVertical aria-hidden />{t("List")}</button>
-            <button type="button" aria-pressed={list && view === "track"} onClick={() => openEvery("track")} data-deploy-track><TrainTrack aria-hidden />{t("Track")}</button>
-          </li>
-          <TargetChips targets={ordered} deploys={deploys} productions={productions} proofs={proofs} picked={list ? null : picked?._id ?? null} onFocus={onFocus} named={repos.size > 1} onTarget={openTarget} />
+          <li><Link className="dpp-target dpp-all" href="/changes" data-deploys-changes><ArrowLeft className="dpp-mark" aria-hidden />{t("All changes")}</Link></li>
+          <TargetChips targets={ordered} deploys={deploys} productions={productions} proofs={proofs} picked={picked?._id ?? null} onFocus={onFocus} named={repos.size > 1} onTarget={openTarget} />
         </ul>
       </nav>
-      {list ? (
-        <ServiceProofs.Provider value={proofs}>{view === "track" ? <TrackView {...every} prs={personalPrs} prsFailed={personalPrsFailed} onTarget={openTarget} /> : <CommitLine {...every} onLinesWanted={setLineIds} />}</ServiceProofs.Provider>
-      ) : picked ? (
+      {picked ? (
         <ServiceProofs.Provider value={proofs}><DeploysBoard
           key={picked._id} target={picked} production={productionOf(productions, picked)} deploys={deploys}
           shipping={shipping.shipping} shippingError={shipping.error || shipping.failed} pulse={pulse} pulseFailed={pulseFailed} queues={queues} asking={{ pulse: pulseAsked, queue: queuesAsked }} prs={prs} prsFailed={prsFailed} meLogin={meLogin} linesByDeploy={linesByDeploy} onLinesWanted={setLineIds} checkouts={checkouts}

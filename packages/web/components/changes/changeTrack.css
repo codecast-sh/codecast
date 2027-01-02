@@ -1,0 +1,54 @@
+/* The changes page's Track (docs/architecture/changes.md CH13): one rail under the headings, a stop a stage. */
+.ctk { display: grid; grid-template-columns: repeat(var(--ctk-n, 3), minmax(0, 1fr)) minmax(200px, 0.9fr); align-items: start; }
+.ctk[data-columns="4"] { --ctk-n: 4; }
+.ctk-col { --ctk: color-mix(in srgb, var(--sol-text-dim) 34%, transparent); min-width: 0; }
+.ctk-col[data-moves] { --ctk: var(--sol-yellow); }
+.ctk-col[data-place="work"] { --ctk: color-mix(in srgb, var(--sol-text-dim) 34%, transparent); }
+.ctk-live { --ctk: var(--sol-green); }
+.ctk-col > h2 { position: relative; display: flex; align-items: baseline; gap: 7px; margin: 0 0 14px; padding: 0 12px 11px 0; font-size: var(--fs-meta); font-weight: 600; color: var(--sol-text-muted); }
+.ctk-col > h2 > span { font-weight: 500; color: var(--sol-text-dim); font-variant-numeric: tabular-nums; }
+.ctk-col > h2::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: color-mix(in srgb, var(--sol-text-dim) 30%, transparent); }
+.ctk-col > h2::before { content: ""; position: absolute; z-index: 1; left: 0; bottom: -4px; width: 10px; height: 10px; border: 2px solid var(--ctk); border-radius: 999px; background: var(--sol-bg); }
+.ctk-col > ul { list-style: none; margin: 0; padding: 0; }
+.ctk-col:not(.ctk-live) { padding-right: 14px; }
+.ctk-col:not(.ctk-live) > h2 { margin-right: -14px; }
+
+.ctk-card { --chg: var(--sol-text-muted); position: relative; padding: 8px 10px 9px; border-radius: 7px; transition: background-color 120ms ease, opacity 160ms ease; }
+.ctk-card + .ctk-card { margin-top: 4px; }
+.ctk-card { background: color-mix(in srgb, var(--sol-text-dim) 7%, transparent); }
+.ctk-card:has(a[data-change-link]):hover { background: color-mix(in srgb, var(--sol-text-dim) 13%, transparent); }
+.ctk-card[data-tone="yellow"] { --chg: var(--sol-yellow); }
+.ctk-card[data-tone="orange"] { --chg: var(--sol-orange); }
+.ctk-card[data-tone="blue"] { --chg: var(--sol-blue); }
+.ctk-card[data-tone="red"] { --chg: var(--sol-red); }
+.ctk-card[data-tone="green"] { --chg: var(--sol-green); }
+.ctk-card[data-stuck] { background: color-mix(in srgb, var(--chg) 11%, transparent); }
+.ctk-card[data-stuck]:hover { background: color-mix(in srgb, var(--chg) 17%, transparent); }
+.ctk-card[data-away]:not(:hover, :focus-within) { opacity: 0.42; }
+.ctk-title { margin: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: var(--fs-ui); line-height: 1.35; font-weight: 500; color: var(--sol-text); overflow-wrap: anywhere; }
+.ctk-title a { color: inherit; text-decoration: none; outline: none; }
+.ctk-title a::after { content: ""; position: absolute; inset: 0; border-radius: 7px; }
+.ctk-title a:focus-visible::after { outline: 2px solid var(--sol-blue); outline-offset: -2px; }
+.ctk-turn { margin-right: 7px; font-weight: 600; color: var(--sol-text-muted); font-variant-numeric: tabular-nums; }
+.ctk-meta { display: flex; align-items: baseline; gap: 8px; min-width: 0; margin: 3px 0 0; white-space: nowrap; font-size: var(--fs-meta); color: var(--sol-text-dim); }
+.ctk-word { position: relative; z-index: 1; flex: none; color: color-mix(in srgb, var(--chg) 76%, var(--sol-text)); }
+.ctk-from { flex: 1 1 0; min-width: 0; display: flex; gap: 6px; overflow: hidden; }
+.ctk-meta time { margin-left: auto; flex: none; font-variant-numeric: tabular-nums; }
+
+/* Tight columns: the session takes a line of its own rather than be cut to a few letters. */
+@container (max-width: 1180px) {
+  .ctk-meta { flex-wrap: wrap; row-gap: 1px; }
+  .ctk-from { order: 1; flex-basis: 100%; }
+  .ctk-from:empty { display: none; }
+}
+/* Narrow: the stops run down the page, the targets first, where a pick and what it dims are on screen together. */
+@container (max-width: 860px) {
+  .ctk-live { order: -1; }
+  .ctk-meta { flex-wrap: nowrap; }
+  .ctk-from { order: 0; flex-basis: 0; }
+  .ctk { grid-template-columns: minmax(0, 1fr); gap: 22px; }
+  .ctk-col:not(.ctk-live) { padding-right: 0; }
+  .ctk-col:not(.ctk-live) > h2 { margin-right: 0; }
+  .ctk-col[data-change-column]:not(:has(li)) { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .ctk-card { transition: none; } }

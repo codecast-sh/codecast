@@ -81,7 +81,7 @@ test("each group holds its rows in the registry's order", () => {
   inOrder(groupOf(html, "Team"), ["chat-row", "calls-row", 'href="/team/activity"']);
   inOrder(groupOf(html, "Work"), ['href="/tasks"', 'href="/docs"', 'href="/projects"', 'href="/goals"', 'href="/org"']);
   inOrder(groupOf(html, "Automation"), ['href="/triggers"', 'href="/workflows"', 'href="/flows"']);
-  inOrder(groupOf(html, "Code &amp; Ops"), ['href="/repo"', 'href="/changes"', 'href="/deploys"', 'href="/edition"', 'href="/ops"']);
+  inOrder(groupOf(html, "Code &amp; Ops"), ['href="/repo"', 'href="/changes"', 'href="/edition"', 'href="/ops"']);
 });
 
 test("the renamed rows wear their Modern names", () => {

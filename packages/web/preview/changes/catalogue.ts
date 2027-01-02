@@ -73,7 +73,7 @@ export const SAMPLES: ReadonlyArray<Sample> = [
 
 export type Step = { hover: string } | { press: string; nth?: number } | { wait: string } | { scroll: string };
 /** `server`: how the list's own read answers. `steps`: what the gallery does once the page is up. */
-export type View = { id: string; group: string; label: string; path: string; server?: "empty" | "cold" | "failed"; steps?: Step[] };
+export type View = { id: string; group: string; label: string; path: string; server?: "empty" | "cold" | "failed" | "busy"; steps?: Step[] };
 
 const FIRST = 1240;
 /** A sample's `chg-N`. */
@@ -84,6 +84,11 @@ const REFERENCES = "/conversation/{references}";
 const extraViews: View[] = [
   { id: "list.full", group: "The list", label: "Every group", path: "/changes" },
   { id: "list.mine", group: "The list", label: "Mine, one repository", path: "/changes?mine=1&repo=acme/web" },
+  { id: "list.busy", group: "The list", label: "A busy day", path: "/changes", server: "busy" },
+  { id: "list.target", group: "The list", label: "One target picked", path: "/changes?target=web", server: "busy" },
+  { id: "track.busy", group: "The track", label: "A busy day", path: "/changes?view=track", server: "busy" },
+  { id: "track.target", group: "The track", label: "One target picked", path: "/changes?view=track&target=web", server: "busy" },
+  { id: "track.full", group: "The track", label: "Three repositories", path: "/changes?view=track" },
   { id: "list.empty", group: "The list", label: "Empty", path: "/changes", server: "empty" },
   { id: "list.cold", group: "The list", label: "Still loading", path: "/changes", server: "cold" },
   { id: "list.failed", group: "The list", label: "Didn't load", path: "/changes", server: "failed" },

@@ -175,12 +175,12 @@ test("personal: a chip toggles, All turns every one back on, and one left draws 
   click(chip(host, "jasonbenn/sit"));
   expect(chip(host, "jasonbenn/sit").getAttribute("aria-pressed")).toBe("false");
   expect(address()).toBe("jasonbenn/wardrobe,jasonbenn/tycho,jasonbenn/dance");
-  expect(remembered.slice(-2)).toEqual([{ page: "deploys", show: null, mine: null, view: null }, { page: "deploys-projects", projects: "jasonbenn/wardrobe,jasonbenn/tycho,jasonbenn/dance" }]);
+  expect(remembered.slice(-2)).toEqual([{ page: "deploys", show: null, mine: null }, { page: "deploys-projects", projects: "jasonbenn/wardrobe,jasonbenn/tycho,jasonbenn/dance" }]);
   expect(cardIds(host)).toEqual(["dp-13", "dp-12"]);
   expect(host.querySelector("[data-deploy-heading]")!.textContent).toBe("3 projects");
   click(host.querySelector("[data-deploy-projects-all]"));
   expect(chips(host).every((c) => c.getAttribute("aria-pressed") === "true")).toBe(true);
-  expect(address()).toBeNull();
+  expect(address()).toBe("all");
   expect(host.querySelector("[data-deploy-projects-all]")).toBeNull();
   // Down to sit alone: its own board, Live in the head, its run in Shipping, no tags.
   for (const k of ["jasonbenn/wardrobe", "jasonbenn/tycho", "jasonbenn/dance"]) click(chip(host, k));
@@ -236,29 +236,16 @@ test("a team's page asks by team_id and draws its targets as before, with Person
   expect(asked.some((a) => a.fn === "repoIcons:forWorkspace")).toBe(false);
   expect(chips(host)).toHaveLength(0);
   expect([...host.querySelectorAll("[data-deploy-target]")].map((t) => t.getAttribute("data-deploy-target"))).toEqual(["web"]);
-  // It opens on every change in one list; a target opens its own board, and each writes the address.
-  const list = () => host.querySelector("[data-commit-line]");
-  expect(list()).not.toBeNull();
-  expect(host.querySelector("[data-deploy-pane]")).toBeNull();
+  // It opens at a target's board, and every change is a press away on the changes page.
+  expect(host.querySelector('[data-deploy-pane="web"]')).not.toBeNull();
+  expect(host.querySelector("[data-deploys-changes]")!.getAttribute("href")).toBe("/changes");
   click(host.querySelector('[data-deploy-target="web"]'));
-  expect(list()).toBeNull();
   expect(window.location.search).toBe("?target=web");
   expect(host.querySelector("[data-deploy-mine]")).not.toBeNull();
   expect(host.querySelector("[data-deploy-project]")).toBeNull();
   const picker = host.querySelector("[data-deploys-team]") as HTMLSelectElement;
   expect([...picker.options].map((o) => `${o.value}:${o.textContent}`)).toEqual([`${WS}:Personal`, `team:${TEAM}:Codecast`]);
   expect(picker.value).toBe(`team:${TEAM}`);
-  click(host.querySelector("[data-deploy-list]"));
-  expect(list()).not.toBeNull();
-  expect(window.location.search).toBe("");
-  // Track is the same changes on a rail, named in the address; a target on it opens that target's board.
-  click(host.querySelector("[data-deploy-track]"));
-  expect(list()).toBeNull();
-  expect(host.querySelector("[data-track-view]")).not.toBeNull();
-  expect(window.location.search).toBe("?view=track");
-  click(host.querySelector('[data-track-target="web"]'));
-  expect(host.querySelector("[data-track-view]")).toBeNull();
-  expect(host.querySelector('[data-deploy-pane="web"]')).not.toBeNull();
   unmount();
   // A link to a target opens its board.
   const linked = mount({ initialTarget: "web" });
@@ -308,7 +295,7 @@ test("personal: the projects last turned on open a bare address; a team page nev
   const team = mount({ initialProjects: "jasonbenn/sit", initialTarget: "web" });
   click(team.host.querySelector('[data-deploy-view="prs"]'));
   expect(new URL(window.location.href).searchParams.get("show")).toBe("prs");
-  expect(remembered).toEqual([{ page: "deploys", show: "prs", mine: null, view: null }]);
+  expect(remembered).toEqual([{ page: "deploys", show: "prs", mine: null }]);
   expect([...team.host.querySelectorAll("[data-deploy-target]")].map((t) => t.getAttribute("data-deploy-target"))).toEqual(["web"]);
   team.unmount();
   window.history.replaceState(null, "", "/deploys");
