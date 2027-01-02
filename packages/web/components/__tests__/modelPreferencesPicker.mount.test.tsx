@@ -1,6 +1,7 @@
 // The model picker with a person's own arrangement of it (users.model_preferences):
 // starred models first, hidden ones out of the list but still reachable (the
-// hidden list, search), a hidden model the session is on still listed, a drag
+// pencil, search), a hidden model the session is on still listed, rows that
+// carry no controls until the pencil is pressed, the right-click menu, a drag
 // and an Alt+arrow that reorder, and the operation each control sends to the store.
 //
 // Run: bun test --timeout 120000 components/__tests__/modelPreferencesPicker.mount.test.tsx
@@ -22,7 +23,7 @@ const storeState: any = {
   currentUser: { _id: "u1", default_models: {}, model_preferences: {} },
   clientState: { ui: {} },
   machineRoster: [{ device_id: "d1", model_inventory: { hash: "h", collected_at: 1, clients: { opencode: INVENTORY } } }],
-  setDefaultModel() {},
+  setDefaultModel(agent: string, key: string | null) { writes.push([agent, { default: key }]); },
   // What the store's action does: record the operation, apply it with the shared function.
   setModelPreference(agent: string, op: any) {
     writes.push([agent, op]);
@@ -95,15 +96,19 @@ const search = (text: string) => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 };
-// The foot of the list: an eye and "N hidden". It is the only way in to the hidden models on a static client.
-const hiddenToggle = () => {
-  const found = [...document.querySelectorAll<HTMLElement>("button[aria-pressed]")].find((b) => /^\d+ hidden$/.test(b.textContent?.trim() ?? ""));
-  if (!found) throw new Error("no hidden toggle");
-  return found;
-};
-const hasHiddenToggle = () => [...document.querySelectorAll("button[aria-pressed]")].some((b) => /^\d+ hidden$/.test(b.textContent?.trim() ?? ""));
 const count = (key: string) => items().filter((el) => el.dataset.modelKey === key).length;
 const click = (el: HTMLElement) => React.act(() => { el.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })); });
+// The pencil in the heading, and the check mark it becomes.
+const arrange = () => click(button(document, "Arrange models"));
+const done = () => click(button(document, "Done"));
+// The right-click menu of a row: its verbs, by their words.
+const rightClick = (el: HTMLElement) => React.act(() => { el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 })); });
+const verbs = () => [...document.querySelectorAll<HTMLElement>("[role=menuitem]:not([data-model-key])")];
+const verb = (words: string) => {
+  const found = verbs().find((el) => el.textContent === words);
+  if (!found) throw new Error(`no "${words}" in the right-click menu`);
+  return found;
+};
 
 test("starred models come first, in the person's order, and hidden ones leave the list", () => {
   prefer("claude", { starred: ["haiku"], hidden: ["fable"], order: ["sonnet", "opus"] });
@@ -111,16 +116,91 @@ test("starred models come first, in the person's order, and hidden ones leave th
   expect(keys()).toEqual(["default", "haiku", "sonnet", "opus"]);
 });
 
-test("a hidden model stays reachable: the hidden count opens it", () => {
+test("at rest a row carries no controls, whatever the person arranged", () => {
+  storeState.currentUser = { ...storeState.currentUser, default_models: { claude: "opus" } };
+  prefer("claude", { starred: ["haiku"], hidden: ["fable"] });
+  renderMenu();
+  for (const el of items()) {
+    expect(el.querySelector("button, svg")).toBeNull();
+    expect(el.getAttribute("draggable")).toBe("false");
+    expect(el.className).not.toMatch(/cursor-grab/);
+  }
+  expect(document.body.textContent).not.toMatch(/make default|hidden/);
+  // The pinned default is named in plain text, on its row alone.
+  expect([...document.querySelectorAll("[data-model-default]")].map((el) => el.closest<HTMLElement>("[data-model-key]")!.dataset.modelKey)).toEqual(["opus"]);
+});
+
+test("the pencil opens the controls and the hidden models, and the check mark closes both", () => {
   prefer("claude", { hidden: ["fable"] });
   renderMenu();
   expect(keys()).not.toContain("fable");
-  click(hiddenToggle());
-  expect(keys()).toContain("fable");
+  arrange();
+  // Hidden models come last, with the control that shows them again.
+  expect(keys()).toEqual(["default", "opus", "sonnet", "haiku", "fable"]);
   expect(button(row("fable"), "Show")).not.toBeNull();
+  expect(button(row("opus"), "Hide")).not.toBeNull();
+  done();
+  expect(keys()).not.toContain("fable");
+  expect(row("opus").querySelector("button")).toBeNull();
 });
 
-test("a static client has no search box, and the hidden row reaches every hidden model", () => {
+test("a press on a row picks the model at rest and picks nothing while arranging", () => {
+  const picked: unknown[] = [];
+  renderMenu({ onSelect: (sel: unknown) => picked.push(sel) });
+  arrange();
+  click(row("sonnet"));
+  expect(picked).toEqual([]);
+  // The menu stayed open for the next step.
+  done();
+  click(row("sonnet"));
+  expect(picked).toEqual([{ model: "sonnet" }]);
+});
+
+test("while arranging a row sets and clears the default model", () => {
+  renderMenu();
+  arrange();
+  const named = (key: string, words: string) => [...row(key).querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === words)!;
+  click(named("sonnet", "make default"));
+  expect(writes.at(-1)).toEqual(["claude", { default: "sonnet" }]);
+  storeState.currentUser = { ...storeState.currentUser, default_models: { claude: "sonnet" } };
+  renderMenu();
+  click(named("sonnet", "default"));
+  expect(writes.at(-1)).toEqual(["claude", { default: null }]);
+});
+
+test("right-click on a row offers the same verbs without arranging first", () => {
+  storeState.currentUser = { ...storeState.currentUser, default_models: { claude: "opus" } };
+  const picked: unknown[] = [];
+  const render = () => renderMenu({ onSelect: (sel: unknown) => picked.push(sel) });
+  render();
+  rightClick(row("sonnet"));
+  expect(verbs().map((el) => el.textContent)).toEqual(["Make default", "Star", "Hide"]);
+  click(verb("Star"));
+  expect(writes.at(-1)).toEqual(["claude", { op: "star", key: "sonnet" }]);
+  // The verb closed its own menu, left the picker open and picked no model.
+  expect(verbs()).toEqual([]);
+  expect(keys()).toContain("sonnet");
+  render();
+  rightClick(row("sonnet"));
+  expect(verb("Unstar")).not.toBeNull();
+  click(verb("Make default"));
+  expect(writes.at(-1)).toEqual(["claude", { default: "sonnet" }]);
+  rightClick(row("opus"));
+  click(verb("Clear default"));
+  expect(writes.at(-1)).toEqual(["claude", { default: null }]);
+  rightClick(row("haiku"));
+  click(verb("Hide"));
+  expect(writes.at(-1)).toEqual(["claude", { op: "hide", key: "haiku" }]);
+  expect(picked).toEqual([]);
+});
+
+test("the Default row has nothing to arrange, so right-click opens no menu on it", () => {
+  renderMenu();
+  rightClick(row("default"));
+  expect(verbs()).toEqual([]);
+});
+
+test("a static client has no search box, and arranging reaches every hidden model", () => {
   // Claude's list is short and fixed: "opus" on screen must never be answered with "No models match".
   renderMenu();
   expect(document.querySelector("input")).toBeNull();
@@ -128,57 +208,33 @@ test("a static client has no search box, and the hidden row reaches every hidden
   renderMenu();
   expect(document.querySelector("input")).toBeNull();
   expect(keys()).not.toContain("fable");
-  expect(hiddenToggle().textContent?.trim()).toBe("2 hidden");
-  click(hiddenToggle());
+  arrange();
   expect(keys()).toContain("fable");
   expect(keys()).toContain("haiku");
-  // The control that shows it again is on the row the hidden list drew.
+  // The control that shows it again is on its own row.
   click(button(row("fable"), "Show"));
   expect(writes.at(-1)).toEqual(["claude", { op: "show", key: "fable" }]);
   expect(keys()).toContain("fable");
 });
 
-test("the hidden row says how many are hidden, in words", () => {
-  prefer("claude", { hidden: ["fable"] });
-  renderMenu();
-  expect(hiddenToggle().textContent?.trim()).toBe("1 hidden");
-  // The words are the label: a tooltip that repeats them is gone.
-  expect(hiddenToggle().getAttribute("title")).toBeNull();
-});
-
-test("a hidden row is as legible as a listed one: no opacity, quiet text no dimmer than the muted tone, Show visible without hover", () => {
+test("a hidden row stays legible while arranging: no opacity, a muted name, and a description in the tone every row's has", () => {
   prefer("claude", { hidden: ["fable"], starred: ["opus"] });
   renderMenu();
-  click(hiddenToggle());
+  arrange();
   const hidden = row("fable");
-  // Nothing on the row or inside it fades it, and nothing reaches the faintest text tone.
   for (const el of [hidden, ...hidden.querySelectorAll<HTMLElement>("*")]) {
-    expect(el.className.toString()).not.toMatch(/(^|\s)opacity-(?!0\b|100\b)/);
-    expect(el.className.toString()).not.toMatch(/text-sol-text-dim/);
+    expect(el.getAttribute("class") ?? "").not.toMatch(/(^|\s)opacity-/);
   }
-  // Show is there at rest, where a listed row keeps its Hide for the hover.
-  expect(button(hidden, "Show").className).not.toMatch(/opacity-0/);
-  expect(button(row("sonnet"), "Hide").className).toMatch(/opacity-0/);
-  // The listed row's quiet text keeps its own tone, the hidden row's is the stronger one.
-  expect(hidden.querySelector(".text-meta")!.className).toMatch(/text-sol-text-muted/);
+  const text = (el: HTMLElement, words: string) => [...el.querySelectorAll<HTMLElement>("span")].filter((s) => s.textContent === words).at(-1)!.className;
+  expect(text(hidden, "Fable")).toMatch(/text-sol-text-muted/);
+  expect(text(hidden, "Most capable, ~2× limit burn")).toBe(text(row("sonnet"), "Efficient for routine tasks"));
 });
 
-test("the star and the eye sit on the name's line, so the description keeps the row's width", () => {
+test("the default mark sits on the name's line, so the description keeps the row's width", () => {
+  storeState.currentUser = { ...storeState.currentUser, default_models: { claude: "opus" } };
   renderMenu();
-  const sonnet = row("sonnet");
-  const spans = [...sonnet.querySelectorAll<HTMLElement>("span")];
-  const name = spans.filter((el) => el.textContent === "Sonnet").at(-1)!;
-  const hint = spans.find((el) => el.textContent === "Efficient for routine tasks")!;
-  const nameLine = name.parentElement!;
-  const column = nameLine.parentElement!;
-  // Both buttons are in the name's line, the description is the column's other line.
-  expect(nameLine.contains(button(sonnet, "Star"))).toBe(true);
-  expect(nameLine.contains(button(sonnet, "Hide"))).toBe(true);
-  expect(hint.parentElement === column).toBe(true);
-  expect([...column.children].filter((el) => el.querySelector("button")).length).toBe(1);
-  // They hold their place at rest (opacity, not display), so hovering moves nothing.
-  expect(button(sonnet, "Star").className).toMatch(/opacity-0/);
-  expect(button(sonnet, "Star").className).not.toMatch(/(^|\s)hidden(\s|$)/);
+  const line = row("opus").querySelector("[data-model-default]")!.parentElement!;
+  expect(line.textContent).toBe("Opusdefault");
 });
 
 test("a hidden model the session is on, or pinned as the default, still shows", () => {
@@ -195,11 +251,13 @@ test("hiding every model of a client leaves the Default row and the way back", (
   prefer("claude", { hidden: ["fable", "opus", "sonnet", "haiku"] });
   renderMenu();
   expect(keys()).toEqual(["default"]);
-  expect(hasHiddenToggle()).toBe(true);
+  arrange();
+  expect(keys().length).toBe(5);
 });
 
 test("star and hide write the person's preference through the store", () => {
   renderMenu();
+  arrange();
   click(button(row("opus"), "Star"));
   expect(writes.at(-1)).toEqual(["claude", { op: "star", key: "opus" }]);
   renderMenu();
@@ -228,6 +286,7 @@ test("Alt+ArrowDown moves a row one place, Alt+ArrowUp back", () => {
 
 test("dragging a row onto another moves it before or after, by the half it lands on", () => {
   renderMenu();
+  arrange();
   const data = new Map<string, string>();
   const transfer = { setData: (k: string, v: string) => data.set(k, v), get types() { return [...data.keys()]; }, effectAllowed: "" };
   const fire = (el: HTMLElement, type: string, clientY = 0) => {
@@ -255,13 +314,15 @@ test("a dynamic client: a starred inventory model joins the head, a hidden one l
   expect(listed[0]).toBe("default");
   expect(listed[1]).toBe("mistral/mistral-large");
   expect(listed).not.toContain("anthropic/claude-sonnet-5");
-  // The hidden list is closed: search alone reaches it, with the control that shows it again.
+  // Search alone reaches it, and right-click shows it again.
   search("sonnet");
   expect(count("anthropic/claude-sonnet-5")).toBe(1);
-  expect(button(row("anthropic/claude-sonnet-5"), "Show")).not.toBeNull();
+  rightClick(row("anthropic/claude-sonnet-5"));
+  click(verb("Show"));
+  expect(writes.at(-1)).toEqual(["opencode", { op: "show", key: "anthropic/claude-sonnet-5" }]);
 });
 
-test("a dynamic client's search finds a listed model, and a hidden one, each once, with the hidden list open too", () => {
+test("a dynamic client's search finds a listed model, and a hidden one, each once, while arranging too", () => {
   prefer("opencode", { starred: ["mistral/mistral-large"], hidden: ["anthropic/claude-sonnet-5"] });
   renderMenu({ agentType: "opencode" });
   expect(document.querySelector("input")).not.toBeNull();
@@ -269,8 +330,8 @@ test("a dynamic client's search finds a listed model, and a hidden one, each onc
   search("mistral");
   expect(document.body.textContent).not.toContain("No models match");
   expect(count("mistral/mistral-large")).toBe(2);
-  // The hidden list open: the hidden model is in it and in the answer, once each.
-  click(hiddenToggle());
+  // Arranging: the hidden model is in the list and in the answer, once each.
+  arrange();
   search("sonnet");
   expect(count("anthropic/claude-sonnet-5")).toBe(2);
   search("zzz");
@@ -303,7 +364,7 @@ test("a machine that reports only models the featured families miss: the same li
   }
 });
 
-test("a dynamic client whose machine reported no models: a hidden catalog model is still reached from the count", () => {
+test("a dynamic client whose machine reported no models: a hidden catalog model is still reached by arranging", () => {
   const roster = storeState.machineRoster;
   storeState.machineRoster = [];
   try {
@@ -314,7 +375,7 @@ test("a dynamic client whose machine reported no models: a hidden catalog model 
     prefer("opencode", { hidden: [first] });
     renderMenu({ agentType: "opencode" });
     expect(keys()).not.toContain(first);
-    click(hiddenToggle());
+    arrange();
     expect(keys()).toContain(first);
   } finally {
     storeState.machineRoster = roster;
@@ -337,6 +398,7 @@ test("a caller that is not the picker gets the head without the person's prefere
 test("a row takes no drop from across the line under the starred models", () => {
   prefer("claude", { starred: ["opus"] });
   renderMenu();
+  arrange();
   const fire = (el: HTMLElement, type: string) => {
     const e = new Event(type, { bubbles: true, cancelable: true });
     Object.defineProperty(e, "dataTransfer", { value: { setData() {}, types: ["codecast/model-row"], effectAllowed: "" } });
@@ -372,7 +434,7 @@ test("a dynamic client whose person hid every featured model gets Default and th
   prefer("opencode", { hidden: featured });
   renderMenu({ agentType: "opencode" });
   expect(keys()).toEqual(["default"]);
-  click(hiddenToggle());
+  arrange();
   expect(keys().filter((k) => k !== "default").sort()).toEqual([...featured].sort());
 });
 
@@ -390,17 +452,6 @@ test("Alt+ArrowDown on the last starred row moves it below the one under it, as 
   expect(writes.length).toBe(sent);
 });
 
-test("the hidden row shows an arrow that turns when the list is open", () => {
-  prefer("claude", { hidden: ["fable"] });
-  renderMenu();
-  const arrow = () => hiddenToggle().querySelector("svg")!;
-  expect(arrow().getAttribute("class")).not.toMatch(/rotate-90/);
-  click(hiddenToggle());
-  expect(arrow().getAttribute("class")).toMatch(/rotate-90/);
-  click(hiddenToggle());
-  expect(arrow().getAttribute("class")).not.toMatch(/rotate-90/);
-});
-
 test("a search starts under a rule, so results that repeat a listed model read as a separate block", () => {
   renderMenu({ agentType: "opencode" });
   const block = document.querySelector<HTMLElement>("[data-model-search]");
@@ -414,20 +465,18 @@ test("a search starts under a rule, so results that repeat a listed model read a
   expect(items().filter((el) => !block!.contains(el)).length).toBeGreaterThan(0);
 });
 
-test("a row that can be dragged shows a grip and a grab cursor, a row that cannot shows neither", () => {
+test("while arranging a row that can be dragged shows a grip and a grab cursor, a row that cannot shows neither", () => {
   prefer("claude", { hidden: ["fable"] });
   renderMenu();
+  arrange();
   for (const key of ["opus", "sonnet", "haiku"]) {
     expect(row(key).querySelector("[data-model-grip]")).not.toBeNull();
     expect(row(key).className).toMatch(/cursor-grab/);
-    // The grip is in the name's line with the star and the eye, so showing it moves nothing.
-    expect(row(key).querySelector("[data-model-grip]")!.parentElement).toBe(button(row(key), "Star").parentElement);
   }
   // The Default row is not a model to place.
   expect(row("default").querySelector("[data-model-grip]")).toBeNull();
   expect(row("default").className).not.toMatch(/cursor-grab/);
-  // A hidden row and a search result are not placed either.
-  click(hiddenToggle());
+  // A hidden row is not placed either.
   expect(row("fable").querySelector("[data-model-grip]")).toBeNull();
   expect(row("fable").className).not.toMatch(/cursor-grab/);
 });
@@ -438,7 +487,7 @@ test("a hovered row keeps its quiet text on a tone that holds 4.5:1 on the highl
   // colours were measured in the four themes (light, dark, minimal light, minimal dark).
   prefer("claude", { hidden: ["fable"] });
   renderMenu();
-  click(hiddenToggle());
+  arrange();
   for (const key of ["sonnet", "fable"]) {
     const el = row(key);
     expect(el.className).toMatch(/data-\[highlighted\]:bg-sol-cyan\/10/);
