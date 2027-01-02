@@ -73,14 +73,16 @@ describe("in-bucket order — one stamp per class", () => {
   // The id tiebreak alone put "a…" above "z…" whatever had just happened to
   // either row: the ids here are deliberately in the WRONG order for every
   // expectation below, so a passing assertion can only come from the stamps.
-  // The queue reads the state START, not the row's updated_at: a message that
-  // synced long after the row settled used to reorder the whole queue.
-  it("needs input is a queue by when the state started, oldest first", () => {
-    const p = place([
-      row("a", { is_idle: true, agent_status: "idle", agent_status_updated_at: NOW - MIN, updated_at: NOW - 3 * HOUR, title: "Session fresh" }),
-      row("z", { is_idle: true, agent_status: "idle", agent_status_updated_at: NOW - 2 * HOUR, updated_at: NOW - MIN, title: "Session stale" }),
-    ]);
-    expect(titles(p.needsInput)).toEqual(["Session stale", "Session fresh"]);
+  // The queue reads the last activity, the time each card shows. A daemon
+  // restart or an idle agent stopping restamps the status of a row nothing
+  // happened to, which used to send it from the top of the queue to the bottom.
+  it("needs input is a queue by last activity, oldest first, and a status flip moves nothing", () => {
+    const rows = (flippedAt: number) => [
+      row("a", { is_idle: true, agent_status: "idle", agent_status_updated_at: NOW - HOUR, updated_at: NOW - HOUR, title: "Session newer" }),
+      row("z", { is_idle: true, agent_status: "idle", agent_status_updated_at: flippedAt, updated_at: NOW - 3 * HOUR, title: "Session oldest" }),
+    ];
+    expect(titles(place(rows(NOW - 3 * HOUR)).needsInput)).toEqual(["Session oldest", "Session newer"]);
+    expect(titles(place(rows(NOW - MIN)).needsInput)).toEqual(["Session oldest", "Session newer"]);
   });
 
   it("done is a queue by when the turn ended, not by when the status last moved", () => {
@@ -134,8 +136,8 @@ describe("in-bucket order — one stamp per class", () => {
   // it must order a class the same way the sections do.
   it("sortSessions reads the same key", () => {
     const rows = [
-      row("a", { is_idle: true, agent_status: "idle", agent_status_updated_at: NOW - 2 * HOUR, title: "Session stale" }),
-      row("z", { is_idle: true, agent_status: "idle", agent_status_updated_at: NOW - MIN, title: "Session fresh" }),
+      row("a", { is_idle: true, agent_status: "idle", updated_at: NOW - 2 * HOUR, title: "Session stale" }),
+      row("z", { is_idle: true, agent_status: "idle", updated_at: NOW - MIN, title: "Session fresh" }),
     ];
     const sessions: Record<string, InboxSession> = {};
     for (const r of rows) sessions[r._id] = r;

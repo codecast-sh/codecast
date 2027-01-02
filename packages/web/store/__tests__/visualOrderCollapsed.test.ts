@@ -259,9 +259,7 @@ describe("computeVisualOrder yourMove mirrors the panel's your-move sections", (
     computeVisualOrder(state, { walk: "yourMove" }).map(tag);
   // stale: claims "working" but went quiet two days ago → the net files it in
   // NEEDS YOU above the fresh idle row (queues sort oldest first).
-  // The status stamp goes back with the row's activity: the queue orders by when
-  // the state STARTED (shared inboxSortTime, ct-49550), and a row that has been
-  // quiet for two days did not have its status change a minute ago.
+  // The queue orders by last activity (shared inboxSortTime, ct-49550).
   const staleWorking = session("stale", { is_idle: false, agent_status: "working", updated_at: Date.now() - 2 * DAY, agent_status_updated_at: Date.now() - 2 * DAY });
   const idleFresh = session("idle", { is_idle: true, updated_at: Date.now() - DAY, agent_status_updated_at: Date.now() - DAY });
   const working = session("wk", { is_idle: false, agent_status: "working" });
