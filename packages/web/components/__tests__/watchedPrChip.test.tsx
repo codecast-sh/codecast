@@ -52,10 +52,10 @@ test("a rate limit and a machine that is off draw nothing on the card, and say s
   const limited = html({ ...base, watch: watchOf("rate_limited") });
   expect(limited).not.toContain("data-watch-mark");
   expect(limited).not.toContain("data-watch-stopped");
-  expect(limited).toContain("GitHub is rate limiting this machine");
+  expect(limited).toMatch(/title="[^"]*GitHub is rate limiting this machine/);
   const off = html({ ...base, watch: { looked_at: now - 31 * 60_000 } });
   expect(off).not.toContain("data-watch-mark");
-  expect(off).toContain("Not checked lately");
+  expect(off).toMatch(/title="[^"]*Not checked lately/);
   expect(html({ ...base, watch: { looked_at: now - 29 * 60_000 } })).not.toContain("Not checked lately");
 });
 
@@ -112,6 +112,9 @@ test("a row of the list has the mark at its end, and the panel's list adds the w
   expect(row("rate_limited", true)).not.toContain("data-watch-mark");
   expect(row("rate_limited", true)).toContain(">rate limited<");
   expect(row(undefined, true)).not.toContain("data-watch");
+  // A pull request gh cannot find is said in the panel's words only, to no one else.
+  expect(row("not_found", true)).toContain(">not found<");
+  expect(row("not_found", true)).not.toContain("sr-only");
 });
 
 test("the card's one chip, when the watched pull request is the one chosen, carries the mark and opens GitHub from the number", () => {
@@ -125,7 +128,7 @@ test("the card's one chip, when the watched pull request is the one chosen, carr
   // A rate limit: no mark, the sentence on hover. A missing pull request: nothing. Well: nothing either.
   const limited = card({ ...lead, watch: { looked_at: now, problem: "rate_limited" as any } });
   expect(limited).not.toContain("data-watch-mark");
-  expect(limited).toContain("GitHub is rate limiting this machine");
+  expect(limited).toMatch(/title="[^"]*GitHub is rate limiting this machine/);
   expect(card({ ...lead, watch: { looked_at: now, problem: "not_found" as any } })).not.toContain("cannot find");
   expect(card({ ...lead, watch: { looked_at: now } })).not.toContain("data-watch");
 });
