@@ -12,7 +12,7 @@ import { useCoarseNow } from "../hooks/useCoarseNow";
 import { useT } from "../hooks/useI18n";
 import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
 import { useStoredQuery } from "../hooks/useStoredQuery";
-import { useAccountPool, useSyncAccountPool } from "../hooks/useSyncAccountPool";
+import { BANNER_POOL_EVERY_MS, useAccountPool, useSyncAccountPool } from "../hooks/useSyncAccountPool";
 import { blockedLanes, laneTarget, loginMachine, restartBatches, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
 import { claudeMoves } from "../lib/blockedFix";
 import { reviveBlockedSessions, unlanedGroupLabel } from "../lib/blockedRevive";
@@ -47,7 +47,7 @@ import { Button } from "./ui/button";
 // stays out of the hot panel render.
 /** Feeds the account pool while a blocked lane waits: only then does the banner read it. */
 export function AccountPoolFeeder() {
-  useSyncAccountPool();
+  useSyncAccountPool(BANNER_POOL_EVERY_MS);
   return null;
 }
 

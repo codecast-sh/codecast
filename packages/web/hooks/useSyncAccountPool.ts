@@ -31,9 +31,15 @@ export type PoolAccount = {
   split: PoolSplit[];
 };
 
-/** Feeder: the complete pool of every team the viewer is on (snapshot). */
-export function useSyncAccountPool() {
-  return useSyncCollection("accountPool", api.accountPool.listPool, {});
+/** How often the inbox's banner asks for the pool. It reads which machines an account may run on, which moves when
+ *  someone changes it; held live, every usage reading of every pooled account sent the pool again, 120 times a minute
+ *  (2027-01-02). */
+export const BANNER_POOL_EVERY_MS = 20_000;
+
+/** Feeder: the complete pool of every team the viewer is on (snapshot). Live, for the pages that change it and show its
+ *  meters; `every` reads it on a clock instead. */
+export function useSyncAccountPool(every?: number) {
+  return useSyncCollection("accountPool", api.accountPool.listPool, {}, { every });
 }
 
 /** The fields the pool surfaces draw; a re-sent meter or split wakes them, nothing else does. */
