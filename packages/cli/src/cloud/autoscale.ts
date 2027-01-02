@@ -46,9 +46,14 @@ export async function castChild(args: string[], log: (m: string) => void): Promi
   return { code, last, registered };
 }
 
-/** The `cast` arguments of a launch. `pool` is a pool that grows (cloud/grow.ts): the machine starts from a base image, never from a copy of another's disk, and is registered as that pool's from the moment it is paid for. */
+/** The AWS login a pool grows with: it may launch these machines and run the ones it launched, and touches no other. */
+export const GROW_PROFILE = "codecast-grow";
+/** A change run is refused under 25 GB free and a machine is noted short under 50 (convex lib/machineCondition.ts); the usual 80 GB is there within a day. */
+const GROW_DISK_GB = 300;
+
+/** The `cast` arguments of a launch. `pool` is a pool that grows (cloud/grow.ts): the machine starts from plain Ubuntu, never from a copy of another's disk, and is registered as that pool's from the moment it is paid for. */
 export const launchArgs = (like: CloudHost, size: string, pool?: RoutingPool): string[] =>
-  ["hosts", "create", "linux", "--like", like.id, "--type", size, "--autoscaled", ...(pool ? ["--clean", "--pool-team", pool.team, "--pool-name", pool.name] : [])];
+  ["hosts", "create", "linux", "--like", like.id, "--type", size, "--autoscaled", ...(pool ? ["--clean", "--profile", GROW_PROFILE, "--disk", String(GROW_DISK_GB), "--pool-team", pool.team, "--pool-name", pool.name] : [])];
 
 /** Launch and provision a host like `like`; resolves to its registry entry. */
 export async function launchAutoscaledHost(like: CloudHost, size: string, log: (m: string) => void, pool?: RoutingPool): Promise<CloudHost> {
