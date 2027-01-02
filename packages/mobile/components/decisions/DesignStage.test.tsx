@@ -1,0 +1,118 @@
+// A design card on the phone (contracts/designCard): answered from its pictures, and shown at full size in the gallery.
+import { beforeAll, expect, mock, test } from 'bun:test';
+import React, { useState } from 'react';
+
+const host = (name: string) => name;
+const Pressable = (props: any) => React.createElement('Pressable', { ...props, style: undefined, onPress: props.disabled ? undefined : props.onPress });
+const TextInput = React.forwardRef((props: any, ref: any) => { React.useImperativeHandle(ref, () => ({ focus: () => {} })); return React.createElement('TextInput', props); });
+mock.module('react-native', () => ({ View: host('View'), Image: host('Image'), ScrollView: host('ScrollView'), ActivityIndicator: host('ActivityIndicator'), Pressable, TextInput, StyleSheet: { create: <T,>(s: T) => s, hairlineWidth: 1, absoluteFill: {} } }));
+mock.module('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) }));
+mock.module('convex/react', () => ({ useConvexAuth: () => ({ isAuthenticated: true }) }));
+mock.module('@/components/Themed', () => ({ Text: host('Text'), TextInput }));
+mock.module('@/components/ClosedPicture', () => ({ ClosedPictureBox: host('ClosedPictureBox') }));
+mock.module('@/components/RecordingMask', () => ({ RecordingMask: ({ children }: any) => children }));
+// The gallery's own paging and zoom are its own tests; here it is its slots at the page it is on.
+mock.module('@/components/ImageGallery', () => ({
+  ImageGallery: ({ items, initialIndex, foot, cover }: any) => {
+    const [at, go] = useState(initialIndex);
+    return React.createElement('Gallery', { alt: items[at].shot?.alt }, cover(at), foot(at, go));
+  },
+}));
+mock.module('expo-haptics', () => ({ selectionAsync: async () => {} }));
+mock.module('@expo/vector-icons/FontAwesome', () => ({ default: host('FontAwesome') }));
+mock.module('@expo/vector-icons/Feather', () => ({ default: host('Feather') }));
+const palette = new Proxy({}, { get: () => '#000' });
+mock.module('@/constants/Theme', () => ({ Spacing: { sm: 8, md: 12, lg: 16 }, BorderRadius: { sm: 4, md: 8, lg: 12, pill: 99 }, useTheme: () => palette, getActiveScheme: () => 'light', themedStyles: (f: any) => f(palette) }));
+mock.module('@/lib/links', () => ({ openLink: () => {} }));
+mock.module('@/lib/solColor', () => ({ mixColor: (a: string) => a }));
+mock.module('@/lib/convex', () => ({ CONVEX_ORIGIN: 'https://convex.test' }));
+mock.module('@/lib/optionalNative', () => ({ optionalNative: () => host('WebView') }));
+mock.module('@/lib/serverSources', () => ({ serverImageSource: (uri: string) => ({ uri }), serverWebSource: (uri: string) => ({ uri }), serverWebNavigationAllowed: () => true }));
+mock.module('@codecast/web/hooks/useClosedPicture', () => ({ useClosedPicture: () => ({ picture: { state: 'loading' }, retry: () => {} }) }));
+mock.module('@codecast/web/hooks/pageEmbedQuery', () => ({ usePageEmbedQuery: () => ({}), pageGateKeys: () => '' }));
+const state = { pageEmbeds: { proto: { slug: 'proto', version: 2 } } };
+mock.module('@codecast/web/store/inboxStore', () => ({ useInboxStore: (f: any) => f(state) }));
+mock.module('@codecast/web/hooks/useDecisionDraft', () => ({
+  useDecisionDraft: () => { const [d, set] = useState<Record<string, any>>({}); return [d, (p: any) => set((cur) => ({ ...cur, ...(typeof p === 'function' ? p(cur) : p) }))]; },
+}));
+
+let TestRenderer: typeof import('react-test-renderer');
+let AnswerControls: typeof import('./AnswerControls').AnswerControls;
+beforeAll(async () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const error = console.error;
+  console.error = (...args: unknown[]) => { if (!String(args[0]).includes('react-test-renderer is deprecated')) error(...args); };
+  TestRenderer = await import('react-test-renderer');
+  ({ AnswerControls } = await import('./AnswerControls'));
+});
+
+const look: any = new Proxy({ radius: 8 }, { get: (t: any, k) => t[k] ?? '#000' });
+const shot = (name: string, width = 390, height = 760) => ({ src: `https://pics.test/${name}.png`, alt: name, width, height });
+const versions = { kind: 'single' as const, options: [{ label: 'Big photo', shots: [shot('photo')] }, { label: 'Name card', shots: [shot('name')], page_slug: 'proto' }, { label: 'Neither' }], today_shots: [shot('today')] };
+
+function mount(decision: any) {
+  const sent: any[] = [];
+  let r!: import('react-test-renderer').ReactTestRenderer;
+  TestRenderer.act(() => { r = TestRenderer.create(<AnswerControls decisionId="d1" decision={decision} onAnswer={(a) => sent.push(a)} look={look} ownWords />); });
+  const all = (type: string) => r.root.findAll((n) => (n.type as unknown) === type);
+  const says = (n: any, words: string) => n.findAll((c: any) => (c.type as unknown) === 'Text' && [c.props.children].flat().join('') === words).length > 0;
+  const button = (words: string, within = r.root) => within.findAll((n) => (n.type as unknown) === 'Pressable' && says(n, words)).at(-1)!;
+  const named = (label: string) => r.root.findAll((n) => (n.type as unknown) === 'Pressable' && n.props.accessibilityLabel === label)[0]!;
+  const press = (n: any) => TestRenderer.act(() => { n.props.onPress(); });
+  return { r, sent, all, button, named, press, images: () => all('Image').map((i) => i.props.source.uri.split('/').pop()) };
+}
+
+test('versions swipe side by side with their answer under each; a press answers', () => {
+  const m = mount(versions);
+  const column = m.r.root.findAll((n) => n.props.testID === 'design-option-1')[0]!;
+  expect(m.r.root.findAll((n) => n.props.testID === 'design-versions').length).toBeGreaterThan(0);
+  m.press(m.button('Name card', column));
+  expect(m.sent).toEqual([{ index: 1 }]);
+  // One without a picture is under them, once.
+  m.press(m.button('Neither'));
+  expect(m.sent).toEqual([{ index: 1 }, { index: 2 }]);
+});
+
+test('today and new flip in the same frames', () => {
+  const m = mount(versions);
+  expect(m.images()).toEqual(['photo.png', 'name.png']);
+  m.press(m.button('Today'));
+  expect(m.images()).toEqual(['today.png', 'today.png']);
+});
+
+test('full size: labels step between versions, a page is tried there, and the one on screen is picked', () => {
+  const m = mount(versions);
+  m.press(m.named('photo'));
+  const gallery = () => m.all('Gallery')[0]!;
+  expect(gallery().props.alt).toBe('photo');
+  m.press(m.button('Name card', gallery()));
+  expect(gallery().props.alt).toBe('name');
+  m.press(m.button('Try it', gallery()));
+  expect(m.all('WebView')[0]!.props.source.uri).toContain('/cli/a/proto?');
+  m.press(m.button('Pick Name card', gallery()));
+  expect(m.sent).toEqual([{ index: 1 }]);
+  expect(m.all('Gallery')).toHaveLength(0);
+});
+
+test('one design to ship: its screens stack, and what should change goes back as Revise', () => {
+  const m = mount({ kind: 'single', options: [{ label: 'Build it', shots: [shot('wide', 1280, 800), shot('phone')] }, { label: 'No' }, { label: 'Revise' }] });
+  expect(m.images()).toEqual(['wide.png', 'phone.png']);
+  expect(m.button('Revise')).toBeUndefined();
+  TestRenderer.act(() => { m.all('TextInput')[0]!.props.onChangeText('Bigger map'); });
+  // Typed words hold the other answers.
+  expect(m.button('Build it').props.onPress).toBeUndefined();
+  m.press(m.button('Send'));
+  expect(m.sent).toEqual([{ index: 2, text: 'Revise: Bigger map' }]);
+});
+
+test('an option with only a page shows the page', () => {
+  const m = mount({ kind: 'single', options: [{ label: 'A', shots: [], page_slug: 'proto' }, { label: 'B', shots: [shot('b')] }] });
+  expect(m.all('WebView')).toHaveLength(1);
+});
+
+test('a multi ticks under the pictures and sends them together', () => {
+  const m = mount({ ...versions, kind: 'multi' });
+  m.press(m.button('Name card'));
+  m.press(m.button('Send this answer'));
+  expect(m.sent).toEqual([{ json: [1] }]);
+});

@@ -62,6 +62,13 @@ export function imageSize(buf: Buffer): { width: number; height: number } | null
       i += 2 + len;
     }
   }
+  if (buf.length >= 10 && buf.toString("latin1", 0, 4) === "GIF8") return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
+  if (buf.length >= 30 && buf.toString("latin1", 0, 4) === "RIFF" && buf.toString("latin1", 8, 12) === "WEBP") {
+    const chunk = buf.toString("latin1", 12, 16);
+    if (chunk === "VP8X") return { width: buf.readUIntLE(24, 3) + 1, height: buf.readUIntLE(27, 3) + 1 };
+    if (chunk === "VP8 ") return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+    if (chunk === "VP8L") return { width: (buf.readUInt32LE(21) & 0x3fff) + 1, height: ((buf.readUInt32LE(21) >>> 14) & 0x3fff) + 1 };
+  }
   return null;
 }
 

@@ -1,0 +1,26 @@
+{
+  "name": "decide page-delete-old-recordings",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:page-delete-old-recordings"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "decide:page-delete-old-recordings",
+    "title": "decide page-delete-old-recordings"
+  },
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "trigger": {
+    "type": "decide"
+  },
+  "meta": {
+    "surface": "decide",
+    "visibility": "public",
+    "snapshot": "fixtures/decide/page-delete-old-recordings.json"
+  },
+  "judge": "a person who runs this product among others but never saw the session can tell from the card alone, reading it once, which product and what is being decided and why it matters to the people it affects, what each answer would do, and which answer the agent favours and why; when they are asked to approve or pick something concrete (words that go out, a design, a list), the card shows that thing itself or opens it in one step, so they judge the thing and not a description of it; it says so directly in plain words, with no term, name, id or reference that only the session explains",
+  "notes": null,
+  "tags": [],
+  "id": "c82d0909-9b68-4f45-bfbe-ad984de359d8",
+  "createdAt": "2027-01-02T02:15:21.825Z"
+}

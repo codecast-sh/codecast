@@ -44,8 +44,10 @@ const OTHERS_SHOWN = 3;
 /** Another open ask of the same thread, as the card lists it. */
 export type DockedAsk = { key: string; position: number; question: string };
 
-export function ModernDecisionDock({ question, excerpt, source, kicker, aside, options, recommended, proceedingWith, proceedingLabel, held, onAnswer, text, onText, onAnswerText, wordsPlaceholder = WORDS_PLACEHOLDER, onOpen, answerable, others = [], othersOpen, onOthersOpen, onPick, collapsed = false, onCollapsed }: {
+export function ModernDecisionDock({ question, designs, excerpt, source, kicker, aside, options, recommended, proceedingWith, proceedingLabel, held, onAnswer, text, onText, onAnswerText, wordsPlaceholder = WORDS_PLACEHOLDER, onOpen, answerable, others = [], othersOpen, onOthersOpen, onPick, collapsed = false, onCollapsed }: {
   question: string;
+  /** A design card's pictures in one small row, over the excerpt (DesignStrip). */
+  designs?: ReactNode;
   /** The ask's reasoning as plain text; its first lines show under the question. */
   excerpt?: string;
   /** Where the ask came from and which step of its flow it is (DecisionSourceLines). */
@@ -134,7 +136,8 @@ export function ModernDecisionDock({ question, excerpt, source, kicker, aside, o
       data-decision-dock
       className="!my-1"
     >
-      {excerpt && (
+      {designs}
+      {excerpt && !designs && (
         <button
           type="button"
           onClick={onOpen}

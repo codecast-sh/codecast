@@ -75,6 +75,7 @@ export interface DecideOption {
   route?: string; // the gate edge the option takes: ship, revise, drop or a gate key (--option-route)
   page_url?: string;
   page?: string;
+  shots?: ShotRef[]; // its pictures, on a design card (--design)
 }
 
 export type DecideKind = "single" | "multi" | "rank" | "form";
@@ -92,6 +93,7 @@ export interface DecideSpec {
   context_md?: string;
   doc_md?: string;
   options?: DecideOption[];
+  today_shots?: ShotRef[]; // the screen as it looks today, beside the options' shots (--design today=)
   form?: { fields: DecideFormField[] };
   task?: string;
   station?: string;
@@ -184,6 +186,8 @@ export { parseOptionBodyArg, parseOptionFileArg, parseOptionPageArg } from "./de
 import { applyOptionRoutes, parseOptionBodyArg, parseOptionPageArg } from "./decideOptions";
 export { attachOptionPages, attachedPages, pageAccessLine, pageRefToSlug } from "./decidePages.js";
 import { attachOptionPages, attachedPages, pageAccessLine, publishReport } from "./decidePages.js";
+import { attachDesigns, shotUploader, type ShotRef } from "./decideDesign.js";
+import { isDesignCard, type DesignShot } from "@codecast/shared/contracts/designCard";
 
 
 // A markdown body from a file path, or the text itself when it arrived via
@@ -234,6 +238,7 @@ export interface DecisionRow {
   /** The card's page, and where its independent read stands (sessionDecisions.readState). */
   report_slug?: string;
   report_url?: string;
+  today_shots?: DesignShot[];
   read?: { version: number; passed: number; of: number; started: number; verdicts: Array<{ angle: string; verdict: string }>; unpassed?: "unread" | "refused" };
   answer_index?: number;
   answer_text?: string;
@@ -357,7 +362,8 @@ export function formatDecisionList(rows: DecisionRow[], now: number = Date.now()
         const mark = picked.has(i) ? "✓" : r.default_option === i && r.status === "pending" ? "→" : " ";
         const recs = (r.hops ?? []).filter((h) => h.recommendation === i).length;
         lines.push(`    ${mark} ${i + 1}. ${o.label}${o.description ? `: ${o.description}` : ""}${recs ? `  (${recs} recommend${recs === 1 ? "s" : ""})` : ""}`);
-        if (o.page_url ?? o.page_slug) lines.push(`         page: ${o.page_url ?? o.page_slug}`);
+        if (o.shots?.length) lines.push(`         ${o.shots.length} picture${o.shots.length === 1 ? "" : "s"}`);
+        if (o.page_url ?? o.page_slug) lines.push(`         ${o.shots ? "prototype" : "page"}: ${o.page_url ?? o.page_slug}`);
       });
       for (const field of formFieldLines(r)) lines.push(`      ${field}`);
       return lines.join("\n");
@@ -587,7 +593,8 @@ export function printPreview(question: string | undefined, optionList: DecideOpt
     const marker = defaultOption === i ? "  (your default)" : "";
     const extras = [opt.cost ? `cost: ${opt.cost}` : "", opt.risk ? `risk: ${opt.risk}` : "", opt.body_md ? `${opt.body_md.length} chars body` : "", opt.evidence?.length ? `${opt.evidence.length} evidence` : ""].filter(Boolean);
     console.log(fmt.muted(`  ${i + 1}. ${opt.label}${opt.description ? `: ${opt.description}` : ""}${marker}${extras.length ? `  [${extras.join(", ")}]` : ""}`));
-    if (pageUrls[i] ?? opt.page_slug) console.log(fmt.muted(`     page: ${pageUrls[i] ?? opt.page_slug}`));
+    if (opt.shots?.length) console.log(fmt.muted(`     pictures: ${opt.shots.map((s) => (typeof s === "string" ? s : s.label ?? s.alt)).join(", ")}`));
+    if (pageUrls[i] ?? opt.page_slug) console.log(fmt.muted(`     ${opt.shots ? "prototype" : "page"}: ${pageUrls[i] ?? opt.page_slug}`));
   }
   if (reportUrl) console.log(fmt.muted(`  report: ${reportUrl}`));
   if (contextMd) {
@@ -603,6 +610,11 @@ export function printPreview(question: string | undefined, optionList: DecideOpt
   // The question is the one line a person reads in a queue of dozens before
   // deciding whether to open the card, so it is read back whenever it is set.
   if (question) console.log(fmt.muted(`\n  They see this line first, alone, among dozens: "${question}"\n  Could someone busy who never saw this session read it once and answer? A built change asks "Ship <what it does for people>?"; keep the downside in the context. If it names anything this work coined (a test, a check, a run, a file), rewrite it in terms of the product and its people: cast decide edit --question.`));
+  // A design card is its pictures: no page, and a few words of background at most.
+  if (isDesignCard({ options: optionList as never })) {
+    if (contextChars > 400) console.log(fmt.muted(`\n  Note: ${contextChars} characters of background on a card that is its designs. They see the pictures first and the words behind one button: two sentences at most.`));
+    return;
+  }
   if (!reportSlug) {
     console.log(
       fmt.muted(
@@ -651,7 +663,7 @@ function runDecisionKit(args: string[], serve = false): void {
 export const DECIDE_VERB_HELP: Record<string, VerbHelpSpec> = {
   ls: { usage: "cast decide ls [--mine | --stack <ds-N> | --answered-since <time>] [--json]", summary: "This session's decisions with their answers; --mine every pending one you hold; --answered-since a team's answered cards", flags: ["--mine", "--stack", "--answered-since", "--team", "--limit", "--calibration", "--session", "--json"] },
   show: { usage: "cast decide show <sd-N> [--json]", summary: "One decision with its document, ladder and answer", flags: ["--json"] },
-  edit: { usage: "cast decide edit [sd-N] [--question …] [--context …] [-o … ] [--reply -]", summary: "Rewrite this session's open decision in place, keeping its spot in the queue (default: the open one); a read card is read again", flags: ["--question", "--context", "--option", "--option-body", "--option-page", "--option-route", "--report", "--public", "--doc", "--category", "--kind", "--impact", "--until", "--no-until", "--advisory", "--default", "--blocking", "--reply", "--session", "--json"] },
+  edit: { usage: "cast decide edit [sd-N] [--question …] [--context …] [-o … ] [--reply -]", summary: "Rewrite this session's open decision in place, keeping its spot in the queue (default: the open one); a read card is read again", flags: ["--question", "--context", "--option", "--option-body", "--option-page", "--design", "--option-route", "--report", "--public", "--doc", "--category", "--kind", "--impact", "--until", "--no-until", "--advisory", "--default", "--blocking", "--reply", "--session", "--json"] },
   cancel: { usage: "cast decide cancel [sd-N] [--note -]", summary: "Withdraw this session's open decision when it no longer applies (default: the open one); another session's, with --note saying why, and that session is told", flags: ["--note", "--session", "--json"] },
   answer: { usage: 'cast decide answer <sd-N> <n | "1,3" | "2>1>3"> [--note -] [--form k=v]', summary: "Answer a decision: as a person at a plain shell, as the holder role under a grant, or for your human at their explicit word; a Ship that merges a change is pressed on the web or the phone", flags: ["--note", "--form", "--for-human", "--json"] },
   recommend: { usage: "cast decide recommend <sd-N> <n> [--note -]", summary: "As a role on the decision's ladder, recommend an option to the people who decide", flags: ["--note", "--session", "--json"] },
@@ -705,7 +717,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
     .option("--line <label>", "Ask for one line of text instead of a choice: a form with one text field (sets --kind form)")
     .option("--to <who>", "Who answers: a person's name, email or @handle in the session's workspace (repeatable; default: whoever the session reports to). pass: the one teammate it goes to", (val: string, acc: string[]) => [...acc, val], [] as string[])
     .option("--doc <file>", stdinText("Markdown document as the decision's long body (creates a decision doc)"))
-    .option("--spec <file>", "JSON spec: { question, kind, category, options[{label,description,body_md,evidence,cost,risk,page}], form{fields}, doc_md, task, station, stack, advisory, default, impact, impact_reason, until }")
+    .option("--spec <file>", "JSON spec: { question, kind, category, options[{label,description,body_md,evidence,cost,risk,page,shots[{src,label}]}], today_shots, form{fields}, doc_md, task, station, stack, advisory, default, impact, impact_reason, until }")
     .option("--option-route <n=route>", "The gate edge option n takes, ship|revise|drop or a gate's key (repeatable): --option-route 1=ship. A run's gate routes the answer by it", (val: string, acc: string[]) => [...acc, val], [] as string[])
     .option(
       "--option-body <n=file>",
@@ -716,6 +728,12 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
     .option(
       "--option-page <n=file|slug|url>",
       "A page for option n (repeatable): a file publishes like --report, a slug or codecast url attaches an existing page",
+      (val: string, acc: string[]) => [...acc, val],
+      [] as string[]
+    )
+    .option(
+      "--design <n=picture|page :: label>",
+      'Show option n as a design (repeatable): a picture file or address (1=new.png, 1=new-phone.png :: Phone), or its clickable prototype, an html file or a published page (1=prototype.html). today=now.png is the same screen as it looks today. The card draws the designs themselves, large, each with its answer under it, and needs no --report and no more than two sentences of --context. For a choice between versions of something people see, or whether to build or ship one. Its pictures open for the people the card\'s pages open for, signed in, never for whoever holds a link; a page already published keeps the access it has. edit: an option given pictures loses its old ones; today=none takes that one off',
       (val: string, acc: string[]) => [...acc, val],
       [] as string[]
     )
@@ -869,11 +887,13 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
             console.log(fmt.muted("\n  ── document ──"));
             for (const line of String(result.doc.content).split("\n")) console.log(fmt.muted(`  ${line}`));
           }
+          for (const s of d.today_shots ?? []) console.log(fmt.muted(`  today: ${s.label ?? s.alt} ${s.src}`));
           for (let i = 0; i < d.options.length; i++) {
             const o = d.options[i];
-            if (!o.body_md && !o.evidence?.length && !o.cost && !o.risk && !o.page_url) continue;
+            if (!o.body_md && !o.evidence?.length && !o.cost && !o.risk && !o.page_url && !o.shots?.length) continue;
             console.log(fmt.muted(`\n  ── option ${i + 1}: ${o.label} ──`));
-            if (o.page_url) console.log(fmt.muted(`  page: ${o.page_url}`));
+            if (o.page_url) console.log(fmt.muted(`  ${o.shots ? "prototype" : "page"}: ${o.page_url}`));
+            for (const s of (o.shots ?? []) as DesignShot[]) console.log(fmt.muted(`  picture: ${s.label ?? s.alt} ${s.src}`));
             if (o.cost) console.log(fmt.muted(`  cost: ${o.cost}`));
             if (o.risk) console.log(fmt.muted(`  risk: ${o.risk}`));
             for (const e of o.evidence ?? []) console.log(fmt.muted(`  evidence: ${e.label} ${e.url}`));
@@ -935,6 +955,8 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         return pageAccessLine(published, !!options.public, open, shut);
       };
 
+      const designArgs = options.design as string[];
+      const putDesigns = (list: DecideOption[], today?: ShotRef[]) => attachDesigns(list, designArgs, today, shotUploader(deps), publishPage).catch((err) => fail(err instanceof Error ? err.message : String(err)));
       // ── edit / cancel: resolve the target first ──
       if (sub) {
         const explicitId = rest[0];
@@ -970,8 +992,13 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         if (options.question) changes.question = options.question;
         if (typeof options.reply === "string" && options.reply.trim()) changes.check_reply = options.reply.trim();
         let pageUrls: Record<number, string | undefined> = {};
+        // Designs attach by option number, so an edit that names only them starts from the card's options as they stand.
+        if (!optionList && designArgs.length) optionList = ((await decideApi(deps, { decision_id: target }, "/cli/decide/show")).decision.options as DecideOption[]).map(({ page_url: _url, ...o }) => o);
         if (optionList) {
           pageUrls = await attachOptionPages(optionList, options.optionPage as string[], publishPage).catch((err) => fail(err instanceof Error ? err.message : String(err)));
+          const designs = await putDesigns(optionList, spec?.today_shots);
+          Object.assign(pageUrls, designs.urls);
+          if (designs.today_shots) changes.today_shots = designs.today_shots;
           changes.options = optionList;
         } else if ((options.optionPage as string[]).length > 0) {
           fail("--option-page needs the option list: pass every -o (or --spec) with it, pages attach by option number.");
@@ -1007,7 +1034,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         }
         const { report_url: reportUrl, ...payload } = changes as any;
         if (Object.keys(payload).length === 0) {
-          fail("Nothing to change. Pass --question, -o, --context, --report, --card, --doc, --kind, --task, --station, --stack, --category, --impact, --until, --option-page, --advisory --default <n>, or --blocking.");
+          fail("Nothing to change. Pass --question, -o, --context, --report, --card, --doc, --kind, --task, --station, --stack, --category, --impact, --until, --option-page, --design, --advisory --default <n>, or --blocking.");
         }
         const result = await decideApi(deps, { action: "edit", session_id: sessionId, decision_id: target, check: true, ...payload });
         const access = pageAccess(result, [payload.report_slug, ...(optionList ?? []).map((o) => o.page_slug)]);
@@ -1040,8 +1067,10 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
       if (!question) fail('Usage: cast decide "<question>" -o … -o … --context …, or: ls | show | edit [id] | cancel [id] | recommend | answer');
       if (!optionList) fail("Provide 1-9 options (-o), they map to keys 1-9 in the queue.");
       const docMd: string | undefined = options.doc ? bodyFromArg(options.doc, "--doc") : spec?.doc_md;
-      if (!contextMd && !options.report && !docMd && !card && runLine === undefined) {
-        fail("A bare question is not decidable. Pass --context (or --report, --doc or --card) with the reasoning and the tradeoff.");
+      // A design card is decided by looking: its pictures are the reasoning, so it may come bare.
+      const designed = designArgs.length > 0 || optionList.some((o) => o.shots);
+      if (!contextMd && !options.report && !docMd && !card && runLine === undefined && !designed) {
+        fail("A bare question is not decidable. Pass --context (or --report, --doc or --card) with the reasoning and the tradeoff, or --design with what it looks like.");
       }
       if (options.blocking) fail("--blocking is for `cast decide edit`; a new decision blocks unless you pass --advisory.");
       if (spec?.advisory && !options.advisory) {
@@ -1068,6 +1097,8 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
       }
       // Option pages (the-line.md L6): one publish per option, same path.
       const pageUrls = await attachOptionPages(optionList, options.optionPage as string[], publishPage).catch((err) => fail(err instanceof Error ? err.message : String(err)));
+      const designs = await putDesigns(optionList, spec?.today_shots);
+      Object.assign(pageUrls, designs.urls);
 
       const result = await decideApi(deps, {
         session_id: sessionId,
@@ -1075,6 +1106,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         options: optionList,
         context_md: contextMd,
         report_slug: reportSlug,
+        ...(designs.today_shots?.length ? { today_shots: designs.today_shots } : {}),
         ...(card ? { card } : {}),
         ...(runLine !== undefined ? { run: runLine, ...(options.on ? { run_on: String(options.on) } : {}) } : {}),
         blocking: !options.advisory,

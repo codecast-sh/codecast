@@ -1,0 +1,57 @@
+{
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "notes": "A policy choice: words and numbers, nothing to look at.",
+  "label": {
+    "form": "page"
+  },
+  "snapshot": {
+    "title": "Refund window",
+    "rows": [
+      {
+        "line": 1,
+        "role": "user",
+        "content": "Support keeps asking how long we give refunds for. Work out what the rule should be.",
+        "timestamp": 1798800000000
+      },
+      {
+        "line": 2,
+        "role": "assistant",
+        "content": "Reading the last quarter of refund requests and what we have written.",
+        "timestamp": 1798800060000,
+        "tool_calls": [
+          {
+            "name": "Bash",
+            "input": "{\"command\": \"python3 scripts/refunds.py --since 2026-10-01\"}"
+          }
+        ],
+        "tool_results": [
+          {
+            "content": "requests: 212\nwithin 14 days: 171 (81%)\n15 to 30 days: 29 (14%)\nlater: 12 (6%)\napproved today: 188; refused 24, by whoever answered\nmean refund: $41"
+          }
+        ]
+      },
+      {
+        "line": 3,
+        "role": "assistant",
+        "content": "No rule is written anywhere: the help page says 'contact us'. A 14 day window would refuse about 41 a quarter, 30 days about 12. The difference is roughly $1,200 a quarter. I lean to 30 days.",
+        "timestamp": 1798800120000
+      }
+    ],
+    "captured_at": "2027-01-01T12:00:00.000Z",
+    "production": {
+      "question": "How long should the refund window be?",
+      "options": [
+        {
+          "label": "30 days"
+        },
+        {
+          "label": "14 days"
+        },
+        {
+          "label": "No fixed window"
+        }
+      ],
+      "context": ""
+    }
+  }
+}

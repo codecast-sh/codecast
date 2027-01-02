@@ -1757,10 +1757,17 @@ export function guideTopics(): SnippetDescriptor[] {
  * working note in plain sight went from 7 of 29 to 31 of 32. On the fourteen
  * others, results, questions, warnings and answers to a person stayed in the
  * open every time in both versions (112 of 112, 111 of 111).
+ * 40.2k: a choice about something people see is a card of its designs (Asking
+ * for a decision). Opus 5.5 over seven invented decide freezes, 8 reps a side:
+ * on two versions of a page, a built screen to ship and a mock to build or
+ * not, cards that were their designs went from 0 of 24 to 24 of 24; on a
+ * refund policy, a deletion, a message's wording and a price, none was in
+ * either version (32 of 32, 32 of 32). Opus 5.6 took the same forms, 21 of 21.
  */
-export const GUIDANCE_MAX_CHARS = 39_500;
-/** Each section body's budget, so detail stays in the reference `cast guide` serves. */
-export const GUIDANCE_SECTION_MAX_CHARS = 4_000;
+export const GUIDANCE_MAX_CHARS = 40_200;
+/** Each section body's budget, so detail stays in the reference `cast guide` serves. 4.4k: the designs paragraph of
+ *  Asking for a decision, whose eval is the 40.2k entry above. */
+export const GUIDANCE_SECTION_MAX_CHARS = 4_400;
 
 export function renderGuidanceFile(mode: GuidanceMode, version: string): string {
   const parts: string[] = [];

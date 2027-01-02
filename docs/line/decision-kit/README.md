@@ -86,6 +86,8 @@ A side holds anything: a message, a `<dk-event>` for an outcome that is not a me
 
 A shot opens full size in one tap. Its text, when it has any, says what to look at.
 
+This piece is for a page that touches a screen on its way to another question. When the screen is the question (which version, or whether to build or ship it), there is no page: the pictures and prototypes go on the card itself with `cast decide --design`.
+
 **Nothing on record.** The honest state of a slot that could not be filled, for a case the decision does not turn on. When the empty slot is the one the decision turns on, the gap is the question, asked on the card, not a box on the page.
 
 ```html

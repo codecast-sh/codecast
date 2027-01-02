@@ -7,6 +7,7 @@ const real = new URL('./DecisionCard.tsx', import.meta.url).pathname;
 const { reading, reset, show, has, words } = await import('../changes/changeScreens.testkit');
 // Native parts only a read card draws.
 mock.module('@/components/PageEmbed', () => ({ PageEmbed: () => null }));
+mock.module('@/components/decisions/DesignStage', () => ({ DesignStage: () => null, DesignHead: () => null, DesignStrip: () => null }));
 mock.module('@/components/decisions/QueueMeta', () => ({ QueueChip: () => null, askingSessionLine: () => '' }));
 mock.module('@/components/decisions/AnswerControls', () => ({ AnswerControls: () => null, appAnswerLook: () => ({}) }));
 mock.module('@/lib/presence', () => ({ confirmPresence: async () => true }));

@@ -12,6 +12,9 @@ import { MarkdownContent } from '@/components/MarkdownRenderer';
 import { CollapsibleBody } from '@/components/CollapsibleBody';
 import { UntilNote } from '@/components/decisions/UntilNote';
 import { QueueChip, askingSessionLine } from '@/components/decisions/QueueMeta';
+import { DesignHead, DesignStage } from '@/components/decisions/DesignStage';
+import { isDesignCard } from '@codecast/shared/contracts/designCard';
+import { chosenOptions } from '@codecast/web/lib/decisionLinks';
 import { PageEmbed } from '@/components/PageEmbed';
 import { decisionWords } from '@codecast/shared/contracts/changeCard';
 import { rosterEscalationTargets, useInboxStore, type DecisionAnswerInput, type SessionDecisionItem } from '@codecast/web/store/inboxStore';
@@ -155,6 +158,10 @@ export default function DecisionScreen() {
   const origin = !row ? null : !isPriorityCard(row) ? <DecisionSource decision={row} />
     : row.workflow_run_id ? <FlowContext runId={row.workflow_run_id} focus={{ decisionId: row._id, nodeId: row.gate_node_id }} /> : null;
 
+  // A design card leads with its question, its pictures and their answers; who asked and the rest follow them.
+  const design = !!row && isDesignCard(row);
+  const designWords = words && !reportSlug ? <MarkdownContent text={words} baseStyle={styles.context} /> : null;
+
   // Settled: say how, and move on.
   if (!item) {
     const settled = row && row.status !== 'pending'
@@ -164,7 +171,12 @@ export default function DecisionScreen() {
       <>
         <Stack.Screen options={{ title, headerBackTitle: 'Back', ...setSteps }} />
         <ScrollView style={{ backgroundColor: Theme.bg }} contentContainerStyle={styles.body}>
-          <Text style={styles.question}>{source.question}</Text>
+          {design ? (
+            <>
+              <DesignHead words={designWords}><Text style={styles.question}>{source.question}</Text></DesignHead>
+              <DesignStage decision={row} decisionId={decisionId} chosen={row.status === 'answered' ? chosenOptions(row) : undefined} />
+            </>
+          ) : <Text style={styles.question}>{source.question}</Text>}
           <Text style={styles.muted}>{settled}</Text>
           {/* Settled or not, the conversation that asked is one tap away. */}
           {row?.conversation_id ? (
@@ -179,13 +191,23 @@ export default function DecisionScreen() {
     );
   }
 
+  const controls = (
+    <AnswerControls decisionId={decisionId} decision={{ options, form: source.form, kind, workflow_run_id: row?.workflow_run_id ?? item?.runId, card: row?.card, today_shots: row?.today_shots }} onAnswer={answer} look={look} proceedingWith={blocking ? undefined : defaultOption} guarded={(i) => approveNeedsPresence(source, i)} ownWords={!planOfDecision(source as never)} />
+  );
+
   return (
     <>
       <Stack.Screen options={{ title, headerBackTitle: 'Back', ...setSteps }} />
       <KeyboardAvoidingView style={{ flex: 1, backgroundColor: Theme.bg }} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={90}>
         <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
+          {design ? (
+            <>
+              <DesignHead words={designWords}><Text style={styles.question} selectable>{item.question}</Text></DesignHead>
+              {controls}
+            </>
+          ) : null}
           <QueueChip item={item} now={now} />
-          <Text style={styles.question} selectable>{item.question}</Text>
+          {design ? null : <Text style={styles.question} selectable>{item.question}</Text>}
           {row && isCheckingDecision(row) ? <Text style={styles.muted}>{`${CHECKING_LABEL}. ${checkingNote(row, true)}`}</Text> : null}
           {row ? <UntilNote row={row} /> : null}
           {row?.unpassed ? (
@@ -208,7 +230,7 @@ export default function DecisionScreen() {
           {origin}
 
           {/* The reasoning folds, so the answers stay in reach without scrolling. */}
-          {words && !reportSlug ? (
+          {words && !reportSlug && !design ? (
             <CollapsibleBody fadeColor={Theme.bg} height={150} labels={['Read the whole decision', 'Show less']} toggleColor={Theme.blue}>
               <MarkdownContent text={words} baseStyle={styles.context} />
             </CollapsibleBody>
@@ -216,7 +238,7 @@ export default function DecisionScreen() {
           {reportSlug ? <PageEmbed slug={reportSlug} decision={decisionId} whole words={words ? <MarkdownContent text={words} baseStyle={styles.context} /> : null} /> : null}
 
           {/* The person's own words lead; the options are shortcuts under them (CC-design-5). */}
-          <AnswerControls decisionId={decisionId} decision={{ options, form: source.form, kind, workflow_run_id: row?.workflow_run_id ?? item?.runId, card: row?.card }} onAnswer={answer} look={look} proceedingWith={blocking ? undefined : defaultOption} guarded={(i) => approveNeedsPresence(source, i)} ownWords={!planOfDecision(source as never)} />
+          {design ? null : controls}
 
           {/* Talking to the session is a primary answer: its box sits right under the answers. */}
           <DecisionThread decisionId={decisionId} conversationId={item?.conversationId ?? row?.conversation_id} />

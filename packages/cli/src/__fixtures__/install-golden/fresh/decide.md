@@ -5,7 +5,13 @@
 
 **Never a card:** a review you disagree with, a spent cap, round limit or budget, proof that could not run, a failed tool or check, your own mechanics, what reading answers, a status update, or deleting rebuildable data. Settle disagreements and proof yourself; broken machinery goes to its owner as a task. Never re-ask what `cast decide ls`, a ruling or the project instructions answered; act on it. When the answer deploys, spends, changes access or messages outside the team, pass `--category production|billing|data|access|external|product|limit`, making the card a person's alone; any other is `review` outside a run, open to a granted role.
 
-**Every card carries a published page**, built first: `cast decide brief` says how and `cast decide kit` gives its pieces.
+**A choice about something people see is made by looking**: which version of a screen or feature, or whether to build or ship one. The card is its designs: real screenshots or a clickable prototype on each option, a one-line question, short labels, at most two sentences of background, no report. Versions really differ; screens show invented records, never a client's.
+
+```bash
+cast decide "Ship the new inbox?" -o Ship -o No -o Revise --design 1=new.png --design "1=phone.png :: Phone" --design 1=try.html --design today=now.png
+```
+
+**Every other card carries a published page** (wording, policy, data, money), built first: `cast decide brief` says how and `cast decide kit` gives its pieces.
 
 ```bash
 cast decide "Ship <what the change does for people>?" \
@@ -19,7 +25,7 @@ cast decide "Ship <what the change does for people>?" \
 EOF
 ```
 
-A page on behaviour or wording shows before and after (the after from running the change) and every conversation it turns on in full. A batch is one card whose page shows every item whole, answerable all, none or some by name. Independent readers check each card before anyone sees it: fix what they find with `cast decide edit`, and when they find no person is needed, cancel it and decide yourself. A `presenter` subagent can do all of this.
+A page on behaviour or wording shows before and after (the after from running the change) and every conversation it turns on in full. A batch is one card whose page shows every item whole, answerable all, none or some by name. Independent readers check each card with a page before anyone sees it: fix what they find with `cast decide edit`, and when they find no person is needed, cancel it and decide yourself. A `presenter` subagent can do all of this.
 
 **The card is written for someone who was not here.** They know the product, not this session, and read it once on a phone. Ids, scores, coined and flow names mean nothing to them. The question is one short sentence: a built change asks "Ship" and what it does for people, answered Ship, No or Revise, each with a clause; any other decision asks its real choice as plainly, each option saying what happens to people, `::` and what sizes it. The context is labelled parts as above, each sentence a fact; detail goes on the page. Claim only what the session established; mark estimates.
 

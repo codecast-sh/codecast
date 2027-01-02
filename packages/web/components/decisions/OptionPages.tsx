@@ -8,6 +8,8 @@ import { usePageInfo } from "../../hooks/usePageInfo";
 import { openBrowserPane } from "../../lib/stage";
 import { optionPageSlugs } from "../../lib/decisionQueue";
 import { takesReviseNote } from "../../lib/decisionAnswer";
+import { isDesignCard } from "@codecast/shared/contracts/designCard";
+import { DesignStage, type DesignPick } from "./DesignStage";
 import "./decisions.css";
 
 
@@ -17,17 +19,25 @@ import "./decisions.css";
 // in a pane, open in full. The card is also the answer target: its number
 // answers that option while the decision is pending and the viewer may
 // answer. Side by side where the width allows, stacked on a phone (the css).
+//
+// A design card's options are looked at, not read, so they draw as its stage
+// (DesignStage). Its answer controls draw it there, with the picks they hold
+// (`pick`); a surface draws it itself only where nothing can be answered.
 export function OptionPages({
   decision,
   answerable = false,
   onAnswer,
   chosen,
+  pick,
 }: {
-  decision: Pick<SessionDecisionItem, "options" | "status"> & { _id?: string };
+  decision: Pick<SessionDecisionItem, "options" | "status" | "today_shots"> & { _id?: string };
   answerable?: boolean;
   onAnswer?: (index: number) => void;
   chosen?: ReadonlySet<number>;
+  /** A design card's picks, as its answer controls hold them. */
+  pick?: DesignPick;
 }) {
+  if (isDesignCard(decision)) return pick ? <DesignStage decision={decision} pick={pick} chosen={chosen} /> : <div className="design-answer"><DesignStage decision={decision} chosen={chosen} /></div>;
   if (optionPageSlugs(decision.options).length === 0) return null;
   const canAnswer = answerable && decision.status === "pending" && !!onAnswer;
   return (

@@ -39,7 +39,7 @@ import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
 import { approvalOutsideOwners, askedAgain, decisionPageSlugs, findDecision, isAskingSession, markedHops, markedPass, ownedDecision, passGivesAnswer, planReviewRefusal, resolvedSummary, runAsksThrough, sameReviewCard, userMayRead } from "./lib/decisionAccess";
 import { actingDelegate, activeGrantFor, answeringGrant, grantScopes, heldToAnswer, leadAnswersChangeCard, onlyHears } from "./lib/stackAuthority";
-import { missingOptionPage, validateShape } from "./lib/decisionShape";
+import { missingOptionPage, validateShape } from "./lib/decisionShape"; import { keepOption, shotsRefusal, shotsValidator } from "./lib/decisionShots";
 import { gateAnswerOf, gateMirror, optionMoves, pinnedGateChoices } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
@@ -77,6 +77,7 @@ import { applyCommandRunReport, commandRunRefusal, settleCommandRun, waitingRun 
 import { RUN_OPTION, RUN_OPTIONS, parseRunCommand } from "@codecast/shared/contracts/commandRun";
 import { proposalAnswersError } from "@codecast/shared/contracts/expectations";
 import { roleManagers } from "@codecast/shared/contracts/orgLead";
+import type { DesignShot } from "@codecast/shared/contracts/designCard";
 import { invalidImpact } from "@codecast/shared/contracts/decisionImpact";
 import { invalidUntil, nextUntil, reaskedUntil, type UntilInput } from "@codecast/shared/contracts/decisionUntil";
 import { tellSooner, untilInput } from "./lib/cardUntil";
@@ -106,6 +107,7 @@ export const optionValidator = v.object({
   risk: v.optional(v.string()),
   // A published page of its own (the-line.md L6), rendered as a comparison row.
   page_slug: v.optional(v.string()),
+  shots: v.optional(shotsValidator), // its pictures, on a design card (contracts/designCard)
   route: v.optional(v.string()), // the gate edge it takes, a verdict or a gate key (lib/gateChoices.ts alignGateChoices)
 });
 
@@ -1135,9 +1137,11 @@ export type AskArgs = {
    *  conversations and is then refused (ambiguousCallerRef). */
   session_id: string;
   question: string;
-  options: Array<{ label: string; description?: string; body_md?: string; evidence?: { label: string; url: string }[]; cost?: string; risk?: string; page_slug?: string; route?: string }>;
+  options: Array<{ label: string; description?: string; body_md?: string; evidence?: { label: string; url: string }[]; cost?: string; risk?: string; page_slug?: string; shots?: DesignShot[]; route?: string }>;
   context_md?: string;
   report_slug?: string;
+  /** How the screen a design card asks about looks today (contracts/designCard). */
+  today_shots?: DesignShot[];
   /** A change card (LE10) the decision is about; rendered natively by the web. */
   card?: ChangeCard;
   /** A cast command for a person to run (`cast decide --run`): the line as the agent wrote it, parsed here (commandRun.ts). */
@@ -1196,6 +1200,8 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   const conversation = asking.conversation;
   if (!conversation) return { error: asking.error ?? "Session not found" };
   let run_pages: DecisionRow["run_pages"];
+  const noShots = await shotsRefusal(ctx, args, [conversation.user_id, auth.userId]);
+  if (noShots) return { error: noShots };
   if (conversation.user_id.toString() !== auth.userId.toString()) {
     // A run on another account's machine (a role's run on the team's line pool) asks its own decisions through the
     // session that started it, the role's standing session, as that session's account (as pauseAtGateCore does).
@@ -1304,7 +1310,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       ...(checked ? { ...nextReadFields(existing, undefined), held_delivery: { queue, announce: !area.byArea, carried: false, ...(area.newOwner ? { area_owner: area.newOwner } : {}) } } : {}),
       options: args.options,
       context_md: args.context_md,
-      report_slug: args.report_slug,
+      report_slug: args.report_slug, today_shots: args.today_shots,
       run_pages,
       card: args.card,
       run,
@@ -1375,7 +1381,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     doc_id: docId,
     options: args.options,
     form: args.form,
-    report_slug: args.report_slug,
+    report_slug: args.report_slug, today_shots: args.today_shots,
     ...(run_pages ? { run_pages } : {}),
     card: args.card,
     ...(run ? { run } : {}),
@@ -1446,7 +1452,7 @@ export const ask = mutation({
     question: v.string(),
     options: v.array(optionValidator),
     context_md: v.optional(v.string()),
-    report_slug: v.optional(v.string()),
+    report_slug: v.optional(v.string()), today_shots: v.optional(shotsValidator),
     card: v.optional(v.any()),
     run: v.optional(v.string()),
     run_on: v.optional(v.string()),
@@ -1506,7 +1512,7 @@ export const edit = mutation({
     question: v.optional(v.string()),
     options: v.optional(v.array(optionValidator)),
     context_md: v.optional(v.string()),
-    report_slug: v.optional(v.string()),
+    report_slug: v.optional(v.string()), today_shots: v.optional(shotsValidator), // an empty list takes it off
     card: v.optional(v.any()),
     blocking: v.optional(v.boolean()),
     default_option: v.optional(v.number()),
@@ -1549,14 +1555,17 @@ export const edit = mutation({
     const now = Date.now();
 
     const question = args.question ?? row.question;
-    // An option given again in the same words keeps the route it was posted with unless the edit names a new one.
-    const options = args.options?.map((o) => (o.route || !row.options.find((x) => x.label === o.label)?.route ? o : { ...o, route: row.options.find((x) => x.label === o.label)!.route })) ?? row.options;
+    // An option given again in the same words keeps its route and its design unless the edit names new ones.
+    const options = args.options?.map((o) => keepOption(o, row.options.find((x) => x.label === o.label))) ?? row.options;
     const blocking = args.blocking ?? row.blocking;
     const kind = (args.kind ?? row.kind ?? "single") as DecisionKind;
     const form = args.form ?? row.form;
     let defaultOption = args.clear_default ? undefined : args.default_option ?? row.default_option;
     const shapeError = validateShape(kind, { question, options, default_option: defaultOption, form, card: args.card }) ?? invalidImpact(args.impact) ?? invalidUntil(args.until, now) ?? (await missingOptionPage(ctx, options));
     if (shapeError) return { error: shapeError };
+    const today_shots = args.today_shots ? (args.today_shots.length ? args.today_shots : undefined) : row.today_shots;
+    const noShots = args.options || args.today_shots ? await shotsRefusal(ctx, { options, today_shots }, [row.user_id, ...(row.run_pages ? [row.run_pages.by] : [])]) : null;
+    if (noShots) return { error: noShots };
     // A proposal's decision keeps answers that can settle it (expectationsApply.proposalToAsk).
     if (args.options && (await ctx.db.query("expectation_proposals").withIndex("by_decision", (q: any) => q.eq("decision_id", row._id)).first())) {
       const answers = proposalAnswersError(options);
@@ -1592,7 +1601,7 @@ export const edit = mutation({
       question,
       options,
       context_md: args.context_md ?? row.context_md,
-      report_slug: args.report_slug ?? row.report_slug,
+      report_slug: args.report_slug ?? row.report_slug, today_shots,
       card: args.card ?? row.card,
       blocking,
       default_option: defaultOption,

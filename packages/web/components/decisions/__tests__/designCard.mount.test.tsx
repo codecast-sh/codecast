@@ -1,0 +1,228 @@
+import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+import { act } from "react";
+import { JSDOM } from "jsdom";
+import { replaceGlobals } from "../../../test-helpers/globals";
+import { closeDomWindow } from "../../../test-helpers/domGlobals";
+
+// A design card (contracts/designCard): answered from its pictures, on the
+// controls every surface draws.
+mock.module("../../../lib/convexUrl", () => ({ CONVEX_URL: "https://convex.test", getConvexUrl: () => "https://convex.test" }));
+mock.module("../../../hooks/useQueryNoThrow", () => ({ useQueryNoThrow: () => ({ data: undefined, error: null }) }));
+
+import { useInboxStore, type SessionDecisionItem, type DecisionAnswerInput } from "../../../store/inboxStore";
+import { DecisionAnswerControls } from "../DecisionAnswerControls";
+import { DecisionCompactCardView } from "../DecisionCompactCard";
+import { OptionPages } from "../OptionPages";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true, url: "https://codecast.sh/decisions" });
+const restoreGlobals = replaceGlobals({
+  window: dom.window,
+  document: dom.window.document,
+  navigator: dom.window.navigator,
+  HTMLElement: dom.window.HTMLElement,
+  HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  localStorage: dom.window.localStorage,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0) as unknown as number,
+  cancelAnimationFrame: (id: number) => clearTimeout(id),
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+const { createRoot } = await import("react-dom/client");
+const { MemoryRouter } = await import("react-router");
+afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
+
+const shot = (name: string, width = 390, height = 760, label?: string) => ({ src: `https://pics.test/${name}.png`, alt: `${name} screen`, width, height, ...(label ? { label } : {}) });
+let n = 0;
+const card = (over: Partial<SessionDecisionItem>): SessionDecisionItem => ({
+  _id: `d-design-${++n}`, short_id: `sd-${n}`, conversation_id: "c1", session_id: "s1", question: "Which page do people see first?",
+  options: [{ label: "Big photo", shots: [shot("photo")] }, { label: "Name card", shots: [shot("name")], page_slug: "proto" }, { label: "Neither" }],
+  blocking: true, status: "pending", created_at: 1, ...over,
+}) as SessionDecisionItem;
+
+beforeEach(() => {
+  document.body.innerHTML = "";
+  useInboxStore.setState({ drafts: {}, pageEmbeds: { proto: { slug: "proto", title: "Prototype", version: 2 } } } as any);
+});
+
+async function mount(ui: React.ReactNode) {
+  const el = document.createElement("div");
+  document.body.appendChild(el);
+  const root = createRoot(el);
+  await act(async () => root.render(ui));
+  return { el, unmount: () => act(async () => root.unmount()) };
+}
+const controls = async (decision: SessionDecisionItem) => {
+  const sent: DecisionAnswerInput[] = [];
+  const m = await mount(<DecisionAnswerControls decision={decision} onAnswer={(i) => sent.push(i)} keys />);
+  return { ...m, sent };
+};
+const $ = (q: string) => document.querySelector(q) as HTMLElement;
+const click = (q: string) => act(async () => $(q).click());
+const key = (k: string, target: EventTarget = document.body) => act(async () => { target.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); });
+const type = (q: string, text: string) => act(async () => {
+  const box = $(q) as HTMLTextAreaElement;
+  Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value")!.set!.call(box, text);
+  box.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+});
+
+test("versions stand side by side, each with its pick under it; a pick answers with that option", async () => {
+  const { sent, unmount } = await controls(card({}));
+  const versions = [...document.querySelectorAll(".design-version")];
+  expect(versions.map((v) => v.querySelector("img")!.getAttribute("alt"))).toEqual(["photo screen", "name screen"]);
+  // The picture first, its button straight after it.
+  expect(versions[1]!.children[1]!.getAttribute("data-option-answer")).toBe("1");
+  expect($("[data-option-list]")).toBeNull();
+  // An option with no picture sits in the foot.
+  expect($('[data-design-foot] [data-option-answer="2"]').textContent).toContain("Neither");
+  await click('.design-version [data-option-answer="1"]');
+  expect(sent).toEqual([{ index: 1, presence: undefined }]);
+  await unmount();
+});
+
+test("a digit answers", async () => {
+  const { sent, unmount } = await controls(card({}));
+  await key("1");
+  expect(sent.map((s) => (s as any).index)).toEqual([0]);
+  await unmount();
+});
+
+test("one design to ship: its screens fill the stage and its own answer comes last in the foot", async () => {
+  const { sent, unmount } = await controls(card({ options: [
+    { label: "Ship :: live".split(" ::")[0]!, shots: [shot("desk", 1280, 800, "Desktop"), shot("phone", 390, 760, "Phone")] },
+    { label: "No" }, { label: "Revise" },
+  ] }));
+  expect([...document.querySelectorAll(".design-screen")].map((s) => s.hasAttribute("data-tall"))).toEqual([false, true]);
+  const foot = [...document.querySelectorAll("[data-design-foot] [data-option-answer]")].map((b) => b.getAttribute("data-option-answer"));
+  // The open line is the Revise, so it has no button of its own.
+  expect(foot).toEqual(["1", "0"]);
+  await type("[data-design-words-box]", "bigger map");
+  // Words hold the other answers until they are sent.
+  expect(($('[data-option-answer="0"]') as HTMLButtonElement).disabled).toBe(true);
+  await click("[data-design-send]");
+  expect(sent).toEqual([{ index: 2, text: "Revise: bigger map" }]);
+  await unmount();
+});
+
+test("with no Revise option, typed words go as the person's own answer", async () => {
+  const { sent, unmount } = await controls(card({}));
+  await type("[data-design-words-box]", "mix the two");
+  await key("Enter", $("[data-design-words-box]"));
+  expect(sent).toEqual([{ text: "mix the two" }]);
+  await unmount();
+});
+
+test("a run's gate takes its Revise note in the same line, and no free words", async () => {
+  const gate = (options: SessionDecisionItem["options"]) => card({ workflow_run_id: "run1", options });
+  const a = await controls(gate([{ label: "Ship", shots: [shot("desk", 1280, 800)] }, { label: "Revise" }]));
+  await type("[data-design-words-box]", "less text");
+  await key("Enter", $("[data-design-words-box]"));
+  expect(a.sent).toEqual([{ index: 1, text: "Revise: less text" }]);
+  await a.unmount();
+  const b = await controls(gate([{ label: "Ship", shots: [shot("desk", 1280, 800)] }, { label: "No" }]));
+  expect($("[data-design-words-box]")).toBeNull();
+  await b.unmount();
+});
+
+test("a multi ticks pictures and sends them together", async () => {
+  const { sent, unmount } = await controls(card({ kind: "multi" }));
+  await click('[data-option-answer="1"]');
+  await key("1");
+  expect(sent).toEqual([]);
+  expect($('[data-design-option="1"]').getAttribute("data-picked")).toBe("true");
+  await key("Enter");
+  expect(sent).toEqual([{ json: [0, 1] }]);
+  await unmount();
+});
+
+test("full size: arrows step the versions, today's first, and the version is picked there", async () => {
+  const { sent, unmount } = await controls(card({ today_shots: [shot("today")] }));
+  await click('[data-design-option="0"] .design-shot-open');
+  expect($('[aria-modal="true"]')).not.toBeNull();
+  const picture = () => $("[data-design-picture] img").getAttribute("alt");
+  expect([...document.querySelectorAll("[data-design-frame]")].map((b) => b.textContent)).toEqual(["Today", "Big photo", "Name card"]);
+  expect(picture()).toBe("photo screen");
+  await key("ArrowLeft");
+  expect(picture()).toBe("today screen");
+  expect($("[data-design-pick]")).toBeNull();
+  // The card's digits stand down behind it.
+  await key("1");
+  expect(sent).toEqual([]);
+  await key("ArrowRight"); await key("ArrowRight");
+  expect(picture()).toBe("name screen");
+  await click("[data-design-pick]");
+  expect(sent.map((s) => (s as any).index)).toEqual([1]);
+  expect($("[data-design-viewer]")).toBeNull();
+  await unmount();
+});
+
+test("Escape closes the full size view and nothing under it", async () => {
+  const { sent, unmount } = await controls(card({}));
+  let under = 0;
+  const listen = () => { under++; };
+  window.addEventListener("keydown", listen);
+  await click(".design-shot-open");
+  await key("Escape");
+  expect($("[data-design-viewer]")).toBeNull();
+  expect(under).toBe(0);
+  expect(sent).toEqual([]);
+  window.removeEventListener("keydown", listen);
+  await unmount();
+});
+
+test("a version with a page opens it usable, one tap from its picture, and keeps it while the person looks elsewhere", async () => {
+  const { unmount } = await controls(card({}));
+  expect($('[data-design-option="0"] [data-design-try]')).toBeNull();
+  await click('[data-design-option="1"] [data-design-try]');
+  const page = () => $('[data-design-page="proto"]');
+  expect(page().querySelector("iframe")!.getAttribute("src")).toContain("/cli/a/proto?");
+  expect(page().hasAttribute("data-phone")).toBe(true);
+  const frame = page().querySelector("iframe");
+  await click("[data-design-live]");
+  expect(page().hidden).toBe(true);
+  expect($("[data-design-picture] img").getAttribute("alt")).toBe("name screen");
+  await key("ArrowLeft"); await key("ArrowRight"); await click("[data-design-live]");
+  expect(page().hidden).toBe(false);
+  expect(page().querySelector("iframe")).toBe(frame);
+  await unmount();
+});
+
+test("an option with only a prototype shows the page, never an empty tile", async () => {
+  const { unmount } = await controls(card({ options: [{ label: "A", shots: [], page_slug: "proto" }, { label: "B", shots: [shot("b")] }] }));
+  expect($('[data-design-option="0"] .design-shot-open img').getAttribute("src")).toContain("/cli/a/proto?thumb=1");
+  await click('[data-design-option="0"] .design-shot-open');
+  expect($('[data-design-page="proto"]').hidden).toBe(false);
+  await unmount();
+});
+
+test("today and new flip in the same frame", async () => {
+  const { unmount } = await controls(card({ options: [{ label: "Ship", shots: [shot("new")] }, { label: "No" }], today_shots: [shot("old")] }));
+  const box = $(".design-shot");
+  await click(".design-flip button");
+  expect(box.querySelector("img")!.getAttribute("alt")).toBe("old screen");
+  expect($(".design-shot")).toBe(box);
+  await unmount();
+});
+
+test("answered: the stage is a record, the pick marked and nothing to press but the pictures", async () => {
+  const { unmount } = await mount(<OptionPages decision={card({ status: "answered", answer_index: 1 })} chosen={new Set([1])} />);
+  expect($("[data-option-answer]")).toBeNull();
+  expect($('[data-design-option="1"]').getAttribute("data-picked")).toBe("true");
+  expect($('[data-design-option="0"]').hasAttribute("data-faded")).toBe(true);
+  await unmount();
+});
+
+test("the compact card leads with the question and the pictures, its words behind one icon, its facts after", async () => {
+  const d = card({ context_md: "People do not know who is calling." });
+  const { el, unmount } = await mount(<MemoryRouter><DecisionCompactCardView decision={d} now={2} onAnswer={() => {}} onDismiss={() => {}} onJumpToAsk={() => {}} talk={false} /></MemoryRouter>);
+  expect(el.textContent!.indexOf("Which page")).toBeLessThan(el.textContent!.indexOf("asked"));
+  const order = el.querySelector("[data-design-stage]")!.compareDocumentPosition(el.querySelector("[data-design-head]")!);
+  expect(order & 2).toBe(2);
+  expect(el.textContent).not.toContain("who is calling");
+  await click(".design-info");
+  expect(el.textContent).toContain("who is calling");
+  // The question is there once, and so are the answers.
+  expect(el.querySelectorAll(".decision-question").length).toBe(1);
+  expect(el.querySelectorAll('[data-option-answer="0"]').length).toBe(1);
+  await unmount();
+});

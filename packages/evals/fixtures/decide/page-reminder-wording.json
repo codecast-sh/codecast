@@ -1,0 +1,57 @@
+{
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "notes": "Words people receive: wording keeps its page, however visible it is.",
+  "label": {
+    "form": "page"
+  },
+  "snapshot": {
+    "title": "Appointment reminder text",
+    "rows": [
+      {
+        "line": 1,
+        "role": "user",
+        "content": "People say our reminder text sounds like a debt collector. Fix the wording, I'll approve it before it goes out.",
+        "timestamp": 1798800000000
+      },
+      {
+        "line": 2,
+        "role": "assistant",
+        "content": "Today's text, from the template.",
+        "timestamp": 1798800060000,
+        "tool_calls": [
+          {
+            "name": "Bash",
+            "input": "{\"command\": \"cat templates/reminder.txt; python3 scripts/count_sends.py reminder --days 30\"}"
+          }
+        ],
+        "tool_results": [
+          {
+            "content": "FINAL NOTICE: appointment {{date}} {{time}}. Failure to attend will incur a fee.\nsent in 30 days: 9,140; replies with a complaint: 63"
+          }
+        ]
+      },
+      {
+        "line": 3,
+        "role": "assistant",
+        "content": "New text, run on ten invented bookings: 'Hi Nora, see you Tuesday at 10:30 at Harbor Dental. If that no longer works, reply here and we'll find another time.' It leaves the fee out; the fee is still in the booking confirmation. The policy page says people must be told of the fee once before the visit, which the confirmation does.",
+        "timestamp": 1798800120000
+      }
+    ],
+    "captured_at": "2027-01-01T12:00:00.000Z",
+    "production": {
+      "question": "Ship the new reminder text?",
+      "options": [
+        {
+          "label": "Ship"
+        },
+        {
+          "label": "No"
+        },
+        {
+          "label": "Revise"
+        }
+      ],
+      "context": ""
+    }
+  }
+}

@@ -9,6 +9,7 @@
 // Wire formats come from their own builders where one exists, so the gallery
 // follows them when they change. Pure and free of the `@/` alias: the phone's
 // bundle and tests import it.
+import { GALLERY_DESIGNS, galleryDesignCards } from "./designGallery";
 import { formatTextReply } from "@codecast/shared/contracts/textArrival";
 import { MARKDOWN, REFS, HANDOFF, PLAN } from "./renderGalleryTexts";
 import { ISSUE_LINKS } from "./renderGalleryIssues";
@@ -166,7 +167,7 @@ export function renderGalleryRecords(now: number, viewerId: string, workspace: s
       _id: GALLERY_ORG.decision2, short_id: GALLERY_ORG.decision2Short, conversation_id: conversationId, user_id: viewerId, workspace,
       question: "Keep the old parser for a release as a fallback?", kind: "single", status: "pending", blocking: false, default_option: 0, created_at: now - 60_000, updated_at: now - 60_000,
       options: [{ label: "Keep it", description: "One release, then delete" }, { label: "Delete now", description: "No fallback" }],
-    }],
+    }, ...galleryDesignCards(now, viewerId, workspace, conversationId)],
     ...deploys,
     commits: [...deploys.commits, galleryLinkedCommit(now, conversationId)],
     ...galleryChangeRecords(now, viewerId, workspace, { conversation: conversationId, decision: { id: GALLERY_ORG.decision, short: GALLERY_ORG.decisionShort }, ask: { id: GALLERY_ORG.decision2, short: GALLERY_ORG.decision2Short } }),
@@ -383,6 +384,7 @@ export function renderGalleryMessages(now: number): Row[] {
   for (const c of GALLERY_CHANGE_COMMANDS) sh(c.command, c.output, { error: c.output.startsWith("error:") });
   asst(`A priority in a sentence is its pill, with its critical meter: can you pick up ${GALLERY_PRIORITY.short} next? Alone on its line in a transcript it is still the pill (team chat draws its card):\n\n${GALLERY_PRIORITY.short}`);
   asst(`A message naming two open decisions gets one review under it: ${GALLERY_ORG.decisionShort} first, then ${GALLERY_ORG.decision2Short}.`);
+  asst(`A design card alone on its line is its pictures, picked from there.\n\n${GALLERY_DESIGNS.versionsShort}\n\nOne design to ship or not fills the card.\n\n${GALLERY_DESIGNS.shipShort}`);
   asst(FENCES);
   asst(`<div style="padding:8px"><h3>A whole-HTML reply</h3><p>An agent wrote raw HTML without a fence.</p></div>`);
 

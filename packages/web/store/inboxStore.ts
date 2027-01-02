@@ -1667,6 +1667,7 @@ export type DecisionOption = {
   // A published page the option is judged by (the-line.md L6): the document
   // page renders these as a comparison row above the option list.
   page_slug?: string;
+  shots?: import("@codecast/shared/contracts/designCard").DesignShot[]; // what it looks like, on a design card
 };
 export type DecisionKind = "single" | "multi" | "rank" | "form";
 // What the web hands answerDecision: one index (single), a typed answer, a
@@ -1680,7 +1681,7 @@ export type DecisionHop = { role_id: string; recommendation?: number; note?: str
 // `agent_tab`: the recorded route (convex lib/answerRoute.ts).
 export type DecisionParty = { kind: "user" | "role" | "policy"; id: string; via?: string; agent_tab?: boolean };
 
-export type SessionDecisionItem = PlanReviewMark & import("@codecast/shared/contracts/decisionChecking").CardReadMarks & {
+export type SessionDecisionItem = PlanReviewMark & import("@codecast/shared/contracts/decisionChecking").CardReadMarks & import("@codecast/shared/contracts/designCard").TodayShots & {
   _id: string;
   short_id?: string;
   conversation_id: string;

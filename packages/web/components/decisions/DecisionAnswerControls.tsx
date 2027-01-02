@@ -1,7 +1,7 @@
 "use client";
 
 import { Button } from "../ui/button";
-import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useMemo, useRef, useState, type KeyboardEvent as KeyEvent, type ReactNode, type RefObject } from "react";
 import { ArrowDown, ArrowUp, Check, Square, CheckSquare } from "lucide-react";
 import type { SessionDecisionItem, DecisionAnswerInput } from "../../store/inboxStore";
 import { KeyCap } from "../KeyboardShortcutsHelp";
@@ -9,6 +9,10 @@ import { DecisionOptionList, RecommendedMark } from "./DecisionOptionList";
 import { DecisionFormFields, RecordedFormAnswer } from "./DecisionFormFields";
 import { focusFormField } from "../../lib/focusFormField";
 import { OwnWordsBox } from "./OwnWordsBox";
+import { isDesignCard } from "@codecast/shared/contracts/designCard";
+import { OptionPages } from "./OptionPages";
+import { DesignFoot } from "./DesignFoot";
+import type { DesignPick } from "./DesignStage";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useDecisionDraft, useDecisionDraftText } from "../../hooks/useDecisionDraft";
 import { chosenOptions, ladderRecommenders } from "../../lib/decisionLinks";
@@ -35,6 +39,11 @@ import { approvalOptionsAsShown } from "@codecast/shared/contracts/assistant";
 // A decision about a change card (LE11) answers Ship, Revise or Drop through
 // the card's own controls (ChangeCardAnswer), whatever surface renders it. On
 // any other single, a Revise option answers with the words in the card's open box.
+//
+// A design card (contracts/designCard) is answered from its pictures: the stage
+// (OptionPages) with its pick buttons, then a foot with the open box and the
+// options that have no picture. A rank or a form keeps its own controls under
+// the pictures.
 /** `record` is a card's answer on record in words (cardOutcome's pill); other kinds show theirs on the rows. */
 /** `caption: false` leaves out the card's "X recommended: why" line where the surface already leads with the recommendation. */
 type AnswerControlsProps = Parameters<typeof GenericAnswerControls>[0] & { record?: string; describe?: boolean; caption?: boolean };
@@ -132,11 +141,14 @@ function GenericAnswerControls({
     else if (takesReviseNote(decision.options[index])) setRevising(revising === index ? -1 : index);
     else answerSingle(index);
   }, [decision.options, takesWords, otherText, onAnswer, gateNote, reviseNote, sendRevise, setRevising, revising, answerSingle]);
+  // A design card's box asks what should change, so where the card has a Revise its words are that Revise's note.
+  const design = isDesignCard(decision);
+  const wordsRevise = design && takesWords ? decision.options.findIndex((o) => takesReviseNote(o)) : -1;
   const answerText = useCallback(() => {
     const t = otherText.trim();
     if (!t) return;
-    onAnswer({ text: t });
-  }, [onAnswer, otherText]);
+    onAnswer((wordsRevise >= 0 && reviseAnswer(wordsRevise, t)) || { text: t });
+  }, [onAnswer, otherText, wordsRevise]);
 
   const submit = useCallback(() => {
     if (!built) return;
@@ -323,10 +335,36 @@ function GenericAnswerControls({
     </div>
   );
 
+  const drawn = design && (kind === "single" || kind === "multi");
+  const pick: DesignPick = kind === "multi"
+    ? { onPick: togglePick, keys, tags, toggles: true }
+    : { onPick: pickSingle, keys, tags, held: holdOf, gated: gate.gated, confirming: gate.confirming };
+  const marked = new Set(kind === "multi" ? picked : onRecord);
+  const boxKeys = (send: () => void, leave: () => void) => (e: KeyEvent<HTMLTextAreaElement>) => {
+    if (keys) return; // the window listener handles it
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+    if (e.key === "Escape") leave();
+  };
+
   return (
-    <div ref={rootRef}>
-      {revising === gateNote && gateNote >= 0 && noteBox}
-      {takesWords && (
+    <div ref={rootRef} className={design ? "design-answer" : undefined}>
+      {design && <OptionPages decision={decision} pick={drawn ? pick : undefined} chosen={marked} />}
+      {drawn && (
+        <DesignFoot
+          options={decision.options}
+          pick={pick}
+          chosen={marked}
+          box={takesWords
+            ? { boxRef: otherRef, value: otherText, onChange: setOtherText, onSend: answerText, onKeyDown: boxKeys(answerText, () => otherRef.current?.blur()) }
+            : gateNote >= 0
+              ? { boxRef: reviseRef, value: reviseNote, onChange: setReviseNote, onSend: sendRevise, onKeyDown: boxKeys(sendRevise, closeNote) }
+              : undefined}
+          keys={keys}
+          submit={kind === "multi" ? submitBtn : undefined}
+        />
+      )}
+      {!drawn && revising === gateNote && gateNote >= 0 && noteBox}
+      {!drawn && takesWords && (
         <OwnWordsBox
           boxRef={otherRef}
           value={otherText}
@@ -341,7 +379,7 @@ function GenericAnswerControls({
           }}
         />
       )}
-      {body}
+      {!drawn && (design ? <div className="mt-4">{body}</div> : body)}
       {error && <div className="mt-2 text-[12px] text-sol-red">{error}</div>}
       {gate.unanswered !== null && decision.status === "pending" && (
         <div className="mt-2 text-[12px] text-sol-orange" role="status" data-not-answered>Not answered: the passkey was not confirmed. Press it again to answer.</div>

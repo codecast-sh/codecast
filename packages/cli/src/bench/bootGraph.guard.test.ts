@@ -146,7 +146,7 @@ describe("command groups stay off the boot graph", () => {
 
   test("commandGroups.ts is a leaf: it imports no repo module at runtime but its own slice", () => {
     const graph = buildBootGraph(path.join(SRC, "commandGroups.ts"));
-    expect([...graph.nodes.keys()].map(rel).sort()).toEqual(["packages/cli/src/commandGroups.ts", "packages/cli/src/commandGroupsData.ts"]);
+    expect([...graph.nodes.keys()].map(rel).sort()).toEqual(["packages/cli/src/commandGroups.ts", "packages/cli/src/commandGroupsData.ts", "packages/cli/src/decideHelp.ts"]);
   });
 });
 

@@ -32,7 +32,7 @@ import { chatRoundValidator } from "./lib/chatRoundValidator";
 import { codeAnchorValidator } from "./lib/codeAnchorValidator";
 import { lineSlotsValidator } from "./lib/lineSlotsValidator";
 import { workflowEdgeValidator, workflowNodeValidator, workflowSnapshotValidator } from "./lib/workflowGraphValidators";
-import { cardReadFields } from "./lib/cardReaders";
+import { cardReadFields } from "./lib/cardReaders"; import { shotsValidator } from "./lib/shotsValidator";
 import { ccAccountsValidator, ccAutoSwitchStateValidator, ccLoginFlowValidator, ccMintFlowValidator } from "./ccAccountsShared";
 import { mcpLoginFlowValidator } from "./lib/mcpLoginFlow";
 import { agentProfileLooksValidator, claudeProfileInventoryValidator, claudeProfileLooksValidator, cloudAgentBlocksValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator, profileInventoryValidator } from "./deviceSettingsShared";
@@ -5582,9 +5582,8 @@ export default defineSchema({
         evidence: v.optional(v.array(v.object({ label: v.string(), url: v.string() }))),
         cost: v.optional(v.string()),
         risk: v.optional(v.string()),
-        // A published page of its own (the-line.md L6): a mockup or a report
-        // the option is judged by; rendered as a comparison row.
-        page_slug: v.optional(v.string()),
+        // A published page of its own (the-line.md L6), its mockup, prototype or report; its pictures (contracts/designCard).
+        page_slug: v.optional(v.string()), shots: v.optional(shotsValidator),
         route: v.optional(v.string()), // the gate edge it takes (--option-route)
       })
     ),
@@ -5622,6 +5621,7 @@ export default defineSchema({
     ),
     // Published artifact slug (cast publish) carrying a full HTML report.
     report_slug: v.optional(v.string()),
+    today_shots: v.optional(shotsValidator), // a design card's screen as it looks today, beside its options' shots
     // The pages a run named when it asked through another account's session (askCore), and the account it asked as:
     // that account alone vouches for them, the card's own for every other page (lib/decisionAccess cardFilesPage).
     run_pages: v.optional(v.object({ by: v.id("users"), slugs: v.array(v.string()) })),

@@ -62,9 +62,10 @@ export function pagePreviewUrl(slug: string, version: number, keys = ""): string
 }
 
 // The page alone, without the codecast bar, view beacon or comment polling:
-// what a card frames, scaled down, when there is no stored capture.
-export function pagePreviewSrc(slug: string, version: number): string {
-  return `${pageFrameSrc(slug)}?preview=1&r=v${version}`;
+// what a card frames, scaled down, when there is no stored capture. `keys` are
+// the viewer's way past the page's gates.
+export function pagePreviewSrc(slug: string, version: number, keys = ""): string {
+  return `${pageFrameSrc(slug)}?preview=1&r=v${version}${keys}`;
 }
 
 /** The address the pane frames: the serving page with its own bar, so comments

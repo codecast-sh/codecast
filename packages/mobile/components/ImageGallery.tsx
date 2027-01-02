@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { ActivityIndicator, FlatList, Image, StyleSheet, TouchableOpacity, View as RNView, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { CoverModal } from '@/components/CoverModal';
 import { RecordingMask } from '@/components/RecordingMask';
@@ -249,7 +249,7 @@ function CurrentPins<T>({ item, useSrc, picture, ...rest }: { item: T; useSrc: (
   return <GalleryPins uri={useSrc(item)} picture={picture} {...rest} />;
 }
 
-export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose, accent = '#fff', comments, unrecorded = false }: {
+export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose, accent = '#fff', comments, unrecorded = false, foot, cover }: {
   items: T[];
   // Called as a hook, once per rendered page and thumb; pass a stable function.
   useSrc: (item: T) => string | undefined;
@@ -262,6 +262,10 @@ export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose,
   comments?: { conversationId: string; pictureOf: (item: T) => GalleryPicture };
   /** Keeps the pictures out of the session recording, for closed ones. */
   unrecorded?: boolean;
+  /** Stands in place of the filmstrip: what else can be done with the picture on screen. */
+  foot?: (index: number, go: (index: number) => void) => ReactNode;
+  /** Drawn over the pictures, between the header and the foot, or null while the pictures themselves show. */
+  cover?: (index: number) => ReactNode;
 }) {
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
@@ -315,6 +319,11 @@ export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose,
     });
   }, [chromeShown]);
   const close = useCallback(() => onClose(), [onClose]);
+  const go = useCallback((i: number) => {
+    setIndex(i);
+    setZoomed(false);
+    pager.current?.scrollToIndex({ index: i, animated: false });
+  }, []);
 
   const backdropStyle = useAnimatedStyle(() => ({ opacity: interpolate(dismiss.value, [0, 1], [1, 0.2]) }));
   const chromeStyle = useAnimatedStyle(() => ({ opacity: chromeShown.value * interpolate(dismiss.value, [0, 0.25], [1, 0], 'clamp') }));
@@ -376,6 +385,7 @@ export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose,
           </RNView>
         </RNView>
 
+        {cover?.(index)}
         <Animated.View pointerEvents={chrome ? 'box-none' : 'none'} style={[StyleSheet.absoluteFill, chromeStyle]}>
           <RNView style={[styles.header, { paddingTop: insets.top + 6 }]}>
             <HeaderButton icon="rotate-right" color={landscape ? accent : '#fff'} onPress={() => { setLandscape((l) => !l); setZoomed(false); }} />
@@ -397,7 +407,7 @@ export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose,
               <RNText style={styles.hintText}>Tap a spot to pin a comment · it goes with your next message</RNText>
             </RNView>
           ) : null}
-          {many && (
+          {foot ? <RNView style={[styles.strip, { paddingBottom: insets.bottom + 10 }]}>{foot(index, go)}</RNView> : many && (
             <RNView style={[styles.strip, { paddingBottom: insets.bottom + 10 }]}>
               <FlatList
                 ref={strip}
@@ -412,11 +422,7 @@ export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose,
                     item={item}
                     useSrc={useSrc}
                     active={i === index}
-                    onPress={() => {
-                      setIndex(i);
-                      setZoomed(false);
-                      pager.current?.scrollToIndex({ index: i, animated: false });
-                    }}
+                    onPress={() => go(i)}
                   />
                 )}
               />

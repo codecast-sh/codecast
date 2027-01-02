@@ -19,6 +19,9 @@ import { CollapsibleBody } from '@/components/CollapsibleBody';
 import { QueueChip, askingSessionLine } from '@/components/decisions/QueueMeta';
 import { UntilNote } from '@/components/decisions/UntilNote';
 import { AnswerControls, appAnswerLook } from '@/components/decisions/AnswerControls';
+import { DesignHead, DesignStage, DesignStrip } from '@/components/decisions/DesignStage';
+import { isDesignCard } from '@codecast/shared/contracts/designCard';
+import { chosenOptions } from '@codecast/web/lib/decisionLinks';
 import { PageEmbed } from '@/components/PageEmbed';
 import { decisionWords } from '@codecast/shared/contracts/changeCard';
 import { confirmPresence } from '@/lib/presence';
@@ -166,7 +169,9 @@ export function DecisionCard({ decisionRef, docked = false, question }: { decisi
   }
   if (docked && !settledOf(row, forMe)) {
     const single = (row.kind ?? 'single') === 'single';
-    const inline = single && options.length > 0 && options.length <= 4;
+    // A design card is looked at before it is answered: its pictures in small, and the decision a tap away.
+    const design = isDesignCard(row);
+    const inline = single && !design && options.length > 0 && options.length <= 4;
     // The person's own words lead here too (CC-design-5); while they hold words, the options wait (heldForWords).
     // On a run's gate or a change card the box is its Revise note, and one without Revise has none (leadingBox).
     const box = leadingBox(row);
@@ -180,6 +185,7 @@ export function DecisionCard({ decisionRef, docked = false, question }: { decisi
           {item ? <QueueChip item={item} now={now} /> : null}
           <Text style={styles.question} numberOfLines={3}>{row.question}</Text>
         </Pressable>
+        {design ? <DesignStrip decision={row} onOpen={open} /> : null}
         <UntilNote row={row} />
         {box.field && !planOfDecision(row) ? (
           <View style={styles.dockWords}>
@@ -216,7 +222,7 @@ export function DecisionCard({ decisionRef, docked = false, question }: { decisi
             </Pressable>
           )) : (
             <Pressable accessibilityRole="button" onPress={open} style={styles.compact}>
-              <Text style={styles.compactText}>Answer ›</Text>
+              <Text style={styles.compactText}>{design ? 'Look and pick ›' : 'Answer ›'}</Text>
             </Pressable>
           )}
         </View>
@@ -233,12 +239,33 @@ export function DecisionCard({ decisionRef, docked = false, question }: { decisi
   }
   const kind = row.kind ?? 'single';
   const settled = settledOf(row, forMe);
+  const controls = (
+    <AnswerControls
+      decisionId={decisionId}
+      decision={{ options, form: row.form, kind, workflow_run_id: row.workflow_run_id, card: row.card, today_shots: row.today_shots }}
+      onAnswer={answer}
+      look={look}
+      proceedingWith={row.blocking ? undefined : row.default_option}
+      guarded={(i) => approveNeedsPresence(row, i)}
+      ownWords={!planOfDecision(row)}
+    />
+  );
+  // A design card leads with its question, its pictures and their answers; who asked and the rest follow.
+  const design = isDesignCard(row);
 
   return (
     <View style={[styles.card, docked && styles.docked]} accessibilityLabel={`Decision: ${row.question}`}>
+      {design ? (
+        <>
+          <DesignHead words={words && !row.report_slug ? <MarkdownContent text={words} baseStyle={styles.context} /> : null}>
+            <Text style={styles.question} onPress={open} accessibilityRole="button">{row.question}</Text>
+          </DesignHead>
+          {settled ? <DesignStage decision={row} decisionId={decisionId} chosen={row.status === 'answered' ? chosenOptions(row) : undefined} /> : controls}
+        </>
+      ) : null}
       <Pressable onPress={open} accessibilityRole="button" accessibilityHint="Opens the decision">
         {item ? <QueueChip item={item} now={now} /> : null}
-        <Text style={styles.question}>{row.question}</Text>
+        {design ? null : <Text style={styles.question}>{row.question}</Text>}
         {item && askingSessionLine(item) && !docked ? <Text style={styles.session} numberOfLines={1}>{askingSessionLine(item)}</Text> : null}
       </Pressable>
       {settled ? (
@@ -251,22 +278,14 @@ export function DecisionCard({ decisionRef, docked = false, question }: { decisi
           {isCheckingDecision(row) ? <Text style={styles.muted}>{`${CHECKING_LABEL}. ${checkingNote(row, true)}`}</Text> : null}
           <UntilNote row={row} />
           {row.unpassed ? <Text style={[styles.muted, { color: Theme.yellow }]}>{`${UNPASSED_LABEL}. ${unpassedNote(row.unpassed)}`}</Text> : null}
-          {words && !row.report_slug ? (
+          {words && !row.report_slug && !design ? (
             <CollapsibleBody fadeColor={fade} height={docked ? 72 : 110} labels={['Read the whole decision', 'Show less']} toggleColor={Theme.blue}>
               <MarkdownContent text={words} baseStyle={styles.context} />
             </CollapsibleBody>
           ) : null}
           {row.report_slug ? <PageEmbed slug={row.report_slug} decision={row._id} whole words={words ? <MarkdownContent text={words} baseStyle={styles.context} /> : null} /> : null}
           {/* The person's own words lead; the options are shortcuts under them (CC-design-5). */}
-          <AnswerControls
-            decisionId={decisionId}
-            decision={{ options, form: row.form, kind, workflow_run_id: row.workflow_run_id, card: row.card }}
-            onAnswer={answer}
-            look={look}
-            proceedingWith={row.blocking ? undefined : row.default_option}
-            guarded={(i) => approveNeedsPresence(row, i)}
-            ownWords={!planOfDecision(row)}
-          />
+          {design ? null : controls}
           <View style={styles.footer}>
             <View />
             <View style={styles.footerRight}>

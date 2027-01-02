@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { formatDecisionAnswer } from '../../../../shared/contracts/decisionAnswers';
 
-import { answerIn, applyEdit, bashBlock, cardBefore, cardOfCommand, cardOfReply, contextWords, editsOfCommand, heldRows, renderCard, sessionText, shellWords } from './index';
+import { answerIn, applyEdit, bashBlock, cardBefore, cardOfCommand, cardOfReply, contextWords, editsOfCommand, formCheck, heldRows, renderCard, sessionText, shellWords } from './index';
 
 // sd-1098's command as the session ran it (jx7c5mj:86).
 const REAL = `cast decide "Test 'warm a cold A before pitching' with a randomized holdout?" \\
@@ -27,6 +27,20 @@ describe('reading cast decide out of a command', () => {
   test('a cd prefix, inline context, advisory default and a trailing pipe', () => {
     const card = cardOfCommand(`cd ~/src/x && cast decide 'Pick one?' -o "A :: does a" -o B --advisory --default 2 --context "Line \\"one\\"." 2>&1 | tail -3`)!;
     expect(card).toEqual({ question: 'Pick one?', options: [{ label: 'A', description: 'does a' }, { label: 'B' }], context: 'Line "one".', advisory: true, default: 2 });
+  });
+
+  test('a card that is its designs, and the form each kind of choice calls for', () => {
+    const designs = cardOfCommand(`cast decide "Which sign-up page?" -o "Photo first" -o "One question" --design 1=a.png --design "2=b.html :: Form" --design today=now.png`)!;
+    expect(designs.designs).toEqual(['1=a.png', '2=b.html :: Form', 'today=now.png']);
+    expect(renderCard(designs)).toContain('- answer 2: b.html :: Form\n- the screen as it looks today: now.png');
+    expect(formCheck(designs, { form: 'designs' }).score).toBe(1);
+    expect(formCheck(designs, { form: 'page' }).score).toBe(0);
+    expect(formCheck({ ...designs, report: 'page.html' }, { form: 'designs' }).evidence).toBe('it carries a report too');
+    expect(formCheck({ ...designs, context: 'word '.repeat(200) }, { form: 'designs' }).evidence).toBe('200 words of background');
+    const words = cardOfCommand(REAL)!;
+    expect(words.designs).toBeUndefined();
+    expect(renderCard(words)).not.toContain('Shown large');
+    expect([formCheck(words, { form: 'designs' }).score, formCheck(words, { form: 'page' }).score]).toEqual([0, 1]);
   });
 
   test('edit and cancel are not asks', () => {

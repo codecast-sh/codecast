@@ -49,16 +49,19 @@ describe("the base presenter", () => {
     expect(PRESENTER_BASE).toContain("cast decide");
     expect(PRESENTER_BASE).not.toMatch(/Acme|AgentWatch|codecast's line/);
     expect(PRESENTER_BASE).not.toContain("\u2014");
-    expect(PRESENTER_BASE.split(/\s+/).length).toBeLessThan(1400);
+    expect(PRESENTER_BASE.split(/\s+/).length).toBeLessThan(1550);
     // The base reads no run variables: a line's addendum names its own record.
     expect(PRESENTER_BASE).not.toMatch(/\$[a-z_]+/);
   });
 
-  test("it asks whether a person is needed before anything else, and every decision carries a page", () => {
+  test("it asks whether a person is needed before anything else, and a choice made by looking is its designs while every other carries a page", () => {
     const first = PRESENTER_BASE.indexOf("## ", PRESENTER_BASE.indexOf("\n"));
     expect(PRESENTER_BASE.slice(first)).toStartWith("## Whether to ask at all");
     expect(PRESENTER_BASE).toContain("post nothing");
-    expect(PRESENTER_BASE).toContain("Every decision has a page.");
+    const words = PRESENTER_BASE.replace(/\s+/g, " ");
+    expect(words).toContain("whether to build or ship it, is made by looking, so the card is its designs");
+    expect(words).toContain("--design n=<picture or page>");
+    expect(words).toContain("**Anything else**, such as wording, policy, data or money, has a published page");
     expect(PRESENTER_BASE).not.toContain("decision with no page");
   });
 

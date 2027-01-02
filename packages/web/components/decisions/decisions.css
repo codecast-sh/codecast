@@ -145,6 +145,8 @@
 /* A change card's sheet is one column, its answer bar above the card, at
    the decision page's measure. */
 .decision-sheet[data-card="true"] .decision-sheet-col { max-width: 60rem; }
+/* A design card's sheet is as wide as its pictures can use. */
+.decision-sheet[data-card="design"] .decision-sheet-col { max-width: 69rem; }
 @container (min-width: 64rem) {
   .decision-sheet-col { max-width: 84rem; }
   .decision-sheet-grid[data-split="true"] {

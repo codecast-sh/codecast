@@ -13,6 +13,7 @@ import { SYSTEM_SENDER } from "../sendAttribution";
 import { artifactUrl } from "./artifactRules";
 import { audienceChange, bindCardPages } from "./cardPages";
 import { cardFilesPage, decisionPageSlugs } from "./decisionAccess";
+import { bindCardShots } from "./decisionShots";
 import { patchPageAccess } from "./heldCopies";
 import { pageWorkspace } from "./pageWorkspace";
 import { regulatedTeamFor } from "./teamPolicyGuard";
@@ -49,11 +50,12 @@ const openText = (slugs: string[]) =>
   `${slugs.length === 1 ? "A page of it" : "Pages of it"} could not be closed and may still open for anyone with the link: ${pageLinks(slugs)}. The decision is posted. Tell the person if the page should not be public.`;
 
 /**
- * After a decision is asked, asked again or edited: its closed pages open for its people (bindCardPages) and its open
+ * After a decision is asked, asked again or edited: its closed pages and pictures open for its people (bindCardPages, bindCardShots) and its open
  * ones close. `before` is the row as it stood, whose pages are left as they are. Closing never stops the posting: a page
  * that could not be closed is named to the asking session. Returns the slugs anyone with the link can still open.
  */
 export async function takeCardPages(ctx: Ctx, cardId: Id<"session_decisions">, before?: Pick<Card, "report_slug" | "options">, close: typeof closePage = closePage): Promise<string[]> {
+  await bindCardShots(ctx, await ctx.db.get(cardId));
   const open = await bindCardPages(ctx, cardId);
   const had = new Set(before ? decisionPageSlugs(before) : []);
   const added = open.filter((slug) => !had.has(slug));
