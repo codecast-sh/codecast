@@ -14,8 +14,9 @@ const api = _api as any;
 
 /**
  * Pick the right `webGet` argument for an id: a full Convex id resolves by
- * `{ id }`, a short id by `{ short_id }`. Sessions store a 7-char short id, so
- * we trim to that when the id is short. doc/project only ever carry Convex ids.
+ * `{ id }`, a short id by `{ short_id }`. A session's short id goes whole:
+ * sessions share the 7-char one, and a longer prefix (`jx7c6zkf`) is how a
+ * reference says which it means. doc/project only ever carry Convex ids.
  */
 export function entityQueryArgs(
   type: EntityType,
@@ -26,8 +27,7 @@ export function entityQueryArgs(
   // would otherwise be sent to db.get and throw "Invalid ID length"; routing it
   // through the by_short_id index instead just resolves to null.
   if (isConvexId(id)) return { id };
-  if (type === "session") return { short_id: id.slice(0, 7).toLowerCase() };
-  if (type === "task" || type === "plan" || type === "trigger") return { short_id: id.toLowerCase() };
+  if (type === "session" || type === "task" || type === "plan" || type === "trigger") return { short_id: id.toLowerCase() };
   if (type === "pr" || type === "commit") {
     // `owner/repo#482` → { repository, number }; `owner/repo@sha` → { repository, sha }.
     const ref = parseRepoObjectId(id);
