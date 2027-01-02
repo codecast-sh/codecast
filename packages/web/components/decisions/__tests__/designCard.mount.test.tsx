@@ -88,7 +88,7 @@ test("a digit answers", async () => {
   await unmount();
 });
 
-test("one design to ship: its screens fill the stage and its own answer comes last in the foot", async () => {
+test("one design to ship: its screens fill the stage and its own answer comes first in the foot", async () => {
   const { sent, unmount } = await controls(card({ options: [
     { label: "Ship :: live".split(" ::")[0]!, shots: [shot("desk", 1280, 800, "Desktop"), shot("phone", 390, 760, "Phone")] },
     { label: "No" }, { label: "Revise" },
@@ -96,12 +96,26 @@ test("one design to ship: its screens fill the stage and its own answer comes la
   expect([...document.querySelectorAll(".design-screen img")].map((s) => s.getAttribute("alt"))).toEqual(["desk screen", "phone screen"]);
   const foot = [...document.querySelectorAll("[data-design-foot] [data-option-answer]")].map((b) => b.getAttribute("data-option-answer"));
   // The open line is the Revise, so it has no button of its own.
-  expect(foot).toEqual(["1", "0"]);
+  expect(foot).toEqual(["0", "1"]);
   await type("[data-design-words-box]", "bigger map");
   // Words hold the other answers until they are sent.
   expect(($('[data-option-answer="0"]') as HTMLButtonElement).disabled).toBe(true);
   await click("[data-design-send]");
   expect(sent).toEqual([{ index: 2, text: "Revise: bigger map" }]);
+  await unmount();
+});
+
+test("described answers stand together, the design's own first wherever the card lists it, each description whole on hover", async () => {
+  const { unmount } = await controls(card({ options: [
+    { label: "Drop", description: "no ranking and no survey" },
+    { label: "Build", description: "the page and form get built", shots: [shot("desk", 1280, 800)] },
+    { label: "Change", description: "tell me what to change" },
+  ] }));
+  const answers = [...$(".design-answers").children] as HTMLElement[];
+  expect(answers.map((b) => b.getAttribute("data-option-answer"))).toEqual(["1", "0", "2"]);
+  expect(answers[0]!.hasAttribute("data-filled")).toBe(true);
+  expect(answers[0]!.title).toBe("the page and form get built");
+  expect($("[data-design-foot]").hasAttribute("data-described")).toBe(true);
   await unmount();
 });
 

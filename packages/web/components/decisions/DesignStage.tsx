@@ -180,7 +180,7 @@ export function PickButton({ index, option, pick, on = false, filled = false }: 
       className="design-pick"
       onClick={() => pick.onPick(index)}
       disabled={!!held}
-      title={held}
+      title={held ?? option.description}
       aria-pressed={pick.toggles ? on : undefined}
       aria-busy={pick.confirming === index || undefined}
       data-option-answer={index}
