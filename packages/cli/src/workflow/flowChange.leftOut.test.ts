@@ -77,8 +77,8 @@ describe("a changed file nothing of the session's names", () => {
     put("lib/edited.ts", "b\n");
     put("lib/script.ts", "1\n2X\n3\n4\n");
     put("lib/source.ts", "new\n");
-    wroteBy(SESSION, ["lib/edited.ts"], 60_000);
-    wroteBy(OTHER, ["lib/script.ts"], 60_000);
+    wroteBy(SESSION, ["lib/edited.ts"], 0);
+    wroteBy(OTHER, ["lib/script.ts"], 0);
     return main;
   };
 
