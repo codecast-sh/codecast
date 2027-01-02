@@ -627,15 +627,10 @@ export async function enqueuePendingMessage(
   // HIDDEN (`cast stash --hide`) survives it, and a closed session becomes a
   // hidden stash that the agent's own pin brings back (performSetThreadState).
   // A plain stash and a dismissal that is no close still clear.
-  // The pinned thread state (`cast state`) is the agent's declaration of who
-  // acts next. A message from a person IS that person acting, so the
-  // declaration has been answered and comes down with the send: a "Complete"
-  // or "Needs you" pin standing over a thread the human just wrote into
-  // would be the stale claim the whole feature exists to avoid. The agent
-  // declares again when it ends the turn. A station's report stays: its run
-  // may not have read it yet. A session's relay and a trigger's wake leave the
-  // pin standing — nobody answered anything. The web store clears the same
-  // four fields on its draft so the panel drops before this lands.
+  // A person's reply clears the pin and its alerts until the agent pins
+  // again. Relays and trigger wakes leave the pin in place. A station's
+  // report stays until its run can read it. The web store clears the same
+  // pin fields on its draft so the panel drops immediately.
   const answersThreadState = fields.human === true && hasThreadState(conversation);
   if (answersThreadState) await forgetBlockedAsk(ctx, conversation);
   const hideWake = isMachineWake(fields) || fields.human === false || !!fields.from_conversation_id;
