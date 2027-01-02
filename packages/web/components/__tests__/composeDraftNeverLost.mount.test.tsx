@@ -151,3 +151,18 @@ test("palette: Escape closes without asking, reopening restores the draft, Clear
   expect(container!.textContent).not.toContain("draft restored");
   await unmount();
 }, 60_000);
+
+test("app: Escape with one of the composer's menus open leaves the composer to it", async () => {
+  await mountAppCompose();
+  const trigger = w.document.querySelector("[data-stable-context-trigger], [aria-haspopup]") as HTMLElement;
+  expect(trigger).toBeTruthy();
+  const was = trigger.getAttribute("aria-expanded");
+  trigger.setAttribute("aria-expanded", "true");
+  await pressEscape();
+  expect(w.document.querySelector("textarea")).toBeTruthy();
+
+  trigger.setAttribute("aria-expanded", was ?? "false");
+  await pressEscape();
+  expect(w.document.querySelector("textarea")).toBeNull();
+  await unmount();
+}, 60_000);

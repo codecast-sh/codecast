@@ -28,12 +28,12 @@ When you have more than one machine, the new-session composer shows which one th
 
 The folder picker then lists the folders of that machine. Their names pass through codecast for up to a minute, and folders you excluded from syncing are listed too, since the exclusion covers sessions.
 
-With a cloud machine connected, the menu that says where the session runs offers **This checkout**, **Isolated worktree** and the cloud machine by name. Pick the cloud machine and the session runs in its own worktree there, starting from your checkout as it stands, uncommitted changes included. Two more choices sit in the same menu:
+With a cloud machine connected, the menu that says where the session runs offers **This checkout**, **Own worktree** and the cloud machine by name. Pick the cloud machine and the session runs in its own worktree there, starting from your checkout as it stands, uncommitted changes included. Two more choices sit in the same menu:
 
 - **On the host**: **own worktree** (the default) or **main checkout**. The main checkout is refused if it has changes or another session is using it.
 - **Start from**: **my checkout** carries your current work over; **origin/main** starts clean.
 
-![The new-session composer's placement menu with This checkout, Isolated worktree and a cloud machine](/documentation/remote-and-cloud-sessions/placement-menu.webp "Pick where the session runs before you send.")
+![The new-session composer's placement menu with This checkout, Own worktree and a cloud machine](/documentation/remote-and-cloud-sessions/placement-menu.webp "Pick where the session runs before you send.")
 
 An asleep cloud machine wakes when a session starts on it. The header reads *preparing cloud host* while its checkout is being made.
 

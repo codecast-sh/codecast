@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * The two mode switches on the composer's meta row: "isolated worktree" and
+ * The two mode switches on the composer's meta row: "own worktree" and
  * "run in the cloud". Presentational — ProjectSwitcher (ConversationView)
  * owns the state and the transitions (lib/sessionMachines). Cloud mode is
  * DERIVED from the routed machine there, so this component only reports what
@@ -15,6 +15,7 @@ import { CloudAgentProblemNote, ConnectCloudAgentButton } from "./cloudAgents";
 import { cloudAgentUi } from "./cloudAgents/providerUi";
 import { DetailPopover } from "./cloudAgents/parts";
 import type { CloudAgentProblem } from "./cloudAgents/machine";
+import type { ReactNode } from "react";
 import { ChevronDown, Cloud, Folder, GitBranch } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { FOOT_PICK } from "./ModelEffortPicker";
@@ -203,7 +204,7 @@ export function SessionModeToggles({ cloudHost, cloudMode, cloudToggleEnabled, c
     const lanes = cloudAgentLanes(cloudAgent);
     return (
       <>
-        {!on && <ModeSwitch on={isolated} accent="cyan" label="isolated worktree" title={ISOLATED_TITLE} onClick={onToggleIsolated} />}
+        {!on && <ModeSwitch on={isolated} accent="cyan" label="own worktree" title={ISOLATED_TITLE} onClick={onToggleIsolated} />}
         <ModeSwitch
           on={on}
           accent="violet"
@@ -220,7 +221,7 @@ export function SessionModeToggles({ cloudHost, cloudMode, cloudToggleEnabled, c
       <ModeSwitch
         on={isolated}
         accent="cyan"
-        label="isolated worktree"
+        label="own worktree"
         title={cloudMode
           ? (shared
             ? "Runs in the host's main checkout — refused if it is dirty or another session is using it"
@@ -236,7 +237,7 @@ export function SessionModeToggles({ cloudHost, cloudMode, cloudToggleEnabled, c
           label="run in the cloud"
           disabled={!cloudToggleEnabled || (!!cloudRefusal && !cloudMode)}
           title={cloudRefusal && !cloudMode ? cloudRefusal : cloudToggleEnabled
-            ? `Run this session on ${deviceDisplayName(cloudHost)}, in its own worktree there. The host boots itself when the session starts; turn off 'isolated worktree' to use the host's main checkout.`
+            ? `Run this session on ${deviceDisplayName(cloudHost)}, in its own worktree there. The host boots itself when the session starts; turn off 'own worktree' to use the host's main checkout.`
             : `${deviceDisplayName(cloudHost)} is the only machine you have — sessions run there`}
           onClick={onToggleCloud}
         />
@@ -260,12 +261,14 @@ export type SessionPlacement = "checkout" | "worktree" | "cloud";
 
 /**
  * Where the session runs, as one menu in the new-session composer foot: this
- * checkout, an isolated worktree, or the cloud (a codecast cloud host, or the
+ * checkout, a worktree of its own, or the cloud (a codecast cloud host, or the
  * agent's own cloud). Same state as SessionModeToggles; the owner maps a pick
  * onto its transitions (onPick). On a host, the workspace and start-from
  * choices sit in the menu; a cloud agent's options follow it in the row.
+ * `machineRows` are the machines to choose from, and `machineWords` names the
+ * one picked when the placement alone does not say it.
  */
-export function SessionPlacementMenu({ cloudHost, cloudPool, cloudMode, cloudToggleEnabled, cloudRefusal, isolated, shared = false, onToggleShared, startFrom = "checkout", onSetStartFrom, cloudAgent, onPick }: SessionModeTogglesProps & { onPick: (p: SessionPlacement) => void }) {
+export function SessionPlacementMenu({ cloudHost, cloudPool, cloudMode, cloudToggleEnabled, cloudRefusal, isolated, shared = false, onToggleShared, startFrom = "checkout", onSetStartFrom, cloudAgent, onPick, machineRows, machineWords }: SessionModeTogglesProps & { onPick: (p: SessionPlacement) => void; machineRows?: ReactNode; machineWords?: ReactNode }) {
   const cloudOn = cloudAgent ? cloudAgent.on : cloudMode;
   const current: SessionPlacement = cloudOn ? "cloud" : isolated ? "worktree" : "checkout";
   const cloudName = cloudAgent ? cloudAgentPlace(cloudAgent) : cloudHost ? cloudPool ?? deviceDisplayName(cloudHost) : null;
@@ -274,7 +277,7 @@ export function SessionPlacementMenu({ cloudHost, cloudPool, cloudMode, cloudTog
   const hostLocked = !cloudAgent && !cloudMode && !!cloudRefusal;
   const rows: { key: SessionPlacement; icon: typeof Folder; label: string; hint: string; disabled?: boolean; title?: string }[] = [
     { key: "checkout", icon: Folder, label: "This checkout", hint: "edits the folder in place", disabled: localLocked },
-    { key: "worktree", icon: GitBranch, label: "Isolated worktree", hint: "its own branch", disabled: localLocked },
+    { key: "worktree", icon: GitBranch, label: "Own worktree", hint: "its own branch", disabled: localLocked },
     ...(cloudName ? [{ key: "cloud" as const, icon: Cloud, label: cloudName, hint: cloudAgent ? cloudAgent.spec.vendor : hostLocked ? "turned off" : "cloud host", disabled: hostLocked, title: hostLocked ? cloudRefusal! : undefined }] : []),
   ];
   const now = rows.find((r) => r.key === current) ?? rows[0];
@@ -287,13 +290,16 @@ export function SessionPlacementMenu({ cloudHost, cloudPool, cloudMode, cloudTog
         <DropdownMenuTrigger asChild>
           <button type="button" className={FOOT_PICK} title="Where this session runs">
             <Icon className={`w-3.5 h-3.5 ${current === "cloud" ? "text-sol-violet" : current === "worktree" ? "text-sol-cyan" : ""}`} />
-            {now.label}
+            {/* A checkout on a named machine is that machine's, so its name says both; the folder glyph keeps the placement. */}
+            {!(machineWords && current === "checkout") && now.label}
+            {machineWords}
             <ChevronDown className="w-3 h-3 opacity-50" />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="min-w-[15rem]">
+        <DropdownMenuContent align="start" className="min-w-[17rem] max-w-[calc(100vw-1rem)] max-h-[min(70vh,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto">
           <DropdownMenuLabel className="text-mark uppercase tracking-wider text-sol-text-dim">Runs in</DropdownMenuLabel>
-          {rows.map((r) => (
+          {/* With the machines listed below, a cloud host is picked there, not twice. */}
+          {rows.filter((r) => !(r.key === "cloud" && machineRows && !cloudAgent)).map((r) => (
             <DropdownMenuItem key={r.key} disabled={r.disabled} title={r.title} onSelect={() => { if (r.key !== current) onPick(r.key); }} className="flex items-center gap-2 text-xs">
               {check(r.key === current)}
               <r.icon className="w-3.5 h-3.5 text-sol-text-dim" />
@@ -320,6 +326,7 @@ export function SessionPlacementMenu({ cloudHost, cloudPool, cloudMode, cloudTog
               ))}
             </>
           )}
+          {machineRows}
         </DropdownMenuContent>
       </DropdownMenu>
       {cloudAgent?.on && <span className="inline-flex items-center gap-3 pl-1"><CloudAgentOptions cloudAgent={cloudAgent} /></span>}

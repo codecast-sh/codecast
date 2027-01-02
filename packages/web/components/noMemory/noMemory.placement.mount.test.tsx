@@ -1,8 +1,8 @@
 import { dom, w, restoreGlobals } from "../__tests__/fixtures/composeDom";
 import { afterAll, expect, mock, test } from "bun:test";
 
-// Where the No memory switch is drawn, from the real new-session view (NewSessionView) rather than its source text: beside Temporary in
-// the wide layout (the host's foot, through a portal) and in the narrow one (the popup's own row), and nowhere for the hosted assistant.
+// The new-session composer's launch options, from the real view (NewSessionView): in both layouts they are menus in one row (the host's
+// foot through a portal, or the docked popup's own row), and the hosted assistant has none.
 // Run: bun test --isolate components/noMemory/noMemory.placement.mount.test.tsx
 const realEndpoint = { ...(await import("../../lib/terminal/endpoint")) };
 mock.module("../../lib/terminal/endpoint", () => ({ ...realEndpoint, getTerminalEndpoint: async () => null }));
@@ -51,49 +51,32 @@ async function draw(agent: string, wide: boolean, row: Record<string, unknown> =
 }
 const has = (el: HTMLElement, sel: string) => el.querySelector(sel) !== null;
 
+const MENUS = ["[data-new-session-sharing]", "[data-new-session-context]", "[data-new-session-filing]"];
 for (const wide of [true, false]) {
-  test(`${wide ? "wide" : "narrow"} layout: the switch is drawn after Temporary's, and the hosted assistant has none`, async () => {
+  const layout = wide ? "wide" : "narrow";
+  test(`${layout} layout: every launch option is in a menu, none is a loose switch, and the hosted assistant has none of them`, async () => {
     const shown = await draw("claude_code", wide);
-    const labels = [...shown.where.querySelectorAll('[role="switch"]')].map((e) => ((e as HTMLElement).closest("[data-no-memory-switch]") ? "No memory" : (e.textContent ?? "").trim() || e.getAttribute("aria-label") || ""));
-    expect(labels.at(-1)).toBe("No memory");
-    expect(labels.filter((l) => l === "No memory")).toHaveLength(1);
-    // Temporary's own switch is the one just before it.
-    expect(labels.at(-2)).toMatch(/idle|Temporary/i);
+    for (const sel of MENUS) expect(has(shown.where, sel)).toBe(true);
+    expect(has(shown.where, '[title="Where this session runs"]')).toBe(true);
+    expect(has(shown.where, '[role="switch"]')).toBe(false);
     await shown.done();
     const hosted = await draw("codecast", wide);
-    expect(has(hosted.where, "[data-no-memory-switch]")).toBe(false);
+    for (const sel of MENUS) expect(has(hosted.where, sel)).toBe(false);
     await hosted.done();
   });
-}
 
-// The daemon gives a session without memory no recent sessions (no-memory.md NM5), so "Context auto · N sessions" and its feed query go
-// while the switch is on, in both placements; the machine picker (the control's `trailing`) stays where it was, and the control is back
-// when the switch goes off.
-for (const wide of [true, false]) {
-  test(`${wide ? "wide" : "narrow"} layout: the Context control and its feed query go with No memory, and come back`, async () => {
-    const text = (shown: { all: HTMLElement[] }) => shown.all.map((e) => e.textContent).join(" ");
-    const mounted = async (noMemory: boolean) => {
+  // The daemon gives an isolated session no recent sessions (no-memory.md NM5): no count is claimed and no feed is asked for.
+  test(`${layout} layout: the session count and its feed query go with Isolated, and come back`, async () => {
+    const at = async (noMemory: boolean) => {
       watched.length = 0;
       const shown = await draw("claude_code", wide, { stable_mode: "team", project_path: "/Users/me/proj", ...(noMemory ? { no_memory: true } : {}) });
       await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
-      return shown;
+      const words = shown.where.querySelector("[data-new-session-context]")!.textContent;
+      await shown.done();
+      return { words, fed: watched.some((n) => n.includes("feedForCLI")) };
     };
-    const off = await mounted(false);
-    expect(text(off)).toContain("Context");
-    expect(watched.some((n) => n.includes("feedForCLI"))).toBe(true);
-    expect(off.all.some((e) => e.querySelector("[data-stable-context-hidden]"))).toBe(false);
-    await off.done();
-
-    const on = await mounted(true);
-    expect(text(on)).not.toContain("Context");
-    expect(text(on)).not.toMatch(/\d+ sessions?/);
-    expect(watched.some((n) => n.includes("feedForCLI"))).toBe(false);
-    // The slot that holds the machine picker is still drawn in the same place.
-    expect(on.all.some((e) => e.querySelector("[data-stable-context-hidden] > div"))).toBe(true);
-    await on.done();
-
-    const back = await mounted(false);
-    expect(text(back)).toContain("Context");
-    await back.done();
+    expect(await at(false)).toEqual({ words: "Context", fed: true });
+    expect(await at(true)).toEqual({ words: "Isolated", fed: false });
+    expect(await at(false)).toEqual({ words: "Context", fed: true });
   });
 }

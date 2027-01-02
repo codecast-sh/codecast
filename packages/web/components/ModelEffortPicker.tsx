@@ -565,27 +565,6 @@ export function LaunchModelPill({ conversationId }: { conversationId: string }) 
   );
 }
 
-/** The new-session foot's effort menu. Hidden where the agent takes no effort
- *  from codecast (a cloud agent launch, a client without levels). */
-export function LaunchEffortPill({ conversationId }: { conversationId: string }) {
-  const { cfg, rowProps, cloudLaunch, effort } = useLaunchModel(conversationId);
-  if (!cfg || cfg.efforts.length === 0 || cloudLaunch) return null;
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button type="button" className={FOOT_PICK} title="Effort for this session">
-          <EffortMeter levels={cfg.efforts} effort={effort} conversationId={conversationId} />
-          <span className={effort ? "capitalize" : "text-sol-text-dim"}>{effort ?? "effort"}</span>
-          <Chevron />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-[11rem]">
-        <ModelEffortRows {...rowProps} part="effort" onStepEffort={(dir) => stepEffort(conversationId, dir, true)} />
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
 /** Blank session: launch as a named agent definition (Settings > Agent
  *  Library). Picking one stamps the row; a definition that names a client
  *  flips the agent pill too, and its model rides the create through the

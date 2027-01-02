@@ -70,7 +70,7 @@ describe("temporary session contract", () => {
   });
 
   test("a session that expired says what sending does, and no other state says it", () => {
-    expect(temporaryComposerWords(t, "expired")).toBe("Sending brings it back, still temporary");
+    expect(temporaryComposerWords(t, "expired")).toBe("Sending brings it back, still ephemeral");
     for (const phase of ["active", "permanent", "kept", undefined] as const) expect(temporaryComposerWords(t, phase)).toBeNull();
   });
 

@@ -14,6 +14,7 @@ import { deviceDisplayName, isRemoteHost, poolChoices } from "@codecast/shared/c
 import { DeviceDot, DeviceIcon, deviceAccentClasses } from "./DeviceBadge";
 import { machineChipNote, machineChipTitle, type SessionMachine } from "../lib/sessionMachines";
 import { everydayMachines } from "../lib/machinePicker";
+import { DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "./ui/dropdown-menu";
 import { formatHostLoad, type HostLoad } from "../lib/hostLoad";
 
 export type MachineChipsProps = {
@@ -163,5 +164,69 @@ export function MachineChips({ machines: roster, selectedPool, selectedDeviceId,
       )}
       <ChevronDown className="w-3 h-3 shrink-0 opacity-50 group-hover/machine:opacity-100 transition-opacity" />
     </button>
+  );
+}
+
+/** The machines as rows of the composer's "where it runs" menu: pools, your own, cloud hosts, then your team's. */
+export function MachineMenuItems({ machines: roster, selectedPool, selectedDeviceId, onPick, onShare, loads, joinable = [], onJoin, cloudRefusal, lacksProject, projectName }: Omit<MachineChipsProps, "open" | "onOpen">) {
+  const t = useT();
+  const machines = everydayMachines(roster, selectedDeviceId);
+  const mark = (on: boolean) => <span className={`w-3 shrink-0 text-center ${on ? "text-sol-cyan" : "text-transparent"}`}>●</span>;
+  const label = (text: string) => <DropdownMenuLabel className="text-mark uppercase tracking-wider text-sol-text-dim">{text}</DropdownMenuLabel>;
+  const row = (d: SessionMachine) => {
+    const selected = !selectedPool && d.device_id === selectedDeviceId;
+    const locked = !selected && d.is_remote && !!cloudRefusal;
+    const missing = projectName && lacksProject?.(d) ? projectName : undefined;
+    return (
+      <DropdownMenuItem key={d.device_id} role="menuitemradio" aria-checked={selected} disabled={locked} onSelect={() => onPick(d)} data-machine-option={d.device_id}
+        title={locked ? cloudRefusal! : missing ? `${deviceDisplayName(d)} has no checkout of ${missing}` : machineChipTitle(d, roster)} className="flex items-center gap-2 text-xs">
+        {mark(selected)}
+        <DeviceIcon d={d} className="h-3.5 w-3.5 shrink-0 text-sol-text-dim" />
+        <span className={`min-w-0 flex-1 truncate ${selected ? "font-medium text-sol-text" : d.online ? "" : "opacity-60"}`}>{chipLabel(d, roster, d.is_remote ? loads?.get(d.device_id) : undefined, missing)}</span>
+        <DeviceDot online={d.online} />
+      </DropdownMenuItem>
+    );
+  };
+  const own = machines.filter((d) => !isTeamMachine(d));
+  const local = own.filter((d) => !isRemoteHost(d));
+  const cloud = own.filter(isRemoteHost);
+  const pools = poolChoices(own.filter((d) => !cloudRefusal || !d.is_remote), loads);
+  const team = machines.filter(isTeamMachine);
+  const joins = onJoin ? joinable : [];
+  return (
+    <>
+      <DropdownMenuSeparator />
+      {label(t("On"))}
+      {pools.map((pool) => (
+        <DropdownMenuItem key={pool.key} role="menuitemradio" aria-checked={selectedPool === pool.name} onSelect={() => onPick(pool.pick(), true)} data-pool-option={pool.name} title={pool.members.map(deviceDisplayName).join(", ")} className="flex items-center gap-2 text-xs">
+          {mark(selectedPool === pool.name)}
+          <Layers className="h-3.5 w-3.5 shrink-0 text-sol-text-dim" />
+          <span className={selectedPool === pool.name ? "font-medium text-sol-text" : ""}>{pool.name}</span>
+          <span className="ml-auto pl-3 text-meta tabular-nums text-sol-text-dim">{pool.members.length}</span>
+        </DropdownMenuItem>
+      ))}
+      {local.map(row)}
+      {cloud.length > 0 && <>{label(t("Cloud machines"))}{cloud.map(row)}</>}
+      {(team.length > 0 || joins.length > 0) && label(t("Team"))}
+      {team.map(row)}
+      {joins.map((j) => (
+        <DropdownMenuItem key={`join:${j.id}`} onSelect={() => onJoin?.(j.id)} data-machine-join={j.name} title={`Join ${j.name}: a user of your own on your team's machine`} className="flex items-center gap-2 text-xs text-sol-cyan">
+          {mark(false)}<Users className="h-3.5 w-3.5 shrink-0" />{j.name}<span className="ml-auto pl-3 text-meta">{t("join")}</span>
+        </DropdownMenuItem>
+      ))}
+      {onShare && <DropdownMenuItem onSelect={onShare} className="flex items-center gap-2 text-xs text-sol-text-dim">{mark(false)}<Users className="h-3.5 w-3.5 shrink-0" />{t("Share yours")}</DropdownMenuItem>}
+    </>
+  );
+}
+
+/** The machine named on the menu's trigger, when where it runs is not plain from the rest: a machine that is not this one, or
+ *  one with no checkout of the project. */
+export function MachineTriggerWords({ machine, pool, missing }: { machine: SessionMachine; pool?: string; missing?: string }) {
+  return (
+    <>
+      <span className="max-w-[10rem] truncate">{pool ?? deviceDisplayName(machine)}</span>
+      {missing && <span className="text-sol-orange" data-machine-lacks={missing}>{`no ${missing} folder`}</span>}
+      <DeviceDot online={machine.online} />
+    </>
   );
 }

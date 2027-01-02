@@ -1,5 +1,5 @@
 // A temporary session's controls on web: the header marker with Keep and Delete now (through the shared review), the one-line notice
-// with its dismiss, the composer's Temporary switch, and the Settings section with the idle limit and Recently expired.
+// with its dismiss, and the Settings section with the idle limit and Recently expired.
 // Run: cd packages/web && bun test --isolate components/temporary/temporary.mount.test.tsx
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { toast } from "sonner";
@@ -25,7 +25,6 @@ const { declareViewNav } = await import("../../store/viewNav");
 const { registerReviewWindow } = await import("../../store/temporaryReview");
 const { TemporaryPill } = await import("./TemporaryPill");
 const { TemporaryNotice } = await import("./TemporaryNotice");
-const { NewSessionTemporarySwitch } = await import("./NewSessionTemporarySwitch");
 const { TemporarySessionsSection } = await import("../settings/TemporarySessionsSection");
 const { agentMustStop, offersMakeTemporary } = await import("./temporaryRules");
 const { createRoot } = await import("react-dom/client");
@@ -511,7 +510,7 @@ describe("the header marker", () => {
     for (let i = 0; i < 400 && pill().getAttribute("data-temporary-phase") !== "expired"; i++) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
     expect(pill().getAttribute("data-temporary-phase")).toBe("expired");
     expect(pill().textContent).toBe("Deleted in 23 hr");
-    expect(words).toBe("Sending brings it back, still temporary");
+    expect(words).toBe("Sending brings it back, still ephemeral");
     await open(pill());
     expect([...document.body.querySelectorAll('[role="menuitem"]')].map((n) => n.textContent)).toEqual(["Keep"]);
     await m.unmount();
@@ -659,7 +658,7 @@ describe("the composer's words in a session that expired and is not yet deleted"
     useInboxStore.setState({ temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "kept", created_at: 1, rev: 3 } } } as any);
     expect(await wordsOf(ID)).toBeNull();
     useInboxStore.setState({ temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "expired", created_at: 1, delete_at: Date.now() + HOUR } } } as any);
-    expect(await wordsOf(ID)).toBe("Sending brings it back, still temporary");
+    expect(await wordsOf(ID)).toBe("Sending brings it back, still ephemeral");
     expect(await wordsOf(undefined)).toBeNull();
   });
   test("the conversation view hands them to its composer after the new-session words", () => {
@@ -669,32 +668,7 @@ describe("the composer's words in a session that expired and is not yet deleted"
   });
 });
 
-describe("the composer's switch", () => {
-  const STUB = "stubnewsession";
-  test("off by default, a press turns it on for that stub only, and a created session has no switch", async () => {
-    useInboxStore.setState({ sessions: { [STUB]: { _id: STUB } } } as any);
-    const m = await mount(<NewSessionTemporarySwitch conversation={{ _id: STUB } as any} />);
-    const sw = () => m.q('[role="switch"]')!;
-    expect(sw().getAttribute("aria-checked")).toBe("false");
-    // It says what happens, from the person's own limit, and follows a change of it.
-    expect(m.container.textContent).toBe("Delete after 1 hour idle");
-    await act(async () => { useInboxStore.setState({ temporarySettings: { idle_ms: 4 * HOUR, default_idle_ms: HOUR } } as any); });
-    expect(m.container.textContent).toBe("Delete after 4 hours idle");
-    expect(m.q("[title]")?.getAttribute("title") ?? "").not.toContain("deleted");
-    await act(async () => { useInboxStore.setState({ temporarySettings: { idle_ms: HOUR, default_idle_ms: HOUR } } as any); });
-    await act(async () => sw().click());
-    expect(sw().getAttribute("aria-checked")).toBe("true");
-    expect((st().sessions[STUB] as any)._temporary).toBe(true);
-    await act(async () => sw().click());
-    expect((st().sessions[STUB] as any)._temporary).toBe(false);
-    await m.unmount();
-    const created = await mount(<NewSessionTemporarySwitch conversation={{ _id: ID } as any} />);
-    expect(created.container.innerHTML).toBe("");
-    await created.unmount();
-  });
-});
-
-describe("Settings › Temporary sessions", () => {
+describe("Settings › Ephemeral sessions", () => {
   test("the idle limit shows the person's own value and writes the pick", async () => {
     const m = await mount(<TemporarySessionsSection />);
     const select = m.q('select[aria-label="Expire after idle for"]') as HTMLSelectElement;

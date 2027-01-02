@@ -151,7 +151,7 @@ export function temporaryDeleteWords(t: TranslateFn, idleMs: number | null | und
 /** The composer's resting words in a session that expired and is not yet deleted: a message sent there brings it back (the server
  *  revives an expired session on a newer message, with a fresh idle clock), and it is still temporary. Null for any other state. */
 export function temporaryComposerWords(t: TranslateFn, phase: TemporaryPhase | undefined): string | null {
-  return phase === "expired" ? t("Sending brings it back, still temporary") : null;
+  return phase === "expired" ? t("Sending brings it back, still ephemeral") : null;
 }
 
 /** Whether the owner is told that a session the server will not hand over expired: its own temporary list holds an expired row, and the

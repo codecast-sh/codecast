@@ -41,7 +41,7 @@ import { useAgentsByUse, useDefaultAgentType, useOnlyHostedAgent, usePinnedPicke
 import { startHostedConversation } from '@codecast/web/lib/startHostedConversation';
 import { sayIfStartUnlinked } from '@codecast/web/lib/priorityStartLink';
 import { StartLinkNotice } from './StartLinkNotice';
-import { ContextRowSlot, NewSessionSwitchRows } from './NewSessionSwitchRows';
+import { ISOLATED_STEP, NewSessionSwitchRows, contextStep } from './NewSessionSwitchRows';
 import { launchSwitchArgs, markedWhenCreated, useLaunchSwitches } from './launchSwitches';
 import { LabelPill } from './LabelPill';
 import { useProjectLookup } from '@codecast/web/hooks/useProjectLookup';
@@ -128,8 +128,8 @@ const agentAccents: Record<AgentClientId, string> = {
   codecast: Theme.cyan,
 };
 
-// Web's MODE_ITEMS (StableContextCards), verbatim: same four stops, same
-// wording, so the phone and desktop describe the injection identically. "auto"
+// Web's MODES (StableContextCards): the same four stops, with Isolated after
+// them (NewSessionSwitchRows), so the phone and desktop describe the injection identically. "auto"
 // stamps nothing — the machine's own `cast stable` setting decides.
 const STABLE_MODES = [
   { key: "auto", label: "Auto", title: "Use this machine's default (cast stable)" },
@@ -675,9 +675,9 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
                 onPress={() => setModelSheetVisible(true)}
               />
             )}
-            <ContextRowSlot launch={launch}><SettingRow label="Context" value={stableModeItem.label} onPress={() => setOpenSheet("context")} /></ContextRowSlot>
-            <NewSessionSwitchRow label="Isolated worktree" value={isolated} onValueChange={setIsolated} testID="new-session-isolated" />
-            <NewSessionSwitchRows launch={launch} agentType={toConvexAgentType(agentId)} deviceId={targetDeviceId} />
+            <NewSessionSwitchRow label="Own worktree" value={isolated} onValueChange={setIsolated} testID="new-session-isolated" />
+            <NewSessionSwitchRows launch={launch} agentType={toConvexAgentType(agentId)} deviceId={targetDeviceId}
+              context={<SettingRow label="Context" value={launch.noMemory ? ISOLATED_STEP.label : stableModeItem.label} onPress={() => setOpenSheet("context")} />} />
           </RNView>
           </>)}
           {/* Today's screenshots, offered under the choices so they never
@@ -750,9 +750,9 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
           visible={openSheet === "context"}
           onClose={() => setOpenSheet(null)}
           title="Context"
-          options={STABLE_MODES.map((m) => ({ key: m.key, label: m.label, hint: m.title }))}
-          selectedKey={stableMode}
-          onSelect={(k) => setStableMode(k as StableModePick)}
+          options={[...STABLE_MODES, ISOLATED_STEP].map((m) => ({ key: m.key, label: m.label, hint: m.title }))}
+          selectedKey={contextStep(launch, stableMode, setStableMode).selected}
+          onSelect={contextStep(launch, stableMode, setStableMode).pick}
         />
       </KeyboardAvoidingView>
       </GestureHandlerRootView>

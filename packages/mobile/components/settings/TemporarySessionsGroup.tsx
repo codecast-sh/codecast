@@ -34,7 +34,7 @@ export function TemporarySessionsGroup() {
     );
   };
   return (
-    <SettingsGroup title={t('Temporary sessions')}>
+    <SettingsGroup title={t('Ephemeral sessions')}>
       <NavRow
         icon="clock-o"
         label={t('Expire after idle for')}

@@ -8,7 +8,7 @@
 // this file, so imports stay relative.
 
 import type { AcmePart } from "./parts";
-import { MIN, PEOPLE, cid, session } from "./world";
+import { MIN, PEOPLE, cid, session, TEAM_ID } from "./world";
 import { OWN_SESSIONS, TEAM_SESSIONS as T, type TeamSession } from "./teamSessions";
 
 export const RECALL_SESSION = { _id: cid("whybackoff"), short_id: "jx7z4wb", title: "Why deliveries back off this way", agent_type: "claude_code" };
@@ -95,6 +95,9 @@ export const RECALL_PART: AcmePart = {
         agent_status: s.state === "working" ? "working" : "done", is_own: false,
       };
     },
+    // Who sees a new session, in the composer's sharing menu.
+    "sessionVisibilityPreview:creationTeam": () => ({ team_id: TEAM_ID, team_name: "Acme", team_sessions: true, visibility: "full" }),
+    "sessionDelete:temporarySettings": () => ({ idle_ms: 60 * MIN, default_idle_ms: 60 * MIN }),
     "conversations:feedForCLI": (a) => {
       const now = Date.now();
       const limit = Number(a?.limit) || 15;

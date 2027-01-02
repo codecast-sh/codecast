@@ -230,13 +230,14 @@ export function createComposeSlice(set: any, get: any): ComposeSliceState {
     setStubFireAndForget: sync(function (this: StubDraft, id: string, on: boolean) {
       const row = this.sessions[id];
       if (!row || isConvexId(id)) return;
-      if (on) row._fireAndForget = true;
+      // A commit makes an ephemeral session an ordinary one, so the two never ride together: the later press wins.
+      if (on) { row._fireAndForget = true; if (row._temporary) dropTemporaryIntentEverywhere(this, id, "setStubFireAndForget", get); }
       else delete row._fireAndForget;
     }),
     setStubTemporary: sync(function (this: StubDraft, id: string, on: boolean) {
       if (isConvexId(id)) return;
       const row = this.sessions[id];
-      if (on) { if (row) row._temporary = true; }
+      if (on) { if (row) { row._temporary = true; delete row._fireAndForget; } }
       else dropTemporaryIntentEverywhere(this, id, "setStubTemporary", get);
     }),
     setStubNoMemory: sync(function (this: StubDraft, id: string, on: boolean) {

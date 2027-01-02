@@ -42,8 +42,8 @@ test("cloud mode on: violet label; the isolated toggle is the workspace pick and
   );
   const cloudBtn = byText(host, "run in the cloud");
   expect(cloudBtn.innerHTML).toContain("text-sol-violet");
-  expect(cloudBtn.getAttribute("title")).toContain("turn off 'isolated worktree' to use the host's main checkout");
-  const isolatedBtn = byText(host, "isolated worktree");
+  expect(cloudBtn.getAttribute("title")).toContain("turn off 'own worktree' to use the host's main checkout");
+  const isolatedBtn = byText(host, "own worktree");
   expect(isolatedBtn.disabled).toBe(false);
   expect(isolatedBtn.getAttribute("title")).toBe("Own worktree on the host (default)");
   click(isolatedBtn);
@@ -58,7 +58,7 @@ test("cloud mode with the shared checkout picked: the toggle reads off and expla
   const { host, unmount } = mount(
     <SessionModeToggles cloudHost={cloud} cloudMode cloudToggleEnabled onToggleCloud={() => {}} isolated={false} onToggleIsolated={() => {}} shared onToggleShared={() => {}} />,
   );
-  const isolatedBtn = byText(host, "isolated worktree");
+  const isolatedBtn = byText(host, "own worktree");
   expect(isolatedBtn.innerHTML).not.toContain("text-sol-cyan\"");
   expect(isolatedBtn.getAttribute("title")).toBe("Runs in the host's main checkout — refused if it is dirty or another session is using it");
   unmount();
@@ -70,7 +70,7 @@ test("cloud mode off: the isolated toggle acts and the cloud label is plain", ()
     <SessionModeToggles cloudHost={cloud} cloudMode={false} cloudToggleEnabled onToggleCloud={() => {}} isolated={false} onToggleIsolated={() => { isolatedToggles++; }} />,
   );
   expect(byText(host, "run in the cloud").innerHTML).not.toContain("text-sol-violet");
-  const isolatedBtn = byText(host, "isolated worktree");
+  const isolatedBtn = byText(host, "own worktree");
   expect(isolatedBtn.disabled).toBe(false);
   click(isolatedBtn);
   expect(isolatedToggles).toBe(1);
@@ -133,7 +133,7 @@ test("a cloud agent provider replaces the host controls: its own switch, and a c
   let toggles = 0;
   const props = { cloudHost: cloud, cloudMode: false, cloudToggleEnabled: true, onToggleCloud: () => {}, isolated: false, onToggleIsolated: () => {} };
   const off = mount(<SessionModeToggles {...props} cloudAgent={{ spec, on: false, onToggle: () => { toggles++; }, connected: false }} />);
-  expect(byText(off.host, "isolated worktree")).toBeDefined();
+  expect(byText(off.host, "own worktree")).toBeDefined();
   expect(byText(off.host, "run in the cloud")).toBeUndefined();
   const sw = byText(off.host, "run in Cursor Cloud");
   expect(sw.getAttribute("title")).toBe(spec.toggleTitle);
@@ -145,7 +145,7 @@ test("a cloud agent provider replaces the host controls: its own switch, and a c
   off.unmount();
 
   const on = mount(<SessionModeToggles {...props} cloudAgent={{ spec, on: true, onToggle: () => {}, connected: false }} />);
-  expect(byText(on.host, "isolated worktree")).toBeUndefined();
+  expect(byText(on.host, "own worktree")).toBeUndefined();
   expect(byText(on.host, "run in Cursor Cloud").innerHTML).toContain("text-sol-violet");
   expect(byText(on.host, "connect Cursor")).toBeDefined();
   on.unmount();
@@ -210,4 +210,15 @@ test("the placement menu names the machine picked, or the pool it was picked fro
   };
   expect(menu("Codecast Worker")).toBe("Codecast Worker");
   expect(menu()).not.toBe("Codecast Worker");
+});
+
+test("with a machine named, a checkout's button is that name alone, and a worktree keeps its own word", () => {
+  const at = (isolated: boolean) => {
+    const { host, unmount } = mount(<SessionPlacementMenu cloudHost={cloud} cloudMode={false} cloudToggleEnabled onToggleCloud={() => {}} isolated={isolated} onToggleIsolated={() => {}} onPick={() => {}} machineWords={<span>Studio</span>} />);
+    const text = buttons(host)[0].textContent;
+    unmount();
+    return text;
+  };
+  expect(at(false)).toBe("Studio");
+  expect(at(true)).toBe("Own worktreeStudio");
 });

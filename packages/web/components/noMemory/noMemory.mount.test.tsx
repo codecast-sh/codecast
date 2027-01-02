@@ -22,13 +22,15 @@ mock.module("../calls/SessionCallPill", () => ({ SessionCallPill: () => null }))
 mock.module("../browser/BrowserPaneOfferChip", () => ({ BrowserPaneOfferChip: () => null }));
 
 const { useInboxStore } = await import("../../store/inboxStore");
-const { NewSessionNoMemorySwitch } = await import("./NewSessionNoMemorySwitch");
 const { NoMemoryPill } = await import("./NoMemoryPill");
-const { NewSessionTemporarySwitch } = await import("../temporary/NewSessionTemporarySwitch");
 const { createRoot } = await import("react-dom/client");
 
 afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
 
+const { ConvexProvider } = await import("convex/react");
+const { offlineConvexClient } = await import("../../test-helpers/offlineConvex");
+const { StableContextPicker } = await import("../StableContextCards");
+const client = offlineConvexClient("https://example.convex.cloud") as any;
 const st = () => useInboxStore.getState() as any;
 const STUB = "stubnewsession";
 const REAL = "k17nomemoryconversationid0000000";
@@ -51,82 +53,70 @@ async function mount(el: any) {
   const q = (sel: string) => container.querySelector(sel) as HTMLElement | null;
   return { container, q, unmount: async () => { await act(async () => root.unmount()); container.remove(); } };
 }
-const conv = (id: string) => ({ _id: id }) as any;
-const sw = (m: { q: (s: string) => HTMLElement | null }) => m.q('[role="switch"]')!;
 const popover = () => document.body.querySelector("[data-no-memory-popover]") as HTMLElement | null;
 
-describe("the composer's switch", () => {
-  test("off by default, labelled No memory, with no line; a press turns it on for that stub only, and again turns it off", async () => {
-    const m = await mount(<NewSessionNoMemorySwitch conversation={conv(STUB)} />);
-    expect(sw(m).getAttribute("aria-checked")).toBe("false");
-    expect(m.container.textContent).toBe("No memory");
-    await act(async () => sw(m).click());
-    expect(sw(m).getAttribute("aria-checked")).toBe("true");
+const trigger = () => document.querySelector<HTMLElement>("[data-new-session-context]")!;
+const option = (key: string) => document.querySelector<HTMLElement>(`[data-context-option="${key}"]`);
+const facts = () => document.querySelector<HTMLElement>("[data-isolated-facts]");
+const press = (el: HTMLElement) => act(async () => { el.click(); });
+const picker = (id = STUB) => mount(<ConvexProvider client={client}><StableContextPicker conversationId={id} /></ConvexProvider>);
+
+describe("Isolated, the last step of the composer's Context menu", () => {
+  test("a press marks that stub only and the button names it; another step takes it back and keeps the mode picked", async () => {
+    const m = await picker();
+    expect(trigger().dataset.newSessionContext).toBe("auto");
+    await press(trigger());
+    await press(option("solo")!);
+    await press(option("isolated")!);
     expect(st().sessions[STUB].no_memory).toBe(true);
-    await act(async () => sw(m).click());
+    expect(trigger().textContent).toBe("Isolated");
+    expect(option("isolated")!.getAttribute("aria-checked")).toBe("true");
+    expect(option("solo")!.getAttribute("aria-checked")).toBe("false");
+    expect(st().sessions[STUB].stable_mode).toBe("solo");
+    await press(option("team")!);
     expect(st().sessions[STUB].no_memory).toBeUndefined();
+    expect(st().sessions[STUB].stable_mode).toBe("team");
     await m.unmount();
   });
 
-  test("on, one short line says what is off for the agent and that it is not a sandbox, and it follows a change of agent", async () => {
+  test("on, the facts are in the menu: they follow the agent and say it is not a sandbox", async () => {
     st().setStubNoMemory(STUB, true);
-    const m = await mount(<NewSessionNoMemorySwitch conversation={conv(STUB)} />);
-    expect(m.container.textContent).toBe("No memoryClaude's own notes are off. Not a sandbox.");
-    await act(async () => { st().setConversationAgent(STUB, "codex"); });
-    expect(m.container.textContent).toBe("No memoryCodex's own notes are off. Not a sandbox.");
-    await act(async () => { st().setConversationAgent(STUB, "gemini"); });
-    expect(m.container.textContent).toBe("No memoryGemini's own notes are not turned off. Not a sandbox.");
-    await m.unmount();
-  });
-
-  test("the line opens the full words on demand, naming what is and is not covered", async () => {
-    st().setStubNoMemory(STUB, true);
-    st().setConversationAgent(STUB, "codex");
-    const m = await mount(<NewSessionNoMemorySwitch conversation={conv(STUB)} />);
-    expect(popover()).toBeNull();
-    await act(async () => m.q("[data-no-memory-details]")!.click());
-    const text = popover()!.textContent!;
-    expect(text).toContain("Codecast shows this session no other session, and shows it to no later one.");
-    expect(text).toContain("Codex neither reads its memories nor makes new ones from this session.");
-    expect(text).toContain("AGENTS.md still loads.");
-    expect(text).toContain("This is not a sandbox. The agent can still open old transcripts and notes as files.");
-    await m.unmount();
-  });
-
-  test("an agent with no switch says plainly that its own notes are not turned off", async () => {
-    st().setStubNoMemory(STUB, true);
-    st().setConversationAgent(STUB, "cursor");
-    const m = await mount(<NewSessionNoMemorySwitch conversation={conv(STUB)} />);
-    await act(async () => m.q("[data-no-memory-details]")!.click());
-    expect(popover()!.textContent).toContain("Cursor's own notes are not turned off.");
+    const m = await picker();
+    await press(trigger());
+    expect(facts()!.textContent).toContain("not a sandbox");
+    expect(facts()!.textContent).toContain("Agent notesoff");
+    await act(async () => { st().setConversationAgent(STUB, "cursor"); });
+    expect(facts()!.textContent).toContain("Agent notesnot turned off");
     await m.unmount();
   });
 
   test("it reads in Simplified Chinese", async () => {
     setLocale("zh-CN");
     st().setStubNoMemory(STUB, true);
-    const m = await mount(<NewSessionNoMemorySwitch conversation={conv(STUB)} />);
-    expect(m.container.textContent).toBe("无记忆Claude 自己的笔记已关闭。这不是沙箱。");
+    const m = await picker();
+    expect(trigger().textContent).toBe("隔离");
+    await press(trigger());
+    expect(facts()!.textContent).toContain("这不是沙箱");
     await m.unmount();
   });
 
-  test("independent of Temporary: both on, either, or none", async () => {
-    const m = await mount(<><NewSessionTemporarySwitch conversation={conv(STUB)} /><NewSessionNoMemorySwitch conversation={conv(STUB)} /></>);
-    const [temporary, noMemory] = [...m.container.querySelectorAll('[role="switch"]')] as HTMLElement[];
-    await act(async () => noMemory.click());
-    expect(st().sessions[STUB].no_memory).toBe(true);
-    expect(st().sessions[STUB]._temporary).toBeUndefined();
-    await act(async () => temporary.click());
+  test("independent of Ephemeral", async () => {
+    st().setStubTemporary(STUB, true);
+    const m = await picker();
+    await press(trigger());
+    await press(option("isolated")!);
     expect(st().sessions[STUB]).toMatchObject({ no_memory: true, _temporary: true });
-    await act(async () => noMemory.click());
-    expect(st().sessions[STUB].no_memory).toBeUndefined();
+    await press(option("auto")!);
     expect(st().sessions[STUB]._temporary).toBe(true);
     await m.unmount();
   });
 
-  test("once the session exists it has no switch", async () => {
-    const m = await mount(<NewSessionNoMemorySwitch conversation={conv(REAL)} />);
-    expect(m.container.innerHTML).toBe("");
+  test("a session that exists is offered no such step", async () => {
+    useInboxStore.setState({ sessions: { [REAL]: { _id: REAL, agent_type: "claude_code" } } } as any);
+    const m = await picker(REAL);
+    await press(trigger());
+    expect(option("auto")).not.toBeNull();
+    expect(option("isolated")).toBeNull();
     await m.unmount();
   });
 });
@@ -135,27 +125,27 @@ describe("a machine that does not report support", () => {
   const roster = (settings?: Record<string, unknown>, live = true) => useInboxStore.setState({ machineRoster: [{ device_id: "dev1", display_name: "Studio", online: true, settings }], machineRosterLive: live } as any);
   const withTarget = () => st().setSessionTargetDevice(STUB, "dev1");
 
-  test("is named beside the switch, in few words, once the roster is live and the switch is on", async () => {
+  test("is named beside the button, in few words, once the roster is live and Isolated is on", async () => {
     roster({});
     withTarget();
     st().setStubNoMemory(STUB, true);
-    const m = await mount(<NewSessionNoMemorySwitch conversation={conv(STUB)} />);
+    const m = await picker();
     expect(m.q("[data-no-memory-machine]")!.textContent).toBe("Studio does not report support for this yet. Update Codecast there.");
     await m.unmount();
   });
-  test("is not named for a machine that says it can, a roster not yet read live, an unknown machine or a switch that is off", async () => {
+  test("is not named for a machine that says it can, a roster not yet read live, an unknown machine or Isolated off", async () => {
     for (const [settings, live, on] of [[{ no_memory_launch: true }, true, true], [{}, false, true], [{}, true, false]] as const) {
       roster(settings as any, live);
       withTarget();
       st().setStubNoMemory(STUB, on);
-      const m = await mount(<NewSessionNoMemorySwitch conversation={conv(STUB)} />);
+      const m = await picker();
       expect(m.q("[data-no-memory-machine]")).toBeNull();
       await m.unmount();
     }
     roster({});
     st().setSessionTargetDevice(STUB, "another");
     st().setStubNoMemory(STUB, true);
-    const m = await mount(<NewSessionNoMemorySwitch conversation={conv(STUB)} />);
+    const m = await picker();
     expect(m.q("[data-no-memory-machine]")).toBeNull();
     await m.unmount();
   });
@@ -169,7 +159,7 @@ describe("the header mark", () => {
     await m.unmount();
     st().syncRecord("sessions", REAL, { _id: REAL, agent_type: "claude_code", no_memory: true });
     m = await mount(<NoMemoryPill conversationId={REAL} />);
-    expect(m.q("[data-no-memory-pill]")!.textContent).toBe("No memory");
+    expect(m.q("[data-no-memory-pill]")!.textContent).toBe("Isolated");
     await m.unmount();
     useInboxStore.setState({ sessions: {}, conversations: { [REAL]: { _id: REAL, agent_type: "codex", no_memory: true } } } as any);
     m = await mount(<NoMemoryPill conversationId={REAL} />);

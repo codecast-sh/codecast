@@ -24,6 +24,7 @@
  */
 
 import { cloudHostBootable, deviceServesPath, deviceWakesOnUse, everydayMachines, isReservedDevice, listedMachines, machineGoneQuiet, platformCanOpenPath, THIS_DEVICE, type CloudHostReport } from "@codecast/shared/contracts";
+import type { SessionMachine } from "./sessionMachines";
 
 export type MachineCandidate = {
   device_id: string;
@@ -384,4 +385,15 @@ export function strandedMoveTarget<T extends MachineCandidate>(
     || Number(holds(b)) - Number(holds(a))
     || b.last_seen - a.last_seen);
   return fit[0] ?? null;
+}
+
+/** Whether there is a machine to choose at all: with one machine and nothing to join, the composer says nothing about it. */
+export function offersMachines({ machines: roster, selectedDeviceId, joinable = [], onJoin }: {
+  machines: SessionMachine[];
+  selectedDeviceId: string | null;
+  joinable?: ReadonlyArray<{ id: string }>;
+  onJoin?: (id: string) => void;
+}): boolean {
+  const machines = everydayMachines(roster, selectedDeviceId);
+  return machines.length > 1 || !!machines[0]?.routing_pool || (!!onJoin && joinable.length > 0);
 }

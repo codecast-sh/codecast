@@ -41,7 +41,7 @@ export function TemporarySessionsSection() {
   };
   return (
     <>
-      <SettingsSection title={t("Temporary sessions")} icon={Timer} description={t("Start a session as temporary and it deletes itself once it sits idle.")}>
+      <SettingsSection title={t("Ephemeral sessions")} icon={Timer} description={t("An ephemeral session deletes itself once it sits idle.")}>
         <SettingsRow label={label}>
           <SelectBox
             value={String(idleMs)}
