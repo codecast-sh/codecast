@@ -30,13 +30,14 @@ if (!table || !values.out || !Number.isFinite(since)) {
 }
 const fields = values.fields?.split(",");
 const [whereField, whereValue] = values.where?.split(/=(.*)/s) ?? [];
-const asked = spawnSync("bash", [join(import.meta.dir, "../../../scripts/convex-prod-key-rule.sh"), "export.ts", table], { stdio: "inherit" });
+// What the rule judges: the table, and how much of it is kept.
+const call = [table, ...(values.where === undefined ? [] : ["--where", values.where]), ...(values.fields === undefined ? [] : ["--fields", values.fields])];
+const asked = spawnSync("bash", [join(import.meta.dir, "../../../scripts/convex-prod-key-rule.sh"), "export.ts", ...call], { stdio: "inherit" });
 if (asked.error) console.error(`export.ts: the rule for the production key could not be asked, so nothing was read: ${asked.error.message}`);
 if (asked.status !== 0) process.exit(2);
 if (process.env.CODECAST_PROD_RUN && !process.env.CONVEX_SELF_HOSTED_ADMIN_KEY) {
   // Start again with the vault's key in the environment, past any older one in packages/convex/.env.local.
-  const again = [process.execPath, ...process.execArgv, import.meta.path, ...process.argv.slice(2)];
-  const ran = spawnSync("bash", [join(import.meta.dir, "../../../scripts/convex-prod-env.sh"), ...again], { stdio: "inherit" });
+  const ran = spawnSync("bash", [join(import.meta.dir, "../../../scripts/convex-prod-env.sh"), String(since), values.out, ...call], { stdio: "inherit" });
   if (ran.error) console.error(`export.ts: the vault could not be asked for the key, so nothing was read: ${ran.error.message}`);
   process.exit(ran.status ?? 1);
 }

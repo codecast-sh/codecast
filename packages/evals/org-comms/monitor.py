@@ -39,7 +39,8 @@ def convex_data(table, since_ms, out, fields=None, where=None):
     (`convex data` returns the newest N rows, which on a busy week is less than
     the window asked for). It fails rather than leave a short file. It goes as
     the named run scripts/convex-prod-key-rule.sh lists for the weekly check, so
-    a table asked for here or in weekly_checks.py has to be listed there."""
+    a table asked for here or in weekly_checks.py has to be listed there, with
+    its filter and its fields."""
     # bun would load a .env.local from the folder this starts in, and an old key
     # in one would pass for the shell's own.
     args = ["bun", "--env-file=/dev/null", os.path.join(HERE, "export.ts"), table, "--since", str(int(since_ms)), "--out", out]
