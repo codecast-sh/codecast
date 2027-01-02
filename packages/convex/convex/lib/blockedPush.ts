@@ -2,7 +2,7 @@
 // by text when they paired a phone with blocked sessions on (lib/textRail),
 // by push otherwise, never both. The flush (pushRouter, blockedPushVerdict)
 // drops a push whose session stopped waiting or whose own card asks the same.
-import { decisionPushOn } from "@codecast/shared/contracts";
+import { decisionPushOn, hasThreadState } from "@codecast/shared/contracts";
 import type { Doc } from "../_generated/dataModel";
 import { enqueuePush } from "../pushRouter";
 import { blockedPersonOf, cardSpeaksFor } from "./blockedAsk";
@@ -34,7 +34,7 @@ export async function announceBlocked(ctx: { db: any; scheduler?: any }, conv: D
   const rows = await blockedRowsOf(ctx, conv._id, userId);
   const [last] = rows;
   // The bell row is the record of what they were told: a pin reworded around the same ask is not news.
-  if (last && last.message === ask && conv.thread_state) {
+  if (last && last.message === ask && hasThreadState(conv)) {
     // Back from "working" under the same ask: the bell says it waits again, without a buzz.
     if (conv.thread_state_status !== "blocked" && last.read) await ctx.db.patch(last._id, { read: false, quiet: true });
     return;
