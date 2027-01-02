@@ -15,16 +15,18 @@ import { GIT_PUSH } from "../gitPush";
 import { contentsHeld, fetchOrigin, notHeld, undoneChanges, type Exec } from "../lineMerge.js";
 import { checkCi, type CheckCi } from "./checkCi";
 import { BATCH_MAX, LANDING_HOLDER, carries, landBranch, stackMates, topBranch, type LandingNote, type Mate, type OwnCi, type StackedMate } from "./landBatch";
-import { landingRequest, passed } from "./landingCi";
+import { landingRequest, passed, provenRed } from "./landingCi";
 import type { Early } from "./earlyCi";
 
 /** How long to wait for the holder to say what it lands (its rebase and quick tests come first), and how often to look. */
 export const HOLDER_TOP_MS = 3 * 60_000;
 const LOOK_MS = 10_000;
+/** How often a run on top of other landings looks whether CI found one of them red. */
+const BELOW_MS = 60_000;
 
 /** `tip`: the commit to test. `below`: what it sits on, the default branch's tip at its turn if the guess holds.
- *  `alone`: nothing of another landing is in it. */
-export type Train = { tip: string; below: string; alone: boolean };
+ *  `alone`: nothing of another landing is in it. `under`: the commits of other landings it holds, lowest first. */
+export type Train = { tip: string; below: string; alone: boolean; under?: string[] };
 
 type Place = { holder?: string; note?: string };
 const noteOf = (p: Place | null | undefined): LandingNote | null => {
@@ -113,7 +115,7 @@ export async function trainFor(o: {
   const last = stacked?.at(-1);
   if (!stacked || last?.mate.run !== o.runId) return null;
   const alone = stacked.length === 1 && base === git("rev-parse", `origin/${o.into}`).stdout.trim();
-  return { tip: last.commit, below: stacked.at(-2)?.commit ?? base, alone };
+  return { tip: last.commit, below: stacked.at(-2)?.commit ?? base, alone, ...(alone ? {} : { under: [base, ...stacked.slice(0, -1).map((m) => m.commit)] }) };
 }
 
 const short = (sha: string) => sha.slice(0, 10);
@@ -126,6 +128,8 @@ const short = (sha: string) => sha.slice(0, 10);
  * Passed either way it is answered, and a holder may stack it. Passed by itself first, the other run goes on (`rest`): it
  * is the one that lands with no further run if those ahead land. Red on top of landings CI passed, it is the change's own.
  * Red by itself, the other run is waited for: a pass there says the red was a flaky test or is mended ahead of it.
+ * Once CI finds a commit below it red, with a test that failed twice, its own run on top is given up: it can only be red
+ * too, and 14 of the pool's 62 runs in the two hours to 10:20 on 2027-01-02 were such.
  * `trains` gets each tree as it goes to CI. `early`, the run asked for beside the review (earlyCi.ts), is the run by
  * itself when there is one: it has often answered already, and is used also where CI passed the landings ahead.
  */
@@ -155,8 +159,33 @@ export async function judgeInLine(o: Omit<Parameters<typeof trainFor>[0], "byIts
 
   const belowPassed = async () => passed(await post("/cli/ci/show", { repository, sha: train.below }).catch(() => ({})), o.runner);
   const itsOwn = (found: CheckCi): CheckCi => ({ ...found, line: `${found.line}\n\n${short(train.tip)} is this change (${short(head)}) on top of the landings ahead of it in line (${short(train.below)}), which CI passed without it.` });
+  const lost = new AbortController(), lose = () => lost.abort();
+  o.stopped.addEventListener("abort", lose, { once: true });
+  const redBelow = async (): Promise<string | undefined> => {
+    const under = train.under ?? [], shows = await Promise.all(under.map((sha) => post("/cli/ci/show", { repository, sha }).catch(() => ({}))));
+    return under.find((_, i) => { const asked = landingRequest(shows[i]); return asked?.status === "completed" && asked.conclusion === "failure" && provenRed(shows[i]); });
+  };
+  const givenUp = (sha: string): CheckCi => {
+    log(`CI found ${short(sha)}, which ${short(train.tip)} sits on, red: this change is not tested on top of it`);
+    return { verdict: "none", line: `CI found ${short(sha)}, ahead of it in line, red` };
+  };
   // Asked for first: the pool serves runs in the order asked, and this is the one that can land with no other.
-  const stacked = judge(train.tip, o.stopped).catch((err): CheckCi => ({ verdict: "none", line: `CI could not be asked about ${short(train.tip)} (${err instanceof Error ? err.message : String(err)})` }));
+  const stacked = (async (): Promise<CheckCi> => {
+    const known = await redBelow();
+    if (known) return givenUp(known);
+    const watch = (async () => {
+      for (const wait = ends(lost.signal); ; ) {
+        await wait(BELOW_MS);
+        const red = await redBelow();
+        if (red && !lost.signal.aborted) { lose(); return red; }
+      }
+    })().catch(() => undefined);
+    try { return await judge(train.tip, lost.signal); }
+    catch (err) {
+      const red = lost.signal.aborted && !o.stopped.aborted ? await watch : undefined;
+      return red ? givenUp(red) : { verdict: "none", line: `CI could not be asked about ${short(train.tip)} (${err instanceof Error ? err.message : String(err)})` };
+    } finally { lose(); }
+  })();
   if (!o.early && (await belowPassed())) { const found = await stacked; return found.verdict === "red" ? itsOwn(found) : found; }
 
   const drop = new AbortController(), stop = () => drop.abort();
