@@ -191,16 +191,16 @@ test("overdue first tries still start minutes apart", async () => {
     run: "two", tree: other, repo: path.join(repo, ".git"), id: folderId(other), at: new Date().toISOString(),
   }));
   await scan();
-  const first = JSON.parse(fs.readFileSync(noteFile("one"), "utf8"));
-  const second = JSON.parse(fs.readFileSync(noteFile("two"), "utf8"));
+  // Folders are listed in another order on each file system, so either can be first.
+  const [first, second] = ["one", "two"].map((run) => JSON.parse(fs.readFileSync(noteFile(run), "utf8"))).sort((a, b) => a.next - b.next);
   expect(second.next - first.next).toBeGreaterThanOrEqual(BACKLOG_SPACING);
   const started: string[] = [];
   const tick = (now: number) => tryDueCopies(() => {}, async run => { started.push(run); return run; }, now);
   await tick(second.next);
   await tick(second.next + 1);
-  expect(started).toEqual(["one"]);
+  expect(started).toEqual([first.run]);
   await tick(second.next + BACKLOG_SPACING);
-  expect(started).toEqual(["one", "two"]);
+  expect(started).toEqual([first.run, second.run]);
 });
 
 test("a nested checkpoint cannot give the same name in the main checkout a marker", async () => {
