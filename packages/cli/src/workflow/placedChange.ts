@@ -211,11 +211,9 @@ export async function preparePlacedChange(projectPath: string, runDir: string, p
     markRunCopy(projectPath, runId, madeCopy(ws.out));
   }, opts.hands);
   const denied = await noPush;
-  if (denied) {
-    // The change goes on from another machine, and the tree made for it here would hold its branch.
-    if (!earlier) await (await import("../workspace/lifecycle.js")).releaseWorkspace(projectPath, change.worktree).catch(() => {});
-    throw new Error(`This machine cannot push to origin, so the change could not land from here (${denied}).`);
-  }
+  // The tree stays: another session may have taken that name meanwhile, and what it holds is not read here. The next start
+  // that needs the branch on this machine releases a clean one an ended run left (`claim` above).
+  if (denied) throw new Error(`This machine cannot push to origin, so the change could not land from here (${denied}).`);
   writeFrozenChange(runDir, change);
   return change;
 }
