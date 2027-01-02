@@ -100,6 +100,16 @@ describe("a run's hand out of usage goes on as whichever agent has room", () => 
     expect((await read(() => on("API Error: 500"), 10)).switches).toEqual([]);
   });
 
+  // chg-313's reviewer, 2027-01-02: restarting it as Claude cleared the refused model's text and left the row on "error".
+  test("moved off a refused model, the error left on the row without its text is waited out, and one that stays is not", async () => {
+    const r = await read((_agent, m) => (m === 0 ? "model" : m < 3 ? "error" : null), 10);
+    expect(r.switches).toEqual(["codex"]);
+    expect(r.told).toHaveLength(1);
+    expect(r.waits).toEqual([0, 1, 2]);
+    expect((await read((_agent, m) => (m === 0 ? "model" : "error"), 60)).waits).toEqual([0, 1, 2, 3, 4]);
+    expect((await read(() => "error", 10)).waits).toEqual([]);
+  });
+
   test("both signed out: one move, then nothing waits, so the station fails on the login", async () => {
     const r = await read(() => "auth", 60);
     expect(r.switches).toEqual(["codex"]);

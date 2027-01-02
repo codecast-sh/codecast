@@ -96,7 +96,8 @@ export class HandRelay {
     const { conversationId, call } = this.o;
     const to = OTHER_AGENT[agent.toLowerCase()];
     const gone = GONE.includes(parkedOn ?? "");
-    this.waits = gone && Date.now() - this.movedAt < (this.o.limitMs ?? HAND_LIMIT_MS);
+    // The restart as the other agent clears a refused model's text before the row stops reading "error" (chg-313, 2027-01-02).
+    this.waits = (gone || parkedOn === "error") && Date.now() - this.movedAt < (this.o.limitMs ?? HAND_LIMIT_MS);
     if (this.waits) return false;
     // Past the wait, the agent it was moved to is the one that is gone, whatever the row still names.
     if (gone && to) this.gone.add(OTHER_AGENT[to]).add(this.movedTo ?? OTHER_AGENT[to]);
