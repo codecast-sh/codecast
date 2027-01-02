@@ -13,6 +13,8 @@
  *   - a run writes a note when it ends. oldRunCopies.ts can also queue a missed copy once, without notifying the task
  *   - a try is every check of ownCopy.ts from the start, after the server says the run is still completed, or that its
  *     work still stands landed by a newer one
+ *   - another run can have taken up the folder since, and wait at a decision for days with nothing open in it. So each try
+ *     asks anew which runs are live and which ones work there (othersIn)
  *   - it holds the run's own claim (runResume.ts claimRun), so no runner takes the run up meanwhile, and a second try of
  *     another process finds it held. An acquire, a heal and a destroy meet it at the workspace's operation lock
  *   - it runs in a process of its own: the checks take minutes, and a daemon that restarts must not cut a removal short
@@ -23,9 +25,11 @@ import * as path from "node:path";
 import { codecastPath } from "../codecastDir.js";
 import { hostSweepSchedule } from "../hostSweepSchedule.js";
 import { writeFileAtomic } from "../fsAtomic.js";
-import type { CopyMarker } from "../workspace/ownCopy.js";
+import { type CopyMarker, Stays } from "../workspace/ownCopy.js";
 import type { RunCall } from "./runChange.js";
-import { claimRun } from "./runResume.js";
+import { liveRunIdsOf, readLiveRunsOnDevice } from "./liveRuns.js";
+import { runsWorkingIn } from "./runDirs.js";
+import { claimRun, liveRunnerPid } from "./runResume.js";
 import { runOver } from "./runWorktree.js";
 
 export const TRY_DAYS = 7;
@@ -122,10 +126,42 @@ async function landedLater(own: RunRow, about: CopyAbout, call: RunCall): Promis
   return newest._id !== own._id && newest.created_at! > own.created_at && isOver(newest) && !!newest.merge?.sha;
 }
 
+/**
+ * Whether another run has the copy now, or why that cannot be told. Returns what to call right before the removal, which
+ * comes minutes later: it throws for a run that took the folder up meanwhile.
+ */
+async function othersIn(note: LaterCopy, call: RunCall, live: () => Promise<ReadonlySet<string> | null>): Promise<{ why: string } | { still: () => void }> {
+  const root = path.dirname(note.repo);
+  const others = () => runsWorkingIn(root, path.basename(note.tree), true).map((r) => r.runId).filter((id) => id !== note.run);
+  try {
+    // A run that is only about to start has no checkpoint yet, but it is on the list of its work.
+    const { changeId, taskId } = note.about;
+    if (changeId || taskId) {
+      const runs = (await call("/cli/workflow-runs/list", { ...(changeId ? { change_id: changeId } : { task_id: taskId }), limit: 50, slim: true }))?.runs as RunRow[] | undefined;
+      if (!Array.isArray(runs)) return { why: "the server did not list the runs of its work" };
+      const open = runs.find((r) => r._id !== note.run && r.status !== "completed" && r.status !== "failed");
+      if (open) return { why: `run ${open._id} of the same work is ${open.status}` };
+    }
+    const ids = await live();
+    if (!ids) return { why: "the runs live on this machine could not be listed" };
+    const seen = new Set(others());
+    const taken = [...seen].find((id) => ids.has(id) || liveRunnerPid(id));
+    if (taken) return { why: `run ${taken} works in it` };
+    return {
+      still: () => {
+        const now = others().find((id) => !seen.has(id) || liveRunnerPid(id));
+        if (now) throw new Stays(`run ${now} took it up meanwhile`, "else");
+      },
+    };
+  } catch (err) {
+    return { why: `which runs work in it could not be read: ${(err as Error).message}` };
+  }
+}
+
 type Checks = Parameters<typeof import("./runOwnCopy.js").removeRunCopy>[3];
 
 /** One try at the copy `run` left, by its note. Returns what came of it, for the daemon's log. */
-export async function tryLaterCopy(run: string, call: RunCall, opts: { now?: number; checks?: Checks } = {}): Promise<string> {
+export async function tryLaterCopy(run: string, call: RunCall, opts: { now?: number; checks?: Checks; live?: () => Promise<ReadonlySet<string> | null> } = {}): Promise<string> {
   const now = opts.now ?? Date.now();
   const claim = claimRun(run);
   if ("heldBy" in claim) return `${run}: pid ${claim.heldBy} holds the run`;
@@ -185,7 +221,12 @@ export async function tryLaterCopy(run: string, call: RunCall, opts: { now?: num
       dropLaterCopy(run);
       return `${run}: its copy was made again since`;
     }
-    const begins = () => save({ ...note, began: true, next: nextTry(note.since, now) });
+    const others = await othersIn(note, call, opts.live ?? (async () => liveRunIdsOf(await readLiveRunsOnDevice())));
+    if ("why" in others) return over ? await stop(others.why) : wait(others.why);
+    const begins = () => {
+      others.still();
+      save({ ...note, began: true, next: nextTry(note.since, now) });
+    };
     const done = await removeRunCopy(root, run, note.tree, { secondTry: true, begins, ...opts.checks });
     if (done?.removed) return await end(done.line);
     if (done?.partly) return await end(done.why);
