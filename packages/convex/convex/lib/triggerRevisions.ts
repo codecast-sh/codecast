@@ -27,7 +27,7 @@ async function takePage<T>(query: AsyncIterable<T>, maxRows: number, maxBytes: n
 }
 
 /** The newest revisions below `before` (of all of them when it is left out), newest first, up to a page; `more` when older ones are left. */
-export async function revisionPage(ctx: { db: any }, taskId: Id<"agent_tasks">, before?: number): Promise<{ rows: Doc<"agent_task_revisions">[]; more: boolean }> {
+async function revisionPage(ctx: { db: any }, taskId: Id<"agent_tasks">, before?: number): Promise<{ rows: Doc<"agent_task_revisions">[]; more: boolean }> {
   return await takePage<Doc<"agent_task_revisions">>(
     ctx.db
       .query("agent_task_revisions")
@@ -64,9 +64,17 @@ export async function appendRevision(ctx: TaskCtx, taskId: Id<"agent_tasks">, be
 /** Triggers whose prompt codecast writes anew for each message and each session (prShepherd.ts). */
 const WRITTEN_BY_CODECAST: ReadonlySet<string> = new Set(["pr_shepherd"]);
 
-/** An earlier version as the history shows it. A prompt codecast wrote is no edit of anybody's: it is left out. */
-export function pastVersion<T extends { prompt?: string }>(task: Pick<Doc<"agent_tasks">, "event_filter">, before: T | undefined): T | undefined {
-  return before && WRITTEN_BY_CODECAST.has(task.event_filter?.event_type ?? "") ? { ...before, prompt: "(written by codecast for each message, not kept)" } : before;
+const eventOf = (version: { event_filter?: { event_type: string } } | null | undefined) => version?.event_filter?.event_type ?? "";
+
+/**
+ * A page of the history as a reader sees it: the prompts of a trigger codecast wrote are left out, each was made for the
+ * session it then belonged to. An edit of its schedule clears the event, so the first version kept says what it was made as.
+ */
+export async function shownRevisionPage(ctx: { db: any }, task: Doc<"agent_tasks">, before?: number): ReturnType<typeof revisionPage> {
+  const { rows, more } = await revisionPage(ctx, task._id, before);
+  const first: Doc<"agent_task_revisions"> | null = await ctx.db.query("agent_task_revisions").withIndex("by_task", (q: any) => q.eq("task_id", task._id)).order("asc").first();
+  if (![task, first?.before].some((version) => WRITTEN_BY_CODECAST.has(eventOf(version)))) return { rows, more };
+  return { rows: rows.map((r) => (r.before ? { ...r, before: { ...r.before, prompt: "(an earlier prompt of this trigger, written for the session it had then, is not shown)" } } : r)), more };
 }
 
 /** Delete one page of a deleted trigger's edits and skips, the two sharing its limits. Returns whether any are left. */

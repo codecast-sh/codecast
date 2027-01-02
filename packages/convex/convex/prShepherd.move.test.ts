@@ -72,6 +72,8 @@ test("moved after a run: the text starts over and the run's report stays behind"
 test("moved: the summary is the fixed one, and the history leaves out the prompts codecast wrote", async () => {
   const s = await setup();
   const t = await s.task();
+  const summary = "Wakes this session when its pull request needs it.";
+  expect(t.display_summary).toBe(summary);
   await s.t.run((ctx) => ctx.db.patch(t._id, { display_summary: "Watches Plan the week", display_title: "Plan the week" } as any));
   const asAda = s.t.withIdentity({ subject: `${s.user}|session` });
   await asAda.mutation(api.agentTasks.webPause, { task_id: t._id });
@@ -79,10 +81,33 @@ test("moved: the summary is the fixed one, and the history leaves out the prompt
   await s.move();
   const seen: any = await s.asBob.query(api.agentTasks.webGet, { id: t._id });
   expect(JSON.stringify(seen)).not.toContain("Plan the week");
+  expect((await s.task()).display_summary).toBe(summary);
   const history: any = await s.t.query(api.agentTasks.listRevisions, { api_token: "bob-token", task_id: t._id });
   expect(history.revisions.length).toBeGreaterThan(0);
   expect(JSON.stringify(history)).not.toContain("Plan the week");
 });
+
+for (const when of ["before", "after"] as const) {
+  test(`rescheduled ${when} the move, so it no longer waits for its pull request: the history still leaves those prompts out`, async () => {
+    const s = await setup();
+    const t = await s.task();
+    const asAda = s.t.withIdentity({ subject: `${s.user}|session` });
+    const reschedule = (as: typeof asAda) => as.mutation(api.agentTasks.webUpdate, { task_id: t._id, schedule_type: "recurring", interval_ms: 60 * MIN });
+    await asAda.mutation(api.agentTasks.webPause, { task_id: t._id });
+    await asAda.mutation(api.agentTasks.webResume, { task_id: t._id });
+    if (when === "before") {
+      expect(await reschedule(asAda)).toBe(true);
+      await asAda.mutation(api.agentTasks.webUpdate, { task_id: t._id, max_runtime_ms: 5 * MIN });
+    }
+    await s.move();
+    if (when === "after") expect(await reschedule(s.asBob)).toBe(true);
+    const history = async (before?: number): Promise<any> => await s.t.query(api.agentTasks.listRevisions, { api_token: "bob-token", task_id: t._id, before });
+    const all = await history();
+    expect(all.revisions.length).toBeGreaterThan(1);
+    expect(JSON.stringify(all)).not.toContain("Plan the week");
+    expect(JSON.stringify(await history(all.edit_count))).not.toContain("Plan the week");
+  });
+}
 
 test("moved to a session of the same owner that the team reads: the text and the report start over", async () => {
   const s = await setup();

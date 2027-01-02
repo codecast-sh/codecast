@@ -42,7 +42,7 @@ import { workspaceOrgEnabledBefore } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { LIVE_TRIGGER_STATUSES, liveTasksOf } from "./dormancy";
 import { type TaskCtx, recordPrecheckSkip, letGoRun, olderRunReport, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, currentTriggerPause, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire, parkedRunDroppedBy } from "./lib/agentTaskRows";
-import { appendRevision, eraseHistoryPage, pastVersion, revisionPage } from "./lib/triggerRevisions";
+import { appendRevision, eraseHistoryPage, shownRevisionPage } from "./lib/triggerRevisions";
 import { parkedConversation, parkedRunLook, releaseReplacedRun, continuedByOther, runAgentStopped, runIsLimitParked, RUN_WENT_ON_WITHOUT_REPORT, firingClaimReply, LOOK_AGAIN_MS, LEASE_DURATION_MS, isUnansweredClaimRetry, claimedTriggerFrameFor, completeAcceptedInject, nextFiringClaim, daemonCompletionAllowed, claimRunSourceFields, triggerFrameFor, completedTaskRunFields, completedFieldsKeepingPause, firingDriven, firingUnderWay, releasedPausedLease, nextArmingAfterRun, retriesSpentFields, retriesSpentLead, FAILED_SLOTS_TO_STOP, type SpentNotice } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, DEFAULT_MAX_RUNTIME_MS, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, unheardDeploysNote, requireProjectMayWatch } from "./lib/triggerInsert";
 import { assertMayRewrite, claimView, CREATE_PIN_ARGS, DAEMON_SAYS_ARGS, dueFor, failureForArmingSession, copiedWithPins, PIN_ARGS, PIN_AND_AGENT_KEYS, PIN_FIELDS, pinPatchOf, pinSnapshotOf, pinsForViewer, refusedForOldDaemon, refusePinInSession, refuseTaskAgentFor, type PinArgs } from "./lib/agentTaskPins";
@@ -2534,7 +2534,7 @@ export const updateTask = mutation({
 async function listTaskRevisions(ctx: { db: any }, userId: Id<"users">, taskId: Id<"agent_tasks">, before?: number) {
   const task = await getManageableTask(ctx, taskId, userId);
   if (!task) return null;
-  const { rows, more } = await revisionPage(ctx, taskId, before);
+  const { rows, more } = await shownRevisionPage(ctx, task, before);
   const revisions = rows.reverse();
   const actorNames = new Map<string, string>();
   await Promise.all(
@@ -2547,7 +2547,7 @@ async function listTaskRevisions(ctx: { db: any }, userId: Id<"users">, taskId: 
   // an unreadable blob. Resolve every id any revision touched to its session
   // short id, once each, so the CLI can print "jx7bcgr" where the row stores a
   // document id. Same shape as the actor-name map above.
-  const snapshots = [snapshotEditable(task), ...revisions.map((r: any) => pastVersion(task, r.before))].map((snap: any) => pinsForViewer(snap ?? {}, String(task.user_id) === String(userId))); // another manager never reads the owner's account names, in an earlier snapshot either
+  const snapshots = [snapshotEditable(task), ...revisions.map((r: any) => r.before)].map((snap: any) => pinsForViewer(snap ?? {}, String(task.user_id) === String(userId))); // another manager never reads the owner's account names, in an earlier snapshot either
   const conversationShortIds: Record<string, string> = {};
   await Promise.all(
     [...new Set(
