@@ -1421,7 +1421,10 @@ const ConversationViewInner = (
       });
     }
   }, [handleForkFromMessage, conversation, effectiveIsOwner, convCommand, convexConvId]);
-  const { userMsgKindMap, turnAggregates, cleanRows, awaitingReplyTo, commandExpansionMap, hiddenRows, nudgeRuns, passRuns, isThinking, isWaitingForResponse } = useTimelineTurns({ messages, conversation, hasMoreAbove, timeline: messageTimeline, messageAuthors, hasMoreBelow, foldWorkingTurns });
+  const { userMsgKindMap, turnAggregates, cleanRows, awaitingReplyTo, commandExpansionMap, hiddenRows, nudgeRuns, passRuns, isThinking: tailIsThinking, isWaitingForResponse } = useTimelineTurns({ messages, conversation, hasMoreAbove, timeline: messageTimeline, messageAuthors, hasMoreBelow, foldWorkingTurns });
+  // A stopped process is neither thinking nor working, whatever its transcript ends on.
+  const processStopped = managedSession?.agent_status === "stopped";
+  const isThinking = tailIsThinking && !processStopped;
   const { getPreviousNonToolResultMessage, nextMessage, retryFold, isRecoveryContinue, drawsNothing, gitRuns } = useRowVisibility({
     timeline, agentType: conversation?.agent_type, userMsgKindMap, turnAggregates, cleanRows, hiddenRows, nudgeRuns, passRuns, foldWorkingTurns, feedDensity, foldTurns, expandedGroups, showThinking, runLoaded: !!workflowRun,
   });
@@ -3721,7 +3724,7 @@ const ConversationViewInner = (
   );
   const relativeTime = useRelativeTime();
   const isSessionConnected = !!conversation && conversation.status === "active" && (now - lastActivityAt) < 5 * 60 * 1000;
-  const isWorking = isSessionConnected && (now - lastActivityAt) < 45 * 1000 && lastMessageRole === "assistant";
+  const isWorking = !processStopped && isSessionConnected && (now - lastActivityAt) < 45 * 1000 && lastMessageRole === "assistant";
   const isConversationLive = isWorking;
   // Only a row that says it is not connected (sessionRowFromSummary), and
   // never a hosted conversation (sessionDisconnected).

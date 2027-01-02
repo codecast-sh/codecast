@@ -2449,7 +2449,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                     <span className="w-2 h-2 rounded-full bg-sol-violet/50 animate-pulse" />
                     Thinking...
                   </span>
-                ) : isWaitingForResponse ? (
+                ) : isWaitingForResponse && (deliveryStatus !== "stopped" || pendingMessageId || existingPending || hasPendingSend) ? (
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-sol-cyan/50 animate-pulse" />
                     Connecting...
