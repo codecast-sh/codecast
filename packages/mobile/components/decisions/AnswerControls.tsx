@@ -31,7 +31,7 @@ import { openLink } from '@/lib/links';
 import { mixColor } from '@/lib/solColor';
 import type { DecisionAnswerInput, SessionDecisionItem } from '@codecast/web/store/inboxStore';
 import { useDecisionDraft } from '@codecast/web/hooks/useDecisionDraft';
-import { designOptions, isDesignCard } from '@codecast/shared/contracts/designCard';
+import { designOptionName, designOptions, isDesignCard } from '@codecast/shared/contracts/designCard';
 import { DesignStage } from '@/components/decisions/DesignStage';
 import { ANSWER_WORDS, answerView, buildDecisionAnswer, heldForWords, leadingBox, moveInOrder, reviseAnswer, takesReviseNote, togglePicked, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 
@@ -206,7 +206,7 @@ export function AnswerControls({
           { borderRadius: look.radius, borderColor: look.border, backgroundColor: look.surface },
           picked && { borderColor: look.picked, backgroundColor: mixColor(look.picked, 8, 'transparent') },
           (revising === i || (revise && wordsTyped)) && { borderColor: look.accent },
-          filled && { backgroundColor: look.accent, borderColor: look.accent },
+          filled && { backgroundColor: look.text, borderColor: look.text },
           !!held && { opacity: 0.45 },
         ]}
       >
@@ -220,15 +220,15 @@ export function AnswerControls({
           )
         ) : kind === 'rank' || look.numbered !== false ? (
           <View style={[styles.badge, { borderColor: look.border }]}>
-            <Text style={[styles.badgeText, { color: filled ? look.onAccent : look.muted }]}>{kind === 'rank' ? pos + 1 : i + 1}</Text>
+            <Text style={[styles.badgeText, { color: filled ? look.surface : look.muted }]}>{kind === 'rank' ? pos + 1 : i + 1}</Text>
           </View>
         ) : null}
         <View style={styles.optionBody}>
           <View style={styles.labelRow}>
-            <Text style={[styles.optionLabel, { color: filled ? look.onAccent : look.text }]}>{o.label}</Text>
+            <Text style={[styles.optionLabel, { color: filled ? look.surface : look.text }]}>{design ? designOptionName(o) : o.label}</Text>
             {guarded?.(i) ? <LookIcon look={look} name="lock" size={14} color={look.muted} /> : null}
           </View>
-          {o.description ? <Text style={[styles.optionDesc, { color: filled ? look.onAccent : look.muted }]}>{o.description}</Text> : null}
+          {o.description ? <Text style={[styles.optionDesc, { color: filled ? look.surface : look.muted }]}>{o.description}</Text> : null}
           {proceedingWith === i ? <Text style={[styles.tag, { color: look.faint }]}>{ANSWER_WORDS.proceeding}</Text> : null}
           {held ? <Text style={[styles.tag, { color: look.faint }]}>{held}</Text> : null}
           {o.page_slug && !design ? (

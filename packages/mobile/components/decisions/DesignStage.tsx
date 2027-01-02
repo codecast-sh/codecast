@@ -9,7 +9,7 @@
 //
 // Who may pick and what a pick does are the answer controls' (AnswerControls):
 // `row` draws an option's own answer row, `pick` is a press of it.
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Feather from '@expo/vector-icons/Feather';
@@ -43,6 +43,8 @@ const MIN_CELL = 180;
 /** An answer row's height until it is measured, and the Today and New switch with its gap. */
 const ROW = 56;
 const FLIP = 54;
+/** When a pushed screen's place is read again, in ms after its first layout. */
+const SETTLES = [50, 150, 400];
 
 const ratioOf = (s: DesignShot | undefined): number | undefined => (s?.width && s.height ? s.width / s.height : undefined);
 /** The shape of a frame whose picture's size is not known, and of one that holds a page. */
@@ -74,6 +76,16 @@ export function DesignStage({ decision, decisionId, row, below = 0, pick, chosen
   // opens later never resizes the pictures.
   const [top, setTop] = useState<number>();
   const [under, setUnder] = useState(0);
+  // A pushed screen's navigation bar moves the stage down a few frames after the first layout, which no layout event
+  // tells, so the top is read again until the screen stands still.
+  const laidOut = width > 0;
+  useEffect(() => {
+    if (!laidOut) return;
+    const read = () => stage.current?.measureInWindow?.((_x, y) => setTop((was) => Math.max(was ?? 0, y)));
+    read();
+    const again = SETTLES.map((ms) => setTimeout(read, ms));
+    return () => again.forEach(clearTimeout);
+  }, [laidOut]);
   const screens = versions ? designed.map((i) => [i, 0] as const) : designed.flatMap((i) => Array.from({ length: Math.max(1, decision.options[i]!.shots?.length ?? 0) }, (_, nth) => [i, nth] as const));
   const ratios = screens.map(([i, nth]) => shapeOf(designScreen(decision, i, nth, false).size));
   const widest = Math.max(...ratios);
@@ -106,14 +118,12 @@ export function DesignStage({ decision, decisionId, row, below = 0, pick, chosen
   return (
     <View
       ref={stage}
-      onLayout={(e) => {
-        setWidth(e.nativeEvent.layout.width);
-        if (top === undefined) stage.current?.measureInWindow?.((_x, y) => setTop(Math.max(0, y)));
-      }}
+      onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
       style={{ gap: GAP }}
       testID="design-stage"
     >
-      {versions ? (
+      {/* Text laid out before the width is known keeps its first line breaks in the narrower cell. */}
+      {!laidOut ? null : versions ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} snapToInterval={wide ? wide + GAP : undefined} decelerationRate="fast" contentContainerStyle={styles.swipe} testID="design-versions">
           {designed.map((i) => {
             const on = !!chosen?.includes(i);
@@ -188,7 +198,7 @@ function Picture({ shot }: { shot: DesignShot }) {
   const { picture, retry } = useClosedPicture(token);
   if (token && picture.state !== 'ready') return <ClosedPictureBox picture={picture} onRetry={retry} />;
   return (
-    <RecordingMask on={!!token}>
+    <RecordingMask on={!!token} style={styles.fill}>
       <Image source={serverImageSource(token && picture.state === 'ready' ? picture.url : shot.src)} style={{ width: '100%', height: '100%' }} resizeMode="cover" accessibilityLabel={shot.alt} />
     </RecordingMask>
   );
@@ -220,11 +230,11 @@ function DesignViewer({ decision, decisionId, frames, start, pick, onClose }: { 
       cover={(at) => {
         const f = frames[at];
         const pages = showsPage(f) && !opened.includes(f!.page!) ? [...opened, f!.page!] : opened;
-        return pages.map((slug) => (
+        return <>{showsPage(f) ? <View pointerEvents="none" style={styles.behind} /> : null}{pages.map((slug) => (
           <View key={slug} testID={`design-page-${slug}`} style={[styles.page, { top: insets.top + 56, bottom: insets.bottom + 118 }, !(showsPage(f) && f!.page === slug) && { display: 'none' }]}>
             <LivePage slug={slug} decisionId={decisionId} />
           </View>
-        ));
+        ))}</>;
       }}
       foot={(at, go) => {
         const f = frames[at] ?? frames[0]!;
@@ -340,6 +350,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   name: { fontSize: 15, fontWeight: '600', color: Theme.text, flexShrink: 1 },
   more: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   small: { height: 64, borderRadius: 8, overflow: 'hidden', backgroundColor: Theme.bgAlt, borderWidth: StyleSheet.hairlineWidth, borderColor: Theme.borderLight },
+  fill: { width: '100%', height: '100%' },
   swipe: { flexGrow: 1, justifyContent: 'center', gap: GAP },
   tile: { gap: 6 },
   tileName: { fontSize: 13, lineHeight: 17, fontWeight: '500', color: Theme.text },
@@ -349,6 +360,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   flipOn: { backgroundColor: Theme.card },
   absent: { alignItems: 'center', justifyContent: 'center' },
   flipText: { fontSize: 13, fontWeight: '500', color: Theme.textMuted },
+  behind: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#000' },
   page: { position: 'absolute', left: 0, right: 0, backgroundColor: '#fff', borderRadius: 14, overflow: 'hidden' },
   note: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16, backgroundColor: Theme.bgAlt },
   noteText: { fontSize: 13, color: Theme.textMuted, textAlign: 'center' },
