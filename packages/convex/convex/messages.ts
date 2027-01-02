@@ -14,7 +14,7 @@ import { mutation, query, internalMutation, type MutationCtx, type QueryCtx } fr
 import { addRoleTokens } from "./lib/orgCaps";
 import { calibrationSlot } from "./usageCalibration";
 import { weightedTokens } from "@codecast/shared/contracts";
-import { linkLocalCommitToConversation } from "./lib/commitLink";
+import { linkLocalCommitToConversation } from "./lib/commitRows";
 import {
   deleteFileChange,
   FILE_CHANGE_BODY_KEYS_LIMIT,
@@ -33,6 +33,7 @@ import { computeWorkspaceKey } from "./lib/access";
 import { redactSecrets } from "./redact";
 import { storeHostedReplay } from "./hostedReplay";
 import { canSendProductMessage, failBypassedInjectedMessages } from "./pendingMessages";
+import { supersedeQuietTurn } from "./lib/cancelMessages";
 import { withoutResumeLines } from "./pendingMessageWrites";
 import { suggestedSends } from "./teamSuggestions";
 import { isOwnRow, legacyEchoRows, pendingRowsForEcho, settleEchoedPending, settleEchoesOn, stampedEchoRows } from "./lib/echoSettle";
@@ -1269,6 +1270,7 @@ export const addMessage = mutation({
     }
     if (safetyPatch) Object.assign(convPatch, safetyPatch);
     const turnKind = pinTurnKind(sendMsg);
+    if (!sendMsg.queued && opener?.origin === "person" && args.timestamp) await supersedeQuietTurn(ctx, conversation, args.timestamp);
     Object.assign(convPatch, turnOpenerPatch(conversation, opener, turnKind ? msgTimestamp : null));
     Object.assign(convPatch, await pinReopenedPatch(ctx, conversation, turnKind ? msgTimestamp : null));
     Object.assign(convPatch, personTurnAnswersPinPatch(conversation, turnKind === "person" ? msgTimestamp : null));
@@ -1720,6 +1722,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
   let lastTurnOpener: TurnOpener | null = null;
   let lastTurnAt: number | null = null;
   let lastPersonTurnAt: number | null = null;
+  let lastHumanOpenerAt = 0;
   // The newest answer a person gave the agent's own question (lib/askAnswer), or command they invoked (isPersonCommand): it stamps last_person_turn_at and moves nothing else.
   let lastAskAnswerAt = 0;
   const askedBefore = args.messages.some((m) => m.role === "user" && m.tool_results?.length) ? await openAskIds(ctx, args.conversation_id) : new Set<string>();
@@ -1930,6 +1933,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     const sendMsg = { _id: messageId, role: msg.role, content: contentToStore, tool_results: safeToolResults, from_user_id: matchingPending?.from_user_id, queued: await sendQueuedBy(ctx, args.conversation_id, matchingPending, { role: msg.role, tool_results: safeToolResults }, msgTimestamp) };
     await scheduleUserSend(ctx, conversation, sendMsg, msgTimestamp);
     const opener = turnOpener(conversation, sendMsg);
+    if (!sendMsg.queued && opener?.origin === "person" && msg.timestamp) lastHumanOpenerAt = Math.max(lastHumanOpenerAt, msg.timestamp);
     lastTurnOpener = opener ?? lastTurnOpener;
     const turnKind = pinTurnKind(sendMsg);
     if (turnKind) lastTurnAt = Math.max(lastTurnAt ?? 0, msgTimestamp);
@@ -2055,6 +2059,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
       await onFreshApiErrorPark(ctx, conversation.user_id, nextBannerKind, args.conversation_id);
     }
     if (safetyPatch) Object.assign(convPatch, safetyPatch);
+    if (lastHumanOpenerAt) await supersedeQuietTurn(ctx, conversation, lastHumanOpenerAt);
     Object.assign(convPatch, turnOpenerPatch(conversation, lastTurnOpener, lastTurnAt));
     Object.assign(convPatch, await pinReopenedPatch(ctx, conversation, lastTurnAt));
     Object.assign(convPatch, personTurnAnswersPinPatch(conversation, lastPersonTurnAt));

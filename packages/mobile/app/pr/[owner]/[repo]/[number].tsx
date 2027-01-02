@@ -145,7 +145,7 @@ export default function PullRequestScreen() {
                 <TouchableOpacity key={`${row.target}#${i}`} style={styles.prodRow} disabled={!to} onPress={() => to && router.push(`/deploy/${to.short_id}`)}>
                   <RNView style={styles.row}>
                     <WebIcon icon={REACH_ICON[row.state]} size={15} color={tint} />
-                    <RNText style={styles.rowTitle} numberOfLines={1}>{row.target}</RNText>
+                    <RNText style={styles.rowTitle} numberOfLines={1}>{row.name}</RNText>
                     <RNText style={[styles.rowMeta, { color: tint }]}>{REACH_LOOK[row.state].word}</RNText>
                   </RNView>
                   <RNText style={styles.prodDetail} numberOfLines={2}>{prRowLine(prRowParts(row, production.now, production.mergedAt))}</RNText>
@@ -156,7 +156,7 @@ export default function PullRequestScreen() {
             {production.dormant.map((t, i) => (
               <RNView key={`${t.target}#idle${i}`} style={styles.row}>
                 <Feather name="circle" size={15} color={Theme.textDim} />
-                <RNText style={[styles.rowTitle, styles.dimRow]} numberOfLines={1}>{t.target}</RNText>
+                <RNText style={[styles.rowTitle, styles.dimRow]} numberOfLines={1}>{t.name}</RNText>
                 <RNText style={[styles.rowMeta, { color: Theme.textDim }]}>idle{t.at ? ` · ${deployAgo(t.at, production.now)}` : ''}</RNText>
               </RNView>
             ))}

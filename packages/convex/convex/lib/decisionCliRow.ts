@@ -32,6 +32,7 @@ export function cliRowShape(r: DecisionRow, conversation?: any) {
     stack_id: r.stack_id,
     // The card's page, which `cast decide show` prints (sd-5588's was invisible there).
     report_slug: r.report_slug,
+    today_shots: r.today_shots,
     report_url: r.report_slug ? artifactUrl(r.report_slug) : undefined,
     read: readState(r),
     holder: r.holder,

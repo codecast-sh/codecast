@@ -16,8 +16,8 @@
  *     createSession dispatch like model/effort.
  */
 
-import { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, Layers, Undo2, X } from "lucide-react";
+import { Fragment, useMemo, useState } from "react";
+import { ChevronDown, ChevronRight, CircleSlash, Layers, Undo2, User, Users, X, type LucideIcon } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import {
   isExcludedStableItem,
@@ -28,10 +28,16 @@ import {
 } from "@codecast/shared/contracts";
 import { relTimeShort } from "@/lib/utils";
 import { useStoredQuery } from "../hooks/useStoredQuery";
-import { useInboxStore, useTrackedStore } from "../store/inboxStore";
+import { useT } from "../hooks/useI18n";
+import { useNoMemoryMachineNote } from "../hooks/useNoMemory";
+import { isConvexId, useInboxStore, useTrackedStore } from "../store/inboxStore";
 import { useDevices } from "./DeviceBadge";
 import { LivenessDot, type LivenessState } from "./LivenessDot";
-import { SegmentedToggle } from "./SegmentedToggle";
+import { FOOT_PICK } from "./ModelEffortPicker";
+import { useIsolatedInfo } from "../hooks/useLaunchModes";
+import { LaunchFacts, LaunchFactsTip } from "./conversation/launchModes";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
+import { modernMenuLabel } from "./ui/styles";
 import {
   resolveStableContextPreview,
   selectStableContextPreviewItems,
@@ -58,13 +64,9 @@ function toEpoch(ts?: string | number): number | null {
 
 function ContextSessionCard({
   item,
-  excluded,
-  onToggleExclude,
   onOpen,
 }: {
   item: StableContextItem;
-  excluded?: boolean;
-  onToggleExclude?: () => void;
   onOpen?: () => void;
 }) {
   const epoch = toEpoch(item.updated_at);
@@ -77,11 +79,7 @@ function ContextSessionCard({
 
   return (
     <div
-      className={`group relative flex-shrink-0 w-[13.5rem] rounded-md border px-2.5 py-2 text-left transition-colors ${
-        excluded
-          ? "border-sol-border/40 bg-sol-bg-alt/30 opacity-45"
-          : "border-sol-border/60 bg-sol-bg-alt/60 hover:border-sol-text-dim/60"
-      } ${onOpen ? "cursor-pointer" : ""}`}
+      className={`group relative flex-shrink-0 w-[13.5rem] rounded-md border px-2.5 py-2 text-left transition-colors border-sol-border/60 bg-sol-bg-alt/60 hover:border-sol-text-dim/60 ${onOpen ? "cursor-pointer" : ""}`}
       onClick={onOpen}
       role={onOpen ? "button" : undefined}
       tabIndex={onOpen ? 0 : undefined}
@@ -98,7 +96,7 @@ function ContextSessionCard({
     >
       <div className="flex items-center gap-1.5 min-w-0">
         <LivenessDot state={livenessFor(item)} size="xs" className="flex-shrink-0" />
-        <span className={`text-meta font-medium text-sol-text truncate ${excluded ? "line-through" : ""}`}>
+        <span className={`text-meta font-medium text-sol-text truncate`}>
           {item.title}
         </span>
       </div>
@@ -116,34 +114,13 @@ function ContextSessionCard({
           </>
         )}
       </div>
-      {onToggleExclude && (
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation();
-            onToggleExclude();
-          }}
-          title={excluded ? "Include in context" : "Exclude from context"}
-          className={`absolute -top-1.5 -right-1.5 h-4 w-4 rounded-full border flex items-center justify-center transition-opacity ${
-            excluded
-              ? "opacity-100 border-sol-border bg-sol-bg text-sol-text-dim hover:text-sol-text"
-              : "opacity-0 group-hover:opacity-100 border-sol-border bg-sol-bg text-sol-text-dim hover:text-sol-red hover:border-sol-red/50"
-          }`}
-        >
-          {excluded ? <Undo2 className="w-2.5 h-2.5" /> : <X className="w-2.5 h-2.5" />}
-        </button>
-      )}
     </div>
   );
 }
 
 function CardRow({ children }: { children: React.ReactNode }) {
-  // overflow-x-auto also clips vertical overflow, so the exclude button that
-  // overhangs each card's top-right corner (-top-1.5 -right-1.5) needs
-  // headroom INSIDE the scroll container: pad the top/right by the overhang
-  // and cancel the top externally so the cards don't shift down.
   return (
-    <div className="flex gap-2 overflow-x-auto pt-1.5 -mt-1.5 pr-1.5 pb-1.5 [scrollbar-width:thin]">
+    <div className="flex gap-2 overflow-x-auto pb-1.5 [scrollbar-width:thin]">
       {children}
     </div>
   );
@@ -192,46 +169,27 @@ export function StableContextCards({ stableContext }: { stableContext?: string |
   );
 }
 
-const MODE_ITEMS = [
-  { key: "auto", label: "Auto", title: "Use this machine's default" },
-  { key: "team", label: "Team", title: "Team's recent sessions (14d)" },
-  { key: "solo", label: "Solo", title: "Your recent sessions (7d)" },
-  { key: "off", label: "Off", title: "Don't inject session history" },
+/**
+ * What a new session starts knowing, as one ladder: the recent sessions of the machine's default, the team or yourself,
+ * none, or Isolated, where the session also leaves nothing for later ones to read (docs/architecture/no-memory.md).
+ */
+const MODES: { key: "auto" | StableMode; label: string; hint: string; Icon: LucideIcon }[] = [
+  { key: "auto", label: "Auto", hint: "this machine's default", Icon: Layers },
+  { key: "team", label: "Team", hint: "last 14 days", Icon: Users },
+  { key: "solo", label: "Solo", hint: "your last 7 days", Icon: User },
+  { key: "off", label: "Off", hint: "starts blank", Icon: CircleSlash },
 ];
 
 /**
- * New-session context adjustment: preview the cards that will be injected and
- * let the user swap the mode or drop individual sessions for THIS session.
+ * The new-session composer's context menu: one button that says how many recent sessions the agent is pointed at, opening
+ * on the ladder above and, under it, those sessions, each of which can be left out of THIS session.
  */
-export function StableContextPicker(props: {
-  conversationId: string;
-  className?: string;
-  // Rendered at the right end of the header line — the new-session surface
-  // parks its machine picker here so the two quiet controls share one row.
-  trailing?: React.ReactNode;
-}) {
-  // While No memory is on, the daemon gives the session no recent sessions at all (no-memory.md NM5), so the control and its feed query
-  // are not drawn: "Context auto · 15 sessions" would promise what does not happen. The machine picker stays where it was. The pick
-  // stays on the stub, and the control is back (its query with it) when the switch goes off. One boolean is read here, so a heartbeat or
-  // any other change of the row wakes nothing, and the body's hooks are not conditional: the body is a component of its own.
-  const noMemory = useInboxStore((s) => ((s.sessions[props.conversationId] ?? s.conversations[props.conversationId]) as { no_memory?: boolean } | undefined)?.no_memory === true);
-  if (noMemory) {
-    return (
-      <div className={props.className ?? "w-full max-w-2xl mx-auto mt-4"} data-stable-context-hidden>
-        <div className="flex items-center justify-end gap-3 flex-shrink-0">{props.trailing}</div>
-      </div>
-    );
-  }
-  return <StableContextPickerBody {...props} />;
-}
-
-function StableContextPickerBody({ conversationId, trailing, className = "w-full max-w-2xl mx-auto mt-4" }: {
-  conversationId: string;
-  className?: string;
-  trailing?: React.ReactNode;
-}) {
+export function StableContextPicker({ conversationId }: { conversationId: string }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const state = useTrackedStore([
+    (store) => store.sessions[conversationId]?.no_memory,
+    (store) => store.sessions[conversationId]?.agent_type ?? store.conversations[conversationId]?.agent_type,
     (store) => store.sessions[conversationId]?.stable_mode,
     (store) => store.sessions[conversationId]?.stable_exclude,
     (store) => store.sessions[conversationId]?.target_device_id,
@@ -239,6 +197,10 @@ function StableContextPickerBody({ conversationId, trailing, className = "w-full
     (store) => store.sessions[conversationId]?.project_path ?? store.conversations[conversationId]?.project_path,
   ]);
   const row = state.sessions[conversationId] ?? state.conversations[conversationId];
+  // While Isolated is on, the daemon gives the session no recent sessions at all (no-memory.md NM5), so no feed is asked for and no
+  // count is claimed. The mode picked before stays on the stub and is back when another step is picked.
+  const isolated = row?.no_memory === true;
+  const agentType = row?.agent_type;
   const chosenMode: StableMode | undefined =
     row?.stable_mode === "team" || row?.stable_mode === "solo" || row?.stable_mode === "off"
       ? row.stable_mode
@@ -259,19 +221,19 @@ function StableContextPickerBody({ conversationId, trailing, className = "w-full
 
   const feedArgs = useMemo(
     () =>
-      effectiveMode === "off"
+      isolated || effectiveMode === "off"
         ? ("skip" as const)
         : stableContextPreviewFeedParams(
             effectiveMode,
             globalScope ? undefined : projectPath,
             exclude.length,
           ),
-    [effectiveMode, globalScope, projectPath, exclude.length],
+    [isolated, effectiveMode, globalScope, projectPath, exclude.length],
   );
   const { data: feed, error: feedError } = useStoredQuery(
     api.conversations.feedForCLI,
     feedArgs,
-    // Folded, this is one line with a count: kept live it re-ran the feed on every message of any listed session,
+    // Closed, this is one button with a count: kept live it re-ran the feed on every message of any listed session,
     // 14,000 times an hour (2027-01-01). The agent reads the feed for itself when it starts.
     { breakAfterMs: 20_000, once: !open },
   );
@@ -315,76 +277,93 @@ function StableContextPickerBody({ conversationId, trailing, className = "w-full
     (item) => !isExcludedStableItem(item.id, exclude),
   ).length;
 
+  const info = useIsolatedInfo(agentType);
+  // Isolated is fixed at the start, so a session that exists has no such step.
+  const offersIsolated = !isConvexId(conversationId);
+  const machineNote = useNoMemoryMachineNote(row?.target_device_id);
+  const setIsolated = (on: boolean) => useInboxStore.getState().setStubNoMemory(conversationId, on);
+  const pickMode = (key: string) => {
+    if (isolated) setIsolated(false);
+    setPrefs({ mode: key === "auto" ? null : key });
+  };
+  const counted = feed !== undefined && !(feed as any)?.error;
+  const words = effectiveMode === "off" ? t("No context")
+    : counted ? t("{count, plural, one {# session} other {# sessions}}", { count: includedCount }) : t("Context");
+
+  const step = (key: string, on: boolean, Icon: LucideIcon, label: string, hint: string, tone: string, onPick: () => void) => (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={on}
+      data-context-option={key}
+      onClick={onPick}
+      className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs hover:bg-sol-bg-alt focus-visible:bg-sol-bg-alt focus-visible:outline-none"
+    >
+      <span className={`w-3 text-center ${on ? "text-sol-cyan" : "text-transparent"}`}>●</span>
+      <Icon className={`h-3.5 w-3.5 shrink-0 ${on ? tone : "text-sol-text-dim"}`} />
+      <span className={on ? "font-medium text-sol-text" : ""}>{label}</span>
+      <span className="ml-auto pl-3 text-meta text-sol-text-dim">{hint}</span>
+    </button>
+  );
+
   return (
-    <div className={className}>
-      <div className={`flex items-center justify-between gap-3 ${open ? "mb-2" : ""}`}>
-        <button
-          type="button"
-          onClick={() => setOpen((value) => !value)}
-          aria-expanded={open}
-          className="flex items-center gap-1.5 whitespace-nowrap text-meta text-sol-text-dim hover:text-sol-text transition-colors min-w-0"
-        >
-          {open ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-          <Layers className="w-3 h-3 text-sol-cyan" />
-          <span>Context</span>
-          {/* Collapsed, the mode word stands in for the toggle; open, the
-              toggle itself shows it. */}
-          {!open && <span className="text-sol-cyan/80">{chosenMode ?? "auto"}</span>}
-          {effectiveMode !== "off" && feed !== undefined && !(feed as any)?.error && (
-            <span className="opacity-70 truncate" title="Sessions the agent is pointed at when it starts">
-              · {includedCount} {includedCount === 1 ? "session" : "sessions"}
-            </span>
+    <>
+      <Popover open={open} onOpenChange={setOpen}>
+        <LaunchFactsTip info={isolated && !open ? info : null} side="top">
+          <PopoverTrigger asChild>
+            <button type="button" className={`${FOOT_PICK} ${isolated ? "!text-sol-violet" : ""}`} data-new-session-context={isolated ? "isolated" : chosenMode ?? "auto"} title={isolated ? undefined : t("What this session starts knowing")}>
+              {isolated ? <info.Icon className="h-3.5 w-3.5" /> : <Layers className="h-3.5 w-3.5" />}
+              {isolated ? info.label : words}
+              <ChevronDown className="h-3 w-3 opacity-50" />
+            </button>
+          </PopoverTrigger>
+        </LaunchFactsTip>
+        <PopoverContent align="start" collisionPadding={8} className="w-[20rem] max-w-[calc(100vw-1rem)] p-1">
+          <div className={`px-2 py-1.5 text-mark font-semibold uppercase tracking-wider text-sol-text-dim ${modernMenuLabel}`}>{t("Starts knowing")}</div>
+          <div role="radiogroup" aria-label={t("Starts knowing")}>
+            {MODES.map((m) => <Fragment key={m.key}>{step(m.key, !isolated && (chosenMode ?? "auto") === m.key, m.Icon, t(m.label), t(m.hint), "text-sol-cyan", () => pickMode(m.key))}</Fragment>)}
+            {offersIsolated && (
+              <LaunchFactsTip info={isolated ? null : info} className="block">
+                {step("isolated", isolated, info.Icon, info.label, info.hint, info.tone, () => setIsolated(true))}
+              </LaunchFactsTip>
+            )}
+          </div>
+          {isolated ? (
+            // On, the facts stay in view: a touch screen has no hover, and "Isolated" must not read as a sandbox.
+            <div className="mt-1 border-t border-sol-border/40 px-2 py-2" data-isolated-facts><LaunchFacts info={info} /></div>
+          ) : effectiveMode !== "off" && (
+            <div className="mt-1 max-h-[14rem] overflow-y-auto border-t border-sol-border/40 pt-1 [scrollbar-width:thin]" data-context-sessions>
+              {previewItems.length > 0 ? previewItems.map((item) => (
+                <ContextSessionRow key={item.id} item={item} excluded={isExcludedStableItem(item.id, exclude)} onToggle={() => toggleExclude(item.id)} />
+              )) : feedError || (feed as any)?.error ? (
+                <div className="px-2 py-1.5 text-meta text-sol-text-dim">{t("Preview unavailable")}</div>
+              ) : feed === undefined ? (
+                [0, 1, 2].map((index) => <div key={index} className="mx-2 my-1.5 h-4 rounded bg-sol-bg-alt motion-safe:animate-pulse" />)
+              ) : (
+                <div className="px-2 py-1.5 text-meta text-sol-text-dim">{t("No recent sessions")}</div>
+              )}
+            </div>
           )}
-        </button>
-        {/* Controls never shrink — the header text truncates instead. */}
-        <div className="flex items-center justify-end gap-3 flex-shrink-0">
-          {open && (
-            <SegmentedToggle
-              value={chosenMode ?? "auto"}
-              onChange={(key) => setPrefs({ mode: key === "auto" ? null : key })}
-              items={MODE_ITEMS}
-            />
-          )}
-          {trailing}
-        </div>
-      </div>
-      {open && (
-        effectiveMode === "off" ? (
-          <div className="text-meta text-sol-text-dim/70 border border-dashed border-sol-border/50 rounded-md px-3 py-2">
-            {chosenMode === "off"
-              ? "No session history will be injected into this session."
-              : "Stable context is off on your machine — pick Team or Solo to inject recent session history for this session."}
-          </div>
-        ) : previewItems.length > 0 ? (
-          <CardRow>
-            {previewItems.map((item) => {
-              const isExcluded = isExcludedStableItem(item.id, exclude);
-              return (
-                <ContextSessionCard
-                  key={item.id}
-                  item={item}
-                  excluded={isExcluded}
-                  onToggleExclude={() => toggleExclude(item.id)}
-                />
-              );
-            })}
-          </CardRow>
-        ) : feedError || (feed as any)?.error ? (
-          <div className="text-meta text-sol-text-dim/70 border border-dashed border-sol-border/50 rounded-md px-3 py-2">
-            Context preview unavailable right now — the session will still start with your machine&apos;s configured context.
-          </div>
-        ) : feed === undefined ? (
-          <div className="flex gap-2">
-            {[0, 1, 2].map((index) => (
-              <div key={index} className="w-[13.5rem] h-[3.25rem] rounded-md border border-sol-border/40 bg-sol-bg-alt/40 animate-pulse" />
-            ))}
-          </div>
-        ) : (
-          <div className="text-meta text-sol-text-dim/70 border border-dashed border-sol-border/50 rounded-md px-3 py-2">
-            No recent sessions to inject{projectPath ? " for this project" : ""}.
-          </div>
-        )
-      )}
-    </div>
+        </PopoverContent>
+      </Popover>
+      {/* Said beside the button, not inside the menu: the server refuses the start on such a machine. */}
+      {isolated && machineNote && <span className="order-last basis-full px-2 text-meta text-sol-yellow" data-no-memory-machine>{machineNote}</span>}
+    </>
+  );
+}
+
+/** One session the agent will be pointed at, and the press that leaves it out. */
+function ContextSessionRow({ item, excluded, onToggle }: { item: StableContextItem; excluded: boolean; onToggle: () => void }) {
+  const t = useT();
+  const epoch = toEpoch(item.updated_at);
+  return (
+    <button type="button" onClick={onToggle} aria-pressed={!excluded} title={excluded ? t("Include in context") : t("Exclude from context")} data-context-session={item.id}
+      className={`group flex w-full items-center gap-2 rounded-sm px-2 py-1 text-left text-meta hover:bg-sol-bg-alt ${excluded ? "opacity-45" : ""}`}>
+      <LivenessDot state={livenessFor(item)} size="xs" className="shrink-0" />
+      <span className={`min-w-0 flex-1 truncate text-sol-text ${excluded ? "line-through" : ""}`}>{item.title}</span>
+      {!item.owned_by_me && item.user_name && <span className="max-w-[6rem] shrink-0 truncate text-sol-yellow/80">{item.user_name}</span>}
+      {epoch && <span className="shrink-0 tabular-nums text-sol-text-dim">{relTimeShort(epoch)}</span>}
+      {excluded ? <Undo2 className="h-3 w-3 shrink-0" /> : <X className="h-3 w-3 shrink-0 opacity-0 group-hover:opacity-70 group-focus-visible:opacity-70" />}
+    </button>
   );
 }

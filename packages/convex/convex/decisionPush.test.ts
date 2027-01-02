@@ -33,6 +33,8 @@ function world(status?: string) {
 const ask = (ctx: any, question: string, extra: Record<string, unknown> = {}) =>
   askCore(ctx, { userId: HOST }, { session_id: "sess-plain", question, options: twoOptions, context_md: "Why.", category: "approach", ...extra });
 
+/** A plain card's push: the question, then its options by number. */
+const numbered = (question: string) => [question, ...twoOptions.map((o: any, i: number) => `${i + 1}. ${o.label}`)].join("\n");
 const hostOutbox = (tables: any) => tables.push_outbox.filter((r: any) => r.user_id === HOST);
 
 describe("a card waiting on you rings your phone", () => {
@@ -66,6 +68,51 @@ describe("a card waiting on you rings your phone", () => {
     expect(scheduled.at(-1)?.args).toEqual({ user_id: HOST });
   });
 
+  /** Flush what one ask staged; its push as it left, with the category the phone draws buttons from. */
+  const flushed = async (question: string, extra: Record<string, unknown> = {}, edit?: (d: any) => void) => {
+    const { ctx, tables, scheduled } = world();
+    const r = await ask(ctx, question, extra);
+    expect(r.error).toBeUndefined();
+    edit?.(tables.session_decisions.find((d: any) => d._id === r.id));
+    hostOutbox(tables)[0].due_at = Date.now();
+    await performPushFlush(ctx, HOST);
+    const sent = scheduled.map((s: any) => s.args).filter((a: any) => a.push_token);
+    expect(sent).toHaveLength(1);
+    return { sent: sent[0], short_id: r.short_id, ring: tables.push_ring[0], bell: tables.notifications[0] };
+  };
+
+  test("one plain card lists its options by number, with the buttons to press them", async () => {
+    const { sent, short_id, ring, bell } = await flushed("Ship the billing fix now?");
+    expect(sent.body).toBe(numbered("Ship the billing fix now?"));
+    expect(sent.category_id).toBe("decision_2");
+    expect(sent.data.answer).toMatchObject({ decision_id: short_id, options: 2 });
+    expect(ring.data.answer).toEqual(sent.data.answer);
+    expect(bell.message).toBe("Ship the billing fix now?");
+  });
+
+  test("a card edited while its push waited goes out in its words as they are now", async () => {
+    const { sent } = await flushed("Ship the billing fix now?", {}, (d) => { d.question = "Ship it tomorrow?"; d.options = [{ label: "Yes" }, { label: "No" }, { label: "Later" }]; });
+    expect(sent.body).toBe("Ship it tomorrow?\n1. Yes\n2. No\n3. Later");
+    expect(sent.category_id).toBe("decision_3");
+  });
+
+  test("a card that must be read in the app gets no numbers", async () => {
+    const five = ["A", "B", "C", "D", "E"].map((label) => ({ label }));
+    for (const edit of [
+      (d: any) => { d.category = "production"; },
+      (d: any) => { d.kind = "multi"; },
+      (d: any) => { d.options = five; },
+      (d: any) => { d.options = [{ label: "x".repeat(121) }, { label: "No" }]; },
+      (d: any) => { d.run = { argv: ["role", "ls"], state: "waiting" }; },
+      (d: any) => { d.plan_review = { plan_id: "p", round: 1, hash: "h" }; },
+    ]) {
+      const { sent } = await flushed("Ship the billing fix now?", {}, edit);
+      expect(sent.body).toBe("Ship the billing fix now?");
+      expect(sent.category_id).toBeUndefined();
+      expect(sent.data.answer).toBeUndefined();
+    }
+  });
+
   test("an advisory card does not ring: its session goes ahead on the default", async () => {
     const { ctx, tables } = world();
     await ask(ctx, "Back off or switch keys?", { blocking: false, default_option: 0 });
@@ -80,7 +127,7 @@ describe("a card waiting on you rings your phone", () => {
     hostOutbox(tables)[0].due_at = Date.now();
     await performPushFlush(ctx, HOST);
     expect(tables.push_ring).toHaveLength(1);
-    expect(tables.push_ring[0]).toMatchObject({ type: "decision_waiting", title: "Billing fix", body: "Refund the two affected customers?" });
+    expect(tables.push_ring[0]).toMatchObject({ type: "decision_waiting", title: "Billing fix", body: numbered("Refund the two affected customers?") });
 
     const { ctx: ctx2, tables: t2 } = world();
     const b = await ask(ctx2, "Ship the billing fix now?");
@@ -147,7 +194,7 @@ describe("a card push is never folded into a batch", () => {
     await performPushFlush(ctx, HOST);
     const ring = [...tables.push_ring].sort((a: any, b: any) => a.seq - b.seq);
     expect(ring.map((p: any) => [p.type, p.body])).toEqual([
-      ["decision_waiting", "Ship the billing fix now?"],
+      ["decision_waiting", numbered("Ship the billing fix now?")],
       ["task_completed", "Task done"],
     ]);
   });

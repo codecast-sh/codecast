@@ -1,8 +1,19 @@
 // Sessions without memory (Simplified Chinese): the switch, its words and the mark. The phrases of the coverage table
 // (contracts/noMemoryLaunch.ts) are answered here by their exact English text; noMemoryWords.test.ts fails on one that has none.
 export const noMemoryZhCN: Record<string, string> = {
-  "No memory": "无记忆",
-  "Starts without memory, fixed for the session": "无记忆启动，整个会话期间不变",
+  "Isolated": "隔离",
+  "both ways": "双向",
+  "Reads": "可读取",
+  "no other session": "不读取其他会话",
+  "Read by": "可被读取",
+  "no later session": "不被之后的会话读取",
+  "Agent notes": "智能体笔记",
+  "off": "已关闭",
+  "not turned off": "未关闭",
+  "Old files": "旧文件",
+  "still readable, not a sandbox": "仍可读取，这不是沙箱",
+  "Set": "设定",
+  "at the start, for good": "启动时设定，不可更改",
   "{agent}'s own notes are off. Not a sandbox.": "{agent} 自己的笔记已关闭。这不是沙箱。",
   "{agent}'s own notes are not turned off. Not a sandbox.": "{agent} 自己的笔记没有关闭。这不是沙箱。",
   "{agent}'s own notes are not turned off.": "{agent} 自己的笔记没有关闭。",

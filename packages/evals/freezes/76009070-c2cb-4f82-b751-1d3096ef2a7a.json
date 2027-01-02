@@ -1,0 +1,26 @@
+{
+  "name": "guidance text-not-beside-decision",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:text-not-beside-decision"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:text-not-beside-decision",
+    "title": "guidance text-not-beside-decision"
+  },
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/text-not-beside-decision.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "76009070-c2cb-4f82-b751-1d3096ef2a7a",
+  "createdAt": "2027-01-02T02:41:49.264Z"
+}

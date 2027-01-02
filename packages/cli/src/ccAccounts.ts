@@ -411,7 +411,7 @@ function profileSecretFile(name: string): string {
   return path.join(profileFileDir(), `${name}.json`);
 }
 
-function ignoreMissingItem(error: unknown): void {
+export function ignoreMissingItem(error: unknown): void {
   if ((error as { code?: number }).code !== 44) throw error;
 }
 
@@ -669,7 +669,7 @@ export type CredentialProfileMatch =
 
 /** Identity fields are compared case-insensitively: an email that differs only
  *  in case is the same account. */
-function normalizeField(value: unknown): string | undefined {
+export function normalizeField(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim().toLowerCase() : undefined;
 }
 
@@ -1020,8 +1020,10 @@ export function readProfileStoreCredentials(name: string): string | null {
 
 /** The same read for the daemon's timers, keychain call off the loop. */
 export async function readProfileStoreCredentialsAsync(name: string, strict = false): Promise<string | null> {
-  let dir: string;
-  try { dir = profileStoreDir(name); } catch { return null; }
+  return VALID_PROFILE_NAME.test(name) ? readStoreCredentialsAsync(profileStoreDir(name), strict) : null;
+}
+
+export async function readStoreCredentialsAsync(dir: string, strict = false): Promise<string | null> {
   if (useFileStore()) return fs.promises.readFile(storeCredentialFile(dir), "utf-8").catch(error => credentialReadFailed(error, strict));
   return keychainReadAsync(["find-generic-password", "-s", profileStoreKeychainService(dir), "-w"]).then((s) => s || null, error => credentialReadFailed(error, strict));
 }
@@ -1071,7 +1073,7 @@ async function writeSnapshotAsync(name: string, content: string): Promise<void> 
   else await writeKeychainItemAsync({ service: PROFILE_KEYCHAIN_PREFIX + name, account: osUserName() }, content);
 }
 
-async function writeProfileSecretAsync(name: string, profile: CcProfile): Promise<void> {
+export async function writeProfileSecretAsync(name: string, profile: CcProfile): Promise<void> {
   await writeSnapshotAsync(name, JSON.stringify(profile));
   await writeProfileStoreCredentialsAsync(name, JSON.stringify(profile.credentials));
 }
@@ -2198,7 +2200,7 @@ export async function readActiveOauthAsync(): Promise<Record<string, any> | null
   return oauthOf(await readActiveCredentialAsync());
 }
 
-function oauthOf(raw: string | null): Record<string, any> | null {
+export function oauthOf(raw: string | null): Record<string, any> | null {
   if (!raw) return null;
   try {
     return JSON.parse(raw)?.claudeAiOauth ?? null;

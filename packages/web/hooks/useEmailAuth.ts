@@ -28,7 +28,6 @@ function failure(flow: EmailAuthFlow, err: unknown): string {
     return "Sign up failed. Please try again.";
   }
   if (m.includes("Invalid") || m.includes("credentials")) return "Invalid email or password. Please try again.";
-  if (m.includes("not found")) return "No account found with this email.";
   return "Sign in failed. Please try again.";
 }
 
@@ -123,8 +122,7 @@ export function useResetRequest(initialEmail = "") {
     } catch (err) {
       setError(
         !(err instanceof Error) ? "An unexpected error occurred."
-          : signInUnavailable(err) ?? (err.message.includes("not found") ? "No account found with this email."
-            : "Failed to send the reset link. Please try again."),
+          : signInUnavailable(err) ?? "Failed to send the reset link. Please try again.",
       );
     } finally {
       setLoading(false);

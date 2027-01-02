@@ -1,7 +1,8 @@
 "use client";
 
-// Settings › Account pool: your own accounts, which every machine of yours
-// runs on, and the Claude accounts teammates put in a team's pool
+// Settings › Account pool: how much room your Claude and Codex accounts have
+// left and when it runs out (components/accounts/AccountRunway), then your own
+// accounts, which every machine of yours runs on, and the Claude accounts teammates put in a team's pool
 // (convex/accountPool.ts), and who is spending which. Every member sees the
 // whole split (sd-1687). Accounts join and leave the pool from the pill on
 // their row in Settings › Claude Accounts; this page reads the store.
@@ -12,6 +13,7 @@ import { Layers } from "lucide-react";
 import { rankByHeadroom } from "@codecast/shared/contracts";
 import { SettingsBadge, SettingsPanel, SettingsSection } from "../../../components/settings/ui";
 import { AccountUsageBars } from "../../../components/AccountUsageMeter";
+import { AccountRunways } from "../../../components/accounts/AccountRunway";
 import { Button } from "../../../components/ui/button";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { useMyTeams } from "../../../hooks/useDeviceSharing";
@@ -142,8 +144,9 @@ export default function AccountPoolSettings() {
 
   return (
     <SettingsPanel>
+      <AccountRunways />
       {byTeam.length === 0 && (
-        <SettingsSection title="Account pool" icon={Layers} padded>
+        <SettingsSection title="Shared with your team" icon={Layers} padded>
           <div className="flex items-center justify-between gap-4">
             <div className="text-sm text-sol-text">No shared accounts yet</div>
             <Button size="sm" variant="outline" onClick={() => router.push("/settings/claude-accounts")}>

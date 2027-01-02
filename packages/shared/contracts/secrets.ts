@@ -11,7 +11,8 @@
 import { isPublicSuffix, siteOf } from "./productView";
 import { GIVE_FOR_SESSION, type AccessSummary, type VaultRole } from "./secretAccess";
 import { ENV_NAME_RE, envNameProblem, isMissingValue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
-import { isPlainPath, namesCredential, NETRC_ENTRY_RE } from "./plainPath";
+import { FILE_PIECE_MIN, filePieces, isEmailAddress, isIpAddress, keyLines } from "./filePieces";
+export { isIpAddress };
 export { SECRET_NAME_RE, ENV_NAME_RE, secretNameProblem, envNameIssue, envNameProblem, isMissingValue, type EnvNameIssue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine, VAULT_DEVICE_HEADER, VAULT_TRIGGER_HEADER } from "./secretRules";
 
 export const SECRET_KINDS = ["key", "login", "signin", "file"] as const;
@@ -506,14 +507,15 @@ function redactionChunks(v: string): string[] {
 const wellFormedParts = (v: string) => (/[\uD800-\uDFFF]/u.test(v) ? v.split(/[\uD800-\uDFFF]/u).filter((p) => p.length >= FILE_PIECE_MIN) : [v]);
 
 /** The values in a payload worth redacting wherever they appear: a key, a
- *  password, a 2FA seed (bare and as its otpauth link), a file whole and in
- *  the pieces a command prints of it (filePieces), a multi-line key in those
- *  pieces too, a sign-in's session cookies (holdsSession) and the storage
- *  that may hold its token (storagePieces). A key or a file piece too long to
- *  match whole goes in as redactionChunks. Usernames and urls are not secret,
- *  nor is the word a program writes for a missing value (isMissingValue). */
+ *  password, a 2FA seed (bare and as its otpauth link), a file whole and the
+ *  secrets in it (filePieces), a multi-line key line by line too, a sign-in's
+ *  session cookies (holdsSession) and the storage that may hold its token
+ *  (storagePieces). A key or a file piece too long to match whole goes in as
+ *  redactionChunks. Usernames and urls are not secret, nor is a machine's IP
+ *  address (isIpAddress) or the word a program writes for a missing value
+ *  (isMissingValue). */
 /** Bump whenever redactionValuesOf would return different values for the same secret: it is part of the redaction feed's version, so every daemon refetches instead of keeping values the old rules produced. */
-export const REDACTION_RULES_VERSION = 6;
+export const REDACTION_RULES_VERSION = 7;
 
 export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): string[] {
   const out: string[] = [];
@@ -526,8 +528,8 @@ export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): str
   };
   if (kind === "key") {
     const value = (payload as KeyPayload).value;
-    pushLong(value);
-    if (value.includes("\n")) for (const piece of filePieces(value)) pushLong(piece);
+    if (!isIpAddress(value)) pushLong(value);
+    if (value.includes("\n")) for (const piece of [...keyLines(value), ...filePieces(value)]) pushLong(piece);
   } else if (kind === "login") {
     const p = payload as LoginPayload;
     push(p.password);
@@ -537,12 +539,14 @@ export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): str
     }
   } else if (kind === "file") {
     const content = (payload as FilePayload).content;
-    pushLong(content.trim());
-    for (const piece of filePieces(content, namesCredential(content) ? undefined : isPlainPath)) pushLong(piece);
+    // A longer one is not cut into chunks: of a document those are 64 characters of plain text.
+    if (!isIpAddress(content)) push(content.trim());
+    for (const piece of filePieces(content)) pushLong(piece);
   } else {
     const p = payload as SigninPayload;
     for (const c of p.cookies) if (holdsSession(c)) push(c.value);
-    for (const piece of storagePieces(p.local_storage)) push(piece);
+    // A site stores who is signed in beside the token, and no site issues a token that is an email.
+    for (const piece of storagePieces(p.local_storage)) if (!isEmailAddress(piece)) push(piece);
   }
   return [...new Set(out.flatMap(wellFormedParts))].filter((v) => !isMissingValue(v));
 }
@@ -555,87 +559,6 @@ export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): str
 /** The env vars .env text sets: only names an env var can have, a later line winning, as a shell would. The Vault's import and `run --env-file` both read a file this way. */
 export function dotenvVars(text: string): Map<string, string> {
   return new Map(parseDotenv(text).filter(([name]) => ENV_NAME_RE.test(name)));
-}
-
-/** How long a line or a JSON string of a file must be to be matched on its own. */
-const FILE_PIECE_MIN = 16;
-/** A dotenv value is a credential at any length the daemon's floors accept (knownValueRedaction MIN_LENGTH). */
-const DOTENV_VALUE_MIN = 8;
-
-/** Each word of a name for a personal detail, not a credential: whose card, where they live, a note about it. */
-const PERSONAL_DETAIL_WORD_RE = /^(?:(?:first|last|full|holder|card(?:holder)?)?name|holder|address\d*|street|city|state|zip(?:code)?|postal(?:code)?|country|note|notes|memo|comment|description|label|title|limit|email|phone)$/i;
-
-/**
- * Words separated by spaces under a name for a personal detail: a
- * cardholder's name, a street address, a note. Such a value is printed in
- * ordinary text everywhere (a card file's `name=` blanked its owner's name
- * out of every transcript), so it is no redaction target. Any other name
- * keeps a spaced value, since a recovery phrase or a passphrase is spaced
- * too (MNEMONIC=, SEED_PHRASE=); so do digit groups (a spaced card number).
- */
-const isPersonalProse = (name: string, value: string) => {
-  const v = value.trim();
-  if (!/\s/.test(v) || /^[\d\s-]+$/.test(v)) return false;
-  const words = name.replace(/([a-z])([A-Z])/g, "$1_$2").split(/[_.\-]+/).filter(Boolean);
-  const qualifier = (w: string) => /^(?:card|cardholder|billing|shipping|home|mailing|work|line\d*)$/i.test(w);
-  return words.some((w) => PERSONAL_DETAIL_WORD_RE.test(w)) && words.every((w) => PERSONAL_DETAIL_WORD_RE.test(w) || qualifier(w));
-};
-
-/** A YAML `key: value` line (a list item's too). */
-const YAML_PAIR_RE = /^\s*(?:-\s+)?([\w.-]+)\s*:\s+(.+)$/;
-/** The value after a .netrc `password` or `account` keyword, wherever it sits on the line. */
-const NETRC_SECRET_RE = /(?:^|\s)(?:password|account)\s+(\S+)/g;
-
-/**
- * The parts of a file secret a command prints on their own: each dotenv or
- * INI value (`grep KEY .env`), each YAML value that is one token or sits
- * under a credential name (`token: …` in a kubeconfig), each .netrc
- * password (in a file shaped like one), each JSON string value (`jq -r .private_key`) and each line that
- * is one token (a base64 line of a PEM). A value under a credential name
- * counts from SECRET_REDACTION_MIN, any dotenv value from DOTENV_VALUE_MIN,
- * anything else from FILE_PIECE_MIN. PEM armour and urls are the same in
- * every file, so they are left out. So is a line of the file itself that
- * `isPublicLine` accepts; a value under a name or in a JSON string is always kept.
- */
-function filePieces(content: string, isPublicLine: (line: string) => boolean = () => false): string[] {
-  const out: string[] = [];
-  const keep = (raw: string, min = FILE_PIECE_MIN) => {
-    const v = raw.trim();
-    if (v.length >= min && !/^-----(?:BEGIN|END) [A-Z0-9 ]+-----$/.test(v) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) out.push(v);
-  };
-  const texts = [content];
-  const walk = (x: unknown): void => {
-    if (typeof x === "string") {
-      keep(x);
-      if (x.includes("\n")) texts.push(x);
-    } else if (x && typeof x === "object") for (const y of Object.values(x)) walk(y);
-  };
-  if (/^\s*[{[]/.test(content)) {
-    try {
-      walk(JSON.parse(content));
-    } catch {}
-  }
-  for (const text of texts) {
-    const netrc = NETRC_ENTRY_RE.test(text);
-    for (const line of text.split(/\r?\n/)) {
-      const env = parseDotenvLine(line);
-      if (env) {
-        if (isCredentialName(env[0])) keep(env[1], SECRET_REDACTION_MIN);
-        else if (!isPersonalProse(env[0], env[1])) keep(env[1], DOTENV_VALUE_MIN);
-        continue;
-      }
-      const yaml = YAML_PAIR_RE.exec(line);
-      if (yaml) {
-        const value = yaml[2]!.trim().replace(/^(["'])(.*)\1$/, "$2");
-        if (isCredentialName(yaml[1]!)) keep(value, SECRET_REDACTION_MIN);
-        else if (!/\s/.test(value)) keep(value);
-        continue;
-      }
-      if (netrc) for (const m of line.matchAll(NETRC_SECRET_RE)) keep(m[1]!, SECRET_REDACTION_MIN);
-      if (!/\s/.test(line.trim()) && !(text === content && isPublicLine(line.trim()))) keep(line);
-    }
-  }
-  return out;
 }
 
 // ---------------------------------------------------------------------------

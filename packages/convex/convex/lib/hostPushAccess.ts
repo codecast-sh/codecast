@@ -20,7 +20,10 @@ export type AppPushEntry = { repository: string; hash: string };
  * one needs a reviewed change. Any login of the person can turn the machine's switch on or off, so the off that holds
  * is removing the entry.
  */
-export const APP_PUSH_MACHINES: readonly AppPushEntry[] = [];
+export const APP_PUSH_MACHINES: readonly AppPushEntry[] = [
+  // Codecast Worker 10, the second machine that carries codecast's changes (ct-121664). Off until its person turns it on.
+  { repository: "codecast-sh/codecast", hash: "f2508abbe516333800d0e953cec3ff9ab8c2416d11712f3c610ed4d58dafc865" },
+];
 
 /** The listed entry that names this machine AND this person: any account can register any device id. */
 async function entriesFor(deviceId: string, userId: Id<"users">) {

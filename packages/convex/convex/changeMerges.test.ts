@@ -1,7 +1,7 @@
 // Every merge codecast makes on GitHub asks whether the change may land, marks the run behind it while it goes, and takes
 // the mark back when it does not go through (docs/architecture/changes.md CH10, rules 8 and 9).
 import { describe, expect, test } from "bun:test";
-import { internal } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import { BRANCH, SHA, world } from "./changeAuthority.testkit";
 import { REPO } from "./codeChanges.testkit";
 import { mergeAsked } from "./lib/mergeAsked";
@@ -104,4 +104,15 @@ describe("a merge codecast makes for a person, an agent or its app", () => {
     await w.pull(8, { head_ref: "dependabot/npm" });
     expect(await w.merge(undefined, 8)).toMatchObject({ merged: true });
   });
+});
+
+test("a Ship pressed in a tab an agent drives is no person's approval", async () => {
+  const w = await setUp();
+  await w.gate();
+  const press = (agent_tab?: boolean) => w.t.withIdentity({ subject: `${w.ann}|session` }).mutation(api.changeApprovals.recordPress, { conversation_id: w.sessionId, files: ["a.ts"], ...(agent_tab ? { agent_tab } : {}) });
+  const presses = async () => (await w.run((db) => db.query("change_approvals").collect())).length;
+  await expect(press(true)).rejects.toThrow("Answer it in a tab of your own.");
+  expect(await presses()).toBe(0);
+  await press();
+  expect(await presses()).toBe(1);
 });

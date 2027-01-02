@@ -65,7 +65,7 @@ import {
 const http = gateMemoryRoutes(httpRouter());
 // A `cast` route on this router: POST + OPTIONS, the device-binding gate and the CLI error shape (lib/cliRoute.ts).
 // A decision's 1-5 weight (`cast decide --impact`) and the time it is good until (`--until`), on ask and on edit.
-const decisionTermsOf = (body: any) => ({ until: body.until, impact: typeof body.impact === "number" ? body.impact : undefined, impact_reason: typeof body.impact_reason === "string" ? body.impact_reason : undefined });
+const decisionTermsOf = (body: any) => ({ today_shots: body.today_shots, until: body.until, impact: typeof body.impact === "number" ? body.impact : undefined, impact_reason: typeof body.impact_reason === "string" ? body.impact_reason : undefined });
 const cliRoute = (path: string, handler: (ctx: any, body: any, request: Request) => Promise<any>, opts?: CliRouteOptions) => registerCliRoute(http, path, handler, opts);
 
 registerLazyRoutes(http, LAZY_ROUTE_GROUPS.auth.routes, LAZY_ROUTE_GROUPS.auth.load);

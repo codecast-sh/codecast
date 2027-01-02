@@ -24,12 +24,12 @@ const known: VaultInfo = { id: "repo", root: "/Users/ada/src/app", name: "app", 
 const located: VaultInfo = { id: "skill", root: "/Users/ada/.agents/skills/improve", name: "improve", added_at: 1 };
 const localPath = `${located.root}/SKILL.md`;
 const endpoint = { port: 12345, token: "test", deviceId: "local", tmux: true };
-let requests: { url: string; resolve: (response: Response) => void }[];
+let requests: { url: string; resolve: (response: Response) => void; reject: (error: unknown) => void }[];
 
 beforeEach(() => {
   requests = [];
-  globalThis.fetch = ((input: string | URL | Request) => new Promise<Response>((resolve) => {
-    requests.push({ url: String(input), resolve });
+  globalThis.fetch = ((input: string | URL | Request) => new Promise<Response>((resolve, reject) => {
+    requests.push({ url: String(input), resolve, reject });
   })) as typeof fetch;
   useVaultStore.setState({
     ...initial,
@@ -56,11 +56,11 @@ afterAll(() => {
   closeDomWindow(dom);
 });
 
-async function mount(path: string | null = localPath) {
+async function mount(path: string | null = localPath, device?: string) {
   const routes: string[] = [];
   const router = { replace: (href: string) => { routes.push(href); } };
   function Probe({ path }: { path: string | null }) {
-    useVaultLocalPath(path, 23, router);
+    useVaultLocalPath(path, 23, router, device);
     return null;
   }
   const container = document.createElement("div");
@@ -258,4 +258,53 @@ test("a checkout inside a big registered vault opens as its own vault, not the p
   expect(view.routes).toEqual([]);
   await update({ scannedAt: 3, files: { "a.ts": { path: "a.ts", mtime: 1, size: 3 } } });
   expect(view.routes).toEqual(["/files?f=a.ts&l=23"]);
+});
+
+test("a busy daemon that times out is asked again before the link gives up", async () => {
+  await update({ endpoint });
+  const view = await mount();
+  await act(async () => { requests[0].reject(new DOMException("signal timed out", "TimeoutError")); });
+  expect(useVaultStore.getState().opError).toBeNull();
+  for (let i = 0; i < 60 && requests.length < 2; i++) await act(() => new Promise((r) => setTimeout(r, 50)));
+  expect(requests).toHaveLength(2);
+  await answer(1, { vault: located, rel: "SKILL.md" });
+  expect(useVaultStore.getState().activeVaultId).toBe(located.id);
+  expect(useVaultStore.getState().opError).toBeNull();
+  expect(view.routes).toEqual([]);
+});
+
+test("a path through a symlink goes to the file where it really is", async () => {
+  const at = `/files?path=${encodeURIComponent(localPath)}&l=23`;
+  await update({ endpoint, connection: "connected" });
+  const inside = await mount(`${known.root}/skills/improve/SKILL.md`);
+  await answer(0, { vault: located, rel: "SKILL.md" });
+  expect(inside.routes).toEqual([at]);
+  const outside = await mount("/Users/ada/.claude/skills/improve/SKILL.md");
+  await answer(1, { vault: located, rel: "SKILL.md" });
+  expect(outside.routes).toEqual([at]);
+});
+
+const timeOut = (index: number) => act(async () => { requests[index].reject(new DOMException("signal timed out", "TimeoutError")); });
+const asked = async (n: number) => {
+  for (let i = 0; i < 60 && requests.length < n; i++) await act(() => new Promise((r) => setTimeout(r, 50)));
+  expect(requests).toHaveLength(n);
+};
+
+test("a path inside a known vault that times out still reaches the other vault the daemon names", async () => {
+  await update({ endpoint, connection: "connected" });
+  const view = await mount(`${known.root}/skills/improve/SKILL.md`, "local");
+  await timeOut(0);
+  // Nothing opens under the wrong vault meanwhile.
+  expect(view.routes).toEqual([]);
+  await asked(2);
+  await answer(1, { vault: located, rel: "SKILL.md" });
+  expect(view.routes).toEqual([`/files?path=${encodeURIComponent(localPath)}&d=local&l=23`]);
+  expect(useVaultStore.getState().opError).toBeNull();
+});
+
+test("a file the vault lists opens without waiting for a busy daemon", async () => {
+  await update({ endpoint, connection: "connected" });
+  const view = await mount(`${known.root}/README.md`);
+  await timeOut(0);
+  expect(view.routes).toEqual(["/files?f=README.md&l=23"]);
 });

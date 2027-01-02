@@ -98,6 +98,14 @@ export interface SnippetDescriptor {
    */
   wireSlug?: string;
   /**
+   * What the person sets up once, for every machine, before the feature can do
+   * anything. Such a feature turns on by itself on each machine once it is set
+   * up, unless the person switched it off there, and off when that ends
+   * (planGatedSnippets), so nothing offers it beside the features a press
+   * turns on. "phone": a paired phone that takes texts.
+   */
+  needs?: "phone";
+  /**
    * The markdown this snippet installs, and how an installed copy is
    * recognized. Absent only for a snippet that is not markdown at all
    * (orchestration installs skills, agents and hooks instead).
@@ -582,7 +590,7 @@ After accepting work from another session, send one result (commit or artifact, 
 
 Check a session's diff before attributing changes to it, and its machine and checkout before assuming it explains your local tree. Multi-line bodies go through \`cast send <id> - <<'EOF'\`, never \`"$(cat file)"\`.
 
-After fan-out work, tidy the human's inbox: \`cast stash [id]\` takes a session out of it while it keeps running, \`cast restore [id]\` brings one back, and \`cast kill <id>\` is the deliberate "done with it" (always name the id: killing your own session cuts you off mid-turn). Tell the human which sessions you hid or killed, and why. \`cast guide messaging\` has the rest.
+After fan-out work, tidy the human's inbox: \`cast stash [id]\` hides a session while it keeps running, \`cast restore [id]\` brings one back, and \`cast kill <id>\` ends one (name the id: killing your own session cuts you off mid-turn), \`--final\` so no session can wake it. Tell the human which sessions you hid or killed, and why. \`cast guide messaging\` has the rest.
 ${MESSAGING_SNIPPET_END}
 `;
 
@@ -604,6 +612,7 @@ cast stash [session_id]        # out of the inbox; the agent KEEPS RUNNING. No I
 cast stash --hide [session_id] # stash and stay hidden through trigger wakes and session messages
 cast restore [session_id]      # back into the inbox (stashed or killed)
 cast kill <session_id>         # tear down, mark completed, cancel its triggers; transcript stays, restartable.
+cast kill <session_id> --final # the same, and no session can wake it again: only a person reopens it
 \`\`\`
 
 A plain stash returns to the inbox when a trigger fires into it or another session writes to it. \`--hide\` resurfaces it only for asks: a \`--status blocked\`, a run completing \`--needs-attention\`, or a stall (permission prompt, open question, dead process). Use it for a loop the human has reviewed and wants quiet.
@@ -983,6 +992,32 @@ export const CHAT_SECTION: SectionSpec = {
   endMarker: CHAT_SNIPPET_END,
 };
 
+export const TEXTING_SNIPPET_END = "<!-- /codecast-texting -->";
+export const TEXTING_SNIPPET = `
+## Texting
+
+\`cast text me "<text>"\` texts news to your person's phone, and a reply comes back into this session. Send one when they asked for it, or when they are away and would want to know something before they next look here. A question for them goes on a decision card, however urgent: codecast texts them the card, and what a \`blocked\` session needs, so each thing reaches their phone once. \`cast guide texting\` covers teammates and limits.
+${TEXTING_SNIPPET_END}
+`;
+
+/** What \`cast guide texting\` prints after the body: the detail an install leaves out of CLAUDE.md. */
+export const TEXTING_REFERENCE = `
+\`\`\`bash
+cast text me "<text>"          # your own person
+cast text @handle "<text>"     # a teammate who paired a phone; cast teams members lists handles
+cast text me - <<'EOF'         # a longer text from stdin
+\`\`\`
+
+Write it to be understood on a lock screen by someone who has not seen this session: what happened, and what you need from them if anything. At most 1,200 characters; put detail in the session. Never text a credential.
+
+One person gets at most 20 agent texts an hour, 6 of them from one teammate's agents. A text is refused, with the reason, when the person has not paired a phone, texted STOP, or (a teammate) turned off texts from teammates' agents; use \`cast chat dm @handle\` then. Your person chooses which alerts codecast texts them by itself in Settings > Text messages.
+`;
+
+export const TEXTING_SECTION: SectionSpec = {
+  headings: ["## Texting"],
+  endMarker: TEXTING_SNIPPET_END,
+};
+
 export const CALLS_SNIPPET_END = "<!-- /codecast-calls -->";
 export const CALLS_SNIPPET = `
 ## Calls
@@ -1315,6 +1350,24 @@ export const SNIPPET_CATALOG: SnippetDescriptor[] = [
     enabledKey: "chat_enabled",
     versionKey: "chat_version",
     section: { spec: CHAT_SECTION, body: CHAT_SNIPPET, reference: CHAT_REFERENCE },
+  },
+  {
+    slug: "texting",
+    aliases: ["text", "texts", "sms"],
+    name: "Texting",
+    category: "together",
+    desc: "Text your phone, and hear back in the same session (cast text)",
+    detail:
+      "Adds `cast text` so an agent can text you when you asked it to, or when something can't wait " +
+      "until you are back. Your reply goes to the session that texted. It needs a paired phone: each machine " +
+      "turns it on once you pair one in Settings > Text messages, and off when you unpair or text STOP. " +
+      "Switch it off on a machine and it stays off there. The alerts codecast texts by itself keep their own switches.",
+    writesTo: "CLAUDE.md — a ## Texting section with the command",
+    shipped: "2027-01-01",
+    enabledKey: "texting_enabled",
+    versionKey: "texting_version",
+    needs: "phone",
+    section: { spec: TEXTING_SECTION, body: TEXTING_SNIPPET, reference: TEXTING_REFERENCE },
   },
   {
     slug: "calls",
@@ -1715,52 +1768,6 @@ export function guideTopics(): SnippetDescriptor[] {
  * guidance eval loads this as the agent's global instructions, so it grades
  * the text an install would put on disk.
  */
-/**
- * The installed file's budget: every session on the machine reads every byte.
- * Raise it only with a held-out eval showing the words pay. 37k: the decision
- * card guidance, which took cards a cold reader could follow from 1 of 30 to
- * 20 of 30 (./evals check decide). 37.1k: the line telling agents to record
- * each decision with the files it governs, which the review step's
- * \`cast decisions --touching\` check reads (sd-3566, raised without an eval).
- * 37.8k: where a session's files go, the worktree sentence in Typechecking and
- * the scratch-file rule in Forks & Sessions. On Opus 5.5, asked to park a
- * patch or back up a repo before a risky rebase, 16 of 16 replies without the
- * rule made a new folder in ~/src or $HOME, and 0 of 16 with it.
- * 38.2k: three lines in Asking for a decision (say which product, show what is
- * approved, an edit starts from the card as it stands). On the edit that left a
- * launch-posts approval saying only that the date moved (decide 8f00d9f4), 0 of
- * 8 cards without them kept the posts reachable and 8 of 8 with them did; the
- * other 20 decide freezes went from mean 0.59 to 0.64 at 2 reps each.
- * 38.6k: whatever an agent needs from a person comes as a card in the
- * conversation, never a command to run (Asking for a decision, Vault). On the
- * moment a Pinterest setup run needed a new account's email and password, 0 of
- * 10 Opus 5.5 replies without it asked through a card and 7 of 10 with it did;
- * replies offering to generate the password themselves went from 3 to 10.
- * 39k: the inline Vault card guidance raised correct replies to a reader
- * asking for a saved login from 0 of 8 to 7 of 8 in the guidance replay.
- * Both versions passed 8 of 8 when the agent needed the login itself and
- * 8 of 8 when the key was missing (overall p = 0.0113).
- * 39.3k: `[pass]` as the whole reply to a wake that gives the person nothing
- * new (Messaging). Opus 5.5 over thirteen guidance freezes, six of them real
- * wakes, at least 8 reps a side. On seven quiet wakes a clean pass went from 0
- * of 57 to 55 of 57, no case under 7 of 8: message, trigger, worker report, a
- * release already told, a place in the queue, and two results a lead had
- * already taken. On six wakes that carry news both versions told it every time
- * (53 of 53, 50 of 50). One quiet case has its status update answered as the
- * real command does; where the dry run refused it, the agent reported the
- * refusal and passed 2 of 8. All reps are graded under the final labels. A
- * shorter sentence passed 1 of 4 on the trigger, so "a check that found all
- * well" and "no words around it" earn their place.
- * 39.5k: `[internal]…[/internal]` around what an agent says before the outcome
- * on a wake (Messaging). Opus 5.6 over eighteen guidance freezes, 8 reps a
- * side. On four wakes where the agent works before it reports, runs with no
- * working note in plain sight went from 7 of 29 to 31 of 32. On the fourteen
- * others, results, questions, warnings and answers to a person stayed in the
- * open every time in both versions (112 of 112, 111 of 111).
- */
-export const GUIDANCE_MAX_CHARS = 39_500;
-/** Each section body's budget, so detail stays in the reference `cast guide` serves. */
-export const GUIDANCE_SECTION_MAX_CHARS = 4_000;
 
 export function renderGuidanceFile(mode: GuidanceMode, version: string): string {
   const parts: string[] = [];

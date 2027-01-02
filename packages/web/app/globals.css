@@ -7554,6 +7554,7 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
    words give it the line; while the session works, the live words lead and it
    keeps only a pin and how much it asks. Folded, it is that small at rest too. */
 [data-cc-composer-meta] > [data-cc-state-line] { margin-right: auto; }
+[data-cc-composer-meta] > [data-cc-status-action] ~ [data-cc-state-line] { margin-right: 0; }
 [data-cc-composer-meta]:not([data-cc-status-live]) > [data-cc-state-line]:not([data-cc-state-folded]) ~ p,
 [data-cc-status-live] [data-cc-state-fold],
 :is([data-cc-status-live], [data-cc-state-folded]) [data-cc-state-rest] { display: none; }
@@ -8116,6 +8117,7 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
 }
 /* The live words end where they end, so the pin stands beside them. */
 .modern-style [data-cc-composer-stack="dock"] > [data-cc-status-live] > p,
+.modern-style [data-cc-composer-stack="dock"] > [data-cc-composer-meta] > [data-cc-status-action] ~ p,
 .modern-style [data-cc-composer-stack="dock"] > [data-cc-composer-meta] > [data-cc-state-folded] ~ p { flex: 0 1 auto; }
 .modern-style [data-cc-composer-stack="dock"] [data-cc-composer-controls] { flex: none; }
 /* A model's name and a mode's words are not code: the interface face. */

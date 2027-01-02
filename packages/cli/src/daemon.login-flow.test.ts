@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { buildLoginFlowCommand, buildMintFlowCommand, loginPaneSucceeded, summarizeLoginPaneTail } from "./agentLoginPane.js";
+import { storeSignInRefusal } from "./ccStoreProbe.js";
 import { storeBeatAction } from "./daemon.js";
 
 const daemonSource = readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
+const signInPageSource = readFileSync(new URL("./signInPage.ts", import.meta.url), "utf8");
 
 // The login-flow watcher reports the dying pane's last meaningful line as the
 // rejection reason — the CLI's own words are the most honest "why" available.
@@ -93,25 +95,37 @@ describe("per-profile credential stores", () => {
     expect(storeBeatAction("unknown", false)).toBe("wait");
   });
 
-  test("a profile sign-in asks the binary afresh, then re-checks for a flow started meanwhile", () => {
-    const body = /async function startLoginFlow[\s\S]*?const gen = \+\+loginFlowGeneration;/.exec(daemonSource)?.[0] ?? "";
-    const probe = body.indexOf("checkSecureStorageSupport({ fresh: true");
-    const recheck = body.lastIndexOf('if (loginFlowActive && !force) return "login_flow_already_running";');
-    expect(probe).toBeGreaterThan(-1);
-    expect(recheck).toBeGreaterThan(probe);
-    // A probe with no answer against a remembered negative asks for a retry
-    // rather than risk a sign-in that would land on the machine's own login.
-    expect(body).toMatch(/verdict === "unknown" && secureStorageSupport\?\.supported === false\) \{\s*throw/);
-    // Nothing awaits between that last check and the flag being taken.
-    expect(body.slice(recheck)).not.toContain("await");
+  test("a store sign-in asks the binary afresh, and an added account needs its yes", () => {
+    const body = /async function startLoginFlow[\s\S]*?const gen = loginFlow\.begin\(/.exec(daemonSource)?.[0] ?? "";
+    expect(body).toContain("checkSecureStorageSupport({ fresh: true");
+    // Checks and launch are one turn of the queue, so no second click starts between them.
+    expect(body).toContain("return loginFlow.run(async () => {");
+    expect(body).toContain("storeSignInRefusal(verdict, add || secureStorageSupport?.supported === false)");
+    // An add never turns into a sign-in to the machine's own login.
+    expect(body).not.toContain("readActiveCredential");
+  });
+
+  test("no answer refuses only a sign-in that needs the proof; a proved negative refuses them all", () => {
+    expect(storeSignInRefusal("unknown", true)).toContain("try again in a minute");
+    expect(storeSignInRefusal("unknown", false)).toBeNull();
+    expect(storeSignInRefusal("supported", true)).toBeNull();
+    for (const needsProof of [true, false]) expect(storeSignInRefusal("unsupported", needsProof)).toContain("ignores per-account");
+  });
+
+  test("every report of a sign-in names its attempt", () => {
+    for (const call of daemonSource.match(/reportLoginOutcome\(\{[^\n]*/g) ?? []) expect(call).toContain("started_at");
+    expect(daemonSource.match(/reportLoginFlowUrl\([^)]*started_at/g) ?? []).toHaveLength(2);
   });
 
   test("never opens a browser unattended", () => {
-    // The one default-browser opener belongs to the mint watcher, which only
-    // a command starts; no agent-browser detour approves anything by itself.
+    // The one default-browser opener is handleSignInUrl's own, and only the
+    // login and mint watchers call that, which only a command starts; no
+    // agent-browser detour approves anything by itself.
     expect(daemonSource).not.toContain("approveMintInBrowser");
-    const openers = daemonSource.match(/openInDefaultBrowser\(/g) ?? [];
-    expect(openers).toHaveLength(2); // the definition and the mint watcher's call
+    expect(daemonSource).not.toContain("openInDefaultBrowser");
+    expect(daemonSource.match(/handleSignInUrl\(/g) ?? []).toHaveLength(2);
+    expect(signInPageSource.match(/openInDefaultBrowser\(/g) ?? []).toHaveLength(2); // the definition and handleSignInUrl's call
+    expect(signInPageSource).not.toMatch(/export[^\n]*openInDefaultBrowser/);
     // Each flow is started from its command handler and nowhere else.
     expect(daemonSource.match(/startLoginFlow\(/g) ?? []).toHaveLength(2);
     expect(daemonSource).toMatch(/case "start_login"[\s\S]{0,1500}startLoginFlow\(/);

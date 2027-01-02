@@ -14,7 +14,7 @@ test("records and pull requests are one list, grouped by who acts next, then shi
   answers["workflow_runs:shippingRuns"] = { runs: [run(1, { change_id: moving._id, change_short_id: "chg-1" })], shippers: [] };
   answers["pull_requests:getPRsForTimeline"] = [pull(7, { checks_state: "failure" }), pull(8, { merged_at: NOW - 60 * DAY, state: "closed", closed_at: NOW - 60 * DAY, updated_at: NOW - 60 * DAY })];
   await open();
-  expect(inGroup("moving")).toEqual(["chg-1"]);
+  expect(inGroup("check")).toEqual(["chg-1"]);
   // Failing checks on a pull request no record holds.
   expect(inGroup("you")).toEqual(["acme/app pr:7"]);
   expect(inGroup("shipped")).toEqual(["chg-2"]);
@@ -29,8 +29,8 @@ test("records and pull requests are one list, grouped by who acts next, then shi
   expect($('[data-change-row="acme/app pr:7"] a.chl-title')!.getAttribute("href")).toBe("/pr/acme/app/7");
   await press($('[data-change-fold="closed"]')!);
   expect(inGroup("closed")).toEqual(["chg-3"]);
-  await press($('[data-change-fold="moving"]')!);
-  expect(inGroup("moving")).toEqual([]);
+  await press($('[data-change-fold="check"]')!);
+  expect(inGroup("check")).toEqual([]);
 });
 
 test("Mine, a repository and a task narrow it; the address names them, and the page opens on them next time", async () => {

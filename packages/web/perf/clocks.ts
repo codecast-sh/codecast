@@ -18,3 +18,20 @@ export function freezeCoarseClocks(w: any): void {
   globalThis.setInterval = frozen;
   w.setInterval = frozen;
 }
+
+/** Holds every timer of exactly `ms` (a feeder's rest between two reads), so a slow run never crosses one. The returned
+ *  call runs those due, as the clock would. */
+export function holdTimeouts(w: any, ms: number): () => void {
+  const set = globalThis.setTimeout, clear = globalThis.clearTimeout;
+  const held = new Map<unknown, () => void>();
+  const hold = ((fn: (...args: any[]) => void, after?: number, ...rest: any[]) => {
+    if (after !== ms) return set(fn, after, ...rest);
+    const id = {};
+    held.set(id, () => fn(...rest));
+    return id;
+  }) as unknown as typeof setTimeout;
+  const drop = ((id: any) => { if (!held.delete(id)) clear(id); }) as typeof clearTimeout;
+  globalThis.setTimeout = w.setTimeout = hold;
+  globalThis.clearTimeout = w.clearTimeout = drop;
+  return () => { const due = [...held.values()]; held.clear(); for (const fn of due) fn(); };
+}

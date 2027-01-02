@@ -60,24 +60,33 @@ export async function resumeRunMachine(ctx: Ctx, run: any, stopped: boolean, req
   return machine;
 }
 
+/** How many closed commands are searched for the order of a run from before it kept its own. A count and no time limit: with
+ *  every machine offline an order is closed hours late, and little else is closed meanwhile. */
+const SEARCHED_COMMANDS = 5_000;
+
 /**
- * A run's run_workflow commands executed since `since`, newest first. The command rows are kept (users.ts); a run's
- * command is queued with it, so it executes after the run was created (or after the resume that made a new attempt).
- * failStrandedPendingRuns and machineSentTo read them through this one scan.
+ * A run's run_workflow commands executed since `since`, newest first: its newest order, which the run keeps. One from
+ * before it did is searched for among every machine's: the first 500 were a few minutes' worth,
+ * so an order that expired was never found and its run stood for hours (chg-258, 2027-01-02).
+ * failStrandedPendingRuns, leaveUntaken and machineSentTo read them through this.
  */
-export async function runWorkflowCommandsSince(ctx: Ctx, userId: unknown, runId: unknown, since: number): Promise<any[]> {
+export async function runWorkflowCommandsSince(ctx: Ctx, run: any, since: number): Promise<any[]> {
+  if (run.start_order) {
+    const order = await ctx.db.get(run.start_order);
+    return order?.executed_at >= since ? [order] : [];
+  }
   const commands = await ctx.db.query("daemon_commands")
-    .withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).gte("executed_at", since))
-    .take(500);
+    .withIndex("by_user_pending", (q: any) => q.eq("user_id", run.user_id).gte("executed_at", since))
+    .take(SEARCHED_COMMANDS);
   return commands.filter((c: any) => {
     if (c.command !== "run_workflow" || !c.args) return false;
-    try { return String(JSON.parse(c.args).workflow_run_id) === String(runId); } catch { return false; }
+    try { return String(JSON.parse(c.args).workflow_run_id) === String(run._id); } catch { return false; }
   }).sort((a: any, b: any) => b.created_at - a.created_at);
 }
 
 // The machine that took the run's latest run_workflow command (or that it was addressed to).
 async function machineSentTo(ctx: Ctx, run: any): Promise<string | undefined> {
-  for (const c of await runWorkflowCommandsSince(ctx, run.user_id, run._id, run.created_at)) {
+  for (const c of await runWorkflowCommandsSince(ctx, run, run.created_at)) {
     const device = c.claimed_device ?? c.target_device_id;
     if (device) return device;
   }
@@ -106,13 +115,14 @@ export async function queueRunOnDaemon(
   // The sticky checkout owner can be reserved even when other machines are open.
   // Check the resolved destination for new work; an existing run may continue there.
   if (!opts.existingRun) await refuseNewWorkOn(ctx, userId, device);
-  await ctx.db.insert("daemon_commands", {
+  const start_order = await ctx.db.insert("daemon_commands", {
     user_id: userId,
     command: "run_workflow",
     args: JSON.stringify({ workflow_run_id: runId, ...(opts.slug ? { workflow_slug: opts.slug } : {}) }),
     ...(device ? { target_device_id: device } : {}),
     created_at: opts.now ?? Date.now(),
   });
+  if (run) await ctx.db.patch(runId, { start_order });
 }
 
 /** The machine that holds a run's checkout, asked before the run is made too: what it knows of changes decides whether it may have one. */

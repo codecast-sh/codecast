@@ -110,6 +110,11 @@ export function smsLink(line: string, body: string, platform: "ios" | "android" 
   return `sms:${line}${separator}body=${encodeURIComponent(body)}`;
 }
 
+/** Texting waits on the phone: none paired, or it texted STOP. Unknown until the phone's state has loaded, so nothing waits then. */
+export function textingWaits(phone: MyPhone | null | undefined): boolean {
+  return !!phone && (!phone.verified || phone.opted_out);
+}
+
 export function phoneDeliveryLabel(phone: MyPhone | null | undefined): string {
   if (!phone) return "…";
   if (!phone.line) return "Unavailable";

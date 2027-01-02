@@ -14,7 +14,7 @@ type DbCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args:
 /** A row queued for a conversation no device owns yet (schema pending_messages.target_device_id). */
 export const UNOWNED_TARGET_DEVICE = "none";
 
-/** A person pressed Done on it and nobody has reopened it since. Restore clears
+/** It was ended for good (endsForGood) and nobody has reopened it since. Restore clears
  *  the kill stamp, and an unrelated later kill has its own. */
 export function endedByDone(row: { inbox_done_at?: number; inbox_killed_at?: number }): boolean {
   return row.inbox_done_at != null && row.inbox_done_at === row.inbox_killed_at;
@@ -24,6 +24,22 @@ export function sameOptionalIds(left: unknown[] | undefined, right: unknown[] | 
   if (left === undefined || right === undefined) return left === right;
   return left.length === right.length
     && left.every((value, index) => String(value) === String(right[index]));
+}
+
+/** The stops that end a session for good: a person's Done in the app, and `cast kill --final`.
+ *  A worker taken down with its lead carries the lead's cause behind `cascade<-`. */
+export const FINAL_KILL = "cli:kill-final";
+const FINAL_CAUSES: ReadonlySet<string> = new Set(["web:killSession", "web:killSessions", FINAL_KILL]);
+export function endsForGood(cause: string | undefined): boolean {
+  return !!cause && FINAL_CAUSES.has(cause.replace(/^cascade<-/, ""));
+}
+
+/** Refuse a command that would bring back a session ended for good. A person reopens it first
+ *  (the app's archive, or Run on a card that holds `cast restore`), and then any command works. */
+export function refuseReviveOfDone(conversation: { inbox_done_at?: number; inbox_killed_at?: number; short_id?: string; _id: unknown }): void {
+  if (!endedByDone(conversation)) return;
+  const id = conversation.short_id ?? String(conversation._id).slice(0, 7);
+  throw new Error(`${id} was ended for good, so nothing was done. Only a person can reopen it, from the archive in the app. If yours asked for it back, a card they press Run on does it too: cast decide --run "cast restore ${id}". To ask what it did: cast read ${id}.`);
 }
 
 export const DONE_SEND_REFUSAL = "This session is done. Its owner can reopen it from the archive.";
@@ -69,6 +85,8 @@ export type PendingMessageInsertFields = {
   quiet?: boolean;
   // The server's own "continue" (schema pending_messages.recovery).
   recovery?: boolean;
+  // The earlier role seat this was sent to (schema pending_messages.moved_from_conversation_id).
+  movedFromConversationId?: Id<"conversations">;
 };
 
 /**
@@ -158,6 +176,7 @@ async function insertPendingMessageRow(
     from_user_id: fields.fromUserId,
     owner_user_id: fields.ownerUserId,
     from_conversation_id: fields.fromConversationId,
+    ...(fields.movedFromConversationId ? { moved_from_conversation_id: fields.movedFromConversationId } : {}),
     content: fields.content,
     image_storage_id: fields.imageStorageId,
     image_storage_ids: fields.imageStorageIds,

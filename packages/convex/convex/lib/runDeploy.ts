@@ -29,7 +29,8 @@ import { runWorkflowOf } from "./runGraph";
 import { carriedIds, holdsCarried } from "./carriedWork";
 import { NOTE_MAX, onDeployStatus, recordDeployMarker } from "../deploys";
 import { findDeployTeam } from "../changesDeploy";
-import { commitBySha } from "../deployTargetsState";
+import { canAccessCommit } from "./access";
+import { commitRowsForPerson, shaIs } from "./commitRows";
 
 type Ctx = { db: any };
 type Run = Pick<Doc<"workflow_runs">, "status" | "current_node_id" | "node_statuses" | "fail_reason" | "merge">;
@@ -208,7 +209,7 @@ export async function recordRunDeploy(ctx: Ctx, run: Doc<"workflow_runs">, opts:
     if (opts.dry) return { updated: want.status, deploy: had.short_id };
     const at = run.updated_at ?? Date.now();
     const moved = had.status !== want.status || (had.sha ?? null) !== want.sha;
-    const subject = moved && had.repository && want.sha ? await subjectOf(ctx, had.repository, want.sha, task ?? change, wf) : null;
+    const subject = moved && had.repository && want.sha ? await subjectOf(ctx, run.user_id, had.repository, want.sha, task ?? change, wf) : null;
     // The run's change joins what the deploy already carries; nothing it carried is dropped.
     const carries = runCarry && !holdsCarried(had.carries, runCarry) ? [...had.carries, runCarry] : had.carries;
     await ctx.db.patch(had._id, {
@@ -233,7 +234,7 @@ export async function recordRunDeploy(ctx: Ctx, run: Doc<"workflow_runs">, opts:
   if (opts.dry) return { recorded: end.status, deploy: null };
 
   const user: Doc<"users"> | null = await ctx.db.get(run.user_id);
-  const subject = sha ? await subjectOf(ctx, repository, sha, task ?? change, wf) : null;
+  const subject = sha ? await subjectOf(ctx, run.user_id, repository, sha, task ?? change, wf) : null;
   const deploy = await recordDeployMarker(ctx, {
     workspace: run.workspace,
     target: RUN_DEPLOY_TARGET,
@@ -259,9 +260,10 @@ function withLine(note: string | undefined, whole: string): string {
   return (note ? `${note}\n${line}` : line).slice(-NOTE_MAX);
 }
 
-/** The commit's own subject when main's commits know it, else the task's or the change's title, else the flow's. */
-async function subjectOf(ctx: Ctx, repository: string, sha: string, work: { title?: string } | null, wf: Doc<"workflows"> | null): Promise<string> {
-  const commit = await commitBySha(ctx, repository, sha);
+/** The commit's own subject when the run's owner may read a row of it, else the task's or the change's title, else the flow's. */
+async function subjectOf(ctx: Ctx, owner: Id<"users">, repository: string, sha: string, work: { title?: string } | null, wf: Doc<"workflows"> | null): Promise<string> {
+  let commit: Doc<"commits"> | undefined;
+  for (const c of await commitRowsForPerson(ctx, owner, shaIs(sha.toLowerCase()))) if (!commit && c.repository === repository && (await canAccessCommit(ctx, owner, c))) commit = c;
   return commit?.message.split("\n")[0]?.trim() || work?.title || `${wf?.label ?? wf?.name ?? "flow"} run`;
 }
 

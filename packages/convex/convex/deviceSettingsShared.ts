@@ -60,6 +60,9 @@ export const deviceSettingsValidator = v.object({
   // This daemon reads the no-memory flag at every launch of a session (cli noMemoryLaunch.ts). A machine that does not
   // send it cannot start a session without memory, whatever its version number is.
   no_memory_launch: v.optional(v.boolean()),
+  // This daemon can sign in to a further account beside its own (accountSwitch.requestLoginFlow `add`). An older one
+  // would read the request as a sign-in that replaces the machine's login.
+  adds_accounts: v.optional(v.boolean()),
   // Change runs this machine has in their check round at once (its `change_checks.per_machine`, or its default from
   // memory; cli machineCaps.ts). The machine holds its own line; the server reads only 0, which takes no such run.
   change_checks_per_machine: v.optional(v.number()),

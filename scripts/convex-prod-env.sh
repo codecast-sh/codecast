@@ -9,6 +9,9 @@
 # `restore_convex_env` puts them back; the caller owns the EXIT trap that calls
 # it. The admin key comes from the vault when the shell does not carry it:
 # prefix the CLI call with ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"}.
+# Run by itself it starts packages/evals/org-comms/export.ts, and nothing else,
+# with the key in its environment, once convex-prod-key-rule.sh lets the call go on:
+#   bash scripts/convex-prod-env.sh <since> <out> <table> [--where f=v] [--fields a,b]
 CONVEX_ENV_HELD=()
 CONVEX_ENV_SUFFIX=""
 hold_convex_env() {
@@ -28,4 +31,13 @@ restore_convex_env() {
 export CONVEX_SELF_HOSTED_URL="${CONVEX_SELF_HOSTED_URL:-https://convex.codecast.sh}"
 CONVEX_WITH_KEY=()
 [ -z "${CONVEX_SELF_HOSTED_ADMIN_KEY:-}" ] && CONVEX_WITH_KEY=(cast vault run convex-admin-key --)
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    SINCE="${1:-}" OUT="${2:-}"
+    shift 2 || exit 2
+    HERE="$(cd "$(dirname "$0")" && pwd)" || exit 2
+    bash "$HERE/convex-prod-key-rule.sh" export.ts "$@" || exit 2
+    # A vault entry that fills another variable stops here, before the command.
+    exec ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} bash -c '[ -n "${CONVEX_SELF_HOSTED_ADMIN_KEY:-}" ] || { echo "convex-prod-env.sh: the vault gave no CONVEX_SELF_HOSTED_ADMIN_KEY, so nothing was run" >&2; exit 1; }; exec "$@"' convex-prod-env.sh \
+        bun --env-file=/dev/null "$HERE/../packages/evals/org-comms/export.ts" "$@" "--since=$SINCE" "--out=$OUT"
+fi
 true

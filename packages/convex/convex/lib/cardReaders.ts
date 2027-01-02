@@ -12,6 +12,7 @@ import { nextUntil, untilReworded, type UntilInput } from "@codecast/shared/cont
 import { v } from "convex/values";
 import { READER_ANGLES } from "@codecast/shared/contracts/cardReaderBrief";
 import { cardNeedsReaders } from "@codecast/shared/contracts/decisionChecking";
+import { isDesignCard, type DesignOption } from "@codecast/shared/contracts/designCard";
 import type { Doc, Id } from "../_generated/dataModel";
 
 type DecisionRow = Doc<"session_decisions">;
@@ -86,13 +87,13 @@ export const REFUSE_PAGELESS_CARDS = false;
 
 /** Why a session's blocking card is refused for having no page, or null. The server's own cards (askCore callers)
  *  never pass here; the exempt asks are a --run permission (the sign-in handoff included), a one-line or form value,
- *  an advisory card, and a run's own failure gate. */
+ *  an advisory card, a design card (its pictures are the page), and a run's own failure gate. */
 export function pagelessCardRefusal(
-  a: { report_slug?: string; blocking?: boolean; run?: string; kind?: string; workflow_run_id?: unknown },
+  a: { report_slug?: string; blocking?: boolean; run?: string; kind?: string; workflow_run_id?: unknown; options?: readonly DesignOption[] },
   enabled: boolean = REFUSE_PAGELESS_CARDS,
 ): string | null {
-  if (!enabled || a.report_slug || a.blocking === false || a.run !== undefined || (a.kind ?? "single") === "form" || a.workflow_run_id) return null;
-  return "A card that waits on a person carries a page they can decide from. Read `cast decide brief`, build the page with `cast decide kit`, and post again with --report <page.html>. Nothing was posted.";
+  if (!enabled || a.report_slug || isDesignCard(a) || a.blocking === false || a.run !== undefined || (a.kind ?? "single") === "form" || a.workflow_run_id) return null;
+  return "A card that waits on a person carries a page they can decide from. Read `cast decide brief`, build the page with `cast decide kit`, and post again with --report <page.html>; a choice between designs carries its pictures instead (--design). Nothing was posted.";
 }
 
 /** Who hears a card asked now, held until it passes when it has readers: the role on its ladder that hears first

@@ -22,7 +22,7 @@ const row: MachineCandidate & DaemonDeviceRow = { device_id: 'fixture', label: '
 useInboxStore.setState({ currentUser: { _id: 'health-viewer' } as any, machineRoster: [row], liveLoading: {}, syncLogLag: {} });
 sessionStorage.setItem('cast_term_endpoint', JSON.stringify({ port: 45123, token: 'fixture', deviceId: 'fixture', tmux: true }));
 const realFetch = globalThis.fetch;
-globalThis.fetch = (async () => Response.json({ tmux: true, sessions: [] })) as typeof fetch;
+globalThis.fetch = (async () => Response.json({ service: 'codecast' })) as typeof fetch;
 const root = createRoot(document.getElementById('root')!);
 const label = () => document.querySelector('button')?.getAttribute('aria-label');
 const realNow = Date.now;

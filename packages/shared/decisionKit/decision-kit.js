@@ -713,7 +713,11 @@
     if (board.hasAttribute("data-dk")) return;
     [].forEach.call(board.querySelectorAll(":scope > dk-finding"), function (f, i) {
       var row = el(f.getAttribute("href") ? "a" : "div", "dk-finding-row");
-      if (f.getAttribute("href")) row.href = f.getAttribute("href");
+      if (f.getAttribute("href")) {
+        row.href = f.getAttribute("href");
+        // A section of this page opens here; another page opens beside it, as every other link does.
+        if (!/^#/.test(row.getAttribute("href"))) { row.target = "_blank"; row.rel = "noreferrer"; }
+      }
       row.appendChild(el("span", "dk-finding-n", String(i + 1)));
       var what = el("span", "dk-finding-what");
       while (f.firstChild) what.appendChild(f.firstChild);

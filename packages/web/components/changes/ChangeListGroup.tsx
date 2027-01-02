@@ -8,15 +8,16 @@ import type { useOlderChanges } from "../../hooks/useOlderChanges";
 import { useT } from "../../hooks/useI18n";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { saidCount } from "../../lib/changes/listGroups";
+import { inTarget, type TargetTile } from "../../lib/changes/targetStrip";
 import { ChangeListRow } from "./ChangeListRow";
 
 export type ListGroup = ChangeList["groups"][number];
-type Drawn = { group: ListGroup; list: ChangeList; repository: boolean; now: number };
+type Drawn = { group: ListGroup; list: ChangeList; repository: boolean; now: number; /** The target picked on the page: what does not go there steps back. */ picked: TargetTile | null };
 
 /** Rows a group opens with, and adds on each press. */
 const SLICE = 25;
 
-function Group({ group, list, repository, now, open, onFold, count, limit, foot }: Drawn & { open: boolean; onFold: () => void; count: string | null; limit: number; foot: React.ReactNode }) {
+function Group({ group, list, repository, now, picked, open, onFold, count, limit, foot }: Drawn & { open: boolean; onFold: () => void; count: string | null; limit: number; foot: React.ReactNode }) {
   const t = useT();
   const id = useId();
   const label = t(group.label);
@@ -31,7 +32,7 @@ function Group({ group, list, repository, now, open, onFold, count, limit, foot 
         <>
           <ul className="chl-rows" aria-label={label}>
             {group.changes.slice(0, limit).map((c) => (
-              <ChangeListRow key={c.key} change={c} task={list.people.taskOf(c)} face={list.personal ? null : list.people.faceOf(c)} repository={repository} reading={list.reading.has(c.key)} now={now} />
+              <ChangeListRow key={c.key} change={c} task={list.people.taskOf(c)} face={list.personal ? null : list.people.faceOf(c)} repository={repository} reading={list.reading.has(c.key)} away={!inTarget(c, picked)} now={now} />
             ))}
           </ul>
           {foot}
@@ -54,7 +55,7 @@ export function More({ hidden, onPress, busy = false, failed = false }: { hidden
 
 /** A group of changes still on their way: everything there is of it is held. */
 export function OpenGroup({ group, ...rest }: Drawn) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(!group.folded);
   const [limit, setLimit] = useState(SLICE);
   const hidden = group.changes.length - limit;
   if (!group.changes.length) return null;

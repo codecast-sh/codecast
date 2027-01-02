@@ -9,7 +9,7 @@
 // be returned here. Keeping that invariant at the source means no client has to
 // re-filter by role (a guard that has been silently dropped by refactors twice).
 
-import { AGENT_SWITCH_NOTICE_PREFIX, MACHINE_SWITCH_NOTICE_PREFIX, MACHINE_MOVE_NOTICE_PREFIX, isAgentContextMessage, isBootstrapPrompt, isCompactionSummaryMessage, isPollResponsePayload, isTurnInterruptionNotice } from "@codecast/shared/contracts";
+import { AGENT_SWITCH_NOTICE_PREFIX, MACHINE_SWITCH_NOTICE_PREFIX, MACHINE_MOVE_NOTICE_PREFIX, isAgentContextMessage, isBootstrapPrompt, isCompactionSummaryMessage, isPollResponsePayload, isProgramSent, isTurnInterruptionNotice } from "@codecast/shared/contracts";
 
 export type FilterableMessage = {
   _id: string;
@@ -26,6 +26,7 @@ export type FilterableMessage = {
   images?: Array<{ media_type: string; storage_id?: string; data?: string; tool_use_id?: string }>;
   /** "program": something other than a person put this in the session's queue. */
   queued?: string;
+  client_id?: string;
 };
 
 export type FilteredUserMessage = {
@@ -151,7 +152,7 @@ export function toNavigatorRow(m: FilterableMessage, whole = false): FilteredUse
       images: m.images.filter(image => !image.tool_use_id && image.storage_id).map(image => ({ media_type: image.media_type, storage_id: image.storage_id! })),
     } : {}),
     timestamp: m.timestamp,
-    ...(m.queued === "program" ? { queued: m.queued } : {}),
+    ...(isProgramSent(m) ? { queued: "program" } : {}),
   };
 }
 

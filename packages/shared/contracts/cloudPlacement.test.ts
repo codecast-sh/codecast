@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { cloudHostRetired, cloudPlacementFor, deviceWakesOnUse, isBusyReservation, isCiReservation, isRecordsReservation, keptStoppedText, pathUnderRoot, platformCanOpenPath } from "./cloudPlacement";
+import { cloudHostRetired, cloudPlacementFor, deviceWakesOnUse, isBusyReservation, isCiReservation, isConditionReservation, isRecordsReservation, pathUnderRoot, platformCanOpenPath } from "./cloudPlacement";
 
 const host = { platform: "linux", local_project_roots: ["/home/ubuntu/work/codecast"] };
 const mac = { platform: "darwin", local_project_roots: ["/Users/me/src/app"] };
@@ -125,6 +125,11 @@ describe("isCiReservation", () => {
   });
 });
 
+test("a reservation that says only what state the machine is in is a condition; a job, its records or off is not", () => {
+  for (const reserved_for of ["short of memory, new runs elsewhere", "short of disk, new runs and checkouts elsewhere (Union Line 1)", "low disk: no new work until its disk is enlarged", "Low on memory", "out of disk", "load too high, new runs elsewhere until it is under 24", "its Claude account is used up"]) expect(isConditionReservation({ reserved_for })).toBe(true);
+  for (const reserved_for of [undefined, null, "", "records: short of disk", "off: out of disk", "ci: low disk", "low disk tests", "paid tests until Jan 2", "short of hands", "nora, named work only"]) expect(isConditionReservation({ reserved_for })).toBe(false);
+});
+
 test("a reservation that says only that the machine is overloaded is a busy one; a job, or another shortage, is not", () => {
   for (const reserved_for of ["load too high, new runs elsewhere until it is under 40", " Busy", "overloaded: tests", "its Claude account is used up, new runs elsewhere", "Codex usage is spent"]) expect(isBusyReservation({ reserved_for })).toBe(true);
   for (const reserved_for of [undefined, null, "", "load tests", "loader builds", "business", "short of memory, new runs elsewhere", "records: load", "records: its Claude account is used up", "needs-claude-login", "Claude account tests"]) expect(isBusyReservation({ reserved_for })).toBe(false);
@@ -137,15 +142,5 @@ describe("isRecordsReservation", () => {
   test("no reservation, another purpose, or records in the middle is not one", () => {
     for (const reserved_for of [undefined, null, "", "build line", "ci: records", "keep records"]) expect(isRecordsReservation({ reserved_for })).toBe(false);
     expect(isRecordsReservation(null)).toBe(false);
-  });
-});
-
-describe("keptStoppedText", () => {
-  test("names the machines a continue left out, and says nothing when it left out none", () => {
-    expect(keptStoppedText(3, ["Box A"])).toBe("3 left stopped: Box A is kept for its records");
-    expect(keptStoppedText(2, ["Box A", "Box B"])).toBe("2 left stopped: Box A, Box B are kept for their records");
-    // A server older than the rule sends neither.
-    expect(keptStoppedText(undefined, undefined)).toBe("");
-    expect(keptStoppedText(0, [])).toBe("");
   });
 });

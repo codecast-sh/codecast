@@ -227,7 +227,7 @@ describe("the line's deploy stage (DP2)", () => {
       "==> run dp-3: failed",
       "exited 1: ==> run dp-3: failed",
     ].join("\n");
-    const commit = (c: string, at: number, file: string) => ({ _id: `c_${c}`, sha: sha(c), repository: "acme/app", main_at: at, files: [{ filename: file }] });
+    const commit = (c: string, at: number, file: string) => ({ _id: `c_${c}`, sha: sha(c), repository: "acme/app", team_id: TEAM, main_at: at, files: [{ filename: file }] });
     const t = await seed({
       deploy_targets: [{ _id: "tgt", workspace: WS, team_id: TEAM, repository: "acme/app", name: "production", runs: "here", paths: ["api/**"], last_read: { sha: sha("1").slice(0, 9), at: NOW - 60_000 } }],
       commits: [commit("1", NOW - 3 * DAY, "api/a.ts"), commit("2", NOW - 2 * DAY, "api/b.ts"), commit("3", NOW - DAY, "web/c.ts"), commit("4", NOW - 3_600_000, "api/d.ts")],
@@ -252,8 +252,8 @@ describe("the line's deploy stage (DP2)", () => {
     const target = { _id: "tgt", workspace: WS, team_id: TEAM, repository: "acme/app", name: "desktop", runs: "here", paths: ["packages/electron/**"] };
     const live = { _id: "d1", short_id: "dp-1", workspace: WS, team_id: TEAM, target: "desktop", repository: "acme/app", status: "live", sha: sha("1"), version: "1.1.148", live_at: NOW - DAY, created_at: NOW - DAY, updated_at: NOW - DAY, carries: [], event_ids: [], source: "codecast", trigger: "schedule" };
     const commits = [
-      { _id: "c1", sha: sha("1"), repository: "acme/app", main_at: NOW - DAY, files: [{ filename: "packages/electron/main.ts" }] },
-      { _id: "c2", sha: sha("2"), repository: "acme/app", main_at: NOW - 3_600_000, message: "chore(electron): bump desktop to v1.1.148", files: [{ filename: "packages/electron/package.json" }] },
+      { _id: "c1", sha: sha("1"), repository: "acme/app", team_id: TEAM, main_at: NOW - DAY, files: [{ filename: "packages/electron/main.ts" }] },
+      { _id: "c2", sha: sha("2"), repository: "acme/app", team_id: TEAM, main_at: NOW - 3_600_000, message: "chore(electron): bump desktop to v1.1.148", files: [{ filename: "packages/electron/package.json" }] },
     ];
     const t = await seed({ deploy_targets: [target], commits, deploys: [live] });
     t.projects[0].line_profile.deploy.target = "desktop";

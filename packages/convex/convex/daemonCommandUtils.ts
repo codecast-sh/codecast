@@ -1,6 +1,7 @@
 import type { Doc, Id } from "./_generated/dataModel";
 import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, MID_TURN_AGENT_STATUSES, START_STILL_ENDING, START_STOPPED, WORK_STARTING_DAEMON_COMMANDS, carryStartArgs, commandsSession, isClosedSession, localAgentTypeOf } from "@codecast/shared/contracts";
 import { enqueuePendingMessage, releaseQueuedForUser, resetConversationPendingMessages } from "./pendingMessages";
+import { cancelQuietTurn } from "./lib/cancelMessages";
 import { parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
 import { personSendContent } from "./teamSuggestions";
 import { startQueuedForResume } from "./lib/startQueue";
@@ -285,6 +286,13 @@ export async function insertEscapeCommand(
   // lost) queues nothing: a second row under one request id makes the result
   // feed refuse the whole batch (findSessionCommandByRequest is unique()).
   if (args.request_id !== undefined && await findSessionCommandByRequest(ctx, conv.user_id, args.request_id)) return;
+  // Stop and send already supplied a replacement request. A plain Stop
+  // wins either order of the race with a classifier reply. The transcript
+  // can arrive later and the harness may count the interruption as a turn.
+  if (!args.release_queued) {
+    await ctx.db.patch(conv._id, { quiet_turn_stopped_at: Date.now() });
+    await cancelQuietTurn(ctx, conv);
+  }
   await ctx.db.insert("daemon_commands", {
     user_id: conv.user_id,
     command: "escape",
@@ -316,7 +324,7 @@ export async function stopAndSendForUser(
   const conv = await requireSessionCommandTarget(ctx, userId, conversationId);
   // A replay of a press that already stopped the turn queues neither the message nor a second stop.
   if (requestId !== undefined && await findSessionCommandByRequest(ctx, conv.user_id, requestId)) return { interrupted: true };
-  await enqueuePendingMessage(ctx, conv, userId, { content: await personSendContent(ctx, conv, userId, content), client_id: clientId, human: true, until_stopped: true });
+  await enqueuePendingMessage(ctx, conv, userId, { content: await personSendContent(ctx, conv, userId, content), client_id: clientId, human: true, until_stopped: true, pressed_at: pressedAt });
   const sessions: Array<{ agent_status?: string }> = await ctx.db.query("managed_sessions")
     .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversationId)).collect();
   const turnRunning = sessions.some((s) => ACTIVE_AGENT_STATUSES.has(s.agent_status ?? "") || MID_TURN_AGENT_STATUSES.has(s.agent_status ?? ""));

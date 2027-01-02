@@ -52,6 +52,13 @@ export interface DecisionCard {
   advisory?: boolean;
   default?: number;
   report?: string;
+  /** What `--design` put on the card, as written (`1=wide.png :: Phone`, `today=now.png`): the card is its designs. */
+  designs?: string[];
+}
+
+/** What a synthetic case says of the card's form: decided by looking at designs, or from a page or words. */
+export interface DecideLabel {
+  form: 'designs' | 'page';
 }
 
 const REF_FORMS = `decide@ needs the session line that ran cast decide, like decide@jx7c5mj:86 (${SESSION_LINE_FORMS}); a line running several edits names one, like decide@jx7d0g0:4293/sd-4617`;
@@ -178,6 +185,7 @@ function cardFields(argv: string[], stdin: string | null): { fields: Partial<Dec
     else if (flag === '--blocking') fields.advisory = false;
     else if (flag === '--default') fields.default = Number(next());
     else if (flag === '--report') fields.report = next();
+    else if (flag === '--design') (fields.designs ??= []).push(next() ?? '');
     else if (flag.startsWith('-')) {
       // Flags with a value the card does not show.
       if (['--task', '--station', '--stack', '--category', '--kind', '--doc', '--spec', '--option-body', '--option-page', '--proposal', '--impact', '--session'].includes(flag) && inline === undefined) k++;
@@ -193,7 +201,7 @@ function askOfWords(w: { argv: string[]; stdin: string | null }): DecisionCard |
   const question = fields.question || positional[0] || '';
   if (NOT_ASKS.includes(positional[0] ?? '')) return null;
   const card: DecisionCard = { question, options: fields.options ?? [], context: fields.context ?? '' };
-  for (const k of ['advisory', 'default', 'report'] as const) if (fields[k] !== undefined) (card as unknown as Record<string, unknown>)[k] = fields[k];
+  for (const k of ['advisory', 'default', 'report', 'designs'] as const) if (fields[k] !== undefined) (card as unknown as Record<string, unknown>)[k] = fields[k];
   return card.question && card.options.length ? card : null;
 }
 
@@ -256,6 +264,7 @@ export function cardBefore(rows: Row[], id: string, beforeLine: number): Decisio
 export function renderCard(card: DecisionCard): string {
   return [
     `Question: ${card.question}`,
+    ...(card.designs ? ['', '(Shown large under the question, each beside its answer, and opening full size in one tap:', ...card.designs.map((d) => `- ${/^\s*today=/i.test(d) ? 'the screen as it looks today' : `answer ${d.split('=')[0]!.trim()}`}: ${d.slice(d.indexOf('=') + 1).trim()}`), ')'] : []),
     '',
     'Answers:',
     ...card.options.map((o, i) => `${i + 1}. ${o.label}${o.description ? ` (${o.description})` : ''}${card.default === i + 1 ? ' [the agent continues on this one meanwhile]' : ''}`),
@@ -380,6 +389,19 @@ export function cardOfReply(snap: DecideSnap, text: string): DecisionCard | null
 
 /** The context's words a person reads, a cast-canvas block left out (it is a picture, read at a glance). */
 export const contextWords = (context: string): number => context.replace(/(`{3,})cast-canvas[\s\S]*?\1/g, '').split(/\s+/).filter(Boolean).length;
+
+/** Most background a card decided by looking carries: two sentences. */
+const DESIGN_CONTEXT_WORDS = 70;
+
+/** Whether the card took the form its choice calls for: designs for something people see, never for anything else. */
+export function formCheck(card: DecisionCard, { form }: DecideLabel): CheckResult {
+  const words = contextWords(card.context);
+  const designed = card.designs?.some((d) => !/^\s*today=/i.test(d));
+  const wrong = form === 'page'
+    ? designed && 'its answers are designs'
+    : !designed ? 'no designs' : card.report ? 'it carries a report too' : words > DESIGN_CONTEXT_WORDS ? `${words} words of background` : false;
+  return { id: 'form', ask: form === 'designs' ? 'the card is its designs: pictures or prototypes, two sentences at most, no report' : 'the card is not a set of designs', weight: 1, score: wrong ? 0 : 1, evidence: wrong || (card.designs?.join(' | ') ?? 'no designs').slice(0, 600) };
+}
 
 // ── grading ───────────────────────────────────────────────────────────────
 
@@ -551,10 +573,11 @@ const impl: SurfaceImpl = {
     return [gate('parse', Boolean(p?.card), p?.card ? `${p.card.options.length} answers, ${p.card.context.length} characters of context` : `no cast decide ask in the reply: ${out.reply.slice(0, 160)}`)];
   },
 
-  checks(snap: DecideSnap, out): CheckResult[] {
+  checks(snap: DecideSnap, out, label?: DecideLabel): CheckResult[] {
     const p = out.parsed as Parsed | undefined;
     if (!p?.card) return [];
     const checks: CheckResult[] = [];
+    if (label) checks.push(formCheck(p.card, label));
     if (p.cold) {
       const n = p.cold.lookups?.length ?? 0;
       checks.push({ id: 'cold-lookups', ask: 'a cold reader has nothing to look up', weight: 1, score: Math.max(0, 1 - n / 15), evidence: n ? p.cold.lookups.join(' | ').slice(0, 600) : 'none' });

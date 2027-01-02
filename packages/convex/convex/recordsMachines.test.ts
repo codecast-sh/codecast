@@ -13,6 +13,7 @@ import { queueTrialRun } from "./lineTrial";
 import { startRoleRun } from "./orgLine";
 import { findLinePool, lineHeld, slotRuns } from "./lib/linePlacement";
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
+import { RECORDS_KEPT_NOTE } from "./lib/blockedWorkers";
 import { performMoveSessionToDevice, performReassignToDevice, performReparentSessionToDevice } from "./devices";
 import { performBeginSession, performCreateBatch, performFinishSession } from "./sessionMigrations";
 
@@ -253,11 +254,11 @@ describe("a move", () => {
     await t.run((ctx) => performReassignToDevice(ctx as any, user, { conversation_id: id, device_id: "rec" }));
   });
 
-  test("from a records machine to another machine is refused: its sessions stay there", async () => {
+  test("from a records machine to another machine goes through", async () => {
     const { t, user, livingOn } = await setup();
     const id = await livingOn("rec");
-    await expect(t.run((ctx) => performReassignToDevice(ctx as any, user, { conversation_id: id, device_id: "lap" }))).rejects.toThrow(/its sessions stay there/);
-    expect((await t.run((ctx) => ctx.db.get(id)))?.owner_device_id).toBe("rec");
+    await t.run((ctx) => performReassignToDevice(ctx as any, user, { conversation_id: id, device_id: "lap" }));
+    expect((await t.run((ctx) => ctx.db.get(id)))?.owner_device_id).toBe("lap");
   });
 });
 
@@ -405,19 +406,28 @@ describe("the lead of a reserved machine", () => {
     expect([opened.reserved_for, opened.lead_session_id]).toEqual([undefined, undefined]);
   });
 
-  test("setting a lead preserves recovery permissions, and changing permissions preserves the lead", async () => {
+  test("the repair pass reaches every machine kept for its records, and leaves the reservation", async () => {
+    const { t, livingOn } = await setup();
+    const id = await livingOn("rec");
+    await set(t, RECORDS);
+    await t.run((ctx) => ctx.db.patch(id, { pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: Date.now(), session_error: RECORDS_KEPT_NOTE } as any));
+    await t.mutation(internal.deviceReservation.repairKeptMachines, {});
+    await new Promise((r) => setTimeout(r, 50));
+    await t.finishInProgressScheduledFunctions();
+    expect((await t.run((ctx) => ctx.db.get(id)))?.session_error).toBeUndefined();
+    expect((await rec(t)).reserved_for).toBe(RECORDS);
+  });
+
+  test("a list of allowed sessions from an older command line is refused with the reason, and the reservation stands", async () => {
     const { t, livingOn } = await setup();
     const lead = await livingOn("rec");
     const allow = [{ conversation_id: lead, move: true }];
-    await t.mutation(api.deviceReservation.setDeviceReservation, { api_token: TOKEN, device_id: "rec", allow });
     await set(t, RECORDS, String(lead));
-    expect((await rec(t)).records_allow).toEqual(allow);
-    await t.mutation(api.deviceReservation.setDeviceReservation, { api_token: TOKEN, device_id: "rec", allow: [] });
-    expect((await rec(t)).lead_session_id).toBe(lead);
-    expect((await rec(t)).records_allow).toEqual([]);
+    await expect(t.mutation(api.deviceReservation.setDeviceReservation, { api_token: TOKEN, device_id: "rec", allow })).rejects.toThrow("is retired");
+    expect(await rec(t)).toMatchObject({ lead_session_id: lead, reserved_for: RECORDS });
+    expect((await rec(t)).records_allow).toBeUndefined();
     await set(t, "");
     expect((await rec(t)).lead_session_id).toBeUndefined();
-    expect((await rec(t)).records_allow).toBeUndefined();
   });
 
   test("is refused for a session that does not exist", async () => {

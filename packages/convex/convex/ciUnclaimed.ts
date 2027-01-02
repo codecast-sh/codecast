@@ -8,11 +8,16 @@
 // waiting its turn. Replayed over the 33 hours to that outage, waiting 5 minutes alone alerts about 19 times, and with
 // this rule 7: each a pool with no host at work.
 //
+// A repository that lands through a queue of its own reports it (ciClog.reportQueue), and its runner leaves requests
+// outside that queue unserved on purpose. While the report is fresh only requests made since its oldest waiting change
+// was approved count, and none do when nothing waits. A runner gone silent is judged by every request again.
+//
 // The same roles hear, by the same once-and-once-more rule, when no look at main (ciPool.ts watchMain) has worked for
 // LOOK_ALERT_MS (ct-119290): with GitHub's own CI off, that look is all that catches a push whose webhook was lost.
 import { internalMutation } from "./functions";
 import type { Doc } from "./_generated/dataModel";
-import { leaseExpired, queuedLandings } from "./lib/ciWaiting";
+import { leaseExpired, queuedLandings, WAITING_READ } from "./lib/ciWaiting";
+import { REPORT_STALE_MS } from "./ciClog";
 import { CI_POOL_REPOSITORY, poolSettings, usageMonth, WATCH_COMMITS } from "./ciPool";
 import { liveRoleByHandle } from "./lib/orgAccess";
 import { tellRole } from "./pendingMessages";
@@ -51,6 +56,10 @@ async function tell(ctx: any, pool: Doc<"ci_pools">, content: string, id: string
 }
 
 async function alertText(ctx: any, pool: Doc<"ci_pools">, oldest: Doc<"ci_leases">, waiting: { count: number; more: boolean }, now: number): Promise<string> {
+  const first = `No CI host has picked up a ${pool.repository} landing: ${named(oldest)}, asked for ${minutes(now - oldest.queued_at)} ago. ${waiting.more ? "At least " : ""}${waiting.count} landing${waiting.count === 1 ? "" : "s"} waiting, no run in progress, so nothing lands.`;
+  const once = "This is said once; a note follows when a host claims again.";
+  // Only codecast's own pool has a controller here that starts hosts, and hours to spend.
+  if (pool.repository !== CI_POOL_REPOSITORY) return [first, `The last machine to register for it was ${pool.last_host}.`, once].join("\n");
   const month = usageMonth(now);
   const usage: Doc<"ci_pool_usage"> | null = await ctx.db.query("ci_pool_usage").withIndex("by_repository_month", (q: any) => q.eq("repository", pool.repository).eq("month", month)).first();
   const used = usage?.on_demand_seconds ?? 0;
@@ -60,10 +69,10 @@ async function alertText(ctx: any, pool: Doc<"ci_pools">, oldest: Doc<"ci_leases
     ? `The pool controller's last pass, ${saw}`
     : `The pool controller passes every minute and records each pass while work waits, but has recorded none ${last ? `for ${minutes(now - last.at)}` : "yet"}: it is off, or stops before it can record${saw ? `. Its last, ${saw}` : ""}`;
   return [
-    `No CI host has picked up a ${pool.repository} landing: ${named(oldest)}, asked for ${minutes(now - oldest.queued_at)} ago. ${waiting.more ? "At least " : ""}${waiting.count} landing${waiting.count === 1 ? "" : "s"} waiting, no run in progress, so nothing lands.`,
+    first,
     `${controller}.`,
     `On-demand hours in ${month}: ${hours(used / 3600)} used of ${poolSettings(process.env, used, month).onDemandHours} approved.`,
-    "This is said once; a note follows when a host claims again.",
+    once,
   ].join("\n");
 }
 
@@ -88,8 +97,11 @@ async function checkPool(ctx: any, pool: Doc<"ci_pools">, now: number): Promise<
   }
 
   if (running.some((r) => !leaseExpired(r, now)) || ended.some((r) => now - r.updated_at < HANDOFF_MS)) return null;
-  const queued = await queuedLandings(ctx, { workspace: pool.workspace, repository: pool.repository, lane: LANE });
-  const waiting = [...queued.rows, ...running].filter((r) => mine(r) && !!r.landing);
+  const queue = pool.queue && now - pool.queue.at < REPORT_STALE_MS ? pool.queue : null;
+  if (queue && !queue.waiting) return null;
+  const from = queue?.oldest_at;
+  const queued = await queuedLandings(ctx, { workspace: pool.workspace, repository: pool.repository, lane: LANE }, WAITING_READ, from);
+  const waiting = [...queued.rows, ...running].filter((r) => mine(r) && !!r.landing && waitingSince(r) >= (from ?? 0));
   const oldest = waiting.sort((a, b) => waitingSince(a) - waitingSince(b))[0];
   if (!oldest || now - waitingSince(oldest) < UNCLAIMED_ALERT_MS) return null;
   if (!(await tell(ctx, pool, await alertText(ctx, pool, oldest, { count: waiting.length, more: queued.more }, now), `ci-unclaimed:${oldest._id}:${now}`))) {
@@ -163,7 +175,7 @@ export const check = internalMutation({
   args: {},
   handler: async (ctx): Promise<Array<"raised" | "cleared" | null>> => {
     const now = Date.now();
-    const pools = await ctx.db.query("ci_pools").withIndex("by_repository", (q) => q.eq("repository", CI_POOL_REPOSITORY)).take(10);
+    const pools = await ctx.db.query("ci_pools").take(200);
     const out: Array<"raised" | "cleared" | null> = [];
     for (const pool of pools) out.push(pool.team_id ? await checkPool(ctx, pool, now) : null);
     return out;

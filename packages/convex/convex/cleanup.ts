@@ -20,6 +20,7 @@ import { killRetires, priorityOfOwnSession } from "./lib/prioritySessionRow";
 import { refuseSeatKill, recordStop, stoppedByValidator, type StoppedBy } from "./lib/seatKill";
 export { classifyHideTransition };
 import { rideLeadStash } from "./lib/stashRide";
+import { endsForGood } from "./pendingMessageWrites";
 
 // ---------------------------------------------------------------------------
 // Abandoned empty-conversation GC.
@@ -197,20 +198,22 @@ export async function enqueueKillSessionCommand(
   conv: { _id: any; user_id: any; session_id?: string },
   now: number = Date.now(),
   cause?: string,
-  // A close keeps the worktree: the session wakes into its own folder.
-  opts?: { keepWorkspace?: boolean },
+  // keepWorkspace: a close keeps the worktree, the session wakes into its own folder.
+  // newStop: the session stood until this stop, so a kill still pending is from before its last wake.
+  opts?: { keepWorkspace?: boolean; newStop?: boolean },
 ): Promise<boolean> {
-  const pending = await ctx.db
+  const pending = opts?.newStop ? [] : await ctx.db
     .query("daemon_commands")
     .withIndex("by_user_pending", (q: any) => q.eq("user_id", conv.user_id).eq("executed_at", undefined))
     .collect();
-  const alreadyQueued = hasRecentPendingDaemonCommand(pending, {
-    conversationId: conv._id.toString(),
-    command: "kill_session",
-    now,
-    dedupeWindowMs: 60 * 60 * 1000,
-  });
-  if (alreadyQueued) return false;
+  // A kill a machine has started on is no duplicate. It can stop the agent minutes before it reports back, and a
+  // wake in between starts another agent, which only a new kill stops.
+  for (const command of pending) {
+    if (!hasRecentPendingDaemonCommand([command], { conversationId: conv._id.toString(), command: "kill_session", now, dedupeWindowMs: 60 * 60 * 1000 })) continue;
+    const started = command.claimed_by || await ctx.db.query("daemon_command_claims")
+      .withIndex("by_command_device", (q: any) => q.eq("command_id", command._id)).first();
+    if (!started) return false;
+  }
   await ctx.db.insert("daemon_commands", {
     user_id: conv.user_id,
     command: "kill_session" as const,
@@ -367,7 +370,7 @@ export async function applyHideTransition(
     // holds either way, so callers report which it was instead of piling on a
     // duplicate command. A kill the daemon already executed leaves no pending
     // row, so the re-kill that matters — the resurrection case — always inserts.
-    teardownEnqueued = await enqueueKillSessionCommand(ctx, doc, Date.now(), opts?.cause ?? "hide", { keepWorkspace: opts?.close });
+    teardownEnqueued = await enqueueKillSessionCommand(ctx, doc, Date.now(), opts?.cause ?? "hide", { keepWorkspace: opts?.close, newStop: classified === "kill" });
     // A killed or closed session waiting in the work queue, or for the machine it left, never starts.
     await leaveStartQueue(ctx, doc);
     if (doc) await dropMoveWait(ctx, doc._id);
@@ -392,9 +395,8 @@ export async function applyHideTransition(
       if (!doc?.inbox_killed_at) killPatch.inbox_killed_at = Date.now();
       if (!doc?.persistent) {
         killPatch.status = "completed";
-        // App Done also covers the workers stopped by this gesture.
-        const cause = opts?.cause?.replace(/^cascade<-/, "");
-        if (cause === "web:killSession" || cause === "web:killSessions") {
+        // It also covers the workers stopped by this gesture.
+        if (endsForGood(opts?.cause)) {
           killPatch.inbox_done_at = doc.inbox_killed_at ?? killPatch.inbox_killed_at;
         }
       }

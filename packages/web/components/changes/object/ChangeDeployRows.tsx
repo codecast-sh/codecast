@@ -2,6 +2,7 @@
 // What the Deploy and Live stages of a change open to (docs/architecture/changes.md CH12): each target's deploy of it,
 // with the press beside one that waits for this reader, or the one fact that keeps it from them.
 import Link from "next/link";
+import { reachName } from "@codecast/shared/contracts/deployReach";
 import { useT } from "../../../hooks/useI18n";
 import type { ChangeDeploys } from "../../../hooks/useChangeDeploys";
 import type { SessionTarget } from "../../../hooks/useSessionTargets";
@@ -31,7 +32,7 @@ export function ChangeDeployRows({ change, deploys }: { change: CodeChangeView; 
           return (
             <li key={x.target} data-target={x.target} data-target-state={x.state}>
               <div className="cho-row">
-              <Link href={to(x.target, x.deploy?.short_id ?? null)} className="cho-target">{x.target}</Link>
+              <Link href={to(x.target, x.deploy?.short_id ?? null)} className="cho-target">{reachName(x)}</Link>
               <span className="cho-word" data-tone={now.tone}>{t(now.word)}</span>
               {x.deploy ? <Link href={to(x.target, x.deploy.short_id)} className="cho-id">{x.deploy.short_id}</Link> : null}
               <span className="cho-aside">
@@ -70,9 +71,9 @@ export function ChangeLiveRows({ change }: { change: CodeChangeView }) {
   if (!rows.length) return null;
   return (
     <ul className="cho-list" data-change-live>
-      {rows.map(({ target, back, at }) => (
+      {rows.map(({ target, name, back, at }) => (
         <li key={target} className="cho-row" data-target={target}>
-          <span className="cho-target">{target}</span>
+          <span className="cho-target">{name}</span>
           {back ? <span>{t("back on")}</span> : null}
           {at.sha ? change.repository ? <Link href={commitPageHref(change.repository, at.sha)}><code>{at.sha.slice(0, 7)}</code></Link> : <code>{at.sha.slice(0, 7)}</code> : null}
           <span className="cho-aside"><When at={at.at} /></span>

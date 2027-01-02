@@ -38,6 +38,7 @@ import { JUDGING_TIMEOUT_MS, noteCiWorkflow, noteMainCiRun, notePayload } from "
 import { liftEndedPauses } from "./deployRollback";
 import { checkSuiteCi, deploymentStatusEventOf, recordCommitCi, recordGithubDeployStatus, noteWorkflowRunDeploy, kickAutoDeploy, mainPlaceOf, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
 import { markCommitDirty } from "./lib/changesDirty";
+import { commitRowFor, githubContentPatch, outsideRoom, teamCommitRow } from "./lib/commitRows";
 import { claimDrain, releaseDrain, renewDrain } from "./lib/drainMarker";
 import { parseReleaseTag } from "@codecast/shared/changes";
 import {
@@ -1513,7 +1514,7 @@ export async function conversationForCommit(
   branch: string | undefined,
   scope: LinkScope,
 ): Promise<Id<"conversations"> | undefined> {
-  const recordedBy = await commitRecordedBy(ctx, sha);
+  const recordedBy = await commitRecordedBy(ctx, sha, scope);
   if (recordedBy) return recordedBy;
 
   if (!branch) return undefined;
@@ -1624,7 +1625,7 @@ async function recordPushPage(ctx: MutationCtx, event: Doc<"github_webhook_event
 
   const progress: Omit<Doc<"github_push_progress">, "_id" | "_creationTime" | "event_id" | "updated_at"> = partly
     ? { place: partly.place, commits: partly.commits, created: partly.created, stamped: partly.stamped, conversation_id: partly.conversation_id, landing: partly.landing }
-    : { place: toMain ? await mainPlaceOf(ctx, repository, payload.before, pushedAt) : pushedAt, commits: 0, created: 0, stamped: false, landing: noPushLanding() };
+    : { place: toMain ? await mainPlaceOf(ctx, `team:${teamId}`, repository, payload.before, pushedAt) : pushedAt, commits: 0, created: 0, stamped: false, landing: noPushLanding() };
   const place = progress.place;
   const room = pageRoom(ctx, event.late_tries);
   const from = progress.commits;
@@ -1632,6 +1633,7 @@ async function recordPushPage(ctx: MutationCtx, event: Doc<"github_webhook_event
   const pushed: string = payload.after ?? commits[commits.length - 1].id;
   // Who put these commits on the default branch: GitHub authenticates the pusher, never the author.
   const pushedBy = toMain ? pusher : undefined;
+  const outside = outsideRoom();
   while (progress.commits < commits.length && (await room())) {
     const commit = commits[progress.commits++];
     const sha: string = commit.id;
@@ -1655,37 +1657,40 @@ async function recordPushPage(ctx: MutationCtx, event: Doc<"github_webhook_event
     // seen on another ref `distinct: false`: it arrived on this branch by a
     // merge (usually main merged in), so the session sitting on the branch
     // did not write it. Only its own edit row may claim it.
-    const existing = await ctx.db
-      .query("commits")
-      .withIndex("by_sha", (q: any) => q.eq("sha", sha))
-      .first();
+    const existing = await commitRowFor(ctx, { sha, repository, teamId, outside });
     const fromTrailer = await conversationFromSessionTrailer(ctx, message, { teamId, current: existing?.conversation_id });
     const conversationId = fromTrailer ?? await conversationForCommit(ctx, sha, commit.distinct === false ? undefined : branch, { userId: pusherId, teamId });
     if (!progress.conversation_id) progress.conversation_id = conversationId;
 
+    const content = {
+      message,
+      author_name: commit.author?.name || commit.author?.username || "Unknown",
+      author_email: commit.author?.email || "",
+      timestamp: commit.timestamp ? new Date(commit.timestamp).getTime() : Date.now(),
+      files_changed: added + removed + modified,
+      insertions: added + modified,
+      deletions: removed,
+      files: files.length || filesKnown ? files : undefined,
+    };
     let commitId: Id<"commits">;
     if (existing) {
       commitId = existing._id;
       await ctx.db.patch(existing._id, {
-        team_id: existing.team_id ?? teamId,
+        ...githubContentPatch(existing, content),
+        repository,
+        team_id: teamId,
         branch: existing.branch ?? branch,
         author_login: existing.author_login ?? commit.author?.username,
         author_avatar_url: existing.author_avatar_url ?? pusherAvatar,
         conversation_id: fromTrailer ?? existing.conversation_id ?? conversationId,
         task_ids: existing.task_ids?.length ? existing.task_ids : links.task_ids,
-        files: existing.files?.length ? existing.files : files.length || filesKnown ? files : existing.files,
         ...(!existing.pushed_by && pushedBy ? { pushed_by: pushedBy } : {}),
       });
     } else {
       commitId = await ctx.db.insert("commits", {
         sha,
-        message,
-        author_name: commit.author?.name || commit.author?.username || "Unknown",
-        author_email: commit.author?.email || "",
-        timestamp: commit.timestamp ? new Date(commit.timestamp).getTime() : Date.now(),
-        files_changed: added + removed + modified,
-        insertions: added + modified,
-        deletions: removed,
+        ...content,
+        from_github: true,
         repository,
         team_id: teamId,
         branch,
@@ -1693,7 +1698,6 @@ async function recordPushPage(ctx: MutationCtx, event: Doc<"github_webhook_event
         author_avatar_url: pusherAvatar,
         conversation_id: conversationId,
         task_ids: links.task_ids.length ? links.task_ids : undefined,
-        files: files.length || filesKnown ? files : undefined,
         ...(pushedBy ? { pushed_by: pushedBy } : {}),
       });
       progress.created++;
@@ -1743,7 +1747,7 @@ async function recordPushPage(ctx: MutationCtx, event: Doc<"github_webhook_event
     await recordPushLanded(ctx, {
       repository, team_id: teamId, into: branch, before: payload.before, at: pushedAt,
       commits: commits.map((c) => ({ sha: c.id, message: c.message ?? "" })),
-      branchOf: async (sha) => (await ctx.db.query("commits").withIndex("by_sha", (q) => q.eq("sha", sha)).first())?.branch,
+      branchOf: async (sha) => (await teamCommitRow(ctx, { sha, repository, teamId }))?.branch,
     }, progress.landing, room);
   }
   if (!ordered || (toMain && progress.landing.reverted < commits.length)) {

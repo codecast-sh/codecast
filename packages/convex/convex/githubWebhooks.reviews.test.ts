@@ -345,6 +345,8 @@ describe("push", () => {
         { _id: "task_foreign", short_id: "ct-9", team_id: "team_other", workspace: "team:team_other", title: "Secret" },
       ],
       file_changes: [{ _id: "fc_1", conversation_id: CONV, commit_hash: "1111111", change_type: "commit", file_path: "a.ts", new_content: "", timestamp: 1, change_key: "k", message_id: "m", seq: 1 }],
+      // The session that recorded the commit is a team member's.
+      team_memberships: [{ _id: "tm_1", user_id: "user_1", team_id: TEAM, role: "member" }],
     });
     const result = await (processPushEvent as any)._handler(ctx, { event_id: "event_1" });
     expect(result.commits_created).toBe(1);
@@ -400,7 +402,7 @@ describe("push", () => {
     // The row exists, linked by an earlier guess (the one session on the branch).
     const seeded = (conversation_id?: string) => ({
       conversations,
-      commits: [{ _id: "commit_1", sha, message: "fix: a thing", timestamp: 1, repository: "codecast-sh/codecast", author_name: "A", author_email: "", conversation_id }],
+      commits: [{ _id: "commit_1", sha, message: "fix: a thing", timestamp: 1, repository: "codecast-sh/codecast", team_id: TEAM, author_name: "A", author_email: "", conversation_id }],
     });
     const run = async (id: string, linked?: string) => {
       const ctx = context(trailed(id), undefined, "push", seeded(linked));
@@ -466,6 +468,7 @@ describe("push", () => {
       ref: "refs/heads/some-other-branch",
       commits: [{ ...pushPayload().commits[0], distinct: false }],
     }), undefined, "push", {
+      ...pusherSeed,
       file_changes: [{ _id: "fc_1", conversation_id: CONV, commit_hash: "1111111", change_type: "commit", file_path: "a.ts", new_content: "", timestamp: 1, change_key: "k", message_id: "m", seq: 1 }],
     });
     await (processPushEvent as any)._handler(ctx, { event_id: "event_1" });

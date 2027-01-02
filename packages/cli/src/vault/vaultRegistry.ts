@@ -26,9 +26,9 @@
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import type { VaultFileEntry, VaultInfo } from "@codecast/shared/contracts";
+import type { VaultInfo } from "@codecast/shared/contracts";
 import { enumerateProjectRoots } from "../projectRoots.js";
-import { isVaultPathRepoIgnored, probeProjectVault, resolveVaultPath } from "./vaultScope.js";
+import { probeProjectVault } from "./vaultScope.js";
 import { readSharedConfig as readConfig, writeSharedConfig as writeConfig } from "../config/sharedConfig.js";
 
 /** Stable vault id: 12-hex sha256 prefix of the absolute root path. Derived, not
@@ -195,87 +195,6 @@ function materializeProjectVault(configDir: string, vault: VaultInfo): VaultInfo
     return vault;
   }
   return persisted;
-}
-
-/** The vault that holds a local path, and the path's vault-relative form. */
-export interface VaultLocation {
-  vault: VaultInfo;
-  rel: string;
-  entry?: VaultFileEntry;
-}
-
-/**
- * The vault for a file or directory someone linked to — a path in a
- * conversation, a `cast files open` argument — and never "no vault contains
- * that". The machine that has the file is the machine answering, so refusing
- * to show it was the wrong shape: the only honest failure is a path that does
- * not exist.
- *
- * Containment first: a registered or discovered vault whose root is the
- * longest prefix wins, and resolving a discovered one registers it exactly as
- * addressing it by id would. A path no vault holds gets one: the git checkout
- * it sits in when there is one (the same root discovery would have offered),
- * otherwise the directory the path is in. Registration goes through addVault,
- * so it is the row `cast files add <dir>` would have written and `cast files rm`
- * removes it the same way.
- */
-export function locateVault(configDir: string, localPath: string): VaultLocation | null {
-  const abs = path.resolve(localPath);
-  let stat: fs.Stats;
-  try {
-    stat = fs.statSync(abs);
-  } catch {
-    return null;
-  }
-  const relTo = (root: string): string => (abs === root ? "" : path.relative(root, abs).split(path.sep).join("/"));
-  // The row a scan would give this path, so the browser can open it even when
-  // the scan leaves it out. Only for a path the file route would serve.
-  const located = (vault: VaultInfo): VaultLocation => {
-    const rel = relTo(vault.root);
-    if (!rel || !resolveVaultPath(vault.root, rel, { allowIgnored: true })) return { vault, rel };
-    const ignored = isVaultPathRepoIgnored(vault.root, rel);
-    const entry: VaultFileEntry = stat.isDirectory()
-      ? { path: rel, mtime: Math.round(stat.mtimeMs), size: 0, dir: true }
-      : { path: rel, mtime: Math.round(stat.mtimeMs), size: stat.size };
-    return { vault, rel, entry: ignored ? { ...entry, ignored: true } : entry };
-  };
-
-  let best: VaultInfo | null = null;
-  for (const v of listVaults(configDir)) {
-    const root = v.root.replace(/\/$/, "");
-    if (abs !== root && !abs.startsWith(root + path.sep)) continue;
-    if (!best || root.length > best.root.length) best = v;
-  }
-  const dir = stat.isDirectory() ? abs : path.dirname(abs);
-  if (best) {
-    // A checkout inside a folder that is not one (a vault at /tmp or ~/src
-    // holding tens of thousands of files) opens as its own vault: its git,
-    // its language servers and a tree of its own size.
-    const bestRoot = best.root.replace(/\/$/, "");
-    if (!fs.existsSync(path.join(bestRoot, ".git"))) {
-      const repo = gitRootAbove(dir, bestRoot);
-      if (repo && repo !== bestRoot) return located(addVault(configDir, repo));
-    }
-    return located(findVault(configDir, best.id) ?? best);
-  }
-
-  const root = gitRootAbove(dir) ?? dir;
-  // A vault at the filesystem root would scan the whole disk; nothing anyone
-  // links to legitimately lives directly under it.
-  if (root === path.parse(root).root) return null;
-  return located(addVault(configDir, root));
-}
-
-/** The nearest ancestor (inclusive) holding a `.git`, or null outside any
- *  checkout; with `stop`, none above it is looked at. */
-function gitRootAbove(dir: string, stop?: string): string | null {
-  let cur = dir;
-  for (;;) {
-    if (fs.existsSync(path.join(cur, ".git"))) return cur;
-    const parent = path.dirname(cur);
-    if (parent === cur || cur === stop) return null;
-    cur = parent;
-  }
 }
 
 /** Register a directory as a vault. Re-registering an existing root is a no-op

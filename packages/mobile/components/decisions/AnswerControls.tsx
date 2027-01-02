@@ -13,11 +13,15 @@
 // surface answering the same decision sees the same ticks; the rules that
 // turn it into an answer are lib/decisionAnswer's, shared with the web.
 //
+// A design card (contracts/designCard) is answered from its pictures: the
+// stage with each version's row under its picture, then the open box and the
+// options that have no picture. A rank or a form keeps its list under them.
+//
 // The colours come from the caller (AnswerLook), so the decision screen
 // draws them in the app's palette and a hosted conversation's approval card
 // in its hosted colours (components/hosted).
 import { useRef, useState } from 'react';
-import { Pressable, StyleSheet, View, type TextInput as RNTextInput, type PressableProps, type StyleProp, type ViewStyle } from 'react-native';
+import { Pressable, StyleSheet, View, type TextInput as RNTextInput, type PressableProps, type StyleProp, type ViewStyle, type LayoutChangeEvent } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Feather from '@expo/vector-icons/Feather';
@@ -27,6 +31,8 @@ import { openLink } from '@/lib/links';
 import { mixColor } from '@/lib/solColor';
 import type { DecisionAnswerInput, SessionDecisionItem } from '@codecast/web/store/inboxStore';
 import { useDecisionDraft } from '@codecast/web/hooks/useDecisionDraft';
+import { designOptions, isDesignCard } from '@codecast/shared/contracts/designCard';
+import { DesignStage } from '@/components/decisions/DesignStage';
 import { ANSWER_WORDS, answerView, buildDecisionAnswer, heldForWords, leadingBox, moveInOrder, reviseAnswer, takesReviseNote, togglePicked, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 
 export interface AnswerLook {
@@ -110,7 +116,7 @@ export function AnswerControls({
   ownWords,
 }: {
   decisionId: string;
-  decision: Pick<SessionDecisionItem, 'options' | 'form' | 'kind'> & { workflow_run_id?: string | null; card?: unknown };
+  decision: Pick<SessionDecisionItem, 'options' | 'form' | 'kind' | 'today_shots'> & { workflow_run_id?: string | null; card?: unknown };
   onAnswer: (input: DecisionAnswerInput) => void;
   look: AnswerLook;
   /** The option a non-blocking ask goes ahead with if nobody answers. */
@@ -147,7 +153,26 @@ export function AnswerControls({
     const input = reviseAnswer(i, boxText);
     if (input) onAnswer(input); else wordsRef.current?.focus();
   };
-  const boxPlaceholder = wordsBox ? WORDS_PLACEHOLDER : GATE_NOTE_PLACEHOLDER;
+  const design = isDesignCard(decision);
+  const drawn = design && (kind === 'single' || kind === 'multi');
+  const designed = drawn ? designOptions(decision) : [];
+  // What stands under one design's pictures, as first laid out: a note that grows never shrinks them.
+  const [below, setBelow] = useState<{ box?: number; rows?: number }>({});
+  const measured = (part: 'box' | 'rows') => (design ? (e: LayoutChangeEvent) => { const { height } = e.nativeEvent.layout; setBelow((was) => (was[part] ? was : { ...was, [part]: height })); } : undefined);
+  const shipped = designed.length === 1 ? designed[0]! : -1;
+  const hasBox = wordsBox || gateNote >= 0;
+  // A design card's box asks what should change, so where it has a Revise its words are that Revise's note.
+  const wordsRevise = drawn && wordsBox ? options.findIndex((o) => takesReviseNote(o)) : -1;
+  // The rows outside the pictures: every option, or on a design card those with no picture, one design's own answer last.
+  const listed = kind === 'rank' ? view.order
+    : !drawn ? options.map((_, i) => i)
+    : [...options.flatMap((o, i) => (designed.includes(i) || (hasBox && takesReviseNote(o)) ? [] : [i])), ...(shipped >= 0 ? [shipped] : [])];
+  const heldOf = (i: number) => (kind === 'single' ? heldForWords(wordsTyped, options[i]) : undefined);
+  const pressOf = (i: number) => heldOf(i) ? undefined
+    : kind === 'single' ? (takesReviseNote(options[i]) ? () => pressRevise(i) : () => onAnswer({ index: i }))
+    : kind === 'multi' ? () => { void Haptics.selectionAsync().catch(() => {}); setError(null); patchDraft((cur) => togglePicked(cur, i)); }
+    : undefined;
+  const boxPlaceholder = drawn && hasBox ? DESIGN_PLACEHOLDER : wordsBox ? WORDS_PLACEHOLDER : GATE_NOTE_PLACEHOLDER;
 
   const built = buildDecisionAnswer(decision, view);
   const incomplete = !!built && 'missing' in built && built.missing.length > 0;
@@ -159,10 +184,99 @@ export function AnswerControls({
     setPressedFor(decisionId);
   };
 
+  const row = (i: number, pos: number) => {
+    const o = options[i];
+    if (!o) return null;
+    const picked = kind === 'multi' && view.picked.includes(i);
+    const revise = kind === 'single' && takesReviseNote(o);
+    const held = heldOf(i);
+    const onPress = pressOf(i);
+    // One design to ship or not: its own answer is the filled one.
+    const filled = drawn && i === shipped && !picked && !wordsTyped;
+    return (
+      <View key={i} style={styles.options}>
+      <Press
+        look={look}
+        accessibilityRole={kind === 'multi' ? 'checkbox' : 'button'}
+        accessibilityState={kind === 'multi' ? { checked: picked } : held ? { disabled: true } : undefined}
+        disabled={!onPress}
+        onPress={onPress}
+        style={[
+          styles.option,
+          { borderRadius: look.radius, borderColor: look.border, backgroundColor: look.surface },
+          picked && { borderColor: look.picked, backgroundColor: mixColor(look.picked, 8, 'transparent') },
+          (revising === i || (revise && wordsTyped)) && { borderColor: look.accent },
+          filled && { backgroundColor: look.accent, borderColor: look.accent },
+          !!held && { opacity: 0.45 },
+        ]}
+      >
+        {kind === 'multi' ? (
+          look.icons === 'feather' ? (
+            <View style={styles.tick}><LookIcon look={look} name={picked ? 'checked' : 'unchecked'} size={19} color={picked ? look.picked : look.faint} /></View>
+          ) : (
+            <View style={[styles.badge, { borderColor: picked ? look.picked : look.border }]}>
+              <LookIcon look={look} name={picked ? 'checked' : 'unchecked'} size={13} color={picked ? look.picked : look.faint} />
+            </View>
+          )
+        ) : kind === 'rank' || look.numbered !== false ? (
+          <View style={[styles.badge, { borderColor: look.border }]}>
+            <Text style={[styles.badgeText, { color: filled ? look.onAccent : look.muted }]}>{kind === 'rank' ? pos + 1 : i + 1}</Text>
+          </View>
+        ) : null}
+        <View style={styles.optionBody}>
+          <View style={styles.labelRow}>
+            <Text style={[styles.optionLabel, { color: filled ? look.onAccent : look.text }]}>{o.label}</Text>
+            {guarded?.(i) ? <LookIcon look={look} name="lock" size={14} color={look.muted} /> : null}
+          </View>
+          {o.description ? <Text style={[styles.optionDesc, { color: filled ? look.onAccent : look.muted }]}>{o.description}</Text> : null}
+          {proceedingWith === i ? <Text style={[styles.tag, { color: look.faint }]}>{ANSWER_WORDS.proceeding}</Text> : null}
+          {held ? <Text style={[styles.tag, { color: look.faint }]}>{held}</Text> : null}
+          {o.page_slug && !design ? (
+            <Press look={look} accessibilityRole="link" onPress={() => openLink(pagePath(o.page_slug!))} hitSlop={6} style={styles.linkRow}>
+              <Text style={[styles.link, { color: look.accent }]}>{ANSWER_WORDS.openPage}</Text>
+              <LookIcon look={look} name="page" size={12} color={look.accent} />
+            </Press>
+          ) : null}
+        </View>
+        {kind === 'rank' ? (
+          <View style={styles.rankBtns}>
+            <RankButton look={look} icon="chevron-up" label={`Move ${o.label} up`} disabled={pos === 0} onPress={() => { const n = moveInOrder(view.order, pos, -1); if (n) patchDraft({ order: n }); }} />
+            <RankButton look={look} icon="chevron-down" label={`Move ${o.label} down`} disabled={pos === view.order.length - 1} onPress={() => { const n = moveInOrder(view.order, pos, 1); if (n) patchDraft({ order: n }); }} />
+          </View>
+        ) : null}
+      </Press>
+      {revising === i ? (
+        <View style={styles.field}>
+          <TextInput
+            style={[styles.input, styles.note, { color: look.text, backgroundColor: look.surface, borderColor: look.border }]}
+            value={reviseNote}
+            onChangeText={(t) => patchDraft({ reviseNote: t })}
+            placeholder={REVISE_PLACEHOLDER}
+            placeholderTextColor={look.placeholder}
+            accessibilityLabel={REVISE_PLACEHOLDER}
+            autoFocus
+            multiline
+          />
+          <AnswerButton look={look} label={REVISE_SEND} disabled={!reviseNote.trim()} onPress={() => sendRevise(i)} />
+        </View>
+      ) : null}
+      </View>
+    );
+  };
+
   return (
     <View style={{ gap: Spacing.md }}>
+      {design ? (
+        <DesignStage
+          decision={decision}
+          decisionId={decisionId}
+          row={designed.length > 1 ? (i) => row(i, i) : undefined}
+          below={(below.box ?? 0) + (below.rows ?? 0) + Spacing.md * 2}
+          pick={drawn ? { onPick: (i) => pressOf(i)?.(), held: heldOf, toggles: kind === 'multi', picked: (i) => view.picked.includes(i) } : undefined}
+        />
+      ) : null}
       {wordsBox || gateNote >= 0 ? (
-        <View style={styles.field}>
+        <View style={styles.field} onLayout={measured('box')}>
           <TextInput
             ref={wordsRef}
             style={[styles.input, styles.words, { color: look.text, backgroundColor: look.surface, borderColor: look.border }]}
@@ -174,90 +288,12 @@ export function AnswerControls({
             multiline
           />
           {wordsTyped ? (
-            <AnswerButton look={look} label={wordsBox ? 'Send' : REVISE_SEND} onPress={() => (wordsBox ? onAnswer({ text: otherText.trim() }) : pressRevise(gateNote))} />
+            <AnswerButton look={look} label={wordsBox || drawn ? 'Send' : REVISE_SEND} onPress={() => (wordsRevise >= 0 ? pressRevise(wordsRevise) : wordsBox ? onAnswer({ text: otherText.trim() }) : pressRevise(gateNote))} />
           ) : null}
         </View>
       ) : null}
-      <View style={styles.options}>
-        {(kind === 'rank' ? view.order : options.map((_, i) => i)).map((i, pos) => {
-          const o = options[i];
-          if (!o) return null;
-          const picked = kind === 'multi' && view.picked.includes(i);
-          const revise = kind === 'single' && takesReviseNote(o);
-          const held = kind === 'single' ? heldForWords(wordsTyped, o) : undefined;
-          const onPress = held ? undefined : revise ? () => pressRevise(i)
-            : kind === 'single' ? () => onAnswer({ index: i })
-            : kind === 'multi' ? () => { void Haptics.selectionAsync().catch(() => {}); setError(null); patchDraft((cur) => togglePicked(cur, i)); }
-            : undefined;
-          return (
-            <View key={i} style={styles.options}>
-            <Press
-              look={look}
-              accessibilityRole={kind === 'multi' ? 'checkbox' : 'button'}
-              accessibilityState={kind === 'multi' ? { checked: picked } : held ? { disabled: true } : undefined}
-              disabled={!onPress}
-              onPress={onPress}
-              style={[
-                styles.option,
-                { borderRadius: look.radius, borderColor: look.border, backgroundColor: look.surface },
-                picked && { borderColor: look.picked, backgroundColor: mixColor(look.picked, 8, 'transparent') },
-                (revising === i || (revise && wordsTyped)) && { borderColor: look.accent },
-                !!held && { opacity: 0.45 },
-              ]}
-            >
-              {kind === 'multi' ? (
-                look.icons === 'feather' ? (
-                  <View style={styles.tick}><LookIcon look={look} name={picked ? 'checked' : 'unchecked'} size={19} color={picked ? look.picked : look.faint} /></View>
-                ) : (
-                  <View style={[styles.badge, { borderColor: picked ? look.picked : look.border }]}>
-                    <LookIcon look={look} name={picked ? 'checked' : 'unchecked'} size={13} color={picked ? look.picked : look.faint} />
-                  </View>
-                )
-              ) : kind === 'rank' || look.numbered !== false ? (
-                <View style={[styles.badge, { borderColor: look.border }]}>
-                  <Text style={[styles.badgeText, { color: look.muted }]}>{kind === 'rank' ? pos + 1 : i + 1}</Text>
-                </View>
-              ) : null}
-              <View style={styles.optionBody}>
-                <View style={styles.labelRow}>
-                  <Text style={[styles.optionLabel, { color: look.text }]}>{o.label}</Text>
-                  {guarded?.(i) ? <LookIcon look={look} name="lock" size={14} color={look.muted} /> : null}
-                </View>
-                {o.description ? <Text style={[styles.optionDesc, { color: look.muted }]}>{o.description}</Text> : null}
-                {proceedingWith === i ? <Text style={[styles.tag, { color: look.faint }]}>{ANSWER_WORDS.proceeding}</Text> : null}
-                {held ? <Text style={[styles.tag, { color: look.faint }]}>{held}</Text> : null}
-                {o.page_slug ? (
-                  <Press look={look} accessibilityRole="link" onPress={() => openLink(pagePath(o.page_slug!))} hitSlop={6} style={styles.linkRow}>
-                    <Text style={[styles.link, { color: look.accent }]}>{ANSWER_WORDS.openPage}</Text>
-                    <LookIcon look={look} name="page" size={12} color={look.accent} />
-                  </Press>
-                ) : null}
-              </View>
-              {kind === 'rank' ? (
-                <View style={styles.rankBtns}>
-                  <RankButton look={look} icon="chevron-up" label={`Move ${o.label} up`} disabled={pos === 0} onPress={() => { const n = moveInOrder(view.order, pos, -1); if (n) patchDraft({ order: n }); }} />
-                  <RankButton look={look} icon="chevron-down" label={`Move ${o.label} down`} disabled={pos === view.order.length - 1} onPress={() => { const n = moveInOrder(view.order, pos, 1); if (n) patchDraft({ order: n }); }} />
-                </View>
-              ) : null}
-            </Press>
-            {revising === i ? (
-              <View style={styles.field}>
-                <TextInput
-                  style={[styles.input, styles.note, { color: look.text, backgroundColor: look.surface, borderColor: look.border }]}
-                  value={reviseNote}
-                  onChangeText={(t) => patchDraft({ reviseNote: t })}
-                  placeholder={REVISE_PLACEHOLDER}
-                  placeholderTextColor={look.placeholder}
-                  accessibilityLabel={REVISE_PLACEHOLDER}
-                  autoFocus
-                  multiline
-                />
-                <AnswerButton look={look} label={REVISE_SEND} disabled={!reviseNote.trim()} onPress={() => sendRevise(i)} />
-              </View>
-            ) : null}
-            </View>
-          );
-        })}
+      <View style={styles.options} onLayout={measured('rows')}>
+        {listed.map((i, pos) => row(i, pos))}
       </View>
 
       {kind === 'form' ? (
@@ -296,6 +332,7 @@ export function AnswerControls({
 }
 
 const WORDS_PLACEHOLDER = 'Answer in your own words';
+const DESIGN_PLACEHOLDER = 'What should change?';
 const GATE_NOTE_PLACEHOLDER = 'What should change? This goes back as Revise.';
 const REVISE_PLACEHOLDER = 'What should the builder change?';
 const REVISE_SEND = 'Send back with this note';

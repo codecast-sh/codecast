@@ -19,7 +19,6 @@ import {
   listedDeviceNames,
   getProviderKeySpec,
   isMachineSetting,
-  isRecordsReservation,
   MACHINE_SETTINGS,
   machineOutOfService,
   snippetBySlug,
@@ -27,11 +26,9 @@ import {
   VAULT_LIST_BLOCK,
   type AgentToolSetupStatus,
 } from "@codecast/shared/contracts";
-import { convexSiteOf } from "@codecast/shared/contracts/convexSite";
 import { commandGroup } from "../commandGroupLookup.js";
 import { fmt, icons } from "../colors.js";
 import { formatAgeShort } from "../publishCommand.js";
-import { fullConversationId } from "../fullConversationId.js";
 import { convexClient } from "../remote/convexClient.js";
 import { deviceId as localDeviceId } from "../remote/device.js";
 import { requireDestructiveConfirm } from "../destructiveCommands.js";
@@ -307,28 +304,6 @@ export function registerDevicesCommand(program: Command): void {
       const d = await ownDevice(b, needle);
       const res = await b.client.mutation(b.api.deviceReservation.setDeviceReservation, { api_token: b.token, device_id: d.device_id, purpose });
       console.log(`${fmt.success("ok")} ${deviceDisplayName(d)} is reserved for ${res.reserved_for}`);
-    });
-
-  devices
-    .command("allow <device> [sessions...]")
-    .description("On a machine kept for its records: the sessions that may still go on over a usage limit, each when it is named alone. <session>:move may change account too, which cast accounts use --continue --session needs. The list you give replaces the one before, none empties it, and no list prints it")
-    .action(async (needle: string, refs: string[]) => {
-      const b = await backend();
-      const d = await ownDevice(b, needle);
-      if (refs.length) {
-        const at = { siteUrl: convexSiteOf(b.raw.url) ?? die("this server has no address for the command line"), apiToken: b.token };
-        const allow = await Promise.all(refs.filter((ref) => ref !== "none").map(async (ref) => {
-          const move = ref.endsWith(":move");
-          return { conversation_id: await fullConversationId(at, move ? ref.slice(0, -5) : ref), ...(move ? { move } : {}) };
-        }));
-        await b.client.mutation(b.api.deviceReservation.setDeviceReservation, { api_token: b.token, device_id: d.device_id, allow });
-      }
-      // Read back from the server, so what is printed is what stands.
-      const now = refs.length ? await ownDevice(b, d.device_id) : d;
-      const list = now.records_allow ?? [];
-      console.log(`${deviceDisplayName(now)} · ${now.reserved_for ? `reserved for ${now.reserved_for}` : "not reserved"}`);
-      if (!isRecordsReservation(now)) console.log("  not kept for its records: no list applies, and none holds a session back here");
-      else console.log(list.length ? list.map((a: any) => `  ${a.conversation_id}  ${a.move ? "goes on when named, may change account" : "goes on when named, on the account it has"}`).join("\n") : "  no session may go on over a usage limit");
     });
 
   devices

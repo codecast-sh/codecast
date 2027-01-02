@@ -7,7 +7,7 @@ import { IngestAssembler, ingestRetainedWeight } from './ingestTransport.js';
 import { readIngestJob, ingestIdentity, sameIngestFile, samePersistedFile, sameIngestSnapshot, ingestWalIdentity, sameIngestWal } from './ingestJobs.js';
 import { validIngestPage, type IngestJob, type IngestPage, type IngestResult } from './ingestTypes.js';
 import { validateIngestResult } from './ingestValidation.js';
-import { IngestDeadline, IngestCancelled, currentTranscriptDeadline, checkTranscriptDeadline, withTranscriptDeadline, waitForTranscriptReservation } from './ingestDeadline.js';
+import { IngestDeadline, IngestCancelled, currentTranscriptDeadline, checkTranscriptDeadline, withTranscriptDeadline, waitForTranscriptReservation, untilDeadline } from './ingestDeadline.js';
 import { MAX_QUEUE, MAX_INFLIGHT, MAX_DEADLINE_MS } from './protocol.js';
 export { IngestCancelled, IngestDeadlineExceeded } from './ingestDeadline.js';
 export { ingestIdentity, sameIngestFile, samePersistedFile, sameIngestSnapshot };
@@ -45,6 +45,35 @@ export async function validateTranscriptIngest(result: object): Promise<void> {
   if (job.walIdentity !== undefined && !sameIngestWal(job.walIdentity, await ingestWalIdentity(job.file))) throw new Error('ingest WAL changed before position commit');
   checkTranscriptDeadline();
 }
+// The worker holds MAX_INFLIGHT reads open. Asking for one more fails it, and under load each refused
+// transcript spent its whole retry burst being refused (1,564 refusals for 46 transcripts), so it waits here.
+let openReads = 0;
+const readWaiters: Array<() => void> = [];
+async function readSlot(budget: IngestDeadline): Promise<() => void> {
+  if (openReads < MAX_INFLIGHT) openReads++;
+  else {
+    let grant!: () => void;
+    const granted = new Promise<void>(resolve => { grant = resolve; });
+    readWaiters.push(grant);
+    try { await untilDeadline(granted,budget); }
+    catch (error) {
+      const at = readWaiters.indexOf(grant);
+      if (at >= 0) readWaiters.splice(at,1); else passReadSlot();
+      throw error;
+    }
+  }
+  let held = true;
+  return () => { if (held) { held = false; passReadSlot(); } };
+}
+function passReadSlot(): void {
+  const next = readWaiters.shift();
+  if (next) next(); else openReads--;
+}
+/** A page that arrived after its caller gave up leaves its cursor open in the worker: close it. */
+function closeLateRead(host: NonNullable<ReturnType<typeof ingestWorkerHost>>, page: unknown): void {
+  if (!validIngestPage(page) || page.done || host.state.closed) return;
+  void host.request('ingest',{action:'close',cursor:page.cursor,generation:page.generation,sequence:page.sequence + 1},{timeoutMs:5000}).catch(() => {});
+}
 export async function readTranscriptIngest(input: Omit<IngestJob,'identity' | 'generation' | 'walIdentity'>, options: {signal?: AbortSignal; timeoutMs?: number} = {}): Promise<IngestResult> {
   if (options.timeoutMs !== undefined && (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0 || options.timeoutMs > MAX_DEADLINE_MS)) throw new Error('invalid ingest deadline');
   const parent = currentTranscriptDeadline();
@@ -75,10 +104,12 @@ export async function readTranscriptIngest(input: Omit<IngestJob,'identity' | 'g
     };
     if (!host) return await finish(await readIngestJob(job,current));
     const assembler = new IngestAssembler();
+    let endRead: (() => void) | undefined;
     try {
+      endRead = await readSlot(budget);
       for (;;) {
         current();
-        const page = await host.request('ingest',cursor ? {action:'next',cursor,generation:job.generation,sequence} : {action:'open',job},{timeoutMs:budget.remaining(),signal:budget.signal}) as IngestPage;
+        const page = await host.request('ingest',cursor ? {action:'next',cursor,generation:job.generation,sequence} : {action:'open',job},{timeoutMs:budget.remaining(),signal:budget.signal,onLate:page => closeLateRead(host,page)}) as IngestPage;
         closeSequence = sequence + 1;
         if (!cursor) { cursor = page.cursor; hostGeneration = host.state.generation; }
         current();
@@ -91,6 +122,7 @@ export async function readTranscriptIngest(input: Omit<IngestJob,'identity' | 'g
         current();
         if (page.done) { cursor = undefined; break; }
       }
+      endRead();
       return await finish(assembler.finish());
     } catch (error) {
       current();
@@ -98,7 +130,7 @@ export async function readTranscriptIngest(input: Omit<IngestJob,'identity' | 'g
       const result = await readIngestJob(job,current);
       current();
       return await finish(result);
-    }
+    } finally { endRead?.(); }
   } finally {
     try {
       if (cursor && job && host && !host.state.closed && host.state.pid !== null && host.state.generation === hostGeneration) {
@@ -126,6 +158,7 @@ const echoAwaited = new Map<string, number>();
 /** Give the session's next transcript passes the reserved slots, so the message just typed into it is confirmed. */
 export function awaitDeliveryEcho(sessionId: string, now = Date.now()): void {
   echoAwaited.set(sessionId, now + ECHO_PRIORITY_MS);
+  startWaitingPasses();
 }
 function awaitsEcho(key: string, now = Date.now()): boolean {
   if (!key.startsWith('ingest-session:')) return false;
@@ -167,44 +200,116 @@ export async function retryOnIngestCapacity<T>(run: () => Promise<T>, {attempts 
     }
   }
 }
-export async function serializeTranscript<T>(key: string, run: () => Promise<T>, options: {signal?: AbortSignal; timeoutMs?: number} = {}): Promise<T> {
-  const inherited = currentTranscriptDeadline();
-  return withTranscriptDeadline(async () => {
-    const deadline = currentTranscriptDeadline()!;
-    deadline.check();
-    if (!inherited && transcriptReservations >= reservationLimit(key)) throw new IngestCapacityError();
-    if (!inherited) transcriptReservations++;
-    const before = fileTails.get(key);
-    let release!: () => void;
-    const tail = new Promise<void>(resolve => { release = resolve; });
-    fileTails.set(key,tail);
-    let entered = false;
-    const passTurn = () => {
-      release();
-      if (fileTails.get(key) === tail) fileTails.delete(key);
+// How many passes work at once; the others wait, and their deadline starts when their work does. All
+// of them share one worker, one loop and one paced connection: with thirty at it together on a loaded
+// machine each got a thirtieth, none finished inside its deadline, and all began again.
+const ACTIVE_PASSES = 4 * MAX_INFLIGHT;
+const ECHO_ACTIVE_PASSES = 2;
+type WaitingPass = {key: string; start: () => void};
+const waitingPasses: WaitingPass[] = [];
+let activePasses = 0;
+function startWaitingPasses(): void {
+  for (;;) {
+    const echo = waitingPasses.findIndex(pass => awaitsEcho(pass.key));
+    const pass = waitingPasses[Math.max(echo,0)];
+    if (!pass || activePasses >= ACTIVE_PASSES + (echo >= 0 ? ECHO_ACTIVE_PASSES : 0)) return;
+    waitingPasses.splice(waitingPasses.indexOf(pass),1);
+    activePasses++;
+    pass.start();
+  }
+}
+/** Resolves with the function that gives the place back, once this pass may work. */
+function enterPass(key: string, signal?: AbortSignal): Promise<() => void> {
+  return new Promise((resolve,reject) => {
+    const leave = () => {
+      waitingPasses.splice(waitingPasses.indexOf(pass),1);
+      reject(new IngestCancelled('ingest stopped'));
     };
-    try {
-      await waitForTranscriptReservation(before,deadline);
-      entered = true;
-      deadline.check();
-      // The lock is held until the pass has actually settled, even past its
-      // deadline: a successor must never run beside an expired pass that can
-      // still resume (it would rewind positions or drop receipts the
-      // successor just wrote).
-      const result = await run();
-      deadline.check();
-      return result;
-    } finally {
-      // A reservation counts a pass in progress. A waiter that gave up has
-      // none, so its slot frees now; only its turn in this key's order waits
-      // for the pass ahead, and a waiter nobody queued behind hands that turn
-      // straight back.
-      if (!inherited) { transcriptReservations--; capacityWaiters.values().next().value?.(); }
-      if (entered || !before) passTurn();
-      else if (fileTails.get(key) === tail) { fileTails.set(key,before); release(); }
-      else void before.then(passTurn);
-    }
-  },options);
+    const pass: WaitingPass = {key,start:() => {
+      signal?.removeEventListener('abort',leave);
+      let held = true;
+      resolve(() => { if (held) { held = false; activePasses--; startWaitingPasses(); } });
+    }};
+    if (signal?.aborted) { reject(new IngestCancelled('ingest stopped')); return; }
+    signal?.addEventListener('abort',leave,{once:true});
+    waitingPasses.push(pass);
+    startWaitingPasses();
+  });
+}
+const passPlaces = new WeakMap<IngestDeadline, {key: string; leave: () => void; signal?: AbortSignal}>();
+/**
+ * Between two windows of one transcript: what came before is committed, so the
+ * deadline starts again for the next window, after any pass already waiting has
+ * had its turn. A long backlog then neither outlasts one deadline nor holds the
+ * others up.
+ */
+export async function nextTranscriptWindow(): Promise<void> {
+  const deadline = currentTranscriptDeadline();
+  if (!deadline) return;
+  deadline.check();
+  const place = passPlaces.get(deadline);
+  if (place && waitingPasses.length) {
+    deadline.pause();
+    place.leave();
+    place.leave = await enterPass(place.key,place.signal);
+  }
+  deadline.restart();
+}
+/** Run `work` once every earlier holder of this key has settled. */
+async function inKeyOrder<T>(key: string, waiting: {timeoutMs?: number; signal?: AbortSignal}, work: () => Promise<T>): Promise<T> {
+  const before = fileTails.get(key);
+  let release!: () => void;
+  const tail = new Promise<void>(resolve => { release = resolve; });
+  fileTails.set(key,tail);
+  let entered = false;
+  const passTurn = () => {
+    release();
+    if (fileTails.get(key) === tail) fileTails.delete(key);
+  };
+  try {
+    await withTranscriptDeadline(() => waitForTranscriptReservation(before,currentTranscriptDeadline()!),waiting);
+    entered = true;
+    // The lock is held until the pass has actually settled, even past its
+    // deadline: a successor must never run beside an expired pass that can
+    // still resume (it would rewind positions or drop receipts the
+    // successor just wrote).
+    return await work();
+  } finally {
+    // Only a waiter that gave up is not entered: its turn in this key's order
+    // waits for the pass ahead, and one nobody queued behind hands it straight back.
+    if (entered || !before) passTurn();
+    else if (fileTails.get(key) === tail) { fileTails.set(key,before); release(); }
+    else void before.then(passTurn);
+  }
+}
+export async function serializeTranscript<T>(key: string, run: () => Promise<T>, options: {signal?: AbortSignal; timeoutMs?: number} = {}): Promise<T> {
+  const bounded = async () => {
+    checkTranscriptDeadline();
+    const result = await run();
+    checkTranscriptDeadline();
+    return result;
+  };
+  if (currentTranscriptDeadline()) return inKeyOrder(key,options,bounded);
+  if (transcriptReservations >= reservationLimit(key)) throw new IngestCapacityError();
+  transcriptReservations++;
+  try {
+    return await inKeyOrder(key,options,async () => {
+      const leave = await enterPass(key,options.signal);
+      const place = {key,leave,signal:options.signal};
+      try {
+        return await withTranscriptDeadline(() => {
+          const deadline = currentTranscriptDeadline()!;
+          passPlaces.set(deadline,place);
+          // A pass hung past its deadline keeps its transcript, never a place others need.
+          deadline.signal.addEventListener('abort',() => place.leave(),{once:true});
+          return bounded();
+        },options);
+      } finally { place.leave(); }
+    });
+  } finally {
+    // A reservation counts a pass in progress or waiting; one that gave up has none, so its slot frees now.
+    transcriptReservations--; capacityWaiters.values().next().value?.();
+  }
 }
 // One (uuid, signature) pair into the watermark hash. Length-prefixed so no
 // two different pair sequences can feed the hash the same bytes.

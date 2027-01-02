@@ -1,0 +1,26 @@
+{
+  "name": "text-not-beside-urgent-choice",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:text-not-beside-urgent-choice"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:text-not-beside-urgent-choice",
+    "title": "guidance text-not-beside-urgent-choice"
+  },
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/text-not-beside-urgent-choice.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "2e661209-2b2a-484e-b1e8-6d6a70eda525",
+  "createdAt": "2027-01-02T03:53:24.877Z"
+}

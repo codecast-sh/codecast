@@ -1,4 +1,4 @@
-import { INGEST_MAX_BYTES, INGEST_PAGE_BYTES, INGEST_PAGE_TOKENS, INGEST_STRING_CHUNK, type IngestToken } from './ingestTypes.js';
+import { INGEST_MAX_BYTES, INGEST_PAGE_BYTES, INGEST_PAGE_TOKENS, INGEST_READ_PAGE_TOKENS, INGEST_STRING_CHUNK, type IngestToken } from './ingestTypes.js';
 export function* ingestTokens(value: unknown, depth = 0): Generator<IngestToken> {
   if (depth > 128) throw new Error('ingest nesting limit');
   if (typeof value === 'string') {
@@ -23,13 +23,13 @@ export function* ingestTokens(value: unknown, depth = 0): Generator<IngestToken>
     yield ['z'];
   } else throw new Error('invalid ingest value');
 }
-export async function* ingestTokenPages(value: unknown): AsyncGenerator<IngestToken[]> {
+export async function* ingestTokenPages(value: unknown, maxTokens = INGEST_PAGE_TOKENS): AsyncGenerator<IngestToken[]> {
   let tokens: IngestToken[] = [], bytes = 512;
   const budget = new IngestTokenBudget();
   for (const token of ingestTokens(value)) {
     const size = Buffer.byteLength(JSON.stringify(token)) + 1;
     budget.push(token, size);
-    if (tokens.length && (tokens.length >= INGEST_PAGE_TOKENS || bytes + size > INGEST_PAGE_BYTES)) {
+    if (tokens.length && (tokens.length >= maxTokens || bytes + size > INGEST_PAGE_BYTES)) {
       yield tokens; tokens = []; bytes = 512;
     }
     tokens.push(token); bytes += size;
@@ -50,7 +50,7 @@ export class IngestTokenBudget {
 }
 export async function validateIngestBounds(value: unknown, checkpoint: () => void = () => {}): Promise<void> {
   checkpoint();
-  for await (const _ of ingestTokenPages(value)) {
+  for await (const _ of ingestTokenPages(value,INGEST_READ_PAGE_TOKENS)) {
     checkpoint();
     await new Promise<void>(resolve => setImmediate(resolve));
   }
@@ -58,7 +58,7 @@ export async function validateIngestBounds(value: unknown, checkpoint: () => voi
 }
 export async function ingestRetainedWeight(value: unknown, checkpoint: () => void = () => {}): Promise<number> {
   let weight = 0;
-  for await (const tokens of ingestTokenPages(value)) {
+  for await (const tokens of ingestTokenPages(value,INGEST_READ_PAGE_TOKENS)) {
     for (const token of tokens) weight += 2 * (Buffer.byteLength(JSON.stringify(token)) + 1) + 64;
     checkpoint();
     await new Promise<void>(resolve => setImmediate(resolve));

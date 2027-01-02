@@ -45,6 +45,7 @@ const KIND_ICON: Record<HiddenKind, ComponentProps<typeof FontAwesome>['name']> 
   continue: 'refresh',
   chat: 'comment-o',
   teammate: 'users',
+  update: 'bell-o',
 };
 
 // Modal animationType="slide" would slide the whole transparent container, so

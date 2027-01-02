@@ -36,6 +36,7 @@ import { GithubConnectControl } from "../settings/GithubAccess";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useMergeAccess } from "../../hooks/useMergeAccess";
 import { useMergeCard } from "../../hooks/useMergeCard";
+import { isAgentDrivenTab } from "../../lib/desktopHandoff";
 import { ChangeReads } from "../changes/ChangeReads";
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
 import { CodeMenuItem, CodeShareItems } from "../menus/CodeShareItems";
@@ -470,10 +471,12 @@ export function MergeMenu({ pr, primary = false }: { pr: any; primary?: boolean 
       setBusy(false);
     }
   };
+  // A merge pressed in a tab an agent drives answers no card of its run's (convex prCli pressedByPerson).
+  const tab = () => (isAgentDrivenTab() ? { agent_tab: true } : {});
   const go = {
-    merge: () => act(() => merge({ ...target, method, delete_branch: deleteBranch }), (r) => (r?.branch_deleted ? `Merged, ${pr.head_ref} deleted` : "Merged")),
-    bypass: () => act(() => merge({ ...target, method, delete_branch: deleteBranch, bypass: true }), (r) => (r?.branch_deleted ? `Merged past protection, ${pr.head_ref} deleted` : "Merged past protection")),
-    auto: () => act(() => autoMerge({ ...target, enabled: true, method }), () => "Auto-merge on"),
+    merge: () => act(() => merge({ ...target, ...tab(), method, delete_branch: deleteBranch }), (r) => (r?.branch_deleted ? `Merged, ${pr.head_ref} deleted` : "Merged")),
+    bypass: () => act(() => merge({ ...target, ...tab(), method, delete_branch: deleteBranch, bypass: true }), (r) => (r?.branch_deleted ? `Merged past protection, ${pr.head_ref} deleted` : "Merged past protection")),
+    auto: () => act(() => autoMerge({ ...target, ...tab(), enabled: true, method }), () => "Auto-merge on"),
     update: () => act(() => updateBranch(target), () => `Merged ${pr.base_ref ?? "the base branch"} into ${pr.head_ref ?? "the branch"}`),
   };
   return (

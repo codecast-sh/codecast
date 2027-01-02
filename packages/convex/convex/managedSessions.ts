@@ -22,6 +22,8 @@ import { isRegisterOnly } from "./lib/registerOnly";
 import { performListActiveSessions } from "./managedSessionsList";
 import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { scheduleFedSessionSettle, scheduleScribeFold } from "./callChat";
+import { MODEL_JOB_MS } from "./lib/anthropic";
+import { autoContinues, scheduleParkCheck } from "./lib/parkCheck";
 import { scheduleClearOnIdle, scheduleSessionWaiters, scheduleWorkerSettle } from "./lib/workerSettleTrigger";
 import { closeSessionRepliesAfterTurn } from "./chatSessionReplies";
 import { onRoundTurnEnded } from "./chatRounds";
@@ -52,6 +54,7 @@ export async function scheduleNeedsInputCheck(
   // resume out of both (ct-49533).
   if (!ACTIVE_AGENT_STATUSES.has(agentStatus)) await releaseDecisionPushes(ctx, conversationId, Date.now()); // the turn's cards are all in: their grouped push goes out
   if (sessionBoundary) return;
+  await scheduleParkCheck(ctx, conversationId, agentStatus, statusTs);
   // A spawned worker that settles tells the session it reports to, and the sessions waiting on it (cast state --on).
   if (!ACTIVE_AGENT_STATUSES.has(agentStatus)) for (const schedule of [scheduleWorkerSettle, scheduleSessionWaiters, scheduleClearOnIdle]) await schedule(ctx, conversationId, statusTs);
   const delay =
@@ -70,14 +73,20 @@ export async function scheduleNeedsInputCheck(
   // A subagent whose parent ended is checked at done as well: with a card still
   // open, the check is what lists it for its person (notifications askingCard).
   const alone = agentStatus === "done" ? await ctx.db.get(conversationId) : null;
+  // The idle push stands on its own, so a failed classification still rings.
+  // With recovery on it waits for the answer, which can withdraw it.
+  let idle_push_id: Id<"_scheduled_functions"> | undefined;
   if (delay !== null && (agentStatus !== "done" || (alone?.is_subagent && alone.parent_released_at != null))) {
-    await ctx.scheduler.runAfter(delay, internal.notifications.checkNeedsInput, {
+    const idle = agentStatus === "idle" ? await ctx.db.get(conversationId) : null;
+    const defer = idle && await autoContinues(ctx, idle.user_id);
+    const push = await ctx.scheduler.runAfter(delay + (defer ? MODEL_JOB_MS : 0), internal.notifications.checkNeedsInput, {
       conversation_id: conversationId, status_ts: statusTs,
     });
+    if (defer) idle_push_id = push;
   }
   if (agentStatus === "idle" || agentStatus === "done" || agentStatus === "waiting" || agentStatus === "dormant") {
     await ctx.scheduler.runAfter(NEEDS_INPUT_IDLE_CHECK_DELAY_MS, internal.idleSummary.classifySettle, {
-      conversation_id: conversationId, status_ts: statusTs,
+      conversation_id: conversationId, status_ts: statusTs, idle_push_id,
     });
   }
 }

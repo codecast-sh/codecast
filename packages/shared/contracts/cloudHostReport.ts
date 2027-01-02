@@ -28,7 +28,7 @@ export const RUN_LIMIT_HOLD_MINUTES = 10;
 export const runEndsAt = (startedAt: number, maxRunMinutes: number): number => startedAt + maxRunMinutes * 60_000;
 export const runMinutesLeft = (endsAt: number, now: number): number => Math.max(0, Math.floor((endsAt - now) / 60_000));
 
-export const CLOUD_HOST_ACTIONS = ["wake", "sleep", "setup", "image", "delete_image", "clone"] as const;
+export const CLOUD_HOST_ACTIONS = ["wake", "sleep", "setup", "image", "delete_image", "clone", "grow"] as const;
 
 /**
  * Every size a Linux host can be recorded at, with its on-demand rate in

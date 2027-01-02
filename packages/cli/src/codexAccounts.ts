@@ -58,7 +58,7 @@ function usageCachePath(): string {
   return path.join(defaultConfigDir(), "codex-usage-accounts.json");
 }
 
-function activeAuthPath(): string {
+export function activeAuthPath(): string {
   return path.join(codexHome(), "auth.json");
 }
 
@@ -249,7 +249,7 @@ export function codexUsageKey(meta: CodexProfileMeta, index: ProfileIndex): stri
   return meta.account_id || meta.email;
 }
 
-function sameLogin(a: CodexProfileMeta, b: CodexProfileMeta): boolean {
+export function sameLogin(a: CodexProfileMeta, b: CodexProfileMeta): boolean {
   if (a.account_id && b.account_id && a.account_id !== b.account_id) return false;
   if (a.email && b.email) return a.email === b.email;
   return !!a.account_id && a.account_id === b.account_id;
@@ -297,7 +297,7 @@ export function switchCodexAccount(name: string, expected?: { from: string; to: 
  * both are present. One predicate, because "is this account already saved", "which
  * profile do I re-snapshot into" and "which account is this pane on" are the
  * same question asked three times. */
-function profileCovering(
+export function profileCovering(
   index: ProfileIndex,
   summary: CodexAuthSummary,
 ): [string, CodexProfileMeta] | undefined {

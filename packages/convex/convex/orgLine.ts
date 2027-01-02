@@ -562,7 +562,7 @@ export async function lineSlotOf(ctx: Ctx, role: any, place: RunPlace): Promise<
 export async function slotStillFree(ctx: Ctx, role: any, place: RunPlace, repository?: string, needs?: readonly string[]): Promise<boolean> {
   const at = await lineSlotOf(ctx, role, place);
   if (!at || (repository && at.slot.origin !== repository) || cannotPush(at.device, needs, at.slot.origin)) return false;
-  return (await deviceWorking(ctx, place.device, await runsWaitingOnAPerson(ctx, at.user))) < slotRuns({ ...at.device, reserved_for: (await holdRowOf(ctx, at.device)).reserved_for }, at.slot);
+  return (await deviceWorking(ctx, place.device, await runsWaitingOnAPerson(ctx, at.user))) < slotRuns({ ...at.device, reserved_for: (await holdRowOf(ctx, at.device, "records")).reserved_for }, at.slot);
 }
 
 /** The pass in one transaction, as the tests drive it; `dry` plans only (orgLine.explain). */

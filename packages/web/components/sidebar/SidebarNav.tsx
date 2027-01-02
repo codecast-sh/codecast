@@ -10,7 +10,7 @@
 
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { ChevronsDown, ChevronsUp, Diff, Flag, FolderGit2, FolderKanban, Globe, KeyRound, Network, Radar, Target, Waypoints, Zap, MessageSquare, MessagesSquare, Newspaper, Rocket } from "lucide-react";
+import { ChevronsDown, ChevronsUp, Diff, Flag, FolderGit2, FolderKanban, Globe, KeyRound, Network, Radar, Target, Waypoints, Zap, MessageSquare, MessagesSquare, Newspaper } from "lucide-react";
 import { RailHeading, NavCount, NavSection, type SectionRowSpec } from "./navPrimitives";
 import { DocsNavIcon, TasksNavIcon } from "./navIcons";
 import { TeamIcon } from "../TeamIcon";
@@ -302,7 +302,7 @@ export function SidebarNavView({
             isActive={!!active.changes}
             isNarrow={isNarrow}
             onMobileClose={onMobileClose}
-            title={t("Changes: every change, from its first edit to live")}
+            title={t("Changes: every change from its first edit to live, and what runs where")}
             icon={<Diff className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />}
           />
         )}
@@ -315,17 +315,6 @@ export function SidebarNavView({
             onMobileClose={onMobileClose}
             title={t("Daily edition: what the team shipped and why, day by day")}
             icon={<Newspaper className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />}
-          />
-        )}
-        {shown("/deploys") && (
-          <NavSection
-            label={t("Deploys")}
-            href="/deploys"
-            isActive={!!active.deploys}
-            isNarrow={isNarrow}
-            onMobileClose={onMobileClose}
-            title={t("Deploys: what is live, and what waits to go out")}
-            icon={<Rocket className="w-5 h-5 flex-shrink-0" strokeWidth={1.5} />}
           />
         )}
         {shown("/flows") && (flowsOn || offers?.line) && <NavSection

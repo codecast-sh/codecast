@@ -8,7 +8,7 @@ import type { Command } from "commander";
 import { apiPost, apiUpload, type PublishDeps } from "./castApi.js";
 import { commandGroup } from "./commandGroupLookup.js";
 import { checkoutRepository } from "./checkoutWords.js";
-import { logTail, parseRunnerVerdict, type RunnerVerdict } from "@codecast/shared/contracts/ciVerdict";
+import { fitJobs, logTail, parseRunnerVerdict, type RunnerVerdict } from "@codecast/shared/contracts/ciVerdict";
 import { mapLimit } from "@codecast/shared/async";
 import { parseDuration } from "@codecast/shared/time";
 import { execFileAsync, execFileSync } from "./proc.js";
@@ -92,7 +92,7 @@ export async function recordVerdict(deps: PublishDeps, file: string, log: (line:
   const dir = path.dirname(path.resolve(file));
   // Side by side: one after another, the 35 logs of a run took up to two and a half minutes to store on a busy backend
   // (2026-12-29), while its verdict and its host waited.
-  const jobs = await mapLimit(v.jobs, LOG_UPLOADS, async (j) => {
+  const jobs = await mapLimit(fitJobs(v.jobs), LOG_UPLOADS, async (j) => {
     const logFile = j.log ? path.join(dir, j.log) : null;
     const has = o.logs !== false && !!logFile && fs.existsSync(logFile);
     if (o.logs !== false && logFile && !has) log(`${j.name}: no log at ${j.log}; recording the job without one`);

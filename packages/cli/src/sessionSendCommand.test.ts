@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Command } from "commander";
 import { sessionIdFromEnv } from "./sessionIdentity.js";
-import { printSendResult, registerSessionSendCommand } from "./sessionSendCommand.js";
+import { chatRedirectNotes, printSendResult, registerSessionSendCommand } from "./sessionSendCommand.js";
 import { printSendStatus } from "./sessionSendStatus.js";
 
 function command(env: NodeJS.ProcessEnv = {}, response: Record<string, unknown> = {}, failure?: Error) {
@@ -176,7 +176,7 @@ const plain = (lines: string[]) => lines.join("\n").replace(/\x1b\[[0-9;]*m/g, "
 // The server tells a sender about a send only when there is something to do
 // (planStuckSendNotify: the target is gone, its terminal cannot take the
 // message, or its arrival was never confirmed), or when a send waiting on an
-// offline, busy or stuck target passes 60 minutes. A shorter wait is not
+// offline, busy or stuck target passes 10 minutes. A shorter wait is not
 // reported, so neither the help nor the receipt may promise a notice for it.
 describe("what a sender is told about a waiting message", () => {
   const help = () => {
@@ -185,9 +185,9 @@ describe("what a sender is told about a waiting message", () => {
     return program.commands.find((cmd) => cmd.name() === "send")!.description().replace(/\s+/g, " ");
   };
 
-  test("the help promises a notice only past 60 minutes", () => {
+  test("the help promises a notice only past 10 minutes", () => {
     expect(help()).not.toContain("your session is told why: the target is offline");
-    expect(help()).toContain("A send still waiting after 60 minutes is reported once");
+    expect(help()).toContain("A send still waiting after 10 minutes is reported once");
     expect(help()).toContain("cast send <session_id> --status");
   });
 
@@ -199,10 +199,41 @@ describe("what a sender is told about a waiting message", () => {
   });
 });
 
+describe("a send to a role's earlier session", () => {
+  const forwarded = { to_short_id: "jx75cga", sent_to_short_id: "jx7c6zk" };
+
+  test("says where it went and which id it was sent to", async () => {
+    const cli = command({ CODEX_THREAD_ID: "t" }, { ...forwarded, arrives: "now" });
+    await cli.run("may I read the prod keys?");
+    const out = plain(cli.output);
+    expect(out).toContain("sent to jx75cga from jx7abcd, arrives now");
+    expect(out).toContain("jx7c6zk is an earlier session of this role, so the message went to its current one: write to jx75cga from now on");
+  });
+
+  test("says so for a kept one too, and any other send says nothing of it", async () => {
+    const kept = command({ CODEX_THREAD_ID: "t" }, { ...forwarded, arrives: "when_online" });
+    await kept.run("hello");
+    expect(plain(kept.output)).toContain("jx7c6zk is an earlier session of this role");
+    const plainSend = command({ CODEX_THREAD_ID: "t" }, { arrives: "now" });
+    await plainSend.run("hello");
+    expect(plain(plainSend.output)).not.toContain("earlier session");
+  });
+});
+
+test("a chat line that named or answered a role's earlier session says so once per session", () => {
+  const redirected = [{ named: "jx7c6zk", to: "jx75cga" }];
+  const relay = { delivered: true, session_short_id: "jx75cga", sent_to_short_id: "jx7c6zk" };
+  const note = "jx7c6zk is an earlier session of its role, so the line was taken for its current one: name @jx75cga from now on";
+  expect(chatRedirectNotes({ mention_wakes: { sessions: 1, redirected } })).toEqual([note]);
+  expect(chatRedirectNotes({ session_relay: relay })).toEqual([note]);
+  expect(chatRedirectNotes({ mention_wakes: { redirected }, session_relay: relay })).toEqual([note]);
+  expect(chatRedirectNotes({ mention_wakes: { sessions: 1 }, session_relay: { delivered: true, session_short_id: "jx75cga" } })).toEqual([]);
+});
+
 test("a kept receipt with no session id to name ends without a command", () => {
   const out: string[] = [];
   printSendResult({ arrives: "when_online", from_short_id: "jx7abcd" }, (t) => out.push(t), { target: "", label: "@reviewer", fromSession: true });
-  expect(plain(out)).toContain("A send still waiting after 60 minutes is reported once.");
+  expect(plain(out)).toContain("A send still waiting after 10 minutes is reported once.");
   expect(plain(out)).not.toContain("cast send");
 });
 
@@ -214,7 +245,7 @@ describe("the receipt says when the message arrives", () => {
     ["after_prompt", "sent to jx7c6zk from jx7abcd, arrives once someone answers the prompt open in it"],
     ["after_start", "sent to jx7c6zk from jx7abcd, arrives once it finishes starting"],
     ["on_resume", "sent to jx7c6zk from jx7abcd, arrives once its machine resumes it"],
-    ["when_online", "kept for jx7c6zk from jx7abcd, arrives when its machine comes back online. A send still waiting after 60 minutes is reported once: cast send jx7c6zk --status shows where it stands."],
+    ["when_online", "kept for jx7c6zk from jx7abcd, arrives when its machine comes back online. A send still waiting after 10 minutes is reported once: cast send jx7c6zk --status shows where it stands."],
     ["held", "kept for jx7c6zk from jx7abcd, arrives only after a person clears its safety stop."],
     ["with_owner", "kept for jx7c6zk from jx7abcd, arrives if its owner sends your suggestion."],
     ["never", "kept for jx7c6zk from jx7abcd, arrives never: a run's log has no agent, so it stays on the run's record."],

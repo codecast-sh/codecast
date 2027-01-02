@@ -10,10 +10,9 @@ const machineName = (d: HeldMachine): string => d.display_name ?? d.label ?? "th
 
 const LIFT_OFF = "The person whose machine it is can lift that with \"Open to any work\" in Settings, Machines";
 
-/** Why no session may leave this machine now, or null: one kept for its records holds what it has, and one switched off
- *  on purpose would be started by the move. Moves queued before it was switched off wait for it (offMachineRefusal). */
+/** Why no session may leave this machine now, or null: one switched off on purpose would be started by the move. One kept
+ *  for its records lets its sessions go, since a move copies them and deletes nothing there. Moves queued before it was switched off wait for it (offMachineRefusal). */
 export function leaveRefusal(d: HeldMachine | null | undefined): string | null {
-  if (d && isRecordsReservation(d)) return `${machineName(d)} ${machineHoldText(d)}, so its sessions stay there until that ends`;
   if (d && isOffReservation(d)) return `${machineName(d)} ${machineHoldText(d)}, so its sessions wait there. ${LIFT_OFF}`;
   return null;
 }
@@ -43,14 +42,14 @@ export function moveRefusalAmong(devices: ReadonlyArray<any>, { from, to, by }: 
 }
 
 /** machineHoldRow for one device row, read from the database: what leaveRefusal and arriveRefusal are asked about. */
-export async function holdRowOf(ctx: Ctx, d: any): Promise<any> {
-  if (!d?.cloud_host || leaveRefusal(d)) return d ?? null;
-  return machineHoldRow(d, await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", d.user_id)).collect());
+export async function holdRowOf(ctx: Ctx, d: any, first: "off" | "records" = "off"): Promise<any> {
+  if (!d?.cloud_host) return d ?? null;
+  return machineHoldRow(d, await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", d.user_id)).collect(), first);
 }
 
 /** The same for one of a person's machines, by its device id. */
-export const machineHold = async (ctx: Ctx, userId: any, deviceId: string | undefined): Promise<any> =>
-  deviceId ? await holdRowOf(ctx, await ownDevice(ctx, userId, deviceId)) : null;
+export const machineHold = async (ctx: Ctx, userId: any, deviceId: string | undefined, first: "off" | "records" = "off"): Promise<any> =>
+  deviceId ? await holdRowOf(ctx, await ownDevice(ctx, userId, deviceId), first) : null;
 
 /** Why a session may not go to `dest` now, or null. The machine it is already on moves nothing. */
 export async function moveRefusalTo(ctx: Ctx, conv: any, dest: any): Promise<string | null> {

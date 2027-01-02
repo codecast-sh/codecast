@@ -220,16 +220,18 @@ import { COMPACT_TAIL_HEIGHT, EMPTY_CHILD_CONVERSATIONS, EMPTY_RECEIPT_ENTRIES }
 import { FOLD_KEPT_USER_KINDS, canAnchorForkChips, classifyUserMessage, directUserOf, cleanStickyContent, stickyCommand, extractCompactionSummaryContent, isAlwaysVisibleToolCall, isHiddenStubMessage, isStickyWorthy, isToolReceiptRow, normalizePendingContent, parseCastCommand, parseWorkflowEventContent, sameStringArray, shownContent, stripSystemTags } from "./conversation/classify";
 import { formatMessagePartsForCopy, useRelativeTime } from "../lib/conversationFormat";
 import { PeerTransferStrip } from "./conversation/PeerTransferStrip";
-import { ConversationAgeMenuItems, ConversationMetadata, ConversationTaskProgress, ConversationTaskStatsMenuItem, DensityMenuOptions, DeviceMoveStatusStrip, EdgeMessagesIndicator, MessagesUnavailableState, RestartStatusStrip, SummaryOnlyState, SessionGalleryButton, ThreadTailLoader, TimelineRule } from "./conversation/sessionChrome";
+import { ConversationAgeMenuItems, ConversationMetadata, ConversationTaskProgress, ConversationTaskStatsMenuItem, DensityMenuOptions, DeviceMoveStatusStrip, EdgeMessagesIndicator, MessagesUnavailableState, RestartStatusStrip, SessionGalleryButton, ThreadTailLoader, TimelineRule } from "./conversation/sessionChrome";
 import { SessionAccountLine } from "./conversation/SessionAccountLabel";
 import { HeaderModelControl } from "./SessionControlMenu";
 import { SessionNotifyIndicator, SessionNotifySubmenu } from "./SessionNotifyMenu";
 import { useEffortKeys } from "../hooks/useEffortKeys";
 import { DENSITY_BY_CONVERSATION, DENSITY_OPTIONS, FEED_DENSITY_CYCLE, defaultDensity } from "../lib/conversationDensity";
 import { followRestoredConversation } from "../lib/followRestoredConversation";
+import { SummaryOnlyState } from "./conversation/SummaryOnlyState";
 import { NewSessionFoot, NewSessionView, NonOwnerMessageInput, ProjectSwitcher } from "./conversation/sessionControls";
 import { folderPickUnblocks } from "../lib/stubNeedsFolder";
 import { useNewSessionGate } from "../hooks/useNewSessionGate";
+import { NewSessionSendMenu } from "./FireAndForget";
 import { focusComposer } from "../lib/composerControl";
 import type { Commit, CondensedReceipt, ConversationDensity, ConversationViewHandle, ConversationViewProps, ImageData, Message, MessageFeedDensity, PullRequest, ReceiptEntry, TaskRecord, TimelineItem, ToolCallChangeSelection, ToolResult, UserMessageKind } from "./conversation/types";
 import { useConversationFileDrop } from "../hooks/useConversationFileDrop";
@@ -1419,7 +1421,13 @@ const ConversationViewInner = (
       });
     }
   }, [handleForkFromMessage, conversation, effectiveIsOwner, convCommand, convexConvId]);
-  const { userMsgKindMap, turnAggregates, cleanRows, awaitingReplyTo, commandExpansionMap, hiddenRows, nudgeRuns, passRuns, isThinking, isWaitingForResponse } = useTimelineTurns({ messages, conversation, hasMoreAbove, timeline: messageTimeline, messageAuthors, hasMoreBelow, foldWorkingTurns });
+  const { userMsgKindMap, turnAggregates, cleanRows, awaitingReplyTo, commandExpansionMap, hiddenRows, nudgeRuns, passRuns, isThinking: tailIsThinking, isWaitingForResponse } = useTimelineTurns({ messages, conversation, hasMoreAbove, timeline: messageTimeline, messageAuthors, hasMoreBelow, foldWorkingTurns });
+  // A turn that is over leaves its last message in place for good: the process stopped, or the
+  // settle check read the session as stalled and no running status has replaced that since.
+  const processStopped = managedSession?.agent_status === "stopped";
+  const stalled = useInboxStore((s) => !!(conversation?._id && s.sessions[conversation._id]?.settle_ask?.stalled));
+  const turnOver = processStopped || (stalled && !isActiveAgentStatus(managedSession?.agent_status as LiveAgentStatus | undefined));
+  const isThinking = tailIsThinking && !turnOver;
   const { getPreviousNonToolResultMessage, nextMessage, retryFold, isRecoveryContinue, drawsNothing, gitRuns } = useRowVisibility({
     timeline, agentType: conversation?.agent_type, userMsgKindMap, turnAggregates, cleanRows, hiddenRows, nudgeRuns, passRuns, foldWorkingTurns, feedDensity, foldTurns, expandedGroups, showThinking, runLoaded: !!workflowRun,
   });
@@ -3719,7 +3727,7 @@ const ConversationViewInner = (
   );
   const relativeTime = useRelativeTime();
   const isSessionConnected = !!conversation && conversation.status === "active" && (now - lastActivityAt) < 5 * 60 * 1000;
-  const isWorking = isSessionConnected && (now - lastActivityAt) < 45 * 1000 && lastMessageRole === "assistant";
+  const isWorking = !processStopped && isSessionConnected && (now - lastActivityAt) < 45 * 1000 && lastMessageRole === "assistant";
   const isConversationLive = isWorking;
   // Only a row that says it is not connected (sessionRowFromSummary), and
   // never a hosted conversation (sessionDisconnected).
@@ -4168,7 +4176,7 @@ const ConversationViewInner = (
         case 'role_brief':
           return <FoldedPromptBlock key={msg._id} label="Role brief" preview={stripSystemTags(msg.content!).trim().split("\n")[0].replace(/\*\*/g, "")} content={stripSystemTags(msg.content!).trim()} timestamp={msg.timestamp} />;
         case 'task_wait':
-          return <AutomationBlock key={msg._id} label="Automatic task update" body={kind.body} timestamp={msg.timestamp} />;
+          return <AutomationBlock key={msg._id} label="Automatic update" body={kind.body} timestamp={msg.timestamp} />;
         case 'workflow_frame':
           // The launching session's ask is context, folded; the computed task
           // is this agent's brief from the workflow script, not the person's words.
@@ -4455,12 +4463,11 @@ const ConversationViewInner = (
   const newSessionPage = !!conversation && timeline.length === 0 && !(leadNode && !leadPinned) && effectiveIsOwner && showMessageInput
     && conversation.fork_status !== "copying" && !(conversation.message_count ?? 0) && !firstSendOnItsWay && !runLogEnded;
   const [newSessionFootSlot, setNewSessionFootSlot] = useState<HTMLElement | null>(null);
-  const [newSessionBelowSlot, setNewSessionBelowSlot] = useState<HTMLElement | null>(null);
   // The new-session page's send gate: a request to a role, or Ship it (hooks/useNewSessionGate).
-  const { roleSend, gate: newSessionGate, placeholder: newSessionPlaceholder } = useNewSessionGate(conversation?._id, newSessionPage, (href) => codeRouter.push(href));
+  const { roleSend, gate: newSessionGate, placeholder: newSessionPlaceholder, ships: newSessionShips } = useNewSessionGate(conversation?._id, newSessionPage, (href) => codeRouter.push(href));
   // An open session that expired and is not yet deleted: the composer says what sending does (it brings the session back, still temporary).
   const expiredTemporaryWords = useTemporaryComposerWords(conversation?._id);
-  const ownerComposerMounted = !!(showMessageInput && conversation && !runLogEnded && !permissionsHoldComposer && effectiveIsOwner);
+  const ownerComposerMounted = !!(showMessageInput && conversation && !summaryOnly && !runLogEnded && !permissionsHoldComposer && effectiveIsOwner);
   // The session control (model, effort, agent, fork, hand off) sits on the
   // composer's status row whenever that composer is up; the header strip
   // keeps a readout and takes the control back only when the composer is gone.
@@ -4496,10 +4503,10 @@ const ConversationViewInner = (
           onConfirm={confirmGoal}
         />
       )}
-      {ownerComposerMounted && canAnswerSession && !guest && !decisionItem && (
-        <ContinueSession id={conversation._id.toString()} send={handleSendInlineMessage} />
-      )}
     </div>
+  ) : null;
+  const continueAction = conversation && ownerComposerMounted && canAnswerSession && !guest && !decisionItem ? (
+    <ContinueSession id={conversation._id.toString()} send={handleSendInlineMessage} />
   ) : null;
   const threadStatePanel = conversation ? (
     <ThreadStatePanel
@@ -4520,7 +4527,7 @@ const ConversationViewInner = (
   const sessionBox = (mate?: TeammateBox) => conversation && (
       <MessageInput key={conversation.session_id || conversation._id} conversationId={conversation._id} sharedDraft={composerPresenceEnabled(conversation) && !onSendOverride && !newSessionPage} sharedDraftSeed={!mate} status={conversation.status} embedded={embedded} hero={newSessionPage} restsOpen={!!mate} sessionControl={(mate ? !isHostedConv : composerHostsControl) && (
         <HeaderModelControl variant="composer" conversationId={conversation._id} agentType={conversation.agent_type} model={conversation.model} effort={(conversation as any).effort} messageCount={conversation.message_count} canEdit={!mate} open={sessionControlOpen} onOpenChange={setSessionControlOpen} />
-      )} composerFoot={newSessionPage ? <NewSessionFoot slotRef={setNewSessionFootSlot} dropRef={dropFilesRef} /> : undefined} onSendAndAdvance={mate ? undefined : onSendAndAdvance} onSendAndDismiss={mate ? undefined : onSendAndDismiss ?? sendAndStashFallback} autoFocusInput={autoFocusInput} initialDraft={mate ? undefined : conversation.draft_message} isWaitingForResponse={isWaitingForResponse} isThinking={isThinking} isConversationLive={isConversationLive} workingSinceTs={workingSinceForClock(latestMessageTimestamp, now)} workingPhrase={workingPhrase} isSessionDisconnected={conversation.is_workflow_primary ? false : isSessionDisconnected} isSessionStarting={isSessionStarting} isSessionReady={isSessionReady} sessionId={conversation.session_id} agentType={conversation.agent_type} agentStatus={composerAgentStatus(managedSession?.agent_status, { active: conversation.status === "active", disconnected: isSessionDisconnected })} deliveryStatus={managedSession?.agent_status as any} pendingPermissionsCount={permissionRole === "proposer" ? 0 : pendingPermissions?.length ?? 0} hasAskUserQuestion={hasAskUserQuestion} selectedMessageContent={selectedMessageContent} selectedMessageUuid={selectedMessageUuid} onClearSelection={handleClearSelection} onForkFromMessage={forkHandler} onForkTail={forkTailHandler} onSendEscape={mate ? undefined : handleSendEscape} onOpenNavigator={mate ? undefined : handleOpenNavigator} onPopulateInput={populateInputRef} permissionMode={effectiveMode} permissionModePending={modeSwitching} onCycleMode={mate ? undefined : handleCycleMode} onMessageSent={handleMessageSent} onLightboxChange={setIsImageLightboxActive} onDropFiles={dropFilesRef} acceptFiles={!mate?.imageRefusal} onWorkflowLaunch={!mate && showWorkflow && selectedWorkflowId ? handleWorkflowLaunch : undefined} onSideQuestion={mate ? mate.onSideQuestion : !guest && !newSessionPage && !onSendOverride ? handleSideQuestion : undefined} onEscapeClose={askOpen ? closeAskPanel : undefined} onGoalCommand={mate || newSessionPage || onSendOverride ? undefined : handleGoalCommand} clearInputRef={clearComposerRef} onGateSend={onSendOverride ?? newSessionGate ?? (!mate && workflowRun?.status === "paused" ? handleGateRespond : undefined)} imageRefusal={mate?.imageRefusal} composerNode={mate ? <>{mate.node}{composerNode}</> : <>
+      )} composerFoot={newSessionPage ? <NewSessionFoot slotRef={setNewSessionFootSlot} dropRef={dropFilesRef} /> : undefined} sendMenu={newSessionPage && !roleSend.recipient && !isHostedConv ? <NewSessionSendMenu stubId={String(conversation._id)} /> : undefined} sendWords={newSessionShips ? t("Ship it") : undefined} onSendAndAdvance={mate ? undefined : onSendAndAdvance} onSendAndDismiss={mate ? undefined : onSendAndDismiss ?? sendAndStashFallback} autoFocusInput={autoFocusInput} initialDraft={mate ? undefined : conversation.draft_message} isWaitingForResponse={isWaitingForResponse} turnOver={turnOver} isThinking={isThinking} isConversationLive={isConversationLive} workingSinceTs={workingSinceForClock(latestMessageTimestamp, now)} workingPhrase={workingPhrase} isSessionDisconnected={conversation.is_workflow_primary ? false : isSessionDisconnected} isSessionStarting={isSessionStarting} isSessionReady={isSessionReady} sessionId={conversation.session_id} agentType={conversation.agent_type} agentStatus={composerAgentStatus(managedSession?.agent_status, { active: conversation.status === "active", disconnected: isSessionDisconnected })} deliveryStatus={managedSession?.agent_status as any} pendingPermissionsCount={permissionRole === "proposer" ? 0 : pendingPermissions?.length ?? 0} hasAskUserQuestion={hasAskUserQuestion} selectedMessageContent={selectedMessageContent} selectedMessageUuid={selectedMessageUuid} onClearSelection={handleClearSelection} onForkFromMessage={forkHandler} onForkTail={forkTailHandler} onSendEscape={mate ? undefined : handleSendEscape} onOpenNavigator={mate ? undefined : handleOpenNavigator} onPopulateInput={populateInputRef} permissionMode={effectiveMode} permissionModePending={modeSwitching} onCycleMode={mate ? undefined : handleCycleMode} onMessageSent={handleMessageSent} onLightboxChange={setIsImageLightboxActive} onDropFiles={dropFilesRef} acceptFiles={!mate?.imageRefusal} onWorkflowLaunch={!mate && showWorkflow && selectedWorkflowId ? handleWorkflowLaunch : undefined} onSideQuestion={mate ? mate.onSideQuestion : !guest && !newSessionPage && !onSendOverride ? handleSideQuestion : undefined} onEscapeClose={askOpen ? closeAskPanel : undefined} onGoalCommand={mate || newSessionPage || onSendOverride ? undefined : handleGoalCommand} clearInputRef={clearComposerRef} onGateSend={onSendOverride ?? newSessionGate ?? (!mate && workflowRun?.status === "paused" ? handleGateRespond : undefined)} imageRefusal={mate?.imageRefusal} composerNode={mate ? <>{mate.node}{composerNode}</> : <>
         {/* Who else is in this box (a teammate's live draft, or "is
             here" for a share link guest with no face on the roster)
             and who asks to send into it. Inside the composer, so they
@@ -4530,7 +4537,7 @@ const ConversationViewInner = (
         )}
         <CollabRequestBanner conversationId={conversation._id.toString()} />
         {composerNode}
-      </>} composerPlaceholder={mate?.placeholder ?? newSessionPlaceholder ?? expiredTemporaryWords ?? composerPlaceholder} skills={mate ? undefined : newSessionPage || onSendOverride ? sessionSkills : composerSkills} filePaths={sessionFilePaths} mentionItemsRef={mentionItemsRef} onMentionQuery={handleMentionQuery} onSubmitWithIntent={onSubmitWithIntent} threadStateNode={mate || onSendOverride ? undefined : threadStatePanel} goalNode={mate || onSendOverride ? undefined : goalPanel} branchControl={!mate && forkFamily && !newSessionPage && !onSendOverride ? (
+      </>} composerPlaceholder={mate?.placeholder ?? newSessionPlaceholder ?? expiredTemporaryWords ?? composerPlaceholder} skills={mate ? undefined : newSessionPage || onSendOverride ? sessionSkills : composerSkills} filePaths={sessionFilePaths} mentionItemsRef={mentionItemsRef} onMentionQuery={handleMentionQuery} onSubmitWithIntent={onSubmitWithIntent} threadStateNode={mate || onSendOverride ? undefined : threadStatePanel} statusAction={mate || onSendOverride ? undefined : continueAction} goalNode={mate || onSendOverride ? undefined : goalPanel} branchControl={!mate && forkFamily && !newSessionPage && !onSendOverride ? (
         <BranchMapButton heading={forkFamily.heading} count={forkFamily.count} open={treePopoverOpen} onToggle={toggleMap} />
       ) : undefined} branchMapNode={!mate && treePopoverOpen ? (
         <ForkMapBox
@@ -5411,7 +5418,7 @@ const ConversationViewInner = (
               ) : isOwner ? (
                 <NewSessionView
                   conversation={conversation}
-                  slots={newSessionPage ? { foot: newSessionFootSlot, below: newSessionBelowSlot } : undefined}
+                  slots={newSessionPage ? { foot: newSessionFootSlot } : undefined}
                   role={newSessionPage ? { picked: roleSend.recipient, onPick: roleSend.setRecipient, onDone: () => { focusComposer(); } } : undefined}
                   agentControls={{
                     showWorkflow,
@@ -5680,7 +5687,7 @@ const ConversationViewInner = (
 
       {showMessageInput && conversation && runLogEnded && workflowRun && <RunLogEndedBar run={workflowRun as any} />}
 
-      {showMessageInput && conversation && !runLogEnded && !permissionsHoldComposer && (
+      {showMessageInput && conversation && !summaryOnly && !runLogEnded && !permissionsHoldComposer && (
         <div ref={messageInputRef} className="relative">
           {inRevealBand && !bandComposerOpen ? (
             <div className="flex justify-end px-4 pb-3 pt-1">
@@ -5733,7 +5740,7 @@ const ConversationViewInner = (
         </div>
       )}
       {/* While a picture is open the strip hugs the composer at the bottom, above the picture's backdrop, so the machine stays pickable. */}
-      {newSessionPage && <div ref={setNewSessionBelowSlot} className={`pb-6 ${isImageLightboxActive ? "shrink-0 relative z-[10002]" : "flex-1 min-h-0 overflow-y-auto"}`} />}
+      {newSessionPage && <div className={isImageLightboxActive ? "shrink-0 pb-6" : "flex-1 min-h-0"} />}
 
       {timeline.length > 0 && conversation && composerPresenceEnabled(conversation) && (
         <ReadingMarks

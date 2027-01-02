@@ -5,6 +5,7 @@ import { parkedNow, type ParkFields } from "@codecast/shared/contracts/decisionP
 import type { Doc, Id } from "../_generated/dataModel";
 import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
 import { decisionPushOn } from "@codecast/shared/contracts";
+import { decisionPushAnswer, decisionPushCategory, numberedCardWords } from "@codecast/shared/contracts/decisionPush";
 
 type Ctx = { db: any };
 
@@ -139,5 +140,25 @@ export async function liveDecisionPush<R extends { user_id: any; title: string; 
     title: content.title,
     body: content.body,
     data: { ...row.data, decision_ids: live.map((d) => String(d._id)), link: content.link },
+  };
+}
+
+/**
+ * A card push its person can answer with a number: the question and its
+ * options as the card says them now, the category whose buttons are those
+ * numbers, and the mark the phone checks before it answers. Null for a push
+ * about several cards, and for a card that must be read in the app first
+ * (numberedCardWords).
+ */
+export async function numberedDecisionPush(ctx: Ctx, row: { data?: any }): Promise<{ body: string; data: any; category_id: string } | null> {
+  const ids: string[] = row.data?.decision_ids ?? [];
+  if (ids.length !== 1) return null;
+  const d: Doc<"session_decisions"> | null = await ctx.db.get(ids[0]);
+  const words = d && numberedCardWords(d);
+  if (!words) return null;
+  return {
+    body: [words.question, ...words.labels.map((l, i) => `${i + 1}. ${l}`)].join("\n"),
+    data: { ...row.data, answer: decisionPushAnswer({ ...d, id: d.short_id ?? String(d._id) }) },
+    category_id: decisionPushCategory(words.labels.length),
   };
 }

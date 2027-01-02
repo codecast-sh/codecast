@@ -162,6 +162,21 @@ export async function applyCommandRunReport(
 }
 
 /**
+ * Whether `decisionId` is a card whose approved command, sent to its machine and not yet finished, is exactly
+ * `cast restore <session>`, asked by a session of this account. Only a signed-in person's press gets a run that far
+ * (settleCommandRun), so a caller can name a card but cannot make one count.
+ */
+export async function approvedRestore(ctx: Ctx, userId: Id<"users">, decisionId: string | undefined, session: string): Promise<boolean> {
+  const id = decisionId ? ctx.db.normalizeId("session_decisions", decisionId) : null;
+  const row: Row | null = id ? await ctx.db.get(id) : null;
+  if (!row?.run || (row.run.state !== "queued" && row.run.state !== "running")) return false;
+  const [verb, ref, ...rest] = row.run.argv;
+  if ((verb !== "restore" && verb !== "undismiss") || ref !== session || rest.length > 0) return false;
+  const asking: Doc<"conversations"> | null = await ctx.db.get(row.conversation_id);
+  return !!asking && String(asking.user_id) === String(userId);
+}
+
+/**
  * Why a message may not enter a session, when it claims a Run on a run card:
  * that answer is the server's alone, delivered with the command's output once
  * the machine ran it (its client id is the decision's own). A client built

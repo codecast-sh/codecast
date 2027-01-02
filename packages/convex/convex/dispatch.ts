@@ -1673,7 +1673,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // Settings > Machines' "Reserved for": the web writes the roster row's
   // reserved_for; the device row is what every automatic placement reads.
   setDeviceReservation: async (ctx, userId, [deviceId, purpose, lead]: [string, string, string?]) =>
-    performSetDeviceReservation(ctx as any, userId, deviceId, purpose, undefined, lead),
+    performSetDeviceReservation(ctx as any, userId, deviceId, purpose, lead),
   // Settings > Claude Accounts' pool pill: the web writes the account's team
   // set on the accountPool draft; account_shares is the server home.
   setAccountShares: async (ctx, userId, [deviceId, email, teamIds]: [string, string, string[]]) =>

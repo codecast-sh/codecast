@@ -7,6 +7,7 @@
 // acme-linux, a fresh account). Mobile's Metro reaches this file, so imports
 // stay relative.
 
+import type { ProviderPool } from "@codecast/shared/contracts/accountRunway";
 import type { DecisionOrigin } from "@codecast/shared/contracts/decisionOrigin";
 import { LIMIT_BANNER_PREFIX, agentSetupMarker } from "@codecast/shared/contracts";
 import { keyAccessBody, keyAccessTitle, type KeyAccessCard } from "@codecast/shared/contracts/keyAccessCard";
@@ -467,15 +468,47 @@ const SECRET_VERSIONS = (ref: string, now: number) =>
 
 /* ── Accounts, skills, decisions ─────────────────────────────────────────── */
 
+/** Two Claude accounts a busy day empties before either week resets, and one Codex account with room to spare. */
+const ACCOUNT_POOL = (now: number): ProviderPool[] => {
+  const line = (from: number, perHour: number) => Array.from({ length: 7 * 24 + 1 }, (_, i) => ({ at: now - (7 * 24 - i) * HOUR, used: (from + i * perHour) % 100 }));
+  const usage = (session: number, weekly: number, sessionIn: number, weeklyIn: number) => ({
+    fetched_at: now - MIN, session: { percent: session, resets_at: now + sessionIn }, weekly: { percent: weekly, resets_at: now + weeklyIn },
+  });
+  return [
+    {
+      provider: "claude",
+      accounts: [
+        { key: "claude-0", label: "alex@acme.dev", state: "usable", plan: "max", usage: usage(92, 78, 2 * HOUR, 3 * DAY) },
+        { key: "claude-1", label: "alex.rivera@hey.example", state: "usable", plan: "pro", usage: usage(10, 64, 4 * HOUR, 5 * DAY) },
+        { key: "claude-2", label: "reviews@acme.dev", state: "reserved", reserved_for: "reviews", plan: "max", usage: usage(5, 12, 4 * HOUR, 6 * DAY) },
+        { key: "claude-3", label: "old@acme.dev", state: "signed_out", plan: "pro", usage: null },
+      ],
+      pace: { week: 2.4, session: 11, since: now - DAY },
+      line: line(3, 0.999),
+    },
+    {
+      provider: "codex",
+      accounts: [{ key: "codex-0", label: "alex@acme.dev", state: "usable", plan: "plus", usage: usage(18, 21, 3 * HOUR, 4 * DAY) }],
+      pace: { week: 0.3, session: 2, since: now - DAY },
+      line: line(70, 0.304),
+    },
+  ];
+};
+
+/** The laptop's Add account sign-in, kept between answers the way the device row keeps it. */
+let addFlow: Record<string, unknown> | null = null;
+
 const ACCOUNT_PROFILES = (now: number) => ({
   devices: [
     {
+      add_flow: addFlow,
       device_id: LAPTOP_ID,
       label: "Alex's MacBook Pro",
       is_remote: false,
       online: true,
       active_email: "alex@acme.dev",
       session_tokens: true,
+      adds_accounts: true,
       auto_continue: true,
       auto_switch: false,
       ask_first: false,
@@ -636,6 +669,22 @@ export const MACHINE_SESSIONS_PART: AcmePart = {
         : { widens: false, narrows: true, gains: [], loses: [PEOPLE.sarah.name], holders: 1, sessions: 2, passkey: false },
     "accountSwitch:listAccountProfiles": () => ACCOUNT_PROFILES(Date.now()),
     "accountPool:listPool": () => [],
+    "usageHistory:pool": () => ACCOUNT_POOL(Date.now()),
+    // Add account: the laptop waits on a sign-in that never finishes.
+    "accountSwitch:requestLoginFlow": (args) => {
+      if (!args?.add) return null;
+      const st = ((globalThis as any).__inboxStore ?? useInboxStore).getState() as any;
+      const key = Object.keys(st.settingsData ?? {}).find((k) => k.endsWith("accountProfiles"));
+      const value = key ? st.settingsData[key]?.value : undefined;
+      if (!key || !value) return null;
+      addFlow = {
+        status: "pending", add: args.add, started_at: Date.now(),
+        url: args.add === "codex" ? "https://auth.openai.com/codex/device" : "https://claude.ai/oauth/authorize?code=true",
+        ...(args.open_browser === false && args.add === "codex" ? { code: "ACME-4181" } : {}),
+      };
+      st.syncRecord("settingsData", key, { _id: key, value: { ...value, devices: value.devices.map((d: any) => (d.device_id === args.device_id ? { ...d, add_flow: addFlow } : d)) } });
+      return {};
+    },
     // Choosing a recovery mode: every local machine's flags change the way the server's next push carries them.
     "accountSwitch:setRecoveryMode": (args) => {
       const st = ((globalThis as any).__inboxStore ?? useInboxStore).getState() as any;

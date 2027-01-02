@@ -20,8 +20,7 @@ export interface ResourceProcess {
    *  for a session's heavy processes only. `root` is the place they share
    *  (a library bundle, else the directory). Work on them stays on this machine. */
   localData?: { bytes: number; files: number; root: string };
-  /** Put at background priority by the daemon at a person's request (efficiency
-   *  cores on macOS, nice on Linux). */
+  /** Put at background priority by the daemon (the efficiency cores; macOS only). */
   background?: true;
 }
 

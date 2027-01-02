@@ -37,7 +37,7 @@ export interface VaultInfo {
 }
 
 /** GET /vault/locate?path=<absolute local path> response: the vault that holds
- *  the path, registered on the spot when none did (vaultRegistry.locateVault),
+ *  the path, registered on the spot when none did (vaultLocate.locateVault),
  *  and the path's vault-relative form ("" for the root itself). 404 when the
  *  path does not exist on the daemon's machine. */
 export interface VaultLocateResponse {

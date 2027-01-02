@@ -7,8 +7,8 @@ import { api } from "./_generated/api";
 import { parseDecisionAnswer } from "@codecast/shared/contracts";
 import { AGENT_TAB_REFUSED, agentTabOf, answeredByStamp, carriedByAgent, HOSTED_ANSWER_IN_PERSON } from "./lib/answerRoute";
 import { answersShip } from "./lib/decisionAccess";
-import { matchGateChoice } from "@codecast/shared/contracts/gateReply";
-import { gateAnswerOf, gateMirror } from "./lib/gateChoices";
+import { matchGateChoice, OWN_WORDS_LEAD, ownWordsOf } from "@codecast/shared/contracts/gateReply";
+import { gateAnswerOf, gateKeptOn, gateMirror } from "./lib/gateChoices";
 import { answerLabel, normalizeVerdict } from "./lib/decisionVerdict";
 import { clientAnswerRefusal } from "./dispatch";
 import { answerCore, answerRefusal, finalizeAnswer } from "./sessionDecisions";
@@ -398,7 +398,7 @@ test("landing route: every answer routed to Ship needs a person", async () => {
       for (const app of [true, false]) {
         let checked = 0;
         for (const answer_index of [undefined, 0, 1, 2, -1, 99])
-          for (const answer_json of [undefined, [], [0], [1], [2], [1, 0], [0, 1], {}])
+          for (const answer_json of [undefined, [], [0], [1], [2], [1, 0], [0, 1], {}, { "[S]": "yes" }, { "S: a": "yes" }])
             for (const answer_text of [undefined, "S", "S: note", "Ship", "Revise", "Ask later", "do not ship yet", "ship it tomorrow"]) {
               const raw = { status: "answered" as const, answer_index, answer_json, answer_text };
               const verdict = app ? raw : normalizeVerdict(row, raw);
@@ -412,5 +412,47 @@ test("landing route: every answer routed to Ship needs a person", async () => {
         expect(checked, JSON.stringify({ kind, app })).toBeGreaterThan(0);
       }
     }
+  });
+});
+
+const shipChoices = [{ key: "S", label: "[S] Ship", target: "exit" }];
+for (const key of ["[S]", "S: a"]) test(`a form field stays text: ${key}`, () => {
+  const answer = { status: "answered" as const, answer_index: undefined, answer_json: { [key]: "yes" } };
+  const label = answerLabel({ kind: "form", options: [] }, answer);
+  const gate = gateAnswerOf(answer, label, [], shipChoices);
+  expect(matchGateChoice(gate.response, gate.edges)).toBeUndefined();
+  expect(ownWordsOf(gate.response)).toBe(`${key}=yes`);
+});
+
+for (const label of ["S: ask later", "S later"]) test(`an unbound option stays text: ${label}`, () => {
+  const mirror = gateMirror([{ label }], shipChoices);
+  expect(mirror[0].key).toBe("");
+  const gate = gateAnswerOf({ answer_index: 0 }, label, mirror, shipChoices);
+  expect(matchGateChoice(gate.response, gate.edges)).toBeUndefined();
+  expect(ownWordsOf(gate.response)).toBe(label);
+});
+
+test("an explicit pick and ordinary labels retain their responses", () => {
+  expect(gateAnswerOf({ answer_index: 0 }, "Ship", shipChoices, shipChoices).response).toBe("S");
+  for (const label of ["Leave it", "env=prod; n=3"]) expect(gateAnswerOf({}, label, [], shipChoices).response).toBe(label);
+});
+
+test("a form stores its answer as words on the paused run", async () => {
+  const w = await landingCard("form");
+  const fields = [{ key: "[S]", label: "Size", type: "text" as const }];
+  await w.t.run((ctx) => ctx.db.patch(w.id, { options: [], form: { fields } } as any));
+  await w.send(w.id, { status: "answered", answer_json: { "[S]": "small" } }, true);
+  const run = await w.row(w.run);
+  expect(run.gate_response).toBe(OWN_WORDS_LEAD + "[S]=small");
+  expect(matchGateChoice(run.gate_response, run.gate_choices)).toBeUndefined();
+});
+
+test("resuming restores a keyless option as words", async () => {
+  const w = await landingCard();
+  await w.t.run(async (ctx) => {
+    await ctx.db.patch(w.id, { options: [{ label: "S later" }], gate_node_id: "gate", status: "answered", answer_index: 0, gate_routed_at: NOW } as any);
+    const run = await ctx.db.get(w.run);
+    const restored = await gateKeptOn(ctx, { ...run, gate_node_id: "gate", gate_decision_id: undefined, status: "running", node_statuses: [{ node_id: "gate", status: "completed" }] } as any, "next");
+    expect(restored?.gate_response).toBe(OWN_WORDS_LEAD + "S later");
   });
 });

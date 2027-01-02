@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import "./bunIsolation.js";
-import { reportMemoryKill, scopePane } from "./memoryScope.js";
+import { adoptScopes, reportMemoryKill, scopePane } from "./memoryScope.js";
 import { LOGIN_PATH_FILENAME } from "./loginShellPath.js";
 import { parsePollMessage, pollDeclineText, pollMenuSteps, selectDialogOption } from "./pollMessage.js";
 import { ClaudeSdkBackend, SdkQuestionOpenError } from "./claudeSdk/backend.js";
@@ -19,7 +19,7 @@ import { handoffParentSessionId, linkPlanHandoffChild, planHandoffTarget } from 
 import { createPendingDeliveryBatches } from "./pendingDeliveryBatches.js";
 import { pendingMessageFinished, pendingMessageOutcome, prepareTmuxDelivery, receiptSettled, TmuxDeliveryExhaustedError, TmuxDeliveryUncertainError, TmuxPaneHeldError, type TmuxDeliveryIdentity, type TmuxDeliveryJournal, tmuxDeliveryJournal } from "./tmuxDeliveryJournal.js";
 import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, fromConvexAgentType, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, rewindEnabled, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
-import { CLOUD_START_RUN_MS, stableLaunchMode, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, stampedFrameOpening, withoutDeliveryId } from "@codecast/shared/contracts";
+import { CLOUD_START_RUN_MS, stableLaunchMode, canonicalSlashCommand, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, stampedFrameOpening, withoutDeliveryId } from "@codecast/shared/contracts";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import { type CloudAgentSetupBlock, isClosedSession, materializeFileTags, VAULT_LIST_BLOCK } from "@codecast/shared/contracts";
 import { downloadAttachedFile } from "./attachedFileDownload.js";
@@ -33,7 +33,7 @@ import { INGEST_CLIENTS, INGEST_WINDOW_ROWS, type IngestJob } from "./workers/in
 import { TranscriptRetryOwner, transcriptFailureLog, type TranscriptRetrySource } from "./workers/ingestRetryOwner.js";
 import { ingestRetainedWeight } from "./workers/ingestTransport.js";
 import { readTranscriptCwdAsync } from "./workers/transcriptObservation.js";
-import { awaitDeliveryEcho, computeIngestSyncDelta, provenSyncedPrefix, samePersistedFile, transcriptSignatureWatermark, ingestIdentity, ingestMessageTitle, ingestRecord, ingestSource, readTranscriptIngest, retryOnIngestCapacity, sameIngestFile, serializeTranscript, validateTranscriptIngest } from "./workers/ingestClient.js";
+import { awaitDeliveryEcho, computeIngestSyncDelta, provenSyncedPrefix, samePersistedFile, transcriptSignatureWatermark, ingestIdentity, ingestMessageTitle, ingestRecord, ingestSource, nextTranscriptWindow, readTranscriptIngest, retryOnIngestCapacity, sameIngestFile, serializeTranscript, validateTranscriptIngest } from "./workers/ingestClient.js";
 import { checkTranscriptDeadline, outsideTranscriptDeadline } from "./workers/ingestDeadline.js";
 import { commandOf, selfArgv, selfExecArgv, selfExecInfo } from "./selfExec.js";
 import { cursorPassBoundary, readCodexSessionMetaHeadAsync, readCompleteLines, readIngestWindow, sessionMetaHeadCut } from "./transcriptWindow.js";
@@ -55,6 +55,7 @@ export { releasePidFileIfOwned, tryAcquirePidFileLock };
 import { countingSemaphore } from "./semaphore.js";
 import { setSlowSyncSink, timeSyncFs, stepTimes } from "./slowSync.js";
 import { raiseThreadToInteractiveQos } from "./threadQos.js";
+import { HostPriority } from "./hostPriority.js";
 import { AccountLifecycleGate } from "./accountLifecycleGate.js";
 import { CODEX_RECOVERY_EXHAUSTED, applyPolicyInPlace, appendAppServerPartialDelta, buildAppServerPartialMessages, buildAppServerProgressSignature, buildAppServerStreamingTailMessages, codexResumeParams, persistedPolicyFor, recoverCodexTurn, registerPolicyPersistenceHandlers, rememberAppServerPartialStart, removeAppServerPartial, settledCodexRecord, loadedThreadProfile, recordedCodexPin, type AppServerStreamingPartial, type AppServerTurnProgress, type PersistedCodexThread } from "./codexTurnRecovery.js";
 import { descendantRows, findOtherDaemonRows, isAgentCommand, killProcessTree, liveTmuxServerPid, parseProcessTable, reapTargets, restoreTmuxServerSocket, sameProcess, snapshotProcessTableAsync, staleTmuxServerKillPlan, terminalOfPath, type ProcRow } from "./processTable.js";
@@ -209,7 +210,7 @@ import {
   absorbProfileStore,
   adoptProfileStoreCredential,
   profileStoreDir,
-  readProfileStoreCredentialsAsync,
+  readProfileStoreCredentialsAsync, readStoreCredentialsAsync,
   readProfileSecretCredentialsAsync,
   syncActiveProfileStore,
   readActiveOauthAsync,
@@ -220,7 +221,7 @@ import {
   writeAccountToken,
   removeAccountToken,
 } from "./ccAccounts.js";
-import { probeSecureStorageSupport, type SecureStorageVerdict } from "./ccStoreProbe.js";
+import { probeSecureStorageSupport, storeSignInRefusal, type SecureStorageVerdict } from "./ccStoreProbe.js";
 import { judgeMintedOwner } from "./ccMintIdentity.js";
 import { STATUSLINE_HOOK_PATH, STATUSLINE_STAMP_DIR } from "./statuslineHook.js";
 import { REPLY_STREAM_HOOK_PATH, ReplyStreamTracker, ensureReplyStreamSettings, parseMessageDisplay, replyStreamLaunchFragment, startedConversationOf } from "./replyStream.js";
@@ -237,6 +238,8 @@ export { MAX_RESUME_READINESS_POLL_MS, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeOrRepa
 import { parseAgentToolSetupArgs, runAgentToolSetup } from "./agentToolSetup.js";
 import { CursorTranscriptWatcher, cursorTranscriptSessionId, isCursorTranscriptPath, type CursorTranscriptEvent } from "./cursorTranscriptWatcher.js";
 import { isAppServerManagedCodexSessionHead } from "./codexWatcher.js";
+import { clearNewClaudeLogins, enrollSignedInAccount, newClaudeLoginDir, type EnrolledAccount } from "./addAccount.js";
+import { clearCodexLoginHome, openCodexLoginHome, waitForCodexLogin } from "./codexAddFlow.js";
 import { switchCodexAccount, activeCodexProfileName, autoSaveActiveCodexProfile, getCodexAccountsHeartbeatPayload, migrateLegacyCodexProfileNames, recordCodexLimits, refreshCodexUsageSnapshots, resolveCodexAccount } from "./codexAccounts.js";
 import { redeemCodexResetCredit } from "./codexResetCredit.js";
 import {
@@ -331,7 +334,8 @@ import {
   type ProcessOwnership,
   type ProcessSessionClaim,
 } from "./sessionProcessMatcher.js";
-import { codexSessionBusy, isSharedCodexServer, NO_SHARED_SERVER_FLAG, resumedOutsideSharedServer } from "./codexSharedServer.js";
+import { codexOpenElsewhere, codexSessionBusy, isSharedCodexServer } from "./codexSharedServer.js";
+import { ownServerArgs, ownServerResumeArgs } from "./codexOwnServer.js";
 import { getPosition, setPosition } from "./positionTracker.js";
 import { TokenDecryptError } from "./tokenEncryption.js";
 import { bearerFromStored, secretFromStored } from "./bearerToken.js";
@@ -361,7 +365,7 @@ import { redactSecrets, redactSecretsDeep, maskToken } from "./redact.js";
 import { SECRET_PAYLOAD_MAX } from "@codecast/shared/contracts/secrets";
 import { localTailnetAsync, selfTailnet } from "./cloud/tailnet.js";
 import { RUN_TIMEOUT_MS } from "@codecast/shared/contracts/commandRun";
-import { personEnv } from "./sessionIdentity.js";
+import { personEnv, RUN_DECISION_ENV } from "./sessionIdentity.js";
 import { RetryQueue, flushRetryQueueForShutdown, isSessionRefusal, isStaleConversationError, type RetryOperation } from "./retryQueue.js";
 import { isPidAlive } from "./pidAlive.js";
 import { cursorDbOpenPath } from "./cursorDbPath.js";
@@ -487,11 +491,11 @@ import { writeStoredConfig } from "./config/storedConfig.js";
 import { configDirTarget, fenceAdmits, fenceTargetOf, type FenceKind } from "./configFence.js";
 import { AwakeIdleClock, captureProcessSnapshot, collectSessionResources, decodeAwakeIdleSnapshot, formatResourcesLog, restorableAwakeIdle, nextAwakeIdleMs, shouldReportMetrics, stableAgentStartedAt, type ReportedMetrics, type SessionResources } from "./resourceMonitor.js";
 import { collectMachineResources, sampleMemory, processesStartedOutside, readHostPressure, readOnBattery, reportMachine } from "./systemResources.js";
-import { setBackgroundSessions, setGovernorBackground, holdForDelivery, isDeliveryHeld } from "./backgroundPriority.js";
+import { CAN_LOWER, logBackgroundTo, setBackgroundSessions, setGovernorBackground, holdForDelivery, isDeliveryHeld } from "./backgroundPriority.js";
 import { BOOT_LOAD_RATIO_CAUTIOUS, bootPacingAfter, planBootPacing, type BootPacingPlan, type BootPacingTier } from "./bootPacing.js";
 import { darwinExecStrings } from "./darwinProcess.js";
 import { createPsSnapshots, mayBeAgent, psOne, PS_AUX, PS_PARENTS, PS_PARENTS_ARGS } from "./psSnapshot.js";
-import { followsCredentialStore, onDefaultTmuxSocket, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxSessionEnvUpdates, tmuxSessionKeyOf, withoutSessionIds } from "./processEnv.js";
+import { envSessionOf, followsCredentialStore, onDefaultTmuxSocket, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxSessionEnvUpdates, tmuxSessionKeyOf, withoutSessionIds } from "./processEnv.js";
 import { lastPermissionMode, resumeEffortFlagFromFile, resumeModelFlagFromFile } from "./resumeCommand.js";
 import { dropGreySuggestion } from "./greySuggestion.js"; import { offerKeepOption } from "./agentOffers.js"; import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, backgroundAgentPanelOnPane, CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, composerScrolledPastCaret, composerTextStart, extractTmuxLiveRegion, GLYPHLESS_PROMPT_CLIENTS, GROK_TRUST_PANE_CAPTURE_LINES, classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, claudeTurnRunningOnPane, glyphlessPromptPattern, isClaudeBypassWarning, isClaudeIdleResumeDialog, isClaudeRewindDialog, isIdleResumeOptionRow, isAgentLoginScreen, isCodexTrustDialog, isCodexUpdateDialog, codexHoldsMessageForStartup, isCursorTrustDialog, isGrokTrustDialog, isResumeCwdPicker, livenessFromTmuxState, paneReconcileObservation, usesPaneStatusReconcile, type TmuxLiveState, agentAtLoginScreen } from "./tmuxPaneState.js";
 import {
@@ -537,7 +541,7 @@ import { beforePrompt, blankCodexRecoveryParams, buildLaunchArgs, claudeNeverAsk
 import { reconciledStatus, reconciledStatusWithTasks, type TranscriptTurnState } from "./statusReconcile.js";
 export { reconciledStatus, reconciledStatusWithTasks, type TranscriptTurnState } from "./statusReconcile.js";
 import type { AgentClientId, AgentDefinitionSpec, CloudSessionSource, HeartbeatTeamPolicy, AgentPaneReadiness, AgentStatus, LivenessVerdict, OpenTaskReport, PaneTerminalModes, ResourceProcess, StableLaunchPrefs } from "@codecast/shared/contracts";
-import { planGatedSnippets } from "./gatedSnippets";
+import { planGatedSnippets, undecidedAfterOff } from "./gatedSnippets";
 import { declaredPinStatus, readThreadStateStamp } from "./threadStateStamp.js";
 import { compactionVerdict, noteCompactionStatus, spendCompactionVerdict } from "./idleCompactionVerdict.js";
 import { classifyTranscriptTail, classifyTranscriptTailFor, isInterruptControlMessage, transcriptTailEndsInterrupted, transcriptTailLastRealRole, transcriptTailLastRealTimestamp, transcriptTailTurnStartTs, transcriptTurnStartTs } from "./transcriptTurnStart.js";
@@ -566,6 +570,7 @@ import {
 import { providerKeySourcePrefix } from "./providerKeyLaunch.js";
 import { providerKeyStorePath, readProviderKeyStore } from "./providerKeyStore.js";
 import { MintFlowControl, submitApprovalCode } from "./mintFlowControl.js";
+import { handleSignInUrl, writeBrowserHook } from "./signInPage.js";
 import { getProviderKeyPublicKey, applyProviderKeyCommand, decryptProviderKeyPayload, type ProviderKeyVerifier } from "./providerKeyCrypto.js";
 import type { LoopFreezeSummary, LoopFreezeState } from "./loopFreezeState.js";
 import { LoopFreezeLedger, summarizeSamplingTraces } from "./loopFreezeLedger.js";
@@ -4894,18 +4899,21 @@ async function absorbProfileStores(): Promise<void> {
 const LOGIN_FLOW_TMUX = "cc-login-flow";
 const LOGIN_FLOW_TIMEOUT_MS = 5 * 60 * 1000;
 const LOGIN_FLOW_POLL_MS = 2000;
-let loginFlowActive = false;
-// Bumped by every launch; a watcher whose generation fell behind was
-// superseded by a forced relaunch and must exit silently — its pane is gone
-// (the relaunch killed it) and any outcome it reported would clobber the
-// fresh flow's pending stamp.
-let loginFlowGeneration = 0;
+// A watcher whose attempt was superseded by a relaunch must exit silently: its
+// pane is gone (the relaunch killed it), and the one under its name is the new
+// attempt's. Its reports carry `started_at`, which the server checks too.
+const loginFlow = new MintFlowControl();
 
 function loginUrlPath(): string {
   return path.join(CONFIG_DIR, "login-flow.url");
 }
 
-// Who the running sign-in is for, on disk, so a daemon that restarts while
+/** A running Claude sign-in. `add`: the store its new account lands in (newClaudeLoginDir). */
+type LoginAttempt = { started_at?: number; email?: string; profile?: string; add?: string };
+
+const loginWatcherFailed = (reason: string): void => log(`[LOGIN-FLOW] watcher failed: ${reason}`);
+
+// The running sign-in, on disk, so a daemon that restarts while
 // `claude auth login` waits (a restart, an auto-update) can adopt the pane.
 function loginFlowMetaPath(): string {
   return path.join(CONFIG_DIR, "login-flow.json");
@@ -4917,21 +4925,14 @@ function loginFlowMetaPath(): string {
  * pane is still there, so a watcher picks it up and reports the outcome.
  */
 async function submitLoginCode(code: string): Promise<string> {
-  if (!loginFlowActive) {
-    let meta: { email?: string; profile?: string } = {};
-    try {
-      await tmuxExec(["has-session", "-t", LOGIN_FLOW_TMUX], { timeout: 3000 });
-      meta = JSON.parse(fs.readFileSync(loginFlowMetaPath(), "utf-8"));
-    } catch {
-      throw new Error("This sign-in has ended. Start again.");
-    }
-    const gen = ++loginFlowGeneration;
-    loginFlowActive = true;
+  if (!loginFlow.active) await loginFlow.run(async () => {
+    const meta: LoginAttempt | null = await tmuxExec(["has-session", "-t", LOGIN_FLOW_TMUX], { timeout: 3000 })
+      .then(() => JSON.parse(fs.readFileSync(loginFlowMetaPath(), "utf-8")), () => null).catch(() => null);
+    const gen = meta && loginFlow.begin(meta.started_at, true);
+    if (!meta || gen === null) throw new Error("This sign-in has ended. Start again.");
     log(`[LOGIN-FLOW] adopted the running sign-in${meta.profile ? ` for profile "${meta.profile}"` : ""}`);
-    void watchLoginFlow(meta.email, gen, meta.profile, false, true)
-      .catch((err) => log(`[LOGIN-FLOW] watcher failed: ${err instanceof Error ? err.message : String(err)}`))
-      .finally(() => { if (gen === loginFlowGeneration) loginFlowActive = false; });
-  }
+    loginFlow.supervise(gen, watchLoginFlow(meta, gen, false, true), loginWatcherFailed);
+  });
   await submitApprovalCode(args => tmuxExec(args, { timeout: 3000 }), LOGIN_FLOW_TMUX, code);
   return "login_code_submitted";
 }
@@ -4983,66 +4984,64 @@ async function runCloudAgentLogin({ argv, headlessArgv, missing, deviceCode }: C
 
 // `openBrowser` false: the person is on another device (the phone), finishing
 // through the code-paste URL the watcher reports, so nothing opens here.
-async function startLoginFlow(email: string | undefined, force = false, profile?: string, openBrowser = true): Promise<string> {
-  // A second click while a flow is live joins it — the browser tab is already
-  // open, and a second `claude auth login` would fight it for the callback
-  // port. A FORCED relaunch (the banner's "reopen" action) supersedes it
-  // instead: bump the generation (silences the old watcher), kill its pane,
-  // start fresh.
-  if (loginFlowActive && !force) return "login_flow_already_running";
-  // A profile sign-in writes only into that profile's store. On a Claude Code
-  // that has been PROVED to ignore the store, that credential is deleted on the
-  // next beat, so opening a browser would spend a real sign-in on nothing. Say
-  // that instead of taking it. A verdict we never reached does not block, and
-  // short of a remembered yes the binary is asked fresh first: the person may
-  // have just updated, and after a restart the disk may still hold a negative.
-  if (profile) {
-    const proved = secureStorageSupport?.supported === true && secureStorageSupport.bin === (await launchClaudePath());
-    // A short wait: the command queue waits on this, and a probe that runs
-    // out of time is an unknown, which lets the sign-in go ahead.
-    const verdict = proved ? "supported" : await checkSecureStorageSupport({ fresh: true, timeoutMs: 10_000 });
-    if (verdict === "unsupported") {
-      throw new Error(
-        "This machine's Claude Code ignores per-account credential stores, so a sign-in here would be discarded — " +
-        "update Claude Code, or run `claude auth login` in a terminal to change the machine's own login",
-      );
+// `add`: sign in to an account this machine does not hold yet. It lands in a
+// store of its own and is saved beside the others (enrollSignedInAccount), so
+// the machine's login is untouched, as with a profile.
+async function startLoginFlow(
+  { email, profile, started_at: startedAt }: LoginAttempt, { force, openBrowser, add }: { force: boolean; openBrowser: boolean; add: boolean },
+): Promise<string> {
+  return loginFlow.run(async () => {
+    // The server joins a second click to a running flow, so a request it stamped
+    // is a new attempt: it supersedes the one here, whose pane it replaces (a
+    // second `claude auth login` would fight it for the callback port).
+    const supersede = force || startedAt !== undefined;
+    if (loginFlow.active && !supersede) return "login_flow_already_running";
+    // Short of a remembered yes the binary is asked fresh first: the person may
+    // have just updated, and after a restart the disk may still hold a negative.
+    if (profile || add) {
+      const proved = secureStorageSupport?.supported === true && secureStorageSupport.bin === (await launchClaudePath());
+      // A short wait: the command queue waits on this, and a probe that runs
+      // out of time is an unknown, which lets a profile's sign-in go ahead.
+      const verdict = proved ? "supported" : await checkSecureStorageSupport({ fresh: true, timeoutMs: 10_000 });
+      const refusal = storeSignInRefusal(verdict, add || secureStorageSupport?.supported === false);
+      if (refusal) throw new Error(refusal);
     }
-    // No answer against a remembered negative for this binary: signing in on a
-    // build that ignores the store would replace the machine's own login. The
-    // usual cause is the slow first run after an update, so a retry answers.
-    if (verdict === "unknown" && secureStorageSupport?.supported === false) {
-      throw new Error("Claude Code on this machine did not answer in time to confirm it keeps saved logins apart — try again in a minute");
+    const gen = loginFlow.begin(startedAt, supersede);
+    if (gen === null) return "login_flow_superseded";
+    try {
+      await endLoginPane();
+      fs.rmSync(loginUrlPath(), { force: true });
+      const attempt: LoginAttempt = { started_at: startedAt, email, profile, ...(add ? { add: await newClaudeLoginDir() } : {}) };
+      fs.writeFileSync(loginFlowMetaPath(), JSON.stringify(attempt), { mode: 0o600 });
+      const { buildLoginFlowCommand } = await import("./agentLoginPane.js");
+      const hook = writeBrowserHook("login-browser-hook.sh", loginUrlPath());
+      await startUtilityPane(LOGIN_FLOW_TMUX, buildLoginFlowCommand(email, attempt.add ?? (profile ? profileStoreDir(profile) : undefined), hook));
+      log(`[LOGIN-FLOW] started browser sign-in${email ? ` for ${email}` : ""}${add ? " to a further account" : profile ? ` into profile "${profile}"` : ""} (tmux ${LOGIN_FLOW_TMUX})${force ? " [forced relaunch]" : ""}`);
+      loginFlow.supervise(gen, watchLoginFlow(attempt, gen, openBrowser), loginWatcherFailed);
+      return "login_flow_started";
+    } catch (err) {
+      loginFlow.active = false;
+      throw err;
     }
-    // A second click may have started a flow while this one waited.
-    if (loginFlowActive && !force) return "login_flow_already_running";
-  }
-  const gen = ++loginFlowGeneration;
-  loginFlowActive = true;
-  try {
-    fs.rmSync(loginUrlPath(), { force: true });
-    fs.writeFileSync(loginFlowMetaPath(), JSON.stringify({ email, profile }), { mode: 0o600 });
-    const { buildLoginFlowCommand } = await import("./agentLoginPane.js");
-    const hook = writeBrowserHook("login-browser-hook.sh", loginUrlPath());
-    await startUtilityPane(LOGIN_FLOW_TMUX, buildLoginFlowCommand(email, profile ? profileStoreDir(profile) : undefined, hook));
-    log(`[LOGIN-FLOW] started browser sign-in${email ? ` for ${email}` : ""}${profile ? ` into profile "${profile}"` : ""} (tmux ${LOGIN_FLOW_TMUX})${force ? " [forced relaunch]" : ""}`);
-    void watchLoginFlow(email, gen, profile, openBrowser)
-      .catch((err) => log(`[LOGIN-FLOW] watcher failed: ${err instanceof Error ? err.message : String(err)}`))
-      .finally(() => { if (gen === loginFlowGeneration) loginFlowActive = false; });
-    return "login_flow_started";
-  } catch (err) {
-    if (gen === loginFlowGeneration) loginFlowActive = false;
-    throw err;
-  }
+  });
+}
+
+async function reportLoginOutcome(outcome: Parameters<SyncService["completeLoginFlow"]>[0]): Promise<number> {
+  return await syncServiceRef?.completeLoginFlow(outcome)
+    .catch((err) => (log(`[LOGIN-FLOW] outcome report failed: ${err instanceof Error ? err.message : String(err)}`), 0)) ?? 0;
+}
+
+async function endLoginPane(): Promise<void> {
+  await killTmuxSessionAndTree(LOGIN_FLOW_TMUX, "ends").catch(() => {});
 }
 
 // Poll until the CLI says it signed in with a healthy credential on file, the
 // pane dies (the CLI exited: its last words say whether it signed in), or the
 // timeout lapses (abandoned browser tab).
 async function watchLoginFlow(
-  requestedEmail: string | undefined,
+  { started_at, email: requestedEmail, profile, add }: LoginAttempt,
   gen: number,
-  profile?: string,
-  openBrowser = true,
+  openBrowser: boolean,
   // Adopted from an earlier daemon: its URL was reported already.
   adopted = false,
 ): Promise<void> {
@@ -5050,7 +5049,7 @@ async function watchLoginFlow(
   const deadline = Date.now() + LOGIN_FLOW_TIMEOUT_MS;
   let lastPane = "";
   let urlHandled = adopted;
-  const readCredential = profile ? () => readProfileStoreCredentialsAsync(profile) : readActiveCredentialAsync;
+  const readCredential = add ? () => readStoreCredentialsAsync(add) : profile ? () => readProfileStoreCredentialsAsync(profile) : readActiveCredentialAsync;
 
   // The keychain and the pane are read off the loop: this polls every 2s for
   // the whole sign in, and a busy keychain answered `security` in 2 to 3s.
@@ -5065,40 +5064,46 @@ async function watchLoginFlow(
     return credentialHealth(await readCredential(), Date.now()).pushable;
   };
 
-  const finishRejected = async (reason: string): Promise<void> => {
-    log(`[LOGIN-FLOW] rejected: ${reason}`);
-    await killTmuxSessionAndTree(LOGIN_FLOW_TMUX, "ends").catch(() => {});
+  // The pane and the url file belong to whichever attempt is current.
+  const endPane = () => loginFlow.whileCurrent(gen, async () => {
+    await endLoginPane();
     fs.rmSync(loginUrlPath(), { force: true });
-    await syncServiceRef?.completeLoginFlow("rejected", requestedEmail, reason, profile).catch((err) => {
-      log(`[LOGIN-FLOW] outcome report failed: ${err instanceof Error ? err.message : String(err)}`);
-      return 0;
-    });
+    if (add) await clearNewClaudeLogins().catch(() => {});
+    return true;
+  });
+
+  const finishRejected = async (reason: string): Promise<void> => {
+    if (!(await endPane())) return;
+    log(`[LOGIN-FLOW] rejected: ${reason}`);
+    await reportLoginOutcome({ status: "rejected", started_at, email: requestedEmail, reason, profile });
   };
 
   const finishConfirmed = async (): Promise<void> => {
-    if (profile) {
-      // The store now holds whatever account the browser signed into; adopt
-      // it only once it has proved to be the profile's own.
-      let identity: { email?: string };
-      try {
-        identity = await adoptProfileStoreCredential(profile);
-      } catch (err) {
-        return finishRejected(err instanceof Error ? err.message : String(err));
-      }
-      log(`[LOGIN-FLOW] confirmed — profile "${profile}" signed in again${identity.email ? ` as ${identity.email}` : ""}`);
-      endResumeParks();
-      await killTmuxSessionAndTree(LOGIN_FLOW_TMUX, "ends").catch(() => {});
-      sendHeartbeat().catch(() => {});
-      await syncServiceRef?.completeLoginFlow("confirmed", identity.email ?? requestedEmail, undefined, profile).catch((err) => {
-        log(`[LOGIN-FLOW] outcome report failed: ${err instanceof Error ? err.message : String(err)}`);
-        return 0;
+    if (add || profile) {
+      // The store now holds whatever account the browser signed into. A new one
+      // is saved under its own name; a profile's is adopted only once it has
+      // proved to be that profile's. In the queue: no newer attempt starts beneath it.
+      const saved = await loginFlow.whileCurrent(gen, async () => {
+        try {
+          return add ? { added: await enrollSignedInAccount(add) } : { identity: await adoptProfileStoreCredential(profile!) };
+        } catch (err) {
+          return { reason: err instanceof Error ? err.message : String(err) };
+        }
       });
+      if (!saved) return;
+      if (saved.reason !== undefined) return finishRejected(saved.reason);
+      await endPane();
+      if (saved.added) return reportAddedAccount("Claude", saved.added, started_at);
+      log(`[LOGIN-FLOW] confirmed — profile "${profile}" signed in again${saved.identity.email ? ` as ${saved.identity.email}` : ""}`);
+      endResumeParks();
+      sendHeartbeat().catch(() => {});
+      await reportLoginOutcome({ status: "confirmed", started_at, email: saved.identity.email ?? requestedEmail, profile });
       return;
     }
+    if (!(await endPane())) return;
     const email = activeAccountSummary()?.email ?? requestedEmail;
     log(`[LOGIN-FLOW] confirmed${email ? ` — signed in as ${email}` : ""}`);
     endResumeParks();
-    await killTmuxSessionAndTree(LOGIN_FLOW_TMUX, "ends").catch(() => {});
     // Fold the fresh login into its saved profile + the web's inventory now,
     // not on the next beat.
     await resnapshotIfActiveFresher().catch(() => {});
@@ -5106,10 +5111,7 @@ async function watchLoginFlow(
     // Remote Macs ride the push rail: a CHANGED blob push triggers the
     // remote auth-blocked revive on its own.
     pushCredentialToRemoteHosts("login_flow").catch(() => {});
-    const revived = await syncServiceRef?.completeLoginFlow("confirmed", email).catch((err) => {
-      log(`[LOGIN-FLOW] outcome report failed: ${err instanceof Error ? err.message : String(err)}`);
-      return 0;
-    });
+    const revived = await reportLoginOutcome({ status: "confirmed", started_at, email });
     if (revived) log(`[LOGIN-FLOW] server queued revive for ${revived} auth-blocked session(s)`);
   };
 
@@ -5117,10 +5119,10 @@ async function watchLoginFlow(
     await new Promise((r) => setTimeout(r, LOGIN_FLOW_POLL_MS));
     // Superseded by a forced relaunch — the pane under our name is the NEW
     // flow's; touching or reporting anything now would sabotage it.
-    if (gen !== loginFlowGeneration) return;
+    if (!loginFlow.current(gen)) return;
     if (!urlHandled) urlHandled = handleSignInUrl(loginUrlPath(), lastPane, openBrowser, (url) => {
       log("[LOGIN-FLOW] sign-in URL ready");
-      syncServiceRef?.reportLoginFlowUrl(url).catch((err) => {
+      syncServiceRef?.reportLoginFlowUrl(url, started_at).catch((err) => {
         log(`[LOGIN-FLOW] url report failed: ${err instanceof Error ? err.message : String(err)}`);
       });
     });
@@ -5142,8 +5144,61 @@ async function watchLoginFlow(
     }
     if (await confirmedNow()) return finishConfirmed();
   }
-  if (gen !== loginFlowGeneration) return;
   return finishRejected("timed out waiting for the browser sign-in");
+}
+
+/** An account this machine now holds: into the inventory the web reads, then the outcome. */
+async function reportAddedAccount(provider: "Claude" | "Codex", added: EnrolledAccount, started_at?: number): Promise<void> {
+  log(`[LOGIN-FLOW] confirmed: ${provider} account "${added.name}" ${added.already ? "was here already" : added.active ? "is this machine's login" : "added"}`);
+  if (!added.already) endResumeParks();
+  // The dialog looks the account up by this name, so the inventory goes first.
+  await sendHeartbeat().catch(() => {});
+  // As the machine's login it revives what was parked on having none, here and on the hosts it feeds.
+  if (added.active) pushCredentialToRemoteHosts("login_flow").catch(() => {});
+  await reportLoginOutcome({ status: "confirmed", started_at, email: added.email, ...(added.active ? {} : { profile: added.name, already: added.already }) });
+}
+
+/** Codex's half of `add`: its CLI opens the browser itself, or with
+ *  `openBrowser` false prints a page and a code that finish it anywhere. Shares
+ *  the Claude flow's pane and attempts, so one sign-in runs at a time. */
+async function startCodexAddFlow(startedAt: number | undefined, openBrowser: boolean): Promise<string> {
+  return loginFlow.run(async () => {
+    if (!whichBin("codex", agentSpawnPath())) throw new Error("Codex is not installed on this machine");
+    const gen = loginFlow.begin(startedAt, true);
+    if (gen === null) return "login_flow_superseded";
+    try {
+      fs.rmSync(loginFlowMetaPath(), { force: true });
+      await endLoginPane();
+      const home = openCodexLoginHome();
+      const { agentLoginPaneCommand } = await import("./agentLoginPane.js");
+      await startUtilityPane(LOGIN_FLOW_TMUX, agentLoginPaneCommand(`codex login${openBrowser ? "" : " --device-auth"}`, { CODEX_HOME: home }));
+      log(`[LOGIN-FLOW] started a Codex sign-in to a further account (tmux ${LOGIN_FLOW_TMUX})`);
+      loginFlow.supervise(gen, watchCodexAddFlow(gen, home, openBrowser, startedAt), loginWatcherFailed, clearCodexLoginHome);
+      return "login_flow_started";
+    } catch (err) {
+      loginFlow.active = false;
+      throw err;
+    }
+  });
+}
+
+async function watchCodexAddFlow(gen: number, home: string, openBrowser: boolean, started_at?: number): Promise<void> {
+  const outcome = await waitForCodexLogin({
+    home,
+    wantsPrompt: !openBrowser,
+    timeoutMs: LOGIN_FLOW_TIMEOUT_MS,
+    pollMs: LOGIN_FLOW_POLL_MS,
+    current: () => loginFlow.current(gen),
+    readPane: async () => (await tmuxExec(["capture-pane", "-p", "-J", "-t", LOGIN_FLOW_TMUX], { timeout: 3000 })).stdout,
+    paneGone: () => tmuxExec(["has-session", "-t", LOGIN_FLOW_TMUX], { timeout: 3000 }).then(() => false, () => true),
+    onPrompt: (prompt) => void syncServiceRef?.reportLoginFlowUrl(prompt.url, started_at, prompt.code)
+      .catch((err) => log(`[LOGIN-FLOW] url report failed: ${err instanceof Error ? err.message : String(err)}`)),
+  });
+  if (!outcome) return;
+  await loginFlow.whileCurrent(gen, endLoginPane);
+  if ("added" in outcome) return reportAddedAccount("Codex", outcome.added, started_at);
+  log(`[LOGIN-FLOW] rejected: ${outcome.reason}`);
+  await reportLoginOutcome({ status: "rejected", started_at, reason: outcome.reason });
 }
 
 // ---------------------------------------------------------------------------
@@ -5172,31 +5227,6 @@ function mintUrlPath(): string {
   return path.join(CONFIG_DIR, "mint-flow.url");
 }
 
-/** A $BROWSER hook: CC hands it the OAuth URL as its one argument, and the hook records it at `urlPath` instead of opening it. */
-function writeBrowserHook(name: string, urlPath: string): string {
-  const hook = path.join(CONFIG_DIR, name);
-  fs.writeFileSync(hook, `#!/bin/sh\nprintf '%s\\n' "$1" > ${shellEscapeForSh(urlPath)}\n`, { mode: 0o700 });
-  return hook;
-}
-
-/**
- * Once the hook has recorded the sign-in URL: open it here when the person is
- * at this machine, and hand `report` the code-paste URL, which finishes on any
- * device (oauthCodePaste.ts). True once handled.
- */
-function handleSignInUrl(urlPath: string, pane: string, openHere: boolean, report: (url: string) => void): boolean {
-  let url = "";
-  try { url = fs.readFileSync(urlPath, "utf-8").trim(); } catch {}
-  if (!url.startsWith("http")) return false;
-  if (openHere) openInDefaultBrowser(url);
-  report(codePasteSignInUrl(url, pane) ?? url);
-  return true;
-}
-
-function openInDefaultBrowser(url: string): void {
-  spawn(process.platform === "darwin" ? "open" : "xdg-open", [url], { stdio: "ignore", detached: true }).unref();
-}
-
 async function startMintFlow(profile: string, force = false, startedAt?: number): Promise<string> {
   return mintFlow.run(async () => {
     if (isRemoteDevice()) {
@@ -5212,9 +5242,7 @@ async function startMintFlow(profile: string, force = false, startedAt?: number)
       const hook = writeBrowserHook("mint-browser-hook.sh", mintUrlPath());
       await startUtilityPane(MINT_FLOW_TMUX, buildMintFlowCommand(hook));
       log(`[MINT-FLOW] started setup-token mint for "${profile}"${meta.email ? ` (${meta.email})` : ""}${force ? " [forced relaunch]" : ""}`);
-      void watchMintFlow(profile, meta.email, gen, startedAt)
-        .catch((err) => log(`[MINT-FLOW] watcher failed: ${err instanceof Error ? err.message : String(err)}`))
-        .finally(() => { if (mintFlow.current(gen)) mintFlow.active = false; });
+      mintFlow.supervise(gen, watchMintFlow(profile, meta.email, gen, startedAt), (reason) => log(`[MINT-FLOW] watcher failed: ${reason}`));
       return "mint_flow_started";
     } catch (err) {
       if (mintFlow.current(gen)) mintFlow.active = false;
@@ -6489,9 +6517,10 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
  * daemon mid-operation. Awaiting the child's 'exit' event yields to the loop so
  * heartbeats keep flowing. A hard timeout guards against a truly hung child.
  */
-// Team-gated snippets (chat, calls) follow their team feature flag. The
-// heartbeat carries, per gated slug, whether ANY of the user's teams has the
-// feature on; planGatedSnippets (gatedSnippets.ts) decides what changed and
+// Gated snippets follow the server: chat and calls their team feature flag,
+// texting the person's paired phone. The heartbeat carries, per gated slug,
+// whether ANY of the user's teams has the feature on, or a phone takes texts;
+// planGatedSnippets (gatedSnippets.ts) decides what changed and
 // this runs each change through the same `cast install` the web toggle and a
 // human use — install on the way up, disable on the way down.
 let gatedReconcileInFlight = false;
@@ -6509,10 +6538,12 @@ async function reconcileGatedSnippets(avail: Record<string, boolean>): Promise<v
     const next = { ...plan.next };
     for (const { slug, enable } of plan.actions) {
       const cliArgs = enable ? ["install", slug] : ["install", slug, "--disable"];
-      log(`[SNIPPET] ${enable ? "installing" : "disabling"} ${slug} (team feature ${enable ? "on" : "off"})`);
+      const undecided = undecidedAfterOff(slug);
+      const why = undecided ? (enable ? "your phone is paired" : "no phone takes texts now") : `a team turned ${slug} ${enable ? "on" : "off"}`;
+      log(`[SNIPPET] ${enable ? "installing" : "disabling"} ${slug} (${why})`);
       const res = await runCastCommand(cliArgs, {
         timeoutMs: 60 * 1000,
-        env: harnessCauseEnv({ why: `a team turned ${slug} ${enable ? "on" : "off"}`, automatic: true }),
+        env: harnessCauseEnv({ why, automatic: true }),
       });
       if (res.code !== 0) {
         // Left unrecorded on purpose: the next beat retries it.
@@ -6520,6 +6551,7 @@ async function reconcileGatedSnippets(avail: Record<string, boolean>): Promise<v
         if (prev[slug] === undefined) delete next[slug]; else next[slug] = prev[slug];
         continue;
       }
+      if (!enable && undecided) patchConfig({ [undecided]: undefined });
       touched = true;
     }
     patchConfig({ snippet_availability: next });
@@ -6577,6 +6609,7 @@ async function runApprovedCast(decisionId: string, argv: string[], cwd: string |
   await report("running");
   // A person's shell, so the CLI sends no from_session and the act is theirs.
   const env = (await import("./servers/boot.js")).routedEnv(personEnv());
+  env[RUN_DECISION_ENV] = decisionId;
   if (cwd) env.CODECAST_CWD = cwd;
   log(`[RUN] ${decisionId}: cast ${argv.join(" ").slice(0, 200)}`);
   const res = await runCastCommand(argv, { env, cwd, timeoutMs: RUN_TIMEOUT_MS, inheritEnv: false });
@@ -7776,7 +7809,7 @@ async function executeRemoteCommand(
             }
           }
         }
-        let binaryArgs = sanitizeBinaryArgs(beforePrompt(rawLaunchArgs, nm.args)); if (opencodeProfile) binaryArgs = opencodeProfile.args(binaryArgs);
+        let binaryArgs = sanitizeBinaryArgs(beforePrompt(rawLaunchArgs, [...nm.args, ...(await ownServerArgs(agentType, rawLaunchArgs, binary))])); if (opencodeProfile) binaryArgs = opencodeProfile.args(binaryArgs);
         // Export the per-session stable-context choice (and the conversation id,
         // so the SessionStart hook records against it directly with no lookup
         // race). Values are validated above / Convex ids — shell-safe tokens.
@@ -8831,13 +8864,17 @@ async function executeRemoteCommand(
           }
           break;
         }
+        const started_at: number | undefined = typeof parsed.started_at === "number" ? parsed.started_at : undefined;
+        const openBrowser = parsed.open_browser !== false;
         try {
-          result = await startLoginFlow(email, parsed.force === true, profile, parsed.open_browser !== false);
+          result = parsed.add === "codex"
+            ? await startCodexAddFlow(started_at, openBrowser)
+            : await startLoginFlow({ started_at, email, profile }, { force: parsed.force === true, openBrowser, add: parsed.add === "claude" });
         } catch (err) {
           error = `Sign-in launch failed: ${err instanceof Error ? err.message : String(err)}`;
           // The web is watching cc_login_flow, not command errors — report the
           // failure there too so the CTA comes back instead of spinning.
-          syncServiceRef?.completeLoginFlow("rejected", email, error, profile).catch(() => {});
+          void reportLoginOutcome({ status: "rejected", started_at, email, reason: error, profile });
         }
         break;
       }
@@ -11122,7 +11159,7 @@ function deleteTranscriptReceipt(receipts: Map<string,TranscriptReceipt>, key: s
   owner.count--; owner.bytes -= receipt.weight;
   if (!owner.count && !owner.reserved) acceptedPendingOwners.delete(receipt.sessionId);
 }
-function reserveTranscriptReceipts(sessionId: string, conversationId: string, entries: Array<{key:string;signature:string;file:string;identity:string;size:number} | undefined>): {accept:(inputIndexes?:readonly number[])=>void;release:()=>void} | null {
+function reserveTranscriptReceipts(sessionId: string, conversationId: string, entries: Array<{key:string;signature:string;file:string;identity:string;size:number} | undefined>, required = true): {accept:(inputIndexes?:readonly number[])=>void;release:()=>void} | null {
   const owner = acceptedPendingOwners.get(sessionId) ?? {count:0,bytes:0,reserved:0,reservedBytes:0};
   const additions = new Map<string,TranscriptReceipt>();
   const keys = entries.map(entry => entry ? transcriptReceiptKey(entry.key,entry.signature) : undefined);
@@ -11134,7 +11171,8 @@ function reserveTranscriptReceipts(sessionId: string, conversationId: string, en
   }
   const count=additions.size,bytes=[...additions.values()].reduce((sum,entry)=>sum+entry.weight,0);
   if (owner.count+owner.reserved+count>TRANSCRIPT_RECEIPT_ROWS || owner.bytes+owner.reservedBytes+bytes>TRANSCRIPT_RECEIPT_BYTES || acceptedPendingCount+acceptedPendingReserved+count>65_536 || acceptedPendingBytes+acceptedPendingReservedBytes+bytes>64*1024*1024) {
-    transcriptCapacityRefused(sessionId,"receipt");return null;
+    if (required) transcriptCapacityRefused(sessionId,"receipt");
+    return null;
   }
   acceptedPendingOwners.set(sessionId,owner);
   owner.reserved+=count;owner.reservedBytes+=bytes;acceptedPendingReserved+=count;acceptedPendingReservedBytes+=bytes;
@@ -11364,12 +11402,13 @@ async function syncTranscriptMessages(messages: RawMessage[], conversationId: st
     assertTranscriptAuthority(sessionId,conversationId,cache,authorityKeys);
     const batch=remaining.slice(offset,offset+TRANSCRIPT_PENDING_ROWS),entries=[];
     for(const msg of batch){
-      if(msg.uuid){entries.push(undefined);continue;}
       const record=ingestRecord(msg);
-      if(!record){transcriptCapacityRefused(sessionId,"unproven direct receipt");return unresolved;}
-      entries.push({key:record.key,signature:record.signature,file:record.file,identity:record.identity,size:record.sourceSize});
+      if(!record&&!msg.uuid){transcriptCapacityRefused(sessionId,"unproven direct receipt");return unresolved;}
+      entries.push(record&&{key:record.key,signature:record.signature,file:record.file,identity:record.identity,size:record.sourceSize});
     }
-    const reservation=reserveTranscriptReceipts(sessionId,conversationId,entries);
+    // The server drops a second copy of a message with a uuid, so its receipt is optional: it only spares a pass cut
+    // off part way from sending the whole window again. Without receipts a loaded machine resent the same rows for good.
+    const reservation=reserveTranscriptReceipts(sessionId,conversationId,entries,false)??reserveTranscriptReceipts(sessionId,conversationId,entries.map((entry,i)=>batch[i].uuid?undefined:entry));
     if(!reservation)return unresolved;
     try{
       const result=await syncMessagesBatch(batch,conversationId,syncService,retryQueue,batch.every(msg=>!!msg.uuid),reservation.accept,reservation.accept,()=>assertTranscriptAuthority(sessionId,conversationId,cache,authorityKeys));
@@ -12326,6 +12365,7 @@ function scheduleCodexReviewRetirement(
   }, attempt === 0 ? 10_000 : 5_000);
 }
 
+// Files read to their end since this daemon started: a missing image can sit in any window before that.
 const bakImageRecoveryDone = new Set<string>();
 
 function recoverImagesFromBackup(
@@ -12533,11 +12573,14 @@ export const subagentFinish = new SubagentFinishTracker();
 // 1MB parses in low hundreds of ms, where the old 4MB slices held the loop for
 // seconds each and a backlogged sweep compounded them into minute-long freezes.
 const SYNC_BYTES_PER_PASS = 1 * 1024 * 1024;
+// And the rows: three send batches. The position is saved once a whole window is
+// on the server, so this is the most a restart throws away. At 256 rows, eleven
+// batches, a slow machine restarted often enough never finished a window at all.
+export const SYNC_ROWS_PER_PASS = 75;
 // How many bounded passes one invocation will chain (with an event-loop yield
-// between each) before deferring to the next file-watch event / watchdog. Drains up
-// to SYNC_BYTES_PER_PASS * this per trigger — kept at 24MB, matching the old
-// 4MB x 6 — so a large idle backlog catches up just as fast, in smaller bites.
-export const MAX_SYNC_CONTINUATIONS = 24;
+// between each) before deferring to the next file-watch event / watchdog. Drains
+// about 6,000 rows per trigger, and lets other transcripts in between windows.
+export const MAX_SYNC_CONTINUATIONS = 80;
 
 /**
  * Drain any remaining known backlog in bounded passes instead of waiting for
@@ -12557,6 +12600,7 @@ export async function continueSyncPass(
   if (!(bytesConsumed > 0 && lastPosition + bytesConsumed < size)) return;
   if (depth >= MAX_SYNC_CONTINUATIONS) throw new TranscriptIngestRetry("Transcript continuation budget retains unread data");
   await new Promise((resolve) => setImmediate(resolve));
+  await nextTranscriptWindow();
   await next();
 }
 
@@ -12687,7 +12731,7 @@ async function processSessionFilePass(
     // drains in bounded, convergent steps (see constant above) rather than
     // one giant batch. A trailing partial line (a large entry still being
     // written) is left for the next pass.
-    const ingest = await transcriptWaits.read({client:"claude",file:filePath,sessionId,offset:lastPosition,recoverBackup:!bakImageRecoveryDone.has(filePath)}, projectPath);
+    const ingest = await transcriptWaits.read({client:"claude",file:filePath,sessionId,offset:lastPosition,rows:SYNC_ROWS_PER_PASS,recoverBackup:!bakImageRecoveryDone.has(filePath)}, projectPath);
     assertTranscriptReadGeneration(ingest,stats.identity);
     const { bytesConsumed, metadata } = ingest;
     if (!bytesConsumed) return;
@@ -12753,7 +12797,7 @@ async function processSessionFilePass(
   if (messages.length === 0) {
     await commitTranscriptIngest(ingest,sessionId,conversationId,conversationCache,() => {
       setPosition(filePath, lastPosition + bytesConsumed);
-      if (metadata.backupAttempted) bakImageRecoveryDone.add(filePath);
+      if (metadata.backupAttempted && lastPosition + bytesConsumed >= stats.size) bakImageRecoveryDone.add(filePath);
       permissionJustResolved.consume(sessionId, permissionObservation);
     });
     if (isSubagent) void subagentFinish.noteGrowth(filePath, conversationId, syncService);
@@ -13257,7 +13301,7 @@ async function processSessionFilePass(
 
     await commitTranscriptIngest(ingest,sessionId,conversationId,conversationCache,() => {
       setPosition(filePath, lastPosition + bytesConsumed);
-      if (metadata.backupAttempted) bakImageRecoveryDone.add(filePath);
+      if (metadata.backupAttempted && lastPosition + bytesConsumed >= stats.size) bakImageRecoveryDone.add(filePath);
       permissionJustResolved.consume(sessionId, permissionObservation);
       markSynced(filePath, lastPosition + bytesConsumed, messages.length, conversationId);
     });
@@ -13623,7 +13667,7 @@ async function processCursorTranscriptFilePass(
   try {
     // Windowed like claude ingest; the boundary keeps a multi line message
     // whole across passes (see cursorPassBoundary).
-    const ingest = await transcriptWaits.read({client:"cursor",file:filePath,sessionId,offset:lastPosition}, await cursorFolder(sessionId));
+    const ingest = await transcriptWaits.read({client:"cursor",file:filePath,sessionId,offset:lastPosition,rows:SYNC_ROWS_PER_PASS}, await cursorFolder(sessionId));
     assertTranscriptReadGeneration(ingest,stats.identity);
     const {messages,bytesConsumed} = ingest;
     if (!bytesConsumed) return;
@@ -13833,7 +13877,7 @@ async function processCodexSessionPass(
   try {
     // Windowed like claude ingest: one pass per window, continuation below.
     const cachedModel = codexModelPositions.get(filePath);
-    const ingest = await transcriptWaits.read({client:"codex",file:filePath,sessionId,offset:lastPosition,model:cachedModel?.model,modelKnown:cachedModel?.offset === lastPosition}, knownCwd);
+    const ingest = await transcriptWaits.read({client:"codex",file:filePath,sessionId,offset:lastPosition,rows:SYNC_ROWS_PER_PASS,model:cachedModel?.model,modelKnown:cachedModel?.offset === lastPosition}, knownCwd);
     assertTranscriptReadGeneration(ingest,stats.identity);
     const {messages,bytesConsumed,metadata} = ingest;
     if (!bytesConsumed) return;
@@ -18388,7 +18432,7 @@ export function starvedAcross(before: AgentCpuSample, after: AgentCpuSample): bo
  * keys inside it are dropped and the text kept, so each further write lands as
  * another copy ("continuecontinuecontinue"). macOS only: Linux ps counts whole
  * seconds, too coarse to tell a starved second from a quiet one, and the
- * governor there only renices. Anything unreadable answers false.
+ * governor there lowers nothing. Anything unreadable answers false.
  */
 export async function tmuxAgentStarved(target: string, sampleMs = 1_000): Promise<boolean> {
   if (process.platform !== "darwin") return false;
@@ -25427,6 +25471,7 @@ let unattendedHere: string[] = (() => {
   return last && Date.now() - last.at < 10 * 60_000 ? last.unattended : [];
 })();
 
+logBackgroundTo((line) => log(`[GOVERNOR] ${line}`));
 async function applyGovernorBackground(): Promise<void> {
   await setGovernorBackground(governor.confined);
 }
@@ -25434,7 +25479,7 @@ async function applyGovernorBackground(): Promise<void> {
 async function governorTick(): Promise<void> {
   const confinedBefore = governor.confined.length;
   // A session a message is going into is not a candidate: it is out of the cage until its hold lapses.
-  const candidates = unattendedHere.filter((id) => !isDeliveryHeld(id));
+  const candidates = CAN_LOWER ? unattendedHere.filter((id) => !isDeliveryHeld(id)) : [];
   const { before, after } = sampleLoad(candidates.map((id) => ({ id, cpu: latestSessionResources.get(id)?.cpu ?? 0 })));
   void writeGovernorState(unattendedHere);
   const confined = governor.confined.length;
@@ -25584,6 +25629,7 @@ async function collectResourceSnapshotNow(): Promise<void> {
       return undefined;
     });
     if (processSnapshot && processCaptureFailing) { processCaptureFailing = false; log(`[RESOURCES] Process details back after ${Date.now() - collectionStartedAt}ms`); }
+    if (processSnapshot) void hostPriority.raiseAgents(processSnapshot);
     const machine = await collectMachineResources(deviceId(), processSnapshot, sessionPids);
     machine.collectionDurationMs = Math.round(performance.now() - collectionStartedMono);
     machine.sample.governor = governor.level;
@@ -26880,12 +26926,13 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   if (agentType === "antigravity" && !resumeModel && !opts?.effort && jsonlPath) {
     try { resumeModel = antigravityLastModel(readFileTailSync(jsonlPath)) ?? antigravityLastModel(jsonlContent) ?? undefined; } catch {}
   }
+  const ownArgs = (getAgentArgs(config, agentType) ?? "").split(" ");
   const nonClaudeResumeCmd = buildNonClaudeResumeCommand(agentType, sessionId, {
     model: resumeModel,
     effort: opts?.effort,
     forkFromSessionId,
     stableRulesFile,
-    args: beforePrompt([getAgentArgs(config, agentType), agentType === "codex" && (await import("./codexRebuiltTranscript.js")).rebuiltProviderFlag(jsonlPath), agentType === "codex" && resumedOutsideSharedServer.has(requestedId) && NO_SHARED_SERVER_FLAG].filter(Boolean).join(" ").split(" "), agentType === "claude" ? [] : (await memoryRead).args).join(" "),
+    args: beforePrompt([getAgentArgs(config, agentType), agentType === "codex" && (await import("./codexRebuiltTranscript.js")).rebuiltProviderFlag(jsonlPath)].filter(Boolean).join(" ").split(" "), agentType === "claude" ? [] : [...(await memoryRead).args, ...(await (forkFromSessionId ? ownServerArgs(agentType, ownArgs, launchBinary(agentType, { warn: log })) : ownServerResumeArgs(agentType, ownArgs, launchBinary(agentType, { warn: log }), sessionId, logDelivery)))]).join(" "),
     permFlags: getPermissionFlags(agentType, config),
   });
   if (nonClaudeResumeCmd !== null) {
@@ -27083,17 +27130,19 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
           // Scan only output below the echoed launch command — shell rc noise
           // above it must not read as an agent crash (see paneContentAfterLaunchEcho).
           const agentPane = paneContentAfterLaunchEcho(paneContent);
+          // The transcript above this screen ends in a prompt glyph, so it must not read as ready.
+          if (agentType === "codex" && codexOpenElsewhere(paneContent)) {
+            logDelivery(`Auto-resume ${shortId}: Codex has this session open elsewhere; trying again later`);
+            try { await tmuxExec(["kill-session", "-t", tmuxSession]); } catch {}
+            noteResumeCancelled(requestedId);
+            return false;
+          }
           if (heldFatal(fatalPaneSince, tmuxSession, fatalErrors.some(e => agentPane.includes(e)) ? "fatal" : "booting", Date.now()) === "fatal") {
             const fatalReason = agentType === "claude" ? classifyClaudeResumeFatalReason(agentPane) : null;
             if (fatalReason) resumeFatalReasons.set(requestedId, fatalReason);
             logDelivery(`Auto-resume FATAL for ${shortId}: agent crashed. Pane: ${agentPane.slice(0, 300)}`);
             try { await tmuxExec(["kill-session", "-t", tmuxSession]); } catch {}
             const busy = agentType === "codex" ? codexSessionBusy(agentPane) : null;
-            if (busy === "closing" && !resumedOutsideSharedServer.has(requestedId)) {
-              resumedOutsideSharedServer.add(requestedId);
-              logDelivery(`Codex's shared server will not let go of ${shortId}; resuming outside it`);
-              return await autoResumeSessionInner(requestedId, content, titleCache, cwdOverride, conversationId, agentTypeHint, opts);
-            }
             // The transcript is fine and may be open elsewhere: retry later, never rebuild it.
             if (busy) noteResumeCancelled(requestedId);
             return false;
@@ -27771,7 +27820,8 @@ async function launchBlankAgentPane(opts: {
   const sessionId = agentType === "claude" ? randomUUID() : undefined;
   // Default permission flags exactly like start_session and auto-resume: a bare
   // launch falls into the project's dontAsk default with every tool denied.
-  const args = sanitizeBinaryArgs(beforePrompt(buildBlankLaunchArgs(agentType, config, sessionId), memory.args));
+  const blankArgs = buildBlankLaunchArgs(agentType, config, sessionId);
+  const args = sanitizeBinaryArgs(beforePrompt(blankArgs, [...memory.args, ...(await ownServerArgs(agentType, blankArgs, binary))]));
   // Same account rule as every other Claude launch (blankLaunchAccount).
   const account: { prefix: string; account?: string; model?: string; launchArgs?: (args: string[]) => string[]; opencodeProfile?: string } = agentType === "claude"
     ? await blankLaunchAccount(conversationId)
@@ -31379,6 +31429,8 @@ async function tickHerd(titleCache: TitleCache): Promise<void> {
   }
 }
 
+const hostPriority = new HostPriority(log);
+
 async function main(): Promise<void> {
   // Refuse before any state, lock, or exit-handler setup: on Windows the daemon
   // spawned a visible console window per background child (git, codex, cast) —
@@ -31425,6 +31477,7 @@ async function main(): Promise<void> {
   }
 
   keepSessionsAtDaemonStart(log);
+  void hostPriority.raiseDaemon();
 
   // Publish the version before any slow boot work. The watchdog and CLI
   // can see our pid as soon as we acquire the lock.
@@ -33361,6 +33414,15 @@ async function main(): Promise<void> {
     void claudeSdkBackend?.stopRetiredHosts((c, s) => conversationForbidsResurrection(c, s, "BOOT-SWEEP", { trustStatusFallback: false }), (c, s) => killConversationBackends(c, "ends", s));
   }).catch((err) => log(`[claude-sdk] reattach failed: ${err instanceof Error ? err.message : String(err)}`));
 
+  const adopted = adoptScopes((dir, message, agentAlive) => void (async () => {
+    log(message, "warn");
+    const { scopeMembers } = await import("./scopeBranches.js");
+    const pids = (await scopeMembers(dir)).map((m) => m.pid);
+    const sid = [...sessionProcessCache].find(([, p]) => pids.includes(p.pid))?.[0] ?? pids.map((pid) => envSessionOf(pid)).find((id) => id && conversationCache[id]);
+    if (sid && conversationCache[sid]) await reportMemoryKill(ownLines(syncService), conversationCache[sid], message, agentAlive);
+  })().catch(logConvexFailure));
+  if (adopted) log(`[memory] watching ${adopted} running session(s) with a soft memory limit again`);
+
   // Streamed through redactSecrets, as the transcript message it hands off to is.
   replyStreamLaunch.tracker = new ReplyStreamTracker({
     now: Date.now,
@@ -33441,15 +33503,13 @@ async function main(): Promise<void> {
 
     let unsyncedFiles: string[] = [];
     try {
-      for (const root of claudeProjectsRoots) {
-        unsyncedFiles.push(...await findUnsyncedFilesAsync(
-          root,
-          opts.maxAgeMs,
-          (filePath, observation) => isTranscriptFileInSyncScope(filePath, config, observation?.cwd),
-          watchDirFilter,
-          { dirs: "claudeWatch", files: "jsonl" },
-        ));
-      }
+      unsyncedFiles = await findUnsyncedFilesAsync(
+        claudeProjectsRoots,
+        opts.maxAgeMs,
+        (filePath, observation) => isTranscriptFileInSyncScope(filePath, config, observation?.cwd),
+        watchDirFilter,
+        { dirs: "claudeWatch", files: "jsonl" },
+      );
     } catch (err) {
       logError(`${reason} failed to find unsynced files`, err instanceof Error ? err : new Error(String(err)));
       return;

@@ -186,8 +186,8 @@ describe("collectMigrationCandidates", () => {
     }
   });
 
-  // What a machine kept for its records, or switched off on purpose, holds stays there, and nothing new lands on it.
-  test("no session leaves or joins a held machine, live or not, by name or by selector", async () => {
+  // What a machine switched off on purpose holds stays there, one kept for its records lets its sessions go, and nothing new lands on either.
+  test("no session joins a held machine, and none leaves one that is off, live or not, by name or by selector", async () => {
     const now = Date.now();
     const HOST = "kept-host", FREE = "free-host";
     const row = (id: string, owner_device_id: string, more: object = {}) => ({ _id: `conversations_${id}`, _creationTime: 1, session_id: `s-${id}`, user_id: USER, owner_device_id, agent_type: "claude_code", status: "active", ...more });
@@ -208,15 +208,18 @@ describe("collectMigrationCandidates", () => {
     const moved = (r: Awaited<ReturnType<typeof move>>) => r.rows.map((x) => x.conversation_id).sort();
     const offline = now - 3_600_000;
     for (const [reserved_for, last_seen, why] of [
-      ["records, until lifted", now, "Kept is kept for its records"], ["records, until lifted", offline, "Kept is kept for its records"],
+      ["records, until lifted", now, null], ["records, until lifted", offline, null],
       ["off: account blocked", offline, "Kept is switched off on purpose (reserved as \"off: account blocked\"), so its sessions wait there. The person whose machine it is can lift that"],
       ["off until Friday", offline, "Kept is switched off on purpose (reserved as \"off until Friday\"), so its sessions wait there"],
     ] as const) {
       const kept = world(reserved_for, last_seen);
       const out = await move(kept, LAPTOP);
-      expect(moved(out)).toEqual(["conversations_free"]);
-      for (const id of ["lead", "live", "asleep"]) expect(out.skipped.find((s) => s.conversation_id === `conversations_${id}`)?.reason).toContain(why);
-      expect(moved(await move(kept, LAPTOP, { selector: { all: true } }))).toEqual(["conversations_free"]);
+      if (why === null) expect(moved(out)).toEqual(["conversations_asleep", "conversations_free", "conversations_lead", "conversations_live"]);
+      else {
+        expect(moved(out)).toEqual(["conversations_free"]);
+        for (const id of ["lead", "live", "asleep"]) expect(out.skipped.find((s) => s.conversation_id === `conversations_${id}`)?.reason).toContain(why);
+        expect(moved(await move(kept, LAPTOP, { selector: { all: true } }))).toEqual(["conversations_free"]);
+      }
       const onto = await move(kept, HOST);
       expect(onto.rows).toEqual([]);
       expect(onto.skipped.find((s) => s.conversation_id === "conversations_here")?.reason).toContain("nothing moves there");
@@ -306,7 +309,7 @@ describe("collectMigrationCandidates", () => {
     const worker = (i: number, owner: string) => ({ _id: `${owner}_${i}`, _creationTime: i, user_id: USER, owner_device_id: owner, is_subagent: true, status: "active", updated_at: now, parent_conversation_id: `parent_${owner}_${i}`, workflow_run_id: `run_${owner}_${i}` });
     const conversations = [...Array.from({ length: 200 }, (_, i) => worker(i, "elsewhere")), ...Array.from({ length: 20 }, (_, i) => worker(i, "kept"))];
     const managed_sessions = conversations.map((c, i) => ({ _id: `m${i}`, user_id: USER, conversation_id: c._id, last_heartbeat: now }));
-    const devices = [{ _id: "d", user_id: USER, device_id: "kept", reserved_for: "records", last_seen: now }];
+    const devices = [{ _id: "d", user_id: USER, device_id: "kept", reserved_for: "off: account blocked", last_seen: now }];
     const db = makeFakeDb({ conversations, managed_sessions, devices, workflow_runs: [] }) as any;
     let rounds = 0, open = false;
     const asked: string[] = [];
@@ -320,7 +323,7 @@ describe("collectMigrationCandidates", () => {
     expect(found.length).toBe(220);
     expect(rounds).toBeLessThan(10);
     expect(asked.filter((id) => /^(parent|run)_kept/.test(id))).toEqual([]);
-    expect(new Set(found.filter((c: any) => c.owner_device_id === "kept").map((c) => c.held?.includes("kept for its records")))).toEqual(new Set([true]));
+    expect(new Set(found.filter((c: any) => c.owner_device_id === "kept").map((c) => c.held?.includes("switched off on purpose")))).toEqual(new Set([true]));
   });
 
   // Convex fails a query past 4,096 calls, and every live worker cost several.

@@ -98,6 +98,9 @@ export function buildOffloadPlan(input: OffloadPlanInput): OffloadPlan | null {
 /** A session using at least this much of one core is doing work worth naming when it cannot move. */
 export const STAYING_BUSY_CPU = 25;
 
+/** Linux has no way to lower a session and give its normal speed back (packages/cli/src/backgroundPriority.ts). */
+export const BACKGROUND_NEEDS_MAC = "Background priority needs a Mac";
+
 /** The reason a candidate cannot move anywhere: a blocker every destination shares, else the first one. */
 function stayReason(c: OffloadCandidate): string {
   const lists = Object.values(c.perDestination).map(r => r.blockers);
@@ -118,7 +121,7 @@ function stayingSessions(plan: OffloadPlan, source: ResourceMachine, sessions: R
     const own = processes.filter(p => p.sessionId === s.sessionId);
     const cpu = own.reduce((n, p) => n + p.cpu, 0);
     if (cpu < STAYING_BUSY_CPU && !asked.has(s.sessionId)) continue;
-    out.push({ sessionId: s.sessionId, reason, cpu, rss: own.reduce((n, p) => n + p.rss, 0), background: asked.has(s.sessionId), lowered: own.filter(p => p.background).length, processCount: own.length });
+    out.push({ sessionId: s.sessionId, reason, cpu, rss: own.reduce((n, p) => n + p.rss, 0), background: asked.has(s.sessionId), ...(source.snapshot!.platform === "linux" ? { backgroundBlocked: BACKGROUND_NEEDS_MAC } : {}), lowered: own.filter(p => p.background).length, processCount: own.length });
   }
   return out.sort((a, b) => b.cpu - a.cpu);
 }

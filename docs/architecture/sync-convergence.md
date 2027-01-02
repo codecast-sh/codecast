@@ -533,7 +533,10 @@ diff does all three.
    row change lands every 20 to 30 seconds, so a rule of "N ticks of silence" never
    held in production and the compare stayed dark. A steady state apply is not catch
    up, because the overlay re-executes on the same server change and re-stamps; the
-   gate only needs to outlast the pair of pushes one change produces.
+   gate only needs to outlast the pair of pushes one change produces. Of the crawls only
+   the sessions crawl holds the gate; docs and tasks bring no inbox row. An account whose
+   agents never stop writing has no quiet moment at all, so once a minute the comparer
+   looks anyway, under the stricter persistence rule below.
 5. The replica is complete for the scope: the completeness floor has stamped
    `backfilledAt`. A cold device compares nothing until it can honestly claim the set.
 6. Scope is covered (personal scope; team scope is out, C4).
@@ -565,7 +568,12 @@ replica lacks), `extra` (local members the stamps lack), `bucket_deltas`, and
 **Persistence rule.** A nonempty diff counts as drift, and may spend a heal, only when
 it persists across two consecutive compares against payloads with distinct epochs. A
 single tick landing between the base push and the overlay push is a race, not
-divergence.
+divergence. When the appliers are not quiet, the diff must also outlive one complete sync
+log pass that began after the diff was first seen: that pass applied everything the server
+had logged by then, so a row still wrong is not merely late. Complete means the person's
+own scope was replayed to its head, which a failed range, the page cap, a cold cursor or a
+resync is not; team scopes do not count, since every change to an inbox row is logged in
+the person's scope.
 
 ### C7 Heal and telemetry
 

@@ -2,6 +2,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { api } from "../_generated/api";
 import { STRANDED_PENDING_MS } from "@codecast/shared/contracts/runStart";
+import { RUNNER_LEFT } from "./access";
 import { hashToken } from "../apiTokens";
 import schema from "../schema";
 import { allModules } from "../testModules.testkit";
@@ -117,9 +118,128 @@ describe("a change nobody named a machine for", () => {
     await expect(kept.start()).rejects.toThrow("no machine can take the change right now");
   });
 
+  const GB = 1024 ** 3;
+  const reads = (w: Awaited<ReturnType<typeof world>>, device_id: string, over: Record<string, unknown> = {}) => w.t.run((ctx) => ctx.db.insert("machine_resources", { user_id: w.me, device_id, received_at: Date.now(), history: [], snapshot: { version: 1, deviceId: device_id, platform: "linux",
+    sample: { at: Date.now(), memoryTotal: 64 * GB, memoryAvailable: 40 * GB, memoryAvailableIsEstimate: false, pressure: "normal", load1: 3, logicalCpus: 8, diskFreeBytes: 300 * GB, ...over }, processes: [], groups: [], omittedProcessCount: 0, collectionDurationMs: 1, limitations: [] } } as any));
+  const placed = async (w: Awaited<ReturnType<typeof world>>) => (await w.run(((await w.start()) as any).run_id)).runner_device;
+
+  test("a note of a shortage gives way to the machine's own readings, and stands without them", async () => {
+    const short = () => world([box("short", { reserved_for: "short of memory, new runs elsewhere" })]);
+    const clear = await short();
+    await reads(clear, "short");
+    expect(await placed(clear)).toBe("short");
+    for (const still of [null, { memoryAvailable: 2 * GB }, { diskFreeBytes: 30 * GB }, { diskFreeBytes: undefined }, { load1: 40 }, { pressure: "critical" }]) {
+      const w = await short();
+      if (still) await reads(w, "short", still);
+      expect(await w.start()).toMatchObject({ waiting: true });
+      expect(await w.orders()).toEqual([]);
+    }
+  });
+
+  test("a machine whose readings are clear is no longer last for a note that it was overloaded", async () => {
+    const w = await world([box("noted", { reserved_for: "load too high, new runs elsewhere until it is under 24" }), box("failed", { start_failed_at: Date.now() })]);
+    await reads(w, "noted");
+    expect(await placed(w)).toBe("noted");
+  });
+
+  test("a machine noted as out of usage comes after the others until its usage shows room, however calm it is", async () => {
+    const at = (percent: number) => ({ weekly: { percent, resets_at: Date.now() + 86_400_000 }, fetched_at: Date.now() });
+    for (const [codex_usage, goes] of [[undefined, "failed"], [at(100), "failed"], [at(20), "noted"]] as const) {
+      const w = await world([box("noted", { reserved_for: "its Codex account is used up, new runs elsewhere", codex_usage }), box("failed", { start_failed_at: Date.now() })]);
+      await reads(w, "noted");
+      expect(await placed(w)).toBe(goes);
+    }
+  });
+
+  test("never goes to a machine with too little disk for a run, noted or not", async () => {
+    const w = await world([box("full"), box("roomy")]);
+    await reads(w, "full", { diskFreeBytes: 9 * GB });
+    for (let i = 0; i < 2; i++) expect(await placed(w)).toBe("roomy");
+  });
+
+  test("its readings open no machine kept for its records, switched off or given a job", async () => {
+    for (const reserved_for of ["records, until lifted", "off: out of disk", "paid tests until Friday", "ci: pool"]) {
+      const w = await world([box("kept", { reserved_for })]);
+      await reads(w, "kept");
+      await expect(w.start()).rejects.toThrow("no machine can take the change right now");
+    }
+  });
+
   test("is refused, making no run, when no machine can take it", async () => {
     const w = await world([box("laptop", { is_remote: false })]);
     await expect(w.start()).rejects.toThrow("no machine can take the change right now");
+  });
+});
+
+describe("a change no machine has room for", () => {
+  const GB = 1024 ** 3;
+  const reading = (w: Awaited<ReturnType<typeof world>>, device_id: string, diskFreeBytes: number) => w.t.run(async (ctx) => {
+    for (const r of await ctx.db.query("machine_resources").collect()) await ctx.db.delete(r._id);
+    await ctx.db.insert("machine_resources", { user_id: w.me, device_id, received_at: Date.now(), history: [], snapshot: { version: 1, deviceId: device_id, platform: "linux",
+      sample: { at: Date.now(), memoryTotal: 64 * GB, memoryAvailable: 40 * GB, memoryAvailableIsEstimate: false, pressure: "normal", load1: 3, logicalCpus: 8, diskFreeBytes }, processes: [], groups: [], omittedProcessCount: 0, collectionDurationMs: 1, limitations: [] } } as any);
+  });
+  const look = (w: Awaited<ReturnType<typeof world>>) => w.t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: "t", device: "full" });
+
+  test("waits with no machine, and starts by itself on the first with room", async () => {
+    const w = await world([box("full")]);
+    await reading(w, "full", 5 * GB);
+    const { run_id, waiting } = (await w.start()) as any;
+    expect(waiting).toBe(true);
+    await look(w);
+    expect(await w.run(run_id)).toMatchObject({ status: "pending", anywhere: { waiting: expect.any(Number) } });
+    expect((await w.run(run_id)).runner_device).toBeUndefined();
+    expect(await w.orders()).toEqual([]);
+    await reading(w, "full", 300 * GB);
+    await look(w);
+    const run = await w.run(run_id);
+    expect(run).toMatchObject({ status: "pending", runner_device: "full", project_path: "/src/full" });
+    expect(run.anywhere.waiting).toBeUndefined();
+    expect(await w.orders()).toEqual(["full"]);
+  });
+
+  test("outlasts the limit for a silent start, and fails with the reason after two hours", async () => {
+    const w = await world([box("full")]);
+    await reading(w, "full", 5 * GB);
+    const { run_id } = (await w.start()) as any;
+    const since = (ms: number) => w.t.run(async (ctx) => { const r: any = await ctx.db.get(run_id); await ctx.db.patch(run_id, { updated_at: Date.now() - ms, anywhere: { ...r.anywhere, waiting: Date.now() - ms } } as any); });
+    await since(STRANDED_PENDING_MS + 60_000);
+    await look(w);
+    expect((await w.run(run_id)).status).toBe("pending");
+    await since(2 * 3_600_000);
+    await look(w);
+    expect(await w.run(run_id)).toMatchObject({ status: "failed", fail_reason: expect.stringContaining("No machine had room") });
+  });
+
+  test("wakes a stopped machine in no pool, for a person's own run too, and is refused when none can be woken or freed", async () => {
+    const cloud_host = { provider: "aws", instance_id: "i-1", region: "us-west-2", managed_by: "laptop", state: "stopped", at: Date.now(), images: [], logins_held: [] };
+    const w = await world([box("laptop", { is_remote: false }), box("asleep", { last_seen: Date.now() - 3_600_000, cloud_host })]);
+    expect(await w.start()).toMatchObject({ waiting: true });
+    const row = await w.t.run(async (ctx) => (await ctx.db.query("devices").collect()).find((d: any) => d.device_id === "asleep")) as any;
+    expect(row.wake_requested_at).toBeGreaterThan(row.last_seen);
+    const off = await world([box("off", { last_seen: 1, cloud_host, reserved_for: "off: AWS account blocked" })]);
+    await expect(off.start()).rejects.toThrow("no machine can take the change right now");
+  });
+
+  test("ends with the reason once its runner has left the team, at the next look", async () => {
+    const w = await world([box("full")]);
+    await reading(w, "full", 5 * GB);
+    const { run_id } = (await w.start()) as any;
+    await w.t.run(async (ctx) => {
+      const team = await ctx.db.insert("teams", { name: "Left", created_at: 1, invite_code: "x" } as any);
+      await ctx.db.patch(run_id, { team_id: team, workspace: `team:${team}` } as any);
+    });
+    await look(w);
+    expect(await w.run(run_id)).toMatchObject({ status: "failed", fail_reason: RUNNER_LEFT });
+    expect(await w.orders()).toEqual([]);
+  });
+
+  test("a second look starts nothing twice", async () => {
+    const w = await world([box("full")]);
+    await reading(w, "full", 5 * GB);
+    await w.start();
+    await reading(w, "full", 300 * GB);
+    await look(w); await look(w);
+    expect(await w.orders()).toEqual(["full"]);
   });
 });
 
@@ -215,6 +335,101 @@ describe("a machine that took a start and went silent", () => {
     const w = await silent({ took: true, binds: false });
     expect(await w.run(w.run_id)).toMatchObject({ status: "failed", runner_device: w.first });
     expect(await w.report(start)).toMatchObject({ ended: {} });
+  });
+
+  test("loses a start it never took as soon as it is offline, and keeps one it took or while it is online", async () => {
+    const cloud = (id: string) => box(id, { cloud_host: { provider: "aws", instance_id: `i-${id}`, region: "us-west-2", managed_by: "laptop", state: "running", at: Date.now(), images: [], logins_held: [] } });
+    const w = await world([cloud("a"), cloud("b")]);
+    const { run_id } = (await w.start()) as any;
+    const first = (await w.run(run_id)).runner_device;
+    const next = first === "a" ? "b" : "a";
+    const look = () => w.t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: "t", device: next });
+    const order = (over: Record<string, unknown>) => w.t.run(async (ctx) => { for (const c of await ctx.db.query("daemon_commands").collect()) await ctx.db.patch(c._id, over as any); });
+    await look();
+    expect((await w.run(run_id)).runner_device).toBe(first);
+    await w.t.run(async (ctx) => { for (const d of await ctx.db.query("devices").collect()) if (d.device_id === first) await ctx.db.patch(d._id, { last_seen: Date.now() - 3 * 60_000 }); });
+    await order({ claimed_device: first, claimed_at: Date.now() });
+    await look();
+    expect((await w.run(run_id)).runner_device).toBe(first);
+    await order({ claimed_device: undefined, claimed_at: undefined });
+    await look();
+    expect(await w.run(run_id)).toMatchObject({ status: "pending", runner_device: next, anywhere: { tried: [] } });
+    expect(await w.orders()).toEqual([next]);
+  });
+
+  test("an order claimed before it expired stays its machine's, whose late report is still taken", async () => {
+    const w = await world([box("a"), box("b")]);
+    const { run_id } = (await w.start()) as any;
+    const first = (await w.run(run_id)).runner_device;
+    const at = Date.now() - 6 * 60_000;
+    await w.t.run(async (ctx) => {
+      await ctx.db.patch(run_id, { updated_at: at } as any);
+      for (const c of await ctx.db.query("daemon_commands").collect()) await ctx.db.patch(c._id, { claimed_by: "boot", claimed_device: first, claimed_at: at, executed_at: Date.now(), error: "expired_ttl" });
+      for (const d of await ctx.db.query("devices").collect()) if (d.device_id === first) await ctx.db.patch(d._id, { last_seen: at });
+    });
+    await w.t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: "t", device: "x" });
+    expect((await w.run(run_id)).runner_device).toBe(first);
+    expect(await w.orders()).toEqual([]);
+    expect(await w.t.mutation(api.workflow_runs.updateProgress, { api_token: "t", run_id, current_node_id: "start", runner_device: first, binds: true } as any)).toEqual({ ok: true } as any);
+  });
+
+  test("moves on again when the next machine goes offline too, or lets the order expire", async () => {
+    const w = await world([box("a"), box("b"), box("c"), box("d")]);
+    const { run_id } = (await w.start()) as any;
+    const look = () => w.t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: "t", device: "x" });
+    const at = async () => (await w.run(run_id)).runner_device as string;
+    const been = [await at()];
+    for (const how of ["offline", "offline", "expired"]) {
+      await w.t.run(async (ctx) => {
+        if (how === "offline") for (const d of await ctx.db.query("devices").collect()) { if (d.device_id === been.at(-1)) await ctx.db.patch(d._id, { last_seen: Date.now() - 3 * 60_000 }); }
+        else {
+          // Withdrawn and placed in one instant, as the sweep does; then six minutes pass.
+          const placed = Date.now() - 6 * 60_000;
+          await ctx.db.patch(run_id, { updated_at: placed } as any);
+          for (const c of await ctx.db.query("daemon_commands").collect()) await ctx.db.patch(c._id, c.executed_at ? { executed_at: placed } : { executed_at: Date.now(), error: "expired_ttl" });
+        }
+      });
+      await look();
+      expect(been).not.toContain(await at());
+      been.push(await at());
+      expect(await w.orders()).toEqual([been.at(-1)]);
+    }
+    expect(been.toSorted()).toEqual(["a", "b", "c", "d"]);
+  });
+
+  for (const kept of [true, false]) for (const late of [6, 31, 300]) test(`an order closed ${late} minutes on is found behind hundreds of other commands, ${kept ? "kept on the run" : "on a run from before it was kept"}`, async () => {
+    const w = await world([box("a"), box("b")]);
+    const { run_id } = (await w.start()) as any;
+    const first = (await w.run(run_id)).runner_device;
+    const at = Date.now() - (late + 1) * 60_000;
+    await w.t.run(async (ctx) => {
+      for (const c of await ctx.db.query("daemon_commands").collect()) await ctx.db.patch(c._id, { executed_at: at + late * 60_000, error: "expired_ttl" });
+      for (let i = 0; i < 600; i++) await ctx.db.insert("daemon_commands", { user_id: w.me, command: "resume_session", created_at: at, executed_at: at + i } as any);
+      await ctx.db.patch(run_id, { updated_at: at, ...(kept ? {} : { start_order: undefined }) } as any);
+    });
+    await w.t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: "t", device: "x" });
+    expect((await w.run(run_id)).runner_device).toBe(first === "a" ? "b" : "a");
+  });
+
+  test("an order that expired unread is sent again to a machine that is back, and the run waits while none is", async () => {
+    const w = await world([box("a")]);
+    const { run_id } = (await w.start()) as any;
+    const look = () => w.t.mutation(api.workflow_runs.liveRunsForDevice, { api_token: "t", device: "x" });
+    const seen = (last_seen: number) => w.t.run(async (ctx) => { for (const d of await ctx.db.query("devices").collect()) await ctx.db.patch(d._id, { last_seen }); });
+    await seen(Date.now() - 6 * 60_000);
+    await w.t.run(async (ctx) => {
+      await ctx.db.patch(run_id, { updated_at: Date.now() - 6 * 60_000 } as any);
+      for (const c of await ctx.db.query("daemon_commands").collect()) await ctx.db.patch(c._id, { executed_at: Date.now() - 1000, error: "expired_ttl" });
+    });
+    await look();
+    expect(await w.run(run_id)).toMatchObject({ status: "pending", anywhere: { waiting: expect.any(Number) } });
+    expect((await w.run(run_id)).runner_device).toBeUndefined();
+    await seen(Date.now());
+    await look();
+    expect(await w.run(run_id)).toMatchObject({ status: "pending", runner_device: "a" });
+    expect(await w.orders()).toEqual(["a"]);
+    await look();
+    expect(await w.orders()).toEqual(["a"]);
   });
 
   test("loses it when it never took the order, which is withdrawn", async () => {

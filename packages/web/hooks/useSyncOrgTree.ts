@@ -37,10 +37,15 @@ function useOrgTeamArg(canonicalTeamId?: string | null, enabled = true): Record<
   return !activeTeamId ? {} : isConvexId(activeTeamId) ? { team_id: activeTeamId } : "skip";
 }
 
-function useOrgFeed(query: any, canonicalTeamId?: string | null, enabled = true) {
-  const { ready, error, refused, retry } = useSyncCollection("orgTree", query, useOrgTeamArg(canonicalTeamId, enabled));
+function useOrgFeed(query: any, canonicalTeamId?: string | null, enabled = true, every?: number) {
+  const { ready, error, refused, retry } = useSyncCollection("orgTree", query, useOrgTeamArg(canonicalTeamId, enabled), every ? { every } : undefined);
   return { ready, error, missing: isMissingFunctionError(error), refused, retry };
 }
+
+/** How far the org's session figures (counts, sessions, a scope's summary and feed, a role's brief) may run behind. Each of
+ *  those queries reads every recent session of the workspace (5,500 rows, 2.5 s), and any session's write re-runs it,
+ *  so held live they never stop. Keep it well under ORG_INTENT_TTL_MS: an edit waits that long for its echo. */
+export const ORG_FIGURES_EVERY_MS = 20_000;
 
 /** The feeder alone, for a surface that only NAMES roles (an owner chip, the
  *  role picker, the task board, the inbox): it subscribes to org.roles, which
@@ -53,10 +58,12 @@ export function useSyncOrgTreeFeeder(canonicalTeamId?: string | null, enabled = 
 }
 
 /** The full tree feeder (org.tree): people, per role sessions and counts, and
- *  the standing agents' live state. It re-runs on every session write in the
- *  workspace, so only surfaces that draw those mount it. */
+ *  the standing agents' live state, for the surfaces that draw those. It is
+ *  read every ORG_FIGURES_EVERY_MS. The roles feed stays live beside it, so a
+ *  change to the org itself still shows at once. */
 export function useSyncOrgTreeFull(canonicalTeamId?: string | null): { ready: boolean; error?: Error; missing: boolean; refused: boolean; retry: () => void } {
-  return useOrgFeed(api.org.tree, canonicalTeamId);
+  useSyncOrgTreeFeeder(canonicalTeamId);
+  return useOrgFeed(api.org.tree, canonicalTeamId, true, ORG_FIGURES_EVERY_MS);
 }
 
 export function useSyncOrgTree(): { tree: OrgTree | null; ready: boolean; error?: Error; missing: boolean; refused: boolean; retry: () => void } {

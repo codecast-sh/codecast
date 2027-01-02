@@ -16,7 +16,7 @@ import { onDeployStatus } from "./deploys";
 import { sendResourceFailure } from "@codecast/shared/contracts/lineDeploy";
 import { finalizeParentOpen, expireFinalize, sweepCut } from "./lib/deployFinalize";
 import { kickDispatch } from "./deployDispatch";
-import { mainCommitsAfter } from "./deployTargetsState";
+import { mainCommitsAfter, wentLiveAt } from "./deployTargetsState";
 import { latestLiveDeploy } from "./lib/deployRows";
 import { diedBeforeSend } from "./lib/deployExitReport";
 
@@ -155,7 +155,8 @@ export async function fallBackToGithub(ctx: any, d: Doc<"deploys">, t: Doc<"depl
   if (command && !command.executed_at && !command.claimed_at) await ctx.db.patch(command._id, { executed_at: now, error: `${d.short_id} sent through GitHub` });
   // A deploy asked for with no commit (a press of Deploy) learns it at its machine's first step, which never comes: it
   // takes main's head as codecast has read it, as a GitHub-sent deploy does, so its live reader can finish it.
-  const sha = d.sha ?? (await mainCommitsAfter(ctx, t.repository, (await latestLiveDeploy(ctx, d.workspace, d.target, t.repository))?.sha ?? null)).commits.at(-1)?.sha;
+  const live = d.sha ? null : await latestLiveDeploy(ctx, d.workspace, d.target, t.repository);
+  const sha = d.sha ?? (await mainCommitsAfter(ctx, d.workspace, t.repository, live?.sha ?? null, null, live ? wentLiveAt(live) : undefined)).commits.at(-1)?.sha;
   await ctx.db.patch(d._id, {
     ...(sha && !d.sha ? { sha } : {}),
     dispatch: { state: "queued", at: now, workflow: t.fallback_workflow!, inputs: { source_commit: "", deploy: d.short_id } },

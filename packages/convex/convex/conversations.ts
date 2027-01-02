@@ -1,11 +1,13 @@
 import { currentSettleAsk } from "@codecast/shared/contracts/settleAsk";
+import { readRequestStatus } from "./lib/readAccess";
 import { refuseNewWorkOn, requirePlaceable } from "./lib/recordsMachine";
 import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { sessionRunning } from "./lib/sessionSettle";
 import { hasDeliverableMessage, outlivesStation } from "./lib/closeAside";
 import { rowAsks } from "./lib/rowAsks";
-import { isCodecastResume } from "./pendingMessageWrites";
+import { approvedRestore } from "./lib/commandRuns";
+import { endedByDone, endsForGood, FINAL_KILL, isCodecastResume, refuseReviveOfDone } from "./pendingMessageWrites";
 import { ownPendingBeforeAsked, parkedNow } from "./lib/decisionRing";
 import { sanitizeConvexObjectKeys } from "./lib/convexFieldNames";
 import { noteWriteCause } from "./lifecycleEvents";
@@ -97,7 +99,7 @@ import { resetConversationPendingMessages, cancelQueuedMessagesOnKill, enqueuePe
 import { CLEAN_PAGE_MAX_DRAWABLE, pageCleanRows, latestImagePreviewUrl, listConversationFileChanges } from "./lib/messageReads";
 import { inboxVisibilityFields, INBOX_PINNED_CAP, pinCapExceeded, PIN_CAP_ERROR } from "./inboxProjection";
 import { cancelTasksBoundToConversation, rearmStoppedTriggers, stampRunConversation } from "./lib/agentTaskRows";
-import { liveTasksOf } from "./dormancy";
+import { retireRefusal } from "./dormancy";
 import { advanceForkCopy, type ForkCopyCtx } from "./forkCopy";
 import { hasRecentPendingDaemonCommand, extractDaemonCommandConversationId, enqueueResumeSession, enqueueHibernateSession, requireSessionCommandTarget, findSessionCommandByRequest, recentConversationCommands, validateSessionCommandRequestId, stopAndSendForUser, insertEscapeCommand, dropHeldStart } from "./daemonCommandUtils";
 import { normalizePaneUrl } from "@codecast/shared/contracts/browserPaneOffer";
@@ -140,7 +142,6 @@ import { sharingRulesFor } from "./lib/sharingRules";
 export { attachSenderIdentities, conversationAuthorForAccess };
 import { currentMembershipVisibility, effectiveMembershipVisibility } from "./teamVisibility";
 import { activeTeamMembershipFor, canAccessConversation, childrenForReader, conversationAccessMemo, isExpiredTemporary, planLineFor, prStatusOverlay, rememberSessionId, stampPrStatus, teamReadLevelMemo, workIdsOverlay, workItemsOverlay } from "./lib/access";
-import { LIVE_RUN_STATUSES } from "./lib/parkedWake";
 import { placement as linkPlacement } from "./lib/repoLinkPlacement";
 import { resolveWaitingOn, writeWaitingOn } from "./lib/waitingOn";
 import { dormantRailActivities, tallyInboxRows } from "./lib/sessionsTally";
@@ -1169,7 +1170,7 @@ async function summaryOnlyConversation(ctx: QueryCtx, viewerId: Id<"users"> | nu
     ...conversationForAccess(conversation, "summary", null),
     title: conversation.title || (conversation.slug ? formatSlugAsTitle(conversation.slug) : "New Session"),
     user: await conversationAuthorForAccess(owner, "shared", personNamer(ctx, null)),
-    content_access: "summary" as const,
+    content_access: "summary" as const, read_request: await readRequestStatus(ctx, conversation._id, viewerId),
   });
 }
 
@@ -12106,6 +12107,10 @@ export const cliSetSessionVisibility = mutation({
     api_token: v.optional(v.string()),
     // The calling session (`cast stash` / `cast kill` from a session): a priority session's is guarded, unless its person `asked` for it.
     from_session: v.optional(v.string()), asked: v.optional(v.boolean()),
+    // kill: no session, trigger or command brings it back, only a person (endedByDone).
+    final: v.optional(v.boolean()),
+    // undismiss: the card whose Run a signed-in person pressed for this very restore (approvedRestore checks it).
+    approved_by: v.optional(v.string()),
     // A workflow run ending its own station's session: the stop is the run's, not the person's it runs as.
     run_id: v.optional(v.string()),
   },
@@ -12163,6 +12168,8 @@ export const cliSetSessionVisibility = mutation({
     }
 
     if (args.action === "undismiss") {
+      // An agent holds the same token as its person, so the token alone never reopens a session ended for good.
+      if (args.api_token && !(await approvedRestore(ctx, userId, args.approved_by, args.session))) refuseReviveOfDone(conv);
       // A restore clears the caller's viewer hide too, in case the row was hidden
       // before they became an owner of it.
       await unhideConversationForViewer(ctx, userId, conv._id);
@@ -12193,10 +12200,12 @@ export const cliSetSessionVisibility = mutation({
     // `cast kill` is an EXPLICIT kill gesture, so it forces teardown even on an
     // already-dismissed session (whose worker a daemon bug may have revived) —
     // a re-asserted quiet dismiss still doesn't.
+    const stopCause = args.action === "kill" && args.final ? FINAL_KILL : `cli:${args.action}`;
     const caller = args.from_session ? await findConversationByAnyRefWhere(ctx, args.from_session, (c) => c.user_id?.toString() === userId.toString()) : null;
     const by = args.run_id ? { run_id: args.run_id } : { user_id: userId, ...(caller ? { session: caller.short_id ?? String(caller._id).slice(0, 7) } : {}) };
     const { action: outcome, canceledSchedules, canceledMessages, cascaded, teardownEnqueued } =
-      await applyHideTransition(ctx, conv, patch, { forceKill: args.action === "kill", cause: `cli:${args.action}`, by, spare: args.run_id ? await outlivesStation(ctx, conv) : undefined });
+      await applyHideTransition(ctx, conv, patch, { forceKill: args.action === "kill", cause: stopCause, by, spare: args.run_id ? await outlivesStation(ctx, conv) : undefined });
+    const ended = (await ctx.db.get(conv._id)) as Doc<"conversations"> | null;
     return {
       ok: true as const,
       short_id: shortId,
@@ -12207,65 +12216,11 @@ export const cliSetSessionVisibility = mutation({
       canceled_schedules: canceledSchedules,
       canceled_messages: canceledMessages,
       cascaded_children: cascaded,
+      // A persistent anchor only goes to sleep, so the lock never lands on it.
+      final: ended ? endedByDone(ended) : false,
     };
   },
 });
-
-// Statuses of a live agent that is doing something or asking: retiring it would cut that off.
-const RETIRE_BUSY_STATUSES = new Set(["working", "thinking", "compacting", "starting", "waiting", "permission_blocked"]);
-
-/**
- * Why a session must not be retired now, or null when nothing would be lost. The run read the session settled and
- * found no other work of its own, but that read is old by the time it asks, and it only sees the inbox row. A kill
- * also cancels every trigger bound to the session, drops its queued messages and tears down its nested children.
- * `askingRun` is the run retiring it at its own end, still running as it asks: any other live run keeps the session.
- */
-export async function retireRefusal(ctx: { db: any }, conv: any, expectedMessageCount: number, now: number, askingRun?: Id<"workflow_runs">): Promise<string | null> {
-  if (conv.inbox_killed_at) return "it is already stopped";
-  // A pin is a person keeping it in their inbox: theirs to end, not the run's.
-  if (conv.inbox_pinned_at) return "a person pinned it";
-  if ((conv.message_count ?? 0) !== expectedMessageCount) return `it has moved since the run read it (${expectedMessageCount} messages then, ${conv.message_count ?? 0} now)`;
-  const liveAgent = async (id: Id<"conversations">) => (await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", id)).collect())
-    .filter((m: any) => now - (m.last_heartbeat ?? 0) < HEARTBEAT_ALIVE_MS);
-  const held = await queuedOrArmed(ctx, conv._id);
-  if (held) return `${held} for it`;
-  if (await usedByAnotherRun(ctx, conv._id, askingRun)) return "another run still uses it";
-  if ((await liveAgent(conv._id)).some((m: any) => RETIRE_BUSY_STATUSES.has(m.agent_status ?? ""))) return "it is working";
-  // The kill cascades to its nested sessions, live or not, and takes their queued messages and triggers with them.
-  const [subs, spawned] = await Promise.all([
-    ctx.db.query("conversations").withIndex("by_parent_conversation_id", (q: any) => q.eq("parent_conversation_id", conv._id)).take(200),
-    ctx.db.query("conversations").withIndex("by_spawned_by", (q: any) => q.eq("spawned_by_conversation_id", conv._id)).take(200),
-  ]);
-  for (const child of [...subs, ...spawned]) {
-    if (child.inbox_killed_at || nestParentIdOf(child) !== conv._id.toString()) continue;
-    const name = child.short_id ?? String(child._id).slice(0, 7);
-    if ((await liveAgent(child._id)).length) return `its nested session ${name} is live`;
-    const childHeld = await queuedOrArmed(ctx, child._id);
-    if (childHeld) return `${childHeld} for its nested session ${name}`;
-  }
-  return null;
-}
-
-/** Whether a live run beside `askingRun` was started by this session or carries its change: it sends its findings, gates and end here. */
-async function usedByAnotherRun(ctx: { db: any }, id: Id<"conversations">, askingRun?: Id<"workflow_runs">): Promise<boolean> {
-  for (const [index, field] of [["by_spawner_status", "spawner_conversation_id"], ["by_subject_status", "subject_conversation_id"]]) {
-    for (const status of LIVE_RUN_STATUSES) {
-      // Two at most: one of them may be the run that asks.
-      const runs = await ctx.db.query("workflow_runs").withIndex(index, (q: any) => q.eq(field, id).eq("status", status)).take(2);
-      if (runs.some((r: any) => r._id !== askingRun)) return true;
-    }
-  }
-  return false;
-}
-
-/** What a kill of this conversation would drop: a message not delivered yet, or an armed trigger. */
-async function queuedOrArmed(ctx: { db: any }, id: Id<"conversations">): Promise<string | null> {
-  for (const status of ["pending", "injected", "held"]) {
-    const queued = await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", id).eq("status", status)).first();
-    if (queued) return "a message delivery is outstanding";
-  }
-  return (await liveTasksOf(ctx, id)).length ? "a trigger is armed" : null;
-}
 
 // A flow run retires the session its change came from once that change is live (flows.md FL4): the same kill as
 // `cast kill`, but only when retireRefusal finds nothing it would cut off. A refusal kills nothing and says why; the
@@ -12321,6 +12276,7 @@ async function resolveCommandableSession(
       `No session found for "${session}" (you can only ${verb} sessions you run or own)`
     );
   }
+  refuseReviveOfDone(conv);
   if (!conv.session_id) {
     const shortId = conv.short_id ?? conv._id.toString().slice(0, 7);
     throw new Error(`Session ${shortId} has no agent transcript yet — nothing to ${verb}`);
@@ -13189,6 +13145,7 @@ export const switchSessionAgent = mutation({
       if (conv && conv.user_id !== userId && conv.owner_user_id !== userId) {
         throw new Error("Not authorized");
       }
+      if (conv && args.api_token) refuseReviveOfDone(conv);
     } else if (args.session) {
       conv = await resolveCommandableSession(ctx, userId, args.session, "switch");
     } else {
@@ -14293,6 +14250,7 @@ export async function killConversation(ctx: any, userId: Id<"users">, args: { co
     // decommissionAnchor (which clears `persistent` first) may complete it.
     if (args.mark_completed && !conv.persistent) {
       patch.status = "completed";
+      if (endsForGood(opts?.cause)) patch.inbox_done_at = at;
     }
     await ctx.db.patch(args.conversation_id, patch);
     // Sessions waiting on this one (`cast state --on`) hear it stopped.
@@ -14345,7 +14303,8 @@ export const killSession = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
 
-    return killConversation(ctx, userId, args, { by: { user_id: userId } });
+    // Signed in, so a person pressed it: the same end as the app's Done.
+    return killConversation(ctx, userId, args, { cause: "web:killSession", by: { user_id: userId } });
   },
 });
 

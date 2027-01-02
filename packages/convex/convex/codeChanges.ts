@@ -225,13 +225,14 @@ export const noteFromCli = mutation({
   },
 });
 
-/** The machine that landed a wider change says a smaller one's files are all on main in it, so that one landed too, with the wider one's commit (CH9). */
+/** The machine that landed a wider change says a smaller one's files are all on main in it, so that one landed too, with the wider one's commit (CH9). Only the person whose checkout's change the wider one is says so. */
 export const replacedFromCli = mutation({
   args: { ...token, change: v.string(), by: v.string() },
   handler: async (ctx, args): Promise<{ short_id: string; landed: boolean }> => {
     const userId = await caller(ctx, args);
     const change = await requireChange(ctx, userId, args.change);
     const by = await requireChange(ctx, userId, args.by);
+    if (by.source !== "checkout" || String(by.user_id) !== String(userId)) throw changeRefusal("FORBIDDEN", `${by.short_id} is not a change of your own checkout`);
     if (by.workspace !== change.workspace || by.repository !== change.repository) throw changeRefusal("INVALID", `${by.short_id} is not in the same repository and workspace as ${change.short_id}`);
     const landed: boolean = await ctx.runMutation(internal.codeChangesSweep.landedWith, { change_id: change._id, by: by._id });
     return { short_id: change.short_id, landed };

@@ -293,7 +293,7 @@ async function slotsFor(ctx: Ctx, devices: any[], origin: string, now: number, n
   const slots: LineSlot[] = [];
   for (const row of devices) {
     // Kept for its records under any of its device ids (machineHoldRow), as the run's start asks (runMachine.queueRunOnDaemon).
-    const d = { ...row, reserved_for: machineHoldRow(row, devices).reserved_for };
+    const d = { ...row, reserved_for: machineHoldRow(row, devices, "records").reserved_for };
     // One the repository refuses could build the fix and never land it (ct-123524: approved, then held on a machine whose GitHub sign-in had ended).
     if (!isDeviceOnline(d, now) || missingAgentOn(d, needs, now) || cannotPush(d, needs, origin)) continue;
     // As a held machine is: in the pool with no room, for this flow alone, so what the pass knows of it stays as it is.

@@ -2080,7 +2080,6 @@ describe("per-profile credential stores (sandboxed $HOME, file store)", () => {
     expect(JSON.parse(fs.readFileSync(indexPath, "utf-8")).profiles.a.login_expired_at).toBeUndefined();
     expect(accountLaunchInfo("a")).not.toBeNull();
   });
-
 });
 
 describe("switch identity integrity (sandboxed $HOME)", () => {

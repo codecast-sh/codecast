@@ -30,7 +30,7 @@ export function TemporaryChip({ conversationId, title, onDeleted }: { conversati
   const deleting = mark.deleting;
   // The read Delete now makes before it asks (up to six seconds): the chip is busy with the words it had, and cannot be pressed again.
   const busy = deleting || !!mark.reviewing;
-  const line = mark.line ?? t('Temporary');
+  const line = mark.line ?? t('Ephemeral');
   return (
     <Pressable
       disabled={busy}

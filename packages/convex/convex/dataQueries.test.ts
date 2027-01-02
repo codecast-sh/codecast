@@ -159,6 +159,28 @@ describe("data dashboards", () => {
 });
 
 describe("scheduled refresh and KPI alerts", () => {
+  test("an alert on a sheet limited to its owner tells nobody else its number", async () => {
+    const { t, as, rosa, team, sheet, dash } = await setup();
+    await writeSheet(t, as, rosa, sheet);
+    const ben = await t.run(async (ctx) => {
+      const id = await ctx.db.insert("users", { name: "Ben", email: "ben@pies.dev" } as any);
+      await ctx.db.insert("team_memberships", { user_id: id, team_id: team, role: "member", joined_at: 1 } as any);
+      return id;
+    });
+    const block = { ...kpi(sheet), alert: { above: 5000, by: String(ben) } };
+    await as(rosa).mutation(api.liveArtifacts.apply, { doc_id: dash, layer: "main", ops: [{ k: "b_orders", put: block }] });
+    await as(rosa).mutation(api.dataRefresh.want, { doc_id: dash, queries: [dashboard.blockQuery(block)! as any] });
+    await settle(t);
+    const told = async () => (await t.run(async (ctx) => ctx.db.query("notifications").collect())).filter((n: any) => n.event_type === "metric_alert" || n.type === "metric_alert").map((n: any) => [n.recipient_user_id, n.message]);
+    const open = await told();
+    expect(open).toEqual([[ben, "Pre-orders is 7,000, above 5,000 on Holiday pre-orders"]]);
+    await t.run(async (ctx) => ctx.db.patch(sheet, { workspace: `user:${rosa}`, owner_limit: { workspace: `team:${team}` } } as any));
+    const row = await t.run(async (ctx) => (await ctx.db.query("data_queries").collect())[0]!);
+    await t.mutation(internal.dataQueries.storeResult, { id: row._id, args_json: row.args_json, workspace: row.workspace, owner_user_id: row.owner_user_id, result_json: JSON.stringify({ columns: ["flavor", "orders"], rows: [["Apple", 10]] }), started: Date.now(), at: Date.now() } as any);
+    expect((await t.run((ctx) => ctx.db.get(row._id)))!.alert_state).toEqual({ b_orders: "ok" });
+    expect(await told()).toEqual(open);
+  });
+
   test("a scheduled dashboard reads while closed, and a KPI alert fires on the crossing and on the recovery", async () => {
     const { t, as, rosa, sheet, dash } = await setup();
     await writeSheet(t, as, rosa, sheet);

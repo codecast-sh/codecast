@@ -114,6 +114,8 @@ export const ALLOWED = new Map<string, Allowed>([
   ["assistant/freeGate.ts:offerEmailCode", self(1)],
   ["assistant/turns.ts:freeNotice", self(1)],
   ["auth.ts:codecastAuthConfig", self(3)],
+  ["auth.ts:signInAlike", server(1, "the address a stranger typed to ask for a reset, handed to the job that mails its link")],
+  ["auth.ts:startReset", server(1, "the same typed address, for the mail to that address")],
   ["billing.ts:checkoutContext", server(1, "an internal query that hands the caller's own address to the checkout")],
   ["billing.ts:startCheckout", server(1, "the caller's own address, sent to the payment page")],
   ["callChat.ts:shapeRows", named(1)],
@@ -155,6 +157,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/ciWaiting.ts:waitingOn", read(2, "ci_leases rows")],
   ["cleanup.ts:hideNestedChildren", row(1, "a conversation row")],
   ["commits.ts:addCommit", git(1)],
+  ["commits.ts:applyCommitFilesTo", git(2)],
   ["commits.ts:withoutAddress", strips(1)],
   ["composerSuggestions.ts:getRecentUserInputs", read(2, "message rows through the local typed helper")],
   ["connectionKeyRotation.ts:itemsOf", row(1, "a connected Google account, whose email names where its tokens are sealed")],
@@ -212,9 +215,10 @@ export const ALLOWED = new Map<string, Allowed>([
   ["expectations.ts:versionView", named(1)],
   ["follow.ts:followersOf", named(1)],
   ["forkCopy.ts:advanceForkCopy", row(1, "a fork row")],
-  ["githubApi.ts:syncRepositoryCommits", git(1)],
+  ["githubApi.ts:getCommit", git(1)],
   ["githubWebhooks.ts:matchPRToConversation", row(1, "the conversation rows of the sessions already linked to the pull request")],
   ["githubWebhooks.ts:recordPushPage", git(1)],
+  ["lib/repoGitHub.ts:fetchCommitFromGitHub", git(1)],
   ["googleOAuth.ts:connectionScopesForUser", google(1)],
   ["googleOAuth.ts:disconnect", google(1)],
   ["googleOAuth.ts:finishConfirm", other(1, "the pending Google grant's address binds revocation to that grant, even on a wrong-account confirmation")],
@@ -293,8 +297,10 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/poolLogins.ts:(top level)", account(14)], // the masking itself: a pooled copy's login and profile name in, the sharer's name out
   ["lib/deviceAccountNames.ts:namesOf", account(4)], // the logins of a machine's own report, copied from its devices row to its device_account_names row and returned to nobody
   ["lib/deviceAccountNames.ts:setDeviceAccountNames", account(2)], // the same copy, compared with the row before a write
-  ["lib/deviceUsage.ts:claudeSpent", account(5)], // finds the meter of the login a machine runs on; answers yes or no, never the address
-  ["lib/deviceUsage.ts:outOfUsage", account(3)], // the same for its Codex login
+  ["lib/deviceUsage.ts:activeProfile", account(3)], // finds the login a machine runs on among its own, for its meter; only this file calls it
+  ["lib/deviceUsage.ts:claudeSpent", account(2)], // the accounts it could switch to; answers yes or no, never the address
+  ["lib/deviceUsage.ts:codexMeter", account(3)], // the meter of its Codex login
+  ["lib/deviceUsage.ts:usageLeft", account(2)], // as claudeSpent, asked the other way round: yes or no
   ["lib/poolLogins.ts:livePoolMasks", account(1)], // hands that row to buildMasks
   ["lib/poolLogins.ts:buildMasks", account(21)], // reads the pooled copies of a viewer's machines and asks loginFor which logins the viewer may not read
   ["lib/poolLogins.ts:requestedLogin", account(1)], // the login a request names, resolved back from the label the person was shown
@@ -476,6 +482,11 @@ export const ALLOWED = new Map<string, Allowed>([
   ["tokenSpend.ts:findPeople", server(3, "an internal query for the spend report")],
   ["tokenSpend.ts:report", server(1, "an internal action for the spend report")],
   ["usageCalibration.ts:windowReadingsOf", account(1)],
+  ["usageHistory.ts:codexProfiles", account(3)],
+  ["usageHistory.ts:pool", split(other(4, "a Claude or Codex login on the viewer's own machines; a pool copy's is shown through masks.shareLabel, as listPool does"))],
+  ["usageHistory.ts:readPage", account(3)],
+  ["usageHistory.ts:readingKey", account(1)],
+  ["usageHistory.ts:store", account(1)],
   ["users.ts:addAlternateEmail", self(3)],
   ["users.ts:getCurrentUser", self(1)],
   ["users.ts:getCurrentUserProbe", self(1)],

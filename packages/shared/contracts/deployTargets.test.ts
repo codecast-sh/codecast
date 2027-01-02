@@ -216,6 +216,27 @@ describe("machines that take a send the target's machine cannot (standby)", () =
   });
 });
 
+describe("how people see a target (label, about, internal)", () => {
+  const parse = (extra: object) => parseDeployTargets({ target: [{ name: "production", run: "./deploy.sh", ...extra }] });
+  test("each is published as written, trimmed, and an empty one is sent to clear the server's", () => {
+    expect(publishableTarget(parse({ label: " backend ", about: "The API", internal: true })[0]!)).toMatchObject({ name: "production", label: "backend", about: "The API", internal: true });
+    expect(publishableTarget(parse({ label: "", about: "", internal: false })[0]!)).toMatchObject({ label: "", about: "", internal: false });
+    for (const key of ["label", "about", "internal"]) expect(key in parse({})[0]!).toBe(false);
+  });
+  test("a label another target already goes by is refused, whichever comes first", () => {
+    const two = (a: object, b: object) => () => parseDeployTargets({ target: [{ name: "production", run: "x", ...a }, { name: "backend", run: "y", ...b }] });
+    expect(two({ label: "Backend" }, {})).toThrow(/already what people see for target backend/);
+    expect(two({ label: "api" }, { label: "api" })).toThrow(/already what people see/);
+    expect(two({ label: "api" }, { label: "backend" })).not.toThrow();
+  });
+  test("words that cannot stay on one line, or a wrong kind of value, are refused", () => {
+    expect(() => parse({ label: "x".repeat(25) })).toThrow(/label is one line of at most 24/);
+    expect(() => parse({ about: "one\ntwo" })).toThrow(/about is one line/);
+    expect(() => parse({ label: 3 })).toThrow(/must be a string/);
+    expect(() => parse({ internal: "yes" })).toThrow(/true or false/);
+  });
+});
+
 describe("the workflow that sends what the target's machine cannot (fallback_workflow)", () => {
   const parse = (t: Record<string, unknown>, more: Record<string, unknown>[] = []) => parseDeployTargets({ target: [{ name: "cli", run: "./release.sh", machine: "76e7d3d6", ...t }, ...more] }, []);
   test("a workflow file rides to the server", () => {

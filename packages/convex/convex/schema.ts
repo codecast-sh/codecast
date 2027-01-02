@@ -19,7 +19,8 @@ import { secretExtraFields } from "./lib/secretFields";
 import { toolSessionMark } from "./lib/toolSessions";
 import { userModelPreferenceFields } from "./lib/userModelPreferences";
 import { userPrivacyFields } from "./lib/userPrivacyFields";
-import { cloudAutoscaleValidator, cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorValidator } from "./lib/cloudHostValidators";
+import { autoContinueFields, personTurnFields } from "./lib/personTurnFields";
+import { poolGrowthFields, cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorValidator } from "./lib/cloudHostValidators";
 import { openTaskValidator } from "./lib/openTasksValidator";
 import { changeGuideStepValidator, changeGuideValidator } from "./lib/changeGuideValidator";
 import { followViewValidator } from "./lib/followView";
@@ -33,7 +34,7 @@ import { chatRoundValidator } from "./lib/chatRoundValidator";
 import { codeAnchorValidator } from "./lib/codeAnchorValidator";
 import { lineSlotsValidator } from "./lib/lineSlotsValidator";
 import { workflowEdgeValidator, workflowNodeValidator, workflowSnapshotValidator } from "./lib/workflowGraphValidators";
-import { cardReadFields } from "./lib/cardReaders";
+import { cardReadFields } from "./lib/cardReaders"; import { shotsValidator } from "./lib/shotsValidator";
 import { ccAccountsValidator, ccAutoSwitchStateValidator, ccLoginFlowValidator, ccMintFlowValidator } from "./ccAccountsShared";
 import { mcpLoginFlowValidator } from "./lib/mcpLoginFlow";
 import { agentProfileLooksValidator, claudeProfileInventoryValidator, claudeProfileLooksValidator, cloudAgentBlocksValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator, profileInventoryValidator } from "./deviceSettingsShared";
@@ -425,6 +426,7 @@ export default defineSchema({
     walkie_snoozed_until: v.optional(v.number()),
     timezone: v.optional(v.string()),
     ...userPrivacyFields,
+    ...autoContinueFields,
     // The weekly card (weeklyCards.ts): built each Monday for the week just
     // ended and offered to share. Off unless the person turns it on.
     weekly_card_enabled: v.optional(v.boolean()),
@@ -1331,7 +1333,7 @@ export default defineSchema({
     // row stays closed (shared isClosedSession). Never cleared: an un-hide clears
     // the dismissed stamp, which ends the equality.
     inbox_closed_at: v.optional(v.number()),
-    // A person's Done applies only to the retirement with this timestamp.
+    // Ended for good (Done, `cast kill --final`): applies only to the retirement with this timestamp.
     inbox_done_at: v.optional(v.number()),
     pending_kill_generation: v.optional(v.number()),
     inbox_deferred_at: v.optional(v.number()),
@@ -1400,12 +1402,7 @@ export default defineSchema({
     // is not the agent's word on that turn, so the inbox does not park on it
     // (inboxPlacement rowPinPredatesTurn).
     last_turn_at: v.optional(v.number()),
-    // When a person last sent the session something that starts a turn, a bare
-    // "yes" included (lib/userSend.pinTurnKind; last_turn_origin skips those),
-    // or answers the agent's own AskUserQuestion (lib/askAnswer; a machine's close is no answer). The time is the
-    // message's own transcript time, the agent machine's clock. A Ship run reads
-    // it to see a person take its subject over (cli workflow/subjectPark.ts).
-    last_person_turn_at: v.optional(v.number()),
+    ...personTurnFields,
     tool_blocker: v.optional(v.object({ tool: v.string(), at: v.number() })), // setup only a person can do, open until the next turn opens (contracts openToolBlocker)
     is_subagent: v.optional(v.boolean()),
     // True when this session has no process of its own: it runs inside its
@@ -2888,7 +2885,8 @@ export default defineSchema({
     // When a daemon was last let at this row (claimPendingMessageForDaemon);
     // cleared when the row goes back to the queue.
     claimed_at: v.optional(v.number()),
-    // Where a row carried to a role's new seat was first sent (carrySeat).
+    // The earlier seat a row at a role's current one was sent to: carried over
+    // with the seat (carrySeat), or sent there since (successorSeatOf).
     moved_from_conversation_id: v.optional(v.id("conversations")),
     // Present only after a conversation crosses the fenced-execution gate.
     // Legacy columns remain as a UI/backward-compatible projection, but legacy
@@ -2936,19 +2934,19 @@ export default defineSchema({
     .index("by_conversation_status", ["conversation_id", "status"])
     .index("by_conversation_status_queue", ["conversation_id", "status", "queue_at", "created_at"])
     .index("by_conversation_status_kill_generation", ["conversation_id", "status", "kill_generation"])
+    .index("by_conversation_status_delivered", ["conversation_id", "status", "delivered_at"])
+    .index("by_conversation_sender_status", ["conversation_id", "from_user_id", "status"])
     .index("by_user_status", ["from_user_id", "status"])
     // A person's newest messages whatever their status, sent and received (sessionThreads.listSessionThreads).
     .index("by_user_created", ["from_user_id", "created_at"])
     .index("by_owner_created", ["owner_user_id", "created_at"])
-    // The daemon polls by the TARGET owner (owner_user_id), not the sender, so a teammate's
-    // message lands in the right daemon's queue. Replaces by_user_status for delivery routing.
+    // The daemon polls by the TARGET owner, not the sender: a teammate's message lands in the right daemon's queue.
     .index("by_owner_status", ["owner_user_id", "status"])
     .index("by_owner_status_device", ["owner_user_id", "status", "target_device_id"])
     .index("by_owner_status_device_conversation", ["owner_user_id", "status", "target_device_id", "conversation_id"])
     .index("by_owner_status_device_human", ["owner_user_id", "status", "target_device_id", "human"])
-    // Lets the global retryStuckMessages cron read ONLY the handful of non-terminal
-    // rows instead of `.filter()`-scanning the entire table (which read-conflicts
-    // with every addMessages pending-write → OCC stampede → 60s sync timeouts).
+    // The retryStuckMessages cron reads only the handful of non-terminal rows: a scan of the whole table conflicts
+    // with every addMessages pending-write (OCC stampede, 60s sync timeouts).
     .index("by_status", ["status"])
     .index("by_conversation_sequence", ["conversation_id", "conversation_sequence"])
     .index("by_conversation_client_id", ["conversation_id", "client_id"])
@@ -3311,9 +3309,8 @@ export default defineSchema({
     reserved_for: v.optional(v.string()),
     // When a change last failed to start here and moved to another machine (lib/anyMachine.ts).
     start_failed_at: v.optional(v.number()),
-    // On a machine kept for its records: the sessions that may still go on over a usage limit, each only when a
-    // request names it alone (lib/recordsHold.ts). `move`: also onto another account; absent means a continue only.
-    // No list lets no session through. It ends with the reservation.
+    // Read by nothing: no session is held back on a machine kept for its records (lib/recordsHold.ts). Here so rows
+    // that still carry it validate; the next change of the reservation clears it.
     records_allow: v.optional(v.array(v.object({ conversation_id: v.id("conversations"), move: v.optional(v.boolean()) }))),
     // The session that leads the machine's reserved work (cast devices reserve --lead), set by its owner. Optional, and
     // no exception to anything yet: a machine reserved for its records takes no new work, its lead's included.
@@ -3354,7 +3351,7 @@ export default defineSchema({
     // Autoscale with this host as the template (Settings > Machines): the
     // laptop that prepares a placement reads it (cloud.autoscalePolicies).
     routing_pool: v.optional(v.object({ team: v.id("teams"), name: v.string() })),
-    cloud_autoscale: v.optional(cloudAutoscaleValidator),
+    ...poolGrowthFields,
     // Saved CC account profiles on this machine (names/emails/tiers only,
     // never tokens) — heartbeat-reported, drives the web account switcher.
     cc_accounts: v.optional(ccAccountsValidator),
@@ -3471,6 +3468,8 @@ export default defineSchema({
     // When this machine asked for folders (folderSync rate limit), inside the window only.
     folder_export_at: v.optional(v.array(v.number())),
   })
+    // The machines reserved for one job (deviceReservation.repairKeptMachines).
+    .index("by_reserved_for", ["reserved_for"])
     .index("by_user_id", ["user_id"])
     .index("by_user_device", ["user_id", "device_id"])
     // The machines a person can sit at, without the cloud ones (presencePolicy.inputDevices).
@@ -3656,17 +3655,19 @@ export default defineSchema({
     // The GitHub login that pushed it onto the default branch (the push webhook's pusher, which GitHub
     // authenticates; author_login is derived from an email anyone can set). Red main wakes only its sessions.
     pushed_by: v.optional(v.string()),
+    // The message, author and files are GitHub's word, so nothing a checkout or a session reports may replace them
+    // (lib/commitRows.ts). Absent on rows from before the field: GitHub's next word replaces their content once.
+    from_github: v.optional(v.boolean()),
   })
     .index("by_repository_main", ["repository", "main_at"])
-    // Staged: it fills without holding up a deploy. A later change takes the flag off, then code may read it.
-    .index("by_team_repository_main", { fields: ["team_id", "repository", "main_at"], staged: true })
+    .index("by_team_repository_main", ["team_id", "repository", "main_at"])
     .index("by_conversation_id", ["conversation_id"])
     // Whether any of a session's commits reached main, in one read (priorityRead's shipped).
     .index("by_conversation_main", ["conversation_id", "main_at"])
     .index("by_timestamp", ["timestamp"])
     .index("by_sha", ["sha"])
-    // Staged: it fills without holding up a deploy. A later change takes the flag off, then code may read it.
-    .index("by_team_sha", { fields: ["team_id", "sha"], staged: true })
+    // One team's rows of a sha: any checkout can report a sha, so a lookup names its team (lib/commitRows.ts).
+    .index("by_team_sha", ["team_id", "sha"])
     .index("by_repository", ["repository"])
     .index("by_repository_timestamp", ["repository", "timestamp"])
     .index("by_team_timestamp", ["team_id", "timestamp"])
@@ -5573,9 +5574,8 @@ export default defineSchema({
         evidence: v.optional(v.array(v.object({ label: v.string(), url: v.string() }))),
         cost: v.optional(v.string()),
         risk: v.optional(v.string()),
-        // A published page of its own (the-line.md L6): a mockup or a report
-        // the option is judged by; rendered as a comparison row.
-        page_slug: v.optional(v.string()),
+        // A published page of its own (the-line.md L6), its mockup, prototype or report; its pictures (contracts/designCard).
+        page_slug: v.optional(v.string()), shots: v.optional(shotsValidator),
         route: v.optional(v.string()), // the gate edge it takes (--option-route)
       })
     ),
@@ -5613,6 +5613,7 @@ export default defineSchema({
     ),
     // Published artifact slug (cast publish) carrying a full HTML report.
     report_slug: v.optional(v.string()),
+    today_shots: v.optional(shotsValidator), // a design card's screen as it looks today, beside its options' shots
     // The pages a run named when it asked through another account's session (askCore), and the account it asked as:
     // that account alone vouches for them, the card's own for every other page (lib/decisionAccess cardFilesPage).
     run_pages: v.optional(v.object({ by: v.id("users"), slugs: v.array(v.string()) })),
@@ -6091,7 +6092,7 @@ export default defineSchema({
     user_id: v.id("users"),
     granted_by: v.id("users"),
     // `bring_in`: an owner brought a tagged teammate in (sessionTags.ts); Revoke takes it back with the send grant.
-    source: v.union(v.literal("mention"), v.literal("bring_in")),
+    source: v.union(v.literal("mention"), v.literal("bring_in"), v.literal("request")), // `request`: the runner said yes to a teammate who asked (lib/readAccess.ts); Revoke takes it back too.
     comment_id: v.optional(v.string()),
     created_at: v.number(),
   }).index("by_conversation_user", ["conversation_id", "user_id"]),
@@ -6108,7 +6109,7 @@ export default defineSchema({
       v.literal("revoked")
     ),
     // A request someone's @-tag made for a teammate who cannot see the session (sessionTags.ts): who tagged them.
-    tagged_by: v.optional(v.id("users")),
+    tagged_by: v.optional(v.id("users")), wants: v.optional(v.literal("read")), // `wants` asks for (or holds) reading only, never sending (lib/readAccess.ts)
     // Snapshot of the requester so the approve/deny card renders without a join.
     grantee_name: v.optional(v.string()),
     grantee_image: v.optional(v.string()),
@@ -9301,8 +9302,8 @@ export default defineSchema({
     // origin, which that machine fetches and freezes in its own checkout before the run starts (cli workflow/placedChange.ts).
     placed_change: v.optional(v.any()),
     // Codecast chose the run's machine (lib/anyMachine.ts), so a start that fails there moves on: what the next machine
-    // must have, the ones already tried, and the one that said it is preparing the run.
-    anywhere: v.optional(v.object({ origin: v.string(), needs: v.array(v.string()), tried: v.array(v.string()), bound: v.optional(v.string()) })),
+    // must have, the ones already tried, the one that said it is preparing the run, and since when it waits for room.
+    anywhere: v.optional(v.object({ origin: v.string(), needs: v.array(v.string()), tried: v.array(v.string()), bound: v.optional(v.string()), waiting: v.optional(v.number()) })),
     // The last time a person asked for the run to be resumed (the trace's Resume).
     resume_requested_at: v.optional(v.number()),
     // A rerun from the trial page: its runner sets the earlier run's branch
@@ -9339,6 +9340,7 @@ export default defineSchema({
     restart_runner_at: v.optional(v.number()),
     // When the machine that took the pending run last said it is still making the run's worktree (reportPreparing).
     preparing_at: v.optional(v.number()),
+    start_order: v.optional(v.id("daemon_commands")), // its newest run_workflow order (lib/runMachine.ts)
     // A place at a station that takes only so many runs at once (the line profile's caps.stations), held from
     // admission (admitToStation) until the run reports another station or ends.
     station_place: v.optional(v.object({ node_id: v.string(), at: v.number() })),
@@ -9386,7 +9388,7 @@ export default defineSchema({
     .index("by_plan", ["plan_id"])
     // LE6: a role's line runs still in flight hold its card slots.
     .index("by_spawner_status", ["spawner_conversation_id", "status"])
-    // The live runs carrying a session's change (conversations.retireRefusal).
+    // The live runs carrying a session's change (dormancy.retireRefusal).
     .index("by_subject_status", ["subject_conversation_id", "status"])
     // A session's runs newest first, up to a moment: the priorities pass reads what a session started (priorityPassInputs.startedRuns).
     .index("by_spawner", ["spawner_conversation_id"])

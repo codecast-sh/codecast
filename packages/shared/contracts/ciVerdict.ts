@@ -2,7 +2,7 @@
 // directory, written by Union's runner and read by `cast ci record`. Version 1; a change to it is agreed with the
 // runner's side first.
 
-import type { CiFailure } from "./ciFailures";
+import { FAILED_AGAIN, type CiFailure } from "./ciFailures";
 
 export type RunnerJobConclusion = "success" | "failure" | "skipped" | "infra";
 
@@ -87,6 +87,44 @@ export function parseRunnerVerdict(raw: unknown): { verdict: RunnerVerdict } | {
       status: v.status, ...(v.conclusion ? { conclusion: v.conclusion } : {}), ...(typeof v.same_config === "boolean" ? { same_config: v.same_config } : {}), jobs,
     },
   };
+}
+
+/** The most a stored verdict's jobs may weigh as JSON: a Convex document holds 1 MiB, log ids and the row's own fields included. */
+export const VERDICT_JOBS_BYTES = 700_000;
+const bytesOf = (x: unknown) => new TextEncoder().encode(JSON.stringify(x)).length;
+
+// A cut never leaves half a character (a lone surrogate), which the store refuses.
+const head = (t: string, n: number) => (t.length > n ? `${t.slice(0, n).replace(/[\ud800-\udbff]$/, "")}…` : t);
+const tail = (t: string, n: number) => (t.length > n ? t.slice(t.length - n).replace(/^[\udc00-\udfff]/, "") : t);
+
+/** A job's note cut to `n`, still saying that a test failed twice when it did: a landing reads that to end at one red run (landingCi.ts). */
+function headNote(note: string, n: number): string {
+  const at = note.indexOf(FAILED_AGAIN);
+  return at < 0 ? head(note, n) : [head(note.slice(0, at).replace(/; $/, ""), n), head(note.slice(at), FAILED_AGAIN.length + n)].filter((t) => t && t !== "…").join("; ");
+}
+
+/**
+ * A verdict's jobs cut to what its row can hold. A red run whose failures were too long to store was taken for a broken
+ * host and run again until its attempts ran out, so its landing never heard it was red (six commits on 2027-01-02).
+ * Texts go first, longest cut first, then the failures past the first few of each job, which its note counts; the last
+ * cut leaves each job's outcome, how many failed and whether a test failed twice.
+ */
+export function fitJobs<J extends Pick<RunnerVerdictJob, "failing" | "note">>(jobs: J[], max = VERDICT_JOBS_BYTES): J[] {
+  const cut = (chars: number, keep: number): J[] => jobs.map((j) => {
+    const dropped = j.failing.length - keep;
+    const note = [headNote(j.note ?? "", chars), dropped > 0 ? `${dropped} ${keep ? "more " : ""}failures are in the log` : ""].filter(Boolean).join("; ");
+    return {
+      ...j,
+      failing: j.failing.slice(0, keep).map((f) => ({ ...f, test: f.test && head(f.test, chars), assertion: f.assertion && head(f.assertion, chars), file: f.file && head(f.file, chars), excerpt: tail(f.excerpt, chars) })),
+      ...(note ? { note } : {}),
+    };
+  });
+  let fitted = jobs;
+  for (const [chars, keep] of [[4000, Infinity], [1000, Infinity], [300, Infinity], [300, 20], [300, 3], [300, 1], [300, 0], [0, 0]] as const) {
+    if (bytesOf(fitted) <= max) break;
+    fitted = cut(chars, keep);
+  }
+  return fitted;
 }
 
 /** How much of a job's log codecast keeps: its tail, before gzip. */

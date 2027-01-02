@@ -587,117 +587,6 @@ export const postCommentToGitHub = internalAction({
   },
 });
 
-export const syncRepositoryCommits = internalAction({
-  args: {
-    repository: v.string(),
-    github_access_token: v.string(),
-    per_page: v.optional(v.number()),
-    max_pages: v.optional(v.number()),
-    since: v.optional(v.string()),
-  },
-  handler: async (ctx, args) => {
-    const [owner, repo] = args.repository.split("/");
-
-    if (!owner || !repo) {
-      throw new Error(`Invalid repository format: ${args.repository}. Expected: owner/repo`);
-    }
-
-    const perPage = args.per_page ?? 100;
-    const maxPages = args.max_pages ?? 5;
-    let synced = 0;
-    let total = 0;
-    let page = 1;
-
-    while (page <= maxPages) {
-      let url = `${GITHUB_API_BASE}/repos/${owner}/${repo}/commits?per_page=${perPage}&page=${page}`;
-      if (args.since) {
-        url += `&since=${args.since}`;
-      }
-
-      const response = await fetch(url, {
-        headers: {
-          "Authorization": `Bearer ${await openToken(args.github_access_token, "github")}`,
-          "Accept": "application/vnd.github+json",
-          "X-GitHub-Api-Version": "2022-11-28",
-        },
-      });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`GitHub API error: ${response.status} ${errorText}`);
-      }
-
-      const commits = await response.json();
-      if (commits.length === 0) {
-        break;
-      }
-
-      total += commits.length;
-
-      for (const commit of commits) {
-        const commitUrl = `${GITHUB_API_BASE}/repos/${owner}/${repo}/commits/${commit.sha}`;
-        const detailResponse = await fetch(commitUrl, {
-          headers: {
-            "Authorization": `Bearer ${await openToken(args.github_access_token, "github")}`,
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-          },
-        });
-
-        if (!detailResponse.ok) {
-          console.error(`Failed to fetch commit details for ${commit.sha}`);
-          continue;
-        }
-
-        const commitDetail = await detailResponse.json();
-
-        const files = commitDetail.files?.map((file: any) => {
-          let patch = file.patch;
-          if (patch && patch.length > MAX_PATCH_SIZE) {
-            patch = patch.substring(0, MAX_PATCH_SIZE) + "\n... [truncated, patch too large]";
-          }
-          return {
-            filename: file.filename,
-            status: file.status,
-            additions: file.additions || 0,
-            deletions: file.deletions || 0,
-            changes: file.changes || 0,
-            patch,
-          };
-        }) || [];
-
-        try {
-          await ctx.runMutation(api.commits.addCommit, {
-            sha: commit.sha,
-            message: commit.commit.message,
-            author_name: commit.commit.author?.name || commit.author?.login || "Unknown",
-            author_email: commit.commit.author?.email || "",
-            timestamp: new Date(commit.commit.author?.date || commit.commit.committer?.date).getTime(),
-            files_changed: commitDetail.files?.length || 0,
-            insertions: commitDetail.stats?.additions || 0,
-            deletions: commitDetail.stats?.deletions || 0,
-            repository: args.repository,
-            files,
-          });
-          synced++;
-        } catch (e) {
-          console.error(`Failed to add commit ${commit.sha}:`, e);
-        }
-
-        await sleep(100);
-      }
-
-      if (commits.length < perPage) {
-        break;
-      }
-
-      page++;
-    }
-
-    return { synced, total, pages_fetched: page };
-  },
-});
-
 export const getUserRepositories = internalAction({
   args: {
     github_access_token: v.string(),
@@ -1146,6 +1035,8 @@ export const getCommit = internalAction({
     return {
       sha: data.sha as string,
       message: (data.commit?.message ?? "") as string,
+      author_name: (data.commit?.author?.name ?? "") as string,
+      author_email: (data.commit?.author?.email ?? "") as string,
       author_login: data.author?.login as string | undefined,
       author_avatar_url: data.author?.avatar_url as string | undefined,
       html_url: data.html_url as string,

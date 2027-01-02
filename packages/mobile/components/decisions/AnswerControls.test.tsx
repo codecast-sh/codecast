@@ -24,6 +24,8 @@ mock.module('expo-haptics', () => ({ selectionAsync: async () => {} }));
 mock.module('@expo/vector-icons/FontAwesome', () => ({ default: host('FontAwesome') }));
 mock.module('@expo/vector-icons/Feather', () => ({ default: host('Feather') }));
 mock.module('@/constants/Theme', () => ({ Spacing: { sm: 8, md: 12, lg: 16 }, BorderRadius: { sm: 4, md: 8, lg: 12, pill: 99 } }));
+// The pictures of a design card have their own test.
+mock.module('@/components/decisions/DesignStage', () => ({ DesignStage: () => null }));
 mock.module('@/lib/links', () => ({ openLink: () => {} }));
 mock.module('@/lib/solColor', () => ({ mixColor: (a: string) => a }));
 // The draft as component state: the store's persistence is not what this tests.

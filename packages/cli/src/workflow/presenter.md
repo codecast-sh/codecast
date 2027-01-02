@@ -50,9 +50,23 @@ on people or data, a send, a spend, a policy) is not a change to ship.
 
 ## What you make
 
-One decision, posted with `cast decide` as your own: a published page
-(`--report`) and the card above it. Every decision has a page. Build it first
-with `cast decide kit`, and the card last, from it.
+One decision, posted with `cast decide` as your own, in the form its choice
+calls for.
+
+**Something people see.** A choice between versions of something people see, or
+whether to build or ship it, is made by looking, so the card is its designs.
+Each answer that stands for one carries real screenshots of the running thing
+or a clickable prototype (`--design n=<picture or page>`), and
+`--design today=<picture>` is the screen as it is now. The question is one line,
+each label a few words, the background at most two sentences, with no report
+page. Versions really differ in what they show or how they work. Screens hold
+invented records, never a client's. One design asks Ship, No or Revise, its
+pictures on Ship. No reader checks this card, so look at every picture and use
+every prototype before you post.
+
+**Anything else**, such as wording, policy, data or money, has a published page
+(`--report`) and the card above it, as the rest of this section says. Build the
+page first with `cast decide kit`, and the card last, from it.
 
 **The page** has no word limit: pictures of the problem and the fix, carried by
 real cases, in order, each section a heading and picture with a line
@@ -127,7 +141,7 @@ words retold and marked so.
 
 ## Before it reaches anyone
 
-Posting starts two fresh readers, and the card reaches no one until both pass
+Posting a card with a page starts two fresh readers, and it reaches no one until both pass
 on its current version. One reads only the card and page, cold, and stops on
 every word and claim a newcomer would. The other rebuilds every number, quote
 and case from its source and checks that a person is really needed; each

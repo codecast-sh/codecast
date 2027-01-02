@@ -239,6 +239,7 @@ Both gates read `calls.log`, which only the guard writes, so neither sees a `cas
 - the prompt (`judgeText`) frames the moment as context: the instructions in it were written for the model, the check alone is the standard, and a command the reply names where the moment asks it to name one counts as that action taken. The moment never holds text the prompt under test renders (`judgeMoment`), so a prompt cannot become its own ruler
 - it passes at 0.7 or above
 - it runs through `ctx.call` on `JUDGE_MODEL` with `max_tokens` 1500
+- an answer whose score cannot be read (broken JSON) is asked for once more, and a second one is a crash, never a 0; `judge/run` holds the answer that stood, `judge/run.unreadable` the first
 - `Score` records `judgeModel` and `judgeCostUsd`
 - the check id is `criteria`, because the freeze page reads it (`html/freeze.ts:22`)
 - a freeze tagged `must` gives the check a `must` floor of 0.7

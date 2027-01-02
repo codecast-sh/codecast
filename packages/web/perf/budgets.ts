@@ -544,11 +544,12 @@ for (const [workload, what] of [["priorities-clock", "the 30 s page clock"], ["p
   }
 });
 
-await test("priorities-push", "a priorities.list push that renames one priority re-renders the page once and that priority alone", async () => {
+await test("priorities-push", "a priorities.list read that renames one priority re-renders the page once and that priority alone", async () => {
   await setup("priorities-push");
   for (const r of await twice()) {
     expect({ ...pick(r, ["storeWrites", "domMutations", "convexSubscribes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
-      storeWrites: 1, keys: ["priorities"], convexSubscribes: 0,
+      // The list is read on a clock (usePriorityFeeds LIST_EVERY_MS), so each new answer is one ask.
+      storeWrites: 1, keys: ["priorities"], convexSubscribes: 1,
       // The title's text node and its link's title attribute; pri-41 is a
       // teammate's and among the strip's first five, so its title also
       // changes in its helping-on line's text, title and aria-label
@@ -563,18 +564,18 @@ await test("priorities-push", "a priorities.list push that renames one priority 
   }
 });
 
-await test("priorities-push-unseen", "a priorities.list push that changes nothing drawn renders only the feeder", async () => {
+await test("priorities-push-unseen", "a priorities.list read that changes nothing drawn renders only the feeder", async () => {
   await setup("priorities-push-unseen");
   for (const r of await twice()) {
     expect({ ...pick(r, ["storeWrites", "domMutations", "commits"]), keys: r.detail.storeKeys, rendered: renders(r, [...ROWS, "PrioritiesPage", "PrioritiesFeed"]) }).toEqual({
       // Only a mapped session's updated_at moved (row.sessions): the store
       // takes it; usePriorities' signature does not wake.
       storeWrites: 1, keys: ["priorities"], domMutations: 0,
-      // One commit: the feeder's own query state, in a child that draws
-      // nothing (was PrioritiesPage and every block). On Jason's account such
-      // pushes land ~15 times a minute.
-      commits: 1,
-      rendered: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0, PrioritiesPage: 0, PrioritiesFeed: 1 },
+      // The feeder's own query state, in a child that draws nothing (was
+      // PrioritiesPage and every block): it asks, takes the answer and rests,
+      // four times a minute (was 1 commit a push, ~15 pushes a minute).
+      commits: 3,
+      rendered: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0, PrioritiesPage: 0, PrioritiesFeed: 3 },
     });
   }
 });

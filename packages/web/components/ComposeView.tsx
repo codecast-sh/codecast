@@ -1,5 +1,6 @@
 import { EFFORT_SCOPE_ATTR, useEffortKeys } from "../hooks/useEffortKeys";
 import { useFireAndForgetOn, useFireAndForgetSend } from "../hooks/useFireAndForget";
+import { NewSessionSendMenu } from "./FireAndForget";
 import type { FireAndForgetImage } from "../lib/fireAndForget";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -385,6 +386,9 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
   useMountEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      // A menu or popover opened from here floats outside this root and closes
+      // itself on Escape; its trigger in here says it is open.
+      if (rootRef.current?.querySelector('[aria-haspopup][aria-expanded="true"]')) return;
       // Docked: Escape is ours only while focus is inside, and it minimizes to
       // the title bar and hands the keyboard back to the app. Closing a dock is
       // its X button (through the same draft guard).
@@ -592,7 +596,6 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
   // sheet keep their compact form, and a role pick hands the work over.
   const pageLayout = !docked && !hosted && !recipient;
   const [footSlot, setFootSlot] = useState<HTMLElement | null>(null);
-  const [belowSlot, setBelowSlot] = useState<HTMLElement | null>(null);
   // A picture open full size: the modal keeps only the composer and the strip under it (raised
   // over the backdrop, so the machine stays pickable) at the screen's bottom; the picture fills the rest.
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -666,7 +669,7 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
         )}
         {conversation && !recipient && (
           <ReviewComposerContext.Provider value={composerBridge}>
-            <NewSessionView conversation={conversation} slots={pageLayout ? { foot: footSlot, below: belowSlot } : undefined} />
+            <NewSessionView conversation={conversation} slots={pageLayout ? { foot: footSlot } : undefined} />
           </ReviewComposerContext.Provider>
         )}
         {conversation && recipient && (
@@ -685,6 +688,8 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
           autoFocusInput
           hero={pageLayout}
           composerFoot={pageLayout ? <NewSessionFoot slotRef={setFootSlot} dropRef={dropFilesRef} /> : undefined}
+          sendMenu={recipient || hosted || orchestrates ? undefined : <NewSessionSendMenu stubId={sessionId ?? conversation._id} />}
+          sendWords={shipOn && !recipient ? t("Ship it") : undefined}
           skills={skills}
           agentType={recipient ? undefined : liveAgentType}
           onDropFiles={dropFilesRef}
@@ -699,7 +704,7 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
           escapeCloses
         />
       )}
-      {conversation && pageLayout && <div ref={setBelowSlot} className={`shrink-0 pb-6 ${lightboxOpen ? "relative z-[10002]" : ""}`} />}
+      {conversation && pageLayout && <div className="shrink-0 pb-6" />}
       {confirmClose && (
         <DiscardDraftConfirm
           stubId={stubIdRef.current}

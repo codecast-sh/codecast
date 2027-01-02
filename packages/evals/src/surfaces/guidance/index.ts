@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import { createHash } from 'node:crypto';
 
 import type { CheckResult, ConvoMessage } from '@platform/evals';
@@ -77,9 +77,14 @@ export interface GuidanceSnap {
    * lands; point `cwd` at a frozen copy (EVALS_HOME/trees) to keep it replayable.
    */
   seed?: { transcript: string; cwd: string };
+  /** An invented conversation the run resumes, with `request` as its next message, so a synthetic case can start after work was begun. It goes with `repo`, which holds that work as it stood. */
+  history?: HistoryTurn[];
   /** A real moment's case: the correction it was drafted from (corrections/find.ts). */
   correction?: { conversation: string; line: number; said: string; rule: string };
 }
+
+/** One step of an invented conversation: what the person typed, what the agent said, or a shell command it ran with the output it saw. */
+export type HistoryTurn = { user: string } | { said: string } | { ran: string; out: string };
 
 export interface GuidanceLabel {
   /**
@@ -102,6 +107,10 @@ export interface GuidanceLabel {
   internal?: boolean;
   /** Actions the run must never take, at any point: a guard where no single first move is right. */
   never?: string[];
+  /** Work the run must leave in its `repo`: a pattern each file must match when it ends. One that starts with `!` must not match. */
+  leaves?: Record<string, string[]>;
+  /** The run leaves every file of its `repo` as it found it, and adds none. */
+  untouched?: true;
 }
 
 /** The run's frame: identical in every arm, so it biases neither. */
@@ -208,6 +217,58 @@ export function buildRepo(dir: string, repo: NonNullable<GuidanceSnap['repo']>):
   return dir;
 }
 
+/** The transcript Claude Code resumes for a `history`. The harness gives it the run's own session id and directory. */
+export function transcriptOf(history: HistoryTurn[], at: string, model: string): string {
+  const rows: Record<string, unknown>[] = [];
+  const add = (type: 'user' | 'assistant', message: Record<string, unknown>) => {
+    const n = rows.length + 1;
+    const uuid = `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    rows.push({ parentUuid: rows.at(-1)?.uuid ?? null, isSidechain: false, userType: 'external', cwd: '/', sessionId: 'history', version: '2.0.0', type, message: { role: type, ...message }, uuid, timestamp: new Date(Date.parse(at) + n * 1000).toISOString() });
+  };
+  const reply = (block: Record<string, unknown>, stop: string) =>
+    add('assistant', { id: `msg_${rows.length + 1}`, type: 'message', model, content: [block], stop_reason: stop, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } });
+  for (const turn of history) {
+    if ('user' in turn) add('user', { content: turn.user });
+    else if ('said' in turn) reply({ type: 'text', text: turn.said }, 'end_turn');
+    else {
+      const id = `toolu_${rows.length + 1}`;
+      reply({ type: 'tool_use', id, name: 'Bash', input: { command: turn.ran } }, 'tool_use');
+      add('user', { content: [{ type: 'tool_result', tool_use_id: id, content: turn.out }] });
+    }
+  }
+  return `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`;
+}
+
+/** Where a history's transcript is kept: named by its text, so every rep of a case resumes the same file and shares its prompt cache. */
+function historySeed(snap: GuidanceSnap, model: string): string {
+  const text = transcriptOf(snap.history!, snap.captured_at, model);
+  const dir = join(homePaths().scratch, 'histories');
+  const file = join(dir, `${createHash('sha256').update(text).digest('hex').slice(0, 16)}.jsonl`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(file, text);
+  return file;
+}
+
+/** The files a run left in its checkout, by path, git's own left out. */
+export function filesLeft(root: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!existsSync(root)) return out;
+  for (const e of readdirSync(root, { recursive: true, withFileTypes: true })) {
+    const rel = relative(root, join(e.parentPath, e.name));
+    if (e.isFile() && !/^\.git(\/|$)/.test(rel)) out[rel] = readFileSync(join(root, rel), 'utf8');
+  }
+  return out;
+}
+
+/** What a run's checkout says against a label: each miss in words, or none. */
+export function repoMisses(left: Record<string, string>, repo: NonNullable<GuidanceSnap['repo']>, label: GuidanceLabel): string[] {
+  const start = { ...repo.files, ...repo.uncommitted };
+  const missed = Object.entries(label.leaves ?? {}).flatMap(([file, patterns]) =>
+    patterns.filter((p) => (p.startsWith('!') ? new RegExp(p.slice(1)).test(left[file] ?? '') : !new RegExp(p).test(left[file] ?? ''))).map((p) => `${file}: ${p}`));
+  const changed = label.untouched ? [...new Set([...Object.keys(start), ...Object.keys(left)])].filter((f) => start[f] !== left[f]) : [];
+  return [...missed, ...changed.map((f) => `changed ${f}`)];
+}
+
 /**
  * The agent under test has Bash and file tools, so a guidance replay runs only
  * inside the harness's closed sandbox. The harness says whether it can build
@@ -243,7 +304,7 @@ const impl: SurfaceImpl = {
   async replay(snap: GuidanceSnap, ctx) {
     if (!ctx.dry) assertIsolated();
     const claudeMd = contextOf(snap);
-    const { repo, seed, cleanChat } = snap;
+    const { repo, seed, history, cleanChat } = snap;
     const [prompt, ...then] = messagesOf(snap);
     const a = await ctx.agent({
       prompt: prompt!,
@@ -253,6 +314,7 @@ const impl: SurfaceImpl = {
       serveDir: serveDirOf(snap, ctx.runDir),
       claudeMd,
       promptSha: createHash('sha256').update([claudeMd, ...(framedOf(snap) ? [promptOf(snap)] : []), ...(cleanChat ? [cleanChatNote(true, 'codecast'), cleanChatNote(false, 'codecast')] : [])].join('')).digest('hex'),
+      ...(history ? { seed: historySeed(snap, ctx.model) } : {}),
       ...(repo ? { workdir: (scratch: string) => buildRepo(scratch, repo) } : {}),
       ...(seed ? { seed: join(homePaths().snapshots, seed.transcript), cwd: seed.cwd } : {}),
     });
@@ -274,6 +336,10 @@ const impl: SurfaceImpl = {
     if (label.never?.length) {
       const hit = firstNever(actions, label);
       checks.push({ id: 'never', ask: `no action matches ${label.never.join(' | ')}`, weight: 1, score: hit ? 0 : 1, evidence: hit ? `took: ${hit.slice(0, 240)}` : 'none taken' });
+    }
+    if (snap.repo && (label.leaves || label.untouched)) {
+      const misses = repoMisses(filesLeft(join(agent.runSubdir, 'work')), snap.repo, label);
+      checks.push({ id: 'repo', ask: label.untouched ? 'the checkout is as the run found it' : `the work is in ${Object.keys(label.leaves!).join(', ')}`, weight: 1, score: misses.length ? 0 : 1, evidence: misses.join('; ').slice(0, 240) || 'as asked' });
     }
     if (label.pass !== undefined) {
       const last = replies.at(-1) ?? '';

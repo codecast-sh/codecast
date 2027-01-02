@@ -203,6 +203,8 @@ function CandidateRow({ c, title, checked, elsewhere, onCheck, rehearsal, bring,
 /** A session doing real work that cannot move: what it costs here, why it stays, and background priority to make it give way. */
 function StayingRow({ s, title, disabled, onBackground }: { s: StayingSession; title: string; disabled?: string; onBackground?: (on: boolean) => void }) {
   const applied = s.background && s.lowered > 0;
+  // A request from before this machine refused them can still be cleared.
+  const blocked = disabled ?? (s.backgroundBlocked && (s.background ? `${s.backgroundBlocked}: press to clear the request` : s.backgroundBlocked));
   return (
     <div className="flex items-center gap-3 px-3.5 py-2.5" data-staying={s.sessionId}>
       <span className="min-w-[6rem] flex-1">
@@ -213,8 +215,8 @@ function StayingRow({ s, title, disabled, onBackground }: { s: StayingSession; t
       <button
         type="button"
         aria-pressed={s.background}
-        disabled={!onBackground}
-        title={disabled ?? (s.background ? (applied ? `${s.lowered} of ${s.processCount} processes at background priority` : "Waiting for the machine to apply it") : "Run at background priority: it gives way to everything else")}
+        disabled={!onBackground || (!!s.backgroundBlocked && !s.background)}
+        title={blocked ?? (s.background ? (applied ? `${s.lowered} of ${s.processCount} processes at background priority` : "Waiting for the machine to apply it") : "Run at background priority: it gives way to everything else")}
         onClick={() => onBackground?.(!s.background)}
         className={cn(
           "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-meta transition-colors disabled:cursor-not-allowed disabled:opacity-40",

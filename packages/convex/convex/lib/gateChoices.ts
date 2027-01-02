@@ -126,8 +126,13 @@ export function gateResponseOf(key: string | undefined, note: string | undefined
 /** What an answer hands a run, and every edge the runner may match it to: its graph's, and those the card's options took. */
 export function gateAnswerOf(answer: { answer_index?: number; answer_text?: string }, label: string | undefined, mirror: ReadonlyArray<GateChoice>, edges: ReadonlyArray<GateChoice>): { response: string; edges: GateChoice[] } {
   const picked = answer.answer_index !== undefined;
-  const response = gateResponseOf(picked ? mirror[answer.answer_index!]?.key : undefined, answer.answer_text, label, picked);
-  return { response, edges: [...edges, ...mirror].filter((c) => c.key) };
+  const key = picked ? mirror[answer.answer_index!]?.key : undefined;
+  const all = [...edges, ...mirror].filter((c) => c.key);
+  const said = gateResponseOf(key, answer.answer_text, label, picked);
+  // A label that names no edge never routes by the letter it opens with. "[S] go" on a picked option names its edge.
+  const named = picked && /^\[.\]/.test(said) && mirror[answer.answer_index!]?.label === said;
+  const response = !key && !named && !answer.answer_text?.trim() && matchGateChoice(said, all) ? `${OWN_WORDS_LEAD}${said}` : said;
+  return { response, edges: all };
 }
 
 /**
@@ -162,7 +167,7 @@ export async function gateKeptOn(ctx: { db: any }, run: Doc<"workflow_runs">, no
   const choices = gateMirror(card.options, run.gate_choices);
   if (outside(card, choices)) return null;
   const i = card.answer_index ?? -1;
-  return { gate_decision_id: card._id, gate_choices: choices, gate_response: gateResponseOf(choices[i]?.key, card.answer_text, card.options[i]?.label, card.answer_index !== undefined) };
+  return { gate_decision_id: card._id, gate_choices: choices, gate_response: gateAnswerOf(card, card.options[i]?.label, choices, run.gate_choices).response };
 }
 
 // "[A] Approve" → "Approve": the decision numbers its options itself; the

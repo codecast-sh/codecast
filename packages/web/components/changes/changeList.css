@@ -1,6 +1,7 @@
 /* /changes (docs/architecture/changes.md CH13). The tones are the lifecycle's; every size, color and radius is the
    theme's. The list is a container, so a narrow pane lays out as a phone does. */
 .chl-col { width: 100%; max-width: 1040px; margin: 0 auto; padding: 12px 20px 48px; }
+.chl-col--wide { max-width: 1320px; }
 .chl { container-type: inline-size; display: flex; flex-direction: column; gap: 18px; color: var(--sol-text); }
 .chl-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 32px; margin-bottom: 14px; }
 .chl-head h1 { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-size: var(--fs-read); font-weight: 650; color: var(--sol-text); }
@@ -53,10 +54,14 @@
 .chl-row { position: relative; display: grid; grid-template-columns: 14px minmax(0, 1fr) minmax(0, var(--chl-state)) var(--chl-face) 56px; grid-template-areas: "glyph title state face when" ". meta state face when"; column-gap: 10px; row-gap: 2px; align-items: center; padding: 8px 10px; border-radius: 6px; }
 /* A line of its own between two rows: an inset shadow followed the row's round corners. */
 .chl-row + .chl-row::before { content: ""; position: absolute; top: 0; left: 10px; right: 10px; height: 1px; background: color-mix(in srgb, var(--sol-border) 32%, transparent); }
-.chl-rows > .chl-row { transition: background-color 120ms ease; }
 .chl-rows > .chl-row:has(> a.chl-title):hover { background: color-mix(in srgb, var(--sol-text-dim) 7%, transparent); }
 .chl-row:has(.chl-title:focus-visible) { outline: 2px solid var(--sol-blue); outline-offset: -2px; background: color-mix(in srgb, var(--sol-text-dim) 7%, transparent); }
 .chl-glyph { grid-area: glyph; width: 14px; height: 14px; color: var(--sol-text-dim); }
+/* Its turn to land, where the glyph is. */
+.chl-turn { grid-area: glyph; justify-self: center; font-size: var(--fs-meta); font-weight: 600; color: var(--sol-text-muted); font-variant-numeric: tabular-nums; }
+/* What does not go to the picked target steps back; it still reads and opens. */
+.chl-rows > .chl-row { transition: background-color 120ms ease, opacity 160ms ease; }
+.chl-row[data-away]:not(:hover, :focus-within) { opacity: 0.42; }
 .chl-title { grid-area: title; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-ui); font-weight: 500; color: var(--sol-text); text-decoration: none; outline: none; }
 a.chl-title::after { content: ""; position: absolute; inset: 0; }
 .chl-row[data-tone="dim"] .chl-title { color: var(--sol-text-muted); }
@@ -73,8 +78,9 @@ a.chl-title::after { content: ""; position: absolute; inset: 0; }
 .chl-writer:hover { color: var(--sol-text); text-decoration: underline; text-underline-offset: 2px; }
 .chl-writer > svg { display: inline-block; width: 11px; height: 11px; margin-right: 4px; vertical-align: -1px; }
 .chl-writer[data-state="working"] > svg { color: var(--sol-yellow); }
-.chl-state { grid-area: state; display: flex; min-width: 0; max-width: 100%; font-size: var(--fs-ui); }
+.chl-state { grid-area: state; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; max-width: 100%; font-size: var(--fs-ui); }
 .chl-now { position: relative; z-index: 1; display: inline-flex; align-items: center; min-width: 0; max-width: 100%; text-decoration: none; }
+.chl-eta { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-meta); color: var(--sol-text-dim); font-variant-numeric: tabular-nums; }
 .chl-face { grid-area: face; display: inline-flex; }
 .chl-when { grid-area: when; justify-self: end; font-size: var(--fs-meta); color: var(--sol-text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .chl-cold .chl-row { min-height: 54px; }
@@ -87,6 +93,8 @@ a.chl-title::after { content: ""; position: absolute; inset: 0; }
 /* Narrow: the title takes two lines, the state goes under it and the facts under that. */
 @container (max-width: 560px) {
   .chl-row { grid-template-columns: 14px minmax(0, 1fr) var(--chl-face) auto; grid-template-areas: "glyph title title title" ". state face when" ". meta meta meta"; align-items: center; row-gap: 4px; }
+  .chl-state { flex-direction: row; align-items: center; gap: 8px; }
+  .chl-now { flex: none; }
   .chl-title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 }
 @media (pointer: coarse) { .chl-mine, .chl-clear, .chl-more, .chl-fold, .chl-note button { min-height: 44px; } .chl-clear, .chl-note button { min-width: 44px; } }

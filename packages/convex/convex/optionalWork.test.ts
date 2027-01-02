@@ -49,7 +49,7 @@ const world = async () => {
     skips: () => t.run((ctx: any) => skipsOptionalWork(ctx)),
     lag: () => t.run((ctx: any) => jobLagMs(ctx)),
     asked: (name: string) => t.run(async (ctx: any) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((j: any) => j.name.includes(name)).length),
-    commit: () => as.mutation(api.commits.addCommit, { conversation_id: ids.conv, sha: `sha${n++}`, message: "m", author_name: "n", author_email: "e", timestamp: T0, files_changed: 1, insertions: 1, deletions: 0 }),
+    commit: () => as.mutation(api.commits.addCommit, { conversation_id: ids.conv, sha: (n++).toString(16).padStart(40, "0"), message: "m", author_name: "n", author_email: "e", timestamp: T0, files_changed: 1, insertions: 1, deletions: 0 }),
     handOff: async () => {
       const parent = await t.run((ctx: any) => ctx.db.insert("conversations", { user_id: ids.me, agent_type: "claude_code", session_id: `plan-${n}`, started_at: T0, updated_at: T0, message_count: 2, is_private: true, status: "active" }));
       await t.mutation(api.conversations.createConversation, { user_id: ids.me, agent_type: "claude_code", session_id: `impl-${n++}`, parent_conversation_id: parent, parent_message_uuid: "plan-handoff", api_token: "me_clisecret" });

@@ -12,6 +12,8 @@ import { useChangeReach } from "../../hooks/useRepoChanges";
 import { nowTicks, vehicleName } from "../../lib/changes/lifecycle";
 import { changeHref, changeTitle, readableWriters, rowTime, type ChangeTaskRef } from "../../lib/changes/listGroups";
 import { changeRowOf } from "../../lib/changes/rows";
+import { landTurn } from "../../lib/changes/stand";
+import { aboutTime, spanWords } from "../../lib/deploys/forecast";
 import { TYPE_ICON } from "../../lib/entityCardAccent";
 import { VEHICLE_GLYPH } from "../../lib/changes/vehicleGlyph";
 import { formatRelativeTimeFor } from "../../lib/conversationFormat";
@@ -24,14 +26,14 @@ import "./changeList.css";
 
 const Session = TYPE_ICON.session;
 
-function Journey({ change }: { change: RepoChange }) {
-  if (change.record) return <ChangeHoverContent change={change.record} />;
+export function Journey({ change }: { change: RepoChange }) {
+  if (change.record) return <ChangeHoverContent change={change.record} stood={change.lifecycle} stand={change.stand} />;
   const row = changeRowOf(change);
-  return <ChangeJourney lifecycle={change.lifecycle} links={row.links} writers={row.writers} />;
+  return <ChangeJourney lifecycle={change.lifecycle} links={row.links} writers={row.writers} stand={change.stand} />;
 }
 
 /** The sessions it came from: the one at it last, which opens, and how many more. Uncommitted work nobody here may read only counts them. */
-function Writers({ change, title }: { change: RepoChange; title: string }) {
+export function Writers({ change, title }: { change: RepoChange; title: string }) {
   const t = useT();
   const first = readableWriters(change)[0];
   const rest = change.writers.length - (first ? 1 : 0);
@@ -65,7 +67,7 @@ function Where({ change, title, repository }: { change: RepoChange; title: strin
   );
 }
 
-export const ChangeListRow = memo(function ChangeListRow({ change, task, face, repository, reading = false, now }: {
+export const ChangeListRow = memo(function ChangeListRow({ change, task, face, repository, reading = false, away = false, now }: {
   change: RepoChange;
   task: ChangeTaskRef | null;
   /** Whose it is; null where every row is the reader's, or nobody is known. */
@@ -74,6 +76,8 @@ export const ChangeListRow = memo(function ChangeListRow({ change, task, face, r
   repository: boolean;
   /** Where it stands is still being read. */
   reading?: boolean;
+  /** It does not go to the target picked on the page. */
+  away?: boolean;
   now: number;
 }) {
   // The page's one read says where a recorded change stands. A landing no record holds, past the ones the page asks about, is asked for while it is drawn.
@@ -86,12 +90,14 @@ export const ChangeListRow = memo(function ChangeListRow({ change, task, face, r
   const href = changeHref(change);
   // One time to a row, in its own column: since when a moving one is where it is, else when it last moved.
   const at = !reading && nowTicks(lifecycle.now) ? lifecycle.now.since! : rowTime(change);
-  const state = reading ? t("Still being read") : [t(lifecycle.now.word), lifecycle.now.detail].filter(Boolean).join(", ");
+  const state = reading ? t("Still being read") : [t(lifecycle.now.word), lifecycle.now.detail, away && t("not for this target")].filter(Boolean).join(", ");
   const said = <span className="sr-only">, {state}</span>;
-  const chip = <ChangeChip lifecycle={lifecycle} bare timed={false} hover={false} />;
+  const turn = reading ? null : landTurn(change);
+  const live = reading ? null : change.stand?.live;
+  const chip = <ChangeChip lifecycle={turn ? { ...lifecycle, now: { ...lifecycle.now, detail: null } } : lifecycle} bare timed={false} hover={false} />;
   return (
-    <li className="chl-row" data-tone={reading ? undefined : lifecycle.now.tone} data-change-row={record?.short_id ?? change.key}>
-      <Glyph className="chl-glyph" aria-hidden />
+    <li className="chl-row" data-tone={reading ? undefined : lifecycle.now.tone} data-away={away ? "" : undefined} data-change-row={record?.short_id ?? change.key}>
+      {turn ? <span className="chl-turn" aria-hidden data-change-turn={turn}>{turn}</span> : <Glyph className="chl-glyph" aria-hidden />}
       {href ? <Link href={href} className="chl-title" title={title} data-change-link>{title}{said}</Link> : <span className="chl-title" title={title}>{title}{said}</span>}
       <span className="chl-meta">
         {record ? <span className="chl-num">{record.short_id}</span> : null}
@@ -105,6 +111,7 @@ export const ChangeListRow = memo(function ChangeListRow({ change, task, face, r
             {href ? <Link href={href} className="chl-now" tabIndex={-1} aria-hidden data-change-state-link>{chip}</Link> : <span className="chl-now" aria-hidden>{chip}</span>}
           </HoverCard>
         )}
+        {live ? <span className="chl-eta" title={t("live in {time}", { time: spanWords(live) })} data-change-eta>{t("live in about {time}", { time: aboutTime(live.mid) })}</span> : null}
       </span>
       {face ? <span className="chl-face" title={face.name}><OwnerAvatar name={face.name} image={face.image} size="w-[18px] h-[18px]" /></span> : null}
       {at ? <time className="chl-when" dateTime={new Date(at).toISOString()} title={new Date(at).toLocaleString(locale)}>{formatRelativeTimeFor(at, now, locale)}</time> : null}

@@ -729,20 +729,39 @@ describe("the target's workspace", () => {
 describe("what a deploy names as the reason main is red", () => {
   test("an open culprit is named only while the branch's head is red by its own run", async () => {
     const w = await world();
+    const now = Date.now();
     const open = async () => (await w.t.withIdentity({ subject: `${w.ana}|session` }).query(api.mainRed.open, { repository: REPO })).open.map((p) => p.culprit_sha);
-    await w.commit(1, "ana");
+    await w.commit(1, "ana", undefined, { mainAt: now + 1 });
     await w.green(1);
-    await w.commit(2, "ana", w.anaConv);
+    await w.commit(2, "ana", w.anaConv, { mainAt: now + 2 });
     await w.red(2, [failure("parser > reads")]);
     expect(await open()).toEqual([sha(2)]);
     // A newer head whose CI has not judged it yet: main is not known to be red.
-    await w.commit(3, "bo");
+    await w.commit(3, "bo", undefined, { mainAt: now + 3 });
     expect(await open()).toEqual([]);
     await w.red(3, [failure("parser > reads")]);
     expect(await open()).toEqual([sha(2)]);
     // A green head that skipped the failed job leaves the culprit open but names nothing.
-    await w.commit(4, "bo");
+    await w.commit(4, "bo", undefined, { mainAt: now + 4 });
     await w.green(4, [{ name: "docs", ok: true }]);
     expect(await open()).toEqual([]);
+  });
+
+  test("the head is the team's own newest commit of the last two weeks", async () => {
+    const DAY = 86_400_000;
+    for (const [age, named] of [[13 * DAY, [sha(2)]], [15 * DAY, []]] as const) {
+      const w = await world();
+      await w.commit(1, "ana", undefined, { mainAt: Date.now() - age - 1 });
+      await w.green(1);
+      await w.commit(2, "ana", w.anaConv, { mainAt: Date.now() - age });
+      await w.red(2, [failure("parser > reads")]);
+      // Another team's newer row under the same name is nobody's head here.
+      await w.t.run(async (ctx) => {
+        const team_id = await ctx.db.insert("teams", { name: "Other", created_at: 1 } as any);
+        await ctx.db.insert("commits", { sha: sha(9), message: "planted", author_name: "eve", author_email: "eve@x", timestamp: 1, files_changed: 0, insertions: 0, deletions: 0, repository: REPO, team_id, branch: "main", main_at: Date.now() } as any);
+      });
+      const { open } = await w.t.withIdentity({ subject: `${w.ana}|session` }).query(api.mainRed.open, { repository: REPO });
+      expect(open.map((p) => p.culprit_sha)).toEqual([...named]);
+    }
   });
 });

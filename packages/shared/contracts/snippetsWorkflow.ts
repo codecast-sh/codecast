@@ -206,7 +206,13 @@ export const DECIDE_SNIPPET = `
 
 **Never a card:** a review you disagree with, a spent cap, round limit or budget, proof that could not run, a failed tool or check, your own mechanics, what reading answers, a status update, or deleting rebuildable data. Settle disagreements and proof yourself; broken machinery goes to its owner as a task. Never re-ask what \`cast decide ls\`, a ruling or the project instructions answered; act on it. When the answer deploys, spends, changes access or messages outside the team, pass \`--category production|billing|data|access|external|product|limit\`, making the card a person's alone; any other is \`review\` outside a run, open to a granted role.
 
-**Every card carries a published page**, built first: \`cast decide brief\` says how and \`cast decide kit\` gives its pieces.
+**A choice about something people see is made by looking**: which version of a screen or feature, or whether to build or ship one. The card is its designs: real screenshots or a clickable prototype on each option, a one-line question, short labels, at most two sentences of background, no report. Versions really differ; screens show invented records, never a client's.
+
+\`\`\`bash
+cast decide "Ship the new inbox?" -o Ship -o No -o Revise --design 1=new.png --design "1=phone.png :: Phone" --design 1=try.html --design today=now.png
+\`\`\`
+
+**Every other card carries a published page** (wording, policy, data, money), built first: \`cast decide brief\` says how and \`cast decide kit\` gives its pieces.
 
 \`\`\`bash
 cast decide "Ship <what the change does for people>?" \\
@@ -220,7 +226,7 @@ cast decide "Ship <what the change does for people>?" \\
 EOF
 \`\`\`
 
-A page on behaviour or wording shows before and after (the after from running the change) and every conversation it turns on in full. A batch is one card whose page shows every item whole, answerable all, none or some by name. Independent readers check each card before anyone sees it: fix what they find with \`cast decide edit\`, and when they find no person is needed, cancel it and decide yourself. A \`presenter\` subagent can do all of this.
+A page on behaviour or wording shows before and after (the after from running the change) and every conversation it turns on in full. A batch is one card whose page shows every item whole, answerable all, none or some by name. Independent readers check each card with a page before anyone sees it: fix what they find with \`cast decide edit\`, and when they find no person is needed, cancel it and decide yourself. A \`presenter\` subagent can do all of this.
 
 **The card is written for someone who was not here.** They know the product, not this session, and read it once on a phone. Ids, scores, coined and flow names mean nothing to them. The question is one short sentence: a built change asks "Ship" and what it does for people, answered Ship, No or Revise, each with a clause; any other decision asks its real choice as plainly, each option saying what happens to people, \`::\` and what sizes it. The context is labelled parts as above, each sentence a fact; detail goes on the page. Claim only what the session established; mark estimates.
 
@@ -238,7 +244,9 @@ cast decide ls                                          # this session's decisio
 cast stack remove ds-N sd-N | reorder ds-N sd-a,sd-b | policy ds-N --due tomorrow   # tend a stack; overdue sorts first
 \`\`\`
 
-A withdraw arrives after the human has read the ask, so get it right before posting. To see how a card renders, mount the component on a fixture row or open an answered one. The context renders as markdown, \`cast-canvas\` blocks included, and most decisions read faster as a picture; keep prose for the reasoning a picture cannot carry. An option chosen by looking carries its picture as a \`cast-canvas\` in its \`--option-body n=file.md\`, or they all sit side by side in a canvas after the context's opening; a card that points back to a picture in the session leaves them choosing blind. A bare question is useless: the queue shows nothing else unless they open the session.
+A withdraw arrives after the human has read the ask, so get it right before posting. To see how a card renders, mount the component on a fixture row or open an answered one. The context renders as markdown, \`cast-canvas\` blocks included, and most decisions read faster as a picture; keep prose for the reasoning a picture cannot carry. A card that points back to a picture in the session leaves them choosing blind: an option chosen by looking carries it with \`--design\`. A bare question is useless: the queue shows nothing else unless they open the session.
+
+\`--design n=<picture or page>\` puts a design on option n and repeats, so a choice of versions is \`-o "Photo first" -o "Form first" --design 1=photo.png --design 2=form.png\`: a picture is a file or an address, a prototype an html file or a published page, and \`:: a few words\` after it names one screen of several (Phone, Empty). The card draws them large with each answer under its design; a tap opens one full size, where the versions flip in the same spot and a prototype runs. An option with only a prototype shows the page itself. \`today=<picture>\` flips the screen as it is now against the new one. Pictures open signed in, for the people who may read the card, never for whoever holds a link; a page already published keeps the access it has. In an edit, an option given pictures loses its old ones, and \`today=none\` takes that one off. \`--spec\` takes the same as \`shots\` on an option and \`today_shots\`.
 
 \`cast decide edit\` and \`cast decide cancel\` act on this session's open decision and keep its spot in the queue. An answered decision cannot be edited; act on the answer. Before ending a long turn and whenever you post, cancel open asks the work has moved past: an answer to a question that stopped mattering costs attention and earns nothing. Answers often land an hour later and disagree, and everything built on an advisory default is then work to unwind; if reversing would cost more than waiting, block. A card another session of your person asked that the work has outgrown (what it asks about already happened, or its session is gone) is withdrawn with \`cast decide cancel sd-N --note "<why>"\`, and that session is told; only its own session edits it.
 

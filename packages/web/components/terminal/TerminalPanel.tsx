@@ -12,12 +12,13 @@
 import { useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { useConvex } from "convex/react";
 import { Plus, X, Trash2, ChevronDown, ChevronUp, RotateCw, TerminalSquare, Eye, Users } from "lucide-react";
+import { tActive } from "@codecast/shared/i18n";
 import { useInboxStore } from "../../store/inboxStore";
 import { DEFAULT_TERMINAL_HEIGHT } from "../../lib/terminal/panelPrefs";
 import {
   getTerminalEndpoint,
   lastDiscoveryFailure,
-  probeEndpoint,
+  readTerminalSessions,
   killTerminalSession,
   type DiscoveryFailure,
   type TerminalEndpoint,
@@ -117,13 +118,19 @@ export function TerminalPanel() {
         setEp({ phase: "unavailable", reason: unreachableReason(lastDiscoveryFailure()) });
         return;
       }
+      // Still connecting until the session list is in: it can take seconds.
+      const existing = restoredOnce.current ? null : await readTerminalSessions(endpoint);
+      if (!restoredOnce.current && existing === null) {
+        setEp({
+          phase: "unavailable",
+          reason: endpoint.tmux
+            ? tActive("Terminal sessions are temporarily unavailable. Retry in a moment.")
+            : tActive("tmux is not installed on this machine"),
+        });
+        return;
+      }
       setEp({ phase: "ready", endpoint });
-      if (!restoredOnce.current) {
-        const existing = await probeEndpoint(endpoint);
-        if (existing === null) {
-          setEp({ phase: "unavailable", reason: "Terminal sessions are temporarily unavailable. Retry in a moment." });
-          return;
-        }
+      if (existing) {
         restoredOnce.current = true;
         const openNames = new Set(listTabs().map((t) => t.sessionName));
         for (const sess of existing) {

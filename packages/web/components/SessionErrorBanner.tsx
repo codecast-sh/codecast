@@ -16,7 +16,7 @@ import { useState } from "react";
 import { AlertTriangle, X } from "lucide-react";
 import { useDevices } from "./DeviceBadge";
 import { deviceSeesPath } from "../lib/machinePicker";
-import { classifyApiErrorBanner, SAFETY_BLOCK_HINT } from "@codecast/shared/contracts";
+import { classifyApiErrorBanner, isOffReservation, isRecordsReservation, machineHoldRow, SAFETY_BLOCK_HINT } from "@codecast/shared/contracts";
 import { useInboxStore } from "../store/inboxStore";
 import { AddCloudHost } from "./settings/AddCloudHost";
 
@@ -83,14 +83,19 @@ export function SessionErrorBanner({
   if (!error || dismissedError === error) return null;
   const safety = classifyApiErrorBanner(error) === "safety";
 
-  // Only offer the move when another online machine actually has this checkout —
-  // otherwise it's advice that leads to the same error on a second box.
+  // Only offer the move when the server would take it: no session leaves a
+  // machine switched off on purpose or lands on a held one (convex
+  // lib/machineChange.ts), and the other machine must have this checkout.
+  const owner = devices.find((d) => d.device_id === ownerDeviceId);
   const canMoveElsewhere =
     !!projectPath &&
+    !(owner && isOffReservation(machineHoldRow(owner, devices))) &&
     devices.some(
       (d) =>
         d.online &&
         d.device_id !== ownerDeviceId &&
+        !isOffReservation(machineHoldRow(d, devices)) &&
+        !isRecordsReservation(machineHoldRow(d, devices)) &&
         deviceSeesPath(d, projectPath),
     );
 

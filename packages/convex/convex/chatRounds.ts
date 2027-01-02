@@ -101,6 +101,9 @@ export async function onRoomLine(
     root: Doc<"chat_messages"> | null;
     rows: Doc<"chat_channel_agents">[];
     byPerson: boolean;
+    /** Member keys the line names by an earlier session of theirs: a role's
+     *  old seat (chat.ts seatForAgentLine). Read for a new thread only. */
+    namedSeats?: string[];
   },
 ): Promise<RoundResult> {
   if (opts.rows.length === 0) return null;
@@ -123,7 +126,7 @@ export async function onRoomLine(
     const opener = opts.message.origin_session_id
       ? seeds.find((s) => s.key === opts.message.origin_session_id)?.key
       : undefined;
-    round = startRound(seeds, { named: namedKeys(opts.message, seeds), exclude: opener ? [opener] : [], byPerson: false, now });
+    round = startRound(seeds, { named: [...namedKeys(opts.message, seeds), ...(opts.namedSeats ?? [])], exclude: opener ? [opener] : [], byPerson: false, now });
     opened = true;
   } else if (open && opts.message.origin_session_id) {
     // An agent's reply in a thread with a round: its turn, if it is a member.

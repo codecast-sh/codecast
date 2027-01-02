@@ -44,7 +44,7 @@ test("a person's kill names them, and one made from a session names that session
 test("a kill from the web and a close are recorded as the person's", async () => {
   const a = await station();
   await a.asUser.mutation(api.conversations.killSession, { conversation_id: a.hand, mark_completed: true });
-  expect((await a.read()).stopped).toMatchObject({ cause: "killSession", by: "Ada" });
+  expect((await a.read()).stopped).toMatchObject({ cause: "web:killSession", by: "Ada" });
 
   const b = await station();
   const at = Date.now();
@@ -172,15 +172,14 @@ test("a restored session's old proof is spent", async () => {
   expect((await w.read()).stopped.gone_at).toBeNull();
 });
 
-test("a stop that joins an older queued kill is proven after the retry", async () => {
+test("a stop is proven by its own kill, never by an older one still queued", async () => {
   const w = await station();
   const user = (await w.row(w.hand)).user_id;
-  await w.t.run((ctx: any) => ctx.db.insert("daemon_commands", { user_id: user, command: "kill_session", args: JSON.stringify({ conversation_id: w.hand }), created_at: Date.now() - 5000 }));
+  const older = await w.t.run((ctx: any) => ctx.db.insert("daemon_commands", { user_id: user, command: "kill_session", args: JSON.stringify({ conversation_id: w.hand }), created_at: Date.now() - 5000 }));
   await w.kill({ run_id: "run-1" });
-  expect((await w.kills()).length).toBe(1);
-  await w.report();
+  expect((await w.kills()).length).toBe(2);
+  await w.report({ command_id: older });
   expect((await w.read()).stopped.gone_at).toBeNull();
-  await w.kill({ run_id: "run-1" });
   await w.report();
   expect((await w.read()).stopped.gone_at).toBeNumber();
 });

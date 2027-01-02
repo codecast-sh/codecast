@@ -9,7 +9,7 @@ import { registerDecisionsCommand } from "./decisionsCommand.js";
 import { registerSyncVerbs } from "./cloud/syncCli.js";
 import { headForward, isSeatedAnchor } from "./anchorAlias.js";
 import { planProgressLabel } from "./planProgress.js";
-import { registerSessionSendCommand, printSendResult } from "./sessionSendCommand.js";
+import { chatRedirectNotes, registerSessionSendCommand, printSendResult } from "./sessionSendCommand.js";
 import { fleetCountText, type FleetCounts } from "./fleetCounts.js";
 import { Command, Help, InvalidArgumentError, Option } from "commander";
 import { randomUUID } from "node:crypto";
@@ -24,7 +24,7 @@ import { describeHangMarker, latestHang, noRestartReason, type HangMarker } from
 import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, groupTasksByAssignee, listAssigneeFilter, readyCountLine, startedLines, taskHintBody, unboundStartLine, unclaimedLine, underTarget } from "./taskClaim.js";
 import { ASSIGNEE_MEANS } from "@codecast/shared/contracts/orgAssignee";
 import { usedOf } from "@codecast/shared/contracts/orgCapacity";
-import { chatSendOrigin, commentSession, sessionIdFromEnv, workOriginStamp } from "./sessionIdentity.js";
+import { chatSendOrigin, commentSession, RUN_DECISION_ENV, runByPerson, sessionIdFromEnv, workOriginStamp } from "./sessionIdentity.js";
 import { AUTONOMY_LABEL, autonomyOn, autonomySentence, lineStartsOn, switchFromStageWord } from "@codecast/shared/contracts/roleAutonomy";
 import open from "open";
 import * as fs from "fs";
@@ -126,7 +126,7 @@ import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchP
 import { poolMask, poolPick, poolShown } from "./poolDisplay.js";
 import { fullConversationId } from "./fullConversationId.js";
 import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
-import { keptStoppedText, recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
+import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, triggerStoppedByClose, type TriggerPrecheckMode } from "@codecast/shared/contracts";
 import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, queuedWords } from "@codecast/shared/contracts";
 /** Parallel agents for plan orchestrate and autopilot when no --max is given and no subagent cap is configured (0 = no limit is not a wave size). */
@@ -149,7 +149,7 @@ import { ensureTmux, tryInstallTmux, tmuxRun, hasTmux, listCodecastPanes, pickPa
 import { routeTmuxArgs, socketOfTmuxEnv } from "./tmuxRoute.js";
 import { editHarnessJson, removeHarnessFile, withHarnessCause, writeHarnessFile } from "./harness.js";
 import { isManagedInstall } from "./managedInstall.js";
-import { checkForUpdates, performUpdate, UPDATE_IN_PROGRESS, SOURCE_UPDATE_NOTE, howToUpdate, showUpdateNotice, getVersion, getMemoryVersion, getTaskVersion, getWorkVersion, getWorkflowVersion, getMessagingVersion, getVisualVersion, getForksVersion, getPublishVersion, getStateVersion, getBrowserVersion, getChatVersion, ensureCastAlias, isDevMode, updateRecentlyFailed, recordUpdateFailure, getDecideVersion, getCallsVersion, getLimitsVersion, getComputerVersion, getCheckVersion, getSkillsVersion, getPrVersion, getModsVersion, getSimVersion, getVaultVersion} from "./update.js";
+import { checkForUpdates, performUpdate, UPDATE_IN_PROGRESS, SOURCE_UPDATE_NOTE, howToUpdate, showUpdateNotice, getVersion, getMemoryVersion, getTaskVersion, getWorkVersion, getWorkflowVersion, getMessagingVersion, getVisualVersion, getForksVersion, getPublishVersion, getStateVersion, getBrowserVersion, getChatVersion, ensureCastAlias, isDevMode, updateRecentlyFailed, recordUpdateFailure, getDecideVersion, getTextingVersion, getCallsVersion, getLimitsVersion, getComputerVersion, getCheckVersion, getSkillsVersion, getPrVersion, getModsVersion, getSimVersion, getVaultVersion} from "./update.js";
 import { type SectionSpec, getSnippetTargets, installSectionToTargets, cutOwnedSections, findOwnedSections, REFERENCES_SECTION, installMessagingSnippet, installReferencesSnippet, installPublishSnippet, installBrowserSnippet, installChatSnippet, snippetStale, stampSnippet } from "./snippets.js";
 import { installAllStableHooks, parseStableHookClient, removeAllStableHooks, runStableContextHook } from "./stableContext.js";
 import { isCredentialHelperFastPath, isRelayHookArgv, isStableContextFastPath as isStableContextFastPathArgv, isTaskContextFastPath, MESSAGING_ONLY_NO_DAEMON_MESSAGE, messagingOnly, runFastPath } from "./fastPath.js";
@@ -2318,6 +2318,7 @@ const SNIPPET_SECTIONS = {
   forks: snippetSection("forks"),
   state: snippetSection("state"),
   decide: snippetSection("decide"),
+  texting: snippetSection("texting"),
   calls: snippetSection("calls"),
   limits: snippetSection("limits"),
   computer: snippetSection("computer"),
@@ -2488,9 +2489,10 @@ function uninstallSkillsSnippet(): void {
  * refresh and the `cast install` table all derive from this one list, so a new
  * section snippet is its catalog entry, its version and one line here.
  */
-type SectionSnippetSlug = "forks" | "calls" | "limits" | "pr" | "computer" | "sim" | "vault" | "check" | "mods";
+type SectionSnippetSlug = "forks" | "texting" | "calls" | "limits" | "pr" | "computer" | "sim" | "vault" | "check" | "mods";
 const SECTION_SNIPPET_VERSIONS: Record<SectionSnippetSlug, () => string> = {
   forks: getForksVersion,
+  texting: getTextingVersion,
   calls: getCallsVersion,
   limits: getLimitsVersion,
   pr: getPrVersion,
@@ -3226,7 +3228,9 @@ program
     "Bring a stashed or killed session back into the inbox\n\n" +
     "Clears the hide flags so the session shows in the active inbox again. A\n" +
     "killed session comes back as a card the human can restart; this does not\n" +
-    "relaunch the agent by itself.\n\n" +
+    "relaunch the agent by itself. One ended for good (Done in the app, or cast\n" +
+    "kill --final) comes back only when a person restores it in the app, or\n" +
+    "presses Run on a card that holds this command (cast decide --run).\n\n" +
     "Examples:\n" +
     "  cast restore jx7c6zk\n" +
     "  cast restore             # current session (resurface yourself for attention)"
@@ -3238,7 +3242,7 @@ program
       console.error("No session given and none detected: pass a short ID (e.g. cast restore jx7c6zk)");
       process.exit(1);
     }
-    const result = await cliPost("/cli/sessions/undismiss", { session: target });
+    const result = await cliPost("/cli/sessions/undismiss", { session: target, ...(process.env[RUN_DECISION_ENV] ? { approved_by: process.env[RUN_DECISION_ENV] } : {}) });
     if (result.outcome === "viewer_hide") {
       console.log(result.was_hidden
         ? `${c.green}ok${c.reset} restored ${c.cyan}${result.short_id}${c.reset}${c.dim}: a teammate's session, back on your team board${c.reset}`
@@ -3263,15 +3267,21 @@ program
     "to it, and files it under the Killed bucket. The transcript stays readable\n" +
     "and the session stays restartable. Deliberate action: the session ID is\n" +
     "required (killing your OWN session cuts you off mid-turn).\n\n" +
-    "Example:\n" +
-    "  cast kill jx7c6zk"
+    "Another session can still wake it (cast send --wake, cast restart). With\n" +
+    "--final none can: sends, triggers, restarts and restores are refused until a\n" +
+    "person reopens it, as with Done in the app. A kill a person types in their own\n" +
+    "terminal is always final. On a session already killed, --final locks it.\n\n" +
+    "Examples:\n" +
+    "  cast kill jx7c6zk\n" +
+    "  cast kill jx7c6zk --final"
   )
   .argument("<session>", "Session short ID (e.g. jx7c6zk)")
+  .option("--final", "End it for good: no session can wake it, only a person can reopen it")
   .option("--asked", ASKED_HELP)
-  .action(async (session: string, options: { asked?: boolean }) => {
+  .action(async (session: string, options: { asked?: boolean; final?: boolean }) => {
     // The calling session: a priority session's kill is guarded on the server.
     const from_session = callingSession();
-    const result = await cliPost("/cli/sessions/kill", { session, ...(from_session ? { from_session } : {}), ...(options.asked ? { asked: true } : {}) });
+    const result = await cliPost("/cli/sessions/kill", { session, ...(from_session ? { from_session } : {}), ...(options.asked ? { asked: true } : {}), ...(options.final || runByPerson() ? { final: true } : {}) });
     if (result.outcome === "viewer_hide") {
       // Not the runner or an owner: nothing to tear down, only the caller's view changes.
       console.log(`${c.green}ok${c.reset} hid ${c.cyan}${result.short_id}${c.reset}${c.dim}: a teammate's session, hidden from your team board only; the agent was not touched (cast restore ${result.short_id} to bring back)${c.reset}`);
@@ -3288,14 +3298,15 @@ program
     const dropped = result.canceled_messages
       ? `, canceled ${result.canceled_messages} unsent message${result.canceled_messages === 1 ? "" : "s"} (their text: cast read ${result.short_id} --queued)`
       : "";
+    const locked = result.final ? ", ended for good: only a person can reopen it" : options.final ? ", but not locked: a standing session only goes to sleep" : "";
     // Kill is a desired state, not an event: an already-killed session gets its
     // teardown re-enqueued (the server forces past the hide-flag transition), so
     // say what happened instead of the old "nothing to tear down" dead end.
     const note = result.outcome === "reap"
       ? ` ${c.dim}(empty session, cleaned up entirely)${c.reset}`
       : result.was_hidden
-        ? `${c.dim}: ${result.teardown_enqueued ? "teardown re-enqueued" : "teardown already queued for the daemon"}${grouped}${canceled}${dropped}${c.reset}`
-        : `${c.dim}: agent torn down${grouped}${canceled}${dropped} (cast restore ${result.short_id} to resurface)${c.reset}`;
+        ? `${c.dim}: ${result.teardown_enqueued ? "teardown re-enqueued" : "teardown already queued for the daemon"}${grouped}${canceled}${dropped}${locked}${c.reset}`
+        : `${c.dim}: agent torn down${grouped}${canceled}${dropped}${locked || ` (cast restore ${result.short_id} to resurface)`}${c.reset}`;
     const verb = result.was_hidden && result.outcome !== "reap" ? "re-killed" : "killed";
     console.log(`${c.green}ok${c.reset} ${verb} ${c.cyan}${result.short_id}${c.reset}${note}`);
   });
@@ -4686,7 +4697,7 @@ accountsCmd
     "--continue",
     "also restart every limit/auth-blocked session (last 48h) on the new account and send it a 'continue' (runs via the daemon)"
   )
-  .option("--session <id>", "with --continue: restart only this session. On a machine kept for its records, cast devices allow must list it as <session>:move, since this changes its account")
+  .option("--session <id>", "with --continue: restart only this session.")
   .option("--yes", "skip the confirmation when many sessions would be revived")
   .option("--include-subagents", "also revive blocked subagent workers (by default they are dismissed from the blocked set instead — their parent has usually moved on)")
   .option("--force", "with --continue: switch even onto an account with no room")
@@ -4716,10 +4727,8 @@ accountsCmd
       const subNote = !options.includeSubagents && (probe.would_dismiss ?? 0) > 0
         ? ` (${probe.would_dismiss} blocked subagent worker(s) dismissed, not revived — add --include-subagents to revive them too)`
         : "";
-      const kept = keptStoppedText(probe.kept, probe.kept_on);
-      const keptNote = kept ? `; ${kept}` : "";
       if (count > REVIVE_CONFIRM_THRESHOLD && !options.yes) {
-        console.log(`${c.yellow}!${c.reset} ${count} blocked session(s) would be restarted + continued (of ${probe.total_blocked ?? count} flagged in the last 48h)${subNote}${keptNote}.`);
+        console.log(`${c.yellow}!${c.reset} ${count} blocked session(s) would be restarted + continued (of ${probe.total_blocked ?? count} flagged in the last 48h)${subNote}.`);
         console.log(`${c.dim}  re-run with --yes to revive all of them, or switch without --continue and nudge sessions individually${c.reset}`);
         process.exit(1);
       }
@@ -4738,7 +4747,7 @@ accountsCmd
       console.log(
         `${c.green}✓${c.reset} switch to ${c.cyan}${pick.shown}${c.reset} requested on ${result.devices ?? 0} device(s)` +
         (n > 0 ? `; ${n} blocked session(s) will be restarted + continued` : "; no blocked sessions to revive") +
-        subNote + keptNote + (await import("./triggerAgentCli.js")).leftPinnedNote(result.left_pinned)
+        subNote + (await import("./triggerAgentCli.js")).leftPinnedNote(result.left_pinned)
       );
       return;
     }
@@ -4771,20 +4780,19 @@ accountsCmd
     const subNote = !options.includeSubagents && (probe.would_dismiss ?? 0) > 0
       ? ` (${probe.would_dismiss} blocked subagent worker(s) dismissed, not continued — add --include-subagents to continue them)`
       : "";
-    const kept = keptStoppedText(probe.kept, probe.kept_on);
     if (count === 0) {
-      console.log(`${c.dim}${kept ? `Nothing to continue. ${kept}.` : "No sessions are blocked on a usage limit or dropped connection."}${subNote}${(await import("./triggerAgentCli.js")).leftPinnedNote(probe.left_pinned)}${c.reset}`);
+      console.log(`${c.dim}No sessions are blocked on a usage limit or dropped connection.${subNote}${(await import("./triggerAgentCli.js")).leftPinnedNote(probe.left_pinned)}${c.reset}`);
       return;
     }
     if (count > REVIVE_CONFIRM_THRESHOLD && !options.yes) {
-      console.log(`${c.yellow}!${c.reset} ${count} session(s) would get a 'continue'${subNote}${kept ? `; ${kept}` : ""}. Re-run with --yes to proceed.`);
+      console.log(`${c.yellow}!${c.reset} ${count} session(s) would get a 'continue'${subNote}. Re-run with --yes to proceed.`);
       process.exit(1);
     }
     const result = await cliPost("/cli/accounts/continue-blocked", reviveArgs);
     const restartNote = (result.restarted ?? 0) > 0
       ? ` (${result.restarted} restarted first so they run on the current account)`
       : "";
-    console.log(`${c.green}✓${c.reset} sent 'continue' to ${result.continued} blocked session(s)${restartNote}${subNote}${kept ? `; ${kept}` : ""}${(await import("./triggerAgentCli.js")).leftPinnedNote(result.left_pinned)}`);
+    console.log(`${c.green}✓${c.reset} sent 'continue' to ${result.continued} blocked session(s)${restartNote}${subNote}${(await import("./triggerAgentCli.js")).leftPinnedNote(result.left_pinned)}`);
   });
 
 // The active account's usage windows, from the daemon's cache (no provider
@@ -4795,7 +4803,9 @@ async function runUsageCommand(options: { json?: boolean; all?: boolean }): Prom
   const profiles = await loadUsageProfiles();
   if (options.all) {
     const now = Date.now();
-    const rows = await buildAllProviderUsage(profiles, now);
+    const { loadProviderPools, withRunways } = await import("./runwayRows.js");
+    const [all, pools] = await Promise.all([buildAllProviderUsage(profiles, now), loadProviderPools()]);
+    const rows = withRunways(all, pools, now);
     console.log(options.json ? JSON.stringify(rows, null, 2) : renderAccountUsage(rows, now, c));
     return;
   }
@@ -4831,7 +4841,7 @@ async function runUsageCommand(options: { json?: boolean; all?: boolean }): Prom
 mountUsageSubcommands(program
   .command("usage")
   .description("Show the active Claude account's usage-limit windows (5h session, 7d) and what a limit hit means for sessions here, plus other providers' accounts (Codex); --all for every saved account")
-  .option("--all", "One row per account, any provider: its session/weekly/monthly windows with percent and reset, or why they are unknown")
+  .option("--all", "One row per account, any provider: its session/weekly/monthly windows with percent and reset, or why they are unknown, and when each provider's accounts run out at the last day's pace")
   .option("--json", "machine-readable report (with --all, one object per account)")
   .action(runUsageCommand));
 
@@ -4891,7 +4901,7 @@ accountsCmd
 accountsCmd
   .command("usage")
   .description("Alias of `cast usage`")
-  .option("--all", "One row per account, any provider: its session/weekly/monthly windows with percent and reset, or why they are unknown")
+  .option("--all", "One row per account, any provider: its session/weekly/monthly windows with percent and reset, or why they are unknown, and when each provider's accounts run out at the last day's pace")
   .option("--json", "machine-readable report")
   .action(runUsageCommand);
 
@@ -11441,6 +11451,11 @@ program
         console.log(`\n  ${c.bold}${s.name}${c.reset} — ${fmt.muted("off for your teams; a team admin can turn it on under Settings → Team")}`);
         continue;
       }
+      // Turns on by itself once the phone is paired; only a known "paired" asks.
+      if (s.needs === "phone" && (config as any).snippet_availability?.[s.slug] !== true) {
+        console.log(`\n  ${c.bold}${s.name}${c.reset} — ${fmt.muted("turns on once you pair your phone in codecast, under Settings → Text messages")}`);
+        continue;
+      }
       const policyOff = snippetPolicyRefusal(s.slug, config);
       if (policyOff) {
         console.log(`\n  ${c.bold}${s.name}${c.reset} — ${fmt.muted(policyOff)}`);
@@ -15413,6 +15428,7 @@ async function sendChatLine(channelId: string, content: string, options: { threa
     for (const reason of wakes.skipped ?? []) parts.push(`skipped: ${reason}`);
     console.log(`${c.dim}  mentions: ${parts.join(" · ")}${c.reset}`);
   }
+  for (const note of chatRedirectNotes(result)) console.log(`${c.dim}  ${note}${c.reset}`);
   // The room's agents taking turns on this thread (chatRounds.ts).
   if (result.round?.floor) {
     const after = result.round.queued ? `, ${result.round.queued} after it` : "";

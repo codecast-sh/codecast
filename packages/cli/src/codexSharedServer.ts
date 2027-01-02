@@ -9,9 +9,6 @@ export function isSharedCodexServer(command: string): boolean {
   return /^\S*\bcodex(?:\.exe)? app-server (?:daemon pid-update-loop\b|(?:\S+ )*--managed-daemon\b)/.test(command.trim());
 }
 
-/** Launches Codex without the shared server. Every Codex that has the server has the flag. */
-export const NO_SHARED_SERVER_FLAG = "--no-daemon";
-
 /**
  * Codex's answer when it will not open a session because it is still in use, though its transcript is fine.
  * "closing": the shared server is unloading it. That can last forever: on 2026-12-29 a session that had shut down
@@ -23,5 +20,8 @@ export function codexSessionBusy(pane: string): "closing" | "writer" | null {
   return /already has an active writer/.test(pane) ? "writer" : null;
 }
 
-/** Sessions the shared server would not open, resumed outside it for as long as this daemon runs. */
-export const resumedOutsideSharedServer = new Set<string>();
+/** Codex's screen for a session another Codex holds (0.180): its transcript, and keys to retry or fork in place of a composer. */
+export function codexOpenElsewhere(pane: string): boolean {
+  const end = pane.trimEnd().split("\n").filter((line) => line.trim()).slice(-4).join("\n");
+  return /This conversation is open in another app/.test(end) && /\br retry\s+f fork\b/.test(end);
+}

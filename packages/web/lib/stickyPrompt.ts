@@ -5,7 +5,7 @@
 
 import { isCommandMessage, isStrippedCommand, parseBashInput, parseBashOutput, cleanContent, isSystemMessage, commandExpansionName } from "./conversationProcessor";
 import { cleanUserMessage, isBareNudge, isSpawnedTaskPrompt, vaultReadyName } from "../components/sessionMessage";
-import { isTurnInterruptionNotice, parseDecisionAnswer } from "@codecast/shared/contracts";
+import { isProgramSent, isTurnInterruptionNotice, parseDecisionAnswer } from "@codecast/shared/contracts";
 import { LRUCache } from "./lruCache";
 
 // A slash command ("/model opus") and `!` bash mode are the human talking to
@@ -63,7 +63,7 @@ export function isStickyEligible(content: string): boolean {
   return out;
 }
 
-export type StickySequenceMessage = { _id: string; role?: string; content?: string | null; timestamp?: number };
+export type StickySequenceMessage = { _id: string; role?: string; content?: string | null; timestamp?: number; client_id?: string; queued?: string };
 
 // A custom slash command ("/deploy") lands as two user messages written in one
 // batch: the tagged invocation and the command file's body, which has no
@@ -91,6 +91,7 @@ export function stickyEligibleIds(messages: ReadonlyArray<StickySequenceMessage>
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
     if (m.role && m.role !== "user") continue;
+    if (isProgramSent(m)) continue;
     const invocation = commandBodyInvocationIndex(messages, i);
     if (invocation >= 0) ids.add(messages[invocation]._id);
     else if (isStickyEligible(m.content ?? "")) ids.add(m._id);

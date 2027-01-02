@@ -24,6 +24,7 @@ import { bannerProposal, fullContexts, laneExecutor } from "../lib/needsPerson";
 import { latestSessionCommand, switchPending } from "../lib/sessionCommands";
 import { compactAge } from "../lib/threadState";
 import { getProjectName, useInboxStore, type InboxSession } from "../store/inboxStore";
+import { AccountRunwayWarning } from "./accounts/AccountRunway";
 import { AuthErrorBadge } from "./AuthErrorBadge";
 import { BlockedBannerHeadline } from "./BlockedBannerHeadline";
 import { BlockedFixBar } from "./BlockedFixBar";
@@ -579,6 +580,8 @@ export function BlockedSessionsBanner({
         onDismiss={dismissBanner}
         onShowAgain={() => updateDismissed("blocked_banner_off", 0)}
       />
+
+      <AccountRunwayWarning />
 
       {proposal && (
         <BlockedProposalCallout

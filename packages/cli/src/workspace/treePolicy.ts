@@ -115,9 +115,8 @@ export function heldReason(target: string, ownFiles = false): string | null {
   return heldAmong([target], ownFiles);
 }
 
-/** heldReason for the first of `targets` the list covers, the list read once. */
-export function heldAmong(targets: readonly string[], ownFiles = false): string | null {
-  const policy = readTreePolicy();
+/** heldReason for the first of `targets` the list covers, the list read once; a caller asking about many passes the one it read. */
+export function heldAmong(targets: readonly string[], ownFiles = false, policy = readTreePolicy()): string | null {
   if ("unreadable" in policy) return unreadableReason(policy.unreadable);
   if (policy.hold.host) return hostReason(policy.hold.host);
   return heldByPath(policy, targets, ownFiles);

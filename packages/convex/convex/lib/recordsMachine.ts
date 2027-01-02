@@ -1,5 +1,5 @@
 // A machine reserved for its records (devices.reserved_for starting "records", isRecordsReservation) takes no new
-// work, whoever names it: no new session, run or line slot. Moves are lib/machineChange's. Decided here, on the server, so a machine's start
+// work, whoever names it: no new session, run or line slot, and no session moves onto it (lib/machineChange). Decided here, on the server, so a machine's start
 // is refused whatever version of the CLI asks. What already lives there goes on: a session's restart, its own
 // triggers, a run already started. One rule for every path; each path says what is new.
 
@@ -28,13 +28,13 @@ export function recordsRefusal(device: DeviceRow): string | null {
 
 /** recordsHold for the machine `deviceId` of `userId`. */
 export async function recordsHoldOn(ctx: Ctx, userId: Id<"users">, deviceId: string | null | undefined): Promise<string | null> {
-  return deviceId ? recordsHold(await machineHold(ctx, userId, deviceId)) : null;
+  return deviceId ? recordsHold(await machineHold(ctx, userId, deviceId, "records")) : null;
 }
 
 /** recordsRefusal for the machine `deviceId` of `userId`, held under any of its device ids (machineHold); null when it is not theirs or not known. */
 export async function recordsRefusalOn(ctx: Ctx, userId: Id<"users">, deviceId: string | null | undefined): Promise<string | null> {
   if (!deviceId) return null;
-  return recordsRefusal(await machineHold(ctx, userId, deviceId));
+  return recordsRefusal(await machineHold(ctx, userId, deviceId, "records"));
 }
 
 /** The refusal as thrown, so a caller that catches can tell it from other failures (startQueued). */

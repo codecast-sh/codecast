@@ -45,7 +45,7 @@ test('records and pull requests are one list, by who acts next, then shipped, th
   answers['workflow_runs:shippingRuns'] = { runs: [run(1, { change_id: moving._id, change_short_id: 'chg-1' })], shippers: [] };
   answers['pull_requests:getPRsForTimeline'] = [pull(7, { checks_state: 'failure' })];
   await open();
-  expect(all(/^changes-group-/).map((n) => n.props.testID.slice(14))).toEqual(['you', 'moving', 'shipped', 'closed']);
+  expect(all(/^changes-group-/).map((n) => n.props.testID.slice(14))).toEqual(['you', 'check', 'shipped', 'closed']);
   expect(rows()).toHaveLength(3);
   expect(rows().slice(1)).toEqual(['chg-1', 'chg-2']);
   expect(one('changes-group-closed')!.props.accessibilityState).toEqual({ expanded: false });
@@ -57,7 +57,7 @@ test('records and pull requests are one list, by who acts next, then shipped, th
   expect(pushed).toEqual(['/change/chg-1', '/pr/acme/app/7']);
   await press('changes-group-closed');
   expect(rows()).toContain('chg-3');
-  await press('changes-group-moving');
+  await press('changes-group-check');
   expect(rows()).not.toContain('chg-1');
 });
 
@@ -318,4 +318,17 @@ test("a task's runs that no change holds each open their own screen", async () =
   await show(<LooseRuns runs={[run(1) as any]} />);
   await press(/^task-run-/);
   expect(pushed).toEqual([`/run/${run(1)._id}`]);
+});
+
+test('with no change at all, or none readable, a target still opens the targets', async () => {
+  answers['deployTargets:view'] = { targets: [{ _id: 't1', name: 'web', repository: 'acme/app', policy: 'auto', queue: { groups: [] } }] };
+  for (const [changes, said] of [[[], 'changes-empty'], [new Error('down'), 'changes-error']] as const) {
+    answers['codeChanges:list'] = changes;
+    await open();
+    await until(said);
+    expect([has(said), has('changes-target-web')]).toEqual([true, true]);
+    await press('changes-target-web');
+    expect(pushed.at(-1)).toBe('/deploys');
+    await reopen();
+  }
 });

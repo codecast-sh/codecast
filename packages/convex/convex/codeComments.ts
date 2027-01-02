@@ -10,6 +10,7 @@
 
 import { githubHeaders as restHeaders } from "./lib/githubRest";
 import { personNameFor } from "./lib/personNaming";
+import { commitRowFor } from "./lib/commitRows";
 import { v } from "convex/values";
 import { mutation, query, internalMutation, internalQuery, internalAction } from "./functions";
 import { internal } from "./_generated/api";
@@ -301,11 +302,7 @@ async function fanOutCodeComment(
   // The session that wrote the commit, when codecast knows it.
   let commitOwner: Id<"users"> | undefined;
   if (comment.ref) {
-    const commit = await ctx.db
-      .query("commits")
-      .withIndex("by_sha", (q: any) => q.eq("sha", comment.ref))
-      .filter((q: any) => q.eq(q.field("repository"), repository))
-      .first();
+    const commit = opts.teamId ? await commitRowFor(ctx, { sha: comment.ref, repository, teamId: opts.teamId }) : null;
     const conversation = commit?.conversation_id ? await ctx.db.get(commit.conversation_id) : null;
     commitOwner = conversation?.user_id;
     if (commitOwner) await emit(commitOwner, "conversation_comment", `${actorName} commented on ${place}`);

@@ -1,7 +1,6 @@
 import { useConvex, type ConvexReactClient } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { overviewsToFetch, readAgainst, type AheadHeld, type AheadSession } from "../lib/overviewAhead";
-import { resolveOverviewOpen } from "../lib/uiPrefDefaults";
+import { ASK_AGAIN_MS, overviewsToFetch, readAgainst, type AheadHeld, type AheadSession } from "../lib/overviewAhead";
 import { isConvexId, useInboxStore } from "../store/inboxStore";
 import { overviewEnabled } from "../store/overviewRailStore";
 import { warmOrder } from "./inboxWarm";
@@ -11,7 +10,8 @@ import { useWatchEffect } from "./useWatchEffect";
 // Overviews of the sessions at hand, fetched before anyone opens one, so the
 // rail paints with the session. The server writes them as turns end
 // (convex/sessionNarratives.ts refresh); a session with none, or one in an
-// earlier style, is asked about once. One batched read per round, only for sessions that moved.
+// earlier style, is asked for, and again in an hour if none came. Every session
+// of the inbox takes part, whether or not the rail is open. One batched read per round, only for sessions that moved.
 // Mounted on the web sync host: the rows replicate to the other windows.
 
 const FIRST_MS = 3_000;
@@ -43,10 +43,10 @@ export async function overviewRound(convex: Pick<ConvexReactClient, "query" | "m
   const { store, gone } = readAgainst(ids, rows, before, (useInboxStore.getState() as any).sessionNarratives ?? {});
   if (store.length) useInboxStore.getState().syncTable("sessionNarratives", store.map((r) => ({ ...r, _id: r.conversation_id })));
   dropNarratives(gone);
-  const without = ids.filter((id) => !covers.get(id) && !held.get(id)!.asked);
-  // Someone who put the overview away is written none; these stay unasked for the day they open it again.
-  if (!without.length || !resolveOverviewOpen(st.clientState.ui)) return;
-  for (const id of without) held.get(id)!.asked = true;
+  const without = ids.filter((id) => !covers.get(id) && now - (held.get(id)!.asked ?? 0) >= ASK_AGAIN_MS);
+  if (!without.length) return;
+  // Asked for again, it is watched again for what comes of it.
+  for (const id of without) Object.assign(held.get(id)!, { asked: now, since: now });
   await convex.mutation((api as any).sessionNarrativeAsk.prepare, { conversation_ids: without });
 }
 

@@ -71,6 +71,18 @@ test("a refusal leads to the card the run is held at, where the reader's rows do
   expect(at).toBe(`/decisions/${DEC}`);
 });
 
+test("a merge pressed in a tab an agent drives says so, and a person's does not", async () => {
+  for (const driven of [true, false]) {
+    if (driven) sessionStorage.setItem("codecast-agent-tab", "1"); else sessionStorage.removeItem("codecast-agent-tab");
+    await show();
+    await click("[data-pr-merge]");
+    await click("[data-switch-confirm]");
+    await mounted!.unmount();
+    mounted = null;
+  }
+  expect(merges.map((m) => m.agent_tab)).toEqual([true, undefined]);
+});
+
 test("a refusal of a change no card holds, or whose card is not the reader's to open, says only why", async () => {
   answer = { merged: false, error: "Head branch was modified" };
   for (const over of [{ runs: [checkingRun("run1".padEnd(32, "0"))] }, { runs: [held], decision: { private: true } }]) {

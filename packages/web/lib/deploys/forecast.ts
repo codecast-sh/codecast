@@ -1,6 +1,7 @@
 // How long until a change is live, from how long changes like it took (deploys.md DP22). A change that is landing is
 // timed against past landings, any other against whole trips from Ship to main, each time counting only the trips that
-// lasted longer than this one already has. Then the deploy itself, from its target's own past deploys. Every figure is
+// lasted longer than this one already has. Then the deploy itself, from past
+// deploys of its target, or of its repository for a change not on main yet. Every figure is
 // a span between the quarter that went faster and the quarter that went slower; too few to compare gives no figure.
 // Pure: no store, no React.
 import { isLandingStation, landingSince, type ShippingRun, type ShippingShipper } from "@codecast/shared/contracts/deployTargets";
@@ -60,7 +61,3 @@ export function spanWords(s: Span): string {
   const a = aboutTime(s.low), b = aboutTime(s.high);
   return a === b ? a : `${a} to ${b}`;
 }
-
-export const clock = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-/** A time still ahead, to the nearest five minutes. */
-export const soon = (at: number) => clock(Math.ceil(at / 300_000) * 300_000);

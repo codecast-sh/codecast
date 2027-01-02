@@ -7,11 +7,12 @@
 import { v } from "convex/values";
 import { internalMutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
+import { PAGE_BYTES, rowsWithin } from "./lib/commitRows";
 import { extractTaskShortIds } from "./lib/gitRefs";
 import type { DeployRow } from "@codecast/shared/contracts/causeHistory";
 import { formatSessionMessage } from "@codecast/shared/contracts";
 import { runSenderName } from "@codecast/shared/contracts/runSender";
-import { commitBySha, mainAtOf } from "./deployTargetsState";
+import { commitBySha, mainAtOf, workspaceMain } from "./deployTargetsState";
 import { landingFiles } from "./lib/commitOnMain";
 import { DAY, carriedBy, normalizeDeployTarget, type DeployMerge } from "@codecast/shared/contracts/deploys";
 import { reachOf } from "./deployReach";
@@ -219,7 +220,7 @@ export async function carriesForMarker(ctx: any, row: Doc<"deploys">, now: numbe
   const all = (read?.merges ?? (await workspaceMerges(ctx, row.workspace, now))).map((m) => ({ ...m })).filter((m) => mergeInScope(m, projectId));
   const withCut = (d: Doc<"deploys">): DeployRow => ({ ...deployRowOf(d), cut_at: d.cut_at ?? cuts?.get(String(d._id)) ?? null });
   const self = withCut(row);
-  if (self.cut_at == null && row.sha) self.cut_at = await mainAtOf(ctx, row.repository, row.sha);
+  if (self.cut_at == null && row.sha) self.cut_at = await mainAtOf(ctx, row.workspace, row.repository, row.sha);
   const from = self.cut_at != null && row.repository ? await previousCut(ctx, row, cuts) : null;
   const ranged = from != null;
   // Placed on main, its range's commits name every task's landing; run merges and changes add what a commit cannot say
@@ -229,7 +230,7 @@ export async function carriesForMarker(ctx: any, row: Doc<"deploys">, now: numbe
   if (self.cut_at != null) {
     for (const m of merges) {
       if (m.at < self.cut_at - DAY) continue;
-      const at = await mainAtOf(ctx, row.repository, m.sha);
+      const at = await mainAtOf(ctx, row.workspace, row.repository, m.sha);
       if (at != null) m.main_at = at;
     }
   }
@@ -244,10 +245,7 @@ export async function carriesForMarker(ctx: any, row: Doc<"deploys">, now: numbe
     how: c.how,
   }));
   if (!ranged) return carries;
-  const commits: Doc<"commits">[] = await ctx.db
-    .query("commits")
-    .withIndex("by_repository_main", (q: any) => q.eq("repository", row.repository).gt("main_at", from).lte("main_at", self.cut_at))
-    .take(RANGE_COMMITS_MAX);
+  const { commits } = await workspaceMain(ctx, row.workspace, row.repository!, { after: from, upTo: self.cut_at, order: "asc", rows: RANGE_COMMITS_MAX });
   // Each problem once, at its newest commit in the range whose own message names it. A commit's task_ids also take
   // the branch it was first pushed on, and a fix branch's push lists main commits it only contains; a landing known
   // only by its branch is a run merge, matched above by sha.
@@ -340,12 +338,17 @@ async function runLiveAt(ctx: any, run: Doc<"workflow_runs">, repository: string
   const stop = deployStopOf(run);
   // A run a person queued to resume is theirs to finish.
   if ((!stop && !mergedOutside(run)) || run.resume_queued) return null;
-  const commit = await commitBySha(ctx, repository, run.merge!.sha);
+  const ownerReads = (w: string) => workspaceGrantsAccess(ctx, run.user_id, w);
+  const commit = await commitBySha(ctx, `user:${run.user_id}`, repository, run.merge!.sha);
   if (!commit?.main_at) return null;
-  if (d && !(sameSha(d.sha, commit.sha) || (d.cut_at != null && commit.main_at <= d.cut_at))) return null;
-  const files = await landingFiles(ctx, commit);
-  const at = { sha: commit.sha, main_at: commit.main_at, merged_at: commit.main_at };
-  const reach = await reachOf(ctx, (w) => workspaceGrantsAccess(ctx, run.user_id, w), repository, at, files);
+  if (d && !sameSha(d.sha, commit.sha)) {
+    // The deploy's place is on its own workspace's main, so the commit's is read there too.
+    const place = d.cut_at != null ? (await commitBySha(ctx, d.workspace, repository, commit.sha))?.main_at : null;
+    if (place == null || place > d.cut_at!) return null;
+  }
+  const files = async (own: Doc<"commits"> | null) => (own ? await landingFiles(ctx, own) : null);
+  const at = { sha: commit.sha, merged_at: null };
+  const reach = await reachOf(ctx, ownerReads, repository, at, files);
   if (reach && reach.state !== "live") return null;
   // No reach is live once on main only when no target at all takes the change out: targets its owner cannot read
   // still decide, and say nothing, as the run's own wait keeps waiting when no target can answer (awaitDeploy).
@@ -476,11 +479,12 @@ async function runsMergedInto(ctx: any, d: Doc<"deploys">): Promise<Doc<"workflo
   const shas = new Set<string>([d.sha!.toLowerCase()]);
   if (d.cut_at != null) {
     const from = await previousCut(ctx, d);
-    const range: Doc<"commits">[] = await ctx.db
+    const query = ctx.db
       .query("commits")
       .withIndex("by_repository_main", (q: any) => (from != null ? q.eq("repository", d.repository).gt("main_at", from) : q.eq("repository", d.repository)).lte("main_at", d.cut_at))
-      .order("desc")
-      .take(STOPPED_RUN_COMMITS_MAX);
+      .order("desc");
+    // Anybody's rows of the repository, so read by size as well as by count.
+    const range: Doc<"commits">[] = await rowsWithin(query, { rows: STOPPED_RUN_COMMITS_MAX, bytes: PAGE_BYTES });
     for (const c of range) shas.add(c.sha.toLowerCase());
   }
   const runs = new Map<string, Doc<"workflow_runs">>();

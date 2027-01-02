@@ -8,7 +8,8 @@ import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { commitBySha, targetDeploys, upsertMainCommits } from "./deployTargetsState";
+import { commitBySha, commitTeamsOf, targetDeploys, upsertMainCommits } from "./deployTargetsState";
+import { resolveTeamForRepository } from "./lib/repoTeam";
 import { getInstallationToken } from "./lib/githubAppToken";
 import { filesOf, gh, gitOrder, indexOfSha, mainCommitOf, mainSliceArgs, slicesOf, type MainCommit } from "./lib/mainHistory";
 
@@ -30,16 +31,16 @@ const FILES_AT_ONCE = 8;
  * Why a target's queue cannot be trusted, or null: its live commit is not on main as codecast has it, or main's newest
  * push is recorded only in part (it names a head that is not there). Asks for main to be read back when that can help.
  */
-export async function missingFromMain(ctx: any, repository: string, queue: { known: boolean; after_sha: string | null; head_sha: string | null }): Promise<string | null> {
+export async function missingFromMain(ctx: any, t: Pick<Doc<"deploy_targets">, "workspace" | "repository">, queue: { known: boolean; after_sha: string | null; head_sha: string | null }): Promise<string | null> {
   if (!queue.known) {
     const sha = queue.after_sha!;
-    return `the live commit ${sha.slice(0, 7)} is not on main as codecast knows it: ${(await readBack(ctx, repository, sha)).why}`;
+    return `the live commit ${sha.slice(0, 7)} is not on main as codecast knows it: ${(await readBack(ctx, t, sha)).why}`;
   }
-  const newest = queue.head_sha ? await commitBySha(ctx, repository, queue.head_sha) : null;
-  if (!newest?.main_push || newest.main_push === newest.sha || (await commitBySha(ctx, repository, newest.main_push))?.main_at != null) return null;
+  const newest = queue.head_sha ? await commitBySha(ctx, t.workspace, t.repository, queue.head_sha) : null;
+  if (!newest?.main_push || newest.main_push === newest.sha || (await commitBySha(ctx, t.workspace, t.repository, newest.main_push))?.main_at != null) return null;
   const what = `main's newest push, to ${newest.main_push.slice(0, 7)}, is recorded only in part`;
   if (Date.now() - newest.main_at! < PUSH_GRACE_MS) return `${what}: its commits are still coming in`;
-  const read = await readBack(ctx, repository, newest.main_push);
+  const read = await readBack(ctx, t, newest.main_push);
   // What is on record of main is in order, so it goes out when no more of it can be had.
   return read.cannot ? null : `${what}: ${read.why}`;
 }
@@ -54,13 +55,20 @@ export async function fillPastHoles(ctx: any, t: Doc<"deploy_targets">): Promise
   for (const d of await targetDeploys(ctx, t.workspace, t.name)) {
     // A deploy that knows its commits had its place on main when it went live.
     if (d.repository !== t.repository || d.status !== "live" || !d.sha || d.commits?.length || (d.live_at ?? 0) < since) continue;
-    if ((await commitBySha(ctx, t.repository, d.sha))?.main_at != null) continue;
-    if (!(await readBack(ctx, t.repository, d.sha)).cannot) return;
+    if ((await commitBySha(ctx, t.workspace, t.repository, d.sha))?.main_at != null) continue;
+    if (!(await readBack(ctx, t, d.sha)).cannot) return;
   }
 }
 
-/** Ask for a missing commit to be read back, unless that was just tried or cannot help. */
-async function readBack(ctx: any, repository: string, sha: string): Promise<{ why: string; cannot?: boolean }> {
+const NOT_ITS_TEAM = "no GitHub installation of the team reads this repository";
+
+/**
+ * Ask for a missing commit to be read back, unless that was just tried or cannot help. What is read goes on the rows of
+ * the team GitHub routes the repository to, so it helps no other workspace, and none may use up that team's reads.
+ */
+async function readBack(ctx: any, { workspace, repository }: Pick<Doc<"deploy_targets">, "workspace" | "repository">, sha: string): Promise<{ why: string; cannot?: boolean }> {
+  const routed = await resolveTeamForRepository(ctx, repository);
+  if (!routed || !(await commitTeamsOf(ctx, workspace)).has(String(routed))) return { why: NOT_ITS_TEAM, cannot: true };
   const now = Date.now();
   const rows: Doc<"main_readbacks">[] = await ctx.db.query("main_readbacks").withIndex("by_repository", (q: any) => q.eq("repository", repository)).collect();
   const mine = rows.find((r) => r.sha === sha);
@@ -76,34 +84,34 @@ async function readBack(ctx: any, repository: string, sha: string): Promise<{ wh
   return { why };
 }
 
-/** Which of these commits are on record in main's order. A few at a time: a commit's row can hold its patches. */
+/** Which of these commits the team has on record in main's order. A few at a time: a commit's row can hold its patches. */
 export const placed = internalQuery({
-  args: { repository: v.string(), shas: v.array(v.string()) },
+  args: { team_id: v.id("teams"), repository: v.string(), shas: v.array(v.string()) },
   handler: async (ctx, args): Promise<string[]> => {
     const out: string[] = [];
-    for (const sha of args.shas) if ((await commitBySha(ctx, args.repository, sha))?.main_at != null) out.push(sha);
+    for (const sha of args.shas) if ((await commitBySha(ctx, `team:${args.team_id}`, args.repository, sha))?.main_at != null) out.push(sha);
     return out;
   },
 });
 
-export async function placedOf(ctx: { runQuery: any }, repository: string, shas: string[]): Promise<Set<string>> {
+export async function placedOf(ctx: { runQuery: any }, team_id: Id<"teams">, repository: string, shas: string[]): Promise<Set<string>> {
   const out = new Set<string>();
-  for (let i = 0; i < shas.length; i += 20) for (const sha of await ctx.runQuery(internal.mainReadback.placed, { repository, shas: shas.slice(i, i + 20) })) out.add(sha);
+  for (let i = 0; i < shas.length; i += 20) for (const sha of await ctx.runQuery(internal.mainReadback.placed, { team_id, repository, shas: shas.slice(i, i + 20) })) out.add(sha);
   return out;
 }
 
-/** The newest commit on record in main's order. */
+/** The newest commit the team has on record in main's order. */
 export const newestPlaced = internalQuery({
-  args: { repository: v.string() },
+  args: { team_id: v.id("teams"), repository: v.string() },
   handler: async (ctx, args): Promise<string | null> =>
-    (await ctx.db.query("commits").withIndex("by_repository_main", (q) => q.eq("repository", args.repository).gt("main_at", 0)).order("desc").first())?.sha ?? null,
+    (await ctx.db.query("commits").withIndex("by_team_repository_main", (q) => q.eq("team_id", args.team_id).eq("repository", args.repository).gt("main_at", 0)).order("desc").first())?.sha ?? null,
 });
 
 /** Write one slice of the hole, and give its commits to the deploys that went live without them. */
 export const fill = internalMutation({
   args: { repository: v.string(), team_id: v.id("teams"), branch: v.string(), ...mainSliceArgs },
   handler: async (ctx, args): Promise<number> => {
-    const { placed } = await upsertMainCommits(ctx, args);
+    const { placed } = await upsertMainCommits(ctx, { source: "github", ...args });
     if (placed.length) await ctx.scheduler.runAfter(0, internal.deploysBackfill.takeLateCommits, { repository: args.repository, commits: placed });
     return placed.length;
   },
@@ -137,7 +145,7 @@ export const read = internalAction({
 async function fillMain(ctx: { runQuery: any; runMutation: any; runAction: any }, repository: string, sha: string): Promise<{ filled: number; cannot?: string }> {
   const target: { team_id: Id<"teams"> } | null = await ctx.runQuery(internal.deployTargets.backfillTarget, { repository });
   const installation: Doc<"github_app_installations"> | null = target ? await ctx.runQuery(internal.githubApp.getInstallationForRepoInTeam, { repository, team_id: target.team_id }) : null;
-  if (!target || !installation?.installation_id) return { filled: 0, cannot: "no GitHub installation of the team reads this repository" };
+  if (!target || !installation?.installation_id) return { filled: 0, cannot: NOT_ITS_TEAM };
   const { token } = await getInstallationToken(ctx as any, { installation_id: installation.installation_id });
   const asked = async (path: string) => {
     const body = await gh(token, `/repos/${repository}${path}`);
@@ -156,7 +164,7 @@ async function fillMain(ctx: { runQuery: any; runMutation: any; runAction: any }
     // Every page from one head: main can move between two of them.
     const batch: any[] = await asked(`/commits?sha=${encodeURIComponent(listed[0]?.sha ?? branch)}&per_page=100&page=${page}`);
     listed.push(...batch);
-    for (const s of await placedOf(ctx, repository, batch.map((c) => c.sha))) known.add(s);
+    for (const s of await placedOf(ctx, target.team_id, repository, batch.map((c) => c.sha))) known.add(s);
     whole = batch.length < 100;
   }
   if (indexOfSha(listed, sha) < 0) return { filled: 0, cannot: `GitHub does not list it among main's last ${listed.length} commits` };
@@ -165,7 +173,7 @@ async function fillMain(ctx: { runQuery: any; runMutation: any; runAction: any }
   // are newer than what is. With some, those older than the first are left out, unless main begins there.
   const first = ordered.findIndex((c) => known.has(c.sha));
   if (first > 0 && !whole) ordered = ordered.slice(first);
-  const before: string | null = first < 0 && !whole ? await ctx.runQuery(internal.mainReadback.newestPlaced, { repository }) : null;
+  const before: string | null = first < 0 && !whole ? await ctx.runQuery(internal.mainReadback.newestPlaced, { team_id: target.team_id, repository }) : null;
   if (indexOfSha(ordered, sha) < 0) return { filled: 0, cannot: `it is older than all codecast has on record of main's last ${listed.length} commits` };
   const missing = ordered.filter((c) => !known.has(c.sha));
   const files = new Map<string, string[] | undefined>();

@@ -117,7 +117,8 @@ export async function requireWorkspaceFeature(
  * Which feature-gated agent snippets a user's teams (userTeams) make
  * available: for every snippet some team feature names, whether at least one
  * of the teams has that feature on. Ungated snippets are not listed — the
- * daemon only reconciles what appears here. Rides on the heartbeat response so a
+ * daemon only reconciles what the heartbeat lists (this, and texting, which
+ * waits on a paired phone instead of a team). Rides on the heartbeat response so a
  * machine that was asleep when a team flipped a feature converges on its next
  * beat instead of missing a pushed command.
  */

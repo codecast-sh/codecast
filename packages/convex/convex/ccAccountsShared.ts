@@ -3,7 +3,7 @@
 
 import { isWorkflowRunLog } from "./lib/runLog";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
-import { RECORDS_KEPT_NOTE, withoutKeptNote } from "./lib/blockedWorkers";
+import { withoutKeptNote } from "./lib/blockedWorkers";
 import { hasModelRoom, pooledPinOffStore, type ModelPin } from "./lib/modelRoom";
 export { isWorkflowRunLog };
 import { v, type Infer } from "convex/values";
@@ -12,7 +12,6 @@ import {
   rankForMachine, type AccountChoice,
   isReservedDevice, isUnattendedConversation,
   isCiReservation,
-  isRecordsReservation,
   blockedKindsForAgent,
   fallbackProfiles,
   isUsageExhausted,
@@ -752,6 +751,13 @@ export const ccLoginFlowValidator = v.object({
   // Set when the sign-in repairs one saved profile's own credential store
   // (Settings "sign in again"); absent for the machine-login sign-in.
   profile: v.optional(v.string()),
+  // A sign-in that adds an account beside the ones saved, never in their place.
+  // Its outcome names the profile it was saved under, and `already` when that
+  // account was in use on the machine before.
+  add: v.optional(v.union(v.literal("claude"), v.literal("codex"))),
+  already: v.optional(v.boolean()),
+  // The one-time code the page at `url` asks for (Codex's device sign-in).
+  code: v.optional(v.string()),
   reason: v.optional(v.string()), // rejected: why (timeout, CLI error tail)
   // pending: the code-paste sign-in URL, which finishes on any device; the
   // code it ends on goes back through submitLoginCode.
@@ -1215,7 +1221,7 @@ export function primaryOnlineDevice(online: Doc<"devices">[]) {
   const rank = (d: Doc<"devices">) =>
     (isReservedDevice(d) ? 2 : 0) + ((d.cc_accounts as any)?.active_email ? 0 : 1);
   return online
-    .filter((d) => !d.is_remote && !isCiReservation(d) && !isRecordsReservation(d))
+    .filter((d) => !d.is_remote && !isCiReservation(d))
     .sort((a, b) => rank(a) - rank(b) || b.last_seen - a.last_seen)[0];
 }
 
@@ -1448,7 +1454,6 @@ export function shouldSweepStaleFlag(
   conv: { pending_api_error?: boolean; pending_api_error_at?: number | null; updated_at?: number; session_error?: string | null },
   now: number,
 ): boolean {
-  // A session kept stopped with its machine still says so, however long that lasts.
-  return conv.pending_api_error === true && !isCurrentBlock(conv, now) && conv.session_error !== RECORDS_KEPT_NOTE;
+  return conv.pending_api_error === true && !isCurrentBlock(conv, now);
 }
 

@@ -223,25 +223,37 @@ inherit this.
   length, two rolling hashes and a SHA-256 tag for each form of each value
   (`shared/contracts/valueDigest.ts`), and the daemon slides them over a text
   (`cli/src/digestMatcher.ts`). A value under 16 characters is hashed whole, so
-  no part of it can be tried alone. A daemon from before the digests still asks
+  no part of it can be tried alone. One HTTP reply carries at most 20 MiB, so the
+  daemon asks for the list in pages (`pages: true`, `lib/redactionPages.ts`).
+  Each page is a reply of its own: its own salt, and its own look at what the
+  user may hold, and it opens only its own part of the list. Pages go out in
+  an order no change moves (entry id, then value id) and each names the place
+  the next one continues from, so a change between two pages drops no other
+  value and never makes the daemon begin again. It uses none until it has all,
+  under the first page's version, so its next poll picks the change up. The
+  reply's `Server-Timing` header says how long each step took, in counts and
+  milliseconds only. A daemon from before the digests still asks
   `/cli/vault/redaction-values` for the values themselves; set
   `VAULT_VALUES_FEED=off` on the backend once no such daemon is left, and that
   route refuses (never with 404, which a daemon reads as "no Vault"). Each value is matched as written, JSON-escaped, base64 and
   base64url encoded at every byte offset (a Basic auth header carries
   `user:pass`), and percent-encoded (a URL's userinfo). The same matcher reads
   every file a wip snapshot push would upload, and holds the push back while
-  one holds a known value. A file goes in whole and in the pieces a command
-  prints of it: each dotenv or INI value, each YAML value that is one token
-  or sits under a credential name (`token: …`), each .netrc password, each
-  JSON string, each one-token line. The one line left out is a relative path
-  of ordinary lowercase words (`services/backend`, `isPlainPath`), and only in
-  a file whose other lines name no credential; the file as a whole still
-  matches. So a passphrase or a `user/password` pair written with slashes, on
-  a line of its own in a file that never says what it is, is not matched by
-  itself: store it as a key or a login. A multi-line key goes in those pieces
-  too. A key, a file or a piece longer than `SECRET_REDACTION_MAX` (8192)
-  goes in as consecutive 64-character chunks, so printed whole it is redacted
-  chunk by chunk. A key needs at least `SECRET_REDACTION_MIN` (6) characters,
+  one holds a known value. A file goes in whole, up to `SECRET_REDACTION_MAX`
+  (8192) characters, and its secrets go in by themselves
+  (`shared/contracts/filePieces.ts`). People store documents as files too, so a
+  part of one counts only when something says it is a credential: a credential's
+  name on it (dotenv, INI, YAML, JSON, a quoted value in code), a credential's
+  label above it (`Recovery codes:`), a key block or a .netrc entry around it, a
+  url's `user:password@`, or its own shape (a generated token, a card number, a
+  recovery phrase). A file of three lines or fewer is taken to be the
+  credential. Prose, code, paths, setting names and record ids stay readable. So
+  a passphrase of ordinary words in a longer file that never says what it is, is
+  not matched by itself: store it as a key or a login. Every line of a
+  multi-line key goes in. A key that is only
+  an IP address is no secret, nor is an email in a sign-in's storage. A key or a piece longer than 8192 goes in as
+  consecutive 64-character chunks, so printed whole it is redacted chunk by
+  chunk. A key needs at least `SECRET_REDACTION_MIN` (6) characters,
   the matcher's floor for a Vault value; `validatePayload` refuses a shorter
   one. A sign-in
   goes in as its session cookies and its localStorage tokens (each long value,

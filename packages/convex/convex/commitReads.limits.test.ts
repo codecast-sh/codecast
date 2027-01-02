@@ -94,11 +94,20 @@ test("the finder tests the row that exhausts either limit", async () => {
 test("attribution and landing times share one read budget across distinct large commits", async () => {
   const w = await world();
   const changes = Array.from({ length: 10 }, (_, i) => ({ sha: String(i).repeat(40), subject: "s", committed_at: 5 }));
-  for (const { sha } of changes) await w.insert("commits", row(sha, { files: large, main_at: 7 }));
+  for (const { sha } of changes) await w.insert("commits", row(sha, { team_id: w.team, files: large, main_at: 7 }));
   const result = await w.t.run((ctx) => recordCore(ctx, w.user, { team_id: w.team, repository: REPO, changes, fixes: [] }));
   expect(result.inserted).toBe(changes.length);
   const rows = await w.t.run((ctx) => ctx.db.query("landed_changes").collect());
   expect(rows.map((r) => r.sha)).toEqual(changes.map((c) => c.sha));
   expect(rows[0].landed_at).toBe(7); // Already seen during attribution.
   expect(rows[9].landed_at).toBe(5); // Beyond the shared budget.
+});
+
+test("a landing takes its time from the team's own row, never another team's", async () => {
+  const w = await world();
+  await w.insert("commits", row(SHA, { team_id: w.team, main_at: 9 }));
+  const [theirs, ours] = ["c".repeat(40), SHA];
+  await w.insert("commits", row(theirs, { main_at: 7 }));
+  await w.t.run((ctx) => recordCore(ctx, w.user, { team_id: w.team, repository: REPO, changes: [theirs, ours].map((sha) => ({ sha, subject: "s", committed_at: 5 })), fixes: [] }));
+  expect((await w.t.run((ctx) => ctx.db.query("landed_changes").collect())).map((r) => r.landed_at)).toEqual([5, 9]);
 });

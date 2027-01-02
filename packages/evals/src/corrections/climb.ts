@@ -158,7 +158,8 @@ export interface Rendered {
   sectionsOver: string[];
 }
 
-const RENDER = `import { renderGuidanceFile, guideTopics, GUIDANCE_MAX_CHARS, GUIDANCE_SECTION_MAX_CHARS } from './packages/shared/contracts/snippets';
+const RENDER = `import { renderGuidanceFile, guideTopics } from './packages/shared/contracts/snippets';
+import { GUIDANCE_MAX_CHARS, GUIDANCE_SECTION_MAX_CHARS } from './packages/shared/contracts/guidanceBudget';
 process.stdout.write(JSON.stringify({ text: renderGuidanceFile('full', 'eval'), size: renderGuidanceFile('full', '0.0.0').length, max: GUIDANCE_MAX_CHARS, sectionsOver: guideTopics().filter((t) => t.section.body.length >= GUIDANCE_SECTION_MAX_CHARS).map((t) => t.slug) }));`;
 
 /** The guidance as the tree renders it now, and its size against the budget, from a fresh process (this one imported the sources before any edit). */

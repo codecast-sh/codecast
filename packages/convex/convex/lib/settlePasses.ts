@@ -1,5 +1,5 @@
 // The turns an agent passed on (`[pass]`), as the settle check reads them (idleSummary.ts).
-import { isAgentMessage, isQuietWorkerSettle, isScheduledTaskMessage, isSessionMessage, isTaskNotificationMessage, isTeammateMessage, parseScheduledTask } from "@codecast/shared/contracts";
+import { isAgentMessage, isAutomaticWakeId, isQuietWorkerSettle, isScheduledTaskMessage, isSessionMessage, isTaskNotificationMessage, isTeammateMessage, parseScheduledTask } from "@codecast/shared/contracts";
 import { saysNothingToPerson } from "@codecast/shared/contracts/passReply";
 import { agentPassRow, passedTurns, toolOutputsOf, type PassRow } from "@codecast/shared/contracts/passTurns";
 import { stripContextTags } from "../userMessagesFilter";
@@ -8,7 +8,7 @@ export type TailRow = { role?: string; content?: string | null; tool_results?: u
 
 /** The machine messages the thread folds with a pass (web passRuns WAKE_KINDS). Any other row is owed an answer in words. */
 const isPassableWake = (m: TailRow) =>
-  !!m.client_id?.startsWith("task-wait:") || [isSessionMessage, isAgentMessage, isTeammateMessage, isScheduledTaskMessage, isTaskNotificationMessage].some((is) => is(m.content));
+  isAutomaticWakeId(m.client_id) || [isSessionMessage, isAgentMessage, isTeammateMessage, isScheduledTaskMessage, isTaskNotificationMessage].some((is) => is(m.content));
 
 function passRowOf(m: TailRow, outputOf: ReturnType<typeof toolOutputsOf>): PassRow {
   const text = (m.content ?? "").trim();

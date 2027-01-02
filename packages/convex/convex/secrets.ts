@@ -1484,13 +1484,19 @@ export const redactionPart = internalAction({
   args: { user_id: v.id("users"), refs: v.array(feedRefValidator), salt: v.optional(v.string()) },
   handler: async (ctx, args): Promise<RedactionPart> => {
     const key = args.salt === undefined ? null : digestKey(args.salt);
-    return readPart(args.refs as FeedRef[], async (refs) => {
-      const held: boolean[] = await ctx.runQuery(internal.secrets.redactionHeld, { user_id: args.user_id, refs });
-      return loadCiphertexts(ctx, refs.map((r, i) => (held[i] ? r : {})));
-    }, async (ref, enc) => {
+    const ms = { access: 0, load: 0, open: 0 };
+    const timed = async <T>(step: keyof typeof ms, run: () => Promise<T>): Promise<T> => {
+      const from = Date.now();
+      try { return await run(); } finally { ms[step] += Date.now() - from; }
+    };
+    const part = await readPart(args.refs as FeedRef[], async (refs) => {
+      const held: boolean[] = await timed("access", () => ctx.runQuery(internal.secrets.redactionHeld, { user_id: args.user_id, refs }));
+      return timed("load", () => loadCiphertexts(ctx, refs.map((r, i) => (held[i] ? r : {}))));
+    }, (ref, enc) => timed("open", async () => {
       const values = await openValues(ref, enc);
       return key ? values.map((value) => redactionDigests(value, key)) : values;
-    });
+    }));
+    return { ...part, ms };
   },
 });
 

@@ -22,7 +22,7 @@ import {
 } from "../../lib/deploys/board";
 import { carriedMatches, commitMatches, deployMatches, focusWord, reachDeployOn, rowMatches, type DeployFocus } from "../../lib/deploys/focus";
 import { changeSpot, type Held, type HoldWord, type Spot } from "../../lib/deploys/spot";
-import { isGoing, isOpen, openWords, rebuiltOnly, rollbackTarget, sessionWords, sessionsOf, sourceWord, startedByWords, supersededBy, targetNow, type DeployProductionRow, type DeployTargetRow, type TeamDeployRow } from "../../lib/deploys/targets";
+import { isGoing, isOpen, openWords, rebuiltOnly, rollbackTarget, sessionWords, sessionsOf, sourceWord, startedByWords, supersededBy, targetName, targetNow, type DeployProductionRow, type DeployTargetRow, type TeamDeployRow } from "../../lib/deploys/targets";
 import { rollBackHere, rollbackOffer, type Press, type RollbackPress } from "../../lib/deploys/press";
 import { landFocus } from "../../lib/deploys/landFocus";
 import { ageShort } from "../../lib/lineFlow";
@@ -194,7 +194,8 @@ export function DeploysBoard(p: DeploysBoardProps) {
     <section className="dpp-main" data-deploy-pane={mixed ? "projects" : t.name}>
       <header className="dpp-head">
         <div className="dpp-head-name">
-          <h2 data-deploy-heading>{p.heading ?? t.name}</h2>
+          <h2 data-deploy-heading>{p.heading ?? targetName(t)}</h2>
+          {mixed || p.heading || !t.about ? null : <span className="dpp-about" data-deploy-about>{t.about}</span>}
           {mixed ? null : <span className="dpp-policy" data-policy={t.policy}>{p.personal ? "with every Ship" : t.record_only ? "from its deploy records" : t.runs === "push" ? "on every push" : t.policy === "auto" ? "on green CI" : t.policy === "release" ? "with every release" : "on a press"}</span>}
         </div>
         <div className="dpp-live">

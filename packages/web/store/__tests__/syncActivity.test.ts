@@ -3,10 +3,13 @@ import { useInboxStore, type InboxSession } from "../inboxStore";
 import {
   __resetSyncActivityForTests,
   beginSyncInflight,
+  lastRangePassStartMono,
   lastSyncApplyMono,
+  monotonicNow,
   syncApplySeq,
   syncInflightCount,
 } from "../syncActivity";
+import { createCatchUpRunner } from "../../hooks/useSyncChangeFeed";
 import { createRecoveryController } from "../../hooks/useRecoveryPoll";
 import { INBOX_FACT_FIELDS } from "@codecast/shared/contracts";
 
@@ -83,6 +86,67 @@ describe("in-flight catch-up operations", () => {
     expect(syncInflightCount()).toBe(1);
     b();
     expect(syncInflightCount()).toBe(0);
+  });
+
+  it("the pass clock takes the START of a completed range, never a failed one, a crawl or a poll", () => {
+    expect(lastRangePassStartMono()).toBe(Number.NEGATIVE_INFINITY);
+    beginSyncInflight("range")();
+    beginSyncInflight("crawl")(true);
+    beginSyncInflight("poll")(true);
+    expect(lastRangePassStartMono()).toBe(Number.NEGATIVE_INFINITY);
+    const release = beginSyncInflight("range");
+    const begun = monotonicNow();
+    while (monotonicNow() - begun < 2);
+    release(true);
+    expect(lastRangePassStartMono()).toBeLessThanOrEqual(begun);
+    expect(Number.isFinite(lastRangePassStartMono())).toBe(true);
+  });
+
+  describe("a catch-up run moves the pass clock only when it replayed the person's whole log", () => {
+    const ME = `user:${"u".repeat(32)}`;
+    const TEAM = `team:${"t".repeat(32)}`;
+    const head = (scope_key: string, position: number, floor = 0) => ({ scope_key, position, floor });
+    const range = (args: any) => "scope_key" in args;
+    /** One run through the real runner; says whether the clock moved. */
+    const moved = async (cursors: Record<string, number>, query: (args: any) => unknown): Promise<boolean> => {
+      __resetSyncActivityForTests();
+      useInboxStore.setState({ syncMeta: Object.fromEntries(Object.entries(cursors).map(([k, cursor]) => [`synclog:v1:${k}`, { cursor }])) } as any);
+      await new Promise<void>((done) => createCatchUpRunner({ query: async (_fn: unknown, args: any) => query(args) }, { onError: () => {}, onSettled: done })());
+      expect(syncInflightCount()).toBe(0);
+      return Number.isFinite(lastRangePassStartMono());
+    };
+    const fail = () => { throw new Error("offline"); };
+    const drained = (args: any) => ({ actions: [], nextFrom: args.from + 4, hasMore: false });
+
+    it("a replay to the head, or a log already at its head, moves it", async () => {
+      expect(await moved({ [ME]: 1 }, (a) => (range(a) ? drained(a) : { heads: [head(ME, 5)] }))).toBe(true);
+      expect(await moved({ [ME]: 5 }, (a) => (range(a) ? fail() : { heads: [head(ME, 5)] }))).toBe(true);
+    });
+
+    it("a failed range leaves it, though the scope error stays inside the pass", async () => {
+      expect(await moved({ [ME]: 1 }, (a) => (range(a) ? fail() : { heads: [head(ME, 5)] }))).toBe(false);
+    });
+
+    it("the page cap short of the head leaves it", async () => {
+      expect(await moved({ [ME]: 1 }, (a) => (range(a) ? { actions: [], nextFrom: a.from + 1, hasMore: true } : { heads: [head(ME, 30_000)] }))).toBe(false);
+    });
+
+    it("absent heads, a cold cursor, a resync or an empty answer below the head leave it", async () => {
+      expect(await moved({ [ME]: 1 }, fail)).toBe(false);
+      expect(await moved({ [ME]: 1 }, () => null)).toBe(false);
+      expect(await moved({ [ME]: 1 }, () => ({ heads: [] }))).toBe(false);
+      expect(await moved({}, () => ({ heads: [head(ME, 5)] }))).toBe(false);
+      expect(await moved({ [ME]: 1 }, () => ({ heads: [head(ME, 5, 3)] }))).toBe(false);
+      expect(await moved({ [ME]: 1 }, (a) => (range(a) ? { resync: true } : { heads: [head(ME, 5)] }))).toBe(false);
+      expect(await moved({ [ME]: 1 }, (a) => (range(a) ? { actions: [], nextFrom: a.from, hasMore: false } : { heads: [head(ME, 5)] }))).toBe(false);
+    });
+
+    it("a team scope neither holds it back nor moves it for the person's", async () => {
+      const heads = { heads: [head(TEAM, 5), head(ME, 5)] };
+      const only = (ok: string) => (a: any) => (!range(a) ? heads : a.scope_key === ok ? drained(a) : fail());
+      expect(await moved({ [ME]: 1, [TEAM]: 1 }, only(ME))).toBe(true);
+      expect(await moved({ [ME]: 1, [TEAM]: 1 }, only(TEAM))).toBe(false);
+    });
   });
 
   it("a recovery poll is in flight for exactly the duration of its fetch", async () => {

@@ -2,7 +2,7 @@
 // running across an update. On a held machine the daemon that reattaches it gives those files second names in kept, and
 // keeps the state the host wrote last. The host here is testing/oldHost.ts, which ends as those versions did.
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "../test-helpers/codecastDir.js";
@@ -249,3 +249,54 @@ test("on a machine that is not held, nothing goes to kept", async () => {
   await ended(h, w);
   expect(fs.existsSync(keptDir())).toBe(false);
 }, T);
+
+describe("a daemon starting on a held machine with many bound sessions", () => {
+  const BOUND = 400;
+  const id = (i: number) => `${String(i).padStart(8, "0")}-0000-4000-8000-000000000000`;
+
+  /** Sessions that ended long ago: no host runs, and each left a log. `linked` of them were kept at an earlier start. */
+  function endedSessions(w: FakeWorld, linked: number) {
+    const bindings: Record<string, unknown> = {};
+    fs.mkdirSync(keptDir("claude-sdk"), { recursive: true });
+    for (let i = 0; i < BOUND; i++) {
+      bindings[`conv-${i}`] = { sessionId: id(i), hostId: id(i), spec: { ...w.spec(), sessionId: id(i) }, sentAt: {} };
+      const log = sdkHostPaths(id(i), w.hostDir).log;
+      fs.writeFileSync(log, `log ${i}`);
+      if (i < linked) fs.linkSync(log, path.join(keptDir("claude-sdk"), `${path.basename(log)}.20261227T132026.1.linked`));
+    }
+    fs.writeFileSync(path.join(w.hostDir, "conversations.json"), JSON.stringify(bindings));
+  }
+
+  test("what the daemon does next runs before any file is kept", async () => {
+    hold();
+    const w = world();
+    endedSessions(w, 0);
+    const d = daemon(w);
+    let keptAtNext = -1;
+    const done = d.backend.reattachAll();
+    // What the daemon does next in the same turn is subscribe to its messages.
+    expect(kept()).toEqual([]);
+    queueMicrotask(() => { keptAtNext = kept().length; });
+    await done;
+    expect(keptAtNext).toBe(0);
+    expect(kept()).toHaveLength(BOUND);
+  }, T);
+
+  test("the never-touch list and the kept folder are read once for all of them, and a kept file gets no second name", async () => {
+    hold();
+    const w = world();
+    endedSessions(w, BOUND - 1);
+    const d = daemon(w);
+    const list = spyOn(fs, "readFileSync");
+    const folder = spyOn(fs, "readdirSync");
+    try {
+      await d.backend.reattachAll();
+      expect(list.mock.calls.filter(([file]) => file === treePolicyFile())).toHaveLength(1);
+      expect(folder.mock.calls.filter(([dir]) => dir === keptDir("claude-sdk"))).toHaveLength(1);
+    } finally {
+      list.mockRestore();
+      folder.mockRestore();
+    }
+    expect(kept()).toHaveLength(BOUND);
+  }, T);
+});

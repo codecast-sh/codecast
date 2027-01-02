@@ -1,7 +1,5 @@
 import { LogoIcon } from "../Logo";
-import { NewSessionShipSwitch } from "../FireAndForget";
-import { NewSessionTemporarySwitch } from "../temporary/NewSessionTemporarySwitch";
-import { NewSessionNoMemorySwitch } from "../noMemory/NewSessionNoMemorySwitch";
+import { NewSessionFiling } from "./NewSessionFiling";
 import { ComposeTaskLine } from "../ComposeTaskLine";
 import { useComposeTaskSig } from "../../lib/taskCompose";
 import { NewSessionSharing } from "./NewSessionSharing";
@@ -44,7 +42,8 @@ import { toastWriteError } from "../../lib/dispatchBinding";
 import { ComposeRolePicker } from "../ComposeRolePicker";
 import type { RoleRecipient } from "../../lib/roleRecipients";
 import { AgentTypeIcon } from "../AgentTypeIcon";
-import { AgentDefinitionPill, FOOT_PICK, LaunchEffortPill, LaunchModelLabel, LaunchModelPill, ModelEffortRows, useLaunchModel } from "../ModelEffortPicker";
+import { stepEffort } from "../../lib/effortStep";
+import { AgentDefinitionPill, EffortMeter, FOOT_PICK, LaunchModelLabel, LaunchModelPill, ModelEffortRows, useLaunchModel } from "../ModelEffortPicker";
 import { useConvex, useConvexAuth } from "convex/react";
 import { api as _typedApi } from "@codecast/convex/convex/_generated/api";
 import { buildProjectPathOptions, inferHomeDir, resolveCustomPath, displayPath, inferProjectBase, isExplicitPath, type ProjectPathOption } from "../../lib/utils";
@@ -59,9 +58,10 @@ import { browseProjectOrder, folderTeam, frequentProjectChips } from "../../lib/
 import { ChevronDown, Search } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { useHostLoads } from "../../hooks/useHostLoads";
-import { MachineChips } from "../MachineChips";
+import { MachineChips, MachineMenuItems, MachineTriggerWords } from "../MachineChips";
+import { offersMachines } from "../../lib/machinePicker";
 import { SharedWithMark } from "../ProjectPathPicker";
-import { ModeSwitch, SessionModeToggles, SessionPlacementMenu, type SessionModeTogglesProps, type SessionPlacement } from "../SessionModeToggles";
+import { SessionModeToggles, SessionPlacementMenu, type SessionModeTogglesProps, type SessionPlacement } from "../SessionModeToggles";
 import { pathOnMyMachines, projectOfPath, repoName, resolveMachineSelection, initialMachinePick, pickInForce } from "../../lib/machinePicker";
 import { commitProjectSwitch } from "../../lib/projectSwitch";
 import { cloudHostOf, cloudParkNeeded, cloudToggleAvailable, defaultSessionMachineId, isCloudHost, machineLacksProject, machineSelectionAfterCloudToggle, machineSelectionAfterPick, projectPathOnPick, routeProjectPick, switchReconfigureArgs, machineSwitchDropsClaudeProfile, type SessionMachine } from "../../lib/sessionMachines";
@@ -126,7 +126,7 @@ function restorePickerFocus(prev: HTMLElement | null) {
 /** The most folders the expanded browse row draws; typing searches every one. */
 const BROWSE_MAX = 50;
 
-export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline = false, modeSlot }: {
+export function ProjectSwitcher({ conversation, handleRef, headline = false, modeSlot }: {
   conversation: ConversationData;
   handleRef?: React.MutableRefObject<PickerHandle | null>;
   // The new-session page's question over the chips ("What should we build in
@@ -136,11 +136,6 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // chips. Provided → portaled into the host's slot (the composer foot on the
   // new-session page), and the meta row goes.
   modeSlot?: HTMLElement | null;
-  // Where the machine picker renders. Omitted → inline above the folder chips
-  // (the standalone non-owner surface). Provided → portaled into the host's
-  // slot (NewSessionView puts it on the Context line); null while the slot
-  // element hasn't mounted yet, during which nothing renders.
-  machineSlot?: HTMLElement | null;
 }) {
   // Narrowed: only _id/project_path/git_root/owner_device_id/target_device_id are
   // read here, none of which change on a heartbeat — so the always-rendered
@@ -667,21 +662,31 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // Mouse-first, and hidden entirely for the single-machine case so that
   // experience is untouched. Rests collapsed as one pill (the machine the
   // session will run on); a click unfolds the full chip row.
+  // In the composer foot the machines are rows of the placement menu instead.
+  const machineMenu = {
+    loads: hostLoads,
+    machines: machineChips,
+    selectedPool: pickedPool,
+    selectedDeviceId,
+    lacksProject: currentProject ? (d: SessionMachine) => machineLacksProject(d, currentProject) : undefined,
+    projectName: currentName,
+    onShare: () => useInboxStore.getState().openSettingsModal("devices"),
+    joinable,
+    onJoin: () => useInboxStore.getState().openSettingsModal("devices"),
+    cloudRefusal,
+  };
+  // The cloud placement names its host or pool, unless the agent has a cloud of its own: then that row is the provider's, and the host
+  // is named here. The machine in front of the person goes without saying.
+  const lacksHere = !!(routedMachine && currentProject && machineLacksProject(routedMachine, currentProject));
+  const machineWords = routedMachine && (cloudMode ? !!cloudAgent : offersMachines(machineMenu) && (pickedPool || routedMachine.device_id !== localDeviceId || lacksHere))
+    ? <MachineTriggerWords machine={routedMachine} pool={pickedPool} missing={lacksHere ? currentName : undefined} />
+    : undefined;
   const machineUi = (
     <MachineChips
-      loads={hostLoads}
-      machines={machineChips}
-      selectedPool={pickedPool}
-      selectedDeviceId={selectedDeviceId}
-      lacksProject={currentProject ? (d) => machineLacksProject(d, currentProject) : undefined}
-      projectName={currentName}
+      {...machineMenu}
       open={machinesOpen}
       onOpen={() => setMachinesOpen(true)}
       onPick={(d, pool) => { handleMachinePick(d, pool); setMachinesOpen(false); }}
-      onShare={() => useInboxStore.getState().openSettingsModal("devices")}
-      joinable={joinable}
-      onJoin={() => useInboxStore.getState().openSettingsModal("devices")}
-      cloudRefusal={cloudRefusal}
     />
   );
 
@@ -741,7 +746,15 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
 
   return (
     <div className="flex flex-col items-center gap-3">
-      {modeSlot && createPortal(<SessionPlacementMenu {...modeProps} onPick={pickPlacement} />, modeSlot)}
+      {modeSlot && createPortal(
+        <SessionPlacementMenu
+          {...modeProps}
+          onPick={pickPlacement}
+          machineRows={offersMachines(machineMenu) ? <MachineMenuItems {...machineMenu} onPick={handleMachinePick} /> : undefined}
+          machineWords={machineWords}
+        />,
+        modeSlot,
+      )}
       {headline && <ComposeTaskLine sig={taskSig} />}
       {headline && (
         <h1 className="mb-1 text-center text-xl sm:text-2xl font-medium tracking-tight text-sol-text">
@@ -765,11 +778,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
           </>}
         </h1>
       )}
-      {machineSlot === undefined
-        ? machineUi
-        : machineUi && machineSlot
-          ? createPortal(machineUi, machineSlot)
-          : null}
+      {modeSlot === undefined && machineUi}
 
       {!headline && !currentPath && (
         <button type="button" onClick={focusPicker} className="text-xs text-sol-cyan hover:text-sol-text transition-colors">Pick a folder to start</button>
@@ -930,7 +939,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
       {!picking && currentPath && <FolderSyncControl folder={currentPath} />}
 
       {modeSlot === undefined && <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 max-w-3xl">
-        <NewSessionBucketPill conversation={conversation} />
+        <NewSessionFiling conversationId={String(conversation._id)} />
 
         <SessionModeToggles {...modeProps} />
 
@@ -1114,6 +1123,8 @@ function AgentSwitcher({ conversation, showWorkflow, onToggleWorkflow, selectedW
     const current = AGENT_OPTIONS.find((a) => a.type === currentAgent)
       ?? AGENT_PICKER_OPTIONS.find((a) => a.convexType === currentAgent);
     const sessionId = storeSession?._id || conversation._id;
+    // A cloud agent launch runs at its provider's effort, and some clients have no levels.
+    const takesEffort = !hosted && !!launch.cfg && launch.cfg.efforts.length > 0 && !launch.cloudLaunch;
     return (
       <>
         <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
@@ -1123,6 +1134,7 @@ function AgentSwitcher({ conversation, showWorkflow, onToggleWorkflow, selectedW
               <span className="contents" title="Agent and model for this session">
                 <span className={agentAccent(currentAgent).text}>{current?.label ?? currentAgent}</span>
                 {!hosted && launch.cfg && <LaunchModelLabel label={launch.label} noDefault={launch.noDefault} glyph={launch.glyph} />}
+                {takesEffort && <span className="inline-flex" data-launch-effort={launch.effort ?? ""} title={launch.effort ? `${launch.effort} effort` : undefined}><EffortMeter levels={launch.cfg!.efforts} effort={launch.effort} conversationId={sessionId} /></span>}
                 <ChevronDown className="w-3 h-3 opacity-50" />
               </span>
             </button>
@@ -1144,18 +1156,21 @@ function AgentSwitcher({ conversation, showWorkflow, onToggleWorkflow, selectedW
                 ))}
               </div>
               {!hosted && launch.cfg && (
-                <div className="w-64 modern:w-80 p-1 border-l border-sol-border/40 max-h-[60vh] overflow-y-auto">
-                  <ModelEffortRows {...launch.rowProps} part="model" />
+                <div className="flex w-64 modern:w-80 max-h-[70vh] flex-col border-l border-sol-border/40">
+                  <div className="min-h-0 flex-1 overflow-y-auto p-1"><ModelEffortRows {...launch.rowProps} part="model" /></div>
+                  {/* Under the list, never inside its scroll: effort stays in view however many models there are. */}
+                  {takesEffort && (
+                    <div className="shrink-0 border-t border-sol-border/40 p-1">
+                      <ModelEffortRows {...launch.rowProps} part="effort" onStepEffort={(dir) => stepEffort(sessionId, dir, true)} />
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           </DropdownMenuContent>
         </DropdownMenu>
         {!hosted && (
-          <>
-            <LaunchEffortPill conversationId={sessionId} />
-            <AgentDefinitionPill conversationId={sessionId} variant="ghost" />
-          </>
+          <AgentDefinitionPill conversationId={sessionId} variant="ghost" />
         )}
       </>
     );
@@ -1242,89 +1257,6 @@ function AgentSwitcher({ conversation, showWorkflow, onToggleWorkflow, selectedW
  * `agentControls` to drive workflow selection from the host; omitted, it manages
  * its own local state (the popup case).
  */
-// Subtle bucket affordance on the new-session surface: invisible when the user
-// has no buckets; otherwise a small pill showing where this session will be
-// filed (defaults to the focused bucket chip). Click opens the same palette
-// picker the Ctrl+Shift+M chord uses.
-function NewSessionBucketPill({ conversation }: { conversation: ConversationData }) {
-  const buckets = useInboxStore((st) => st.buckets);
-  const bucketAssignments = useInboxStore((st) => st.bucketAssignments);
-  // Auto-filing applies only to an INCLUDE label chip — an excluded label must
-  // never claim new blanks.
-  const activeBucketFilter = useInboxStore((st) => (st.bucketFilterExclude ? null : st.activeBucketFilter));
-  const convId = conversation._id;
-
-  const visibleBuckets = useMemo(
-    () => (Object.values(buckets) as BucketItem[]).filter((b) => !b.archived_at),
-    [buckets],
-  );
-  const assigned = useMemo(() => {
-    const bucketId = convBucketMap(bucketAssignments)[convId];
-    return bucketId ? (buckets[bucketId] ?? null) : null;
-  }, [bucketAssignments, buckets, convId]);
-
-  // A pre-warmed blank opened while a bucket chip is focused files itself there
-  // (the create-time stamp in beginOptimisticSession covers fresh creates; this
-  // covers blanks that existed before the filter was set).
-  useWatchEffect(() => {
-    if (!activeBucketFilter || assigned) return;
-    const store = useInboxStore.getState();
-    const real = store.getConvexId(convId) ?? convId;
-    if (!isConvexId(real)) return;
-    if (Object.values(store.bucketAssignments).some((row) => row.conversation_id === real)) return;
-    withoutUndo(() => store.assignSessionToBucket(real, activeBucketFilter));
-  }, [convId, activeBucketFilter, assigned]);
-
-  if (visibleBuckets.length === 0) return null;
-
-  const openPicker = () => {
-    const store = useInboxStore.getState();
-    const session = store.sessions[convId];
-    if (session) store.openPalette({ targets: [session], targetType: "session", mode: "bucket" });
-  };
-  const color = assigned ? getLabelColor(assigned.name) : null;
-  return (
-    <button
-      onClick={openPicker}
-      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-meta leading-4 transition-colors ${
-        assigned && color
-          ? "border-sol-border/40 bg-sol-bg-alt/40 hover:border-sol-border/70"
-          : "border-dashed border-sol-border/50 text-sol-text-dim/60 hover:text-sol-cyan hover:border-sol-cyan/40 hover:bg-sol-cyan/5"
-      }`}
-      title="Choose a label for this session"
-    >
-      {assigned && color ? (
-        <>
-          <span className={`w-1.5 h-1.5 rounded-[2px] ${color.dot}`} />
-          <span className={color.text}>{assigned.name}</span>
-        </>
-      ) : (
-        <span>+ label</span>
-      )}
-    </button>
-  );
-}
-
-/** The new-session composer's Project switch: on, the session starts a new
- *  project named after its first message and is that project's main session
- *  (session-projects.md SP4). Shown only before the session exists, and not
- *  for one already started inside a project. */
-function NewSessionProjectToggle({ conversation }: { conversation: ConversationData }) {
-  const id = conversation._id;
-  const on = useInboxStore((st) => !!st.sessions[id]?._newProject);
-  const inProject = useInboxStore((st) => !!st.sessions[id]?.project_id);
-  if (isConvexId(id) || inProject) return null;
-  return (
-    <ModeSwitch
-      on={on}
-      accent="cyan"
-      label="new project"
-      title="Start a project with this session as its main session"
-      onClick={() => useInboxStore.getState().setSessionNewProject(id, !on)}
-    />
-  );
-}
-
 /** The new-session composer's foot: the slot NewSessionView fills with the
  *  launch pickers, and attach. The page (ConversationView) and the popup
  *  (ComposeView) both hand it to MessageInput as composerFoot. */
@@ -1365,12 +1297,9 @@ function OrchestratorIntro({ priority }: { priority: string }) {
 export function NewSessionView({ conversation, agentControls, slots, role }: {
   conversation: ConversationData;
   agentControls?: NewSessionAgentControls;
-  // The new-session page (ConversationView): the host's composer foot and the
-  // space under the composer. Given, the launch pickers render in the foot
-  // and the context line below; null while a slot element hasn't mounted
-  // yet. Omitted (the compose popup), everything renders here above the
-  // host's input.
-  slots?: { foot: HTMLElement | null; below: HTMLElement | null };
+  // The new-session page (ConversationView) and the page-shaped popup: the host's composer foot, which the launch pickers render
+  // into; null while the slot element hasn't mounted yet. Omitted (the docked popup), they render here above the host's input.
+  slots?: { foot: HTMLElement | null };
   // The new-session page's recipient (ComposeRolePicker): picked, the request
   // goes to that role's standing session, which chooses project and agent, so
   // the launch pickers step aside.
@@ -1394,11 +1323,8 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
   // the stub; the project picker reads that pick when it mounts, so each
   // start mounts it again.
   const startN = useInboxStore((s) => stubStart(s.sessions[s.resolveLiveSessionId(conversation._id)])._start_n ?? 0);
-  // The machine picker's logic lives in ProjectSwitcher (a machine pick scopes
-  // the folder list), but it renders down on the Context line — this slot is
-  // the portal target StableContextPicker mounts at the end of that line.
-  const [machineSlot, setMachineSlot] = useState<HTMLElement | null>(null);
-  // Sub-slots inside the host's slots, so the pieces land in a fixed order.
+  // Where the placement menu lands: its logic lives in ProjectSwitcher (a machine pick scopes the folder list), and it is drawn
+  // among the other pickers, so the pieces keep a fixed order.
   const [modeSlot, setModeSlot] = useState<HTMLElement | null>(null);
   useNewSessionChords(rootRef, projectsRef, agentsRef);
 
@@ -1425,21 +1351,21 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
       compact={compact}
     />
   );
-  const contextLine = (className: string) => (
-    <ErrorBoundary name="StableContextPicker" level="inline">
-      <div className={className}>
-        <StableContextPicker
-          conversationId={conversation._id}
-          trailing={<div ref={setMachineSlot} className="flex-shrink-0 min-w-0" />}
-        />
-      </div>
-    </ErrorBoundary>
+  // The launch pickers, each the answer to one question: where it runs, who sees it and for how long, what it starts knowing,
+  // where it is filed. A new launch option joins the menu whose question it answers (docs/ui-conventions.md).
+  const launchPickers = !hosted && (
+    <>
+      <div ref={setModeSlot} className="contents" />
+      <NewSessionSharing conversationId={String(conversation._id)} />
+      <ErrorBoundary name="StableContextPicker" level="inline"><StableContextPicker conversationId={String(conversation._id)} /></ErrorBoundary>
+      <NewSessionFiling conversationId={String(conversation._id)} />
+      <StartLinkNotice conversationId={String(conversation._id)} />
+    </>
   );
 
   if (slots) {
     // The new-session page: the question and the project chips here, right
-    // above the composer; the launch pickers in its foot; the context line,
-    // the label and this project's sessions under it.
+    // above the composer, and the launch pickers in its foot.
     return (
       <div ref={rootRef} className="flex flex-col items-center w-full">
         {role && !onlyHosted && (
@@ -1449,40 +1375,15 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
         {!hosted && <ComposeStartRow conversationId={String(conversation._id)} className="max-w-3xl px-4 mb-2" />}
         {hosted ? <HostedComposeIntro /> : (
           <ErrorBoundary name="ProjectSwitcher" level="inline">
-            <ProjectSwitcher key={startN} conversation={conversation} handleRef={projectsRef} machineSlot={machineSlot} headline modeSlot={modeSlot} />
+            <ProjectSwitcher key={startN} conversation={conversation} handleRef={projectsRef} headline modeSlot={modeSlot} />
           </ErrorBoundary>
         )}
         {slots.foot && createPortal(
           <>
             {agentRow && agentSwitcher(true)}
-            {!hosted && <div ref={setModeSlot} className="contents" />}
-            {!hosted && <NewSessionSharing conversationId={String(conversation._id)} />}
-            {!hosted && <span className="ml-2 inline-flex"><NewSessionProjectToggle conversation={conversation} /></span>}
-            {!hosted && <span className="ml-2 inline-flex"><NewSessionShipSwitch conversation={conversation} /></span>}
-            {!hosted && <span className="ml-2 inline-flex"><NewSessionTemporarySwitch conversation={conversation} /></span>}
-            {!hosted && <span className="ml-2 inline-flex min-w-0"><NewSessionNoMemorySwitch conversation={conversation} /></span>}
-            {!hosted && <span className="ml-2 inline-flex min-w-0"><StartLinkNotice conversationId={String(conversation._id)} /></span>}
+            {launchPickers}
           </>,
           slots.foot,
-        )}
-        {slots.below && !hosted && createPortal(
-          <>
-            {/* The strip tucked under the composer: which machine, what
-                context rides along, and the label. Its tint is opaque, so it
-                reads the same over a picture's dark backdrop. */}
-            <div className="mx-auto conv-col px-2 sm:px-4">
-              <div className="mx-4 flex flex-wrap items-start gap-x-3 gap-y-1 rounded-b-xl border border-t-0 border-sol-border/50 bg-[color-mix(in_srgb,var(--sol-bg-alt)_40%,var(--sol-bg))] px-3 pt-1.5 pb-1.5">
-                <div ref={setMachineSlot} className="shrink-0 min-w-0 max-w-full" />
-                <ErrorBoundary name="StableContextPicker" level="inline">
-                  {/* 10rem is as narrow as the context line gets beside the
-                      machine chip; below it the line wraps under the chip. */}
-                  <StableContextPicker conversationId={conversation._id} className="flex-[1_1_10rem] min-w-0 pt-1" />
-                </ErrorBoundary>
-                <NewSessionBucketPill conversation={conversation} />
-              </div>
-            </div>
-          </>,
-          slots.below,
         )}
         </>}
       </div>
@@ -1500,11 +1401,10 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
         <>
           <ComposeStartRow conversationId={String(conversation._id)} className="px-4 mb-2" />
           <ErrorBoundary name="ProjectSwitcher" level="inline">
-            <ProjectSwitcher key={startN} conversation={conversation} handleRef={projectsRef} machineSlot={machineSlot} />
+            <ProjectSwitcher key={startN} conversation={conversation} handleRef={projectsRef} modeSlot={modeSlot} />
           </ErrorBoundary>
           <div className="flex-1" />
-          <div className="w-full px-4 mb-2 flex items-center"><NewSessionProjectToggle conversation={conversation} /><span className="ml-2 inline-flex"><NewSessionShipSwitch conversation={conversation} /></span><span className="ml-2 inline-flex"><NewSessionTemporarySwitch conversation={conversation} /></span><span className="ml-2 inline-flex min-w-0"><NewSessionNoMemorySwitch conversation={conversation} /></span><span className="ml-2 inline-flex"><NewSessionSharing conversationId={String(conversation._id)} /></span><span className="ml-2 inline-flex min-w-0"><StartLinkNotice conversationId={String(conversation._id)} /></span></div>
-          {contextLine("w-full px-4 mb-4")}
+          <div className="mb-2 flex w-full flex-wrap items-center justify-center gap-0.5 px-2">{launchPickers}</div>
         </>
       )}
       {agentRow && agentSwitcher(false)}

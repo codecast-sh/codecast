@@ -66,6 +66,7 @@ export const SESSION_WORD_READS: Record<string, number> = {
   "lib/prioritySessionTitle": 1,
   "lib/provisionalTitle": 3,
   "lib/pushRelay": 2,
+  "lib/readAccess": 1, // the title in the notification to a person just allowed to read the session
   "lib/reportsTo": 1,
   "lib/roleRouteUp": 3,
   "lib/runAgentSessions": 3,

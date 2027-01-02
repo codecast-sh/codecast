@@ -220,10 +220,10 @@ function ScopeLabel({ scopeKey, sample }: { scopeKey: string; sample?: SessionDe
 }
 
 // A role's name, for the "with a lead" fold. Enrichment: the row carries
-// only the role id, and a missing brief degrades to "a lead".
+// only the role id, and a missing card degrades to "a lead".
 function RoleName({ roleId }: { roleId: string }) {
-  const { data } = useStoredQuery(api.org.brief, { role_id: roleId });
-  return <>{data?.role?.name ?? "a lead"}</>;
+  const { data } = useStoredQuery(api.org.roleCard, { role_id: roleId });
+  return <>{data?.name ?? "a lead"}</>;
 }
 
 function QueueGroup({ group, selecting, selected, onToggle, keys }: { group: DecisionGroup; selecting: boolean; selected: Set<string>; onToggle: (id: string) => void; keys: boolean }) {

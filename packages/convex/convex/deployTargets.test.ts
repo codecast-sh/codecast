@@ -3,7 +3,6 @@ import { getFunctionName } from "convex/server";
 import { publish, recordLiveRead, recordShipPass, reportMainCommits, request, view } from "./deployTargets";
 import { checkSuiteCi, recordCommitCi, recordGithubDeployStatus, recordWorkflowRunDeploy, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
 import { recordDeployMarker } from "./deploys";
-import { liveReaderUrlRefusal } from "./lib/liveReaderUrl";
 import { cancelForPause, mayDispatchCore, nextCore, readRun, recordRun, send, settle, sweepCore } from "./deployDispatch";
 import { endingOf, liftEndedPauses, remindCore, rollback } from "./deployRollback";
 import { grant as grantPause, lift as liftPause, pause as pausePause, status as pauseStatus } from "./deployPause";
@@ -229,14 +228,6 @@ describe("recording every way a target goes live (DP11)", () => {
     expect((await viewOf(ctx, "web"))[0].live.sha).toBe(sha(1));
   });
 
-  test("a json reader records a deploy when the document names a new commit, once", async () => {
-    const { t, ctx } = await published();
-    const cli = t.deploy_targets.find((r) => r.name === "cli");
-    expect(await (recordLiveRead as any)._handler(ctx, { target_id: cli._id, sha: sha(4), version: "1.2.0" })).toBe("dp-1");
-    expect(await (recordLiveRead as any)._handler(ctx, { target_id: cli._id, sha: sha(4), version: "1.2.0" })).toBeNull();
-    expect(t.deploys[0]).toMatchObject({ target: "cli", sha: sha(4), version: "1.2.0", source: "live reader" });
-  });
-
   test("a mark that names its deploy finishes it with the sha that actually went out", async () => {
     const { t, ctx } = await published();
     await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }], NOW - 10_000);
@@ -352,51 +343,6 @@ describe("a repository GitHub does not report", () => {
     await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "backend", sha: sha(1), repository: REPO, source: "m", at: NOW });
     const [backend] = await viewOf(ctx, "backend");
     expect(backend.queue).toMatchObject({ known: true, commits: 1, untouched: 1 });
-  });
-});
-
-describe("a json live reader's url (pollLiveReaders)", () => {
-  test("only https to a public host is fetched", () => {
-    for (const url of [
-      "file:///etc/passwd",
-      "ftp://dl.acme.dev/latest.json",
-      "not a url",
-      "http://localhost:3210/latest.json",
-      "http://127.0.0.1/latest.json",
-      "http://2130706433/latest.json",
-      "http://0.0.0.0/",
-      "http://10.1.2.3/latest.json",
-      "http://172.16.0.9/x",
-      "http://192.168.1.1/x",
-      "http://100.64.0.1/x",
-      "http://169.254.169.254/latest/meta-data/",
-      "http://[::1]/x",
-      "http://[fd00::1]/x",
-      "http://[fe80::1]/x",
-      "http://[::ffff:10.0.0.1]/x",
-      "http://convex-backend:3210/x",
-      "http://db.internal/x",
-      "http://printer.local/x",
-      "https://user:pw@dl.acme.dev/latest.json",
-      "http://dl.acme.dev/latest.json",
-    ]) expect([url, liveReaderUrlRefusal(url) !== null]).toEqual([url, true]);
-  });
-
-  test("publish refuses a json reader aimed inside the network, and stores nothing", async () => {
-    const t = await seed();
-    const inside = { ...TARGETS[2], live: { ...TARGETS[2].live, url: "http://169.254.169.254/latest/meta-data/" } };
-    await expect((publish as any)._handler(ctxFor(t), { api_token: TOKEN, team_id: TEAM, repository: REPO, targets: [inside] })).rejects.toThrow("must name a public host");
-    expect(t.deploy_targets).toEqual([]);
-  });
-
-  test("a public release document is still read", () => {
-    for (const url of [
-      "https://dl.acme.dev/latest.json",
-      "https://dl.acme.dev:8443/latest.json",
-      "https://8.8.8.8/latest.json",
-      "https://172.32.0.1/x",
-      "https://[2606:4700::1111]/x",
-    ]) expect([url, liveReaderUrlRefusal(url)]).toEqual([url, null]);
   });
 });
 
@@ -750,6 +696,27 @@ describe("rolling production back (DP19)", () => {
     expect(p.lifted_at).toBeUndefined();
   });
 
+  test("a pause counted from a commit of another team's says it may not lift by itself", async () => {
+    const { t, ctx } = await rolledBack(["api/b.ts"]);
+    t.teams[0].timezone = "America/Los_Angeles";
+    // With no Release Captain the reminder goes to whoever paused, as a notification.
+    t.org_roles.length = 0;
+    const wednesday = Date.parse("2026-11-25T18:00:00Z");
+    const said = async () => {
+      t.notifications = [];
+      Object.assign(t.deploy_pauses[0], { created_at: wednesday - 5 * 3_600_000, reminded_at: undefined });
+      expect(await remindCore(ctx, wednesday)).toBe(1);
+      expect(t.notifications.map((n) => [n.type, String(n.recipient_user_id)])).toEqual([["production_paused", ME]]);
+      return t.notifications[0].message.includes("this pause may not lift by itself: lift it by hand");
+    };
+    expect(await endingOf(ctx, t.deploy_pauses[0])).toBe("waiting");
+    expect(await said()).toBe(false);
+    for (const c of t.commits) c.team_id = "another_team";
+    expect(await endingOf(ctx, t.deploy_pauses[0])).toBe("unreadable");
+    expect(await said()).toBe(true);
+    expect(await liftEndedPauses(ctx, REPO)).toEqual([]);
+  });
+
   test("a standing pause reminds whoever lifts it only inside the team's working hours", async () => {
     const { t, ctx } = await rolledBack(["api/b.ts"]);
     t.teams[0].timezone = "America/Los_Angeles";
@@ -763,38 +730,5 @@ describe("rolling production back (DP19)", () => {
     expect(await remindCore(ctx, wednesdayMorning)).toBe(1);
     expect(t.deploy_pauses[0].reminded_at).toBe(wednesdayMorning);
     expect(await remindCore(ctx, wednesdayMorning + 3_600_000)).toBe(0);
-  });
-});
-
-describe("a target pinned to one machine (DP10, DeployTarget.machine)", () => {
-  const pub = (ctx: any, device: string, root: string, cli: Record<string, unknown> = { machine: "a1b2c3d4" }) =>
-    (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets: [TARGETS[0], { ...TARGETS[2], ...cli }], device_id: device, root });
-  const where = (t: any, name: string) => { const r = t.deploy_targets.find((x: any) => x.name === name); return [r.device_id, r.root, r.machine]; };
-
-  test("only its machine places it; every other publish keeps it there, even one by a cast that drops the key", async () => {
-    const t = await seed("admin");
-    const ctx = ctxFor(t);
-    // Declared from another machine first: the pin stands, and nothing runs the target until its machine publishes.
-    await pub(ctx, "box-0001", "/box/repo");
-    expect(where(t, "cli")).toEqual([undefined, undefined, "a1b2c3d4"]);
-    expect(where(t, "backend")).toEqual(["box-0001", "/box/repo", undefined]);
-    await pub(ctx, "a1b2c3d4e5f60718", "/mac/repo");
-    expect(where(t, "cli")).toEqual(["a1b2c3d4e5f60718", "/mac/repo", "a1b2c3d4"]);
-    expect(where(t, "backend")).toEqual(["a1b2c3d4e5f60718", "/mac/repo", undefined]);
-    // Another machine's publish moves the unpinned targets and leaves the pinned one, with or without the key.
-    await pub(ctx, "box-0001", "/box/repo");
-    await pub(ctx, "box-0001", "/box/repo", {});
-    expect(where(t, "cli")).toEqual(["a1b2c3d4e5f60718", "/mac/repo", "a1b2c3d4"]);
-    expect(where(t, "backend")).toEqual(["box-0001", "/box/repo", undefined]);
-  });
-
-  test("its own machine unpins it by publishing a file without the key", async () => {
-    const t = await seed("admin");
-    const ctx = ctxFor(t);
-    await pub(ctx, "a1b2c3d4e5f60718", "/mac/repo");
-    await pub(ctx, "a1b2c3d4e5f60718", "/mac/repo", {});
-    expect(where(t, "cli")).toEqual(["a1b2c3d4e5f60718", "/mac/repo", undefined]);
-    await pub(ctx, "box-0001", "/box/repo", {});
-    expect(where(t, "cli")).toEqual(["box-0001", "/box/repo", undefined]);
   });
 });

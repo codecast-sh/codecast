@@ -12,7 +12,7 @@ import { CHAPTER_CHARS, MAX_CHAPTERS, NOTES_CHARS, RECENT_CHARS, SAID_CHARS, cos
 import { READY_RATE, SESSION_RATE } from "./sessionNarratives";
 import { stampPriorOwnerPage } from "./ownerAttribution";
 import { supersedeApiErrorBanners } from "./messages";
-import { READY_WAIT_MS, scheduleNarrativeRefresh, VIEWED_MS } from "./lib/sessionNarrativeTrigger";
+import { BUSY_MESSAGES, IDLE_WAIT_MS, READY_WAIT_MS, scheduleNarrativeRefresh, VIEWED_MS } from "./lib/sessionNarrativeTrigger";
 import { deleteSessionAsOwner } from "./sessionDelete";
 import { quiet } from "./scheduledJobs.testkit";
 
@@ -178,12 +178,12 @@ describe("session overview", () => {
     expect(prompts).toHaveLength(2);
   });
 
-  test("a session nobody has open any more is left alone", async () => {
+  test("a session nobody has open any more is left alone for now", async () => {
     const s = await seed();
     await s.touch(s.owner);
     await s.settled();
     await s.add([{ role: "user", content: "Make it red." }]);
-    await s.patchRow({ written_at: 1, viewed_at: Date.now() - VIEWED_MS - 1 });
+    await s.patchRow({ written_at: Date.now() - 60 * 60_000, viewed_at: Date.now() - VIEWED_MS - 1 });
     await s.refresh();
     expect((await s.row())?.status).toBe("ready");
     expect(prompts).toHaveLength(1);
@@ -241,9 +241,13 @@ describe("session overview", () => {
     expect(prompts[1]).toContain("Make it red.");
   });
 
-  test("nothing is written ahead for a worker, a closed session, one no person wrote in lately, or a workspace without the overview", async () => {
-    for (const patch of [{ is_subagent: true }, { inbox_dismissed_at: 1 }, { last_person_turn_at: undefined }, { last_person_turn_at: Date.now() - 30 * 24 * 60 * 60_000 }]) {
-      const s = await followed({}, patch);
+  test("nothing is written ahead for a worker, a run's log, a closed session, or a workspace without the overview", async () => {
+    for (const patch of [{ is_subagent: true }, { is_workflow_sub: true }, "run log" as const, { inbox_dismissed_at: 1 }, { inbox_killed_at: 1 }]) {
+      const s = await followed({}, typeof patch === "string" ? {} : patch);
+      if (patch === "run log") await s.t.run(async (ctx) => {
+        const run = await ctx.db.insert("workflow_runs", { user_id: s.owner, status: "running", node_statuses: [], created_at: 1 } as any);
+        await ctx.db.patch(s.conv, { is_workflow_primary: true, workflow_run_id: run } as any);
+      });
       await s.t.run((ctx) => scheduleNarrativeRefresh(ctx as any, s.conv));
       expect(await s.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).toEqual([]);
       await s.refresh();
@@ -256,31 +260,111 @@ describe("session overview", () => {
     expect(prompts).toHaveLength(0);
   });
 
-  test("nothing is written ahead for a person who put the overview away; looking still writes it, and so does opening it again", async () => {
+  test("a worker or a flow's station that stands alone in the inbox has one: taken up by a person, owned by one, or let go of by its lead", async () => {
+    for (const nested of [{ is_subagent: true }, { is_workflow_sub: true }]) {
+      for (const own of [{ inbox_adopted_at: 5 }, { parent_released_at: 5 }, { owner_user_id: "owner" }]) {
+        prompts = [];
+        const s = await followed({}, nested);
+        await s.patchConv("owner_user_id" in own ? { owner_user_id: s.owner } : own);
+        await s.prepare(s.owner);
+        expect((await s.settled()).status).toBe("ready");
+        expect(prompts).toHaveLength(1);
+      }
+    }
+  });
+
+  test("a session no person wrote in lately, or ever, has one too, written again once a day at most", async () => {
+    for (const last_person_turn_at of [undefined, Date.now() - 30 * 24 * 60 * 60_000]) {
+      prompts = [];
+      const s = await followed({}, { last_person_turn_at });
+      await s.refresh();
+      expect((await s.settled()).narrative?.headline).toBe("The mute button works.");
+      await s.add([{ role: "assistant", content: "Tidied up." }]);
+      await s.patchRow({ written_at: Date.now() - READY_WAIT_MS - 1 });
+      await s.refresh();
+      expect(prompts).toHaveLength(1);
+      await s.patchRow({ written_at: Date.now() - IDLE_WAIT_MS - 1 });
+      await s.refresh();
+      await s.settled();
+      expect(prompts).toHaveLength(2);
+    }
+  });
+
+  test("it is ready for a person who has the panel closed", async () => {
     const s = await followed();
-    const ui = (overview_open?: boolean) => s.t.run(async (ctx) => {
-      const had = await ctx.db.query("client_state").first();
-      if (had) await ctx.db.patch(had._id, { ui: { overview_open } } as any);
-      else await ctx.db.insert("client_state", { user_id: s.owner, ui: { overview_open }, updated_at: 1 } as any);
-    });
-    await ui(false);
-    await s.refresh();
+    await s.t.run((ctx) => ctx.db.insert("client_state", { user_id: s.owner, ui: { overview_open: false }, updated_at: 1 } as any));
     await s.prepare(s.owner);
-    expect(await s.row()).toBeNull();
-    // A teammate reading it beside its overview is not held back by the owner's setting.
-    await s.touch(s.mate);
     await s.settled();
     expect(prompts).toHaveLength(1);
     await s.add([{ role: "user", content: "Make it red." }]);
     await s.patchConv({ last_person_turn_at: Date.now() - 30_000 });
-    await s.patchRow({ viewed_at: 0, written_at: Date.now() - 60 * 60_000 });
-    await s.refresh();
-    expect((await s.row())?.status).toBe("ready");
-    expect(prompts).toHaveLength(1);
-    await ui(true);
+    await s.patchRow({ written_at: Date.now() - 60 * 60_000 });
     await s.refresh();
     await s.settled();
     expect(prompts).toHaveLength(2);
+  });
+
+  test("an agent that is hardly ever between turns is written up in the middle of one, seldom", async () => {
+    const s = await followed({ long: BUSY_MESSAGES });
+    await s.t.run((ctx) => ctx.db.insert("managed_sessions", { session_id: "s1", user_id: s.owner, conversation_id: s.conv, pid: 1, started_at: S0, last_heartbeat: Date.now(), agent_status: "working" } as any));
+    await s.prepare(s.owner);
+    expect((await s.settled()).narrative).toBeDefined();
+    const before = prompts.length;
+    await s.add(Array.from({ length: BUSY_MESSAGES }, () => ({ role: "assistant", content: "Going on." })));
+    await s.patchConv({ last_person_turn_at: Date.now() - 30_000 });
+    await s.patchRow({ written_at: Date.now() - 60 * 60_000 });
+    await s.refresh();
+    expect(prompts).toHaveLength(before);
+    await s.patchRow({ written_at: Date.now() - READY_WAIT_MS - 1 });
+    await s.refresh();
+    await s.settled();
+    expect(prompts.length).toBeGreaterThan(before);
+  });
+
+  // What the next calls to the model meet, one each, before it answers again.
+  const failing = (fails: Array<"dropped" | "refused" | "fine">) => {
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (url: unknown, init: { body: string }) => {
+      const how = String(url).endsWith("/v1/messages") ? fails.shift() : undefined;
+      if (how === "dropped") throw new Error("dropped");
+      if (how === "refused") return new Response(JSON.stringify({ type: "message", role: "assistant", stop_reason: "refusal", usage: { input_tokens: 10, output_tokens: 0 }, content: [] }));
+      return real(url as string, init);
+    }) as unknown as typeof fetch;
+  };
+
+  test("a dropped call is made again within the write", async () => {
+    const s = await followed();
+    failing(["dropped"]);
+    await s.prepare(s.owner);
+    expect((await s.settled()).status).toBe("ready");
+  });
+
+  test("when one stretch of a long session gets no notes, those before it are kept and the next write goes on from them", async () => {
+    const s = await followed({ long: Math.ceil((CHAPTER_CHARS * 2 + RECENT_CHARS * 1.5) / 1000) });
+    failing(["fine", "refused"]);
+    await s.prepare(s.owner);
+    expect(await s.settled()).toMatchObject({ status: "failed", error_code: "MODEL_FAILED" });
+    const kept = (await s.record())!;
+    expect(kept.notes.map((n) => n.text)).toEqual(["Stretch from 1."]);
+    const before = prompts.length;
+    // The model would not write it, so nothing asks again at once; a look does, later.
+    await s.prepare(s.owner);
+    expect((await s.row())?.status).toBe("failed");
+    await s.patchRow({ asked_at: Date.now() - READY_WAIT_MS - 1 });
+    await s.prepare(s.owner);
+    expect((await s.settled()).status).toBe("ready");
+    expect(prompts.slice(before).filter((p) => p.includes("[1 · ") && p.endsWith("Write the notes."))).toEqual([]);
+    expect(prompts.at(-1)).toContain("Stretch from 1.");
+  });
+
+  test("a write the model could not be reached for is tried again by the next look", async () => {
+    const s = await followed();
+    failing(["dropped", "dropped"]);
+    await s.prepare(s.owner);
+    expect(await s.settled()).toMatchObject({ status: "failed", error_code: "MODEL_UNREACHED" });
+    await s.patchRow({ asked_at: Date.now() - 6 * 60_000 });
+    await s.prepare(s.owner);
+    expect((await s.settled()).status).toBe("ready");
   });
 
   test("a turn still running is left to end before anything is written ahead", async () => {

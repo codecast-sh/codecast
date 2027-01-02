@@ -2,10 +2,12 @@
 // (docs/architecture/sync-convergence.md C6, gate 4).
 //
 // A compare that runs mid catch-up reports ordinary eventual consistency as
-// drift, so the compare waits until the appliers are quiet: no ROW-channel
-// apply for the last few coarse ticks, and nothing in flight that will apply
-// more (a sync-log range, a reconcile crawl page, a recovery poll). This
-// module is that clock and that counter, and nothing else. It is a LEAF
+// drift, so the compare prefers a moment when the appliers are quiet: no
+// ROW-channel apply just now, and nothing in flight that will apply more (a
+// sync-log range, a reconcile crawl page, a recovery poll). On an account that
+// is never quiet it asks instead whether a whole sync-log pass has run since a
+// row first looked wrong. This module is those clocks and that counter, and
+// nothing else. It is a LEAF
 // (no store import) so the store's syncTable, the hooks and the compare can
 // all reach it without a cycle.
 //
@@ -17,6 +19,7 @@ export type SyncInflightKind = "range" | "crawl" | "poll";
 
 let _lastApplyMono = Number.NEGATIVE_INFINITY;
 let _applySeq = 0;
+let _lastRangePassStartMono = Number.NEGATIVE_INFINITY;
 const _inflight: Record<SyncInflightKind, number> = { range: 0, crawl: 0, poll: 0 };
 
 // Receipt clock for payload age (sync-convergence C2): monotonic where
@@ -45,15 +48,25 @@ export function syncApplySeq(): number {
   return _applySeq;
 }
 
-/** Mark a catch-up operation in flight; call the returned release exactly once. */
-export function beginSyncInflight(kind: SyncInflightKind): () => void {
+/** Mark a catch-up operation in flight; call the returned release exactly once.
+ *  Pass `completed` only when a range replayed the person's whole log. */
+export function beginSyncInflight(kind: SyncInflightKind): (completed?: boolean) => void {
   _inflight[kind]++;
+  const startedAt = monotonicNow();
   let released = false;
-  return () => {
+  return (completed = false) => {
     if (released) return;
     released = true;
     _inflight[kind] = Math.max(0, _inflight[kind] - 1);
+    if (completed && kind === "range") _lastRangePassStartMono = startedAt;
   };
+}
+
+/** When the last completed sync-log pass STARTED; -Infinity when none has.
+ *  Everything the server had logged by then has been applied here, so a row
+ *  that was already wrong before it and is still wrong is not merely late. */
+export function lastRangePassStartMono(): number {
+  return _lastRangePassStartMono;
 }
 
 export function syncInflightCount(): number {
@@ -61,14 +74,18 @@ export function syncInflightCount(): number {
 }
 
 /** Test seam: the simulation keeps one activity clock per window and swaps it with the window. */
-export function __setSyncActivityForTests(lastApplyMono: number, applySeq: number): void {
+export function __setSyncActivityForTests(
+  lastApplyMono: number,
+  applySeq: number,
+  rangePassStartMono: number = Number.NEGATIVE_INFINITY,
+): void {
   _lastApplyMono = lastApplyMono;
   _applySeq = applySeq;
+  _lastRangePassStartMono = rangePassStartMono;
 }
 
 export function __resetSyncActivityForTests(): void {
-  _lastApplyMono = Number.NEGATIVE_INFINITY;
-  _applySeq = 0;
+  __setSyncActivityForTests(Number.NEGATIVE_INFINITY, 0);
   _inflight.range = 0;
   _inflight.crawl = 0;
   _inflight.poll = 0;

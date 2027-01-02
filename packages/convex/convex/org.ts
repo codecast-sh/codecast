@@ -15,7 +15,8 @@ import { WORKING_SET_RECENCY_MS, addressesAgent, inboxEpoch, extractRepoFromRemo
 import { pagePictureUrl } from "./lib/sessionMedia";
 import { storageUrl } from "./lib/storageUrl";
 import { type GateReads, mayNamePage } from "./lib/cardPages";
-import { accessJudgeFor, canAccessDoc, linkReaderFor, workspaceKey, type LinkReader } from "./lib/access";
+import { rowsWithin } from "./lib/commitRows";
+import { accessJudgeFor, canAccessCommit, canAccessDoc, linkReaderFor, workspaceKey, type LinkReader } from "./lib/access";
 import { userCanAccessRole } from "./lib/orgAccess";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { avatarOf } from "@codecast/shared/contracts/orgAvatars";
@@ -637,6 +638,8 @@ type FeedCursor = Partial<Record<FeedKind, FeedPosition>>;
 
 const FEED_LIMIT_DEFAULT = 40;
 const FEED_LIMIT_MAX = 200;
+/** What the feed reads of commit rows, all repositories together: a row can hold its patches. */
+const COMMIT_FEED_BYTES = 4 * 1024 * 1024;
 const COMMIT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 /** Pages per member the feed reads: artifacts.by_user is creation ordered,
  *  so a window past the cursor is not expressible and the newest N stand in. */
@@ -1232,12 +1235,23 @@ export async function computeScopeFeed(
     }
     const rows: FeedRow[] = [];
     const since = now - COMMIT_WINDOW_MS;
+    // A session's remote is its own word, and so is a row's repository: the scope's team decides whose commits these
+    // are, and a row with no team, or a personal scope's, is the caller's to read or is left out.
+    const teamId = resolved.teamId;
+    const bytes = Math.ceil(COMMIT_FEED_BYTES / Math.max(1, repos.size));
     for (const repo of repos) {
-      const commits: any[] = await ctx.db.query("commits")
-        .withIndex("by_repository_timestamp", (q: any) => before(q.eq("repository", repo).gte("timestamp", since), "timestamp", "commit"))
-        .order("desc")
-        .take(take);
-      for (const cm of commits) {
+      const shown: Doc<"commits">[] = [];
+      await rowsWithin<Doc<"commits">>(
+        ctx.db.query("commits")
+          .withIndex("by_repository_timestamp", (q: any) => before(q.eq("repository", repo).gte("timestamp", since), "timestamp", "commit"))
+          .order("desc"),
+        { rows: take * 4, bytes },
+        async (cm) => {
+          if (teamId && cm.team_id ? String(cm.team_id) === String(teamId) : await canAccessCommit(ctx as any, resolved.userId, cm)) shown.push(cm);
+          return shown.length >= take;
+        },
+      );
+      for (const cm of shown) {
         const [subject, ...body] = (cm.message ?? "").split("\n");
         rows.push({
           kind: "commit",

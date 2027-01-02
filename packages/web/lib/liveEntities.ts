@@ -566,14 +566,12 @@ function sessionIdsByPrefix(collection: Record<string, any>): Map<string, string
 }
 
 /**
- * The title of the one session in the local store whose id starts with a short
- * id, to show while the server resolves the reference. A title only, never an
- * id: sessions share short ids, the store holds some of them, and the server
- * ranks them all, so where the reference leads is the server's to say. Most
- * synced rows carry no `short_id` field, so this reads the ids. Undefined when
- * the store holds no match, or several.
+ * The one session in the local store whose id starts with a short id or a
+ * longer prefix (`jx7c6zkf`, how a session that shares its short id is named).
+ * Most synced rows carry no `short_id` field, so this reads the ids. Undefined
+ * when the store holds no match, or several.
  */
-export function heldSessionTitle(state: any, ref: string): string | undefined {
+function heldSessionId(state: any, ref: string): string | undefined {
   const short = ref.toLowerCase();
   if (!/^jx[a-z0-9]{5,}$/.test(short)) return undefined;
   const ids = new Set<string>();
@@ -583,9 +581,18 @@ export function heldSessionTitle(state: any, ref: string): string | undefined {
       if (id.startsWith(short)) ids.add(id);
     }
   }
-  if (ids.size !== 1) return undefined;
-  const [id] = ids;
-  return state.sessions?.[id]?.title || state.conversations?.[id]?.title || undefined;
+  return ids.size === 1 ? [...ids][0] : undefined;
+}
+
+/**
+ * The title of the session a short id names in the local store, to show while
+ * the server resolves the reference. A title only, never an id: sessions share
+ * short ids, the store holds some of them, and the server ranks them all, so
+ * where the reference leads is the server's to say.
+ */
+export function heldSessionTitle(state: any, ref: string): string | undefined {
+  const id = heldSessionId(state, ref);
+  return id ? state.sessions?.[id]?.title || state.conversations?.[id]?.title || undefined : undefined;
 }
 
 // Which collection holds a bare Convex id, when the client already has the
@@ -728,13 +735,8 @@ export function findEntityInStore(
       );
     }
     case "session": {
-      const short = rawId.slice(0, 7).toLowerCase();
-      return (
-        state.conversations?.[rawId]
-        ?? state.sessions?.[rawId]
-        ?? lookup(state.conversations, short)
-        ?? lookup(state.sessions, short)
-      );
+      const id = isConvexId(rawId) ? rawId : heldSessionId(state, rawId) ?? rawId;
+      return state.conversations?.[id] ?? state.sessions?.[id];
     }
     default:
       return undefined;

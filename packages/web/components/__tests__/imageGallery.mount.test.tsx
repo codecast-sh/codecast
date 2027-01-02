@@ -107,6 +107,41 @@ test("the open image offers its link and the way back to its message", async () 
   expect(lightbox()!.querySelector('button[aria-label="Locate in the conversation"]')).toBeNull();
 });
 
+test("the open image downloads under its own name, or one made from its bytes", async () => {
+  const saved: string[] = [];
+  const realFetch = globalThis.fetch;
+  const realCreateUrl = URL.createObjectURL;
+  const anchor = dom.window.HTMLAnchorElement.prototype as any;
+  const realClick = anchor.click;
+  let status = 200;
+  globalThis.fetch = (async () => new Response("bytes", { status, headers: { "content-type": "image/jpeg" } })) as unknown as typeof fetch;
+  URL.createObjectURL = () => "blob:saved";
+  anchor.click = function () { saved.push(this.download); };
+  const press = () => act(async () => { (lightbox()!.querySelector('button[aria-label="Download"]') as HTMLButtonElement).click(); });
+  try {
+    await mount(
+      <ImageGalleryProvider conversationId="D">
+        <Registered src="blob:local" href="https://files.example/shots/home%20page.png?v=2" />
+        <Registered src="https://files.example/api/storage/d887457e" />
+      </ImageGalleryProvider>,
+    );
+    await clickSrc("blob:local");
+    await press();
+    await clickSrc("https://files.example/api/storage/d887457e");
+    await press();
+    expect(saved).toEqual(["home page.png", "image.jpg"]);
+    // A refusal is never saved as a picture, and the viewer stays open.
+    status = 401;
+    await press();
+    expect(saved).toHaveLength(2);
+    expect(lightbox()).not.toBeNull();
+  } finally {
+    globalThis.fetch = realFetch;
+    URL.createObjectURL = realCreateUrl;
+    anchor.click = realClick;
+  }
+});
+
 test("a trackpad pinch zooms the open image, 0 resets, paging resets", async () => {
   await mount(
     <ImageGalleryProvider conversationId="A">

@@ -8,8 +8,18 @@ import { runWorktreePath, type Subject } from "./subjectStation.js";
 /** How long the subject may sit out of usage before the run does the station: an account switch takes minutes. */
 export const SUBJECT_LIMIT_MS = 10 * 60_000;
 
-/** What a session is parked on when it cannot work under the account it has: out of usage, or a login that fails. */
-const OUT: Record<string, string> = { limit: "out of usage", auth: "signed out" };
+/** What a session is parked on when it cannot work under the account it has: out of usage, a login that fails, or one its model is refused to. */
+const OUT: Record<string, string> = { limit: "out of usage", auth: "signed out", model: "refused its model" };
+/** Of those, what does not come back by itself on this machine. */
+const GONE = ["auth", "model"];
+
+/**
+ * What a session is parked on, a refused model told apart from any other error. Codex asks for the newest model by default,
+ * and an older Codex, or another plan, is refused it at the first prompt: on 2027-01-02 that failed each change that
+ * started on Codecast Worker 2, in Review, while its Claude accounts had room.
+ */
+export const parkOf = (row: { blocked_on?: string | null; session_error?: unknown }): string | null =>
+  row.blocked_on === "error" && /\bmodel_not_(found|supported)\b|model is not supported when using/i.test(String(row.session_error ?? "")) ? "model" : row.blocked_on ?? null;
 
 /** A session's pin that says its turn's outcome, made after the brief reached it: a progress pin, or an older one, is no answer. */
 export const pinAnswers = (pin: { status?: string; at?: unknown } | null | undefined, since: number): boolean =>
@@ -66,18 +76,18 @@ type Relay = { conversationId: string; from?: string; id: string; limitMs?: numb
  * each wait, once its own is not known to be spent. A switched session waits to be told to go on, so it is. A switch
  * refused leaves it waiting for the limit, and is asked again after the same wait.
  *
- * A login that fails does not come back by itself, so that hand goes on as the other agent at once. An agent whose
- * login failed is not gone back to: with both signed out nothing waits, and the station fails on the login.
+ * A login that fails, or is refused its model, does not come back by itself, so that hand goes on as the other agent at
+ * once. That agent is not gone back to: with both gone nothing waits, and the station fails on the error.
  */
 export class HandRelay {
   private since = 0;
   private wait: number;
   private words = 0;
   private unsent: Record<string, unknown> | null = null;
-  private readonly signedOut = new Set<string>();
+  private readonly gone = new Set<string>();
   private movedAt = -Infinity;
   private movedTo: string | null = null;
-  /** The last read found a failed login right after a move: the row may still show the agent it left. */
+  /** The last read found such an error right after a move: the row may still show the agent it left. */
   waits = false;
   constructor(private readonly o: Relay) { this.wait = o.limitMs ?? HAND_LIMIT_MS; }
   /** Read each poll: true at the one that moved the hand to the other agent. */
@@ -85,17 +95,18 @@ export class HandRelay {
     await this.tell();
     const { conversationId, call } = this.o;
     const to = OTHER_AGENT[agent.toLowerCase()];
-    this.waits = parkedOn === "auth" && Date.now() - this.movedAt < (this.o.limitMs ?? HAND_LIMIT_MS);
+    const gone = GONE.includes(parkedOn ?? "");
+    this.waits = gone && Date.now() - this.movedAt < (this.o.limitMs ?? HAND_LIMIT_MS);
     if (this.waits) return false;
-    // Past the wait, the agent it was moved to is the one signed out, whatever the row still names.
-    if (parkedOn === "auth" && to) this.signedOut.add(OTHER_AGENT[to]).add(this.movedTo ?? OTHER_AGENT[to]);
+    // Past the wait, the agent it was moved to is the one that is gone, whatever the row still names.
+    if (gone && to) this.gone.add(OTHER_AGENT[to]).add(this.movedTo ?? OTHER_AGENT[to]);
     else if (parkedOn !== "limit") { this.since = 0; return false; }
     else {
       const first = !this.since;
       const waited = Date.now() - (this.since ||= Date.now()) >= this.wait;
       if (!first && !waited) return false;
       const rooms = to && this.o.rooms ? await this.o.rooms(OTHER_AGENT[to]).catch(() => null) : null;
-      if (rooms?.other === false || (to && this.signedOut.has(to))) {
+      if (rooms?.other === false || (to && this.gone.has(to))) {
         // It stays, and nothing else is sure to wake it: told to go on after each wait, unless its own is known to be spent still.
         if (waited) this.since = 0;
         if (waited && rooms?.own !== false) await this.goOn("You were out of usage and may have room again, so go on from here.");
@@ -104,11 +115,11 @@ export class HandRelay {
       if (!waited && !(rooms?.own === false && rooms.other)) return false;
     }
     this.since = 0;
-    if (!to || this.signedOut.has(to) || !(await call("/cli/sessions/switch", { session: conversationId, agent_type: to }))) return false;
+    if (!to || this.gone.has(to) || !(await call("/cli/sessions/switch", { session: conversationId, agent_type: to }))) return false;
     this.movedAt = Date.now();
     this.movedTo = to;
-    this.waits = parkedOn === "auth";
-    await this.goOn(`Your last agent was ${OUT[parkedOn]}, so you go on from here as another one.`);
+    this.waits = gone;
+    await this.goOn(`Your last agent was ${OUT[parkedOn!]}, so you go on from here as another one.`);
     return true;
   }
   /** Wake the hand with why, and double the wait before the next move or word. */

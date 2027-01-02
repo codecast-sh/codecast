@@ -1,6 +1,6 @@
 // Which overviews a window reads before their sessions are opened, and what an answer says of the ones it holds.
 import { describe, expect, test } from "bun:test";
-import { AHEAD_BATCH, AHEAD_ROWS, overviewsToFetch, readAgainst, type AheadHeld } from "../overviewAhead";
+import { AHEAD_BATCH, ASK_AGAIN_MS, overviewsToFetch, readAgainst, type AheadHeld } from "../overviewAhead";
 
 const MIN = 60_000;
 const held = (rows: Record<string, Partial<AheadHeld> & { count: number }>) => new Map(Object.entries(rows).map(([id, h]) => [id, { since: 0, readAt: 0, ...h }]));
@@ -39,13 +39,35 @@ describe("overviewsToFetch", () => {
   test("a window hidden through the whole wait looks once when it is back", () => {
     expect(follow(5 * MIN, (now) => now < 2 * MIN || now > 80 * MIN).got).toBeGreaterThan(80 * MIN);
   });
-  test("a round is held to its size, and the rest of the top rows come in the next, ahead of those still waiting", () => {
-    const sessions = Array.from({ length: AHEAD_ROWS + 20 }, (_, i) => ({ id: `s${i}`, count: 2 }));
-    const first = overviewsToFetch(sessions, held({}), 0);
-    expect(first).toHaveLength(AHEAD_BATCH);
-    const next = overviewsToFetch(sessions, held(Object.fromEntries(first.map((id) => [id, { count: 2, covers: 1 }]))), 45_000);
-    expect(next[0]).toBe(`s${AHEAD_BATCH}`);
-    expect(next.at(-1)).toBe(`s${AHEAD_ROWS - 1}`);
+  test("every session of a long inbox is read, a round at a time, though the top of it never stands still", () => {
+    const seen = held({});
+    for (let round = 0; round < 15; round++) {
+      // The first round's worth moves between every two rounds.
+      const sessions = Array.from({ length: 500 }, (_, i) => ({ id: `s${i}`, count: i < AHEAD_BATCH ? round + 1 : 2 }));
+      const ids = overviewsToFetch(sessions, seen, round * 45_000);
+      expect(ids).toHaveLength(AHEAD_BATCH);
+      for (const id of ids) seen.set(id, { count: sessions[Number(id.slice(1))].count, since: round * 45_000, readAt: round * 45_000, covers: 1 });
+    }
+    expect(seen.size).toBe(500);
+  });
+  test("a session waiting for its first overview gets its turn beside a full round of ones that keep moving", () => {
+    const seen = held({});
+    let reads = 0;
+    for (let round = 0; round < 8; round++) {
+      const now = (round + 1) * 45_000;
+      const sessions = [...Array.from({ length: AHEAD_BATCH }, (_, i) => ({ id: `s${i}`, count: round + 1 })), { id: "waits", count: 2 }];
+      for (const id of overviewsToFetch(sessions, seen, now)) {
+        if (id === "waits") reads++;
+        seen.set(id, { count: sessions.find((s) => s.id === id)!.count, since: seen.get(id)?.since ?? now, readAt: now, asked: now });
+      }
+    }
+    expect(reads).toBeGreaterThanOrEqual(3);
+  });
+  test("one that still has no overview is read again in an hour; one that has an older one is not", () => {
+    const sessions = [{ id: "none", count: 2 }, { id: "older", count: 2 }];
+    const seen = held({ none: { count: 2, asked: 1, readAt: 31 * MIN }, older: { count: 2, covers: 1, readAt: 31 * MIN } });
+    expect(overviewsToFetch(sessions, seen, 59 * MIN)).toEqual([]);
+    expect(overviewsToFetch(sessions, seen, 1 + ASK_AGAIN_MS)).toEqual(["none"]);
   });
 });
 

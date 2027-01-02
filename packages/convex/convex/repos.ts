@@ -20,13 +20,13 @@
 // a branch name is cached for minutes, because a branch moves.
 
 import { v } from "convex/values";
-import { PAGE_BYTES, finderWithin } from "./lib/commitRows";
+import { GITHUB_DIFF_ONLY, PAGE_BYTES, commitRowFor, everyTeamsSha, finderWithin, shaIs, teamIdsOfPerson, teamSha } from "./lib/commitRows";
 import { action, mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import { cacheKeyFor, refreshSpec, type Refresh, type SpecParams } from "./lib/repoRefreshSpec";
 export { cacheKeyFor };
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { requireUser } from "./lib/auth";
 import { activeTeamMembershipFor, makePermanent, canAccessCommit, canAccessConversation, canAccessPullRequest, canAccessTask, isTeamMember, runsForWorkspace } from "./lib/access";
 import { conversationFromSessionTrailer, extractSessionTrailer, isHarnessScratch, normalizeRepository, repositoryOwner } from "./lib/gitRefs";
@@ -39,7 +39,7 @@ import { newResolveCaches, resolveCommitSessions, type BlameViewer } from "./lib
 import { BLAME_ALGORITHM_VERSION, contentLinesToMatch, overlapLinesBySha } from "@codecast/shared/blame";
 import { WORKTREES_KIND, mergeWorktreesPayload, type WorktreesPayload } from "@codecast/shared/contracts";
 import { localCommitFiles } from "./lib/localCommitFiles";
-import { fetchCommitFromGitHub, installationToken } from "./lib/repoGitHub";
+import { commitTeams, fetchCommitFromGitHub, installationToken } from "./lib/repoGitHub";
 import { markCommitDirty } from "./lib/changesDirty";
 import { teamRepositories } from "./lib/teamRepositories";
 
@@ -610,14 +610,17 @@ export const answerLocalRead = mutation({
     }
     if (request.kind === "commit") {
       if (!args.commit) throw new Error("A commit request is answered with its files");
-      const candidates = await ctx.db
-        .query("commits")
-        .withIndex("by_sha", (q: any) => q.eq("sha", request.ref))
-        .collect();
-      const commit = candidates.find((c: any) => !c.repository || c.repository === request.repository);
-      if (commit) await applyCommitFilesTo(ctx, { commit_id: commit._id, ...args.commit, repository: request.repository });
+      const commit = await commitRowFor(ctx, { sha: request.ref, repository: request.repository, teamId: request.team_id });
+      // GitHub described this commit, so its diff comes from GitHub too: the request stays open for the fallback.
+      if (commit?.from_github && request.fallback_installation_id) return { ok: false, reason: "github" };
+      const written = commit && (await applyCommitFilesTo(ctx, { commit_id: commit._id, ...args.commit, repository: request.repository })).ok;
+      // Nothing was written, and no installation can fetch it: the request ends with the reason, so its reader stops waiting.
+      if (commit && !written) {
+        await ctx.db.patch(request._id, { status: "failed", error: GITHUB_DIFF_ONLY, updated_at: now });
+        return { ok: false, reason: "github" };
+      }
       await ctx.db.delete(request._id);
-      return { ok: !!commit, reason: commit ? undefined : "unknown_commit" };
+      return commit ? { ok: true } : { ok: false, reason: "unknown_commit" };
     }
     if (!args.row) throw new Error("A read request is answered with a row");
     await writeCacheRow(ctx, {
@@ -771,16 +774,12 @@ export async function upsertLocalCommit(
   // numstat carries no status; the commits row wants GitHub's file shape.
   const { files: numstat, ...commit } = args.commit;
   const files = numstat?.map((f) => ({ ...f, status: "modified", changes: f.additions + f.deletions }));
-  // The same sha can stand in another repository (a fork, or a row someone
-  // else's checkout named): only this repository's row, or one that never
-  // learned a repository, is this commit.
-  const sameSha: any[] = await ctx.db
-    .query("commits")
-    .withIndex("by_sha", (q: any) => q.eq("sha", args.commit.sha))
-    .collect();
-  const dup = sameSha.find((c) => !c.repository || normalizeRepository(c.repository) === repository) ?? null;
+  // The repository is this checkout's word, so only the team's own row, or one
+  // this person's session recorded, is this commit. Another team's row for the
+  // same sha is neither read nor touched.
+  const dup = await commitRowFor(ctx, { sha: args.commit.sha, repository, teamId: args.teamId, userId: args.userId });
   const scratch = isHarnessScratch({ branch: args.commit.branch, root: args.root });
-  const fromTrailer = scratch ? undefined : await conversationFromSessionTrailer(ctx, args.commit.message, {
+  const fromTrailer = scratch ? undefined : await conversationFromSessionTrailer(ctx, dup?.from_github ? dup.message : args.commit.message, {
     userId: args.userId,
     teamId: args.teamId,
     current: dup?.conversation_id,
@@ -797,7 +796,7 @@ export async function upsertLocalCommit(
     // (a push webhook from before file lists were stored) learns the checkout's.
     const patch: Record<string, any> = {};
     if (fromTrailer ? dup.conversation_id !== fromTrailer : conversationId && !dup.conversation_id) patch.conversation_id = conversationId;
-    if (!dup.files?.length && files?.length) patch.files = files;
+    if (!dup.from_github && !dup.files?.length && files?.length) patch.files = files;
     if (!scratch && args.commit.branch && isHarnessScratch({ branch: dup.branch })) patch.branch = args.commit.branch;
     if (Object.keys(patch).length) {
       await ctx.db.patch(dup._id, patch);
@@ -983,7 +982,7 @@ export const fallbackToGitHub = internalAction({
   handler: async (ctx, args): Promise<void> => {
     const request = await ctx.runQuery(internal.repos.getReadRequest, { request_id: args.request_id });
     if (!request || !request.fallback_installation_id || !request.fallback_team_id) return;
-    const access = { team_id: request.fallback_team_id, installation_id: request.fallback_installation_id };
+    const access = { team_id: request.fallback_team_id, installation_id: request.fallback_installation_id, local_team_id: request.team_id };
     try {
       if (request.kind === "commit") {
         await fetchCommitFromGitHub(ctx, request.repository, request.ref, access);
@@ -1144,13 +1143,15 @@ export const ensureCommitFiles = action({
     const state = await ctx.runQuery(internal.commits.commitFilesState, {
       repository: args.repository,
       sha: args.sha,
+      team_ids: commitTeams(access),
     });
     if (!state) return { fetched: false, reason: "unknown_commit" };
     if (state.has_files) return { fetched: false, reason: "already_present" };
     // The checkout that made the commit has its diff whether or not the commit
     // was ever pushed, so it is asked first; the commit row updates itself when
-    // the answer lands, and GitHub takes over if no checkout answers.
-    if (access.local_team_id) {
+    // the answer lands, and GitHub takes over if no checkout answers. A commit
+    // GitHub described is never filled in by a checkout.
+    if (access.local_team_id && !(state.from_github && access.installation_id)) {
       const asked = await askCheckouts(ctx, access, { repository: args.repository, kind: "commit", ref: args.sha, path: "" });
       if (asked.requested) return { fetched: false, reason: "requested" };
       if (!access.installation_id) throw new Error(asked.error);
@@ -1311,11 +1312,13 @@ export const getLog = query({
     const repository = normalizeRepository(args.repository);
     const commits = [];
     const findCommit = finderWithin(PAGE_BYTES);
+    const teamIds = (await teamIdsOfPerson(ctx, userId)).slice(0, 8); // one read per team and commit
     for (const commit of cached.commits ?? []) {
-      const row = await findCommit(
-        ctx.db.query("commits").withIndex("by_sha", (q) => q.eq("sha", commit.sha)),
-        async (c) => c.repository === repository && (await canAccessCommit(ctx, userId, c)),
-      );
+      const readable = async (c: Doc<"commits">) => c.repository === repository && (await canAccessCommit(ctx, userId, c));
+      // The viewer's own teams first: the rest of a sha's rows are anybody's to write, and can use up what is read of it.
+      let row: Doc<"commits"> | null = null;
+      for (const teamId of teamIds) row ??= await findCommit(teamSha(ctx, teamId, shaIs(commit.sha)), readable);
+      row ??= await findCommit(everyTeamsSha(ctx, shaIs(commit.sha)), readable);
 
       const tasks = [];
       for (const taskId of row?.task_ids ?? []) {

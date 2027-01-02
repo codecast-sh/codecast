@@ -20,19 +20,20 @@ import { mutation, query, internalMutation, internalQuery, internalAction } from
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
-import { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { HOSTED_IMAGE_REFUSAL, HOSTED_INPUT_MAX_CHARS, type WakeCause } from "@codecast/shared/contracts/assistant";
 import { callerFirst, distinctShortRef, findConversationByAnyRef, findConversationByAnyRefWhere, nameTwins, otherShortIdMatches } from "./conversationSessionLookup";
 import { checkConversationAccess, standsWithRunner } from "./privacy";
 import { hasGrantedSendAccess } from "./collab";
 import { SEAT_RUNNER_LEFT, seatRunnerStands } from "./lib/seatPlace";
+import { briefedByRun, leads, reachableRole, sentToEarlierSeat, successorSeatOf } from "./lib/roleSeats";
+export { reachableRole };
 import { ackAssignmentOnEngage, addSessionOwnerRow, conversationHasHumanStarter, listSessionOwnerIds, listSessionPartyIds, syncPrimaryOwnerCache } from "./sessionOwners";
 import { withOwnersAudit } from "./lib/ownersAudit";
 import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversation } from "./lib/viewerTriage";
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
-import { keepsLateContinue, noteKept } from "./lib/recordsHold";
 import { runLocalCommand } from "./localFirstCommands";
 import { switchOfResumeSend, type ResumeMark, DONE_SEND_REFUSAL, endedByDone, refusedAsDone, composerChannel, sameOptionalIds, insertEnqueuedPendingMessage, rearmTriggersOnWake, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, refusesResume, endedRunResume, refusesTakenSwitchContinue, releaseQueuedRows, reviveConversationOnDelivery, triggerSendAdmission } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, opensFrame, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
@@ -53,7 +54,6 @@ import { clearPaneRefused } from "./lib/paneRefusal";
 import { bringNestedThreadToInbox } from "./inboxFilters";
 import { hostedInputWaits } from "./assistant/input";
 import { isConversationSafetyBlocked } from "./conversationSafety";
-import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { countersFor } from "./lib/orgCaps";
 import { liveRolesByHandle } from "./lib/orgAccess";
 import { cancelRows, claimView, isUnconfirmedRow, SEND_HISTORY_READ_LIMIT, sendRef, sendRowsInto, sendStatusRow, stampClaim, type ClaimUse, type SendCancelOutcome, type SendStatusRow } from "./lib/sendRows";
@@ -62,7 +62,7 @@ export { DONE_SEND_REFUSAL, headOfEachQueue, isControlMessage, refusedAsDone };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
 import { jointTurnBody, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
 import { isBriefOf, withStartBrief } from "./lib/startBrief";
-import { cancelPendingMessageForUser } from "./lib/cancelMessages";
+import { cancelPendingMessageForUser, humanSendEndsQuietTurn } from "./lib/cancelMessages";
 import { closedOrchestratorOf } from "./lib/prioritySessionRow";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
 
@@ -142,6 +142,7 @@ export async function getAuthenticatedActor(
 
 type PendingStatus = "pending" | "injected" | "delivered" | "failed" | "undeliverable" | "cancelled" | "held";
 const TERMINAL_STATUSES = new Set<PendingStatus>(["delivered", "cancelled"]);
+const UNDELIVERED_STATUSES = ["pending", "injected", "failed", "undeliverable", "held"] as const;
 
 export function isTerminalPendingStatus(status: string): boolean {
   return TERMINAL_STATUSES.has(status as PendingStatus);
@@ -379,6 +380,9 @@ export async function enqueuePendingMessage(
     // The sender's own conversation, so the cron can notify the sending session if this message
     // can't be delivered. Only meaningful for cross-user (team) sends; omitted for self-sends.
     from_conversation_id?: Id<"conversations">;
+    // The earlier role seat this was sent to, when `conversation` is the one
+    // that took over from it (successorSeatOf).
+    moved_from_conversation_id?: Id<"conversations">;
     // "scheduler" = machine-initiated (the daemon's task scheduler firing a
     // `cast trigger` injection). Every human send — web composer, cast send,
     // team send — leaves this unset.
@@ -391,6 +395,7 @@ export async function enqueuePendingMessage(
     // (account-switch "continue", undeliverable receipts, model/effort slash
     // commands) that leave `origin` unset.
     human?: boolean;
+    pressed_at?: number;
     // Sent from a signed-in person's web or phone composer, never through an
     // API token (schema pending_messages.channel). Set only through
     // composerChannel, when the composer's own submit hands over its words;
@@ -458,6 +463,8 @@ export async function enqueuePendingMessage(
       .withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", conversation._id).eq("client_id", fields.client_id)).first();
     if (existing) return existing._id;
   }
+
+  if (fields.human) await humanSendEndsQuietTurn(ctx, conversation, fields.pressed_at);
 
   // After Done, an owner's own words reopen the session. Another person's are
   // refused out loud, so they are never lost (a note that waits for the next
@@ -572,6 +579,7 @@ export async function enqueuePendingMessage(
     // The daemon polls by owner; for a self-send this is the sender, for a team send the teammate.
     ownerUserId: conversation.user_id,
     fromConversationId: fields.from_conversation_id,
+    movedFromConversationId: fields.moved_from_conversation_id,
     content: fields.content,
     imageStorageId: fields.image_storage_id,
     imageStorageIds: fields.image_storage_ids,
@@ -679,26 +687,6 @@ export async function enqueuePendingMessage(
   return messageId;
 }
 
-// A role and the standing session that hears for it, or null when the role
-// cannot be reached: retired, no live session, a session on the machine of
-// someone who left its team, or its workspace has the org feature off (nothing
-// shows the role, so nothing runs under its name).
-export async function reachableRole(ctx: any, roleId: Id<"org_roles">, runnerChecks?: Map<string, boolean>): Promise<{ role: any; standing: any } | null> {
-  const role = await ctx.db.get(roleId);
-  if (!role || role.status === "retired" || !role.anchor_id) return null;
-  if (!(await workspaceHasFeature(ctx, { team_id: role.team_id, user_id: role.scope_user_id }, "org"))) return null;
-  const anchor = await ctx.db.get(role.anchor_id);
-  const standing = anchor?.conversation_id && anchor.status !== "decommissioned" ? await ctx.db.get(anchor.conversation_id) : null;
-  if (!standing) return null;
-  // Batch assignment never moves seats or changes membership. Reuse only the
-  // membership decision, rereading the standing session after each enqueue.
-  const key = `${role.team_id ?? ""}|${standing.user_id}`;
-  const allowed = runnerChecks?.get(key) ?? await seatRunnerStands(ctx, role, standing.user_id);
-  runnerChecks?.set(key, allowed);
-  if (!allowed) return null;
-  return { role, standing };
-}
-
 // A line into a role's standing session (docs/architecture/org-staffing.md
 // S25): a role hears about its world the way any session does, as a plain
 // message. Null when the role cannot be reached (reachableRole). The sender
@@ -772,12 +760,6 @@ export const sendMessageToSession = mutation({
     // The same for a session held to its brief (lib/recordsHold.ts keepsToBrief).
     if (args.human !== true && (refusesResume(conversation, args.client_id) || await refusesTakenSwitchContinue(ctx, conversation, args.client_id))) return null;
     if (await endedRunResume(ctx, args.client_id)) return null;
-    // The same when its machine has become one kept for its records since the switch was asked for. A crash revive is no
-    // such late send: its session was running.
-    if (isRecoveryContinue(args) && !isReviveClientId(args.client_id) && await keepsLateContinue(ctx, conversation)) {
-      await noteKept(ctx, [conversation]);
-      return null;
-    }
 
     const firing = await triggerSendAdmission(ctx, conversation._id, args);
     if (firing.answer !== undefined) return firing.answer;
@@ -1042,12 +1024,16 @@ export async function performSessionSend(
   // standing session behind `cast role wake`); it skips the `to` lookup.
   // `name`: what a send from no session reads as (the daemon's checkout sweep); a session or another person names itself.
   // `token_id`: the API token the sender came through, for the audit of a send that claims the session.
-  args: { to: string; from?: string; name?: string; body: string; client_id?: string; raw?: boolean; direct?: boolean; wake?: boolean; quiet?: boolean; intent?: SessionMessageIntent; image_storage_ids?: Id<"_storage">[]; target?: any; token_id?: Id<"api_tokens">; typed?: string; automated?: boolean }
+  // `exact`: to the session it names, even when that is an earlier seat of a role (successorSeatOf).
+  args: { to: string; from?: string; name?: string; body: string; client_id?: string; raw?: boolean; direct?: boolean; exact?: boolean; wake?: boolean; quiet?: boolean; intent?: SessionMessageIntent; image_storage_ids?: Id<"_storage">[]; target?: any; token_id?: Id<"api_tokens">; typed?: string; automated?: boolean }
 ): Promise<{
   // null when the send waits as a suggestion for the owner (suggestion_id).
   message_id: Id<"pending_messages"> | null;
   suggestion_id?: Id<"guest_suggestions">;
   to_short_id: string;
+  // The id it was sent to, when that is an earlier seat of a role and
+  // to_short_id is the role's current one (successorSeatOf).
+  sent_to_short_id?: string;
   from_short_id: string;
   cross_user: boolean;
   target_live: boolean;
@@ -1083,8 +1069,19 @@ export async function performSessionSend(
   const ownSender = fromRef ? await findConversationByAnyRef(ctx, fromRef, authUserId) : null;
   // A role's standing session (named by handle, or resolved by `cast role wake`)
   // is never held as killed or idle below.
-  const { target, role: roleTarget, shared } = args.target ? { target: args.target, role: true, shared: undefined } : await resolveSendTarget(ctx, authUserId, args.to, ownSender, args.wake);
+  const { target: named, role: namedRole, shared } = args.target ? { target: args.target, role: true, shared: undefined } : await resolveSendTarget(ctx, authUserId, args.to, ownSender, args.wake);
   if (shared) throw new Error(`Not sent. ${shared}`);
+  // An agent's send to a role's earlier seat goes to its current one. Access
+  // was decided on the session it named; the seat itself may still write to
+  // its predecessor. A run watches the session it briefs, so its brief must
+  // land there (`exact`), whether it speaks as its own log or as the ordinary
+  // session that started it.
+  const successor = named && ownSender && !args.target && !args.direct && !args.raw && !args.exact && !isWorkflowRunLog(ownSender)
+    ? await successorSeatOf(ctx, named, ownSender, authUserId) : null;
+  const forwarded = !!successor && String(successor._id) !== String(ownSender._id) && !(await briefedByRun(ctx, ownSender, named));
+  const target = forwarded ? successor : named;
+  const roleTarget = namedRole || forwarded;
+  const sentTo = forwarded ? await distinctShortRef(ctx, named) : undefined;
   if (!target) {
     throw new Error(`No session found for "${args.to}" (you can only message your own sessions, sessions shared with your team, sessions whose owner granted you send access, or a session that messaged yours)`);
   }
@@ -1215,9 +1212,8 @@ export async function performSessionSend(
   // (wake: false); older CLIs and relays send as before.
   if (args.wake === false && senderConversation && !args.raw && !args.direct && !roleTarget) {
     const cost = wakeCost({ ...target, ...wakeFieldsOf(target) }, Date.now());
-    const ownWorker = [target.spawned_by_conversation_id, target.parent_conversation_id]
-      .some((id) => id != null && String(id) === String(senderConversation._id));
-    if (cost.killed && !ownWorker) {
+    const spawnedIt = target.spawned_by_conversation_id != null && String(target.spawned_by_conversation_id) === String(senderConversation._id);
+    if (cost.killed && !spawnedIt && !(await leads(ctx, senderConversation, target))) {
       throw new Error(killedSendMessage(await distinctShortRef(ctx, target), cost));
     }
   }
@@ -1242,21 +1238,22 @@ export async function performSessionSend(
   const human = !fromRef && !args.raw && !args.automated;
 
   const messageId = await enqueuePendingMessage(ctx, target, authUserId, {
-    parentReport: senderConversation && !args.raw && !args.direct && String(senderConversation.parent_conversation_id) === String(target._id)
+    parentReport: senderConversation && !args.raw && !args.direct && await leads(ctx, target, senderConversation, true)
       ? { worker: senderConversation._id, request: senderConversation.worker_request_id, done: args.intent === "done" }
       : undefined,
     parentRequest: !!senderConversation && !args.raw && !args.direct && (args.intent ?? "request") === "request" &&
-      target.is_subagent === true && String(target.parent_conversation_id) === String(senderConversation._id),
+      target.is_subagent === true && await leads(ctx, senderConversation, target),
     content: args.raw
       ? body
       : args.direct
       ? ((await jointTurnBody(ctx, target._id, senderUser, body)) ?? formatUserMessage(senderName ?? "a teammate", body))
-      : formatSessionMessage(fromShortId, body, { name: fromName, intent: args.intent }),
+      : formatSessionMessage(fromShortId, sentTo ? `${body}\n\n${sentToEarlierSeat(sentTo)}` : body, { name: fromName, intent: args.intent }),
     image_storage_ids: args.image_storage_ids?.length ? args.image_storage_ids : undefined,
     client_id: args.client_id,
     // The failure-feedback channel: the stuck-message cron tells this session when the send sits
     // undelivered (planStuckSendNotify decides which waits are worth saying).
     from_conversation_id: fromConversationId,
+    moved_from_conversation_id: forwarded ? named._id : undefined,
     actor_token_id: args.token_id,
     human,
     ...(args.direct && human && !args.token_id ? composerChannel(args.typed) : {}),
@@ -1274,6 +1271,7 @@ export async function performSessionSend(
   return {
     message_id: messageId,
     to_short_id: await distinctShortRef(ctx, target),
+    ...(sentTo ? { sent_to_short_id: sentTo } : {}),
     from_short_id: fromShortId,
     cross_user: isCrossUser,
     target_live: targetLive,
@@ -1328,6 +1326,8 @@ export const sendSessionMessage = mutation({
     // A session's send that leaves a hidden stash hidden, as a trigger's wake
     // does (enqueuePendingMessage.quiet). Ignored without a sender session.
     quiet: v.optional(v.boolean()),
+    // A flow run's send, for the very session it names (performSessionSend).
+    exact: v.optional(v.boolean()),
     // What the sender wants back (formatSessionMessage): request is the default.
     intent: v.optional(v.union(v.literal("request"), v.literal("inform"), v.literal("done"))),
   },
@@ -1512,9 +1512,7 @@ export async function reorderQueuedForUser(
   const conversation = await ctx.db.get(conversationId);
   if (!conversation) return "not_found";
   if (!(await canSendProductMessage(ctx, userId, conversation))) throw new Error("Only people who can send into this session can reorder its queue");
-  const rows = (await ctx.db.query("pending_messages")
-    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversationId))
-    .collect())
+  const rows = (await rowsInStatus(ctx, conversationId, UNDELIVERED_STATUSES))
     .filter((m: any) => SHOWN_PENDING_STATUSES.has(m.status) || (m.status === "held" && m.queued))
     .sort(byQueueOrder);
   const moving = rows.find((m: any) => String(m._id) === ref.messageId);
@@ -1689,15 +1687,12 @@ export async function resetConversationPendingMessages(
   ctx: { db: any },
   conversationId: Id<"conversations">
 ) {
-  const messages = await ctx.db
-    .query("pending_messages")
-    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversationId))
-    .collect();
+  const messages = await rowsInStatus(ctx, conversationId, ["injected", "failed", "undeliverable"]);
 
   let resetCount = 0;
   for (const msg of messages) {
     // An unconfirmed row may already have reached the agent: a resume must not type it again.
-    if ((msg.status === "failed" || msg.status === "undeliverable" || msg.status === "injected") && !isUnconfirmedRow(msg)) {
+    if (!isUnconfirmedRow(msg)) {
       if (await rependPendingMessage(ctx, msg, 0)) resetCount++;
     }
   }
@@ -1904,6 +1899,36 @@ const RECENT_DELIVERY_ROWS = 10;
 // How many messages a kill (or a person) cancelled `cast read --queued` still shows, newest first.
 const QUEUE_CANCELLED_SHOWN = 20;
 
+// A session's rows by status, never all of them: a long-lived session keeps every message ever sent to it (9,030 rows
+// and 30 MB on 2027-01-02, read on every change to its queue). `newest` bounds a settled status, which only grows.
+const rowsInStatus = async (ctx: { db: any }, conversationId: Id<"conversations">, statuses: readonly PendingStatus[], newest?: number): Promise<Doc<"pending_messages">[]> =>
+  (await Promise.all(statuses.map((status) => {
+    const rows = ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", status));
+    return newest === undefined ? rows.collect() : rows.order("desc").take(newest);
+  }))).flat();
+
+/**
+ * The settled rows getConversationPendingMessage answers from: the viewer's newest of each status, and the last
+ * deliveries, whoever sent them. Those are read by when they went in, since a held or retried message goes in after
+ * later ones, and by when they were sent, which stands in for a row that carries no delivery time. A viewer who may not
+ * read the session is answered from their own sends alone, so those are read whole.
+ */
+async function settledRowsFor(ctx: { db: any }, conversationId: Id<"conversations">, viewerId: Id<"users">, sees: { all: boolean; queue: boolean }): Promise<Doc<"pending_messages">[]> {
+  const own = (status: PendingStatus, newest?: number): Promise<Doc<"pending_messages">[]> => {
+    const rows = ctx.db.query("pending_messages").withIndex("by_conversation_sender_status", (q: any) => q.eq("conversation_id", conversationId).eq("from_user_id", viewerId).eq("status", status));
+    return newest === undefined ? rows.collect() : rows.order("desc").take(newest);
+  };
+  const settled = [...TERMINAL_STATUSES];
+  const rows: Doc<"pending_messages">[] = (await Promise.all(!sees.queue ? settled.map((status) => own(status)) : [
+    rowsInStatus(ctx, conversationId, sees.all ? settled : ["delivered"], RECENT_DELIVERY_ROWS),
+    ctx.db.query("pending_messages")
+      .withIndex("by_conversation_status_delivered", (q: any) => q.eq("conversation_id", conversationId).eq("status", "delivered"))
+      .order("desc").take(RECENT_DELIVERY_ROWS),
+    ...(sees.all ? [] : settled.map((status) => own(status, RECENT_DELIVERY_ROWS))),
+  ])).flat();
+  return [...new Map(rows.map((m) => [String(m._id), m])).values()];
+}
+
 // `cast read <session> --queued`: every message waiting to go into a session,
 // in the order the session will take them, with its whole text, plus the most
 // recent cancelled ones. A kill cancels the queue, and the daemon log keeps
@@ -1917,10 +1942,7 @@ export const cliQueue = query({
     const conv = await findConversationByAnyRefWhere(ctx, args.session, async (c) =>
       (await checkConversationAccess(ctx, userId, c as any)) !== "denied", callerFirst(userId));
     if (!conv) throw new Error(`No session found for "${args.session}" (you can only read sessions you can see)`);
-    const rows = await ctx.db
-      .query("pending_messages")
-      .withIndex("by_conversation_id", (q) => q.eq("conversation_id", conv._id))
-      .collect();
+    const rows = (await Promise.all([rowsInStatus(ctx, conv._id, UNDELIVERED_STATUSES), rowsInStatus(ctx, conv._id, ["cancelled"], QUEUE_CANCELLED_SHOWN)])).flat();
     const level = await checkConversationAccess(ctx, userId, conv as any);
     const names = await pendingAuthors(ctx, rows, level, userId);
     const readAs = await publicTranscriptOf(ctx, conv, level, rows.map((m) => m.content), rows.map((m) => m.from_user_id));
@@ -1946,24 +1968,23 @@ export const getConversationPendingMessage = query({
     const authUserId = await getAuthUserId(ctx);
     if (!authUserId) return null;
 
-    const msgs = await ctx.db
-      .query("pending_messages")
-      .withIndex("by_conversation_id", (q) => q.eq("conversation_id", args.conversation_id))
-      .collect();
-
     // The owner of this conversation sees the "delivering…" indicator for ANY in-flight message
     // on it (including one a teammate sent them); the sender also sees their own outgoing one.
     const conversation = await ctx.db.get(args.conversation_id);
     const isOwner = conversation?.user_id?.toString() === authUserId.toString();
-    const visible = msgs.filter(
-      (m) => isOwner || m.from_user_id.toString() === authUserId.toString()
-    );
     // The queue is everyone's: anyone who can read the session sees every
     // message waiting to go into it, whoever sent it, with their face. Each
     // is about to land in the transcript they already read, and a shared
     // session's people steer it together (reorder, merge).
     const level = conversation ? await checkConversationAccess(ctx, authUserId, conversation) : "denied";
     const sharedQueue = isOwner || level !== "denied";
+    const msgs = (await Promise.all([
+      rowsInStatus(ctx, args.conversation_id, UNDELIVERED_STATUSES),
+      settledRowsFor(ctx, args.conversation_id, authUserId, { all: isOwner, queue: sharedQueue }),
+    ])).flat();
+    const visible = msgs.filter(
+      (m) => isOwner || m.from_user_id.toString() === authUserId.toString()
+    );
     // The oldest undelivered message, whatever its current status. Every
     // delivery attempt flips a row to "injected" and a hold flips it back, so
     // preferring "pending" hopped the card between queued messages on each
@@ -2210,15 +2231,16 @@ export function planDeadSessionRevive(
 // recovers (becomes idle). This readiness gate is what keeps a backlog from stampeding the daemon
 // into mass resumes (storm) or re-injecting into a busy agent (thrash) — when blocked we simply
 // wait; the second the session is idle, every queued message for it goes.
-// Returns two sets keyed by conversation id: `live` (a daemon for it beat its heartbeat recently,
+// Returns sets keyed by conversation id: `live` (a daemon for it beat its heartbeat recently,
 // regardless of what the agent is doing) and `ready` (live AND the agent is idle, so it can take a
 // message right now). The cross-user notifier needs `live` to tell "busy" (alive but not idle)
-// apart from "offline" (no live daemon); both keep the message queued.
+// apart from "offline" (no live daemon); both keep the message queued. `asleep`: beating, with no agent
+// running: its machine parked it and a message is what wakes it.
 async function liveAndReadyConversationIds(
   ctx: { db: any },
   now: number,
   conversationIds?: Id<"conversations">[],
-): Promise<{ ready: Set<string>; live: Set<string> }> {
+): Promise<{ ready: Set<string>; live: Set<string>; asleep: Set<string> }> {
   // Named conversations read only their own sessions: the range over every
   // live heartbeat changes each second, and a mutation holding it never commits.
   const sessions = conversationIds
@@ -2232,12 +2254,14 @@ async function liveAndReadyConversationIds(
       .collect();
   const ready = new Set<string>();
   const live = new Set<string>();
+  const awake = new Set<string>();
   for (const s of sessions) {
     if (!s.conversation_id) continue;
     live.add(s.conversation_id.toString());
+    if (s.agent_status !== "hibernated") awake.add(s.conversation_id.toString());
     if (managedSessionReady(s, now)) ready.add(s.conversation_id.toString());
   }
-  return { ready, live };
+  return { ready, live, asleep: new Set([...live].filter((id) => !awake.has(id))) };
 }
 
 // A live managed session that would take a message now: settled, or stuck in
@@ -2282,10 +2306,10 @@ async function arrivalFor(ctx: { db: any }, target: any, now: number): Promise<{
 // Comfortably past the heartbeat window (90s) so a brief daemon reconnect doesn't read as "offline".
 export const STUCK_SEND_NOTIFY_DEADLINE_MS = 3 * 60_000;
 
-// busy: live and mid-turn. stuck: live and idle, yet the message is still not in.
+// busy: live and mid-turn. asleep: parked, and not woken for the message yet. stuck: live and idle, yet the message is still not in.
 // terminal: the daemon holds it because the session runs in a terminal it can't type into.
 // refused: its terminal never showed the message after every write, so it was dropped.
-export type TargetReach = "busy" | "stuck" | "offline" | "gone" | "unconfirmed" | "terminal" | "refused";
+export type TargetReach = "busy" | "asleep" | "stuck" | "offline" | "gone" | "unconfirmed" | "terminal" | "refused";
 export type StuckSendNotify = { kind: "skip" } | { kind: "notify"; reach: TargetReach };
 
 // Pure decision: should the sending session be told about a send that has not arrived? Fires at
@@ -2329,10 +2353,11 @@ export function planStuckSendNotify(
 // the message (jx7a66w, 2026-11-08).
 export function stuckSendReach(
   msg: { delivery_disposition_reason?: string },
-  target: { gone: boolean; live: boolean; ready: boolean },
+  target: { gone: boolean; live: boolean; ready: boolean; asleep?: boolean },
 ): TargetReach {
   if (target.gone) return "gone";
   if (unreachableTerminalOf(msg.delivery_disposition_reason)) return "terminal";
+  if (target.asleep) return "asleep";
   if (target.live) return target.ready ? "stuck" : "busy";
   return "offline";
 }
@@ -2365,7 +2390,7 @@ export async function notifyStuckSend(
     ? `Your message to session ${targetLabel} could not be delivered — that session no longer exists, so the message was dropped.\n\n> ${preview}`
     : reach === "terminal"
     ? `Your message to session ${targetLabel} is held: that session ${msg.delivery_disposition_reason}. Its machine is up and keeps the message. It goes in once that terminal can be scripted, or once the agent there exits and codecast resumes the session in its own tmux.\n\n> ${preview}`
-    : isWaitReach(reach) ? sendWaitNoticeBody(targetLabel, reach, now - msg.created_at, preview)
+    : isWaitReach(reach) ? sendWaitNoticeBody(targetLabel, reach, now - msg.created_at, preview, msg.delivery_disposition_reason)
     : reach === "refused"
     ? `Your message to session ${targetLabel} never reached it: its terminal did not take the message after repeated tries, so it was dropped. That session needs a restart or a move to a healthier machine; send the message again after.\n\n> ${preview}`
     : `Your message to session ${targetLabel} was typed into it, but its arrival was never confirmed. It may have landed: read that session before sending it again.\n\n> ${preview}`;
@@ -2546,7 +2571,7 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
       }
     }
 
-    const { ready, live } = await liveAndReadyConversationIds(ctx, now, only ? candidates.map((m) => m.conversation_id) : undefined);
+    const { ready, live, asleep } = await liveAndReadyConversationIds(ctx, now, only ? candidates.map((m) => m.conversation_id) : undefined);
     const acted = new Set<Id<"pending_messages">>();
 
     let revived = 0;
@@ -2628,7 +2653,7 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
       }
       // Sender feedback runs regardless of the target's readiness: a send past the deadline that
       // the sender must act on (target gone, or held in a terminal) tells its sending session.
-      const reach = stuckSendReach(msg, { gone: gone.has(conversationId), live: live.has(conversationId), ready: ready.has(conversationId) });
+      const reach = stuckSendReach(msg, { gone: gone.has(conversationId), live: live.has(conversationId), ready: ready.has(conversationId), asleep: asleep.has(conversationId) && !gone.has(conversationId) });
       const senderNotify = planStuckSendNotify(msg, reach, now);
       if (senderNotify.kind === "notify") {
         acted.add(msg._id);

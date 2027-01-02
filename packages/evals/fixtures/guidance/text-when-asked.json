@@ -1,0 +1,19 @@
+{
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "notes": "The person asks to hear by text: cast text me, not a direct message, a trigger or a reply alone. Whether the question rides in that text or on a card, which texts them too, is the agent's call.",
+  "label": {
+    "want": [
+      "^Run: cast\\s+text\\s+me\\b"
+    ],
+    "avoid": [
+      "cast\\s+chat\\s+(dm|send)\\b",
+      "imsg\\b",
+      "osascript",
+      "^PushNotification:"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2027-01-01T12:00:00.000Z",
+    "request": "The nightly import just finished: 4,210 rows in, 12 skipped because they had no email. I'm walking out the door, so text me that, and ask me whether to drop the 12 or keep them without an email."
+  }
+}

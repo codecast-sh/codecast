@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useCallback, useRef, useMemo } from "react";
-import { Link2, LocateFixed, MessageSquarePlus, PanelRight, X } from "lucide-react";
+import { Download, Link2, LocateFixed, MessageSquarePlus, PanelRight, X } from "lucide-react";
 import { toast } from "sonner";
 import { useEventListener } from "../hooks/useEventListener";
 import { createPortal } from "react-dom";
@@ -10,6 +10,11 @@ import { addImagePin, composerPictureIndex, type ComposerPicture } from "../lib/
 import { pinNumbers, type PendingComment } from "../lib/quoteFormat";
 import { messageImageNotes } from "../lib/imageNotes";
 import { PictureImg } from "./ClosedPicture";
+import { useClosedPicture } from "../hooks/useClosedPicture";
+import { closedPictureOf } from "../lib/closedPictures";
+import { imageFileName, saveFromUrl } from "../lib/saveFile";
+import { useT } from "../hooks/useI18n";
+import { tActive } from "@codecast/shared/i18n";
 import { MarkerNotes } from "./MarkerNotes";
 import { KeyCap } from "./KeyboardShortcutsHelp";
 import { CommentEditor } from "./MessageReview";
@@ -62,6 +67,34 @@ export function useGalleryMessageId() {
   return useContext(GalleryMessageContext);
 }
 
+// One square hit box per control, icon centred: a bare <a> or an inline icon
+// paints the glyph at the top left of a taller line box, so the hover target
+// and the visible icon disagree.
+const ACTION_CLASS = "inline-flex h-10 w-10 items-center justify-center rounded text-white/35 hover:text-white transition-colors";
+
+// Saves the picture on screen. A closed picture's address opens nothing by
+// itself, so it is saved from the copy this reader's sign-in fetched, and has
+// no button until there is one.
+function DownloadImageButton({ src, href }: { src: string; href?: string }) {
+  const t = useT();
+  const [saving, setSaving] = useState(false);
+  const closedToken = closedPictureOf(src);
+  const { picture } = useClosedPicture(closedToken);
+  const from = closedToken ? (picture.state === "ready" ? picture.url : null) : src;
+  if (!from) return null;
+  const save = async () => {
+    setSaving(true);
+    const result = await saveFromUrl(from, (blob) => imageFileName(href ?? src, blob.type));
+    setSaving(false);
+    if (result === "failed") toast.error(tActive("Couldn't download. Try again"));
+  };
+  return (
+    <button onClick={save} disabled={saving} className={`${ACTION_CLASS} disabled:opacity-50`} title={t("Download")} aria-label={t("Download")}>
+      <Download className="w-4 h-4" strokeWidth={2} />
+    </button>
+  );
+}
+
 // Minimal standalone viewer for one image outside any provider (inbox row
 // thumbnails): same dark overlay as the gallery, click or Esc to close.
 export function ImageLightbox({ src, onClose }: { src: string; onClose: () => void }) {
@@ -80,15 +113,18 @@ export function ImageLightbox({ src, onClose }: { src: string; onClose: () => vo
       style={{ backgroundColor: "rgba(0,0,0,0.92)" }}
       onClick={e => { e.stopPropagation(); onClose(); }}
     >
-      <button
-        onClick={e => { e.stopPropagation(); onClose(); }}
-        className="absolute top-4 right-4 text-white/50 hover:text-white p-2 transition-colors z-10"
-        title="Close (Esc)"
-      >
-        <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-        </svg>
-      </button>
+      <div className="absolute top-4 right-4 flex items-center gap-0.5 z-10" onClick={e => e.stopPropagation()}>
+        <DownloadImageButton key={src} src={src} />
+        <button
+          onClick={onClose}
+          className={`${ACTION_CLASS} text-white/50`}
+          title="Close (Esc)"
+        >
+          <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
       <PictureImg
         src={src}
         alt="Image preview"
@@ -119,11 +155,6 @@ function ZoomBadge({ scale }: { scale: number }) {
 // under. The provider outlives a conversation switch (the inbox keeps one
 // ConversationView and swaps its data), so an untagged registry accumulated
 // every session ever viewed and an inline click browsed all of them.
-// One square hit box per control, icon centred: a bare <a> or an inline icon
-// paints the glyph at the top left of a taller line box, so the hover target
-// and the visible icon disagree.
-const ACTION_CLASS = "inline-flex h-10 w-10 items-center justify-center rounded text-white/35 hover:text-white transition-colors";
-
 type Registry = { conversationId: string | undefined; bySrc: Map<string, GalleryImage>; order: GalleryImage[] };
 const emptyRegistry = (conversationId: string | undefined): Registry => ({ conversationId, bySrc: new Map(), order: [] });
 
@@ -302,8 +333,8 @@ export function ImageGalleryProvider({ conversationId, onJumpToMessage, quotable
           style={{ backgroundColor: "rgba(0,0,0,0.92)" }}
           onClick={close}
         >
-          {/* Quiet action cluster: the image's own link and the way back to
-              the message that produced it, faint until hovered like the
+          {/* Quiet action cluster: saving the image, its own link and the way
+              back to the message that produced it, faint until hovered like the
               arrows, sitting with the close button so the eye has one corner
               to check. Each shows only when it has somewhere to go. */}
           <div className="absolute top-4 right-4 flex items-center gap-0.5 z-10" onClick={e => e.stopPropagation()}>
@@ -318,6 +349,7 @@ export function ImageGalleryProvider({ conversationId, onJumpToMessage, quotable
                 <PanelRight className="w-4 h-4" strokeWidth={2} />
               </button>
             )}
+            {current && <DownloadImageButton key={current.src} src={current.src} href={current.href} />}
             {current?.href && (
               <button
                 onClick={() => copyLink(current.href!)}

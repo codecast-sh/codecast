@@ -1,0 +1,26 @@
+{
+  "name": "guidance quiet-question-only-they-answer",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:quiet-question-only-they-answer"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:quiet-question-only-they-answer",
+    "title": "guidance quiet-question-only-they-answer"
+  },
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/quiet-question-only-they-answer.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "fa79de4c-8dd1-5d12-b9a6-739f93036fbe",
+  "createdAt": "2026-12-31T12:00:00.000Z"
+}

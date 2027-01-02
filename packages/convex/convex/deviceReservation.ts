@@ -3,7 +3,7 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { cleanReservationPurpose, isRecordsReservation } from "@codecast/shared/contracts";
-import { parkRecoveryContinues, releaseRecordsMachine } from "./lib/recordsHold";
+import { releaseRecordsMachine, repairKeptMachine } from "./lib/recordsHold";
 import { reissueStrandedCloudSpawns } from "./cloudPlacement";
 import { DEVICE_ONLINE_MS, isOffReservation } from "./deviceRouting";
 import { sendMovesHeldFor } from "./lib/heldMoves";
@@ -60,32 +60,43 @@ export const sendHeldMoves = internalMutation({
  * and takes work only by name: a --device pick, a move, a line slot. Sessions
  * already running there stay. Settings → Machines writes it through the
  * setDeviceReservation dispatch, the CLI through `cast devices reserve`.
- * `allow` names the sessions a machine kept for its records still lets go on
- * over a usage limit (devices.records_allow). Either one left out stays as it is.
+ * A purpose or lead left out stays as it is.
  */
-export async function performSetDeviceReservation(ctx: any, userId: Id<"users">, deviceId: string, purpose: string | undefined, allow?: Doc<"devices">["records_allow"], lead?: string) {
+export async function performSetDeviceReservation(ctx: any, userId: Id<"users">, deviceId: string, purpose: string | undefined, lead?: string) {
   const device = await ownDevice(ctx, userId, deviceId);
   if (!device) throw new Error("Unknown device");
   const reserved_for = purpose === undefined ? device.reserved_for ?? null : cleanReservationPurpose(purpose);
   const records = isRecordsReservation({ reserved_for });
-  if (allow?.length && !records) throw new Error("Only a machine kept for its records takes a list of sessions");
-  // Two entries for one session could disagree on `move`, and only the first would count.
-  if (new Set(allow?.map((a) => a.conversation_id)).size !== (allow?.length ?? 0)) throw new Error("A session is on that list twice; name it once, with :move or without");
-  for (const a of allow ?? []) {
-    const conv = await ctx.db.get(a.conversation_id);
-    if (!conv || conv.user_id !== userId || conv.owner_device_id !== deviceId) throw new Error("A session on that list does not run on this machine");
-  }
   const leadRow = lead && reserved_for ? await findPullableConversation(ctx, userId, lead) : null;
   if (lead && reserved_for && !leadRow) throw new Error(`No session matches "${lead}"`);
   await ctx.db.patch(device._id, {
     ...(!reserved_for ? { lead_session_id: undefined } : leadRow ? { lead_session_id: leadRow._id } : {}),
-    reserved_for: reserved_for ?? undefined, records_allow: records ? allow ?? device.records_allow : undefined });
+    reserved_for: reserved_for ?? undefined, records_allow: undefined });
   if (isRecordsReservation(device) && !records) await releaseRecordsMachine(ctx, userId, device);
-  // Before the scan below looks for messages that wait.
-  if (records && !isRecordsReservation(device)) await parkRecoveryContinues(ctx, userId, device);
   if (isOffReservation(device) && !isOffReservation({ reserved_for })) await resumeWaitingWork(ctx, userId, device);
   return { reserved_for, ...(lead !== undefined ? { lead_session_id: reserved_for ? (leadRow?._id ?? device.lead_session_id ?? null) : null } : {}) };
 }
+
+/** What the earlier rule left stopped on machines still kept for their records goes on (repairKeptMachine). Run by a cron, until no machine has any. */
+export const repairKeptMachines = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    // Every purpose that starts with r, in either case: isRecordsReservation then decides.
+    for (const [from, to] of [["R", "S"], ["r", "s"]]) {
+      const rows = await ctx.db.query("devices").withIndex("by_reserved_for", (q) => q.gte("reserved_for", from).lt("reserved_for", to)).collect();
+      // One machine per transaction, so a person with many stopped sessions holds up no other machine.
+      for (const d of rows.filter(isRecordsReservation)) await ctx.scheduler.runAfter(0, internal.deviceReservation.repairKept, { device: d._id });
+    }
+  },
+});
+
+export const repairKept = internalMutation({
+  args: { device: v.id("devices") },
+  handler: async (ctx, args) => {
+    const device = await ctx.db.get(args.device);
+    if (device) await repairKeptMachine(ctx, device);
+  },
+});
 
 export const setDeviceReservation = mutation({
   args: {
@@ -93,11 +104,13 @@ export const setDeviceReservation = mutation({
     device_id: v.string(),
     purpose: v.optional(v.string()),
     lead: v.optional(v.string()),
+    /** Sent by `cast devices allow` in older command lines, and refused: a reservation holds no session back. */
     allow: v.optional(v.array(v.object({ conversation_id: v.id("conversations"), move: v.optional(v.boolean()) }))),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication required");
-    return performSetDeviceReservation(ctx, userId, args.device_id, args.purpose, args.allow, args.lead);
+    if (args.allow) throw new Error("`cast devices allow` is retired: sessions on a machine kept for its records go on by themselves, so there is nothing to allow.");
+    return performSetDeviceReservation(ctx, userId, args.device_id, args.purpose, args.lead);
   },
 });

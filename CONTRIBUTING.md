@@ -108,6 +108,10 @@ bun test path/to/file.test.ts
 
 Run the test files you touched rather than whole suites; CI runs every suite on your change before it lands and again on `main`. Don't run `tsc --noEmit` directly.
 
+## Changes People Can See
+
+Read [docs/ui-conventions.md](docs/ui-conventions.md) first. In the pull request, say who uses the new control and how often, and where it sits for everyone who does not use it. Add pictures of the whole real screen before and after, with the feature unused and in use, in light and dark, on web and phone if it touches both. When you are not sure where something belongs, ask with a sketch before you build it.
+
 ## Landing a Change
 
 Changes land straight on `main` with `cast flow run`, not through pull requests. It commits only your session's edits and runs them through the change flow: Check (typecheck), Local CI, an independent agent review, then Land, which rebases onto `main`, deploys Convex first when the change touches the backend, and pushes. Whatever a station finds comes back to your session to fix, and the run continues. [Getting Started](docs/GETTING-STARTED.md#9-landing-a-change) walks through each station.

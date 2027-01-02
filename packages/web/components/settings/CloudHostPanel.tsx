@@ -46,6 +46,7 @@ const DOING: Record<CloudHostAction, [running: string, done: string]> = {
   image: ["Saving an image", "Saved an image"],
   delete_image: ["Deleting an image", "Deleted an image"],
   clone: ["Launching a host like this", "Launched a host like this"],
+  grow: ["Adding a host to the pool", "Added a host to the pool"],
 };
 
 type Tone = "ok" | "warn" | "bad" | "idle";

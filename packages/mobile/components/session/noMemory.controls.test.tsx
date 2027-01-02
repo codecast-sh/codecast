@@ -40,21 +40,21 @@ mock.module('@codecast/web/store/inboxStore', () => {
 });
 
 let TestRenderer: typeof import('react-test-renderer');
-let NewSessionNoMemoryRow: typeof import('./NewSessionNoMemoryRow').NewSessionNoMemoryRow;
+let NewSessionIsolatedNote: typeof import('./NewSessionIsolatedNote').NewSessionIsolatedNote;
 let NewSessionSwitchRow: typeof import('./NewSessionSwitchRow').NewSessionSwitchRow;
 let NewSessionSwitchRows: typeof import('./NewSessionSwitchRows').NewSessionSwitchRows;
 let NoMemoryChip: typeof import('./NoMemoryChip').NoMemoryChip;
 let NoMemoryRowMark: typeof import('../inbox/RowStatusMark').NoMemoryRowMark;
 let launchSwitchArgs: typeof import('./launchSwitches').launchSwitchArgs;
-let ContextRowSlot: typeof import('./NewSessionSwitchRows').ContextRowSlot;
+let contextStep: typeof import('./NewSessionSwitchRows').contextStep;
 
 beforeAll(async () => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   const error = console.error;
   console.error = (...args: unknown[]) => { if (!String(args[0]).includes('react-test-renderer is deprecated')) error(...args); };
   TestRenderer = await import('react-test-renderer');
-  ({ NewSessionNoMemoryRow } = await import('./NewSessionNoMemoryRow'));
-  ({ NewSessionSwitchRows, ContextRowSlot } = await import('./NewSessionSwitchRows'));
+  ({ NewSessionIsolatedNote } = await import('./NewSessionIsolatedNote'));
+  ({ NewSessionSwitchRows, contextStep } = await import('./NewSessionSwitchRows'));
   ({ NewSessionSwitchRow } = await import('./NewSessionSwitchRow'));
   ({ NoMemoryChip } = await import('./NoMemoryChip'));
   ({ NoMemoryRowMark } = await import('../inbox/RowStatusMark'));
@@ -74,29 +74,29 @@ function render(el: React.ReactElement) {
 const press = (n: Inst) => TestRenderer.act(() => { n.props.onPress(); });
 const ID = 'k17nomemoryconversationid0000000';
 
-describe('the sheet\'s No memory switch', () => {
-  test('off by default it shows the label alone, and pressing it reports the pick', () => {
-    const seen: boolean[] = [];
-    const r = render(<NewSessionNoMemoryRow value={false} onValueChange={(v) => seen.push(v)} agentType="claude" />);
-    expect(textOf(byId(r.root, 'new-session-no-memory')[0])).toBe('No memory');
-    expect(byId(r.root, 'no-memory-line')).toHaveLength(0);
-    const sw = r.root.findAllByType('SettingsSwitch' as never)[0];
-    TestRenderer.act(() => { sw.props.onValueChange(true); });
-    expect(seen).toEqual([true]);
+describe('Isolated in the sheet', () => {
+  test('Isolated is a step of Context: it turns the flag on and keeps the mode, and any other step turns it off', () => {
+    const calls: string[] = [];
+    const step = (noMemory: boolean) => contextStep({ noMemory, setNoMemory: (v) => { calls.push(`isolated ${v}`); } }, 'team', (k) => { calls.push(`mode ${k}`); });
+    expect(step(false).selected).toBe('team');
+    expect(step(true).selected).toBe('isolated');
+    step(false).pick('isolated');
+    step(true).pick('solo');
+    expect(calls).toEqual(['isolated true', 'isolated false', 'mode solo']);
   });
 
   test('on, one short line says what is off for the agent picked and that it is not a sandbox, and a change of agent changes it', () => {
-    const lineFor = (agent: string) => textOf(byId(render(<NewSessionNoMemoryRow value onValueChange={() => {}} agentType={agent} />).root, 'no-memory-line')[0]);
+    const lineFor = (agent: string) => textOf(byId(render(<NewSessionIsolatedNote agentType={agent} />).root, 'no-memory-line')[0]);
     expect(lineFor('claude_code')).toBe("Claude's own notes are off. Not a sandbox.");
     expect(lineFor('codex')).toBe("Codex's own notes are off. Not a sandbox.");
     expect(lineFor('cursor')).toBe("Cursor's own notes are not turned off. Not a sandbox.");
   });
 
   test('a tap on the line opens the full words, which name what is and is not covered', () => {
-    const r = render(<NewSessionNoMemoryRow value onValueChange={() => {}} agentType="codex" />);
+    const r = render(<NewSessionIsolatedNote agentType="codex" />);
     press(byId(r.root, 'no-memory-line')[0]);
     expect(alerts).toHaveLength(1);
-    expect(alerts[0].title).toBe('No memory');
+    expect(alerts[0].title).toBe('Isolated');
     expect(alerts[0].message).toContain('Codex neither reads its memories nor makes new ones from this session.');
     expect(alerts[0].message).toContain('AGENTS.md still loads.');
     expect(alerts[0].message).toContain('This is not a sandbox.');
@@ -104,8 +104,7 @@ describe('the sheet\'s No memory switch', () => {
 
   test('the words read in Simplified Chinese', () => {
     LOCALE = 'zh-CN';
-    const r = render(<NewSessionNoMemoryRow value onValueChange={() => {}} agentType="codex" />);
-    expect(textOf(byId(r.root, 'new-session-no-memory')[0])).toContain('无记忆');
+    const r = render(<NewSessionIsolatedNote agentType="codex" />);
     expect(textOf(byId(r.root, 'no-memory-line')[0])).toBe('Codex 自己的笔记已关闭。这不是沙箱。');
   });
 
@@ -113,7 +112,7 @@ describe('the sheet\'s No memory switch', () => {
   // machine the sheet will send to when its row does not report support, and nothing is claimed for a machine it does not hold.
   test('a machine that does not report support is named once the roster is live, and one that does is not', () => {
     const lacking = { device_id: 'd1', display_name: 'Studio', settings: {} };
-    const note = (deviceId: string | null, value = true) => byId(render(<NewSessionNoMemoryRow value={value} onValueChange={() => {}} agentType="claude" deviceId={deviceId} />).root, 'no-memory-machine');
+    const note = (deviceId: string | null) => byId(render(<NewSessionIsolatedNote agentType="claude" deviceId={deviceId} />).root, 'no-memory-machine');
     state.machineRoster = [lacking, { device_id: 'd2', display_name: 'Mini', settings: { no_memory_launch: true } }];
     state.machineRosterLive = false;
     expect(note('d1')).toHaveLength(0);
@@ -122,35 +121,34 @@ describe('the sheet\'s No memory switch', () => {
     expect(note('d2')).toHaveLength(0);
     expect(note('unknown')).toHaveLength(0);
     expect(note(null)).toHaveLength(0);
-    expect(note('d1', false)).toHaveLength(0);
   });
 
   test('a machine with no name is "That machine", never its raw id', () => {
     state.machineRoster = [{ device_id: 'dev-9f3a', settings: {} }];
     state.machineRosterLive = true;
-    expect(textOf(byId(render(<NewSessionNoMemoryRow value onValueChange={() => {}} agentType="claude" deviceId="dev-9f3a" />).root, 'no-memory-machine')[0])).toBe('That machine does not report support for this yet. Update Codecast there.');
+    expect(textOf(byId(render(<NewSessionIsolatedNote agentType="claude" deviceId="dev-9f3a" />).root, 'no-memory-machine')[0])).toBe('That machine does not report support for this yet. Update Codecast there.');
   });
 
-  test('it sits after Temporary, and each switch writes its own value', () => {
-    const calls: string[] = [];
-    const launch = { temporary: false, setTemporary: (v: boolean) => calls.push(`temporary ${v}`), noMemory: false, setNoMemory: (v: boolean) => calls.push(`noMemory ${v}`) };
-    const r = render(<NewSessionSwitchRows launch={launch} agentType="claude" />);
-    const switches = r.root.findAllByType('SettingsSwitch' as never);
-    expect(switches).toHaveLength(2);
-    TestRenderer.act(() => { switches[0].props.onValueChange(true); switches[1].props.onValueChange(true); });
-    expect(calls).toEqual(['temporary true', 'noMemory true']);
+  test('the note sits under Context only while Isolated is on, and the switch left is Ephemeral', () => {
+    const rows = (noMemory: boolean) => render(<NewSessionSwitchRows launch={{ temporary: false, setTemporary: () => {}, noMemory, setNoMemory: () => {} }} agentType="claude" context={<RNTextProbe />} />);
+    for (const on of [false, true]) {
+      const r = rows(on);
+      expect(byId(r.root, 'context-row')).toHaveLength(1);
+      expect(byId(r.root, 'new-session-isolated-note')).toHaveLength(on ? 1 : 0);
+      expect(r.root.findAllByType('SettingsSwitch' as never).map((s) => s.props.accessibilityLabel)).toEqual(['Ephemeral']);
+    }
   });
 });
 
 describe('the switches of the sheet', () => {
   test('one row draws them all: the label gives way and the switch stays whole at the right edge', () => {
     const sheet = readFileSync(`${import.meta.dir}/NewSessionSheet.tsx`, 'utf8');
-    expect(sheet).toContain('<NewSessionSwitchRow label="Isolated worktree"');
+    expect(sheet).toContain('<NewSessionSwitchRow label="Own worktree"');
     expect(sheet).not.toContain('<SettingsSwitch');
     const launch = { temporary: false, setTemporary: () => {}, noMemory: false, setNoMemory: () => {} };
-    const r = render(<><NewSessionSwitchRow label="Isolated worktree" value={false} onValueChange={() => {}} /><NewSessionSwitchRows launch={launch} agentType="claude" /></>);
+    const r = render(<><NewSessionSwitchRow label="Own worktree" value={false} onValueChange={() => {}} /><NewSessionSwitchRows launch={launch} agentType="claude" /></>);
     const switches = r.root.findAllByType('SettingsSwitch' as never);
-    expect(switches.map((s) => s.props.accessibilityLabel)).toEqual(['Isolated worktree', 'Delete after 1 hour idle', 'No memory']);
+    expect(switches.map((s) => s.props.accessibilityLabel)).toEqual(['Own worktree', 'Ephemeral']);
     for (const s of switches) {
       const slot = s.parent!;
       const row = slot.parent!;
@@ -188,21 +186,11 @@ describe('what the create carries', () => {
   test('the sheet builds its create from them, and flags the stub so the mark and a heal carry it', () => {
     const sheet = readFileSync(`${import.meta.dir}/NewSessionSheet.tsx`, 'utf8');
     expect(sheet).toContain('...launchSwitchArgs(launch, shareSummary, withMemory),');
-    expect(sheet).toContain('<ContextRowSlot launch={launch}><SettingRow label="Context"');
+    expect(sheet).toContain('context={<SettingRow label="Context"');
+    expect(sheet).toContain('contextStep(launch, stableMode, setStableMode).pick');
     expect(sheet).toContain('if (launch.noMemory) store.setStubNoMemory(stubId, true);');
     expect(sheet.indexOf('store.setStubNoMemory(stubId, true)')).toBeLessThan(sheet.indexOf('started.materialize()'));
     expect(sheet).toContain('<NewSessionSwitchRows launch={launch}');
-  });
-});
-
-describe("the sheet's Context row", () => {
-  // The daemon gives a session without memory no recent sessions (no-memory.md NM5), so the row is absent while the switch is on, and back
-  // (the pick is in the sheet's own state, untouched here) when it goes off.
-  test('is drawn with the switch off, absent with it on, and back when it goes off again', () => {
-    const row = (noMemory: boolean) => render(<ContextRowSlot launch={{ noMemory }}><RNTextProbe /></ContextRowSlot>);
-    expect(byId(row(false).root, 'context-row')).toHaveLength(1);
-    expect(byId(row(true).root, 'context-row')).toHaveLength(0);
-    expect(byId(row(false).root, 'context-row')).toHaveLength(1);
   });
 });
 
@@ -224,7 +212,7 @@ describe('the header chip', () => {
     expect(byId(render(<NoMemoryChip conversationId={ID} />).root, 'no-memory-chip')).toHaveLength(1);
     state.sessions = {};
     state.conversations = { [ID]: { _id: ID, agent_type: 'claude_code', no_memory: true } };
-    expect(textOf(byId(render(<NoMemoryChip conversationId={ID} />).root, 'no-memory-chip')[0])).toBe('No memory');
+    expect(textOf(byId(render(<NoMemoryChip conversationId={ID} />).root, 'no-memory-chip')[0])).toBe('Isolated');
     state.conversations = { [ID]: { _id: ID, agent_type: 'claude_code', no_memory: false } };
     expect(render(<NoMemoryChip conversationId={ID} />).toJSON()).toBeNull();
     expect(render(<NoMemoryChip conversationId={null} />).toJSON()).toBeNull();
@@ -240,8 +228,8 @@ describe('the list row\'s mark', () => {
   test('drawn for a flagged row only', () => {
     expect(render(<NoMemoryRowMark id={ID} color="c" />).toJSON()).toBeNull();
     state.sessions = { [ID]: { _id: ID, no_memory: true } };
-    expect(render(<NoMemoryRowMark id={ID} color="c" />).root.findAllByType('FontAwesome' as never)[0].props.accessibilityLabel).toBe('No memory');
+    expect(render(<NoMemoryRowMark id={ID} color="c" />).root.findAllByType('FontAwesome' as never)[0].props.accessibilityLabel).toBe('Isolated');
     LOCALE = 'zh-CN';
-    expect(render(<NoMemoryRowMark id={ID} color="c" />).root.findAllByType('FontAwesome' as never)[0].props.accessibilityLabel).toBe('无记忆');
+    expect(render(<NoMemoryRowMark id={ID} color="c" />).root.findAllByType('FontAwesome' as never)[0].props.accessibilityLabel).toBe('隔离');
   });
 });

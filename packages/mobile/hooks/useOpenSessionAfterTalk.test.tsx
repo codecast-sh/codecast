@@ -5,6 +5,8 @@
 // Run: bun test --isolate hooks/useOpenSessionAfterTalk.test.tsx
 import { afterEach, beforeAll, beforeEach, expect, mock, test } from 'bun:test';
 import React from 'react';
+import { decisionPushAnswer } from '@codecast/shared/contracts/decisionPush';
+import { holdPushPick } from '@/lib/pushPick';
 import { noteSessionScreen } from '@/lib/sessionScreens';
 
 const host = (name: string) => ({ children, ...props }: { children?: React.ReactNode }) => React.createElement(name, props, children);
@@ -16,7 +18,7 @@ const item = { key: 'decide:d1', source: 'decide', decisionId: 'd1', conversatio
 const answered: unknown[] = [];
 const inInbox: string[] = [];
 let gone = false;
-const state = { sessionDecisions: { d1: row }, sessions: {}, currentUser: { _id: 'me' }, answerDecision: (_id: string, input: unknown) => answered.push(input), snoozeDecision: nothing };
+const state = { sessionDecisions: { d1: row }, decisionDetails: {}, drafts: {}, sessions: {}, currentUser: { _id: 'me' }, answerDecision: (_id: string, input: unknown) => answered.push(input), snoozeDecision: nothing };
 const useInboxStore = Object.assign((select: (s: typeof state) => unknown) => select(state), { getState: () => state });
 
 // The root stack, driven by the router the app runs.
@@ -52,6 +54,7 @@ mock.module('@/components/CollapsibleBody', () => ({ CollapsibleBody: nothing })
 mock.module('@/components/PageEmbed', () => ({ PageEmbed: nothing }));
 mock.module('@/components/decisions/QueueMeta', () => ({ QueueChip: nothing, askingSessionLine: () => null }));
 mock.module('@/components/decisions/AnswerControls', () => ({ AnswerControls: host('AnswerControls'), AnswerButton: nothing, appAnswerLook: () => ({}) }));
+mock.module('@/components/decisions/DesignStage', () => ({ DesignStage: nothing, DesignHead: nothing, DesignStrip: nothing }));
 mock.module('@/components/decisions/DecisionThread', () => ({ DecisionThread: nothing }));
 mock.module('@/components/decisions/DecisionSource', () => ({ DecisionSource: nothing }));
 mock.module('@/components/flow/FlowContext', () => ({ FlowContext: nothing }));
@@ -61,12 +64,14 @@ mock.module('@codecast/web/store/inboxStore', () => ({ useInboxStore, rosterEsca
 mock.module('@codecast/web/store/orgSlice', () => ({ windowOrgTree: () => null }));
 mock.module('@codecast/web/lib/activeTeam', () => ({ teamMembersOf: () => [] }));
 mock.module('@codecast/web/lib/priorities', () => ({ wakesLabel: () => '' }));
-mock.module('@codecast/web/lib/decisionQueue', () => ({ decisionQueueItems: () => [item] }));
+const queue = { ...(await import('@codecast/web/lib/decisionQueue')) };
+mock.module('@codecast/web/lib/decisionQueue', () => ({ ...queue, decisionQueueItems: () => [item] }));
 mock.module('@codecast/web/lib/putSessionInInbox', () => ({ putSessionInInbox: (id: string) => inInbox.push(id) }));
 mock.module('@codecast/web/hooks/useDecisionQueue', () => ({ useDecisionQueue: () => [item] }));
 mock.module('@codecast/web/hooks/useParkCandidates', () => ({ parkedOnOf: nothing, useParkCandidates: () => [] }));
 mock.module('@codecast/web/hooks/useDecisionDraft', () => ({ useDecisionDraft: () => [{ otherText: 'use the second one' }, nothing] }));
-mock.module('@codecast/web/hooks/useSyncDecisionDetail', () => ({ useSyncDecisionDetail: () => ({ ready: true, missing: gone, gone }), useDecisionDetail: () => undefined }));
+mock.module('@/lib/undoBar', () => ({ showNotice: () => {} }));
+mock.module('@codecast/web/hooks/useSyncDecisionDetail', () => ({ useSyncDecisionDetail: () => ({ ready: true, missing: gone, gone, decision: gone ? undefined : row }), useDecisionDetail: () => undefined }));
 mock.module('@codecast/web/hooks/useDecisionSet', () => ({ useDecisionSet: () => new Map() }));
 mock.module('@codecast/web/hooks/useCoarseNow', () => ({ useCoarseNow: () => 0 }));
 
@@ -200,5 +205,15 @@ test('a decision the server says is gone shows none of the copy the phone holds'
   expect(drawn).toContain('This decision is gone.');
   expect(drawn).not.toContain(row.question);
   expect(r.root.findAll((n) => (n.type as unknown) === 'AnswerControls')).toEqual([]);
+  TestRenderer.act(() => r.unmount());
+});
+
+test('a number pressed on the push answers the page it opened, which stays to say what was answered', () => {
+  open(tabs, page);
+  holdPushPick({ ...decisionPushAnswer({ id: row.short_id, question: row.question, options: row.options }), index: 1 });
+  let r!: import('react-test-renderer').ReactTestRenderer;
+  TestRenderer.act(() => { r = TestRenderer.create(<DecisionScreen />); });
+  expect(answered).toEqual([{ index: 1 }]);
+  expect(screens()).toEqual(['(tabs)', 'decisions/[id] d1']);
   TestRenderer.act(() => r.unmount());
 });

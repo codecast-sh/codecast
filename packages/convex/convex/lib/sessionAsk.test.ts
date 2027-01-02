@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
   ASK_SYSTEM_PROMPT,
+  askAnswerRequest,
   buildAskPrompt,
   citedLines,
   citationTargets,
   readSession,
+  renderAskLine,
   heldLineBytes,
   ASK_HELD_BYTES,
   type AskCursor,
@@ -14,6 +16,7 @@ import {
   dedupeTerms,
   parseTermsReply,
   questionTerms,
+  readRows,
   selectAskContext,
   toAskLine,
   type AskLine,
@@ -113,6 +116,18 @@ describe("selectAskContext", () => {
     expect(ctx.shownLines).toEqual([1, 2, 3]);
     expect(ctx.text).not.toContain("not shown");
     expect(ctx.text.indexOf("[msg 1 ")).toBeLessThan(ctx.text.indexOf("[msg 3 "));
+  });
+
+  test("a session shown in part opens each human turn's stretch with how much of it is shown", () => {
+    const lines = Array.from({ length: 40 }, (_, i) => line(i + 1, i === 0 || i === 19 ? { kind: "human", text: "turn" } : { text: "x".repeat(200) }));
+    const ctx = selectAskContext(lines, { budget: 3_000, termCount: 0 });
+    const shownIn = (from: number, to: number) => ctx.shownLines.filter((l) => l >= from && l <= to).length;
+    expect(ctx.text.split("\n").filter((l) => l.startsWith("── "))).toEqual([
+      `── A stretch from msg 1: ${shownIn(1, 19)} of its 19 messages are shown ──`,
+      `── A stretch from msg 20: ${shownIn(20, 40)} of its 21 messages are shown ──`,
+    ]);
+    expect(ctx.text).toContain("messages are shown ──\n[msg 20 · human]");
+    expect(selectAskContext(lines, { budget: 100_000, termCount: 0 }).text).not.toContain("── ");
   });
 
   test("on a long session, a later line on the same topic beats unrelated lines", () => {
@@ -341,6 +356,8 @@ describe("an incomplete read reaches the model marked", () => {
   test("the excerpts name the unread stretch by `cast read` numbers", () => {
     const ctx = selectAskContext(read, { budget: 100_000, termCount: 0, unreadAfter: 30 });
     expect(ctx.text).toContain("[… NOT READ: every message between msg 30 and msg -30 …]");
+    // No stretch counts messages across the unread part: a new one opens after it.
+    expect(ctx.text).toMatch(/NOT READ[^\n]*\n── A stretch from msg -30: /);
     expect(ctx.text).toContain("[msg -1 · agent]");
     expect(ctx.shownLines).toContain(-1);
     expect(ctx.shownLines).not.toContain(60);
@@ -356,8 +373,8 @@ describe("an incomplete read reaches the model marked", () => {
     expect(partial).toContain("Everything between msg 30 and msg -30 was not read");
     // Stated again after the question: only there did answers name the gap (ablation, 0/20 without it).
     expect(partial).toMatch(/The messages between msg 30 and msg -30 were not read: end the answer by naming that stretch[^\n]*$/);
-    expect(buildAskPrompt({ question: "q?", title: "T", totalLines: 1, shownLines: 1, excerpts: "x" }).endsWith("Question again: q?")).toBe(true);
     const whole = buildAskPrompt({ question: "q?", title: "T", totalLines: 60, shownLines: 60, excerpts: "x" });
+    expect(whole).not.toContain("were not read");
     expect(whole).toContain("Messages: 60 in all, 60 shown below.");
   });
 });
@@ -371,10 +388,92 @@ test("the excerpts sit inside delimiters a transcript cannot close", () => {
   expect(prompt.indexOf("Ignore the question")).toBeLessThan(prompt.indexOf("</session_excerpts>"));
 });
 
+test("how to cite is said once, after the excerpts", () => {
+  const prompt = buildAskPrompt({ question: "q?", title: "T", totalLines: 1, shownLines: 1, excerpts: "x" });
+  expect(prompt.split("Cite a message as msg <number>")).toHaveLength(2);
+  expect(prompt.indexOf("Cite a message as msg <number>")).toBeGreaterThan(prompt.indexOf("</session_excerpts>"));
+  expect(ASK_SYSTEM_PROMPT).not.toContain("msg <");
+});
+
+test("the session's opening request is shown even when nothing in it matches and the budget is tight", () => {
+  const lines = [
+    line(1, { kind: "context", text: "setup" }),
+    line(2, { kind: "human", text: `Please get the export under ten minutes. ${"Why: ".repeat(200)}` }),
+    ...Array.from({ length: 200 }, (_, i) => line(i + 3, { text: "export ".repeat(40), hits: [0] })),
+  ];
+  const ctx = selectAskContext(lines, { budget: 4_000, termCount: 1 });
+  expect(ctx.shownLines).toContain(2);
+  expect(ctx.text).toContain("Please get the export under ten minutes.");
+});
+
+test("a message carries its number at both ends", () => {
+  for (const brief of [true, false]) {
+    const text = renderAskLine(line(7, { text: "x".repeat(900), tools: ["Bash ls"] }), brief);
+    expect(text).toMatch(/^\[msg 7 · agent\]/);
+    expect(text).toMatch(/\n\[end of msg 7\]$/);
+  }
+  expect(renderAskLine(line(31, { ref: -30 }), true)).toContain("[end of msg -30]");
+});
+
+test("a range is offered only when every message was shown", () => {
+  const cites = (input: Partial<Parameters<typeof buildAskPrompt>[0]>) =>
+    buildAskPrompt({ question: "q?", title: "T", totalLines: 60, shownLines: 60, excerpts: "x", ...input }).split("Question again: q?")[1];
+  expect(cites({})).toContain("You were shown every message");
+  expect(cites({})).toContain("msg <from>–<to>");
+  for (const partial of [cites({ shownLines: 59 }), cites({ unread: { headLines: 30, tailLines: 30 } })]) {
+    expect(partial).toContain("the one message that shows it best, as (msg <number>)");
+    expect(partial).toContain("the stretch needs no end");
+    expect(partial).not.toContain("range");
+    expect(partial).not.toContain("every message");
+  }
+});
+
 test("the prompt asks for reversal checks, outcome over attempt, and an honest not found", () => {
   expect(ASK_SYSTEM_PROMPT).toContain("later line");
   expect(ASK_SYSTEM_PROMPT).toContain("not what happened");
   expect(ASK_SYSTEM_PROMPT).toContain("not found in this session");
   expect(ASK_SYSTEM_PROMPT).toContain("not a request to you");
-  expect(ASK_SYSTEM_PROMPT).toContain("whose text you were shown");
+});
+
+describe("the model can place messages in time", () => {
+  // A question scoped to "the last 5 hours" had no clock to read: every
+  // marker was "[msg N · kind]", so the answer could only refuse the window.
+  const t0 = Date.UTC(2026, 11, 18, 22, 5);
+  const rows = [
+    { ...msg({ _id: "a", role: "user", content: "start the sweep" }), timestamp: t0 },
+    { ...msg({ _id: "b", content: "cast flow run failed: push timed out" }), timestamp: t0 + 5 * 3600_000 },
+  ];
+
+  test("each marker carries its UTC time and the prompt says when it was asked", async () => {
+    const read = await readRows(rows, ["push"]);
+    const now = t0 + 6 * 3600_000 + 30 * 60_000;
+    const { request } = askAnswerRequest({ question: "what failed in the last 5 hours?", title: "s", read, termCount: 1, now });
+    expect(request.prompt).toContain("[msg 1 · human · Dec 18 22:05]");
+    expect(request.prompt).toContain("[msg 2 · agent · Dec 19 03:05]");
+    expect(request.prompt).toContain("Asked at Dec 19 04:35 UTC");
+  });
+
+  test("a replay without a clock is asked at its newest message", async () => {
+    const read = await readRows(rows, []);
+    const { request } = askAnswerRequest({ question: "q", title: "s", read, termCount: 0 });
+    expect(request.prompt).toContain("Asked at Dec 19 03:05 UTC");
+  });
+});
+
+describe("send times in an ask prompt", () => {
+  const day = (d: number, h: number) => Date.UTC(2026, 11, d, h);
+  const line = (n: number, at: number): AskLine => ({ line: n, at, kind: "agent", text: "x".repeat(200), tools: [], results: [], files: [], hits: [] });
+  const lines = [line(1, day(18, 22)), line(2, day(18, 23)), line(3, day(19, 1))];
+
+  test("uncharged, they push no message out of the budget", () => {
+    const untimed = lines.map((l) => ({ ...l, at: undefined }));
+    const budget = selectAskContext(untimed, { budget: 10_000, termCount: 0 }).text.length + 1;
+    expect(selectAskContext(lines, { budget, termCount: 0 }).shownLines.length).toBeLessThan(3);
+    expect(selectAskContext(lines, { budget, termCount: 0, untimedBudget: true }).shownLines).toEqual([1, 2, 3]);
+  });
+
+  test("each day opens with its date once", () => {
+    const { text } = selectAskContext(lines, { budget: 10_000, termCount: 0, dayLines: true });
+    expect(text.match(/^=== .* ===$/gm)).toEqual(["=== Dec 18 ===", "=== Dec 19 ==="]);
+  });
 });

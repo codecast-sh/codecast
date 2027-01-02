@@ -1,15 +1,15 @@
 // What a stopped change run needs next (owedChanges.ts), decided from facts alone. A leaf: no reads, no writes.
 import { DEVICE_ONLINE_MS } from "../deviceRouting";
-import { deviceDisplayName, isReservedDevice } from "@codecast/shared/contracts";
+import { deviceDisplayName, isConditionReservation, isReservedDevice } from "@codecast/shared/contracts";
 import { roomOf } from "@codecast/shared/contracts/workQueue";
+import type { MeteredDevice } from "./deviceUsage";
+import { conditionOver, RESTART_MIN_DISK_BYTES } from "./machineCondition";
 import { endedGivenUp } from "@codecast/shared/changeLifecycle";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const GB = 1024 ** 3;
 
-/** Free disk a machine needs before a change run starts there by itself (@eng, 2026-12-28). */
-export const RESTART_MIN_DISK_BYTES = 25 * GB;
 /** How often a waiting change is looked at again. */
 export const LOOK_AGAIN_MS = 10 * MINUTE;
 /** How long a stop is left to the change's session before its time starts, and before one that heard nothing yet is told: the one that stopped a run is often about to start its replacement. */
@@ -28,20 +28,22 @@ export const restartsItself = (f: { then?: CancelThen | null; restarts?: number 
 /** What an owed change waits for, as its record keeps it. */
 export type OwedStep = "restart" | "blocked" | "session" | "takeover";
 
-type OwedDevice = { device_id: string; last_seen: number; reserved_for?: string | null; line_hold?: { why: string } | null; label?: string; queue_started_at?: number };
-type OwedSample = Parameters<typeof roomOf>[1] & { diskFreeBytes?: number };
+type OwedDevice = MeteredDevice & { device_id: string; last_seen: number; reserved_for?: string | null; line_hold?: { why: string } | null; label?: string; queue_started_at?: number };
+type OwedSample = NonNullable<Parameters<typeof conditionOver>[1]>;
 
 /** Why a run may not start by itself on this machine now, or null when it may. What is not known counts as no. */
 export function noRestartOn(device: OwedDevice | null, sample: OwedSample | null | undefined, now: number): string | null {
   if (!device) return "the machine it ran on is no longer connected";
   const name = deviceDisplayName(device as any);
   if (now - device.last_seen >= DEVICE_ONLINE_MS) return `${name} is offline`;
-  if (isReservedDevice(device)) return `${name} is reserved: ${device.reserved_for}`;
+  // A note on its state gives way to readings that show it over, as at a first start.
+  if (isReservedDevice(device) && !isConditionReservation(device)) return `${name} is reserved: ${device.reserved_for}`;
   if (device.line_hold) return `${name} is held: ${device.line_hold.why}`;
-  if (roomOf({ ...device, online: true } as any, sample, now).state !== "room") return `${name} has too little free memory`;
+  if (roomOf({ ...device, reserved_for: undefined, online: true } as any, sample, now).state !== "room") return `${name} has too little free memory`;
   const disk = sample?.diskFreeBytes;
   if (disk === undefined) return `${name} does not report its free disk yet`;
   if (disk < RESTART_MIN_DISK_BYTES) return `${name} has ${Math.floor(disk / GB)} GB of free disk, a run needs ${RESTART_MIN_DISK_BYTES / GB}`;
+  if (!conditionOver(device, sample, now)) return `${name} is not clear yet of what it was set aside for: ${device.reserved_for}`;
   return null;
 }
 

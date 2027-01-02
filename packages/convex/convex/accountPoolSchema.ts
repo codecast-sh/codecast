@@ -95,6 +95,29 @@ export const accountPoolTables = {
     .index("by_email_day", ["email", "day_start"])
     .index("by_email_user_day", ["email", "user_id", "day_start"]),
 
+  // What an account's 5 hour and weekly meters read through one UTC day: a point
+  // each time a reading moved (usageHistory.ts, every 15 minutes), kept 14 days.
+  // Never on `devices`, whose every write re-runs the live reads of it.
+  // `user_id` owns the login; a teammate's machine that draws it reads the row
+  // through the share.
+  account_meter_days: defineTable({
+    user_id: v.id("users"),
+    provider: v.union(v.literal("claude"), v.literal("codex")),
+    // Lowercased, as on account_shares.
+    email: v.string(),
+    day_start: v.number(),
+    points: v.array(v.object({
+      at: v.number(),
+      week: v.optional(v.number()),
+      week_reset: v.optional(v.number()),
+      session: v.optional(v.number()),
+      session_reset: v.optional(v.number()),
+    })),
+  })
+    .index("by_user_day", ["user_id", "day_start"])
+    .index("by_account_day", ["user_id", "provider", "email", "day_start"])
+    .index("by_day", ["day_start"]),
+
   // When the last account recovery pass started, per machine (no device_id: the
   // person's own pass). A check that came due before it has nothing left to
   // answer (lib/recoveryPass.ts).

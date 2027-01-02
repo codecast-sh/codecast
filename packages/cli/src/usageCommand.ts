@@ -31,6 +31,7 @@ import { Command } from "commander";
 import { accountTokenInfo, activeAccountSummary, launchProfileName, listProfiles, readActiveCredential, readUsageCache } from "./ccAccounts.js";
 import { poolShown } from "./poolDisplay.js";
 import type { UsageRetryState } from "./usageRetry.js";
+import type { RowRunway } from "./runwayRows.js";
 
 export interface UsageProfile extends AccountPlacement {
   name: string;
@@ -372,6 +373,9 @@ export interface AccountUsageRow {
   credits?: { has_credits: boolean; unlimited?: boolean; balance?: string };
   fetched_at?: number;
   reserved_for?: string;
+  /** When this provider's accounts run out together at the last day's pace, over all of the person's machines: the same on
+   * every row of the provider. Absent when the server could not be asked, and on a row read through a usage source. */
+  pool_runway?: RowRunway;
 }
 
 /** The session / weekly / monthly slots of a reading, each as of `now`. A key is left out when the provider has no such window. */
@@ -520,6 +524,8 @@ export function renderAccountUsage(
     if (headings) out.push(`${c.cyan}${PROVIDER_TITLES[provider] ?? (group[0]!.via ? `${provider} (Claude profiles)` : provider)}${c.reset}`);
     const width = Math.max(...group.map((r) => r.name.length)) + 1;
     out.push(...group.map((r) => accountLine(r, width, now, c)));
+    const runway = group.find((r) => r.pool_runway)?.pool_runway;
+    if (runway) out.push(`${runway.add_account ? c.yellow : c.dim}Runway: ${runway.summary}${c.reset}`);
     if (provider !== "claude" || opts.footer === false) continue;
     const targets = group.filter((r) => r.switch_target);
     // Each target says what it is: an account the daemon has not read is still a target, just not one with known headroom.

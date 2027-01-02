@@ -285,6 +285,15 @@ export function handleTerminalHttp(
     return true;
   }
 
+  // The web's liveness check for every loopback feature. It reads nothing, so a
+  // slow tmux can never make the daemon look gone. The name tells it apart from
+  // another local server on a port the web remembers.
+  if (req.method === "GET" && url === "/term/alive") {
+    res.writeHead(200, headers);
+    res.end(JSON.stringify({ service: "codecast" }));
+    return true;
+  }
+
   // The tmux routes answer off the loop. The request listener stays
   // synchronous (the same shape handleVaultHttp uses on this server); a route
   // that throws before its headers went out answers 500 instead of hanging.

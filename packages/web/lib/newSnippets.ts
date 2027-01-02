@@ -69,6 +69,8 @@ export function newSnippetsFor({
   // No machines = not a CLI user yet; the setup banner owns that journey.
   if (devices.length === 0) return [];
   return SNIPPET_CATALOG.filter((s) => {
+    // It turns on by itself once its setup is done (texting, a paired phone).
+    if (s.needs) return false;
     if (!snippetAvailableForTeams(s.slug, teams)) return false;
     const shipped = Date.parse(s.shipped);
     if (!Number.isFinite(shipped)) return false;

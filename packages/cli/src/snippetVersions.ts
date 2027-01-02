@@ -14,13 +14,14 @@ const MEMORY_VERSION = "14"; // bumped: --state done / dormant, states answer wh
 const TASK_VERSION = "9"; // bumped: product events and --source, and the external data verbs (sources, events, replay, metrics, connector)
 const WORK_VERSION = "12"; // bumped: hand a code change off with a change guide (--guide)
 const WORKFLOW_VERSION = "2";
-const MESSAGING_VERSION = "10";
+const MESSAGING_VERSION = "11"; // 11: cast kill --final ends a session no other session can wake
 const VISUAL_VERSION = "8"; // 8: no password prompt for published pages; 7: image sizing, "wide"/"small" titles; 6: image captions from alt text + side-by-side rows for adjacent images
 const FORKS_VERSION = "10"; // 10: before starting several workers, run cast usage --all --json and put each where there is room; 9: scratch files, patches and backups go in $TMPDIR or the repo's git directory, never a new folder in a project root; 8: with N directions this thread takes the first; a branch is seeded as its human's own turn, never a message from the parent
 const PUBLISH_VERSION = "7"; // 7: names live data and page state; 6: publish open, gate only when the human asks
 const BROWSER_VERSION = "19"; // 19: a sign-in handoff names its site (--sign-in), so one sign-in wakes every session waiting on it; 18: setup and grants go through the card or a cast decide --run Yes card, never a command for the human; 17: bumped: reuse abandoned Cast tabs on the same URL; Grok is not keyed by pane
 const CHAT_VERSION = "1"; // first release: channels, threads, search, anchor replies
-const DECIDE_VERSION = "6"; // v6: whatever an agent needs from a person is a card (decide --line, vault request, browser handoff, --run), never a command; v5: --run --on laptop, never "run cast …" to the person; v4: v4: the card is written for someone who never saw the session, recommendation first, in a minute; v3: never post a probe or test decision
+const TEXTING_VERSION = "1"; // first release: cast text, on while the person has a paired phone
+const DECIDE_VERSION ="6"; // v6: whatever an agent needs from a person is a card (decide --line, vault request, browser handoff, --run), never a command; v5: --run --on laptop, never "run cast …" to the person; v4: v4: the card is written for someone who never saw the session, recommendation first, in a minute; v3: never post a probe or test decision
 const CALLS_VERSION = "6"; // 6: filmed lines marked in the transcript, --crop and --tiles for small screen text; 5: a frame is shown by its citation, --share is public and only on request, the snap spellings; 4: cast call snap, frames of a recorded call; 3: cl-N short ids and cl-N:a-b line embeds
 const LIMITS_VERSION = "4"; // 4: a program that has to survive an account switch, a restart or a resume runs in a tmux session of its own; 3: cast usage --all lists other providers too, so the pool and its headroom mean the Claude accounts; 2: a subagent or workflow agent stopped on a limit gets its work run again; 1: usage limits are a pause, not a stop; cast usage
 const COMPUTER_VERSION = "2"; // 2: grants go through the setup card, never a command for the human; 1: first release: cast computer, the macOS accessibility loop
@@ -74,6 +75,10 @@ export function getBrowserVersion(): string {
 
 export function getChatVersion(): string {
   return CHAT_VERSION;
+}
+
+export function getTextingVersion(): string {
+  return TEXTING_VERSION;
 }
 
 export function getDecideVersion(): string {

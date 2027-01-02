@@ -5,12 +5,15 @@ import { validCursor } from './scanTypes.js';
 export const INGEST_WINDOW_ROWS = 256;
 export const INGEST_PAGE_BYTES = 256 * 1024;
 export const INGEST_PAGE_TOKENS = 128;
+// A transcript read's own pages are longer. A message is about 60 tokens: at 128 a page, one window
+// of 256 messages took some 150 round trips between two processes a loaded machine rarely runs at once.
+export const INGEST_READ_PAGE_TOKENS = 2048;
 export const INGEST_STRING_CHUNK = 8192;
 export const INGEST_MAX_BYTES = 128 * 1024 * 1024;
 export const INGEST_CLIENTS = ['claude','cursor','cursorDb','codex','gemini','opencode','pi','grok','muse','antigravity'] as const;
 export type IngestIdentity = { dev: number; ino: number; birthtimeMs: number; mtimeMs: number; ctimeMs: number; size: number };
 /** `mirror`: the file is a cloud agent's mirror (cloudAgents/transcript.ts) for a session that runs under `client`, not the client's own transcript. */
-export type IngestJob = { client: typeof INGEST_CLIENTS[number]; file: string; sessionId: string; generation: string; identity: IngestIdentity; walIdentity?: IngestIdentity | null; offset: number; model?: string; modelKnown?: boolean; recoverBackup?: boolean; mirror?: boolean };
+export type IngestJob = { client: typeof INGEST_CLIENTS[number]; file: string; sessionId: string; generation: string; identity: IngestIdentity; walIdentity?: IngestIdentity | null; offset: number; model?: string; modelKnown?: boolean; recoverBackup?: boolean; /** The most rows a windowed read returns; INGEST_WINDOW_ROWS when absent. */ rows?: number; mirror?: boolean };
 /** A file rewritten whole (cursor-agent's JSONL, every cloud agent mirror): an echo matches its pending send by a clock-free receipt signature. */
 export function hasClockFreeReceipts(job: Pick<IngestJob, 'client' | 'mirror'>): boolean {
   return job.client === 'cursor' || !!job.mirror;
@@ -71,13 +74,13 @@ function validIdentity(v: unknown): v is IngestIdentity {
   return object(v) && keys(v,['dev','ino','birthtimeMs','mtimeMs','ctimeMs','size']) && ['dev','ino','birthtimeMs','mtimeMs','ctimeMs','size'].every(k => Number.isFinite(v[k]) && v[k] >= 0) && count(v.size);
 }
 export function validIngestJob(v: unknown): v is IngestJob {
-  return object(v) && keys(v,['client','file','sessionId','generation','identity','walIdentity','offset','model','modelKnown','recoverBackup','mirror']) && INGEST_CLIENTS.includes(v.client) && text(v.file,4096) && text(v.sessionId,256) && validCursor(v.generation) && count(v.offset) && (v.model === undefined || text(v.model,4096)) && (v.modelKnown === undefined || typeof v.modelKnown === 'boolean') && (v.recoverBackup === undefined || typeof v.recoverBackup === 'boolean') && (v.mirror === undefined || typeof v.mirror === 'boolean') && (v.walIdentity === undefined || v.walIdentity === null || validIdentity(v.walIdentity)) && object(v.identity) && keys(v.identity,['dev','ino','birthtimeMs','mtimeMs','ctimeMs','size']) && ['dev','ino','birthtimeMs','mtimeMs','ctimeMs','size'].every(k => Number.isFinite(v.identity[k]) && v.identity[k] >= 0) && count(v.identity.size);
+  return object(v) && keys(v,['client','file','sessionId','generation','identity','walIdentity','offset','model','modelKnown','recoverBackup','rows','mirror']) && INGEST_CLIENTS.includes(v.client) && text(v.file,4096) && text(v.sessionId,256) && validCursor(v.generation) && count(v.offset) && (v.model === undefined || text(v.model,4096)) && (v.modelKnown === undefined || typeof v.modelKnown === 'boolean') && (v.recoverBackup === undefined || typeof v.recoverBackup === 'boolean') && (v.rows === undefined || count(v.rows) && v.rows > 0 && v.rows <= INGEST_WINDOW_ROWS) && (v.mirror === undefined || typeof v.mirror === 'boolean') && (v.walIdentity === undefined || v.walIdentity === null || validIdentity(v.walIdentity)) && object(v.identity) && keys(v.identity,['dev','ino','birthtimeMs','mtimeMs','ctimeMs','size']) && ['dev','ino','birthtimeMs','mtimeMs','ctimeMs','size'].every(k => Number.isFinite(v.identity[k]) && v.identity[k] >= 0) && count(v.identity.size);
 }
 export function validIngestPayload(v: unknown): v is IngestPayload {
   return object(v) && (v.action === 'open' ? keys(v,['action','job']) && validIngestJob(v.job) : ['next','close'].includes(v.action) && keys(v,['action','cursor','generation','sequence']) && validCursor(v.cursor) && validCursor(v.generation) && count(v.sequence));
 }
 export function validIngestPage(v: unknown): v is IngestPage {
-  if (!object(v) || !keys(v,['cursor','generation','sequence','tokens','done']) || !validCursor(v.cursor) || !validCursor(v.generation) || !count(v.sequence) || typeof v.done !== 'boolean' || !Array.isArray(v.tokens) || v.tokens.length > INGEST_PAGE_TOKENS || !v.done && !v.tokens.length) return false;
+  if (!object(v) || !keys(v,['cursor','generation','sequence','tokens','done']) || !validCursor(v.cursor) || !validCursor(v.generation) || !count(v.sequence) || typeof v.done !== 'boolean' || !Array.isArray(v.tokens) || v.tokens.length > INGEST_READ_PAGE_TOKENS || !v.done && !v.tokens.length) return false;
   if (!v.tokens.every((t: unknown) => Array.isArray(t) && (t.length === 1 && ['o','a','s','e','z'].includes(t[0]) || t.length === 2 && (t[0] === 't' && typeof t[1] === 'string' && t[1].length <= INGEST_STRING_CHUNK || t[0] === 'v' && (t[1] === null || typeof t[1] === 'boolean' || typeof t[1] === 'number' && Number.isFinite(t[1])))))) return false;
   return Buffer.byteLength(JSON.stringify(v)) <= INGEST_PAGE_BYTES;
 }

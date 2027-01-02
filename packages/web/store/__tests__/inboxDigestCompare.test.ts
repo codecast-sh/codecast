@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { INBOX_PROJECTION_VERSION, STATUS_TRUST_TTL_MS, inboxEpoch, type InboxBucket } from "@codecast/shared/contracts";
 import {
+  INBOX_BUSY_COMPARE_INTERVAL_MS,
   INBOX_COMPARE_MAX_PAYLOAD_AGE_MS,
   INBOX_COMPARE_QUIESCENT_MS,
   INBOX_COMPARE_SKIPS,
@@ -22,7 +23,7 @@ import {
   type InboxSession,
   type SessionsProjectionSlot,
 } from "../inboxStore";
-import { __resetSyncActivityForTests } from "../syncActivity";
+import { __resetSyncActivityForTests, __setSyncActivityForTests } from "../syncActivity";
 
 // The anti-entropy loop (sync-convergence C6/C7/C8): gates in contract order,
 // the per-row diff with its carve-outs, the persistence rule, the bounded
@@ -224,7 +225,14 @@ describe("gates, in contract order", () => {
     expect(evaluateInboxCompare(converged, ctx({ nowMono: MONO + INBOX_COMPARE_MAX_PAYLOAD_AGE_MS })).kind).toBe("clean");
   });
 
-  it("gate 4: quiescence — an in-flight range/crawl/poll, a recent row apply, or a loading crawl", () => {
+  it("gate 4: a docs or tasks crawl never blocks, and whileBusy looks past traffic but not past the sessions crawl", () => {
+    expect(evaluateInboxCompare({ ...converged, syncProgress: { docs: { loading: true }, tasks: { loading: true } } }, ctx()).kind).toBe("clean");
+    const busy = { inflight: 1, lastApplyMono: MONO + 999, whileBusy: true };
+    expect(evaluateInboxCompare(converged, ctx(busy)).kind).toBe("clean");
+    expect(evaluateInboxCompare({ ...converged, syncProgress: { sessions: { loading: true } } }, ctx(busy))).toMatchObject({ kind: "skip", reason: "not_quiescent" });
+  });
+
+  it("gate 4: quiescence: an in-flight range/crawl/poll, a recent row apply, or the loading sessions crawl", () => {
     expect(evaluateInboxCompare(converged, ctx({ inflight: 1 }))).toMatchObject({ kind: "skip", reason: "not_quiescent" });
     expect(evaluateInboxCompare(converged, ctx({ lastApplyMono: MONO + 1_000 - INBOX_COMPARE_QUIESCENT_MS + 1 }))).toMatchObject({ kind: "skip", reason: "not_quiescent" });
     expect(evaluateInboxCompare(converged, ctx({ lastApplyMono: MONO + 1_000 - INBOX_COMPARE_QUIESCENT_MS })).kind).toBe("clean");
@@ -470,6 +478,69 @@ describe("persistence rule (C6)", () => {
     h.comparer.tick(cleanState());
     h.comparer.tick(driftingState(EPOCH + MIN, MONO));
     expect(h.comparer.counters().mismatches).toBe(0);
+  });
+});
+
+describe("an account that is never quiet", () => {
+  // A row lands at every instant the comparer looks; `passStart` is when the
+  // last completed sync-log pass began.
+  const busyAt = (h: Harness, mono: number, passStart = Number.NEGATIVE_INFINITY) => {
+    h.clock.mono = mono;
+    __setSyncActivityForTests(mono, 1, passStart);
+  };
+  const T0 = MONO + 1_000;
+  const STEP = INBOX_BUSY_COMPARE_INTERVAL_MS;
+
+  it("a missing row heals once a whole pass that began after it was seen left it missing", async () => {
+    const h = harness();
+    busyAt(h, T0, T0 - 10);
+    expect(h.comparer.tick(missingState(EPOCH, T0)).kind).toBe("diff");
+    busyAt(h, T0 + STEP, T0 + 500);
+    h.comparer.tick(missingState(EPOCH + MIN, T0 + STEP));
+    await h.flushHeal();
+    expect(h.fetched).toEqual([[B]]);
+    expect(h.comparer.counters()).toMatchObject({ checks: 2, mismatches: 1, heals: 1 });
+  });
+
+  it("without such a pass the row stays pending, and the next one confirms it", async () => {
+    const h = harness();
+    busyAt(h, T0, T0 - 10);
+    h.comparer.tick(missingState(EPOCH, T0));
+    busyAt(h, T0 + STEP, T0 - 10);
+    h.comparer.tick(missingState(EPOCH + MIN, T0 + STEP));
+    expect(h.comparer.counters().mismatches).toBe(0);
+    busyAt(h, T0 + 2 * STEP, T0 + 500);
+    h.comparer.tick(missingState(EPOCH + 2 * MIN, T0 + 2 * STEP));
+    await h.flushHeal();
+    expect(h.fetched).toEqual([[B]]);
+  });
+
+  it("rows that were only late never heal, and a different late row starts its own wait", async () => {
+    const h = harness();
+    busyAt(h, T0);
+    h.comparer.tick(missingState(EPOCH, T0));
+    busyAt(h, T0 + STEP, T0 + 500);
+    h.comparer.tick(driftingState(EPOCH + MIN, T0 + STEP)); // B landed; another category
+    busyAt(h, T0 + 2 * STEP, T0 + 500); // no pass since THIS one was seen
+    h.comparer.tick(driftingState(EPOCH + 2 * MIN, T0 + 2 * STEP));
+    busyAt(h, T0 + 3 * STEP, T0 + 3 * STEP - 10);
+    h.comparer.tick(cleanState(EPOCH + 3 * MIN, T0 + 3 * STEP));
+    await h.flushHeal();
+    expect(h.comparer.counters().mismatches).toBe(0);
+    expect(h.fetched).toEqual([]);
+  });
+
+  it("looks at most once per interval; the ticks between count as not_quiescent", () => {
+    const h = harness();
+    for (let s = 0; s < 60; s += 10) {
+      busyAt(h, T0 + s * 1_000);
+      h.comparer.tick(cleanState(EPOCH, T0 + s * 1_000));
+    }
+    expect(h.comparer.counters().checks).toBe(1);
+    expect(h.comparer.counters().skips.not_quiescent).toBe(5);
+    busyAt(h, T0 + STEP);
+    h.comparer.tick(cleanState(EPOCH, T0 + STEP));
+    expect(h.comparer.counters().checks).toBe(2);
   });
 });
 

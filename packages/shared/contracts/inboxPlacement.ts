@@ -18,7 +18,7 @@ import { isLoopFresh, LOOP_OVERDUE_GRACE_MS } from "./loopState";
 import { openTasksVouchForWaiting } from "./openTasks";
 import { isHostedAgentType } from "./agentClients";
 import { isClosedRow, isFireAndForgetHidden, type FireAndForgetRow } from "./closedSession";
-import { machineWaitEnds, RECORDS_KEPT_NOTE, rowMachineWaitHeld, terminalHoldStallsAt, type MachineWaitRow } from "./machineWait";
+import { machineWaitEnds, rowMachineWaitHeld, terminalHoldStallsAt, type MachineWaitRow } from "./machineWait";
 import {
   agentAnswersRow,
   childProducingAt,
@@ -211,7 +211,7 @@ export function rowVerifiedWake(
   );
 }
 
-type StoppedRow = { pending_api_error?: boolean | null; pending_api_error_kind?: string | null; recovery_until?: number | null; session_error?: string | null; last_turn_origin?: string | null };
+type StoppedRow = { pending_api_error?: boolean | null; pending_api_error_kind?: string | null; recovery_until?: number | null; last_turn_origin?: string | null };
 
 const accountStopped = (row: StoppedRow) => row.pending_api_error === true && (row.pending_api_error_kind === "limit" || row.pending_api_error_kind === "auth");
 
@@ -226,15 +226,10 @@ export function pinAskStands(row: StoppedRow & { thread_state?: string | null; t
   return row.last_turn_origin === "machine" && (row.thread_state_status === "blocked" || accountStopped(row)) && pinAsksPerson(row);
 }
 
-/** Its machine is kept for its records, so nothing continues the stop until that ends. */
-export const rowKeptForRecords = (row: Pick<StoppedRow, "session_error">): boolean => row.session_error === RECORDS_KEPT_NOTE;
-
 /** Codecast continues this stopped session by itself: the recovery pass wrote
- *  when it looks again (convex lib/recoveryWait.ts), and that time is ahead.
- *  On a machine kept for its records it waits for that to end, unless the
- *  turn that was cut off was a person's. */
+ *  when it looks again (convex lib/recoveryWait.ts), and that time is ahead. */
 export function rowRecoveryWaits(row: StoppedRow, epoch: number): boolean {
-  return accountStopped(row) && ((row.recovery_until ?? 0) > epoch || (rowKeptForRecords(row) && row.last_turn_origin === "machine"));
+  return accountStopped(row) && (row.recovery_until ?? 0) > epoch;
 }
 
 // conversations.start_queue_key: set while the session waits in the work queue

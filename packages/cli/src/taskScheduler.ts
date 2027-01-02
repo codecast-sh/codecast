@@ -445,12 +445,14 @@ export class TaskScheduler {
       return false;
     }
 
+    const { ownServerArgs } = await import("./codexOwnServer.js");
+    const { beforePrompt } = await import("./launchCommand.js");
     // Files, so neither the prompt's quotes nor its newlines pass through a command line.
     const scriptFile = writeRunFiles(taskId, prompt, {
       agentType: launched.scriptKind,
       agentBin,
       env: memory.env,
-      extraAgentArgs: runArgsWithMemory(extraAgentArgs, memory),
+      extraAgentArgs: runArgsWithMemory(beforePrompt(extraAgentArgs, await ownServerArgs(agentType, extraAgentArgs, agentBin)), memory),
       runSessionUuid,
       accountPrefix: launched.account.prefix,
       providerKeyPrefix: launched.providerKeyPrefix,

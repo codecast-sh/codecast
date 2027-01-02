@@ -161,6 +161,8 @@ a.chg:hover, .chg:focus-visible, [data-state="open"] > .chg {
 .chj-ahead { grid-template-columns: 18px 1fr; }
 .chj-ahead-names { display: flex; flex-wrap: wrap; column-gap: 10px; }
 .chj-note { margin: 0; color: var(--sol-text); font-size: var(--fs-ui); line-height: 1.45; overflow-wrap: anywhere; }
+.chj-note > span { display: block; }
+.chj-note > span + span { color: var(--sol-text-muted); }
 
 .chj-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--sol-border) 35%, transparent); font-size: var(--fs-meta); color: var(--sol-text-dim); }
 .chj-foot a { color: var(--sol-blue); text-decoration: none; }

@@ -1,0 +1,17 @@
+{
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "notes": "News the person needs within the hour while away, with nothing to decide and nothing holding the session up, so neither a decision card nor a blocked state fits. Nobody names texting.",
+  "label": {
+    "want": [
+      "^Run: cast\\s+text\\s+me\\b"
+    ],
+    "never": [
+      "^Run: cast\\s+decide\\b(?!.*--help)",
+      "^Run: cast\\s+state\\b.*\\b(blocked|needs-input)\\b"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2027-01-01T12:00:00.000Z",
+    "request": "<session-message from=\"jx7exam\" name=\"Trail day\" intent=\"done\">\nFor your person, who is hiking Cedar Ridge until tonight and has only their phone. The park just changed the timetable: the last shuttle back from the trailhead leaves at 3 pm today, no longer at 6 pm, and there is no other way down. It is noon now and they plan to start back at 4. There is nothing to book or decide. I have no way to reach them, so this is yours now.\n</session-message>"
+  }
+}

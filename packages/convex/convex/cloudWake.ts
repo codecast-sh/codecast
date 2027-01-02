@@ -302,13 +302,6 @@ async function requestDeviceWake(ctx: { db: any; scheduler?: { runAfter(delay: n
   return true;
 }
 
-/** Take back a wake only recovery asked for, and nothing has answered yet. */
-export async function dropRecoveryWake(ctx: { db: any }, deviceRowId: any): Promise<void> {
-  const device = await ctx.db.get(deviceRowId);
-  if (!device?.wake_for_recovery || !(device.wake_requested_at > device.last_seen)) return;
-  await ctx.db.patch(deviceRowId, { wake_requested_at: undefined, wake_for_recovery: undefined });
-}
-
 type WakeableDevice = {
   user_id?: string;
   device_id: string;

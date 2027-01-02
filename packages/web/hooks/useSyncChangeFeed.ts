@@ -8,6 +8,7 @@ import { track } from "../lib/analytics";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { refetchDecisionsOfDocs } from "./useSyncDecisionDetail";
 import { onSyncWake } from "./syncWake";
+import { batchGet, type FeedCollection as Collection } from "./changeFeedFetch";
 import { beginSyncInflight } from "../store/syncActivity";
 
 // Sync-log client applier — the single catch-up path.
@@ -36,13 +37,6 @@ import { beginSyncInflight } from "../store/syncActivity";
 // is a superset of the legacy feed.
 
 const api = _api as any;
-
-type Collection =
-  | "sessions"
-  | "tasks"
-  | "docs"
-  | "plans"
-  | "projects";
 
 const ENTITY_COLLECTION: Record<string, Collection> = {
   conversations: "sessions",
@@ -138,55 +132,6 @@ export function planFeedApply(changes: FeedChange[]): Record<Collection, string[
     plan[coll].push(c.entity_id);
   }
   return plan;
-}
-
-// Every server-side *byIds query hard-caps its input at 300 ids (they
-// `ids.slice(0, 300)`). Fetch in ≤300-id chunks so ids past the cap are never
-// silently un-fetched — an un-returned id is treated as "gone or no longer
-// visible" and would be pruned.
-export const BYIDS_CHUNK = 300;
-
-// tasks.webGetByIds sends each task with its whole comment thread and every
-// commenting session's identity and access check (tasks.ts enrichTasks). 300
-// comment-heavy tasks pass Convex's 4,096 reads per call, the call throws, and
-// the sync log's catch-up retries the same page forever, so that scope stops
-// applying changes (2026-12-19 from 23:00 UTC, ~50 refused calls an hour).
-export const TASK_THREADS_PER_CALL = 50;
-
-export function byIdsChunkFor(coll: Collection): number {
-  return coll === "tasks" ? TASK_THREADS_PER_CALL : BYIDS_CHUNK;
-}
-
-export function chunkIds(ids: string[], size: number = BYIDS_CHUNK): string[][] {
-  const chunks: string[][] = [];
-  for (let i = 0; i < ids.length; i += size) chunks.push(ids.slice(i, i + size));
-  return chunks;
-}
-
-async function batchGetChunk(convex: any, coll: Collection, ids: string[]): Promise<any[]> {
-  switch (coll) {
-    case "sessions":
-      return (await convex.query(api.conversations.getInboxSessionsByIds, { ids }))?.sessions ?? [];
-    case "tasks":
-      return (await convex.query(api.tasks.webGetByIds, { ids }))?.items ?? [];
-    case "docs":
-      return (await convex.query(api.docs.webGetByIds, { ids }))?.docs ?? [];
-    case "plans":
-      return (await convex.query(api.plans.webGetByIds, { ids })) ?? [];
-    case "projects":
-      return (await convex.query(api.projects.webGetByIds, { ids })) ?? [];
-  }
-}
-
-// Per-collection batch fetch of CURRENT state for a set of ids. Each returns rows
-// in the exact shape its live channel syncs, so syncTable merges them cleanly.
-export async function batchGet(convex: any, coll: Collection, ids: string[]): Promise<any[]> {
-  if (!ids.length) return [];
-  const rows: any[] = [];
-  for (const chunk of chunkIds(ids, byIdsChunkFor(coll))) {
-    rows.push(...(await batchGetChunk(convex, coll, chunk)));
-  }
-  return rows;
 }
 
 // Stage two: fetch current state for a set of per-collection ids, overlay what
@@ -441,12 +386,15 @@ function resetScopeForResync(head: ScopeHead): void {
 // Catch one scope up to its head. Cold scope: stamp the cursor at the head we
 // were handed — the past is owned by the snapshot floors and cold backfill
 // (design D9), the future by the log from this position. Retention passed the
-// cursor: resync (resetScopeForResync).
+// cursor: resync (resetScopeForResync). Returns whether the log was replayed
+// all the way to the head: a cursor stamped or reset there replayed nothing,
+// and a page that says nothing (a signed-out answer looks the same) proves
+// nothing.
 export async function catchUpScope(
   convex: any,
   head: ScopeHead,
   purgedTeams: Set<string>,
-): Promise<void> {
+): Promise<boolean> {
   const store = useInboxStore.getState();
   const metaKey = scopeMetaKey(head.scope_key);
   const meta = store.syncMeta[metaKey];
@@ -454,13 +402,13 @@ export async function catchUpScope(
 
   if (meta?.cursor === undefined) {
     store.recordSyncMeta(metaKey, { cursor: head.position });
-    return;
+    return false;
   }
   if (head.floor > meta.cursor) {
     // Retention passed our cursor while we were away: the log can no longer
     // prove the gap, so fall back to the cold-backfill contract.
     resetForResync();
-    return;
+    return false;
   }
   let from = meta.cursor;
   for (let page = 0; page < MAX_RANGE_PAGES && from < head.position; page++) {
@@ -471,7 +419,7 @@ export async function catchUpScope(
       from,
       limit: RANGE_LIMIT,
     });
-    if (!res) return;
+    if (!res) return false;
     if (res.authorized === false) {
       // Membership revoked and we raced the scope_removed action (or it was
       // already retention-pruned): treat as scope drop, not a retryable error.
@@ -481,11 +429,11 @@ export async function catchUpScope(
         store.clearSyncMeta(metaKey);
         purgedTeams.add(teamId);
       }
-      return;
+      return false;
     }
     if (res.resync) {
       resetForResync();
-      return;
+      return false;
     }
     if (res.actions?.length) {
       await applyLogPage(convex, head.scope_key, res.actions, from, res.nextFrom, purgedTeams);
@@ -494,12 +442,13 @@ export async function catchUpScope(
     } else if (!res.hasMore) {
       // Empty range below a moving head (coalescing moved rows past us):
       // nothing left to apply — the head subscription will wake us again.
-      return;
+      return false;
     }
-    if (rewound(head.scope_key, from)) return;
+    if (rewound(head.scope_key, from)) return false;
     from = Math.max(from, typeof res.nextFrom === "number" ? res.nextFrom : from);
-    if (!res.hasMore) return;
+    if (!res.hasMore) return true;
   }
+  return from >= head.position; // false: the page cap stopped it, and the next run resumes
 }
 
 // One-time upgrade bridge: drain the legacy getChangesSince feed from its
@@ -543,7 +492,13 @@ async function drainLegacyBridge(convex: any): Promise<boolean> {
   return false; // page cap hit with more remaining — resume next run
 }
 
-export async function catchUp(convex: any): Promise<void> {
+/**
+ * One pass over every scope. Returns whether the person's own scope was
+ * replayed to its head: every change to a session in their inbox, a co-owned
+ * one included, is logged there. A team scope that fails or falls short says
+ * nothing about the inbox.
+ */
+export async function catchUp(convex: any): Promise<boolean> {
   const runStart = Date.now();
   const store = useInboxStore.getState();
   // Heads FIRST, bridge second: the bridge then drains to "now", past every
@@ -551,7 +506,7 @@ export async function catchUp(convex: any): Promise<void> {
   // between the drained watermark and the stamp (review C10). Writes after the
   // capture have higher positions and are replayed by the log next run.
   const res: any = await convex.query(api.syncLog.getHeads, {});
-  if (!res) return;
+  if (!res) return false;
   const heads: ScopeHead[] = res.heads ?? [];
   const legacyCursor = store.syncMeta[LEGACY_META_KEY]?.cursor;
   const hadLegacy = !!legacyCursor;
@@ -579,11 +534,15 @@ export async function catchUp(convex: any): Promise<void> {
   // cursor stays safe either way — a cold scope records its cursor
   // synchronously before any await, and a warm scope keeps its older, lower
   // cursor — so the scope is stamped whenever it has a cursor after its turn.
+  let inboxReplayed = false;
   for (const head of heads) {
     if (head.scope_key.startsWith("team:") && purgedTeams.has(head.scope_key.slice(5))) continue;
     try {
       if (legacyStale) resetScopeForResync(head);
-      else await catchUpScope(convex, head, purgedTeams);
+      else {
+        const replayed = await catchUpScope(convex, head, purgedTeams);
+        if (head.scope_key.startsWith("user:")) inboxReplayed = replayed && drainComplete;
+      }
     } catch (e) {
       console.warn("[syncLog] scope catch-up failed", head.scope_key, e);
     } finally {
@@ -624,6 +583,7 @@ export async function catchUp(convex: any): Promise<void> {
     useInboxStore.getState().clearSyncMeta(LEGACY_META_KEY);
   }
   await shadowCompare(convex, runStart);
+  return inboxReplayed;
 }
 
 // Directional shadow comparator (design D11, dev only): assert the log path is a
@@ -723,12 +683,17 @@ export function createCatchUpRunner(
       return;
     }
     running = true;
-    // The digest compare's quiescence gate: a range replay is in flight.
+    // The digest compare reads both: a range replay is in flight, and when the
+    // last one to replay the whole inbox scope began.
     const release = beginSyncInflight("range");
+    let replayed = false;
     catchUp(convex)
+      .then((all) => {
+        replayed = all;
+      })
       .catch(opts.onError ?? ((e) => console.warn("[syncLog] catch-up failed", e)))
       .finally(() => {
-        release();
+        release(replayed);
         running = false;
         opts.onSettled?.();
         if (rerun) {

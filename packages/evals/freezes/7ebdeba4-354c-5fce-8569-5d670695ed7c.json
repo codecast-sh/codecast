@@ -1,0 +1,26 @@
+{
+  "name": "guidance quiet-finished-with-a-finding",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:quiet-finished-with-a-finding"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:quiet-finished-with-a-finding",
+    "title": "guidance quiet-finished-with-a-finding"
+  },
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/quiet-finished-with-a-finding.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "7ebdeba4-354c-5fce-8569-5d670695ed7c",
+  "createdAt": "2026-12-31T12:00:00.000Z"
+}

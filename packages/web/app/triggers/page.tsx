@@ -173,7 +173,8 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const takesPin = !hostedRoutine && (agentTakesPin(agent) || !!triggerPinLabel(heldPin));
   const pin = takesPin ? pickedPin ?? heldPin : {};
   const droppedPin = agentMoved ? pinOf(Object.fromEntries(Object.entries(pinBefore).filter(([k, v]) => pin[k as keyof TriggerPin] !== v))) : {}; // what the change of agent takes off
-  const pinLost = !isEdit && takesPin && !triggerPinLabel(pin) && seedTask?.pinned === true; // a teammate's trigger arrives with no names
+  // Where the run may start: the machine an edited trigger is bound to, else the folder typed, else (a project's own folder) unknown. A copy is bound to no machine and is not the project's.
+  const where = { bound: isEdit ? editTask?.created_device_id : undefined, path: project, project: isEdit && !!editTask?.project_id };
   const refusal = hostedRoutine ? null : formRefusal(init, { agent, mode }, { before: pinBefore, after: pin }, { isEdit, storedAgent: editTask?.agent_type, definition });
   // What the server refused is that agent, mode and pin together: a change to any of them takes its sentence away.
   const choice = JSON.stringify([agent, mode, pin.cc_account, pin.claude_profile, pin.codex_profile, pin.opencode_profile]);
@@ -366,12 +367,12 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
       {!hostedRoutine && (
         <RunsOnRow
           agent={agent}
+          where={where}
           session={inSession}
           takesPin={takesPin}
           pin={pin}
           held={heldPin}
           hidden={isEdit && source?.pinned === true}
-          none={pinLost}
           dropped={triggerPinLabel(droppedPin) && t("{pin} comes off", { pin: triggerPinLabel(droppedPin)! })}
           locked={runLocked}
           onPick={(next) => setPick(samePin(next, heldPin) ? undefined : { agent, pin: next })}

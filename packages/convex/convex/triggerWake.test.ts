@@ -754,8 +754,8 @@ describe("whom each stop names decides who may arm its triggers", () => {
       "cleanup.ts `cascade<-${opts?.cause ?? \" given", // whoever stopped the lead
       'conversations.ts "cli:retire" user_id',
       'conversations.ts "station_dismissed" user_id',
-      "conversations.ts - user_id", // Kill in the app
-      "conversations.ts `cli:${args.action}` given",
+      'conversations.ts "web:killSession" user_id', // Kill in the app
+      "conversations.ts stopCause given", // cast kill, --final or not
       "dispatch.ts opts?.cause user_id",
       'lib/deletionPlans.ts "delete" nobody',
       'lib/temporarySessions.ts "temporary_expired" nobody',

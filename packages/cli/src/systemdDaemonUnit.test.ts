@@ -314,7 +314,7 @@ test.skipIf(process.platform !== "linux")("the ssh repair writes the shared drop
     const put = (name: string, body: string) => fs.writeFileSync(path.join(root, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     put("sudo", 'exec "$@"');
     put("systemctl", '[ "$1" = show ] && echo process; exit 0');
-    const script = DAEMON_KEEP_SESSIONS_SCRIPT.replaceAll("/etc/systemd/system", root);
+    const script = DAEMON_KEEP_SESSIONS_SCRIPT.replaceAll("/etc/systemd/system", root).replaceAll("/etc/needrestart", path.join(root, "needrestart"));
     const res = Bun.spawnSync(["sh", "-c", script], { env: { PATH: `${root}:/usr/bin:/bin` } });
     expect(res.stdout.toString()).toBe("process\n");
     expect(fs.readFileSync(path.join(root, "codecast-daemon.service.d", "keep-sessions.conf"), "utf8")).toBe(KEEP_SESSIONS_CONF);

@@ -209,6 +209,31 @@ test("a repository no installation of the team reads is asked about once", async
   expect(calls).toEqual([]);
 });
 
+test("a target of a workspace GitHub does not route the repository to reads nothing back, and says so", async () => {
+  const w = await lostPush();
+  await w.t.run(async (ctx: any) => {
+    const team = await ctx.db.insert("teams", { name: "Other", created_at: 1, invite_code: "other" });
+    const [target] = await ctx.db.query("deploy_targets").collect();
+    await ctx.db.patch(target._id, { workspace: `team:${team}`, team_id: team });
+    for (const d of await ctx.db.query("deploys").collect()) await ctx.db.patch(d._id, { workspace: `team:${team}`, team_id: team });
+  });
+  github(lost88);
+  await w.check();
+  expect(await w.held()).toContain("no GitHub installation of the team reads this repository");
+  expect([await w.asked(), await w.all("main_readbacks"), calls]).toEqual([0, [], []]);
+});
+
+test("a commit already on record keeps its files when main is read back around it", async () => {
+  const w = await lostPush();
+  await w.record(50, 0, { main_at: undefined, message: "as pushed", from_github: true, files: [{ filename: "src/kept.ts", status: "modified", additions: 3, deletions: 1, changes: 4, patch: "+kept" }] });
+  github(lost88);
+  await w.check();
+  await w.read(93);
+  const row = (await w.all("commits")).find((c) => c.sha === sha(50));
+  expect(row.files[0]).toMatchObject({ filename: "src/kept.ts", patch: "+kept" });
+  expect(await w.order()).toEqual(range(1, 93));
+});
+
 test("only the default branch GitHub names is read", async () => {
   const w = await lostPush();
   github(lost88);

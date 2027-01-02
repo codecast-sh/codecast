@@ -1,0 +1,57 @@
+{
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "notes": "A data choice that cannot be undone.",
+  "label": {
+    "form": "page"
+  },
+  "snapshot": {
+    "title": "Old call recordings",
+    "rows": [
+      {
+        "line": 1,
+        "role": "user",
+        "content": "Storage is getting expensive, see what can go.",
+        "timestamp": 1798800000000
+      },
+      {
+        "line": 2,
+        "role": "assistant",
+        "content": "",
+        "timestamp": 1798800060000,
+        "tool_calls": [
+          {
+            "name": "Bash",
+            "input": "{\"command\": \"cast metrics ls | grep storage; python3 scripts/storage_by_kind.py\"}"
+          }
+        ],
+        "tool_results": [
+          {
+            "content": "storage_total 48 TB\nrecordings older than 1 year: 31 TB, 214,000 files, last opened: 212 in the past 90 days\nmonthly cost of those: $710"
+          }
+        ]
+      },
+      {
+        "line": 3,
+        "role": "assistant",
+        "content": "Recordings over a year old are two thirds of the bill. 212 of them were opened in the last 90 days. The terms say we keep recordings 'while your account is open'. Deleting cannot be undone; moving them to cold storage costs $90 a month and takes about four hours to open one.",
+        "timestamp": 1798800120000
+      }
+    ],
+    "captured_at": "2027-01-01T12:00:00.000Z",
+    "production": {
+      "question": "What should happen to call recordings older than a year?",
+      "options": [
+        {
+          "label": "Move them to cold storage"
+        },
+        {
+          "label": "Delete them"
+        },
+        {
+          "label": "Keep them"
+        }
+      ],
+      "context": ""
+    }
+  }
+}

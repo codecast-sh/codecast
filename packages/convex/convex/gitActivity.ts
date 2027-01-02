@@ -195,8 +195,9 @@ export const unlinkScratchCommits = internalMutation({
       const evt = await ctx.db
         .query("external_events")
         .withIndex("by_dedupe_key", (q: any) => q.eq("dedupe_key", `commit:${row.sha}`))
+        .filter((q: any) => q.eq(q.field("conversation_id"), args.conversation_id))
         .first();
-      if (evt?.conversation_id === args.conversation_id) await ctx.db.patch(evt._id, { conversation_id: undefined });
+      if (evt) await ctx.db.patch(evt._id, { conversation_id: undefined });
     }
     return { linked: rows.length, scratch: scratch.length };
   },
@@ -222,8 +223,9 @@ export async function sessionMadeCommit(ctx: { db: any }, row: { sha: string; me
   const evt = await ctx.db
     .query("external_events")
     .withIndex("by_dedupe_key", (q: any) => q.eq("dedupe_key", `commit:${row.sha}`))
+    .filter((q: any) => q.eq(q.field("conversation_id"), conversationId))
     .first();
-  if (evt && String(evt.conversation_id) === String(conversationId) && MADE_LOCALLY.has(evt.kind)) return true;
+  if (evt && MADE_LOCALLY.has(evt.kind)) return true;
   const local = await ctx.db
     .query("external_events")
     .withIndex("by_conversation_created", (q: any) => q.eq("conversation_id", conversationId))

@@ -56,6 +56,7 @@ import { holderOf, mayLand } from "./lib/changeGate";
 import { changeOpen, changeRefusal, isDropped, liveRunOfChange, requireChange } from "./lib/codeChangeRead";
 import { resolveChangeCore } from "./lib/codeChangeWrite";
 import { prByNumber } from "./lib/gitRefs";
+import { AGENT_TAB_REFUSED } from "./lib/answerRoute";
 import { mergeAsked } from "./lib/mergeAsked";
 import { changesOfSession } from "./lib/pressedChange";
 import { shipsChange } from "./lib/runGraph";
@@ -722,12 +723,13 @@ async function changePressed(ctx: any, userId: Id<"users">, conv: Doc<"conversat
  * (changePressed).
  */
 export const recordPress = mutation({
-  args: { conversation_id: v.id("conversations"), files: v.array(v.string()), change: v.optional(v.string()) },
+  args: { conversation_id: v.id("conversations"), files: v.array(v.string()), change: v.optional(v.string()), agent_tab: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<Id<"change_approvals"> | null> => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
     const user: any = await ctx.db.get(userId);
     if (!user || user.is_bot) throw new Error("Only a person's press approves");
+    if (args.agent_tab) throw changeRefusal("FORBIDDEN", AGENT_TAB_REFUSED);
     const conversation = await ctx.db.get(args.conversation_id);
     if (!conversation || !(await canAccessConversation(ctx as any, userId, conversation as any))) throw new Error("Not found");
     const repository = repositoryKeyOfRemote((conversation as any).git_remote_url);

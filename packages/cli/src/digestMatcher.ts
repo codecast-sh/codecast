@@ -14,6 +14,8 @@ import { markerFor, runInPieces } from "./knownValueMatcher.js";
 
 export type DigestFeed = { salt: string; digests: Array<{ name: string; value: string }> };
 export type DigestMatch = { at: number; length: number; name: string };
+/** The Vault's digests as a text is searched with them: one reply's (DigestMatcher), or a list's that came in pages (digestPages). */
+export type DigestList = Pick<DigestMatcher, "size" | "names" | "markers" | "find">;
 
 /** One key's records: a number while there is one, which there nearly always is. */
 type OneOrMore = number | number[];
@@ -58,13 +60,13 @@ export class DigestMatcher {
   private readonly wholes = new Map<number, OneOrMore>();
   private readonly dropped = new Set<number>();
 
-  private constructor(feed: DigestFeed) {
+  private constructor(feed: DigestFeed, names = feed.digests.map((d) => d.name)) {
     this.key = digestKey(feed.salt);
     const parts = feed.digests.map((d) => Buffer.from(d.value, "base64"));
     const total = parts.reduce((n, p) => n + p.length, 0);
     this.records = new Uint8Array(total);
     this.nameOf = new Uint32Array(Math.ceil(total / DIGEST_RECORD_BYTES));
-    this.markers = new Set(["[redacted:known]", ...feed.digests.map((d) => markerFor(d.name))]);
+    this.markers = new Set(["[redacted:known]", ...names.map(markerFor)]);
     this.steps = this.load(feed, parts);
   }
 
@@ -77,9 +79,9 @@ export class DigestMatcher {
     return m;
   }
 
-  /** `of` a piece at a time: 200,000 values take about half a second, and the daemon's loop has other work. */
-  static async inPieces(feed: DigestFeed): Promise<DigestMatcher> {
-    const m = new DigestMatcher(feed);
+  /** `of` a piece at a time: 200,000 values take about half a second, and the daemon's loop has other work. `names`: every name of the list this feed is a page of. */
+  static async inPieces(feed: DigestFeed, names?: string[]): Promise<DigestMatcher> {
+    const m = new DigestMatcher(feed, names);
     await runInPieces(m.steps);
     return m;
   }
@@ -238,4 +240,29 @@ export class DigestMatcher {
     });
     return [...at.values()].sort((a, b) => a.at - b.at);
   }
+}
+
+/**
+ * A list that came in pages, searched as one: each page has a salt of its own,
+ * so each is searched by itself. The longest value at each place, and the
+ * earlier page's name where two hold the same one, as in a list sent whole.
+ */
+export async function digestPages(feeds: DigestFeed[]): Promise<DigestList> {
+  const names = [...new Set(feeds.flatMap((f) => f.digests.map((d) => d.name)))];
+  const pages: DigestMatcher[] = [];
+  for (const feed of feeds) pages.push(await DigestMatcher.inPieces(feed, names));
+  if (pages.length === 1) return pages[0]!;
+  return {
+    size: pages.reduce((n, p) => n + p.size, 0),
+    names,
+    markers: new Set(pages.flatMap((p) => [...p.markers])),
+    find(text) {
+      const at = new Map<number, DigestMatch>();
+      for (const hit of pages.flatMap((p) => p.find(text))) {
+        const had = at.get(hit.at);
+        if (!had || had.length < hit.length) at.set(hit.at, hit);
+      }
+      return [...at.values()].sort((a, b) => a.at - b.at);
+    },
+  };
 }

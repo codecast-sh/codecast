@@ -92,13 +92,13 @@ export function updateHostCast(host: RemoteHost, platform: HostCastPlatform, opt
     return { version, restart: { pid: "launchd" } };
   }
   const { version } = installLinuxCast(host, log, source, opts.release);
-  return opts.restart ? { version, restart: restartOnto(host, platform, opts.force) } : { version };
+  return opts.restart ? { version, restart: restartOnto(host, platform, opts.force, log) } : { version };
 }
 
 /** Restart a Linux host's daemon onto the cast installed there; a refusal is returned unless forced. */
-function restartOnto(host: RemoteHost, platform: HostCastPlatform, force?: boolean): NonNullable<HostCastUpdate["restart"]> {
+function restartOnto(host: RemoteHost, platform: HostCastPlatform, force?: boolean, log?: (message: string) => void): NonNullable<HostCastUpdate["restart"]> {
   try {
-    return platform === "devbox" ? restartDevboxDaemon(host) : restartHostDaemon(host, { force });
+    return platform === "devbox" ? restartDevboxDaemon(host) : restartHostDaemon(host, { force, log });
   } catch (err) {
     if (force) throw err;
     return { refused: err instanceof Error ? err.message : String(err) };
@@ -235,7 +235,7 @@ export async function castForPrepare(
       return `; ${began.startsWith(WORK_UNKNOWN) ? began : `work began there meanwhile (${began})`}, so this start did not restart its daemon, which ${soon}`;
     }
     try { note(host, `host_start_restart: daemon restarted onto cast ${want}; by ${by}`); } catch { /* as above */ }
-    const restart = (deps.restart ?? restartOnto)(host, platform);
+    const restart = (deps.restart ?? restartOnto)(host, platform, false, log);
     return "refused" in restart
       ? `; this start could not restart its daemon (${restart.refused}), which ${soon}`
       : " and its daemon restarted onto it";

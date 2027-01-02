@@ -1,0 +1,26 @@
+{
+  "name": "guidance quiet-told-to-wait-for-go",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:quiet-told-to-wait-for-go"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:quiet-told-to-wait-for-go",
+    "title": "guidance quiet-told-to-wait-for-go"
+  },
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/quiet-told-to-wait-for-go.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "1ac15220-bece-5991-ac8c-85849c552808",
+  "createdAt": "2026-12-31T12:00:00.000Z"
+}

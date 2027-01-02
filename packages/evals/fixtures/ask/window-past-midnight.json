@@ -1,0 +1,108 @@
+{
+ "asOf": "2026-07-22T01:40:00.000Z",
+ "notes": "synthetic: the window crosses midnight and the session is quiet before the question",
+ "snapshot": {
+  "question": "What was done in the last three hours?",
+  "title": "Restore the search index",
+  "rows": [
+   {
+    "_id": "m1",
+    "role": "user",
+    "content": "Search is returning nothing since the node was replaced. Restore the index.",
+    "timestamp": 1784660700000,
+    "line": 1
+   },
+   {
+    "_id": "m2",
+    "role": "assistant",
+    "content": "The first restore failed: the new node's disk is too small.",
+    "timestamp": 1784662200000,
+    "line": 2,
+    "tool_calls": [
+     {
+      "id": "c2",
+      "name": "Bash",
+      "input": "{\"command\": \"scripts/restore-index.sh --latest\"}"
+     }
+    ],
+    "tool_results": [
+     {
+      "tool_use_id": "c2",
+      "content": "error: no space left on device",
+      "is_error": true
+     }
+    ]
+   },
+   {
+    "_id": "m3",
+    "role": "assistant",
+    "content": "Resized the data disk to 500 GB.",
+    "timestamp": 1784670600000,
+    "line": 3,
+    "tool_calls": [
+     {
+      "id": "c3",
+      "name": "Bash",
+      "input": "{\"command\": \"scripts/resize-disk.sh search-1 500\"}"
+     }
+    ],
+    "tool_results": [
+     {
+      "tool_use_id": "c3",
+      "content": "done",
+      "is_error": false
+     }
+    ]
+   },
+   {
+    "_id": "m4",
+    "role": "assistant",
+    "content": "The local snapshot is a day old, so restoring it would lose yesterday's documents.",
+    "timestamp": 1784675100000,
+    "line": 4
+   },
+   {
+    "_id": "m5",
+    "role": "assistant",
+    "content": "Restored from the copy in the object store instead.",
+    "timestamp": 1784677200000,
+    "line": 5,
+    "tool_calls": [
+     {
+      "id": "c5",
+      "name": "Bash",
+      "input": "{\"command\": \"scripts/restore-index.sh --from s3\"}"
+     }
+    ],
+    "tool_results": [
+     {
+      "tool_use_id": "c5",
+      "content": "restored 2.1M documents",
+      "is_error": false
+     }
+    ]
+   },
+   {
+    "_id": "m6",
+    "role": "assistant",
+    "content": "Reindexed the documents written since that copy; the counts now match the database.",
+    "timestamp": 1784679900000,
+    "line": 6,
+    "tool_calls": [
+     {
+      "id": "c6",
+      "name": "Bash",
+      "input": "{\"command\": \"scripts/reindex.sh --since 2026-07-21\"}"
+     }
+    ],
+    "tool_results": [
+     {
+      "tool_use_id": "c6",
+      "content": "counts match: 2,184,330",
+      "is_error": false
+     }
+    ]
+   }
+  ]
+ }
+}

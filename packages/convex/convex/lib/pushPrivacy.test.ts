@@ -89,6 +89,19 @@ describe("push payloads leaving for Expo", () => {
     expect(sent[0].data).toEqual(push.data);
   });
 
+  test("number buttons go out only beside the options they name", async () => {
+    for (const regulated of [true, false]) {
+      const sent = captureExpo();
+      const { t, user } = await setup(regulated);
+      await t.action(internal.notifications.sendPushNotification, {
+        push_token: "ExponentPushToken[x]", title: "Intake", body: "Discharge Jane?\n1. Yes\n2. No", category_id: "decision_2", user_id: user,
+        data: { type: "decision_waiting", answer: { decision_id: "sd-1", options: 2, mark: "m" } },
+      });
+      expect(sent[0].categoryId).toBe(regulated ? undefined : "decision_2");
+      expect(!!sent[0].data.answer).toBe(!regulated);
+    }
+  });
+
   test("an over-budget wire message is refused before Expo", async () => {
     let posts = 0;
     globalThis.fetch = (async () => {

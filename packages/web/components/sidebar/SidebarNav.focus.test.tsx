@@ -38,7 +38,7 @@ test("focused: approvals, tasks and docs, then More", () => {
 
 test("expanded: every row, and Fewer to fold them again", () => {
   const html = rail(false);
-  for (const shown of ["threads-row", "feed-row", 'href="/projects"', 'href="/repo"', 'href="/triggers"', 'href="/deploys"', 'href="/ops"', 'href="/vault"', ">Fewer<"]) expect(html).toContain(shown);
+  for (const shown of ["threads-row", "feed-row", 'href="/projects"', 'href="/repo"', 'href="/triggers"', 'href="/changes"', 'href="/ops"', 'href="/vault"', ">Fewer<"]) expect(html).toContain(shown);
 });
 
 test("everyone else gets no More/Fewer row at all", () => {

@@ -7,6 +7,7 @@ import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { performSetSessionCleanChat } from "./lib/cleanChat";
 import { setClearSessionsOnPrFor } from "./prSessionClear";
+import { setAutoContinueStalledFor } from "./lib/parkCheck";
 import { parsePress } from "./lib/temporaryPress";
 
 type Ctx = { db: any; runMutation?: (fn: any, args: any) => Promise<any> };
@@ -48,6 +49,7 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
   // currentUser first): notifications, and clearing sessions when their pull request ends.
   updateNotificationSettings: async (ctx, _userId, [patch]: [Record<string, any>]) => ctx.runMutation!(api.users.updateNotificationPreferences, patch as any),
   setClearSessionsOnPr: async (ctx, userId, [mode]: [string | null]) => setClearSessionsOnPrFor(ctx, userId as Id<"users">, mode as any),
+  setAutoContinueStalled: async (ctx, userId, [on]: [boolean]) => setAutoContinueStalledFor(ctx, userId as Id<"users">, on === true),
   // The telemetry opt-out (store setTelemetryOptOut), on the users row.
   setTelemetryOptOut: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.users.setTelemetryOptOut, { enabled: !!enabled }),
   // The trigger form's edit when only the server can judge it (store editTriggerChecked): the form waits for this answer.

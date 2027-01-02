@@ -4,6 +4,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import type { MutationCtx } from "../functions";
+import { finishedChild, isOrphanOrSubagent, isRunLog, waitReachedPeople } from "@codecast/shared/contracts";
 
 /** While the agent works, a rewrite waits for this much news and this long since the last. */
 export const BUSY_MESSAGES = 60;
@@ -14,28 +15,33 @@ export const SETTLE_MS = 20_000;
 export const SETTLED_WAIT_MS = 4 * 60_000;
 /** Someone has it open: the panel says so every five minutes (OVERVIEW_LOOK_MS in web/hooks/useSessionNarrative.ts). */
 export const VIEWED_MS = 6 * 60_000;
-/** A session a person wrote in this recently keeps an overview ready, so opening it never waits for one. */
-export const READY_MS = 3 * 24 * 60 * 60_000;
-/** With nobody looking and nothing new from a person, what the agent did since is written this seldom. */
+/** A person who wrote in a session this recently is following it. */
+export const FOLLOWED_MS = 3 * 24 * 60 * 60_000;
+/** With nobody looking and nothing new from a person, what the agent did since is written this seldom in a session someone follows, and this seldom in the rest. */
 export const READY_WAIT_MS = 3 * 60 * 60_000;
+export const IDLE_WAIT_MS = 24 * 60 * 60_000;
+/** The write failed because the model could not be reached, which says nothing of the session: the next look may try again. */
+export const UNREACHED = "MODEL_UNREACHED";
 
-type Followed = Pick<Doc<"conversations">, "message_count" | "last_person_turn_at" | "is_subagent" | "is_workflow_sub" | "agent_task_id" | "inbox_dismissed_at" | "inbox_killed_at">;
-type Written = Pick<Doc<"session_narratives">, "written_at" | "covered_at" | "narrative">;
+type Followed = Parameters<typeof standsInInbox>[0] & Pick<Doc<"conversations">, "message_count" | "last_person_turn_at" | "inbox_dismissed_at" | "inbox_killed_at">;
+type Written = Pick<Doc<"session_narratives">, "status" | "asked_at" | "error_code" | "written_at" | "covered_at" | "narrative">;
 
-/** Whether a session nobody has open should have an overview written for whoever opens it next. */
-export function keepsReady(c: Followed, row: Written | null | undefined, now: number): boolean {
-  if (c.is_subagent || c.is_workflow_sub || c.agent_task_id || c.inbox_dismissed_at || c.inbox_killed_at) return false;
-  const wrote = c.last_person_turn_at;
-  if (!wrote || !c.message_count || now - wrote > READY_MS) return false;
-  if (row?.written_at === undefined || (row.narrative && !toldInFull(row.narrative))) return true;
-  // Against the newest message it was written from, not when it was finished: a request sent while it was being written is not in it.
-  return wrote > (row.covered_at ?? row.written_at) || now - row.written_at > READY_WAIT_MS;
+/** Whether a session stands as a row of its own in someone's inbox, by the inbox's own rules. A nested one does once a person took it up, owns it, was brought its wait, or its lead let go of it unfinished. */
+function standsInInbox(c: Parameters<typeof isRunLog>[0] & Parameters<typeof isOrphanOrSubagent>[0] & Parameters<typeof finishedChild>[0] & Pick<Doc<"conversations">, "parent_released_at" | "owner_user_id">): boolean {
+  if (isRunLog(c)) return false;
+  return !isOrphanOrSubagent(c) || waitReachedPeople(c) || (!!(c.parent_released_at || c.owner_user_id) && !finishedChild(c));
 }
 
-/** Whether this person has put the overview away (their own setting, open unless they closed it: resolveOverviewOpen in web/lib/uiPrefDefaults.ts), so there is nothing to have ready for them. */
-export async function overviewPutAway(ctx: { db: any }, userId: Id<"users">): Promise<boolean> {
-  const state = await ctx.db.query("client_state").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).first();
-  return state?.ui?.overview_open === false;
+/** Whether a session nobody has open should have an overview written for whoever opens it next. Every session that stands in an inbox has one, whoever or whatever started it and whether or not the panel is open anywhere; a worker nested under its lead has none until someone looks, and nor has the log of a workflow run, which is no conversation. */
+export function keepsReady(c: Followed, row: Written | null | undefined, now: number): boolean {
+  if (!standsInInbox(c) || c.inbox_dismissed_at || c.inbox_killed_at || !c.message_count) return false;
+  const wrote = c.last_person_turn_at ?? 0;
+  const wait = now - wrote > FOLLOWED_MS ? IDLE_WAIT_MS : READY_WAIT_MS;
+  // One the model would not write is not asked for again at every turn.
+  if (row?.status === "failed" && row.error_code !== UNREACHED) return wrote > row.asked_at || now - row.asked_at > wait;
+  if (row?.written_at === undefined || (row.narrative && !toldInFull(row.narrative))) return true;
+  // Against the newest message it was written from, not when it was finished: a request sent while it was being written is not in it.
+  return wrote > (row.covered_at ?? row.written_at) || now - row.written_at > wait;
 }
 
 /** When the overview should next be written (now or earlier: it is due), or null when nothing calls for it. */
@@ -90,7 +96,7 @@ export async function retractFromNarrative(ctx: { db: any }, conversationId: Id<
   if (row.written_count !== undefined) await ctx.db.patch(row._id, { written_count: Math.max(0, row.written_count - removed.length) });
 }
 
-/** Called from applyAgentStatus when a turn ends: a session someone reads beside its overview gets it refreshed, and one a person is following gets it ready. */
+/** Called from applyAgentStatus when a turn ends: a session someone reads beside its overview gets it refreshed, and any other in an inbox gets it ready. */
 export async function scheduleNarrativeRefresh(ctx: MutationCtx, conversationId: Id<"conversations">): Promise<void> {
   const row = await readNarrativeRow(ctx, conversationId);
   const now = Date.now();

@@ -14,6 +14,7 @@
 // a doubtful row is kept.
 import { hasAgentSetupMarker } from "./agentToolSetup";
 import { isNoResponseStub } from "./apiErrorBanner";
+import { isAutomaticWakeId } from "./automaticWake";
 import { castCommandOfInput, normalizeCastCategory } from "./castCommandLine";
 import { CLOUD_AGENT_ACTION_SUBTYPE } from "./cloudAgents";
 import { DELIVERY_FAILED_SUBTYPE, parseDeliveryFailedNotice } from "./deliveryFailed";
@@ -84,7 +85,7 @@ export function mayDraw(call: ToolCall, result: { content?: string } | undefined
 /** A row only a machine writes, told by its opening alone. */
 function openedByMachine(row: TranscriptRow): boolean {
   const t = (row.content ?? "").trimStart();
-  return !!row.client_id?.startsWith("task-wait:")
+  return isAutomaticWakeId(row.client_id)
     || t.startsWith("<scheduled-task")
     || /^<session-message\s+from="[^"]+"/.test(t)
     || (t.startsWith("<task-notification>") && !t.replace(/<task-notification>[\s\S]*?<\/task-notification>/g, "").trim());

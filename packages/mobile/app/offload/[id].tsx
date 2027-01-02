@@ -398,20 +398,22 @@ function Rehearsal({ rehearsal, bring, onBring, disabled }: { rehearsal?: Offloa
 
 function StayingRow({ s, title, first, onBackground }: { s: StayingSession; title: string; first: boolean; onBackground?: (sessionId: string, on: boolean) => void }) {
   const Theme = useTheme();
+  // Where background priority is refused, a request made before that can still be cleared.
+  const canPress = !!onBackground && (!s.backgroundBlocked || s.background);
   const applied = s.background && s.lowered > 0;
   return (
     <RNView style={[styles.row, !first && styles.rule]} testID={`offload-staying-${s.sessionId}`}>
       <RNView style={styles.grow}>
         <RNText style={styles.rowTitle} numberOfLines={2}>{title}</RNText>
-        <RNText style={styles.dim} numberOfLines={2}>{fmtCpu(s.cpu)} · {fmtBytes(s.rss)} · {s.reason}</RNText>
+        <RNText style={styles.dim} numberOfLines={2}>{[fmtCpu(s.cpu), fmtBytes(s.rss), s.reason, s.backgroundBlocked].filter(Boolean).join(' · ')}</RNText>
       </RNView>
       <Chip
         icon={applied ? 'check' : s.background ? 'hourglass-half' : undefined}
         color={s.background ? Theme.cyan : Theme.textMuted}
         on={s.background}
         label={applied ? `Background ${s.lowered}/${s.processCount}` : 'Background'}
-        disabled={!onBackground}
-        onPress={onBackground ? () => onBackground(s.sessionId, !s.background) : undefined}
+        disabled={!canPress}
+        onPress={canPress ? () => onBackground!(s.sessionId, !s.background) : undefined}
       />
     </RNView>
   );

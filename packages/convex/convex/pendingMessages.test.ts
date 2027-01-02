@@ -495,8 +495,10 @@ const createCollectCtx = (messages: Array<Record<string, any>>) => {
       query() {
         return {
           withIndex(_index: string, builder: (q: any) => unknown) {
-            builder({ eq: () => ({ eq: () => {} }) });
-            return { async collect() { return messages; } };
+            const wanted: Record<string, unknown> = {};
+            const q = { eq(field: string, value: unknown) { if (field === "status") wanted[field] = value; return q; } };
+            builder(q);
+            return { async collect() { return messages.filter((m) => !("status" in wanted) || m.status === wanted.status); } };
           },
         };
       },

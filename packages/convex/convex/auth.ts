@@ -14,7 +14,7 @@ import { KeyServiceError } from "./lib/keyService";
 import { admitRefreshToken, forgetEndedSessions, withSecret } from "./lib/refreshSecrets";
 import { finishTokens, signInKeySet, type StoredTokens } from "./lib/signInTokens";
 import { ACCOUNT_CREATED, EMAIL_VERIFIED, PASSWORD_CHANGED, SIGN_IN_UNAVAILABLE } from "@codecast/shared/contracts/signIn";
-import { actionGeneric, httpActionGeneric, internalMutationGeneric } from "convex/server";
+import { actionGeneric, httpActionGeneric, internalActionGeneric, internalMutationGeneric } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { githubUserPlace } from "./lib/sealedPlaces";
@@ -166,7 +166,8 @@ async function forgetFailedSignIns(ctx: any, accountId: string, provider: string
   for (const row of await ctx.db.query("authRateLimits").withIndex("identifier", (q: any) => q.eq("identifier", account._id)).collect()) await ctx.db.delete(row._id);
 }
 
-const library = convexAuth(codecastAuthConfig());
+const authConfig = codecastAuthConfig();
+const library = convexAuth(authConfig);
 export const { auth, signOut, isAuthenticated } = library;
 const libraryStore = (library.store as any)._handler;
 const librarySignIn = (library.signIn as any)._handler;
@@ -194,6 +195,10 @@ export const store = internalMutationGeneric({
       for (const s of await ctx.db.query("authSessions").withIndex("userId", (q: any) => q.eq("userId", args.userId)).collect()) sessions.push(s._id);
     }
     const result = await libraryStore(ctx, { args });
+    // These two refuse before the password is hashed: hash it anyway, so how long the answer takes says nothing of the account.
+    if (args.type === "retrieveAccountWithCredentials" && args.account.secret !== undefined && (result === "InvalidAccountId" || result === "TooManyFailedAttempts")) {
+      await (authConfig.providers as any[]).find((p) => p.options?.id === "password").options.crypto.hashSecret(args.account.secret);
+    }
     // Only a completed reset changes a password. The failed tries before it were against the old one.
     if (args.type === "modifyAccount") await forgetFailedSignIns(ctx, args.account.id, args.provider);
     await forgetEndedSessions(ctx, sessions);
@@ -204,6 +209,37 @@ export const store = internalMutationGeneric({
       ...(session.made_by ? { tool: session.made_by.kind, ends_at: session.expirationTime } : {}),
     };
     return args.type === "refreshSession" ? made : { ...result, tokens: made };
+  },
+});
+
+const SIGN_IN_REFUSALS = ["InvalidAccountId", "InvalidSecret", "TooManyFailedAttempts"];
+
+/** The library's sign-in, answering alike for an address with an account and one without, so nobody can ask who has one. */
+async function signInAlike(ctx: any, args: any): Promise<any> {
+  const flow = args.provider === "password" ? args.params?.flow : undefined;
+  if (flow === "reset") {
+    // Answered before the address is looked up or mail is sent: neither the answer nor its timing depends on them.
+    await ctx.scheduler.runAfter(0, internal.auth.startReset, { email: String(args.params.email ?? "") });
+    return { tokens: null };
+  }
+  try {
+    return await librarySignIn(ctx, args);
+  } catch (error) {
+    if (flow === "signIn" && SIGN_IN_REFUSALS.includes((error as Error | null)?.message ?? "")) throw new ConvexError("Invalid credentials");
+    throw error;
+  }
+}
+
+/** Mails the reset link, when the address has an account. Mail that fails is an error of this job, where it is seen. */
+export const startReset = internalActionGeneric({
+  args: { email: v.string() },
+  handler: async (ctx, { email }): Promise<null> => {
+    try {
+      await librarySignIn(ctx, { provider: "password", params: { email, flow: "reset" } });
+    } catch (error) {
+      if ((error as Error | null)?.message !== "InvalidAccountId") throw error;
+    }
+    return null;
   },
 });
 
@@ -219,7 +255,7 @@ export const signIn = actionGeneric({
   handler: async (ctx, args): Promise<any> => {
     const refreshing = args.provider === undefined && !!args.refreshToken;
     // Only a request accepted by the provider can spend a signature.
-    const result = await librarySignIn(ctx, args);
+    const result = await signInAlike(ctx, args);
     try {
       return result.tokens ? { ...result, tokens: await finishTokens(result.tokens as StoredTokens) } : result;
     } catch (error) {

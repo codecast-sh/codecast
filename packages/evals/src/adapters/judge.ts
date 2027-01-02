@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { renameSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { CheckResult, ConvoMessage, Freeze, ReplyJudge, Verdict } from '@platform/evals';
@@ -66,7 +67,7 @@ export function judgeText(name: string, moment: string[], reply: string[], crite
 /** The moment the judge reads for a snapshot (SurfaceImpl.judgeMoment, else describe), up to the freeze; empty when the snapshot cannot be described. */
 export function judgeMomentOf(impl: Pick<SurfaceImpl, 'describe' | 'judgeMoment'>, snap: unknown, asOf: string, o: { fakes?: boolean } = {}): ConvoMessage[] {
   try {
-    return (impl.judgeMoment ? impl.judgeMoment(snap) : impl.describe(snap, o)).filter((m) => Date.parse(m.at) <= Date.parse(asOf));
+    return (impl.judgeMoment ? impl.judgeMoment(snap) : impl.describe(snap, { ...o, asOf })).filter((m) => Date.parse(m.at) <= Date.parse(asOf));
   } catch {
     return [];
   }
@@ -118,15 +119,27 @@ export function criteriaCheck(f: Freeze, v: Pick<Verdict, 'score' | 'reasoning'>
   return { id: 'criteria', ask: f.judge ?? '', weight: 1, score: v.score, reasoning: v.reasoning ?? null, must: f.tags.includes('must') ? PASS_AT : null };
 }
 
-async function runJudge(prompt: string, dir: string): Promise<JudgedVerdict> {
-  const r = await runCall({ model: JUDGE_MODEL, prompt, max_tokens: JUDGE_MAX_TOKENS }, dir, { dry: false });
-  // A judge that never answered says nothing about the reply: the rep is a crash, not a 0.
-  if (r.isError) throw new Error(`the judge run failed (exit ${r.exitCode}${r.text ? `: ${r.text.slice(0, 200)}` : ''}); see ${r.dir}`);
-  const parsed = parseJsonBlock(r.text) as { score?: unknown; reasoning?: unknown } | null;
-  const score = typeof parsed?.score === 'number' ? Math.max(0, Math.min(1, parsed.score)) : null;
-  // Nor does a judge whose answer holds no score it can be read by: the rep is a crash and runs again.
-  if (score === null) throw new Error(`the judge returned no score (${r.text.slice(0, 200)}); see ${r.dir}`);
-  return { score, pass: score >= PASS_AT, reasoning: typeof parsed?.reasoning === 'string' ? parsed.reasoning : null, costUsd: r.costUsd, model: JUDGE_MODEL };
+/**
+ * One grading. A judge that answers in broken JSON has said nothing about the
+ * reply, so it is asked the same question once more; its second answer stands,
+ * and the first is kept beside it in `run.unreadable`. `call` is a test's stand-in.
+ */
+export async function runJudge(prompt: string, dir: string, call: typeof runCall = runCall): Promise<JudgedVerdict> {
+  let costUsd = 0;
+  for (let attempt = 1; ; attempt++) {
+    const r = await call({ model: JUDGE_MODEL, prompt, max_tokens: JUDGE_MAX_TOKENS }, dir, { dry: false });
+    costUsd += r.costUsd;
+    // A judge that never answered says nothing about the reply: the rep is a crash, not a 0.
+    if (r.isError) throw new Error(`the judge run failed (exit ${r.exitCode}${r.text ? `: ${r.text.slice(0, 200)}` : ''}); see ${r.dir}`);
+    const parsed = parseJsonBlock(r.text) as { score?: unknown; reasoning?: unknown } | null;
+    if (typeof parsed?.score === 'number') {
+      const score = Math.max(0, Math.min(1, parsed.score));
+      return { score, pass: score >= PASS_AT, reasoning: typeof parsed.reasoning === 'string' ? parsed.reasoning : null, costUsd, model: JUDGE_MODEL };
+    }
+    // Nor does a judge whose answers hold no score they can be read by: the rep is a crash.
+    if (attempt === 2) throw new Error(`the judge returned no score (${r.text.slice(0, 200)}); see ${r.dir}`);
+    renameSync(r.dir, `${r.dir}.unreadable`);
+  }
 }
 
 /** Grades a reply; `dir` holds the judge's harness run. */

@@ -8,7 +8,6 @@ import {
   findVault,
   homeForConfigDir,
   listVaults,
-  locateVault,
   projectVaults,
   registeredVaults,
   removeVault,
@@ -16,6 +15,7 @@ import {
   setVaultNoteCount,
   vaultId,
 } from "./vaultRegistry.js";
+import { locateVault } from "./vaultLocate.js";
 
 let base = "";
 let configDir = "";
@@ -346,6 +346,54 @@ describe("locateVault", () => {
     fs.writeFileSync(path.join(nested, "x.ts"), "x\n");
     const vault = addVault(configDir, repo, "Repo");
     expect(locateVault(configDir, path.join(nested, "x.ts"))).toMatchObject({ vault: { id: vault.id }, rel: "vendor/lib/x.ts" });
+  });
+
+  test("a file under node_modules or .git opens from the folder that holds it", () => {
+    const repo = path.join(base, "repo");
+    const put = (rel: string) => {
+      fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+      fs.writeFileSync(path.join(repo, rel), "x\n");
+      return path.join(repo, rel);
+    };
+    put(".git/HEAD");
+    addVault(configDir, repo, "Repo");
+    for (const [rel, root, inner] of [
+      ["node_modules/left/lib/a.js", "node_modules/left", "lib/a.js"],
+      ["node_modules/@scope/pkg/index.d.ts", "node_modules/@scope/pkg", "index.d.ts"],
+      ["node_modules/a/node_modules/b/b.js", "node_modules/a/node_modules/b", "b.js"],
+      [".git/codecast/fix.patch", ".git/codecast", "fix.patch"],
+      [".git/HEAD", ".git", "HEAD"],
+    ]) {
+      const at = locateVault(configDir, put(rel));
+      expect(at).toMatchObject({ vault: { root: path.join(repo, root) }, rel: inner, entry: { path: inner, size: 2 } });
+    }
+  });
+
+  test("a file whose own name is never served answers at once, and registers nothing", () => {
+    const tree = path.join(base, "tree");
+    fs.mkdirSync(path.join(tree, "docs"), { recursive: true });
+    const vault = addVault(configDir, tree, "Tree");
+    for (const rel of [".git", ".DS_Store", "docs/.DS_Store"]) {
+      fs.writeFileSync(path.join(tree, rel), "gitdir: elsewhere\n");
+      const at = locateVault(configDir, path.join(tree, rel));
+      expect(at).toMatchObject({ vault: { id: vault.id }, rel });
+      expect(at!.entry).toBeUndefined();
+    }
+    expect(registeredVaults(configDir).map((v) => v.id)).toEqual([vault.id]);
+  });
+
+  test("a file reached through a symlink opens from where it really is", () => {
+    const repo = path.join(fs.realpathSync(base), "repo");
+    const real = path.join(fs.realpathSync(base), "shared", "skill");
+    fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+    fs.mkdirSync(real, { recursive: true });
+    fs.writeFileSync(path.join(real, "SKILL.md"), "s\n");
+    fs.symlinkSync(real, path.join(repo, "skill"));
+    fs.symlinkSync(path.join(real, "SKILL.md"), path.join(repo, "AGENTS.md"));
+    addVault(configDir, repo, "Repo");
+    for (const link of ["skill/SKILL.md", "AGENTS.md"]) {
+      expect(locateVault(configDir, path.join(repo, link))).toMatchObject({ vault: { root: real }, rel: "SKILL.md", entry: { path: "SKILL.md" } });
+    }
   });
 
   test("refuses a path directly under the filesystem root", () => {

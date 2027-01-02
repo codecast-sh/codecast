@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { RECORDS_KEPT_NOTE } from "./machineWait";
 import { sessionActivity } from "./sessionActivity";
 import { sessionActivityWords, shortSpan } from "./sessionActivityWords";
 
@@ -28,7 +27,6 @@ describe("sessionActivityWords", () => {
     const stopped = (row: Record<string, unknown>) =>
       sessionActivityWords(sessionActivity({ row: { agent_status: "idle", updated_at: NOW, pending_api_error: true, pending_api_error_kind: "limit", last_turn_origin: "machine", ...row }, triggers: [], now: NOW }), NOW);
     expect(stopped({ recovery_until: NOW + HOUR })).toBe("stopped by a usage limit · continues by itself");
-    expect(stopped({ session_error: RECORDS_KEPT_NOTE })).toBe("stopped by a usage limit · a message wakes it");
   });
 
   test("an open prompt an agent answers names that agent", () => {

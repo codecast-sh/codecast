@@ -15,6 +15,21 @@ const observe = async (run: () => Promise<unknown>) => {
   catch (error) { return { error: error instanceof Error ? { name: error.name, message: error.message, stack: error.stack, cause: error.cause instanceof Error ? { name: error.cause.name, message: error.cause.message, stack: error.cause.stack } : error.cause } : String(error) }; }
 };
 
+test('a batch of messages is pushed in pages the SDK request accepts', async () => {
+  const state = { generation: 1, closed: false, pid: null as number | null };
+  const pushed: number[] = [];
+  const host = { state, request: async (_operation: string, payload: any) => {
+    if (!validMessagesSdkPayload(payload)) throw new Error('fixture invalid request');
+    if (payload.action === 'push') pushed.push(payload.tokens.length);
+    return { cursor: 'push-cursor', generation: payload.generation, sequence: payload.action === 'open' ? 0 : (payload as { sequence: number }).sequence, stage: 'ready' };
+  } } as unknown as WorkerHost;
+  const messages = Array.from({ length: 25 }, (_, i) => ({ message_uuid: `m${i}`, role: 'assistant', content: `line ${i}`, timestamp: i, tool_calls: [{ id: `t${i}`, name: 'Read', input: '{}' }] }));
+  const batch = await MessagesSdkBatch.open({ messages: messages as any, bytes: messages.map(() => 64) }, 'synthetic', { host, budget: new PayloadBudget(5000) });
+  await batch.close();
+  expect(pushed.length).toBeGreaterThan(1);
+  expect(Math.max(...pushed)).toBeLessThanOrEqual(128);
+});
+
 test('bounded SDK receipt validates every identity field without accepting optional garbage', () => {
   const receipt = { plan: 'plan', attempt: 'attempt', workerGeneration: 1, messageCount: 25 };
   const page = { cursor: 'cursor', generation: 'generation', sequence: 3, stage: 'outcome', receipt };

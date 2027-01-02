@@ -32,6 +32,26 @@ describe("publish carries the target's fallback_workflow", () => {
     await pub({ ...CLI, fallback_workflow: "" });
     expect((await row()).fallback_workflow).toBeUndefined();
   });
+
+  test("a target's shown words are kept by a publish without them, and cleared by empty ones", async () => {
+    const w = await world();
+    const row = () => w.t.run(async (ctx) => (await ctx.db.query("deploy_targets").collect())[0]);
+    const pub = (target: Record<string, unknown>) => w.t.mutation(api.deployTargets.publish, { api_token: TOKEN, team_id: w.team, repository: REPO, targets: [target as any], device_id: MAC, root: "/src/codecast" });
+    await pub({ ...CLI, label: "command line", about: "The cast tool", internal: true });
+    expect(await row()).toMatchObject({ label: "command line", about: "The cast tool", internal: true });
+    await pub(CLI);
+    expect(await row()).toMatchObject({ label: "command line", about: "The cast tool", internal: true });
+    // A target that arrives under that name takes it: the kept label goes, and naming it again is refused.
+    const both = (first: object) => w.t.mutation(api.deployTargets.publish, { api_token: TOKEN, team_id: w.team, repository: REPO, targets: [{ ...CLI, ...first } as any, { name: "command-line", runs: "push", live: { kind: "marker" }, policy: "press", paths: [] } as any], device_id: MAC, root: "/src/codecast" });
+    await pub({ ...CLI, label: "command-line" });
+    await expect(both({ label: "command-line" })).rejects.toThrow(/already what people see/);
+    await both({});
+    expect((await row()).label).toBeUndefined();
+    await pub({ ...CLI, label: "", about: "", internal: false });
+    const r = await row();
+    expect([r.label, r.about, r.internal]).toEqual([undefined, undefined, undefined]);
+    await expect(pub({ ...CLI, about: "x".repeat(91) })).rejects.toThrow(/about is one line/);
+  });
 });
 
 describe("a send its machine cannot take goes to the target's fallback workflow", () => {

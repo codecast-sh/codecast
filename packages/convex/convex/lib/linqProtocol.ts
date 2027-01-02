@@ -9,7 +9,9 @@
 import { hmacSha256Hex, timingSafeEqualHex } from "./hmac";
 import { sha256Hex } from "./awsSigV4";
 import { memberHandle } from "@codecast/shared/chat";
-import { PROTECTED_CATEGORIES } from "@codecast/shared/contracts/decisionCategory";
+import { answerableByNumber } from "@codecast/shared/contracts/decisionPush";
+
+export { answerableByNumber };
 
 // ── Webhook signatures ──────────────────────────────────────────────────────
 
@@ -222,23 +224,39 @@ export function optionNumberIn(text: string): number | null {
 
 type DecisionLike = { question: string; short_id?: string; kind?: string; category?: string; options: Array<{ label: string }> };
 
-/**
- * Whether a card can be answered with one number. A protected card (a send,
- * a deploy, a spend, access) approves something concrete its text does not
- * carry, such as the body of a message, so it is answered in the app, where
- * the person sees what they approve.
- */
-export function answerableByNumber(d: Pick<DecisionLike, "kind" | "options" | "category">): boolean {
-  if (d.category && (PROTECTED_CATEGORIES as readonly string[]).includes(d.category)) return false;
-  return (d.kind ?? "single") === "single" && d.options.length > 0;
-}
-
 /** A decision card as a text: who asks, the question, numbered options. */
 export function decisionText(d: DecisionLike, sessionLabel: string): string {
   const head = `${sessionLabel} asks${d.short_id ? ` (${d.short_id})` : ""}:\n${d.question.trim()}`;
   if (!answerableByNumber(d)) return `${head}\n\nOpen codecast to answer.`;
   const opts = d.options.map((o, i) => `${i + 1}. ${o.label}`).join("\n");
   return `${head}\n\n${opts}\n\nReply with a number to answer.`;
+}
+
+const ASK_FILLER = new Set("a an the this that it its them their your you we i me my our to of for in on at by from with as so and or not only just please may can could should shall would will do does is are be been if whether than instead yes no approve ok okay say pick recommend".split(" "));
+/** Words in brackets, and "the release waits on it": said about the ask, never a request of their own. */
+const ASK_ASIDES = /\([^)]*\)|[^,?.!;:\n]*\bwaits? on (it|this)\b/gi;
+
+function askWords(text: string): string[] {
+  return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => !ASK_FILLER.has(w)).map((w) => w.replace(/(?<=\p{L}{3})(ing|ed|es|s|e)$/u, ""));
+}
+
+/**
+ * Whether a blocked session's ask only repeats what its card's text already
+ * asks. Agents pin the card's question nearly word for word and add their own
+ * pick or what waits on it. Every other sentence has to be in the card, give or
+ * take one word, so a second request beside the question is never lost: when
+ * unsure this says no, and the person hears twice.
+ */
+export function askRepeatsCard(ask: string, card: Pick<DecisionLike, "question" | "options">): boolean {
+  const known = new Set(askWords([card.question, ...card.options.map((o) => o.label)].join(" ")));
+  let repeats = false;
+  for (const clause of ask.replace(ASK_ASIDES, " ").split(/[?.!;:](?:\s|$)|[·\n]/)) {
+    const words = askWords(clause);
+    const unknown = words.filter((w) => !known.has(w)).length;
+    if (unknown <= 1 && words.length - unknown >= 2) repeats = true;
+    else if (unknown) return false;
+  }
+  return repeats;
 }
 
 // ── Agents texting people ───────────────────────────────────────────────────

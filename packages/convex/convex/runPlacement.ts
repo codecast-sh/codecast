@@ -7,8 +7,9 @@ import { verifyApiToken } from "./apiTokens";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query } from "./functions";
 import { recordedRepoForFolder } from "./lib/checkoutRepository";
+import { holdsFlow } from "./lib/flowOwner";
 import { flowRepository } from "./lib/flowRoute";
-import { ANY_MACHINE, placeAnywhere } from "./lib/anyMachine";
+import { ANY_MACHINE, placeAnywhere, type AnyPlace } from "./lib/anyMachine";
 import { checkoutOriginOf, flowNeeds, missingAgentOn, takesNoRounds } from "./lib/linePlacement";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { isDeviceOnline } from "./ccAccountsShared";
@@ -51,9 +52,20 @@ export async function assertStartsHere(ctx: { db: any }, userId: Id<"users">, de
   if (refusal) throw new Error(`${o.what} did not start: ${refusal}`);
 }
 
-/** The person's own flow of that name, which a start that names no row runs. */
-export const flowNamed = async (ctx: { db: any }, userId: Id<"users">, name: string | undefined): Promise<any> =>
-  (await ctx.db.query("workflows").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect()).find((w: any) => w.name === name);
+/** The person's own flow of that name, which a start that names no row runs: never one of a team they have left. */
+export async function flowNamed(ctx: { db: any }, userId: Id<"users">, name: string | undefined): Promise<any> {
+  const own: any[] = await ctx.db.query("workflows").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  for (const row of own) if (row.name === name && (await holdsFlow(ctx, userId, row))) return row;
+}
+
+/** The flow a start runs: the row it names (the caller's own, or one its workspace's library holds), else their flow of that name. */
+export async function flowToStart(ctx: { db: any }, userId: Id<"users">, id: string | undefined, name: string | undefined): Promise<any> {
+  if (!id) return await flowNamed(ctx, userId, name);
+  const rowId = ctx.db.normalizeId("workflows", id);
+  const row = rowId ? await ctx.db.get(rowId) : null;
+  if (!row || !(await holdsFlow(ctx, userId, row))) throw new Error("Workflow not found");
+  return row;
+}
 
 /** The repository of the folder a run was asked for from: what its machine reports, else what the person's sessions
  *  there recorded, since a machine can hold a checkout it does not report. */
@@ -73,7 +85,7 @@ export function unfitFor(device: any, o: RunNeeds & { checkout: string | null; f
 }
 
 /** The run's place on the caller's machine `target` (or on any that can: ANY_MACHINE), in its checkout of `origin`, or why it takes no part of the run. */
-export async function placeNamedRun(ctx: { db: any }, userId: Id<"users">, o: RunNeeds & { target: string; asker?: string; project_path?: string; origin?: string; change?: boolean }): Promise<DevicePlace> {
+export async function placeNamedRun(ctx: { db: any }, userId: Id<"users">, o: RunNeeds & { target: string; asker?: string; project_path?: string; origin?: string; change?: boolean }): Promise<AnyPlace> {
   // No machine is picked for a checkout its flow does not belong to.
   const foreign = o.target === ANY_MACHINE ? unfitFor(null, { ...o, checkout: normalizeGitOrigin(o.origin ?? "") }) : null;
   if (foreign) return { refusal: foreign };
@@ -82,7 +94,7 @@ export async function placeNamedRun(ctx: { db: any }, userId: Id<"users">, o: Ru
   const place = placeRunOnDevice({ devices, target: o.target, asker: o.asker, project_path: o.project_path, origin: o.origin, now: o.now });
   if ("refusal" in place) return place;
   // A machine reserved for its records takes no new run (lib/recordsMachine), named by --device or by a setting.
-  const records = recordsRefusal(machineHoldRow(place.row, devices));
+  const records = recordsRefusal(machineHoldRow(place.row, devices, "records"));
   if (records) return { refusal: records };
   const checkout = normalizeGitOrigin(o.origin ?? "") ?? (o.repository ? await askedCheckout(ctx, place.row, userId, place.project_path) : null);
   const unfit = unfitFor(place.row, { ...o, checkout, folder: place.project_path }) ?? (await roundRefusal(ctx, userId, place.row, o)) ?? (await pushRefusal(ctx, userId, place.row, o));
@@ -104,7 +116,7 @@ export const check = query({
     /** The run stays on the asking machine: only whether that one can push is asked. */
     here: v.optional(v.boolean()),
   },
-  handler: async (ctx, args): Promise<{ refusal: string } | { project_path?: string; push_unknown?: true }> => {
+  handler: async (ctx, args): Promise<{ refusal: string } | { project_path?: string; push_unknown?: true; waits?: true }> => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) throw new Error("Unauthorized");
     const needs = [...flowNeeds(args.nodes), ...(args.lands ? [PUSH_NEED] : [])];
@@ -118,7 +130,9 @@ export const check = query({
       target: args.place_device, asker: args.asker, origin: args.place_origin,
       needs, lineRun: isLineRunSlug(args.workflow_name) || !!args.serves, flow: args.workflow_name, repository: flowRepository(await flowNamed(ctx, auth.userId, args.workflow_name)), now: Date.now(),
     });
-    return "refusal" in place ? place : { project_path: place.project_path, ...unknown(place.row) };
+    // A change may wait for a machine with room, so this is a yes: its start makes a run that waits.
+    if ("waits" in place && place.waits) return { project_path: place.waits.project_path, waits: true };
+    return "refusal" in place ? { refusal: place.refusal } : { project_path: place.project_path, ...unknown(place.row) };
   },
 });
 

@@ -51,36 +51,54 @@ export async function reachTargets(ctx: any, canRead: (workspace: string) => Pro
  * once live; the live one stamped before main ordered its sha, and any newer one still going out or failed, is placed
  * by its sha here, so a rollback is never read by time. `full`: the window read the most it reads (older deploys exist).
  */
-export async function placedWindow(ctx: any, repository: string, t: Doc<"deploy_targets">, placeOf: (sha: string) => Promise<number | null>): Promise<{ docs: Doc<"deploys">[]; placed: ReachDeploy[]; full: boolean }> {
+export async function placedWindow(ctx: any, repository: string, t: Doc<"deploy_targets">, placeOf: PlaceOf): Promise<{ docs: Doc<"deploys">[]; placed: ReachDeploy[]; full: boolean }> {
   const newest = await targetDeploys(ctx, t.workspace, t.name, REACH_DEPLOYS);
   const docs = newest.filter((d) => !d.repository || d.repository === repository);
   const live = liveDeployOf(docs);
   const placed: ReachDeploy[] = [];
   for (const d of docs) {
     const unplaced = d.cut_at == null && d.sha && (!live || d.created_at >= live.created_at) && d.status !== "cancelled";
-    placed.push(reachDeployOf(d, unplaced ? await placeOf(d.sha!) : null));
+    placed.push(reachDeployOf(d, unplaced ? await placeOf(t.workspace, d.sha!) : null));
   }
   return { docs, placed, full: newest.length >= REACH_DEPLOYS };
 }
 
-/** A memoized place on main for the shas of one repository's deploys. */
-export function placesIn(ctx: any, repository: string): (sha: string) => Promise<number | null> {
+/** A memoized place on main for the shas of one repository's deploys, each on the main of the deploy's workspace. */
+export type PlaceOf = (workspace: string, sha: string) => Promise<number | null>;
+export function placesIn(ctx: any, repository: string): PlaceOf {
   const places = new Map<string, Promise<number | null>>();
-  return (sha) => {
-    if (!places.has(sha)) places.set(sha, commitBySha(ctx, repository, sha).then((c) => c?.main_at ?? null));
-    return places.get(sha)!;
+  return (workspace, sha) => {
+    const key = `${workspace} ${sha}`;
+    if (!places.has(key)) places.set(key, commitBySha(ctx, workspace, repository, sha).then((c) => c?.main_at ?? null));
+    return places.get(key)!;
   };
 }
 
+/** A change as its caller knows it. `merged_at` is a time of its own (the merge's), never another workspace's place on main: null when there is none. */
+export type ReachAsk = { sha: string | null; merged_at: number | null };
+/** The files that say which targets a change touches: known, or read from its commit as the target's workspace has it. */
+export type ReachFiles = string[] | null | ((commit: Doc<"commits"> | null) => Promise<string[] | null>);
+
 /**
  * The deploys of each target the change touches, with a place on main for every one that went out after the live one.
+ * A commit stands once per team, each with its own place, so the change is placed anew on the main of each target's
+ * workspace. A workspace without the commit on its main goes by when it merged, and says nothing when nobody knows that.
  * `canRead` says which workspaces' targets count: the viewer's (a query), or the run's own (deployCarries.liveStoppedRuns).
  */
-export async function reachOf(ctx: any, canRead: (workspace: string) => Promise<boolean>, repository: string, change: ReachChange, files: string[] | null): Promise<DeployReach | null> {
+export async function reachOf(ctx: any, canRead: (workspace: string) => Promise<boolean>, repository: string, ask: ReachAsk, files: ReachFiles): Promise<DeployReach | null> {
   const placeOf = placesIn(ctx, repository);
-  const targets: Array<{ target: string; deploys: ReachDeploy[] }> = [];
+  const targets: Array<{ target: string; label?: string; deploys: ReachDeploy[]; change: ReachChange }> = [];
+  const own = new Map<string, Promise<{ change: ReachChange; files: string[] | null } | null>>();
+  const readIn = async (workspace: string) => {
+    const commit = ask.sha ? await commitBySha(ctx, workspace, repository, ask.sha) : null;
+    const main_at = commit?.main_at ?? null, merged_at = ask.merged_at ?? main_at;
+    return merged_at == null ? null : { change: { sha: ask.sha, main_at, merged_at }, files: typeof files === "function" ? await files(commit) : files };
+  };
   for (const t of await reachTargets(ctx, canRead, repository)) {
-    if (!commitTouchesTarget(t, files)) continue;
+    if (!own.has(t.workspace)) own.set(t.workspace, readIn(t.workspace));
+    const here = await own.get(t.workspace)!;
+    if (!here || !commitTouchesTarget(t, here.files)) continue;
+    const { change } = here;
     // Reach reads back to the first live deploy that held the change; an older one only names which deploy took it out.
     const { placed: out, full } = await placedWindow(ctx, repository, t, placeOf);
     // A change that went out more than a window of deploys ago: every live deploy in the window holds it, so the one
@@ -96,10 +114,10 @@ export async function reachOf(ctx: any, canRead: (workspace: string) => Promise<
         .take(EARLY_DEPLOYS);
       for (const d of early) {
         if (seen.has(d.short_id) || (d.repository && d.repository !== repository)) continue;
-        out.push(reachDeployOf(d, d.cut_at == null && d.sha && d.status === "live" ? await placeOf(d.sha) : null));
+        out.push(reachDeployOf(d, d.cut_at == null && d.sha && d.status === "live" ? await placeOf(t.workspace, d.sha) : null));
       }
     }
-    targets.push({ target: t.name, deploys: out });
+    targets.push({ target: t.name, label: t.label, deploys: out, change });
   }
-  return deployReach(change, targets, Date.now());
+  return deployReach({ ...ask, main_at: null }, targets, Date.now());
 }

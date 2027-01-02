@@ -5,7 +5,7 @@ import type { SwitchLedger } from "./ConsequentialSwitch";
 
 export function deleteTemporaryLedger(t: TranslateFn, r: { title: string; messages: number; agentRunning?: boolean }): SwitchLedger {
   return {
-    name: t("Delete temporary session"),
+    name: t("Delete ephemeral session"),
     subject: r.title || t("This session"),
     shift: null,
     figures: [{ value: String(r.messages), label: t("{count, plural, one {message} other {messages}}", { count: r.messages }), tone: "warn" }],
@@ -29,7 +29,7 @@ export function deleteTemporaryLedger(t: TranslateFn, r: { title: string; messag
 export function shortenIdleLedger(t: TranslateFn, r: { count: number; soonest: string; from: string; to: string }): SwitchLedger {
   return {
     name: t("Expire after idle for"),
-    subject: t("Temporary sessions"),
+    subject: t("Ephemeral sessions"),
     shift: [r.from, r.to],
     figures: [{ value: String(r.count), label: t("{count, plural, one {session expires within the hour} other {sessions expire within the hour}}", { count: r.count }), tone: "warn" }],
     rows: [

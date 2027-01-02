@@ -8,6 +8,10 @@ import { RECENT_FINISHED_MS } from "../lib/changes/assemble";
 import { RECENT_CHANGES_READ } from "../lib/changes/listAnswer";
 import { asListed, groupList, landedAt, listGroupOf, passes, wantsStanding, type ChangeListFilters, type ChangeListGroupId, type ChangeTaskRef } from "../lib/changes/listGroups";
 import { LANDED_SHOWN } from "../lib/changes/rows";
+import { placeOfChange, withStand } from "../lib/changes/stand";
+import { projectTiles, targetTiles, type TargetTile } from "../lib/changes/targetStrip";
+import { projectsOf } from "../lib/deploys/projects";
+import { recordTargets } from "../lib/deploys/targets";
 import { activeWorkspaceKeyOf, type StrictWorkspaceKey } from "../lib/workspaceScope";
 import type { ChangeListReads } from "./useChangeListReads";
 import { useChangePeople, type ChangePeople } from "./useChangePeople";
@@ -17,6 +21,7 @@ import { useCoarseNow } from "./useCoarseNow";
 import { useCheckouts, useSyncCheckouts } from "./useSyncCheckouts";
 import { useDeployTargets } from "./useSyncDeployTargets";
 import { useShipping } from "./useSyncShipping";
+import { useStands } from "./useStands";
 import { useWatchEffect } from "./useWatchEffect";
 
 /** The repositories whose pull requests a list reads: the one picked, then the most recently worked on. */
@@ -27,6 +32,8 @@ const NONE: ReadonlySet<string> = new Set();
 
 export type ChangeList = {
   groups: ReturnType<typeof groupList>;
+  /** Where the code runs: a tile per deploy target, or per project in a personal workspace. */
+  tiles: TargetTile[];
   /** Rows the filters keep, and rows there are. */
   shown: number;
   total: number;
@@ -70,10 +77,11 @@ export function useChangeList(filters: ChangeListFilters, reads?: ChangeListRead
   // A pull request closed while nobody looked stays open in the cache until its repository answers. Until then its row says
   // nothing of where it stands, and one of a repository this list never asks about is not drawn.
   const pullsSaid = reads?.pulls;
+  const stands = useStands(workspace, assembled, shipping, targets.deploys);
   const changes = useMemo(() => {
     const asked = new Set(pulls);
-    return assembled.filter((c) => !pullsSaid || !openPull(c) || pullsSaid.has(c.repository) || asked.has(c.repository)).map((c) => asListed(c, clock));
-  }, [assembled, pulls, pullsSaid, clock]);
+    return assembled.filter((c) => !pullsSaid || !openPull(c) || pullsSaid.has(c.repository) || asked.has(c.repository)).map((c) => withStand(asListed(c, clock), stands.get(c.key)));
+  }, [assembled, pulls, pullsSaid, clock, stands]);
   const people = useChangePeople(changes);
   const me = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
 
@@ -114,17 +122,28 @@ export function useChangeList(filters: ChangeListFilters, reads?: ChangeListRead
   const waits = settling ? put : loading;
   const groups = useMemo(() => {
     // A landing nobody has read yet is where most of them end while the list opens, and on its way once it is open.
-    const groupOf = (c: RepoChange): ChangeListGroupId => (!waits.has(c.key) ? listGroupOf(c, clock) : settling && landedAt(c) !== null ? "shipped" : "waiting");
+    const groupOf = (c: RepoChange): ChangeListGroupId => (!waits.has(c.key) ? listGroupOf(c, clock) : settling && landedAt(c) !== null ? "shipped" : placeOfChange(c));
     return groupList(kept, clock, groupOf);
   }, [kept, clock, waits, settling]);
   const reading = useMemo(() => (pullsSaid ? new Set([...waits, ...kept.filter((c) => openPull(c) && !pullsSaid.has(c.repository)).map((c) => c.key)]) : NONE), [waits, kept, pullsSaid]);
 
+  // A deploy's time left moves by the minute; a tile's place never does.
+  const now = useCoarseNow(60_000);
+  const personal = !!workspace?.startsWith("user:");
+  const runs = shipping?.runs;
+  const tiles = useMemo(() => {
+    if (!workspace) return [];
+    const { deploys, productions } = targets;
+    const all = [...targets.targets, ...recordTargets(targets.targets, deploys, personal ? "" : workspace.slice(5))];
+    return personal ? projectTiles(projectsOf(all, deploys, runs ?? [], checkouts, workspace, now), deploys, now) : targetTiles({ targets: all, deploys, productions, now });
+  }, [workspace, personal, targets, runs, checkouts, now]);
+
   const feeds = useMemo(() => ({ pulls, reach: [...new Set(landings.map((c) => c.reach_ref!))], standing: workspace }), [pulls, landings, workspace]);
   const records = useMemo(() => changes.reduce((n, c) => n + (c.record ? 1 : 0), 0), [changes]);
   return {
-    groups, shown: kept.length, total: changes.length, repositories, tasks, people, feeds, reading,
+    groups, tiles, shown: kept.length, total: changes.length, repositories, tasks, people, feeds, reading,
     ready, answered: ready && (!filters.task || picked.ready),
     failed: !!feed.error || !!picked.error, partial: !!checkoutsFeed.error || shippingError || shippingFailed || targets.failed || standingSaid === "failed" || pulls.some((r) => pullsSaid?.get(r) === "failed"),
-    whole: feed.ready && !feed.error && records < RECENT_CHANGES_READ, personal: !!workspace?.startsWith("user:"),
+    whole: feed.ready && !feed.error && records < RECENT_CHANGES_READ, personal,
   };
 }

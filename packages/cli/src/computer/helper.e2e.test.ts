@@ -16,6 +16,7 @@ describe.skipIf(process.platform !== "darwin")("computer helper", () => {
   const version = "0.0.0-e2e";
   let base: string;
   let app: string;
+  let socketDir: string | undefined;
   let socketPath: string;
   let helper: ChildProcess;
   let client: Client;
@@ -45,7 +46,8 @@ describe.skipIf(process.platform !== "darwin")("computer helper", () => {
     checked("/usr/bin/open", ["-a", "TextEdit", document]);
     await settle(2000);
 
-    const socketDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "codecast-computer-")));
+    // Rooted at /tmp: a socket under macOS's own temp folder can pass the 104-byte `sun_path` limit.
+    socketDir = fs.realpathSync(fs.mkdtempSync(path.join("/tmp", "codecast-computer-")));
     fs.chmodSync(socketDir, 0o700);
     socketPath = path.join(socketDir, "helper.sock");
     const tokenPath = path.join(socketDir, "helper.token");
@@ -66,6 +68,7 @@ describe.skipIf(process.platform !== "darwin")("computer helper", () => {
     // human to save. A TextEdit that was already running is theirs, untouched.
     if (startedTextEdit) spawnSync("/usr/bin/pkill", ["-9", "-x", "TextEdit"]);
     fs.rmSync(base, { recursive: true, force: true });
+    if (socketDir) fs.rmSync(socketDir, { recursive: true, force: true });
   });
 
   test("the handshake reports this build and protocol version 1", async () => {

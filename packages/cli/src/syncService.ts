@@ -19,7 +19,7 @@ import { vaultSettled, whenVaultSettled } from "./knownValueRedaction.js";
 import { deviceId } from "./remote/device.js";
 import { hashPath } from "./hash.js";
 import { isManagedExcludedPath, POLICY_EXCLUDED_SESSION } from "./config/managedPolicy.js";
-import { currentTranscriptDeadline } from "./workers/ingestDeadline.js";
+import { currentTranscriptDeadline } from "./workers/transcriptDeadline.js";
 import { AuthExpiredError, PlanDocGoneError, WriteBudgetBackoff, isAuthError, isWriteBudgetRefusal, gateOnTokenRejection, withNormalizedOutgoingRemotes, type TokenRejectionHooks } from "./syncRefusals.js";
 export { AuthExpiredError, isAuthError, type TokenRejectionHooks };
 import type { OpenTaskReport, AgentStatus, LoopState, ReplyStreamPushResult, SessionBrowserReport, TriggerFiringSource, TriggerPrecheckResult } from "@codecast/shared/contracts";
@@ -806,28 +806,21 @@ export class SyncService {
   // Report the browser sign-in flow's outcome (start_login command). Confirmed
   // also makes the server kick off the auth-blocked revive; the returned count
   // is how many sessions it queued.
-  async completeLoginFlow(
-    status: "confirmed" | "rejected",
-    email?: string,
-    reason?: string,
-    // A sign-in that repaired one saved profile's own store (no keychain
-    // change, nothing to revive on the keychain).
-    profile?: string,
-  ): Promise<number> {
+  // `profile`: a sign-in that repaired one saved profile's own store (no keychain
+  // change, nothing to revive on the keychain), or the account an add saved.
+  // `started_at`: the attempt this ends; the server drops a superseded one's.
+  async completeLoginFlow(outcome: {
+    status: "confirmed" | "rejected"; started_at?: number; email?: string; reason?: string; profile?: string; already?: boolean;
+  }): Promise<number> {
     await this.throttle();
     const res = await this.mutate("accountSwitch:completeLoginFlow" as any, {
       api_token: this.apiToken,
       device_id: deviceId(),
-      status,
-      ...(email ? { email } : {}),
-      ...(reason ? { reason } : {}),
-      ...(profile ? { profile } : {}),
+      ...Object.fromEntries(Object.entries(outcome).filter(([, value]) => value)),
     });
     return res?.revived ?? 0;
   }
 
-  // The login flow's sign-in URL (the code-paste one), so a person on another
-  // device can open it and paste the code back (submitLoginCode).
   // An MCP server sign-in on this machine (mcp_login command): the
   // authorization URL its CLI printed, then the outcome (convex/mcpLogin.ts).
   async reportMcpLoginUrl(startedAt: number, url: string): Promise<void> {
@@ -851,13 +844,12 @@ export class SyncService {
     });
   }
 
-  async reportLoginFlowUrl(url: string): Promise<void> {
+  // The login flow's sign-in URL (the code-paste one), so a person on another
+  // device can open it and paste the code back (submitLoginCode).
+  // `code`: what that page asks for, when the sign-in prints one (Codex).
+  async reportLoginFlowUrl(url: string, startedAt?: number, code?: string): Promise<void> {
     await this.throttle();
-    await this.mutate("accountSwitch:reportLoginFlowUrl" as any, {
-      api_token: this.apiToken,
-      device_id: deviceId(),
-      url,
-    });
+    await this.mutate("accountSwitch:reportLoginFlowUrl" as any, { api_token: this.apiToken, device_id: deviceId(), url, ...(startedAt ? { started_at: startedAt } : {}), ...(code ? { code } : {}) });
   }
 
   // Report a setup-token mint's state (switch_account {mint}): pending with

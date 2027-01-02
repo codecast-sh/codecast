@@ -92,6 +92,10 @@ const targetFields = {
   deadline: v.optional(v.number()),
   // "merge": an auto target sent when its commit lands, CI still running, one send at a time (DeployTarget.start).
   start: v.optional(v.literal("merge")),
+  // How people see it (DeployTarget.label): the name shown, one line on what it is, and whether it is plumbing.
+  label: v.optional(v.string()),
+  about: v.optional(v.string()),
+  internal: v.optional(v.boolean()),
 };
 
 export const targetValidator = v.object({
@@ -282,6 +286,11 @@ export const deployTables = {
     // The standing alert that no host picks up a landing's CI (ciUnclaimed.ts): the request it named and when it was
     // told. Absent once a host claims again.
     unclaimed: v.optional(v.object({ lease_id: v.id("ci_leases"), told_at: v.number() })),
+    // What the runner last said of the repository's own merge queue (ciClog.reportQueue): approved changes not landed yet,
+    // since when the oldest waits, how many machines test them and how many of those do now.
+    queue: v.optional(v.object({ waiting: v.number(), oldest_at: v.optional(v.number()), machines: v.number(), busy: v.number(), at: v.number() })),
+    // The last card asking a person for more machines (ciClog.ts), and since when the pool is seen clear while it is open.
+    clog: v.optional(v.object({ card_id: v.id("session_decisions"), asked_at: v.number(), clear_since: v.optional(v.number()) })),
     // Hosts that held a job without showing a run for it, and since when they get none (ciLeases.heartbeat).
     benched: v.optional(v.array(v.object({ host: v.string(), at: v.number() }))),
     // The branch's tip when the pool controller last looked (ciPool.ts watchMain): what landed since is queued from here.

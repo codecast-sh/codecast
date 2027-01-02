@@ -7,6 +7,7 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore } from "../store/inboxStore";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { sessionRootOf } from "./useRepoFlows";
+import { isAgentDrivenTab } from "../lib/desktopHandoff";
 import { judgedList, type JudgedFile } from "../lib/ship/judgedEdits";
 
 type TitleRow = { title?: string | null };
@@ -42,7 +43,7 @@ export function usePressApproval(conversationId: string, active: boolean): { fil
   const record = async (change?: string): Promise<PressRecord> => {
     if (!files) return { recorded: false, refused: null };
     try {
-      await recordPress({ conversation_id: conversationId as any, files: files.map((f) => f.path), ...(change ? { change } : {}) });
+      await recordPress({ conversation_id: conversationId as any, files: files.map((f) => f.path), ...(change ? { change } : {}), ...(isAgentDrivenTab() ? { agent_tab: true } : {}) });
       return { recorded: true, refused: null };
     } catch (err) {
       console.warn("[ship] the click was not recorded as an approval:", err);

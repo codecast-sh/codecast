@@ -188,7 +188,7 @@ describe("a queued move never starts a machine that is switched off", () => {
     const begun = await performBeginSession(s.ctx, ME as any, { migration_id: before[0]._id, device_id: "laptop" });
     expect(begun).toEqual({ ok: false, reason: expect.stringContaining("switched off") });
     expect(s.rows()).toEqual(before);
-    expect((await s.db.get(id)).migration).toBeUndefined();
+    expect((await s.db.get("c1")).migration).toBeUndefined();
     expect(summarizeBatch(s.rows())).toMatchObject({ state: "running", queued: 1, failed: 0 });
 
     await s.reserve("");
@@ -197,7 +197,7 @@ describe("a queued move never starts a machine that is switched off", () => {
     expect((await performBeginSession(s.ctx, ME as any, { migration_id: before[0]._id, device_id: "laptop" })).ok).toBe(true);
   });
 
-  test("a session no machine owned: held on the laptop that sends it, it waits when that is off and ends when it is kept for records", async () => {
+  test("a session no machine owned: held on the laptop that sends it, it waits when that is off and goes when it is kept for records", async () => {
     const s = setup({ conversations: [onBox("c1", { owner_device_id: undefined })], box: { reserved_for: undefined } });
     const batch = await queued(s, ["c1"], "box");
     const [row] = s.rows();
@@ -211,9 +211,7 @@ describe("a queued move never starts a machine that is switched off", () => {
     expect(s.rows()[0].status).toBe("queued");
 
     await s.db.patch("d1", { reserved_for: "records, until lifted" });
-    expect(await begin()).toEqual({ ok: false, reason: expect.stringContaining("kept for its records") });
-    expect(s.rows()[0].status).toBe("failed");
-    expect((await s.db.get("c1")).migration).toBeUndefined();
+    expect(await begin()).toMatchObject({ ok: true });
   });
 
   test("a row that waits says for which machine and how it is reserved, and a settled list reads no machine", async () => {
@@ -234,6 +232,11 @@ describe("a queued move never starts a machine that is switched off", () => {
       const batch = await queued(s, [id], to);
       Object.assign(s.rows()[0], { status: "failed", error: "pull failed" });
       const before = structuredClone(s.rows());
+      if (id === "c2" && reserved_for.startsWith("records")) {
+        // Kept for its records, it lets its sessions go.
+        expect(await performRetryFailed(s.ctx, ME as any, batch)).toMatchObject({ requeued: 1, refused: [] });
+        continue;
+      }
       await expect(performRetryFailed(s.ctx, ME as any, batch)).rejects.toThrow(reserved_for.startsWith("off") ? 'Nothing was moved again: Box is switched off on purpose (reserved as "off until Friday")' : "Nothing was moved again: Box is kept for its records");
       expect(s.rows()).toEqual(before);
       expect(s.runners()).toEqual([]);
@@ -333,13 +336,13 @@ describe("a queued move never starts a machine that is switched off", () => {
   });
 
   // Kept for its records after the move was queued: the row ends and says why, and nothing was started for it.
-  test.each([["to it", "c1", "box", "nothing moves there"], ["off it", "c2", "laptop", "its sessions stay there"]])("a queued move %s ends when the machine is kept for its records", async (_name, id, to, why) => {
-    const s = setup({ conversations: [local("c1"), onBox("c2")], box: { reserved_for: "records, until lifted" } });
-    await queued(s, [id], to);
+  test("a queued move to it ends when the machine is kept for its records", async () => {
+    const s = setup({ conversations: [local("c1")], box: { reserved_for: "records, until lifted" } });
+    await queued(s, ["c1"], "box");
     const begun = await performBeginSession(s.ctx, ME as any, { migration_id: s.rows()[0]._id, device_id: "laptop" });
-    expect(begun).toEqual({ ok: false, reason: expect.stringContaining(why) });
+    expect(begun).toEqual({ ok: false, reason: expect.stringContaining("nothing moves there") });
     expect(s.rows()[0]).toMatchObject({ status: "failed", error: expect.stringContaining("Box is kept for its records") });
-    expect((await s.db.get(id)).migration).toBeUndefined();
+    expect((await s.db.get("c1")).migration).toBeUndefined();
     expect(s.runners()).toEqual([]);
   });
 

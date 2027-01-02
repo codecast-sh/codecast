@@ -163,7 +163,6 @@ for (const [why, hold] of [["pinned to its template's machine", pinToMac], ["on 
 
 // A machine held on purpose keeps its role too, though another host could take it: the owner is told which hold it is.
 for (const [reserved_for, stays] of [
-  ["records, until lifted", "Jason's MacBook is kept for its records, so its sessions stay there until that ends"],
   ["off: account blocked", "Jason's MacBook is switched off on purpose (reserved as \"off: account blocked\"), so its sessions wait there."],
 ] as const) {
   test(`a role on a host reserved as "${reserved_for}" stays, and the owner is told why, once`, async () => {
@@ -601,16 +600,16 @@ for (const [reason, macQuietMs, harm, words] of TROUBLES) {
 test("stays put on a machine that is held: the line says which hold it is, with no Move now and no Update", async () => {
   const w = await world({ macQuietMs: 10_000 });
   await setFloor(w, "1.5.0");
-  await patchMac(w, { cli_version: "1.4.0", reserved_for: "records, until lifted" });
+  await patchMac(w, { cli_version: "1.4.0", reserved_for: "off: account blocked" });
   await stay(w);
   await sweep(w.t, w.now);
   const { conv, role } = await roleAndConv(w);
   expect(conv.owner_device_id).toBe("jason-mac");
-  expect(role.failover).toMatchObject({ reason: "below_floor", kept: true, stays: expect.stringContaining("is kept for its records") });
+  expect(role.failover).toMatchObject({ reason: "below_floor", kept: true, stays: expect.stringContaining("is switched off on purpose") });
   expect(role.failover.next).toBeUndefined();
   const [line] = await notices(w.t, w.seed.ashot);
-  expect(line.message).toEndWith("it is set to stay on its machine; Jason's MacBook is kept for its records, so its sessions stay there until that ends.");
-  await expect(w.asAshot.mutation(anyApi.roleFailover.moveNow, { role_id: String(w.role._id), device_id: "cloud-1" })).rejects.toThrow("kept for its records");
+  expect(line.message).toContain("it is set to stay on its machine; Jason's MacBook is switched off on purpose");
+  await expect(w.asAshot.mutation(anyApi.roleFailover.moveNow, { role_id: String(w.role._id), device_id: "cloud-1" })).rejects.toThrow("switched off on purpose");
   // The hold ends: the next sweep offers the machine again.
   await patchMac(w, { reserved_for: undefined });
   await sweepAt(w, w.now + 5 * MIN);

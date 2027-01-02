@@ -34,7 +34,7 @@ prod_key_rule() {
     shift
     [ "$KEY_FOR_DEPLOY_ONLY" = yes ] || return 0
     WHY="$SCRIPT: the production key is for deploy.sh alone until further notice, reading included."
-    ASK="Report 'waits for @infra', look for no other way, and send the exact question or function to the Infra lead."
+    ASK="Look for no other way: ask the person you work for, with the exact question or function (cast decide)."
     [ "${1:-}" = verification:mintSession ] && ASK="Automatic local sign-in is off until further notice: sign in on the page itself. $ASK"
     if [ -n "$NAMED_RUN" ]; then
         named_run_call "$@" || { echo "$WHY '$NAMED_RUN' is no named run that may make this call. $ASK" >&2; exit 2; }
@@ -52,15 +52,28 @@ prod_key_rule() {
             echo "$WHY $ASK" >&2
             exit 2
         fi
-        echo "$WHY This call goes on for now; please ask the Infra lead before the next one." >&2
+        echo "$WHY This call goes on for now; please ask a person before the next one." >&2
         MARK="warned only, "
     fi
 }
 # Run by itself (bash scripts/convex-prod-key-rule.sh <script> <argument>...), it answers by its exit code: 0 goes on.
-# No named run may make a call this way.
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     set -e
-    named_run_call() { return 1; }
+    # The named run of the weekly check on how agents message each other (packages/evals/org-comms/monitor.py and
+    # weekly_checks.py, which set it themselves). Ashot allowed it on 2027-01-02, reading only, once a week. export.ts
+    # alone may use it, for the tables those two ask for, each with the filter and the fields they ask it with; run.sh
+    # has its own list and refuses it. The name is the caller's word, as for run.sh's runs: it is for that check alone.
+    named_run_call() {
+        case "$SCRIPT $NAMED_RUN: $*" in
+            "export.ts org-comms-weekly: pending_messages --where from_user_id="?*) ;;
+            "export.ts org-comms-weekly: conversations --fields _id,_creationTime,short_id,title,user_id,parent_conversation_id,spawned_by_conversation_id,standing_role_id,org_role_id,session_id,workflow_run_id,agent_type") ;;
+            "export.ts org-comms-weekly: conversation_context --fields conversation_id,stable_context") ;;
+            "export.ts org-comms-weekly: workflow_runs --fields _id,_creationTime,workflow_name,spawner_conversation_id,primary_conversation_id") ;;
+            "export.ts org-comms-weekly: chat_agent_quota") ;;
+            "export.ts org-comms-weekly: chat_channels") ;;
+            *) return 1 ;;
+        esac
+    }
     prod_key_rule "$@"
     exit 0
 fi

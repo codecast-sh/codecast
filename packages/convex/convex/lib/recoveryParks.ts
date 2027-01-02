@@ -10,7 +10,7 @@ import {
 } from "../ccAccountsShared";
 import { withoutKeptNote } from "./blockedWorkers";
 import { isLiveStation, onClaudeAccount, parentsOf } from "./liveStations";
-import { keepsToBrief, keptLabels, keptStopped, recordsMachines, type RecoveryAsk } from "./recordsHold";
+import { keepsToBrief, type RecoveryAsk } from "./recordsHold";
 import type { RecoveryDelivery } from "./recoveryPass";
 import { insertSwitchCommands } from "./switchCommands";
 import { triggerOwnsRun } from "../pendingMessageWrites";
@@ -87,9 +87,6 @@ export async function listBlockedConversations(
   // The same rows before the cap, for a caller that caps per machine.
   uncapped: Doc<"conversations">[];
   skipped: Doc<"conversations">[];
-  // Left out of all the others: their machine is kept for its records.
-  kept: Doc<"conversations">[];
-  keptOn: string[];
   // Left out of all the others: held to their brief (lib/recordsHold.ts keepsToBrief). Their stop still tells about the account.
   oneBrief: Doc<"conversations">[];
   // Left out of all the others: a trigger's runs, each on the account its trigger pins.
@@ -115,11 +112,9 @@ export async function listBlockedConversations(
   const heldRuns = await heldByTrigger(ctx, flagged);
   const current = heldRuns.size ? flagged.filter((c) => !heldRuns.has(String(c._id))) : flagged;
   // The incident notice (includeSafety) starts nothing, so it still tells the person about these.
-  const records = includeSafety ? new Map() : await recordsMachines(ctx, userId);
-  const kept = current.filter((c) => keptStopped(records, c, ask));
-  const oneBrief = includeSafety ? [] : current.filter((c) => !kept.includes(c) && keepsToBrief(c, ask));
-  // The machine's rule and the brief come first: a pinned run there counts under them, never as left on its pin.
-  const parked = kept.length || oneBrief.length ? current.filter((c) => !kept.includes(c) && !oneBrief.includes(c)) : current;
+  const oneBrief = includeSafety ? [] : current.filter((c) => keepsToBrief(c, ask));
+  // The brief comes first: a pinned run held to it counts there, never as left on its pin.
+  const parked = oneBrief.length ? current.filter((c) => !oneBrief.includes(c)) : current;
   const onPins = withPinned ? [] : parked.filter((c) => c.cc_pin_fixed === true);
   const all = onPins.length ? parked.filter((c) => c.cc_pin_fixed !== true) : parked;
   const topLevel = all.filter((c: Doc<"conversations">) => !runsInParentProcess(c));
@@ -133,8 +128,6 @@ export async function listBlockedConversations(
     blocked: selected,
     uncapped: acted,
     skipped: skippedBlockedWorkers(all, includeSubagents),
-    kept,
-    keptOn: keptLabels(records, kept),
     oneBrief,
     onPins,
     topLevelCount: topLevel.length,

@@ -1,8 +1,8 @@
-import { MAX_INFLIGHT } from './protocol.js';
+import { MAX_INGEST_CURSORS } from './protocol.js';
 import { ingestTokenPages } from './ingestTransport.js';
 import { readIngestJob } from './ingestJobs.js';
 import { IngestDeadline } from './ingestDeadline.js';
-import type { IngestPayload, IngestPage, IngestToken } from './ingestTypes.js';
+import { INGEST_READ_PAGE_TOKENS, type IngestPayload, type IngestPage, type IngestToken } from './ingestTypes.js';
 type Cursor = { generation: string; sequence: number; iterator: AsyncGenerator<IngestToken[]>; busy: boolean; closing: boolean; deadline: IngestDeadline; timer?: ReturnType<typeof setTimeout> };
 export class IngestCursors {
   private cursors = new Map<string, Cursor>();
@@ -18,10 +18,10 @@ export class IngestCursors {
   async request(payload: IngestPayload, id: string): Promise<IngestPage> {
     const key = payload.action === 'open' ? id : payload.cursor;
     if (payload.action === 'open') {
-      if (this.cursors.size >= MAX_INFLIGHT || this.cursors.has(key)) throw new Error('ingest cursors busy');
+      if (this.cursors.size >= MAX_INGEST_CURSORS || this.cursors.has(key)) throw new Error('ingest cursors busy');
       const job = payload.job;
       const deadline = new IngestDeadline();
-      async function* pages() { yield* ingestTokenPages(await readIngestJob(job,() => deadline.check())); }
+      async function* pages() { yield* ingestTokenPages(await readIngestJob(job,() => deadline.check()),INGEST_READ_PAGE_TOKENS); }
       const cursor: Cursor = {generation:payload.job.generation,sequence:0,iterator:pages(),busy:false,closing:false,deadline};
       deadline.signal.addEventListener('abort',() => {
         if (!cursor.busy) void this.close(key,cursor).catch(error => process.stderr.write(`ingest cursor cleanup: ${String(error).slice(0,256)}\n`));

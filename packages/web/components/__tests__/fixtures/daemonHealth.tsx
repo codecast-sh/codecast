@@ -47,7 +47,7 @@ export function daemonHealthClient() {
 
 export function healthProbe(_input: RequestInfo | URL, init?: RequestInit) {
   const local = new Headers(init?.headers).get("Authorization") === "Bearer laptop";
-  return Promise.resolve(Response.json(local ? { tmux: true, sessions: [] } : {}, { status: local ? 200 : 401 }));
+  return Promise.resolve(Response.json(local ? { service: "codecast" } : {}, { status: local ? 200 : 401 }));
 }
 
 export function DaemonHealthHarness({ client }: { client: ConvexReactClient }) {

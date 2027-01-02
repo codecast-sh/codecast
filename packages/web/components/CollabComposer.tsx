@@ -5,6 +5,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useStoredQuery } from "../hooks/useStoredQuery";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { useMutation, useConvexAuth } from "convex/react";
+import { ConvexError } from "convex/values";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { Send, GitFork, Loader2, Check, ShieldQuestion, Lock, Lightbulb, X, Clock } from "lucide-react";
@@ -32,7 +33,8 @@ import { TypingIndicator } from "./chat/TypingIndicator";
 import { rosterIdentity } from "../hooks/useTeamRoster";
 import type { ChatMember } from "../lib/chatViews";
 import { AvatarImg } from "../lib/avatarCache";
-import { TagRequestCard, TaggedWaiting } from "./SessionTagReview";
+import { AccessRequestCard, TagRequestCard, TaggedWaiting } from "./SessionTagReview";
+import { accessGrantWords, seenRequest } from "./consequential/accessRequestLedger";
 import { bringIntoSession } from "../lib/sessionTagSend";
 import type { ConversationData } from "./conversation/types";
 import type { ReactNode } from "react";
@@ -588,7 +590,9 @@ export const CollabRequestBanner = memo(function CollabRequestBanner({
 
   async function act(fn: () => Promise<unknown>, id: string) {
     setBusyId(id);
-    try { await fn(); } finally { setBusyId(null); }
+    try { await fn(); }
+    catch (e) { toast.error(e instanceof ConvexError ? String(e.data) : "That didn't go through. Try again"); }
+    finally { setBusyId(null); }
   }
 
   return (
@@ -601,28 +605,15 @@ export const CollabRequestBanner = memo(function CollabRequestBanner({
             onDismiss={() => act(() => decide({ grant_id: r.grant_id, allow: false }), r.grant_id)} />
         ))}
         {pending.filter((r) => !r.tagged_by).map((r) => (
-          <div key={r.grant_id} className="flex items-center gap-2.5 px-3 py-2 rounded-xl border border-sol-cyan/30 bg-sol-cyan/10 shadow-lg">
-            <Avatar name={r.grantee_name} image={r.grantee_image} />
-            <span className="text-xs text-sol-text flex-1 min-w-0 truncate">
-              <b className="text-sol-cyan">{r.grantee_name || "A teammate"}</b> wants to send messages and run commands here
-            </span>
-            <button
-              onClick={() => act(() => decide({ grant_id: r.grant_id, allow: true }), r.grant_id)}
-              disabled={busyId === r.grant_id}
-              className="shrink-0 h-7 px-3 rounded-full text-xs font-medium border border-sol-green/50 bg-sol-green/20 text-sol-green hover:bg-sol-green/30 disabled:opacity-50 transition-colors"
-            >Allow</button>
-            <button
-              onClick={() => act(() => decide({ grant_id: r.grant_id, allow: false }), r.grant_id)}
-              disabled={busyId === r.grant_id}
-              className="shrink-0 h-7 px-3 rounded-full text-xs font-medium border border-sol-border text-sol-text-muted hover:bg-sol-bg-alt disabled:opacity-50 transition-colors"
-            >Deny</button>
-          </div>
+          <AccessRequestCard key={r.grant_id} conversationId={conversationId} request={r} avatar={<Avatar name={r.grantee_name} image={r.grantee_image} />} busy={busyId === r.grant_id}
+            onAllow={(seen) => act(() => decide({ grant_id: r.grant_id, allow: true, seen: seenRequest(seen) }), r.grant_id)}
+            onDeny={(seen) => act(() => decide({ grant_id: r.grant_id, allow: false, seen: seenRequest(seen) }), r.grant_id)} />
         ))}
         {granted.map((r) => (
           <div key={r.grant_id} className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl border border-sol-border/40 bg-sol-bg-alt/50">
             <Avatar name={r.grantee_name} image={r.grantee_image} />
             <span className="text-meta text-sol-text-muted flex-1 min-w-0 truncate">
-              <b className="text-sol-text">{r.grantee_name || "A teammate"}</b> can send into this session
+              <b className="text-sol-text">{r.grantee_name || "A teammate"}</b> {accessGrantWords(r)}
             </span>
             <button
               onClick={() => act(() => revoke({ grant_id: r.grant_id }), r.grant_id)}

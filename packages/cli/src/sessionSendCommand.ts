@@ -28,7 +28,7 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
       "and is delivered when it can: when it goes idle, or when its machine comes\n" +
       "back. Your session is told when there is something for you to do: the\n" +
       "target no longer exists, its terminal cannot take the message, or its\n" +
-      "arrival was never confirmed. A send still waiting after 60 minutes is\n" +
+      "arrival was never confirmed. A send still waiting after 10 minutes is\n" +
       "reported once, and is kept. cast send <session_id> --status shows\n" +
       "where each send stands, and --cancel stops the ones no machine has taken\n" +
       "yet (--cancel <ref> for just one, with the ref --status shows).\n\n" +
@@ -150,11 +150,14 @@ export function printSendResult(result: any, print: (text: string) => void, opts
   const arrives = arrivalOf(result);
   if (arrives === "when_online") {
     const statusId = result.to_short_id || opts.target;
-    print(`${c.yellow}…${c.reset} kept for ${to}${fromNote}${teamNote}, arrives ${sendArrivalPhrase(arrives)}. A send still waiting after 60 minutes is reported once${statusId ? `: cast send ${statusId} --status shows where it stands` : ""}.`);
+    print(`${c.yellow}…${c.reset} kept for ${to}${fromNote}${teamNote}, arrives ${sendArrivalPhrase(arrives)}. A send still waiting after 10 minutes is reported once${statusId ? `: cast send ${statusId} --status shows where it stands` : ""}.`);
   } else if (arrives === "held" || arrives === "with_owner" || arrives === "never") {
     print(`${c.yellow}…${c.reset} kept for ${to}${fromNote}${teamNote}, arrives ${sendArrivalPhrase(arrives)}.`);
   } else {
     print(`${c.green}✓${c.reset} sent to ${to}${fromNote}${teamNote}${arrives ? `, arrives ${sendArrivalPhrase(arrives)}` : ""}`);
+  }
+  if (result.sent_to_short_id) {
+    print(`${c.dim}${result.sent_to_short_id} is an earlier session of this role, so the message went to its current one: write to ${result.to_short_id} from now on${c.reset}`);
   }
   if (opts.fromSession && unattributed) {
     print(`${c.yellow}!${c.reset} ${c.dim}the server took this message without resolving its sender; check --from before sending again${c.reset}`);
@@ -162,6 +165,15 @@ export function printSendResult(result: any, print: (text: string) => void, opts
   if (result.auto_owned) {
     print(`${c.dim}you now own this session — it'll sit in your inbox until dismissed (cast disown ${result.to_short_id || opts.target} to release)${c.reset}`);
   }
+}
+
+/** What a chat line's sender is told of each session it named, or answered, that is an earlier one of a role: the line
+ *  counted for the role's current session instead. */
+export function chatRedirectNotes(result: any): string[] {
+  const moved = new Map<string, string>((result.mention_wakes?.redirected ?? []).map((r: any) => [r.named, r.to]));
+  const relay = result.session_relay;
+  if (relay?.sent_to_short_id && !moved.has(relay.sent_to_short_id)) moved.set(relay.sent_to_short_id, relay.session_short_id);
+  return [...moved].map(([named, to]) => `${named} is an earlier session of its role, so the line was taken for its current one: name @${to} from now on`);
 }
 
 // The server's `arrives`; an older server sends only `target_live`.

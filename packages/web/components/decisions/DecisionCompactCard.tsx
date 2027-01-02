@@ -8,7 +8,7 @@ import { useInboxStore, useTrackedStore, getProjectName, type SessionDecisionIte
 import { DecisionAnswerControls, DecisionRecordedAnswer } from "./DecisionAnswerControls";
 import { DecisionDiscussion } from "./DecisionDiscussion";
 import { decisionQueueHref } from "../../lib/decisions/decisionSet";
-import { askingSessionName, decisionHref, gateRunLabel, ladderRecommendation, runHref } from "../../lib/decisionLinks";
+import { askingSessionName, chosenOptions, decisionHref, gateRunLabel, ladderRecommendation, runHref } from "../../lib/decisionLinks";
 import { optionPageSlugs } from "../../lib/decisionQueue";
 import { useSyncWorkflowRun } from "../../hooks/useSyncWorkflows";
 import { useJumpToDecisionAsk } from "../../hooks/useJumpToDecisionAsk";
@@ -22,6 +22,8 @@ import { AskingSessionView, HandoffNote, type AskingSessionRow } from "./Decisio
 import { DecisionSourceLines } from "./DecisionSource";
 import { askingSessionDeps } from "./askingSessionDeps";
 import { OptionPages } from "./OptionPages";
+import { DesignHead } from "./DesignStage";
+import { isDesignCard } from "@codecast/shared/contracts/designCard";
 import { DecisionHtml, DecisionHtmlLayout, DecisionHtmlAnswers } from "./DecisionHtml";
 import { RunFallbackLine } from "./RunFallbackLine";
 import { ChangeCardHeadline, ChangeCardView, SepRow, cardAnswerIndexes } from "./ChangeCardView";
@@ -189,7 +191,9 @@ export function DecisionCompactCardView({
   // people it asks (takesAnswerFrom); anyone else sees a card with its readers as not open yet.
   const pending = takesAnswerFrom(decision, meId);
   const rec = ladderRecommendation(decision);
-  const pageCount = optionPageSlugs(decision.options).length;
+  // A design card is its pictures: the question, the pictures and their answers, then everything else about it.
+  const design = !decision.card && !decision.priority_card && isDesignCard(decision);
+  const pageCount = design ? 0 : optionPageSlugs(decision.options).length;
   // The answer controls carry the card's recommendation, so the proof line
   // does not say it again beside them.
   const answersHere = pending && kind === "single" && !folded;
@@ -215,6 +219,12 @@ export function DecisionCompactCardView({
     ...(decision.workflow_run_id ? [{ key: "run", className: "cc-nowrap", node: <Link href={runHref(decision.workflow_run_id)} className="hover:underline" title="The run that made this card: the path it took" data-card-run>the run</Link> }] : []),
   ] : [];
 
+  // A design card takes a multi here too: its ticks are on the pictures.
+  const answers = (
+    <DecisionHtmlAnswers><DecisionAnswerControls decision={decision} onAnswer={onAnswer} onDismiss={onDismiss} keys={keys} size="compact" recommendation={rec} /></DecisionHtmlAnswers>
+  );
+  const answersOnPictures = design && pending && !folded && (kind === "single" || kind === "multi");
+
   const openLink = (
     <Link href={pageHref} className="group/open flex items-center gap-1 font-mono text-meta text-sol-text-dim hover:text-sol-text focus-visible:text-sol-text" title={decision.card ? `Open ${decision.short_id ?? "the decision"}` : undefined} aria-label={decision.card ? "Open the decision" : undefined}>
       {/* A card's change is its link and its task chip names it, so its own
@@ -233,6 +243,7 @@ export function DecisionCompactCardView({
       // transcript card does (changeCard.css), and only it shows keycaps.
       data-keys-live={keys && decision.card ? "" : undefined}
       data-embedded={embedded ? "" : undefined}
+      data-design-card={design ? "" : undefined}
       className={`decision-card ${embedded ? "" : "rounded-lg border bg-sol-card/40 "}transition-colors ${embedded ? "" : selected ? "border-sol-violet/60 bg-sol-violet/5" : keys && !line && !decision.card ? "border-sol-yellow/40" : "border-sol-border/70 hover:border-sol-border"}`}
     >
       <div className={embedded ? "pt-1 pb-2" : "px-4 pt-3 pb-2"}>
@@ -240,7 +251,15 @@ export function DecisionCompactCardView({
             never opens on a dot or an orphaned mark. The asking session's
             own dot says whether it is live; only a blocking ask adds one. */}
         {/* Embedded, the host already says who asked and where the run waits, so only the way to the page stays (beside the question). */}
-        {!decision.card && !embedded && <div className="flex items-start gap-2">
+        {design && (
+          <>
+            <DesignHead words={decision.report_slug ? null : words} options={decision.options}>
+              <Link href={pageHref} className="decision-question block text-sol-text hover:text-sol-blue transition-colors">{decision.question}</Link>
+            </DesignHead>
+            {answersOnPictures ? answers : <OptionPages decision={decision} chosen={decision.status === "answered" ? new Set(chosenOptions(decision)) : undefined} />}
+          </>
+        )}
+        {!decision.card && !embedded && <div className={`flex items-start gap-2${design ? " mt-3" : ""}`}>
           <SepRow
           className="flex-1 min-w-0 text-meta text-sol-text-dim"
           items={[
@@ -304,7 +323,7 @@ export function DecisionCompactCardView({
         </div>}
         {decision.status === "pending" && decision.unpassed && <div className="mt-1.5 text-[12px] text-sol-yellow" data-decision-unpassed><b className="font-semibold">{UNPASSED_LABEL}.</b> {unpassedNote(decision.unpassed)}</div>}
         <CardUntil decision={decision} className="mt-1.5" />
-        {decision.card ? (
+        {design ? null : decision.card ? (
           // A change card (LE11) is the same card on the queue and on the
           // line: the head (change, cause, goal and this row's facts), the
           // line's one before and after, then the proof, checks and risk
@@ -349,7 +368,7 @@ export function DecisionCompactCardView({
             otherwise parse ten bodies nobody has opened. A body holding a
             canvas is the exception, since the visual is what the reader came
             for. A change card's own line says what the context would. */}
-        {words && !decision.card && !decision.report_slug && <DecisionWordsPreview words={words} />}
+        {words && !design && !decision.card && !decision.report_slug && <DecisionWordsPreview words={words} />}
         {/* An attached report is the evidence the question rests on, so it
             renders here rather than living one click away on the document
             page. Clipped like the context: a page is taller than a card. */}
@@ -371,10 +390,10 @@ export function DecisionCompactCardView({
           <div className="mt-2 text-[12px] text-sol-cyan">a lead recommends: {decision.options[rec]?.label}</div>
         )}
       </div>
-      {pending && !chipsInRow && !folded && (
+      {pending && !chipsInRow && !folded && !answersOnPictures && (
         <div className={embedded ? "pb-3" : "px-4 pb-3"}>
           {kind === "single" ? (
-            <DecisionHtmlAnswers><DecisionAnswerControls decision={decision} onAnswer={onAnswer} onDismiss={onDismiss} keys={keys} size="compact" recommendation={rec} /></DecisionHtmlAnswers>
+            answers
           ) : (
             <Link href={pageHref} className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-sol-yellow/40 text-[12px] text-sol-text hover:bg-sol-yellow hover:text-sol-bg transition-colors${m ? ` ${modernButton({ variant: "outline", size: "sm" })}` : ""}${decision.priority_card ? ` ${TOUCH_HEIGHT}` : ""}`} data-decision-open-card={decision.priority_card ? "" : undefined}>
               {decision.priority_card ? "Review the changes" : kind === "multi" ? "Pick several" : kind === "rank" ? "Rank the options" : "Fill in the form"}<ArrowUpRight className="w-3 h-3" />

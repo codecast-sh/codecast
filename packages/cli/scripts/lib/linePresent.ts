@@ -204,6 +204,8 @@ export interface CapturedOption {
   description?: string;
   body_md?: string;
   page?: { path: string; content: string | null };
+  /** What `--design` shows it as: picture and prototype files or addresses, each with its label. */
+  designs?: string[];
 }
 
 export interface CapturedReport {
@@ -325,6 +327,13 @@ export function captureDecision(writes: WriteRecord[]): CapturedDecision | null 
     }
     perOption("optionBody", (o, _file, content) => { if (content !== null) o.body_md = content; });
     perOption("optionPage", (o, file, content) => { o.page = { path: file, content }; });
+    for (const raw of (opts.design ?? []) as string[]) {
+      const eq = raw.indexOf("=");
+      if (raw.slice(0, eq).trim().toLowerCase() === "today") continue;
+      const target = current.options[Number(raw.slice(0, eq)) - 1];
+      if (target) (target.designs ??= []).push(raw.slice(eq + 1).trim());
+      else current.missing.push(`--design ${raw}: no such option`);
+    }
     current.from.push(record.n);
     current.missing.push(...missing);
   }

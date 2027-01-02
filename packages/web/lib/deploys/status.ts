@@ -1,5 +1,5 @@
 // Why each change is where it is (deploys.md DP21): one kind, what it waits for, who acts next, what happens then and
-// since when, for a Ship run's card and an open pull request's. And what proves the version each service runs.
+// since when, for the changes page (lib/changes/stand), a Ship run's card and an open pull request's. And what proves the version each service runs.
 // A kind is read from recorded facts alone (a stop someone made, a blocker someone set, a place in line, what a session
 // at rest waits for); the words people and agents wrote are shown as they are, never read for meaning. Where the facts
 // are missing or could not be read the kind is "unknown": nothing here says a change moves without a sign that it does.
@@ -447,20 +447,6 @@ export function openPrStatus(pr: OpenPr, runVerdict: string | null): ChangeStatu
   if (pr.checks_state === "pending") return out("moving", "Needs a review and a merge after CI", null);
   if (state.word === "Ready to merge") return out("person", "Someone merges it");
   return out("person", "Someone reviews it", null);
-}
-
-/** The session a change is with, and whether it works. `id` null: one the viewer may not read. `word` null: no sign of life was read. */
-export type SessionNow = { id: string | null; tone: "green" | "orange" | "muted"; word: string | null };
-
-export function sessionNow(run: Pick<ShippingRun, "waiting_on_session" | "spawner_conversation_id" | "stand_in">, life: ShipPulseRun | null, now: number): SessionNow | null {
-  const s = life?.session ?? null;
-  // A session that was read but may not be named is not the one that started the run.
-  const id = run.waiting_on_session?.conversation_id ?? (s ? s.conversation_id : run.stand_in ? null : run.spawner_conversation_id) ?? null;
-  if (!s) return id ? { id, tone: "muted", word: null } : null;
-  const wrote = mins(now - s.last_active_at);
-  if (s.stopped) return { id, tone: "orange", word: s.stopped.kind === "limit" ? "account limit" : "stopped on an error" };
-  if (now - s.last_active_at <= QUIET_SESSION_MS) return { id, tone: "green", word: `wrote ${wrote} ago` };
-  return { id, tone: "muted", word: s.running ? `quiet ${wrote}` : `not running, ${wrote}` };
 }
 
 /** How many changes stand in each kind. */

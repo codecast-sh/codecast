@@ -30,7 +30,7 @@ export function isUnservedSession(input: {
     (input.hasPending || (input.lastRoleIsUser && !input.runsInParent)) && !input.recentlyUpdated;
 }
 
-/** What a session on a machine kept for its records shows beside its stop reason, as session_error (convex lib/recordsHold.ts). */
+/** What a stopped session showed as session_error while a machine kept for its records still held its sessions back. Nothing writes it now; it is known here so a row that carries it is cleaned (convex withoutKeptNote). */
 export const RECORDS_KEPT_NOTE =
   "Its machine is kept for its records, so nothing wakes this session by itself. Once that ends, a stop of the last 8 days is picked up again. A message to it gets through at any time.";
 

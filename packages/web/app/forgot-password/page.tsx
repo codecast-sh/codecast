@@ -14,7 +14,7 @@ export default function ForgotPasswordPage() {
               Check your email
             </h1>
             <p className="text-sol-text-muted mt-2 text-sm">
-              We sent a reset link to {email}
+              If {email} has an account, we sent it a reset link
             </p>
           </div>
 

@@ -270,7 +270,7 @@ async function ownerOfIncident(ctx: any, cause: Doc<"tasks">, runs: Doc<"workflo
     for (const { payload } of reds) {
       const shas = payload.culprit_exact ? [payload.culprit_sha] : payload.candidates.slice(-MAX_BRIEFED_CANDIDATES).reverse();
       for (const sha of shas) {
-        const commit = await commitBySha(ctx, repository, sha);
+        const commit = await commitBySha(ctx, workspace, repository, sha);
         const owner = commit ? await ownerOfCommit(ctx, commit, { workspace, team_id: cause.team_id }) : null;
         if (owner) return owner;
       }

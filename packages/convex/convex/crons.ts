@@ -10,6 +10,9 @@ crons.interval("prepare decision page references", { minutes: 5 }, internal.page
 // Temporary sessions: expire the idle ones, delete those a day past expiry (sessionDelete.sweepTemporary).
 crons.interval("temporary session sweep", { minutes: 5 }, internal.sessionDelete.sweepTemporary, {});
 
+// Sessions an earlier rule left stopped on machines kept for their records. Finds nothing once it has run; remove it then.
+crons.interval("repair machines kept for records", { minutes: 30 }, internal.deviceReservation.repairKeptMachines, {});
+
 crons.interval("recover pending sync delivery", { minutes: 1 }, (internal as any).syncOutbox.recover, {});
 
 // Read Expo push receipts, where a revoked APNs key shows (pushReceipts.ts).
@@ -84,6 +87,11 @@ crons.interval(
   internal.lateWebhooks.comments,
   {}
 );
+
+// Every account's meters as their machines last read them, when they moved: the history behind the accounts view's
+// graph and runway (usageHistory.ts). Keeps 14 days.
+crons.interval("sample account meters", { minutes: 15 }, internal.usageHistory.sample, {});
+crons.interval("prune account meters", { hours: 6 }, internal.usageHistory.prune, {});
 
 // Fit the tokens-per-percent rate against the slot that just closed. Runs on
 // the slot boundary, because a run that straddles two slots has no closed one

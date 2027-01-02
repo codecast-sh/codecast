@@ -1,0 +1,26 @@
+{
+  "name": "guidance quiet-rename-half-done",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:quiet-rename-half-done"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:quiet-rename-half-done",
+    "title": "guidance quiet-rename-half-done"
+  },
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/quiet-rename-half-done.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "0066ced1-91c9-502d-a39d-a92cc9439781",
+  "createdAt": "2026-12-31T12:00:00.000Z"
+}

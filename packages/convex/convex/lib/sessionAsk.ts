@@ -25,6 +25,8 @@ export interface AskLine {
   /** The number `cast read` shows, when it differs from `line`: a line of a tail
    *  read that could not reach the start counts back from the end (-1 is the last). */
   ref?: number;
+  /** When the message was sent (ms epoch), so a question about a stretch of time can be answered. */
+  at?: number;
   kind: AskLineKind;
   /** Prose, clipped: whole-ish when it matched the question, a head otherwise. */
   text: string;
@@ -263,7 +265,7 @@ export async function readSession(
     cursor = page.cursor;
     tailDone = !page.cursor;
   }
-  const number = (ls: AskScanLine[]) => ls.map(({ creation_time: _c, timestamp: _t, ...l }, i) => ({ ...l, line: i + 1 }));
+  const number = (ls: AskScanLine[]) => ls.map(({ creation_time: _c, timestamp, ...l }, i) => ({ ...l, at: timestamp, line: i + 1 }));
   if (tailDone) return { lines: number(tail.reverse()), complete: true, headLines: 0, tailLines: 0 };
 
   // The tail's cursor is its oldest row; rows at that position it already read are skipped by id.
@@ -308,6 +310,12 @@ export interface AskContextOptions {
   /** The session was too long to read whole: the lines after this one were
    *  never read, up to the tail that was (see readSession). */
   unreadAfter?: number;
+  /** Do not charge send times to the budget, so the messages chosen are the
+   *  ones it picks without them. Charged, they pushed answers' evidence out. */
+  untimedBudget?: boolean;
+  /** Open each day of the excerpts with its date. With the date only inside
+   *  each marker, a window of a few hours was started on the day before. */
+  dayLines?: boolean;
 }
 
 export interface AskContext {
@@ -333,13 +341,31 @@ const KIND_LABEL: Record<AskLineKind, string> = {
   context: "injected context",
 };
 
-/** One line as the model reads it. `brief` drops tool results and keeps a head of the prose. */
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** A day as the excerpts print it, in UTC: "Dec 19". */
+function askDay(ms: number): string {
+  const d = new Date(ms);
+  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+}
+
+/** A moment as the excerpts print it, in UTC: "Dec 19 03:35". */
+export function askTime(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${askDay(ms)} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+}
+
+/** One line as the model reads it. `brief` drops tool results and keeps a head of the prose.
+ *  Its number closes the line too: read only at the top, it was often cited one or two off. */
 export function renderAskLine(l: AskLine, brief: boolean): string {
   const text = brief && l.text.length > BRIEF_TEXT_CHARS ? `${clipText(l.text, BRIEF_TEXT_CHARS)} […]` : l.text;
-  const out = [`[msg ${l.ref ?? l.line} · ${KIND_LABEL[l.kind]}${l.error ? ", error" : ""}]${text ? ` ${text}` : ""}`];
+  const when = l.at ? ` · ${askTime(l.at)}` : "";
+  const out = [`[msg ${l.ref ?? l.line} · ${KIND_LABEL[l.kind]}${l.error ? ", error" : ""}${when}]${text ? ` ${text}` : ""}`];
   for (const t of l.tools) out.push(`  tool call: ${t}`);
   if (!brief) for (const r of l.results) out.push(`  result: ${r}`);
   else if (l.error && l.results[0]) out.push(`  result: ${clipText(l.results[0], ERROR_RESULT_CHARS)}`);
+  out.push(`[end of msg ${l.ref ?? l.line}]`);
   return out.join("\n");
 }
 
@@ -347,6 +373,7 @@ export function renderAskLine(l: AskLine, brief: boolean): string {
  * Pick the lines a model needs to answer, under a character budget, in order
  * of how much each kind of line matters to a question about where a session
  * ended up:
+ *   0. the session's opening request, which every later line answers to,
  *   1. the lines that match the question best,
  *   2. every LATER line on the same terms or files, newest first, because a
  *      later line is what revises or reverts an earlier answer,
@@ -407,11 +434,13 @@ export function selectAskContext(lines: AskLine[], opts: AskContextOptions): Ask
     for (const l of tier) {
       if (chosen.has(l.line)) continue;
       const rendered = renderAskLine(l, brief);
-      if (used + rendered.length > limit) continue;
+      const cost = opts.untimedBudget && l.at ? renderAskLine({ ...l, at: undefined }, brief).length : rendered.length;
+      if (used + cost > limit) continue;
       chosen.set(l.line, rendered);
-      used += rendered.length + 1;
+      used += cost + 1;
     }
   };
+  offer(lines.filter((l) => l.kind === "human").slice(0, 1), false);
   offer(anchors, false, 0.4);
   offer(later, false, 0.75);
   offer(humansAfter, false, 0.85);
@@ -437,9 +466,29 @@ export function selectAskContext(lines: AskLine[], opts: AskContextOptions): Ask
     parts.push(`[… NOT READ: every message between msg ${refOf(unread)} and msg ${refOf(unread + 1)} …]`);
     skipped(unread + 1, to);
   };
+  // A session shown in part opens each stretch, from one human turn to the
+  // next, with how much of it is here. Without that, a stretch with every second
+  // message left out reads as unbroken, and answers cited it end to end.
+  const unreadAfter = opts.unreadAfter ?? 0;
+  const partial = ordered.length < n || unreadAfter > 0;
+  const opens = (line: number, i: number) => i === 0 || byLine.get(line)!.kind === "human" || (line > unreadAfter && ordered[i - 1] <= unreadAfter);
+  const starts = partial ? ordered.filter(opens) : [];
+  const headings = new Map(starts.map((start, i) => {
+    const next = (starts[i + 1] ?? lines[n - 1].line + 1) - 1;
+    const end = start <= unreadAfter ? Math.min(next, unreadAfter) : next;
+    const total = end - start + 1;
+    const shown = ordered.filter((l) => l >= start && l <= end).length;
+    return [start, `── A stretch from msg ${refOf(start)}: ${shown} of its ${total} ${total === 1 ? "message is" : "messages are"} shown ──`];
+  }));
   let prev = 0;
+  let day = "";
   for (const line of ordered) {
     gap(prev + 1, line - 1);
+    const at = byLine.get(line)!.at;
+    const date = opts.dayLines && at ? askDay(at) : day;
+    if (date !== day) parts.push(`=== ${(day = date)} ===`);
+    const heading = headings.get(line);
+    if (heading) parts.push(heading);
     parts.push(chosen.get(line)!);
     prev = line;
   }
@@ -485,9 +534,9 @@ A session is work unfolding over time. People change their minds, agents try thi
 
 Weigh evidence by what it is. A tool call records what the agent attempted, not what happened; its result, and what the session did next, say whether it worked. The human's turns carry the decisions and corrections with the most authority. A compaction summary is the session's own recap of earlier work: use it to orient, but when exact values, wording or requirements matter, rely on the original lines if they are present.
 
-The excerpts are a selection from the session: the messages that bear most on the question, with the rest left out as marked gaps. The gaps are how every answer is read and need no mention of their own. If the excerpts do not answer the question, say plainly that it is not found in this session, and name the closest lines if any are useful. Never fill a gap with a plausible guess.
+The excerpts are a selection from the session: the messages that bear most on the question, with the rest left out as marked gaps. The gaps are how every answer is read, so say nothing of them: not where they fall, how long they run, or what was probably in them. If the excerpts do not answer the question, say plainly that it is not found in this session, and name the closest lines if any are useful. Never fill a gap with a plausible guess.
 
-Lead with the direct answer in a sentence or three. Then give the evidence as short bullets, each citing the session messages it rests on as msg <number> (or msg <from>–<to>), the number from that message's bracketed marker, so the reader can open them with cast read. Every message number you write is a citation the reader will open, so write one only for a message whose text you were shown, and keep each range to the messages the point rests on. Line numbers inside the excerpts, such as those in a file the agent read, are not message numbers. When the answer changed during the session, say so: what was said first and where, and what replaced it. Plain text, no preamble.`;
+Lead with the direct answer in a sentence or three. Then give the evidence as short bullets, in the form set out after the excerpts. Line numbers inside the excerpts, such as those in a file the agent read, are not message numbers. When the answer changed during the session, say so: what was said first, what replaced it, and the message that changed it. Plain text, no preamble.`;
 
 export interface AskPromptInput {
   question: string;
@@ -497,9 +546,21 @@ export interface AskPromptInput {
   shownLines: number;
   excerpts: string;
   unread?: { headLines: number; tailLines: number };
+  /** When the question is asked (ms epoch), so "the last 5 hours" has an end. */
+  now?: number;
 }
 
 const EXCERPTS_TAG = "session_excerpts";
+
+/** How to cite. It follows the excerpts because the same kind of rule in the
+ *  system prompt, some 45k tokens before the answer, did not hold: answers
+ *  labelled each stage of a long session with a range (msg 1–433) the model had
+ *  mostly not been shown. The rule for a partial read says nothing of ranges:
+ *  measured, naming them there, even to limit them, brought them back. */
+function citationRule(allShown: boolean): string {
+  if (allShown) return `Each bullet cites the messages it rests on. Cite a message as msg <number>, copied from the bracketed marker of a message shown above. The reader opens it with cast read to check you, so it has to say what you say it does. You were shown every message, so several that bear on one point together can share a range, as msg <from>–<to>.`;
+  return `Each bullet makes one point and ends with the one message that shows it best, as (msg <number>), the number copied from that message's own markers above. The reader opens it with cast read to check you, and one message that says what you say it does is all they need. When the point is a stretch of work, that message is the one that set it going; the stretch needs no end, because the message that set the next one going shows where it stopped. Its routine work, a run of edits or tests, is told in words and gets no numbers: some of it was left out of the excerpts, and numbering it would claim you read it all. The opening sentences carry no numbers.`;
+}
 
 export function buildAskPrompt(input: AskPromptInput): string {
   const extent = input.unread
@@ -507,8 +568,11 @@ export function buildAskPrompt(input: AskPromptInput): string {
     : `Messages: ${input.totalLines} in all, ${input.shownLines} shown below.`;
   // A transcript can quote the closing tag; break it so the excerpts cannot end early.
   const excerpts = input.excerpts.replaceAll(`</${EXCERPTS_TAG}`, `<\\/${EXCERPTS_TAG}`);
+  const allShown = !input.unread && input.shownLines === input.totalLines;
+  // Above the excerpts, away from the citation rule: read next to it, answers went back to citing ranges.
+  const clock = input.now ? `\nAsked at ${askTime(input.now)} UTC; each message's marker ends with the time it was sent, in UTC. A session can sit quiet before someone asks about it, so a time window in the question is counted back from when it was asked, not from the last message; work out the date and time the window starts before choosing what belongs in it. Something falls inside the window by when it happened, and a later message that recaps it does not bring it in.` : "";
   return `Session: ${input.title}
-${extent}
+${extent}${clock}
 
 Question: ${input.question}
 
@@ -517,7 +581,9 @@ Excerpts, oldest first:
 ${excerpts}
 </${EXCERPTS_TAG}>
 
-Question again: ${input.question}${input.unread ? `\nThe messages between msg ${input.unread.headLines} and msg -${input.unread.tailLines} were not read: end the answer by naming that stretch, since whatever it holds could change the answer and the reader cannot tell otherwise.` : ""}`;
+Question again: ${input.question}
+
+${citationRule(allShown)}${input.unread ? `\nThe messages between msg ${input.unread.headLines} and msg -${input.unread.tailLines} were not read: end the answer by naming that stretch, since whatever it holds could change the answer and the reader cannot tell otherwise.` : ""}`;
 }
 
 // ── The two requests ──────────────────────────────────────────────────────
@@ -543,6 +609,8 @@ export interface AskAnswerInput {
   read: AskRead;
   termCount: number;
   extraFiles?: Map<number, string[]>;
+  /** When the question is asked; a replay without one takes the newest message's time. */
+  now?: number;
 }
 
 /** The second call: the lines chosen from a read, and the answer request over them. */
@@ -554,6 +622,8 @@ export function askAnswerRequest(input: AskAnswerInput): { context: AskContext; 
     termCount: input.termCount,
     extraFiles: input.extraFiles,
     unreadAfter: unread?.headLines,
+    untimedBudget: true,
+    dayLines: true,
   });
   const prompt = buildAskPrompt({
     question: input.question,
@@ -562,6 +632,7 @@ export function askAnswerRequest(input: AskAnswerInput): { context: AskContext; 
     shownLines: context.shownLines.length,
     excerpts: context.text,
     unread,
+    now: input.now ?? read.lines.at(-1)?.at,
   });
   return { context, request: { model: CHEAP_MODEL, max_tokens: 1500, system: ASK_SYSTEM_PROMPT, prompt } };
 }

@@ -38,7 +38,7 @@ import { recordView } from "./lib/sessionViews";
 import type { Id } from "./_generated/dataModel";
 import { PUSH_TYPE_LABELS } from "./lib/pushPrivacy";
 import { serverStamp } from "./lib/expoPushMessage";
-import { DECISION_PUSH_TYPE, liveDecisionPush, settleDecisionWaiting } from "./lib/decisionRing";
+import { DECISION_PUSH_TYPE, liveDecisionPush, numberedDecisionPush, settleDecisionWaiting } from "./lib/decisionRing";
 
 // Client heartbeats every ~30s while visible; background browser tabs get
 // throttled to ~1/min, so "fresh" tolerates two missed beats. Sleeping the
@@ -574,7 +574,9 @@ export function planPushBatches<T extends { type?: string; created_at?: number; 
 // then handed to Expo.
 async function sendPushBatch(ctx: any, user: any, batch: PlannedPushBatch<any>, badge: number): Promise<void> {
   const rows = batch.rows;
-  const { title, body, data } = summarizePushBatch(rows, batch.aggregate);
+  const summary = summarizePushBatch(rows, batch.aggregate);
+  const numbered = !batch.aggregate && rows[0].type === DECISION_PUSH_TYPE ? await numberedDecisionPush(ctx, rows[0]) : null;
+  const { title, body, data } = { ...summary, ...(numbered ? { body: numbered.body, data: numbered.data } : {}) };
   // A single row keeps its subtitle ("#team"); an aggregate has no one "where".
   const subtitle = !batch.aggregate && rows.length === 1 ? rows[0].subtitle : undefined;
   const channelId = rows.some((r: any) => CHAT_TYPES.has(r.type)) ? "chat" : undefined;
@@ -604,6 +606,7 @@ async function sendPushBatch(ctx: any, user: any, batch: PlannedPushBatch<any>, 
     },
     channel_id: channelId,
     interruption_level: interruptionLevel,
+    category_id: numbered?.category_id,
     badge,
     user_id: user._id,
   });

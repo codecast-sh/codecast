@@ -818,6 +818,9 @@ const noTokenRefusal = (actor: any) => {
 const headGuard = { expected_head_sha: v.optional(v.string()) };
 const mergeMethod = v.optional(v.union(v.literal("merge"), v.literal("squash"), v.literal("rebase")));
 
+/** A press of Merge in the app by the person: neither the CLI's nor one made in a tab an agent drives. */
+const pressedByPerson = (args: { api_token?: string; agent_tab?: boolean }): boolean => !args.api_token && !args.agent_tab;
+
 /**
  * Merge on GitHub. A merge that branch protection holds goes through only when
  * the caller asked to bypass (`bypass`, what `--admin` sends) and GitHub says
@@ -833,6 +836,7 @@ export const merge = action({
     method: mergeMethod,
     delete_branch: v.optional(v.boolean()),
     bypass: v.optional(v.boolean()),
+    agent_tab: v.optional(v.boolean()), // the recorded route (lib/answerRoute.ts)
     // Merge as codecast's GitHub app, only once codecast's own approval rule holds (changeApprovals.mergeAsApp).
     as_app: v.optional(v.boolean()),
     commit_title: v.optional(v.string()),
@@ -851,7 +855,7 @@ export const merge = action({
       // What was asked about is what merges: GitHub refuses once the branch has moved on.
       const head_sha = args.expected_head_sha ?? access.head_sha;
       if (!head_sha) throw new Error(`GitHub did not say which commit ${actor.pr.repository}#${actor.pr.number} stands at: try again in a moment.`);
-      const result: any = await mergeAsked(ctx, { ...at, head_sha, pressed: !args.api_token }, () => ctx.runAction(internal.githubApi.mergePullRequest, {
+      const result: any = await mergeAsked(ctx, { ...at, head_sha, pressed: pressedByPerson(args) }, () => ctx.runAction(internal.githubApi.mergePullRequest, {
         ...at,
         method: args.method ?? "squash",
         github_access_token: acting.token,
@@ -927,11 +931,11 @@ export const mergeAccess = action({
 
 /** GitHub's auto-merge: on (merge by `method` once checks and reviews pass) or off. */
 export const autoMerge = action({
-  args: { api_token: v.optional(v.string()), ...locatorArgs, ...headGuard, enabled: v.boolean(), method: mergeMethod },
+  args: { api_token: v.optional(v.string()), ...locatorArgs, ...headGuard, enabled: v.boolean(), method: mergeMethod, agent_tab: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<any> =>
     pullRequestVerb(ctx, args, { requireState: "open" }, async (actor, acting) => {
       const at = { repository: actor.pr.repository, pr_number: actor.pr.number };
-      const refused: string | null = args.enabled ? await ctx.runQuery(internal.changeMerges.mayMerge, { ...at, head_sha: args.expected_head_sha, pressed: !args.api_token }) : null;
+      const refused: string | null = args.enabled ? await ctx.runQuery(internal.changeMerges.mayMerge, { ...at, head_sha: args.expected_head_sha, pressed: pressedByPerson(args) }) : null;
       if (refused) throw new Error(`auto-merge stays off: ${refused}`);
       const result: any = await ctx.runAction(internal.githubApi.setAutoMerge, {
         ...at,

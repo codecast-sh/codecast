@@ -78,7 +78,7 @@ for (const [name, pushes] of Object.entries({
 
 test("a push onto a commit placed by its arrival goes after it", async () => {
   const w = await world();
-  await w.t.run((ctx) => ctx.db.insert("commits", { sha: head(1), message: "push 1", author_name: "Zed", author_email: "", timestamp: 1, files_changed: 1, insertions: 1, deletions: 0, repository: REPO, main_at: at("16:00:30") }));
+  await w.t.run((ctx) => ctx.db.insert("commits", { sha: head(1), message: "push 1", author_name: "Zed", author_email: "", timestamp: 1, files_changed: 1, insertions: 1, deletions: 0, repository: REPO, team_id: w.team, main_at: at("16:00:30") }));
   await w.main({ n: 2, arrives: "16:00:31", pushed: "16:00:05" });
   expect((await w.all("commits")).map((c) => c.main_at)).toEqual([at("16:00:30"), at("16:00:30") + 1]);
 });

@@ -15,9 +15,7 @@ export type FirstLookAsk = { id: string; at: number; text: string; asked: Narrat
 export function firstLook(cached: Cached, loaded: Loaded, launched: boolean): FirstLookAsk[] {
   // An answer to a card is that card's business, as in newAsksSince.
   const written = mergeNavigatorSources(cached, loaded).filter((m) => !parseDecisionAnswer(m.content));
-  // A line codecast delivered for a program reads as typed words; only its mark tells.
-  const programs = new Set([...(cached ?? []), ...(loaded ?? [])].filter((m) => (m as { queued?: string }).queued === "program").map((m) => m._id));
-  const rows = buildNavigatorRows(written).filter((r) => r.kind === "user" && !programs.has(r._id) && stripInvisible(r.display).trim());
+  const rows = buildNavigatorRows(written).filter((r) => r.kind === "user" && stripInvisible(r.display).trim());
   return rows.map((r, i) => ({
     id: r._id,
     at: r.timestamp,

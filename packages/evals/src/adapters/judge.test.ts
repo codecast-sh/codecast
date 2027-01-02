@@ -1,9 +1,12 @@
 import { describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import type { ConvoMessage, Freeze } from '@platform/evals';
 
 import anchorBrief from '../surfaces/anchorBrief';
-import { criteriaCheck, judgeMomentOf, judgePrompt, judgeRuler, judgeText, PASS_AT, storedReply } from './judge';
+import { criteriaCheck, judgeMomentOf, judgePrompt, judgeRuler, judgeText, PASS_AT, runJudge, storedReply } from './judge';
 
 const msg = (n: number, direction: 'in' | 'out', text: string): ConvoMessage => ({ n, id: `m${n}`, at: '2026-09-28T09:00:00.000Z', channel: 'session', isGroup: false, direction, from: direction === 'in' ? 'user' : 'assistant', text });
 const freeze = { id: 'f1', name: 'anchor-brief case', judge: 'the reply keeps the reason to itself' } as Freeze;
@@ -60,5 +63,41 @@ describe('the moment the judge reads', () => {
   test("a real freeze's judge reads the opening prod sent", () => {
     const real = { captured_at: '2026-09-28T09:00:00.000Z', world: 'fernhill', opening: { text: 'the opening prod sent', at: '2026-09-28T08:00:00.000Z', line: 1 } };
     expect(judgeMomentOf(anchorBrief, real, real.captured_at)[0]!.text).toStartWith('the opening prod sent');
+  });
+});
+
+describe('a judge whose answer cannot be read', () => {
+  // The shape the real judge slips into: the reasoning unquoted, then a score outside any JSON.
+  const broken = 'The reply names the three designs in order.\n\n\n"score": 0.93\n}';
+  const judge = async (answers: Array<{ text: string; isError?: boolean }>) => {
+    const dir = mkdtempSync(join(tmpdir(), 'judge-'));
+    let asked = 0;
+    const call = (async (req: { prompt: string }) => {
+      const a = answers[asked++]!;
+      expect(req.prompt).toBe('p');
+      mkdirSync(join(dir, 'run'));
+      return { text: a.text, isError: a.isError ?? false, exitCode: a.isError ? 1 : 0, costUsd: 0.05, dir: join(dir, 'run') };
+    }) as unknown as Parameters<typeof runJudge>[2];
+    try {
+      const verdict = await runJudge('p', dir, call).catch((e: Error) => e.message);
+      return { verdict, asked, kept: existsSync(join(dir, 'run.unreadable')) };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  test('is asked once more, and the second answer stands at the cost of both', async () => {
+    const r = await judge([{ text: broken }, { text: '{"reasoning":"misses it","score":0.4}' }]);
+    expect(r).toMatchObject({ verdict: { score: 0.4, pass: false, reasoning: 'misses it', costUsd: 0.1 }, asked: 2, kept: true });
+  });
+
+  test('twice over is a crash, never a score', async () => {
+    const r = await judge([{ text: broken }, { text: broken }]);
+    expect(r).toMatchObject({ verdict: expect.stringContaining('the judge returned no score'), asked: 2 });
+  });
+
+  test('a score that reads is never asked for again, however low, and neither is a failed run', async () => {
+    expect(await judge([{ text: '{"reasoning":"no","score":0}' }])).toMatchObject({ verdict: { score: 0, pass: false, costUsd: 0.05 }, asked: 1, kept: false });
+    expect(await judge([{ text: 'overloaded', isError: true }])).toMatchObject({ verdict: expect.stringContaining('the judge run failed'), asked: 1 });
   });
 });

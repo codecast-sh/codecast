@@ -1,5 +1,5 @@
 import { dom, restoreGlobals } from "../../components/__tests__/fixtures/composeDom";
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, setSystemTime, test } from "bun:test";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 
 // What a round of reading ahead does to the overviews a window holds. Run: bun test hooks/__tests__/useOverviewAhead.test.ts
@@ -37,17 +37,39 @@ test("an overview whose words were deleted leaves the store when the round no lo
   expect(asked).toEqual([[A]]);
 });
 
-test("nothing is asked for while the overview is put away, and it is once it is open again", async () => {
+test("a session without one is asked for while the panel is closed, once an hour at most", async () => {
   const B = "jx7bbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-  const session = { _id: B, team_id: "on", updated_at: Date.now(), message_count: 4, user_id: "me" };
-  const closed = (overview_open: boolean, message_count: number) =>
-    useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, overview_open } }, sessions: { [B]: { ...session, message_count } } }) as any);
+  const holds = (message_count: number) =>
+    useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, overview_open: false } }, sessions: { [B]: { _id: B, team_id: "on", updated_at: Date.now(), message_count, user_id: "me" } } }) as any);
   const asked: string[][] = [];
   const convex = { query: async () => [], mutation: async (_: unknown, args: { conversation_ids: string[] }) => { asked.push(args.conversation_ids); return null; } } as any;
-  closed(false, 4);
+  holds(4);
   await overviewRound(convex);
-  expect(asked).toEqual([]);
-  closed(true, 5);
+  holds(5);
   await overviewRound(convex);
   expect(asked).toEqual([[B]]);
+  setSystemTime(new Date(Date.now() + 61 * 60_000));
+  await overviewRound(convex);
+  setSystemTime();
+  expect(asked).toEqual([[B], [B]]);
+});
+
+test("one whose first write failed is asked for again after an hour, and what comes of it is fetched within minutes", async () => {
+  const C = "jx7ccccccccccccccccccccccccccccc";
+  useInboxStore.setState({ sessions: { [C]: { _id: C, team_id: "on", updated_at: Date.now(), message_count: 4, user_id: "me" } } } as any);
+  const start = Date.now();
+  const askedAt: number[] = [];
+  let minute = 0;
+  const convex = {
+    query: async () => (askedAt.length > 1 && minute >= askedAt[1] + 2 ? [{ conversation_id: C, covers: 4, status: "ready", narrative: { headline: "Written." } }] : []),
+    mutation: async () => { askedAt.push(minute); return null; },
+  } as any;
+  for (; minute < 90 && !held().includes(C); minute += 0.75) {
+    setSystemTime(new Date(start + minute * 60_000));
+    await overviewRound(convex);
+  }
+  setSystemTime();
+  expect(askedAt).toEqual([0, 60]);
+  expect(held()).toContain(C);
+  expect(minute).toBeLessThan(65);
 });

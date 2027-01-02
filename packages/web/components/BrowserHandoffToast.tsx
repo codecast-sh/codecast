@@ -16,7 +16,7 @@ import { useRef } from "react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { toast } from "sonner";
 import { MonitorDown, X } from "lucide-react";
-import { isConvexId } from "../lib/entityLinks";
+import { entityQueryArgs } from "../lib/entityReads";
 import { conversationIdFromPath } from "../lib/desktop";
 import { sessionCardSummary } from "../lib/sessionSummary";
 import { cleanTitle } from "../lib/conversationProcessor";
@@ -84,7 +84,7 @@ function BrowserHandoffToast({
   const convId = conversationIdFromPath(path);
   const { data: fetched, error } = useStoredQuery(
     api.conversations.webGet,
-    convId ? (isConvexId(convId) ? { id: convId } : { short_id: convId.slice(0, 7).toLowerCase() }) : "skip",
+    convId ? entityQueryArgs("session", convId) : "skip",
   );
   const storeRow = useInboxStore((s) => (convId ? s.sessions[convId] : undefined));
   const session = (fetched ?? storeRow ?? null) as Record<string, unknown> | null;

@@ -36,7 +36,7 @@ import { LivePulseDot } from "./SessionActivityLine";
 import { useTriggerKillNotice } from "../hooks/useTriggerKillNotice";
 import { useKillWithReview } from "../hooks/useKillWithReview";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
-import { groupSharedBlockers, isClosedSession, isRecordsReservation } from "@codecast/shared/contracts";
+import { groupSharedBlockers, isClosedSession } from "@codecast/shared/contracts";
 import { USER_RESTS, describeDecision, pendingProposal, type UserRest } from "@codecast/shared/contracts";
 import { sessionLiveAt } from "../lib/liveness";
 import { TooltipProvider } from "./ui/tooltip";
@@ -83,7 +83,7 @@ import { AccountPoolFeeder, BlockedSessionsBanner } from "./BlockedSessionsBanne
 import { accountProfilesOf } from "../lib/accountProfiles";
 import { SharedBlockerCard } from "./inbox/SharedBlockerCard";
 import { useMachineWaits } from "../hooks/useMachineWaits";
-import { blockedForPerson, continuable, movableWaits, waitsForPerson } from "../lib/needsPerson";
+import { blockedForPerson, waitsForPerson } from "../lib/needsPerson";
 import { useAppOffline } from "../hooks/useAppOffline";
 import { machineWaitReason, machineWaitStatusLabel } from "../lib/machineWait";
 import type { Device } from "../lib/deviceRow";
@@ -139,11 +139,10 @@ const planLensSig = (p: PlanItem) =>
 const allPlansSig = makeCollectionSig(planLensSig);
 
 // Signature of the machine fields blockedPillSummary displays (id, name,
-// online, overload reason) and of the records reservation the banner reads, so
-// the panel wakes when a machine's display state
+// online, overload reason), so the panel wakes when a machine's display state
 // changes without waking on every heartbeat last_seen bump.
 const machineRosterWaitSig = (roster: readonly Device[]) =>
-  roster.map((d) => `${d.device_id}:${deviceDisplayName(d)}:${d.online ? 1 : 0}:${machineWaitReason(d)}:${isRecordsReservation(d) ? 1 : 0}`).join("|");
+  roster.map((d) => `${d.device_id}:${deviceDisplayName(d)}:${d.online ? 1 : 0}:${machineWaitReason(d)}`).join("|");
 
 // The folded form of the bars under a card (card_bars "strip"; the default is
 // "hidden", resolveCardBars). ONE line for every bar family the card carries:
@@ -1536,14 +1535,11 @@ function SessionListPanelImpl({
     const now = Date.now();
     // Past its stamp, a session a machine still queues is counted on the
     // waiting line; every other surface reads it as in flight already.
-    const unstamped = continuable(
-      blockedInboxSessions(s.sessions as Record<string, InboxSession>, s.blockedReviveRequestedAt, now, meId),
-      (id) => rosterDeviceOf(s.machineRoster as Device[], id),
-    );
+    const unstamped = blockedInboxSessions(s.sessions as Record<string, InboxSession>, s.blockedReviveRequestedAt, now, meId);
     const inFlight = freshReviveRequestIds(reviveStamps, now);
     const blockedSessions = unstamped.filter((sess) => !inFlight.has(sess._id));
     return { blockedSessions, queuedCount: unstamped.length - blockedSessions.length };
-  }, [s.sessions, s.blockedReviveRequestedAt, s.machineRoster, reviveStamps, coarseNow, meId]);
+  }, [s.sessions, s.blockedReviveRequestedAt, reviveStamps, coarseNow, meId]);
   // The ones a press of the person's ends (lib/needsPerson.ts): what opens the
   // banner. The pill counts and shows them all. Usage readings move the
   // account rows all day, so they are read on the clock, not subscribed to.
@@ -1566,10 +1562,10 @@ function SessionListPanelImpl({
   const machineWaits = useMemo(() => {
     if (appOffline || rawMachineWaits.length === 0) return [];
     const blockedIds = new Set(blockedSessions.map((sess) => sess._id));
-    return movableWaits(rawMachineWaits, (id) => rosterDeviceOf(s.machineRoster as Device[], id))
+    return rawMachineWaits
       .map((w) => ({ ...w, rows: w.rows.filter((r) => !blockedIds.has(r.row._id) && !isOwnedChildRow(r.row, meId)) }))
       .filter((w) => w.rows.length > 0);
-  }, [appOffline, rawMachineWaits, s.machineRoster, blockedSessions, meId]);
+  }, [appOffline, rawMachineWaits, blockedSessions, meId]);
   const waitsToAct = useMemo(
     () => waitsForPerson(machineWaits, (id) => rosterDeviceOf(s.machineRoster as Device[], id)),
     [machineWaits, s.machineRoster],

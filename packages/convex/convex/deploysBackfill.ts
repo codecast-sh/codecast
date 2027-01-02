@@ -14,7 +14,7 @@ import { closeSuperseded, supersededNote, urlFields } from "./lib/deployRows";
 import { holdsCarried } from "./lib/carriedWork";
 import { carriesForMarker, lineDeployTargets, sameSha, workspaceMergeWindow } from "./deployCarries";
 import { fillDeployRange } from "./deployTargets";
-import { awaitsPlace, liveDeploysSince, mainAtOf } from "./deployTargetsState";
+import { awaitsPlace, commitTeamsOf, liveDeploysSince, mainAtOf } from "./deployTargetsState";
 
 /**
  * Record every deploy marker already in external_events as a deploy object,
@@ -122,7 +122,7 @@ export const recarry = internalMutation({
       const live = await ctx.db.query("deploys").withIndex("by_workspace_created", (q: any) => q.eq("workspace", args.workspace)).order("desc").take(300);
       for (const d of live) {
         if (d.status !== "live" || !d.sha || d.cut_at != null) continue;
-        const cut = await mainAtOf(ctx, d.repository, d.sha);
+        const cut = await mainAtOf(ctx, d.workspace, d.repository, d.sha);
         if (cut != null) cuts.set(String(d._id), cut);
       }
     }
@@ -171,10 +171,16 @@ export const takeLateCommits = internalMutation({
     const late = (await Promise.all(args.commits.map((id) => ctx.db.get(id)))).filter((c): c is Doc<"commits"> => c?.main_at != null);
     if (!late.length) return { deploys: [] };
     const from = Math.min(...late.map((c) => c.main_at!));
-    const shas = late.map((c) => c.sha);
+    // A deploy takes out only its own workspace's commits: another team's deploy of a repository by that name holds none.
+    const teams = new Map<string, Set<string>>();
+    const lateIn = async (workspace: string) => {
+      if (!teams.has(workspace)) teams.set(workspace, await commitTeamsOf(ctx, workspace));
+      return late.filter((c) => c.team_id && teams.get(workspace)!.has(String(c.team_id)));
+    };
     // Each deploy with the commits it was found to hold, or "all" when it knew nothing of its range until now.
     const took = new Map<Id<"deploys">, string[] | "all">();
     for (const d of await liveDeploysSince(ctx, args.repository, from)) {
+      const shas = (await lateIn(d.workspace)).map((c) => c.sha);
       const rangeUnknown = !d.commits?.length && !!d.previous_sha && shas.some((s) => sameSha(s, d.previous_sha));
       if (!awaitsPlace(d, shas) && !rangeUnknown) continue;
       await fillDeployRange(ctx, d._id);
@@ -185,7 +191,7 @@ export const takeLateCommits = internalMutation({
       const targets = new Set<string>();
       for (const d of live) {
         const target = `${d.workspace} ${d.target}`;
-        if (d.cut_at! < c.main_at! || targets.has(target)) continue;
+        if (d.cut_at! < c.main_at! || targets.has(target) || !(await lateIn(d.workspace)).includes(c)) continue;
         targets.add(target);
         const held = took.get(d._id) ?? [];
         if (held !== "all") took.set(d._id, [...held, c.sha]);

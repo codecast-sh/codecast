@@ -91,7 +91,7 @@ export const UNPROVEN = {
 /cli/chat/react /cli/chat/remove-agent /cli/chat/reply /cli/chat/slack/dms /cli/chat/slack/map /cli/chat/slack/unlink
 /cli/chat/slack/update /cli/chat/stop /cli/chat/thread /cli/checkouts /cli/checkouts/report /cli/ci/failures
 /cli/ci/lease/claim /cli/ci/lease/enqueue /cli/ci/lease/finish /cli/ci/lease/heartbeat /cli/ci/lease/pending
-/cli/ci/lease/register-pool /cli/ci/lease/release /cli/ci/log /cli/ci/record /cli/ci/request /cli/ci/show
+/cli/ci/lease/register-pool /cli/ci/lease/release /cli/ci/log /cli/ci/queue /cli/ci/record /cli/ci/request /cli/ci/show
 /cli/claim-auth /cli/closed-pictures/remove /cli/closed-pictures/upload /cli/command-claim /cli/command-result /cli/connector/calls /cli/connector/capabilities
 /cli/connector/do /cli/connector/read /cli/connector/refresh /cli/conversations/count
 /cli/conversations/delete-by-path /cli/decide /cli/decisions/delete /cli/deploys/added-by /cli/deploys/main-commits

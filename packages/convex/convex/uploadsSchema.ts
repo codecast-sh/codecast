@@ -26,6 +26,7 @@ export const uploadTables = {
     media_type: v.string(),
     size: v.number(),
     created_at: v.number(),
+    card_ids: v.optional(v.array(v.id("session_decisions"))), // design cards it was put on, whose readers it opens for (lib/decisionShots.ts)
   })
     .index("by_token", ["token"])
     .index("by_storage_id", ["storage_id"])

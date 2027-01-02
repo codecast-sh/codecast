@@ -48,12 +48,19 @@ const signIn = (t: any, params: Record<string, string>) =>
 const notices = (t: any) => t.run(async (ctx: any) =>
   (await ctx.db.system.query("_scheduled_functions").collect()).filter((s: any) => s.name.includes("sendPasswordChanged")));
 
+/** Lets the jobs a call scheduled start, and waits for them. */
+const settled = async (t: any) => {
+  await new Promise((done) => setTimeout(done, 20));
+  await t.finishInProgressScheduledFunctions();
+};
+
 /** An account whose owner has asked for a reset, and the code in the link mailed to them. */
 async function awaitingReset() {
   const t = convexTest(schema, allModules);
   await signIn(t, { flow: "signUp", password: "old-password-1" });
   mails = [];
   await signIn(t, { flow: "reset" });
+  await settled(t);
   // The welcome mail lands here too; the reset mail is the one that carries a reset link.
   const url = mails.map((m) => String(m.text).match(/https:\/\/codecast\.sh\/reset-password#\S+/)?.[0]).find(Boolean)!;
   expect(url).toBeTruthy();
@@ -99,13 +106,58 @@ test("a completed reset lets the person sign in again after too many failed trie
   await blockSignIn(t, other.email);
   await signIn(t, { flow: "reset-verification", code, newPassword: "new-password-2" });
   expect((await signIn(t, { flow: "signIn", password: "new-password-2" })).tokens).toBeTruthy();
-  await expect(signIn(t, { ...other, flow: "signIn" })).rejects.toThrow("TooManyFailedAttempts");
+  await expect(signIn(t, { ...other, flow: "signIn" })).rejects.toThrow("Invalid credentials");
 });
 
 test("asking for a reset, or sending a wrong code, leaves the failed tries counted", async () => {
   const { t } = await awaitingReset();
   await blockSignIn(t, EMAIL);
   await signIn(t, { flow: "reset" });
+  await settled(t);
   await signIn(t, { flow: "reset-verification", code: "WRONG0", newPassword: "new-password-2" }).catch(() => null);
-  await expect(signIn(t, { flow: "signIn", password: "old-password-1" })).rejects.toThrow("TooManyFailedAttempts");
+  await expect(signIn(t, { flow: "signIn", password: "old-password-1" })).rejects.toThrow("Invalid credentials");
+});
+
+test("sign-in answers alike for an address with an account and one without", async () => {
+  const t = convexTest(schema, allModules);
+  await signIn(t, { flow: "signUp", password: "old-password-1" });
+  const said = (params: Record<string, string>) => signIn(t, { flow: "signIn", password: "not-the-password", ...params }).then((r: any) => r, (e: any) => ({ data: e.data, message: e.message }));
+  const wrong = await said({});
+  expect(wrong.data).toBe("Invalid credentials");
+  expect(await said({ email: "nobody@example.com" })).toEqual(wrong);
+  // A blocked account is refused in the same words.
+  const ben = { email: "ben@example.com", password: "old-password-1" };
+  await signIn(t, { ...ben, flow: "signUp" });
+  await blockSignIn(t, ben.email);
+  expect(await said(ben)).toEqual(wrong);
+});
+
+test("asking for a reset answers alike for any address, before mail is sent, whatever becomes of it", async () => {
+  const t = convexTest(schema, allModules);
+  await signIn(t, { flow: "signUp", password: "old-password-1" });
+  await settled(t);
+  const sending = globalThis.fetch;
+  const jobs = async () => (await t.run(async (ctx: any) => ctx.db.system.query("_scheduled_functions").collect())).filter((s: any) => s.name.includes("startReset")).map((s: any) => s.state.kind);
+  try {
+    mails = [];
+    expect(await signIn(t, { flow: "reset", email: "nobody@example.com" })).toEqual({ tokens: null });
+    await settled(t);
+    expect(mails).toEqual([]);
+    // The mail service holds the mail: the answer does not wait for it.
+    let go = () => {};
+    const held = new Promise<void>((done) => { go = done; });
+    globalThis.fetch = (async (...args: [any, any]) => { await held; return sending(...args); }) as any;
+    expect(await signIn(t, { flow: "reset" })).toEqual({ tokens: null });
+    expect(mails).toEqual([]);
+    go();
+    await settled(t);
+    expect(mails.map((m) => m.to).flat()).toEqual([EMAIL]);
+    // It refuses the mail: the same answer, and the job is what failed.
+    globalThis.fetch = (async () => new Response("no", { status: 500 })) as any;
+    expect(await signIn(t, { flow: "reset" })).toEqual({ tokens: null });
+    await settled(t);
+    expect(await jobs()).toEqual(["success", "success", "failed"]);
+  } finally {
+    globalThis.fetch = sending;
+  }
 });

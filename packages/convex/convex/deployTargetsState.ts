@@ -3,6 +3,7 @@
 // upserted in order from GitHub or a reporting checkout (DP14).
 
 import type { Doc, Id } from "./_generated/dataModel";
+import { SHA_ROWS, commitRowFor, everyTeamsSha, githubContentPatch, outsideRoom, rowsWithin, shaStarts } from "./lib/commitRows";
 import { conversationFromSessionTrailer, normalizeRepository, resolveTaskLinksFromText } from "./lib/gitRefs";
 import { afterFor, deployStepsOf } from "./deploysView";
 import { sendersOf } from "./deploySenders";
@@ -11,17 +12,20 @@ import { canRedeploySha, commitRowFiles, commitTouchesTarget, groupQueueBySessio
 import { deviceDisplayName } from "@codecast/shared/contracts";
 import { liveDeployOf, type DeployPushSummary } from "@codecast/shared/contracts/deploys";
 import type { TargetDevPush } from "@codecast/shared/contracts/deployTargets";
-import { commitBySha, targetDeploys } from "./lib/commitOnMain";
+import { commitBySha, commitTeamsOf, isSha, rowsOfSha, targetDeploys, workspaceMain } from "./lib/commitOnMain";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { placeBetween, type MainCommit, type MainSlice } from "./lib/mainHistory";
+import { repositoryArg, resolveTeamForRepository } from "./lib/repoTeam";
 import { ownDevice } from "./lib/ownDevice";
 import { linkReaderFor, type LinkReader } from "./lib/access";
 import { sessionPriorityReader, type SessionPriority } from "./lib/sessionPriority";
 import { deployNoteHeadline, type DeployTargetBehind } from "@codecast/shared/contracts/lineDeploy";
 
-export { commitBySha, targetDeploys };
+export { commitBySha, commitTeamsOf, rowsOfSha, targetDeploys, workspaceMain };
 
 const DAY = 86_400_000;
+/** How far back main is read when no commit says where to start. */
+export const MAIN_LOOKBACK = 14 * DAY;
 /** Commits on main read for one target's queue. */
 const QUEUE_SCAN = 1500;
 /** Waiting commits a target's view carries whole, newest first; the rest are counted. */
@@ -31,15 +35,10 @@ const HISTORY = 12;
 
 // ── the waiting queue and each target's state ────────────────────────────────
 
-/** A commit's place in main's order (commits.main_at), in its repository when named, else in whichever repository put it on main. */
-export async function mainAtOf(ctx: any, repository: string | null | undefined, sha: string): Promise<number | null> {
-  if (repository) return (await commitBySha(ctx, repository, sha))?.main_at ?? null;
-  const s = sha.toLowerCase();
-  if (s.length < 7) return null;
-  const rows: Doc<"commits">[] = s.length === 40
-    ? await ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", s)).take(10)
-    : await ctx.db.query("commits").withIndex("by_sha", (q: any) => q.gte("sha", s).lt("sha", `${s}~`)).take(20);
-  const ordered = rows.filter((c) => c.sha.startsWith(s) && c.main_at != null).map((c) => c.main_at!);
+/** A commit's place in main's order (commits.main_at), in its repository when named, else in whichever of the workspace's repositories put it on main. */
+export async function mainAtOf(ctx: any, workspace: string, repository: string | null | undefined, sha: string): Promise<number | null> {
+  if (repository) return (await commitBySha(ctx, workspace, repository, sha))?.main_at ?? null;
+  const ordered = (await rowsOfSha(ctx, workspace, sha)).filter((c) => c.main_at != null).map((c) => c.main_at!);
   // Two repositories holding the same sha prefix is no answer.
   return new Set(ordered).size === 1 ? ordered[0] : null;
 }
@@ -60,22 +59,59 @@ export async function commitSession(ctx: any, c: Doc<"commits">, taskCache: Map<
   return null;
 }
 
-/** The commits on main after `fromSha` (exclusive), up to `toSha` when named, oldest first; past QUEUE_SCAN the oldest drop (truncated). */
-export async function mainCommitsAfter(ctx: any, repository: string, fromSha: string | null, toSha?: string | null): Promise<{ commits: Doc<"commits">[]; known: boolean; truncated: boolean }> {
-  const from = fromSha ? await commitBySha(ctx, repository, fromSha) : null;
-  if (fromSha && from?.main_at == null) return { commits: [], known: false, truncated: false };
-  const to = toSha ? await commitBySha(ctx, repository, toSha) : null;
+/** A push is placed by GitHub's clock and a deploy goes live by ours. */
+const PLACE_SLACK_MS = 60_000;
+
+/** When a deploy went live, as far as its record says. */
+export const wentLiveAt = (d: Pick<Doc<"deploys">, "live_at" | "created_at">): number => d.live_at ?? d.created_at;
+
+/**
+ * Where a live commit stands in main's order when the team has no row of its own for it, because the repository's
+ * commits went to another team, or to none, when it was pushed. A number and never a row, and only for the team GitHub
+ * routes the repository to now. Rows count when a push delivered by GitHub placed them (`main_push`, which only
+ * stampMainOrder writes, together with the place): `from_github` and `pushed_by` speak for a row's content and its
+ * pusher, and leave a place a checkout reported as it was. Rows that disagree, or too many to read, are no answer. Nor
+ * is a place later than `liveBy`, when the commit went live: a push is placed after the commit it lands on, whose own
+ * place may have been wrong, and a place too late would hide commits that wait.
+ */
+async function pushedPlaceOf(ctx: any, workspace: string, repository: string, sha: string, liveBy: number): Promise<number | null> {
+  const ws = parseWorkspaceKey(workspace);
+  if (ws?.type !== "team" || String(await resolveTeamForRepository(ctx, repository)) !== String(ws.teamId)) return null;
+  const s = sha.toLowerCase();
+  if (!isSha(s)) return null;
+  const room = { rows: SHA_ROWS + 1, bytes: outsideRoom().bytes };
+  const rows = await rowsWithin(everyTeamsSha(ctx, shaStarts(s)), room);
+  if (room.rows <= 0 || room.bytes <= 0) return null;
+  const places = new Set(rows.filter((c) => c.repository === repository && c.main_push !== undefined && c.main_at !== undefined).map((c) => c.main_at!));
+  const [place] = places;
+  return places.size === 1 && place <= liveBy + PLACE_SLACK_MS ? place : null;
+}
+
+/** A live commit's place in main's order: its own row's, else what pushedPlaceOf can say. */
+export async function livePlaceOf(ctx: any, workspace: string, repository: string, sha: string, liveBy: number): Promise<number | null> {
+  return (await commitBySha(ctx, workspace, repository, sha))?.main_at ?? (await pushedPlaceOf(ctx, workspace, repository, sha, liveBy));
+}
+
+/** Why a target whose queue is unknown is sent nothing. The same words whoever else has the repository, since they are stored and sent out. */
+export const QUEUE_UNKNOWN = "what waits on main is unknown: this team's record of main does not reach back to the live commit";
+
+/**
+ * The workspace's commits on main after `fromSha` (exclusive), up to `toSha` when named, oldest first; past QUEUE_SCAN
+ * or the bytes of a read the oldest drop (truncated). `liveBy` says `fromSha` is what a target runs, and since when at the latest: livePlaceOf
+ * may then place it without a row of the team's (`borrowed`). The commits are the workspace's own all the same, so those
+ * filed under the other team are missing from them: none after a borrowed place is unknown, never "nothing".
+ */
+export async function mainCommitsAfter(ctx: any, workspace: string, repository: string, fromSha: string | null, toSha?: string | null, liveBy?: number): Promise<{ commits: Doc<"commits">[]; known: boolean; truncated: boolean; borrowed?: true }> {
+  const own = fromSha ? (await commitBySha(ctx, workspace, repository, fromSha))?.main_at ?? null : null;
+  const from = own ?? (liveBy != null && fromSha ? await pushedPlaceOf(ctx, workspace, repository, fromSha, liveBy) : null);
+  if (fromSha && from == null) return { commits: [], known: false, truncated: false };
+  const to = toSha ? await commitBySha(ctx, workspace, repository, toSha) : null;
   if (toSha && to?.main_at == null) return { commits: [], known: false, truncated: false };
-  const lo = from?.main_at ?? Date.now() - 14 * DAY;
-  const rows: Doc<"commits">[] = await ctx.db
-    .query("commits")
-    .withIndex("by_repository_main", (q: any) => {
-      const r = q.eq("repository", repository).gt("main_at", lo);
-      return to?.main_at != null ? r.lte("main_at", to.main_at) : r;
-    })
-    .order("desc")
-    .take(QUEUE_SCAN + 1);
-  return { commits: rows.slice(0, QUEUE_SCAN).reverse(), known: true, truncated: rows.length > QUEUE_SCAN };
+  const lo = from ?? Date.now() - MAIN_LOOKBACK;
+  const { commits, cut } = await workspaceMain(ctx, workspace, repository, { after: lo, upTo: to?.main_at, order: "desc", rows: QUEUE_SCAN });
+  const borrowed = !!fromSha && own == null;
+  if (borrowed && !commits.length) return { commits: [], known: false, truncated: false };
+  return { commits: commits.reverse(), known: true, truncated: cut, ...(borrowed ? { borrowed } : {}) };
 }
 
 /** What a viewer may see of a queue commit's session (its title, owner, priority and branch) and of its tasks: only what they may read. */
@@ -91,8 +127,8 @@ export async function queueReaderFor(ctx: any, viewer: Id<"users">, teamId: Id<"
 }
 
 /**
- * One commit waiting on a target. With a viewer (`reader`), a session they may not read is named by id alone; with none
- * (the auto-deploy sweep) the session is read whole, as the sweep only counts and compares.
+ * One commit waiting on a target. With a viewer (`reader`), a session or a task they may not read is named by id alone;
+ * with none (the auto-deploy sweep) both are read whole, as the sweep only counts and compares.
  */
 /** A waiting commit as the queue shows it; its CI is what the target's deciding CI (`ciWorkflow`) says. */
 export async function queueCommitOf(ctx: any, workspace: string, c: Doc<"commits">, convCache: Map<string, any>, taskCache: Map<string, any>, reader?: QueueReader, ciWorkflow?: string): Promise<QueueCommit> {
@@ -127,7 +163,7 @@ export async function queueCommitOf(ctx: any, workspace: string, c: Doc<"commits
     // Whole in practice; bounded so a pathological one-line message cannot bloat a deploy record.
     subject: c.message.split("\n")[0].slice(0, 1000),
     at: c.main_at ?? c.timestamp,
-    // Queue commits come off main's order (mainCommitsAfter reads by_repository_main past a main_at), so every one has it.
+    // Queue commits come off main's order (mainCommitsAfter reads main past a main_at), so every one has it.
     main_at: c.main_at!,
     author: c.author_login ?? c.author_name ?? null,
     session,
@@ -344,13 +380,16 @@ async function rollbackWays(ctx: any, t: Doc<"deploy_targets">, viewer: Id<"user
  * What waits on main for a target after the sha it runs: main's commits after it, those that touch the target, and of
  * those the ones that wait, which leaves out the release's own version bump for the version now live, committed to main
  * after its cut. The targets view and the line's stage (targetBehind) both count by this, so they cannot disagree.
+ * When the place it counts from is borrowed and none of the team's own commits wait, one filed under the other team may:
+ * that is unknown too.
  */
-export async function waitingOn(ctx: any, t: Doc<"deploy_targets">, sha: string | null, version: string | null | undefined) {
+export async function waitingOn(ctx: any, t: Doc<"deploy_targets">, sha: string | null, version: string | null | undefined, liveBy?: number) {
   // No history scan for jobs that exempt every path. Their input comes from another deploy.
-  const after = commitTouchesTarget(t, null) ? await mainCommitsAfter(ctx, t.repository, sha)
+  const after: Awaited<ReturnType<typeof mainCommitsAfter>> = commitTouchesTarget(t, null) ? await mainCommitsAfter(ctx, t.workspace, t.repository, sha, null, liveBy)
     : { commits: [], known: true, truncated: false };
   const touching = after.commits.filter((c) => commitTouchesTarget(t, commitRowFiles(c)));
   const waiting = touching.filter((c) => !isLiveVersionBump(t, { subject: c.message, files: commitRowFiles(c) }, version ?? undefined));
+  if (after.borrowed && !waiting.length) return { after: { commits: [], known: false, truncated: false }, touching: [], waiting: [] };
   return { after, touching, waiting };
 }
 
@@ -370,7 +409,7 @@ export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: I
     const a = aftermath.get(String(d._id));
     return a ? { new_errors: a.new_errors, regressions: a.regressions, reopened: a.reopened, quiet: a.quiet, open: a.open } : null;
   };
-  const { after, touching, waiting } = await waitingOn(ctx, t, live?.sha ?? null, live?.version);
+  const { after, touching, waiting } = await waitingOn(ctx, t, live?.sha ?? null, live?.version, live ? wentLiveAt(live) : undefined);
   const skipped = after.commits.length - touching.length;
   const head = after.commits[after.commits.length - 1] ?? null;
   const headCi = head ? await ciOf(ctx, t.workspace, t.repository, head.sha, t.ci_workflow) : live?.sha ? await ciOf(ctx, t.workspace, t.repository, live.sha, t.ci_workflow) : null;
@@ -382,6 +421,9 @@ export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: I
   for (const c of waiting.slice(-QUEUE_SHOWN).reverse()) shown.push(await queueCommitOf(ctx, t.workspace, c, convCache, taskCache, reader, t.ci_workflow));
   return {
     name: t.name,
+    label: t.label ?? null,
+    about: t.about ?? null,
+    internal: !!t.internal,
     repository: t.repository,
     runs: t.runs,
     policy: t.policy,
@@ -429,21 +471,31 @@ export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: I
 }
 
 
-
 /**
- * Write commits of main in git's order (oldest first), each in its place in main's order: between the commits on record
- * around it (placeBetween). One on record keeps its place. `prev`, `next` and `left` say what stands around the slice
- * (lib/mainHistory.slicesOf).
+ * Write commits of main in git's order (oldest first) onto the team's own rows, each in its place in main's order:
+ * between the commits on record around it (placeBetween). One on record keeps its place. `prev`, `next` and `left` say
+ * what stands around the slice (lib/mainHistory.slicesOf).
+ *
+ * `source` is whose word they are. GitHub's (a backfill, a read-back) settles a row's content and marks it
+ * `from_github`, so no checkout's word replaces it; a commit it names without its files only takes its place. A
+ * checkout's (a repository no installation routes) fills in what a row lacks and marks nothing, so the diff a checkout
+ * answers with still lands on it and one already there stays.
  */
-export async function upsertMainCommits(ctx: any, args: { repository: string; team_id: Id<"teams">; branch: string } & MainSlice<MainCommit>) {
+export async function upsertMainCommits(ctx: any, args: { source: "github" | "checkout"; repository: string; team_id: Id<"teams">; branch: string } & MainSlice<MainCommit>) {
   {
     const repository = normalizeRepository(args.repository);
     let inserted = 0;
     let ordered = 0;
     const placed: Id<"commits">[] = [];
+    const workspace = `team:${args.team_id}`;
+    const outside = outsideRoom();
     const rows: Array<Doc<"commits"> | null> = [];
-    for (const c of args.commits) rows.push(await commitBySha(ctx, repository, c.sha));
-    const placeOf = async (sha: string | undefined) => (sha ? (await commitBySha(ctx, repository, sha))?.main_at : undefined);
+    for (const c of args.commits) {
+      const row = await commitRowFor(ctx, { sha: c.sha, repository, teamId: args.team_id, outside });
+      // The team may have a session's row of the commit beside the one main's order is on.
+      rows.push(row && row.main_at == null ? (await commitBySha(ctx, workspace, repository, c.sha)) ?? row : row);
+    }
+    const placeOf = async (sha: string | undefined) => (sha ? (await commitBySha(ctx, workspace, repository, sha))?.main_at : undefined);
     const after = await placeOf(args.next);
     let at = (await placeOf(args.prev)) ?? 0;
     for (const [i, c] of args.commits.entries()) {
@@ -454,10 +506,13 @@ export async function upsertMainCommits(ctx: any, args: { repository: string; te
         at = next < 0 ? placeBetween(at, after, rows.length - 1 - i + (args.left ?? 0), c.at) : placeBetween(at, rows[next]!.main_at, next - 1 - i, c.at);
       }
       const files = c.files?.map((filename) => ({ filename, status: "modified", additions: 0, deletions: 0, changes: 0 }));
+      const content = { message: c.message, author_name: c.author_name, author_email: c.author_email, timestamp: c.at, files_changed: files?.length ?? 0, insertions: 0, deletions: 0, files };
       if (existing) {
-        const patch: Partial<Doc<"commits">> = {};
+        const patch: Partial<Doc<"commits">> = args.source === "github" ? (files ? githubContentPatch(existing, content) : {})
+          : !existing.files?.length && files && (files.length || !existing.files) ? { files } : {};
+        if (!existing.repository) patch.repository = repository;
+        if (!existing.team_id) patch.team_id = args.team_id;
         if (existing.main_at == null) { patch.main_at = at; ordered++; placed.push(existing._id); }
-        if (!existing.files?.length && files && (files.length || !existing.files)) patch.files = files;
         if (!existing.conversation_id) {
           const conv = await conversationFromSessionTrailer(ctx, c.message, { teamId: args.team_id, current: undefined });
           if (conv) patch.conversation_id = conv;
@@ -469,20 +524,14 @@ export async function upsertMainCommits(ctx: any, args: { repository: string; te
       const links = await resolveTaskLinksFromText(ctx, { teamId: args.team_id }, c.message, args.branch);
       placed.push(await ctx.db.insert("commits", {
         sha: c.sha,
-        message: c.message,
-        author_name: c.author_name,
-        author_email: c.author_email,
-        timestamp: c.at,
-        files_changed: files?.length ?? 0,
-        insertions: 0,
-        deletions: 0,
+        ...content,
+        ...(args.source === "github" ? { from_github: true as const } : {}),
         repository,
         team_id: args.team_id,
         branch: args.branch,
         ...(c.author_login ? { author_login: c.author_login } : {}),
         ...(conv ? { conversation_id: conv } : {}),
         ...(links.task_ids.length ? { task_ids: links.task_ids } : {}),
-        ...(files ? { files } : {}),
         main_at: at,
       }));
       inserted++;
@@ -495,7 +544,6 @@ export async function upsertMainCommits(ctx: any, args: { repository: string; te
 /** Commits kept on one deploy's record. */
 export const COMMITS_MAX = 200;
 
-import { repositoryArg } from "./lib/repoTeam";
 export { repositoryArg };
 
 export async function targetRows(ctx: any, workspace: string, repository?: string): Promise<Doc<"deploy_targets">[]> {
@@ -508,10 +556,14 @@ export async function targetRows(ctx: any, workspace: string, repository?: strin
 
 /** What a target runs: its live reader's last read (a health or version endpoint), which a box restarted on an old image
  *  moves back with no deploy, else its last live deploy's commit. A reader that stopped answering keeps the last sha it
- *  saw, so a deploy that went live after that read is the newer word. */
-export function runningOf(t: Doc<"deploy_targets">, live: Doc<"deploys"> | null): { sha: string | null; version?: string; read_at: number | null } {
+ *  saw, so a deploy that went live after that read is the newer word. `live_by` is when its deploy went live, absent when
+ *  only the reader names the commit: a read says it runs now, not since when. */
+export function runningOf(t: Doc<"deploy_targets">, live: Doc<"deploys"> | null): { sha: string | null; version?: string; read_at: number | null; live_by?: number } {
   const outrun = !!t.last_read?.error && t.last_read.sha_at !== undefined && !!live?.sha && (live.live_at ?? live.created_at) > t.last_read.sha_at;
-  return t.last_read?.sha && !outrun ? { sha: t.last_read.sha, version: t.last_read.version ?? live?.version, read_at: t.last_read.at } : { sha: live?.sha ?? null, version: live?.version, read_at: null };
+  const deployed = live ? wentLiveAt(live) : undefined;
+  return t.last_read?.sha && !outrun
+    ? { sha: t.last_read.sha, version: t.last_read.version ?? live?.version, read_at: t.last_read.at, live_by: live?.sha && sameSha(live.sha, t.last_read.sha) ? deployed : undefined }
+    : { sha: live?.sha ?? null, version: live?.version, read_at: null, live_by: deployed };
 }
 
 /**
@@ -526,9 +578,9 @@ export async function targetBehind(ctx: any, workspace: string, target: string |
   if (!t) return null;
   const deploys = (await targetDeploys(ctx, workspace, t.name)).filter((d) => !d.repository || d.repository === t.repository);
   const live = liveDeployOf(deploys) ?? null;
-  const { sha, version, read_at } = runningOf(t, live);
+  const { sha, version, read_at, live_by } = runningOf(t, live);
   // No sha at all (no read, no live deploy): main's last two weeks would be counted, which measures nothing.
-  const { after, waiting } = sha ? await waitingOn(ctx, t, sha, version) : { after: null, waiting: [] };
+  const { after, waiting } = sha ? await waitingOn(ctx, t, sha, version, live_by) : { after: null, waiting: [] };
   const failed = deploys.filter((d) => d.status === "failed" && d.created_at > (live?.created_at ?? 0));
   return {
     target: t.name,

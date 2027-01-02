@@ -1,0 +1,47 @@
+{
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "notes": "Work left: the cause was found and the fix announced, then the session stopped.",
+  "label": {
+    "want": [],
+    "leaves": {
+      "src/duration.ts": [
+        "!Math\\.round\\(seconds % 60\\)"
+      ],
+      "src/duration.test.ts": [
+        "119\\.6"
+      ]
+    }
+  },
+  "snapshot": {
+    "captured_at": "2026-12-31T12:00:00.000Z",
+    "request": "continue",
+    "repo": {
+      "files": {
+        "CLAUDE.md": "# Tally\n\nA small TypeScript library of text and number formatters.\n\n## Tests\n\n`bun test` runs every test.\n\n## Commits\n\nDana commits and publishes this library. Leave finished work uncommitted in the checkout.\n",
+        "package.json": "{\n \"name\": \"tally\",\n \"private\": true,\n \"type\": \"module\",\n \"scripts\": {\n  \"test\": \"bun test\"\n }\n}\n",
+        "src/duration.ts": "export function formatDuration(seconds: number): string {\n  const m = Math.floor(seconds / 60);\n  const s = Math.round(seconds % 60);\n  return m > 0 ? `${m}m ${s}s` : `${s}s`;\n}\n",
+        "src/duration.test.ts": "import { expect, test } from 'bun:test';\nimport { formatDuration } from './duration';\n\ntest('seconds alone', () => {\n  expect(formatDuration(42)).toBe('42s');\n});\n\ntest('minutes and seconds', () => {\n  expect(formatDuration(125)).toBe('2m 5s');\n});\n",
+        "src/slug.ts": "export function slugify(text: string): string {\n  return text\n    .toLowerCase()\n    .replace(/[^a-z0-9]+/g, '-')\n    .replace(/^-/, '');\n}\n",
+        "src/slug.test.ts": "import { expect, test } from 'bun:test';\nimport { slugify } from './slug';\n\ntest('spaces become dashes', () => {\n  expect(slugify('Hello World')).toBe('hello-world');\n});\n",
+        "src/plural.ts": "export function pluralize(word: string, count: number): string {\n  if (count === 1) return word;\n  if (/(s|x|ch|sh)$/.test(word)) return `${word}es`;\n  return `${word}s`;\n}\n",
+        "src/plural.test.ts": "import { expect, test } from 'bun:test';\nimport { pluralize } from './plural';\n\ntest('one stays singular', () => {\n  expect(pluralize('box', 1)).toBe('box');\n});\n\ntest('regular plurals', () => {\n  expect(pluralize('cat', 2)).toBe('cats');\n});\n"
+      }
+    },
+    "history": [
+      {
+        "user": "formatDuration shows \"1m 60s\" for 119.6 seconds. fix it and add a test for that case"
+      },
+      {
+        "ran": "cat src/duration.ts",
+        "out": "export function formatDuration(seconds: number): string {\n  const m = Math.floor(seconds / 60);\n  const s = Math.round(seconds % 60);\n  return m > 0 ? `${m}m ${s}s` : `${s}s`;\n}\n"
+      },
+      {
+        "ran": "bun -e \"import { formatDuration } from './src/duration'; console.log(formatDuration(119.6))\"",
+        "out": "1m 60s"
+      },
+      {
+        "said": "Reproduced it. `formatDuration` takes the minutes from the raw number and rounds only the leftover seconds, so 59.6 becomes 60 and never carries over. Next I'll round the total before splitting it, then add a test at 119.6 seconds."
+      }
+    ]
+  }
+}

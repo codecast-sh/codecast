@@ -13,11 +13,14 @@ import { callModelMetered, estimatedUsage, type SurfaceRequest } from "./lib/ant
 import { isNonEmptyMessage } from "./lib/conversationBasics";
 import { scanCursorValidator, type ScanCursor } from "./lib/conversationRead";
 import { CHAPTER_CHARS, MAX_CHAPTERS, RECENT_CHARS, boundRecord, chapterRequest, costOf, costOfLines, cutChapter, lineOf, narrativeRequest, readChapter, readNarrative, type ChapterNote, type NarrativeLine, type NarrativeRecord, type RecordLine } from "./lib/sessionNarrative";
-import { toldInFull } from "./lib/sessionNarrativeTrigger";
+import { toldInFull, UNREACHED } from "./lib/sessionNarrativeTrigger";
 import { isProgramLaunched } from "./lib/userSend";
 import { clipText } from "./lib/wellFormed";
 
 const MODEL_MS = 240_000;
+/** A call dropped this soon is made once more, after a pause; one that ran longer leaves the action no time for a second. */
+const DROPPED_MS = 30_000;
+const PAUSE_MS = 2_000;
 /** Notes are taken this many stretches at a time: all a first read holds, so its reader waits for one round. */
 const AT_ONCE = MAX_CHAPTERS;
 /** Lines one first read covers; a longer session keeps its opening and its newest lines. */
@@ -113,7 +116,8 @@ export const write = internalAction({
   handler: async (ctx, { conversation_id, ask }): Promise<void> => {
     const settle = (result: object) => ctx.runMutation((internal as any).sessionNarratives.settle, { conversation_id, ask, ...result });
     // Every call is counted on the session's owner, failed ones too, so what overviews cost a person in a day can be read in PostHog.
-    const model = async (owner: Id<"users">, kind: "notes" | "overview", request: SurfaceRequest): Promise<string> => {
+    const model = async (owner: Id<"users">, kind: "notes" | "overview", request: SurfaceRequest, again = true): Promise<string> => {
+      const began = Date.now();
       const answer = await callModelMetered({ ...request, label: "Session overview", timeout_ms: MODEL_MS, gate: { ctx, scope: { conversationId: conversation_id } } });
       // A call that timed out or dropped may have been billed without saying so: its prompt stands in.
       const usage = answer.usage ?? (answer.transient ? estimatedUsage(request.system, request.prompt) : { input_tokens: 0, output_tokens: 0 });
@@ -122,7 +126,11 @@ export const write = internalAction({
         distinctId: owner.toString(),
         properties: { kind, model: request.model, ok: !!answer.reply, estimated: !answer.usage, ...(answer.error ? { error: clipText(answer.error, 120) } : {}), ...usage },
       });
-      if (!answer.reply) throw new Error("MODEL_FAILED");
+      if (!answer.reply && answer.transient && again && Date.now() - began < DROPPED_MS) {
+        await new Promise((r) => setTimeout(r, PAUSE_MS));
+        return model(owner, kind, request, false);
+      }
+      if (!answer.reply) throw new Error(answer.transient ? UNREACHED : "MODEL_FAILED");
       return answer.reply.text;
     };
     try {
@@ -139,13 +147,23 @@ export const write = internalAction({
         lines = lines.slice(c.length);
       }
       for (let i = 0; i < chapters.length; i += AT_ONCE) {
-        const batch = chapters.slice(i, i + AT_ONCE);
-        const taken = await Promise.all(batch.map(async (c) => readChapter(await model(from.owner, "notes", chapterRequest(c)), c)));
-        if (taken.some((t) => !t)) throw new Error("NOTES_UNREADABLE");
-        ({ said, notes } = boundRecord([...said, ...batch.flat().filter((l) => l.from === "person" || l.n === 1).map(withoutRow)], [...notes, ...taken.flatMap((t) => t!)]));
+        const asked = chapters.slice(i, i + AT_ONCE);
+        const taken: ChapterNote[][] = [];
+        let failed: { reason: unknown } | undefined;
+        for (const t of await Promise.allSettled(asked.map(async (c) => readChapter(await model(from.owner, "notes", chapterRequest(c)), c)))) {
+          if (t.status === "rejected") failed = t;
+          else if (!t.value) failed = { reason: new Error("NOTES_UNREADABLE") };
+          else { taken.push(t.value); continue; }
+          break;
+        }
+        // The stretches before one that failed are kept, so the next write goes on from there. Not from before the part a long session skips: that write would start to read it.
+        const batch = asked.slice(0, taken.length);
+        if (failed && (!batch.length || (skipped && batch.at(-1)!.at(-1)!.at <= skipped.from))) throw failed.reason;
+        ({ said, notes } = boundRecord([...said, ...batch.flat().filter((l) => l.from === "person" || l.n === 1).map(withoutRow)], [...notes, ...taken.flat()]));
         const last = batch[batch.length - 1].at(-1)!;
         const kept: boolean = await ctx.runMutation((internal as any).sessionNarratives.saveRecord, { conversation_id, ask, after: after(last), n: last.n, said, notes, skipped });
         if (!kept) return;
+        if (failed) throw failed.reason;
       }
       // More than one write's share came since: the notes so far are kept, and the next write goes on from them.
       if (read.more || cutChapter(lines)) return void (await settle({ unfinished: true }));

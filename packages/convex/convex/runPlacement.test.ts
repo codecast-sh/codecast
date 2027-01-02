@@ -4,6 +4,7 @@ import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { findLinePool, flowNeeds } from "./lib/linePlacement";
 import { poolGapWords } from "./lib/poolGap";
+import { flowNamed, flowToStart } from "./runPlacement";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 
@@ -220,4 +221,21 @@ test("a line run passes over a machine the repository refuses, and takes one tha
     expect(await pool()).toMatchObject({ slots: [{ device: "two" }], out: [{ no_push: true }] });
     await t.run((ctx) => ctx.db.delete(id));
   }
+});
+
+describe("the flow a start runs", () => {
+  test("by name or by row, is one the person still holds: their own, not one filed under a team they have left", async () => {
+    const { t, me } = await world();
+    await t.run(async (ctx) => {
+      const team = await ctx.db.insert("teams", { name: "Ops", invite_code: "x", created_at: 1 } as any);
+      const flow = (workspace: string) => ctx.db.insert("workflows", { user_id: me, workspace, slug: "onefix", name: "onefix", source: "", nodes: [], edges: [], created_at: 1, updated_at: 1 } as any);
+      const teams = await flow(`team:${team}`);
+      expect(await flowNamed(ctx, me, "onefix")).toBeUndefined();
+      await expect(flowToStart(ctx, me, teams, undefined)).rejects.toThrow("Workflow not found");
+      const own = await flow(`user:${me}`);
+      expect((await flowToStart(ctx, me, undefined, "onefix"))._id).toBe(own);
+      await ctx.db.insert("team_memberships", { user_id: me, team_id: team, role: "member", joined_at: 1 } as any);
+      expect((await flowToStart(ctx, me, teams, undefined))._id).toBe(teams);
+    });
+  });
 });

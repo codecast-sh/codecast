@@ -153,7 +153,11 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
   // deploy of the sha was replaced since, so the sha going live again is a deploy of its own. Any other marker (a
   // status re-sent for an old commit, a past deploy, a backfill) reports a deploy already recorded: it lands on any
   // live deploy of its sha.
+  // A live reader names what the target runs now, so it follows the push's rule: the sha of a replaced deploy, read
+  // again, is a deploy of its own. Landing on the old one left the board on the deploy read in between (a
+  // server that names its release's old commit for a minute after a restart read as 95 commits behind, 2027-01-02).
   const push = !!m.push;
+  const reads = m.source === LIVE_READER_SOURCE;
   const runningNow = liveOf(recent, target, repository);
   // A push over someone's dev push put the committed tree back: what runs changed, so it is a deploy of its own.
   const overDevPush = push && !!runningNow && (await devPushedOver(ctx, runningNow));
@@ -165,6 +169,7 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
   const liveMatch = (d: Doc<"deploys">) => d.status === "live" && (m.workflow_run
     // A dirty push of a sha is not the run's clean deploy of it.
     ? status === "live" && d === currentLive && !!d.dirty === !!m.dirty
+    : reads ? d === runningNow
     : (!changes && (!push || (!d.dirty && d === runningNow && !overDevPush))) || (!!m.event_id && d.event_ids.some((e) => String(e) === String(m.event_id))));
 
   // A push carrying uncommitted files is that person's own deploy: it finishes a deploy only when it names it
@@ -174,7 +179,7 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
   // its task. It never lands on another deploy (the run's end updates its own, lib/runDeploy.ts).
   const own = !!m.ship_run;
   // A send that fell back to its target's GitHub cut (DP13) is finished by its reader's report of a later commit.
-  const { candidates, cutHolds } = await fallbackCuts(ctx, recent, m.sha, m.source === LIVE_READER_SOURCE, target, repository);
+  const { candidates, cutHolds } = await fallbackCuts(ctx, recent, m.sha, reads, target, repository);
   const same = ownNamed || ownRun || sentRun || (own ? undefined : candidates.find((d) =>
     d.target === target && (liveMatch(d) || (OPEN.has(d.status) && !uncommitted)) && runFree(d)
     && (!d.repository || !repository || d.repository === repository)
@@ -217,7 +222,7 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
     // The deploy path that names its deploy, a run whose name now names its commit, or a live reader (what the target
     // reports it runs: a CLI release cut from a newer green commit than the one asked for) says what actually went
     // out; otherwise the first sha stands.
-    const says = ((ownNamed || m.source === LIVE_READER_SOURCE) && (open.action ?? "deploy") === "deploy") || (m.sha_named && open === ownRun);
+    const says = ((ownNamed || reads) && (open.action ?? "deploy") === "deploy") || (m.sha_named && open === ownRun);
     if (m.sha && (!open.sha || (says && !sameSha(open.sha, m.sha)))) patch.sha = m.sha;
     if (m.no_runner && (patch.status ?? open.status) === "failed") patch.no_runner = true;
     if (m.note && (!open.note || (patch.no_runner && patch.status))) patch.note = m.note.slice(-NOTE_MAX);

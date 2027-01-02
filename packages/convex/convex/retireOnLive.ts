@@ -33,7 +33,8 @@ import { extractSessionTrailer } from "@codecast/shared/blame";
 import { commitBySha } from "./deployTargetsState";
 import { reachOf } from "./deployReach";
 import { workspaceGrantsAccess } from "./lib/access";
-import { classifyNamedWorkState, retireRefusal } from "./conversations";
+import { classifyNamedWorkState } from "./conversations";
+import { retireRefusal } from "./dormancy";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { extractDaemonCommandConversationId } from "./daemonCommandUtils";
 import { PRESENCE_FRESH_MS } from "./presencePolicy";
@@ -224,7 +225,7 @@ async function notLiveOn(ctx: any, conv: Doc<"conversations">, landed: Doc<"comm
       if (fresh && !fresh.length) continue;
       if (++reads > REACH_READS_MAX) return "its change is too long to read";
       for (const f of files ?? []) seen.add(f);
-      const reach = await reachOf(ctx, canRead, repository, { sha: c.sha, main_at: c.main_at!, merged_at: c.main_at! }, fresh);
+      const reach = await reachOf(ctx, canRead, repository, { sha: c.sha, merged_at: null }, fresh);
       // A change no target ships is live once it lands, as `cast flow await-deploy` reads it.
       for (const t of reach?.targets ?? []) if (t.state !== "live") waiting.add(t.target);
     }
@@ -271,7 +272,7 @@ export async function askDaemonToRetire(ctx: any, conv: Doc<"conversations">, no
  * (deploys.ts onDeployStatus); reading the commit rows instead would read every one's patches.
  */
 export async function carriedSessions(ctx: any, d: Doc<"deploys">): Promise<Id<"conversations">[]> {
-  const own = await commitBySha(ctx, d.repository!, d.sha!);
+  const own = await commitBySha(ctx, d.workspace, d.repository!, d.sha!);
   const ids = [own?.conversation_id, ...(d.commits ?? []).map((c) => c.conversation_id)];
   return [...new Set(ids.flatMap((id) => (id ? [String(id)] : [])))].slice(0, SESSIONS_MAX) as Id<"conversations">[];
 }

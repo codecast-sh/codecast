@@ -56,7 +56,7 @@ export function TemporaryPill({ conversationId, title, messages, agentRunning }:
         <DropdownMenuTrigger asChild>
           <button type="button" disabled={busy} aria-busy={busy} className={`${PILL} ${expired ? "text-sol-red" : "text-sol-yellow"}`} data-temporary-pill data-temporary-phase={mark.row.phase} data-temporary-deleting={running ? "" : undefined} title={mark.line ?? undefined}>
             {mark.reviewing && !running ? <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" data-temporary-reviewing /> : <Timer className="h-2.5 w-2.5 shrink-0" />}
-            <span className="whitespace-nowrap">{running ? t("Deleting…") : mark.chip ?? t("Temporary")}</span>
+            <span className="whitespace-nowrap">{running ? t("Deleting…") : mark.chip ?? t("Ephemeral")}</span>
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start">

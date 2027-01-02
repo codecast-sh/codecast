@@ -105,6 +105,14 @@ test("kit elements carry no script: a handler or a script address never reaches 
   await close();
 });
 
+test("a finding opens a section of its page here, and any other page in a tab of its own", async () => {
+  await import("../../../../shared/decisionKit/decision-kit.js");
+  const root = document.createElement("main");
+  root.innerHTML = '<dk-board><dk-finding href="#late">Late</dk-finding><dk-finding href="https://elsewhere.example/">Away</dk-finding></dk-board>';
+  (window as any).decisionKit.draw(root, "https://app.test");
+  expect(Array.from(root.querySelectorAll("a.dk-finding-row"), (a) => [a.getAttribute("target"), a.getAttribute("rel")])).toEqual([[null, null], ["_blank", "noreferrer"]]);
+});
+
 test("a page with something of its own to run or load is shown whole in its frame", async () => {
   for (const html of [
     plain("<div id=x></div><script>x.textContent='Built here'</script>"),

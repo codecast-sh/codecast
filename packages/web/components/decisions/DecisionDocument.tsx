@@ -22,6 +22,9 @@ import { DeployedIn } from "../line/widgets/DeployedIn";
 import { DecisionSource } from "./DecisionSource";
 import "../line/workspace/workspace.css";
 import { OptionPages } from "./OptionPages";
+import { DesignHead } from "./DesignStage";
+import { isDesignCard } from "@codecast/shared/contracts/designCard";
+import { decisionWords } from "@codecast/shared/contracts/changeCard";
 import { CardUntil } from "./CardUntil";
 import { DecisionPager } from "./DecisionPager";
 import { useDecisionStep, type DecisionStep } from "../../hooks/useDecisionStep";
@@ -109,14 +112,18 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
   const restated = !!decision.card && restatesCard(gateDoc(detail.doc?.content ?? ""), decision.card);
   // A report carries the words beside it (DecisionReport).
   const hasWords = !!(gateDoc(detail.doc?.content ?? "") || decision.context_md) && (!!decision.card || !decision.report_slug);
-  const body = hasWords && !restated ? <DecisionBody decision={decision} detail={detail} report={false} /> : null;
+  // A design card (contracts/designCard) leads with its pictures and their answers; who asked and the rest follow them.
+  const design = !decision.card && !priorityCard && isDesignCard(decision);
+  const body = hasWords && !restated && !design ? <DecisionBody decision={decision} detail={detail} report={false} /> : null;
+
+  const answers = <DecisionAnswerControls decision={decision} onAnswer={onAnswer} onDismiss={pending ? onDismiss : undefined} keys recommendation={rec} snooze={snoozeBelow ? snooze : undefined} />;
 
   return (
     <DecisionHtmlLayout>
     <div className={`h-full overflow-y-auto decision-doc${pager ? " decision-doc-nav" : ""}`} data-main-scroll>
       {/* One measure for every decision: a change card stacks its proof over its examples, so it needs no wider page. */}
       {/* A priority card sets its changes beside where your words went, so it takes a wider page. */}
-      <div className={`${priorityCard ? "max-w-6xl" : "max-w-4xl"} mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-16`}>
+      <div className={`${priorityCard ? "max-w-6xl" : design ? "max-w-[69rem]" : "max-w-4xl"} mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-16`}>
         {nav ?? (pager && (
           <nav className="decision-nav flex items-center gap-3" data-decision-nav>
             <Link href={withView("/decisions", listView)} className={`inline-flex items-center gap-1 text-meta text-sol-text-dim hover:text-sol-text transition-colors no-underline${priorityCard ? ` ${TOUCH_HEIGHT}` : ""}`} data-decision-nav-all>
@@ -130,6 +137,16 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
         {/* ── Header ── */}
         <header className="mt-4">
           {banner && <div className="decision-status-banner mb-3" role="status" data-decision-banner={decision.status}>{banner}</div>}
+          {design && (
+            <section className="mb-6" data-decision-design>
+              <DesignHead words={decision.report_slug ? null : decisionWords(decision.context_md, detail.doc?.content)} options={decision.options}>
+                <h1 className="decision-question text-sol-text" data-long={decision.question.length > 140 ? "" : undefined}>{decision.question}</h1>
+              </DesignHead>
+              {answerInOptions ? <>{heldNote && <div className="mt-3">{heldNote}</div>}{answers}</> : <OptionPages decision={decision} chosen={chosen} />}
+              {settled && <div className="mt-4" data-decision-outcome><DecisionAnswerRecord decision={decision} a={a} /></div>}
+              <RunFallbackLine run={pending ? decision.run : undefined} className="mt-3" />
+            </section>
+          )}
           <div className="flex items-center gap-2 flex-wrap text-meta text-sol-text-dim">
             {/* The wait leads, as its consequence for the reader; a settled
                 card says its verdict once, as the card's last line with who
@@ -153,7 +170,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
           </div>
           {/* A change card leads with what changed, and its cause and goal under
               it, so the first line says what and the second says why. */}
-          {decision.card ? <ChangeCardHeadline card={decision.card} question={decision.question} questionFirst className="mt-3" /> : priorityCard ? null : (
+          {decision.card ? <ChangeCardHeadline card={decision.card} question={decision.question} questionFirst className="mt-3" /> : priorityCard ? null : design ? meta : (
             <>
               <h1 className="mt-3 decision-question text-sol-text" data-long={decision.question.length > 140 ? "" : undefined}>{decision.question}</h1>
               {meta}
@@ -216,11 +233,11 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
 
         {/* ── Options ── */}
         {/* A settled decision's options collapse into its outcome line. */}
-        {settled && <section className="mt-8" data-decision-outcome>
+        {settled && !design && <section className="mt-8" data-decision-outcome>
           <h2 className="decision-kicker mb-2">The answer</h2>
           <DecisionAnswerRecord decision={decision} a={a} />
         </section>}
-        {!settled && !verdictBar && !outcome && !priorityCard && <DecisionHtmlAnswers><section className="mt-8">
+        {!settled && !design && !verdictBar && !outcome && !priorityCard && <DecisionHtmlAnswers><section className="mt-8">
           <h2 className="decision-kicker">{!pending && a.changeable ? "Change your answer" : decision.card ? "Your call" : "Options"}{decision.kind && decision.kind !== "single" ? ` · ${decision.kind === "multi" ? "pick several" : decision.kind === "rank" ? "rank them" : "a form"}` : ""}</h2>
           {/* Option pages (L6) compare side by side above the list; a card's
               number answers on a single kind, where one option is the answer. */}
@@ -241,7 +258,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
             {answerInOptions ? (
               <>
                 {heldNote}
-                <DecisionAnswerControls decision={decision} onAnswer={onAnswer} onDismiss={pending ? onDismiss : undefined} keys recommendation={rec} snooze={snoozeBelow ? snooze : undefined} />
+                {answers}
               </>
             ) : (
               <DecisionOptionList

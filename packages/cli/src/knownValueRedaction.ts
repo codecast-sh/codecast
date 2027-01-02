@@ -34,7 +34,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { mapLimit } from "@codecast/shared/async";
 import { isCredentialName, parseDotenv } from "@codecast/shared/contracts/secretRules";
-import type { DigestMatcher } from "./digestMatcher.js";
+import type { DigestList } from "./digestMatcher.js";
 import {
   BoundedReads, type Collector, EnvFolderList, FolderNotReadableError, type KnownValue, type KnownValueMatcher, ParsedFiles, SpacedTry,
   buildInPieces, buildMatcher, inTime, isGone, mayPass, redactWithMatcher, scan,
@@ -214,7 +214,7 @@ let active: KnownValueMatcher | null = null;
 /** The values `active` does not hold yet, in force while a matcher that holds them is built. */
 let early: KnownValueMatcher | null = null;
 /** The Vault's values, as digests. */
-let digests: DigestMatcher | null = null;
+let digests: DigestList | null = null;
 
 /** Replace exact occurrences of this machine's known secret values. A pass-through until the daemon starts the store. */
 export function redactKnownValues(text: string): string {
@@ -246,7 +246,7 @@ export type KnownValueSources = {
   vault?: {
     values: () => KnownValue[];
     /** The same list as digests, from a server that sends them; `values` is empty then. */
-    digests?: () => DigestMatcher | null;
+    digests?: () => DigestList | null;
     refresh: () => Promise<boolean>;
     /** Whether a poll has said what the values are; absent counts as yes. */
     settled?: () => boolean;
