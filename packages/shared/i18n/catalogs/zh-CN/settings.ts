@@ -140,6 +140,8 @@ export const settingsZhCN: Record<string, string> = {
 
   // Interface section
   "Interface": "界面显示",
+  "Continue stalled sessions": "让停滞的会话继续",
+  "When a session stops with work left, tell it once to go on. If it stops again, it goes to Needs You.": "会话在工作未完成时停下，会提醒它继续一次。如果再次停下，则进入“需要你”。",
   "Close sessions that committed to a pull request once it merges": "拉取请求合并后关闭已提交到它的会话",
   "Running, waiting and pinned ones stay.": "运行中、等待中和已固定的会话保留。",
   "Also when it closes without merging": "未合并直接关闭时也关闭这些会话",

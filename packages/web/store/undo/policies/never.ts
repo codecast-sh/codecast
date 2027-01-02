@@ -325,6 +325,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   setWalkiePref: SETTINGS,
   setWeeklyCardEnabled: SETTINGS,
   setClearSessionsOnPr: SETTINGS,
+  setAutoContinueStalled: SETTINGS,
   setTelemetryOptOut: DELETE,
   setWeeklyCardOptions: SETTINGS,
   movePriority: PRIORITY,

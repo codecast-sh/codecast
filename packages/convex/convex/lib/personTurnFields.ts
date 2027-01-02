@@ -13,3 +13,6 @@ export const personTurnFields = {
   // The person's turn already continued, even if its queue row moves to another seat.
   quiet_turn_continued_at: v.optional(v.number()),
 };
+
+/** The person's own switch for that, on the users row (Settings > Profile). Absent is off. */
+export const autoContinueFields = { auto_continue_stalled: v.optional(v.boolean()) };

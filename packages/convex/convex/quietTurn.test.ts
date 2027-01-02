@@ -27,8 +27,7 @@ async function quiet(status: string, conv: Record<string, unknown> = {}, ago = 3
   const now = Date.now();
   const at = now - ago;
   const id = await t.run(async ctx => {
-    const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
-    await ctx.db.insert("system_config", { key: "quiet_turn_recovery", value: JSON.stringify({ enabled: true, userIds: [user_id], excludedDeviceIds: [] }), updated_at: now });
+    const user_id = await ctx.db.insert("users", { name: "Fixture", auto_continue_stalled: true } as any);
     await ctx.db.insert("devices", { user_id, device_id: "test-host", label: "Test", platform: "darwin", last_seen: now });
     const id = await ctx.db.insert("conversations", {
       owner_device_id: "test-host",
@@ -299,7 +298,7 @@ for (const result of ["stalled", "needs_input", "timeout"] as const) {
 test("without recovery the idle push keeps its original grace period", async () => {
   const w = await quiet("idle");
   await w.t.run(async ctx => {
-    await ctx.db.delete((await ctx.db.query("system_config").unique())!._id);
+    await ctx.db.patch((await ctx.db.get(w.id))!.user_id, { auto_continue_stalled: undefined });
     await scheduleNeedsInputCheck(ctx, w.id, "idle", w.at);
   });
   const [check] = await w.jobs("classifySettle");
@@ -418,17 +417,13 @@ test("only a new human send releases Stop, and replaying the old click is harmle
 });
 
 test("recovery checks the switch and the owning machine when the answer arrives", async () => {
-  for (const hold of ["missing", "disabled", "invalid", "excluded", "offline", "reserved", "unknown"]) {
+  for (const hold of ["off", "offline", "reserved", "unknown"]) {
     const w = await quiet("idle");
     const revision = (await w.tail()).revision;
     await w.t.run(async ctx => {
-      const setting = (await ctx.db.query("system_config").unique())!;
       const device = (await ctx.db.query("devices").unique())!;
       switch (hold) {
-        case "missing": return ctx.db.delete(setting._id);
-        case "disabled": return ctx.db.patch(setting._id, { value: '{"enabled":false,"excludedDeviceIds":[]}' });
-        case "invalid": return ctx.db.patch(setting._id, { value: "bad json" });
-        case "excluded": return ctx.db.patch(setting._id, { value: '{"enabled":true,"userIds":"all","excludedDeviceIds":["test-host"]}' });
+        case "off": return ctx.db.patch((await ctx.db.get(w.id))!.user_id, { auto_continue_stalled: undefined });
         case "offline": return ctx.db.patch(device._id, { last_seen: w.at });
         case "reserved": return ctx.db.patch(device._id, { reserved_for: "release" });
         case "unknown": return ctx.db.delete(device._id);
@@ -512,7 +507,7 @@ test("off prevents new park checks and stops existing ones without touching the 
   const before = await w.row();
   await schedule();
   expect(await w.jobs("classifySettle")).toHaveLength(1);
-  await w.t.run(async ctx => ctx.db.delete((await ctx.db.query("system_config").unique())!._id));
+  await w.t.run(async ctx => ctx.db.patch((await ctx.db.get(w.id))!.user_id, { auto_continue_stalled: undefined }));
   await schedule();
   expect(await w.check()).toEqual({ scheduled: false, reason: "status_hibernated" });
   expect(await w.t.query(internal.idleSummary.getMessagesForSummary, { conversation_id: w.id, status_ts: w.at })).toBeNull();
@@ -521,16 +516,21 @@ test("off prevents new park checks and stops existing ones without touching the 
   expect(await w.jobs("")).toHaveLength(1);
 }, 30_000);
 
-test("only a valid user list or explicit all enables the rollout", async () => {
+test("the setting is each person's own, off until they turn it on", async () => {
   const w = await quiet("hibernated");
   const user = (await w.row()).user_id;
   const other = await w.t.run(ctx => ctx.db.insert("users", { name: "Other" } as any));
-  for (const userIds of [undefined, [], [other], [user, "invalid"], [user, 42], "*", "all"]) {
-    await w.t.run(async ctx => ctx.db.patch((await ctx.db.query("system_config").unique())!._id, {
-      value: JSON.stringify({ enabled: true, userIds, excludedDeviceIds: [] }),
-    }));
-    expect((await w.check()).scheduled).toBe(userIds === "all");
-    await w.settle("stalled");
-    expect(await w.queued()).toHaveLength(userIds === "all" ? 1 : 0);
-  }
+  const press = (who: any, on: boolean) => w.t.withIdentity({ subject: who + "|login" }).mutation(api.dispatch.dispatch, { action: "setAutoContinueStalled", args: [on] });
+  const stored = (who: any) => w.t.run(async ctx => ((await ctx.db.get(who)) as any).auto_continue_stalled ?? null);
+  await press(user, false);
+  expect(await stored(user)).toBeNull();
+  await press(other, true);
+  expect(await stored(user)).toBeNull();
+  expect((await w.check()).scheduled).toBe(false);
+  await w.settle("stalled");
+  expect(await w.queued()).toHaveLength(0);
+  await press(user, true);
+  expect((await w.check()).scheduled).toBe(true);
+  await w.settle("stalled");
+  expect(await w.queued()).toHaveLength(1);
 });

@@ -1,4 +1,4 @@
-import { recoveryFor, type LiveCheck } from "./parkCheck";
+import { autoContinues, type LiveCheck } from "./parkCheck";
 import { isDeviceOnline } from "../ccAccountsShared";
 import { formatScheduledTask, isReservedDevice, stripPastedContent } from "@codecast/shared/contracts";
 import { rowVerifiedWake } from "@codecast/shared/contracts/inboxPlacement";
@@ -11,13 +11,11 @@ import type { MutationCtx } from "../functions";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 
-// The switch and its exclusions are one atomic setting. Only an explicit
-// enable with a valid list of device IDs permits a send.
+// The person turned it on, and their session's machine is online and not kept for another job.
 async function canResumeHere(ctx: MutationCtx, conv: Doc<"conversations">, now: number): Promise<boolean> {
   const owner = conv.owner_device_id;
   if (!owner) return false;
-  const excluded = await recoveryFor(ctx, conv.user_id);
-  if (!excluded || excluded.includes(owner)) return false;
+  if (!await autoContinues(ctx, conv.user_id)) return false;
   const device = await ctx.db.query("devices")
     .withIndex("by_user_device", q => q.eq("user_id", conv.user_id).eq("device_id", owner)).unique();
   return !!device && isDeviceOnline(device, now) && !isReservedDevice(device);
@@ -81,7 +79,7 @@ export async function recoverQuietTurn(ctx: MutationCtx, conv: Doc<"conversation
 // answers. Check both boundaries so switching off leaves a parked row alone.
 export async function liveCheckStillApplies(ctx: any, conv: Doc<"conversations">, statusTs: number): Promise<boolean> {
   const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
-  return session?.agent_status_updated_at === statusTs && (session.agent_status !== "hibernated" || !!await recoveryFor(ctx, conv.user_id));
+  return session?.agent_status_updated_at === statusTs && (session.agent_status !== "hibernated" || await autoContinues(ctx, conv.user_id));
 }
 
 /** Whether this reading started the session's own work again. Only a stall does: a machine wait can be a colleague's answer
