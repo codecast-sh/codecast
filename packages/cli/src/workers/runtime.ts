@@ -85,13 +85,15 @@ export function runWorker(kind: string): void {
         }
         if (frame.operation === "ingest") {
           inflight.add(frame.id!);
-          const deadline = setTimeout(finish, remaining);
+          // No kill at the deadline: this process holds other transcripts' reads too. The cursor's own
+          // deadline ends the work, and the host replaces a worker that never answers (host.ts).
           void ingests.request(frame.payload as IngestPayload, frame.id!).then(result => {
-            if (Date.now() >= frame.deadline!) return finish();
+            inflight.delete(frame.id!);
             send({ v: 1, kind: frame.kind, type: "result", id: frame.id, operation: "ingest", result });
           }, () => {
+            inflight.delete(frame.id!);
             send({ v: 1, kind: frame.kind, type: "error", id: frame.id, error: "operation_failed" });
-          }).finally(() => { clearTimeout(deadline); inflight.delete(frame.id!); });
+          });
           continue;
         }
         if (frame.operation === "scan") {

@@ -248,8 +248,8 @@ try {
   const tailLine=JSON.stringify({type:'response_item',timestamp:'2026-09-05T12:00:00.000Z',payload:{type:'message',role:'assistant',content:[{type:'output_text',text:'empty-window new TUI tail'}]}})+'\n';
   const backlogText=codexText.slice(0,codexText.indexOf('{"type":"response_item"'))+historyLine+tailLine;
   const backlog=file('full-native-unregistered-id',backlogText);await codex(backlog,'full-native-unregistered-id');assert.equal(getPosition(backlog),fs.statSync(backlog).size);assert.ok([...rows.values()].some(m=>m.content==='empty-window new TUI tail'));
-  const exhaustion=file('empty-exhaustion',(' '.repeat(1024*1024-1)+'\n').repeat(27)+claudeLine('after-empty-exhaustion','eventual complete drain'));
-  await assert.rejects(claude(exhaustion,'empty-exhaustion'),/continuation budget/);assert.equal(getPosition(exhaustion),25*1024*1024);assert.ok(!rows.has('after-empty-exhaustion'));
+  const exhaustion=file('empty-exhaustion',(' '.repeat(63)+'\n').repeat(d.SYNC_ROWS_PER_PASS*(d.MAX_SYNC_CONTINUATIONS+3))+claudeLine('after-empty-exhaustion','eventual complete drain'));
+  await assert.rejects(claude(exhaustion,'empty-exhaustion'),/continuation budget/);assert.equal(getPosition(exhaustion),64*d.SYNC_ROWS_PER_PASS*(d.MAX_SYNC_CONTINUATIONS+1));assert.ok(!rows.has('after-empty-exhaustion'));
   await Promise.all([claude(exhaustion,'empty-exhaustion'),claude(exhaustion,'empty-exhaustion')]);assert.equal(getPosition(exhaustion),fs.statSync(exhaustion).size);assert.ok(rows.has('after-empty-exhaustion'));
   const actual = await readTranscriptIngest({client:'codex',file:co,sessionId:'codex',offset:0});
   assert.deepEqual(JSON.parse(JSON.stringify(actual.messages)),JSON.parse(JSON.stringify(parseCodex(codexText))));

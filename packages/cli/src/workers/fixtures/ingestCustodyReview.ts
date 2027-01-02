@@ -90,9 +90,9 @@ export async function custodyReview(f:any) {
   const manyId='many-count',many=file(manyId,JSON.stringify({messages:Array.from({length:2500},()=>({type:'gemini',content:'identical independent occurrence',timestamp:'2026-09-05T12:00:00Z'}))}));delete cache[manyId];createFailed=true;
   const scheduled=owner.create(map,many,{client:'gemini',file:many,sessionId:manyId},()=>gemini(many,manyId),{debounceMs:0,maxWaitMs:0,maxRetries:1,onGiveUp:()=>gaveUp++});
   scheduled.invalidate();await until(()=>gaveUp>0);assert.equal(internal.geminiSyncedCounts.get(many)??0,0);assert.ok((pending[manyId]?.length??0)<=512);
-  const emptyId='continuation-exhaustion',empty=file(emptyId,'\n'.repeat(256*27)+claudeLine('after-exhaustion','after bounded empty windows'));let emptyExhausted=0;
+  const emptyId='continuation-exhaustion',empty=file(emptyId,'\n'.repeat(d.SYNC_ROWS_PER_PASS*(d.MAX_SYNC_CONTINUATIONS+3))+claudeLine('after-exhaustion','after bounded empty windows'));let emptyExhausted=0;
   const emptyOwner=owner.create(map,empty,{client:'claude',file:empty,sessionId:emptyId},()=>claude(empty,emptyId),{debounceMs:0,maxWaitMs:0,maxRetries:1,onGiveUp:()=>emptyExhausted++});
-  emptyOwner.invalidate();await until(()=>emptyExhausted>0);assert.equal(getPosition(empty),256*25);
+  emptyOwner.invalidate();await until(()=>emptyExhausted>0);assert.equal(getPosition(empty),d.SYNC_ROWS_PER_PASS*(d.MAX_SYNC_CONTINUATIONS+1));
   const manyBefore=sent.length,mtime=fs.statSync(many).mtimeMs;createFailed=false;
   let timer:ReturnType<typeof setInterval>|undefined;
   try{

@@ -137,12 +137,13 @@ async function windowFor(job: IngestJob, before: IngestIdentity) {
       const cut = job.client === 'cursor' ? cursorPassBoundary(buf,len,eof && limited === available,from) : buf.lastIndexOf(0x0a,len-1);
       if (cut < 0) return cut;
       let records = 0;
+      const most = job.rows ?? INGEST_WINDOW_ROWS;
       for (let start=0;start<=cut;) {
         const end=buf.indexOf(0x0a,start);
         if (end<0 || end>cut) break;
         if (job.client === 'cursor') {
-          if (isCursorRoleHeaderLine(buf.toString('utf8',start,end)) && ++records > INGEST_WINDOW_ROWS) return start-1;
-        } else if (++records >= INGEST_WINDOW_ROWS) return end;
+          if (isCursorRoleHeaderLine(buf.toString('utf8',start,end)) && ++records > most) return start-1;
+        } else if (++records >= most) return end;
         start=end+1;
       }
       return cut;

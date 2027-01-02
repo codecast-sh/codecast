@@ -3,10 +3,15 @@ import { type ChildProcess } from "../proc.js";
 import { FrameDecoder, encodeFrame, MAX_QUEUE, MAX_INFLIGHT, MAX_DEADLINE_MS, type WorkerFrame } from "./protocol.js";
 import { killWorkerGroup, workerEnv, workerInvocation } from "./invocation.js";
 import { sawSuspend } from "../suspendClock.js";
+import { loopFrozenMs, loopTimeout } from "./ingestDeadline.js";
 import type { WorkerKind } from "./operations.js";
 export class WorkerUnavailable extends Error {}
 export class WorkerOperationError extends Error {}
-type Pending = { frame: WorkerFrame; resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; abort?: () => void; signal?: AbortSignal; sent: boolean };
+type Pending = { frame: WorkerFrame; resolve: (value: unknown) => void; reject: (error: Error) => void; timer: { clear: () => void }; abort?: () => void; signal?: AbortSignal; sent: boolean; onLate?: (result: unknown) => void };
+// How long a transcript read nobody waits for any more may take to answer before its worker counts as stuck.
+const ABANDONED_GRACE_MS = 30_000;
+// A kind that crashed three times in this window rests for as long, then is tried again.
+const CRASH_WINDOW_MS = 600_000;
 export type WorkerHostOptions = {
   invocation?: { command: string; args: string[] };
   env?: NodeJS.ProcessEnv;
@@ -19,6 +24,8 @@ export type WorkerHostOptions = {
 export class WorkerHost {
   private child: ChildProcess | null = null;
   private pending = new Map<string, Pending>();
+  /** Sent transcript reads whose caller gave up. The worker serves every transcript, so it is left to finish them. */
+  private abandoned = new Map<string, { clear: () => void; onLate?: (result: unknown) => void }>();
   private generation = 0;
   private sequence = 0;
   private crashes: number[] = [];
@@ -35,7 +42,8 @@ export class WorkerHost {
     this.wall = this.wallNow(); this.mono = this.monoNow();
   }
   private wallNow() { return this.options.clock?.wall() ?? Date.now(); }
-  private monoNow() { return this.options.clock?.mono() ?? performance.now(); }
+  /** Time this loop could run in: a freeze says nothing about the worker (ingestDeadline.ts). */
+  private monoNow() { return this.options.clock?.mono() ?? performance.now() - loopFrozenMs(); }
   private sampleClock() {
     const wall = this.wallNow(), mono = this.monoNow();
     if (sawSuspend(wall - this.wall, mono - this.mono)) {
@@ -46,22 +54,25 @@ export class WorkerHost {
     return { wall, mono, waking: mono <= this.wakeUntil };
   }
   get state() { return { kind: this.kind, pid: this.child?.pid ?? null, generation: this.generation, pending: this.pending.size, disabled: this.disabled, closed: this.closed, retryAt: this.retryAt }; }
-  request(operation: "ping" | "read" | "scan" | "ingest" | "prepare" | "messagesSdk" | "payloadCodec", payload: unknown, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<unknown> {
+  request(operation: "ping" | "read" | "scan" | "ingest" | "prepare" | "messagesSdk" | "payloadCodec", payload: unknown, opts: { timeoutMs?: number; signal?: AbortSignal; onLate?: (result: unknown) => void } = {}): Promise<unknown> {
     const clock = this.sampleClock();
     const timeout = opts.timeoutMs ?? 5000;
     if (!Number.isInteger(timeout) || timeout <= 0 || timeout > MAX_DEADLINE_MS) return Promise.reject(new WorkerOperationError("invalid worker deadline"));
     if (opts.signal?.aborted) return Promise.reject(new WorkerOperationError("cancelled"));
+    if (this.disabled && clock.mono >= this.retryAt) { this.disabled = false; this.crashes = []; }
     if (this.closed || this.disabled || clock.mono < this.retryAt) return Promise.reject(new WorkerUnavailable("worker unavailable"));
     if (this.pending.size >= MAX_QUEUE + MAX_INFLIGHT) return Promise.reject(new WorkerUnavailable("worker queue full"));
     const frame: WorkerFrame = { v: 1, kind: this.kind, type: "request", id: `${this.generation + 1}_${++this.sequence}`, operation, payload, deadline: clock.wall + timeout };
     try { encodeFrame(frame); } catch { return Promise.reject(new WorkerOperationError("invalid worker request")); }
     return new Promise((resolve, reject) => {
-      const p: Pending = { frame, resolve, reject, sent: false, timer: setTimeout(() => {
+      const p: Pending = { frame, resolve, reject, sent: false, onLate: opts.onLate, timer: loopTimeout(() => {
+        if (this.abandon(p, new WorkerUnavailable("worker deadline"))) return;
         if (p.sent) this.fail(this.generation, new WorkerUnavailable("worker deadline"));
         else this.settle(frame.id!, new WorkerUnavailable("worker queue deadline"));
       }, timeout), signal: opts.signal };
       if (opts.signal) {
         p.abort = () => {
+          if (this.abandon(p, new WorkerOperationError("cancelled"))) return;
           if (p.sent) {
             this.settle(frame.id!, new WorkerOperationError("cancelled"));
             this.fail(this.generation, new WorkerUnavailable("worker cancelled"), false);
@@ -112,16 +123,22 @@ export class WorkerHost {
       if (frame.pid !== this.child?.pid) throw new Error("wrong worker pid");
       this.lastHeartbeat = this.monoNow(); return;
     }
+    const left = frame.id && this.abandoned.get(frame.id);
+    if (left && ["result", "error"].includes(frame.type)) {
+      left.clear(); this.abandoned.delete(frame.id!);
+      if (frame.type === "result") left.onLate?.(frame.result);
+      this.pump(); return;
+    }
     const p = frame.id && this.pending.get(frame.id);
     if (!p || !p.sent || !["result", "error"].includes(frame.type)) throw new Error("unexpected worker response");
-    if (clock.wall >= p.frame.deadline!) { this.fail(this.generation, new WorkerUnavailable("worker deadline")); return; }
+    if (p.frame.operation !== "ingest" && clock.wall >= p.frame.deadline!) { this.fail(this.generation, new WorkerUnavailable("worker deadline")); return; }
     if (frame.type === "result" && frame.operation !== p.frame.operation) throw new Error("wrong result operation");
     this.settle(frame.id!, frame.type === "error" ? new WorkerOperationError(frame.error) : null, frame.result);
     this.pump();
   }
   private pump() {
     if (!this.child) return;
-    let active = [...this.pending.values()].filter(p => p.sent).length;
+    let active = [...this.pending.values()].filter(p => p.sent).length + this.abandoned.size;
     for (const p of this.pending.values()) {
       if (active >= MAX_INFLIGHT) break;
       if (p.sent) continue;
@@ -129,11 +146,20 @@ export class WorkerHost {
       this.child.stdin!.write(encodeFrame(p.frame));
     }
   }
+  /** Give up on a sent transcript read without ending the worker under everyone else's. False for anything else. */
+  private abandon(p: Pending, error: Error): boolean {
+    if (!p.sent || p.frame.operation !== "ingest") return false;
+    const id = p.frame.id!, generation = this.generation;
+    const stuck = loopTimeout(() => this.fail(generation, new WorkerUnavailable("worker stuck")), ABANDONED_GRACE_MS);
+    this.abandoned.set(id, { clear: stuck.clear, onLate: p.onLate });
+    this.settle(id, error);
+    return true;
+  }
   private settle(id: string, error: Error | null, result?: unknown) {
     const p = this.pending.get(id);
     if (!p) return;
     this.pending.delete(id);
-    clearTimeout(p.timer);
+    p.timer.clear();
     if (p.abort) p.signal?.removeEventListener("abort", p.abort);
     if (error) p.reject(error); else p.resolve(result);
   }
@@ -150,13 +176,15 @@ export class WorkerHost {
       else if (child.pid) killWorkerGroup(child.pid);
       child.stdin?.destroy(); child.stdout?.destroy(); child.stderr?.destroy();
     }
+    for (const left of this.abandoned.values()) left.clear();
+    this.abandoned.clear();
     for (const id of this.pending.keys()) this.settle(id, error);
     if (!this.closed && crashed && !clock.waking) {
       const now = clock.mono;
-      this.crashes = this.crashes.filter(t => now - t < 600_000);
+      this.crashes = this.crashes.filter(t => now - t < CRASH_WINDOW_MS);
       this.crashes.push(now);
       this.retryAt = now + (this.options.backoffMs ?? [1000, 5000, 30000])[Math.min(this.crashes.length - 1, 2)];
-      if (this.crashes.length >= 3) this.disabled = true;
+      if (this.crashes.length >= 3) { this.disabled = true; this.retryAt = now + CRASH_WINDOW_MS; }
     }
   }
   close() {

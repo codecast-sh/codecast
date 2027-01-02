@@ -92,8 +92,7 @@ export async function coreReview(f:any) {
     console.error('F3_CORE_FENCE_RETRY '+JSON.stringify({uuid,kind,route,rereadDispatch:writes.slice(beforeRetry),destination:cache[id],stored:stored.filter(row=>row.conversationId===cache[id]).length}));
     assert.equal(stored.filter(row=>row.conversationId===cache[id]).length,30);
     if(kind==='new-destination')assert.equal(stored.filter(row=>row.conversationId===conv).length,25);
-    else if(!uuid||route==='pending')assert.deepEqual(writes.slice(beforeRetry).map(row=>row.count),[5]);
-    else assert.deepEqual(writes.slice(beforeRetry).map(row=>row.count),[25,5]);
+    else assert.deepEqual(writes.slice(beforeRetry).map(row=>row.count),[5],'what the server took before the cut is not sent again');
     assert.equal(getPosition(file),fs.statSync(file).size);
   }
   if(!selected||selected==='c2')for(const kind of ['lock','throttle','backlog']){

@@ -33,7 +33,7 @@ import { INGEST_CLIENTS, INGEST_WINDOW_ROWS, type IngestJob } from "./workers/in
 import { TranscriptRetryOwner, transcriptFailureLog, type TranscriptRetrySource } from "./workers/ingestRetryOwner.js";
 import { ingestRetainedWeight } from "./workers/ingestTransport.js";
 import { readTranscriptCwdAsync } from "./workers/transcriptObservation.js";
-import { awaitDeliveryEcho, computeIngestSyncDelta, provenSyncedPrefix, samePersistedFile, transcriptSignatureWatermark, ingestIdentity, ingestMessageTitle, ingestRecord, ingestSource, readTranscriptIngest, retryOnIngestCapacity, sameIngestFile, serializeTranscript, validateTranscriptIngest } from "./workers/ingestClient.js";
+import { awaitDeliveryEcho, computeIngestSyncDelta, provenSyncedPrefix, samePersistedFile, transcriptSignatureWatermark, ingestIdentity, ingestMessageTitle, ingestRecord, ingestSource, nextTranscriptWindow, readTranscriptIngest, retryOnIngestCapacity, sameIngestFile, serializeTranscript, validateTranscriptIngest } from "./workers/ingestClient.js";
 import { checkTranscriptDeadline, outsideTranscriptDeadline } from "./workers/ingestDeadline.js";
 import { commandOf, selfArgv, selfExecArgv, selfExecInfo } from "./selfExec.js";
 import { cursorPassBoundary, readCodexSessionMetaHeadAsync, readCompleteLines, readIngestWindow, sessionMetaHeadCut } from "./transcriptWindow.js";
@@ -11129,7 +11129,7 @@ function deleteTranscriptReceipt(receipts: Map<string,TranscriptReceipt>, key: s
   owner.count--; owner.bytes -= receipt.weight;
   if (!owner.count && !owner.reserved) acceptedPendingOwners.delete(receipt.sessionId);
 }
-function reserveTranscriptReceipts(sessionId: string, conversationId: string, entries: Array<{key:string;signature:string;file:string;identity:string;size:number} | undefined>): {accept:(inputIndexes?:readonly number[])=>void;release:()=>void} | null {
+function reserveTranscriptReceipts(sessionId: string, conversationId: string, entries: Array<{key:string;signature:string;file:string;identity:string;size:number} | undefined>, required = true): {accept:(inputIndexes?:readonly number[])=>void;release:()=>void} | null {
   const owner = acceptedPendingOwners.get(sessionId) ?? {count:0,bytes:0,reserved:0,reservedBytes:0};
   const additions = new Map<string,TranscriptReceipt>();
   const keys = entries.map(entry => entry ? transcriptReceiptKey(entry.key,entry.signature) : undefined);
@@ -11141,7 +11141,8 @@ function reserveTranscriptReceipts(sessionId: string, conversationId: string, en
   }
   const count=additions.size,bytes=[...additions.values()].reduce((sum,entry)=>sum+entry.weight,0);
   if (owner.count+owner.reserved+count>TRANSCRIPT_RECEIPT_ROWS || owner.bytes+owner.reservedBytes+bytes>TRANSCRIPT_RECEIPT_BYTES || acceptedPendingCount+acceptedPendingReserved+count>65_536 || acceptedPendingBytes+acceptedPendingReservedBytes+bytes>64*1024*1024) {
-    transcriptCapacityRefused(sessionId,"receipt");return null;
+    if (required) transcriptCapacityRefused(sessionId,"receipt");
+    return null;
   }
   acceptedPendingOwners.set(sessionId,owner);
   owner.reserved+=count;owner.reservedBytes+=bytes;acceptedPendingReserved+=count;acceptedPendingReservedBytes+=bytes;
@@ -11371,12 +11372,13 @@ async function syncTranscriptMessages(messages: RawMessage[], conversationId: st
     assertTranscriptAuthority(sessionId,conversationId,cache,authorityKeys);
     const batch=remaining.slice(offset,offset+TRANSCRIPT_PENDING_ROWS),entries=[];
     for(const msg of batch){
-      if(msg.uuid){entries.push(undefined);continue;}
       const record=ingestRecord(msg);
-      if(!record){transcriptCapacityRefused(sessionId,"unproven direct receipt");return unresolved;}
-      entries.push({key:record.key,signature:record.signature,file:record.file,identity:record.identity,size:record.sourceSize});
+      if(!record&&!msg.uuid){transcriptCapacityRefused(sessionId,"unproven direct receipt");return unresolved;}
+      entries.push(record&&{key:record.key,signature:record.signature,file:record.file,identity:record.identity,size:record.sourceSize});
     }
-    const reservation=reserveTranscriptReceipts(sessionId,conversationId,entries);
+    // The server drops a second copy of a message with a uuid, so its receipt is optional: it only spares a pass cut
+    // off part way from sending the whole window again. Without receipts a loaded machine resent the same rows for good.
+    const reservation=reserveTranscriptReceipts(sessionId,conversationId,entries,false)??reserveTranscriptReceipts(sessionId,conversationId,entries.map((entry,i)=>batch[i].uuid?undefined:entry));
     if(!reservation)return unresolved;
     try{
       const result=await syncMessagesBatch(batch,conversationId,syncService,retryQueue,batch.every(msg=>!!msg.uuid),reservation.accept,reservation.accept,()=>assertTranscriptAuthority(sessionId,conversationId,cache,authorityKeys));
@@ -12333,6 +12335,7 @@ function scheduleCodexReviewRetirement(
   }, attempt === 0 ? 10_000 : 5_000);
 }
 
+// Files read to their end since this daemon started: a missing image can sit in any window before that.
 const bakImageRecoveryDone = new Set<string>();
 
 function recoverImagesFromBackup(
@@ -12540,11 +12543,14 @@ export const subagentFinish = new SubagentFinishTracker();
 // 1MB parses in low hundreds of ms, where the old 4MB slices held the loop for
 // seconds each and a backlogged sweep compounded them into minute-long freezes.
 const SYNC_BYTES_PER_PASS = 1 * 1024 * 1024;
+// And the rows: three send batches. The position is saved once a whole window is
+// on the server, so this is the most a restart throws away. At 256 rows, eleven
+// batches, a slow machine restarted often enough never finished a window at all.
+export const SYNC_ROWS_PER_PASS = 75;
 // How many bounded passes one invocation will chain (with an event-loop yield
-// between each) before deferring to the next file-watch event / watchdog. Drains up
-// to SYNC_BYTES_PER_PASS * this per trigger — kept at 24MB, matching the old
-// 4MB x 6 — so a large idle backlog catches up just as fast, in smaller bites.
-export const MAX_SYNC_CONTINUATIONS = 24;
+// between each) before deferring to the next file-watch event / watchdog. Drains
+// about 6,000 rows per trigger, and lets other transcripts in between windows.
+export const MAX_SYNC_CONTINUATIONS = 80;
 
 /**
  * Drain any remaining known backlog in bounded passes instead of waiting for
@@ -12564,6 +12570,7 @@ export async function continueSyncPass(
   if (!(bytesConsumed > 0 && lastPosition + bytesConsumed < size)) return;
   if (depth >= MAX_SYNC_CONTINUATIONS) throw new TranscriptIngestRetry("Transcript continuation budget retains unread data");
   await new Promise((resolve) => setImmediate(resolve));
+  await nextTranscriptWindow();
   await next();
 }
 
@@ -12694,7 +12701,7 @@ async function processSessionFilePass(
     // drains in bounded, convergent steps (see constant above) rather than
     // one giant batch. A trailing partial line (a large entry still being
     // written) is left for the next pass.
-    const ingest = await transcriptWaits.read({client:"claude",file:filePath,sessionId,offset:lastPosition,recoverBackup:!bakImageRecoveryDone.has(filePath)}, projectPath);
+    const ingest = await transcriptWaits.read({client:"claude",file:filePath,sessionId,offset:lastPosition,rows:SYNC_ROWS_PER_PASS,recoverBackup:!bakImageRecoveryDone.has(filePath)}, projectPath);
     assertTranscriptReadGeneration(ingest,stats.identity);
     const { bytesConsumed, metadata } = ingest;
     if (!bytesConsumed) return;
@@ -12760,7 +12767,7 @@ async function processSessionFilePass(
   if (messages.length === 0) {
     await commitTranscriptIngest(ingest,sessionId,conversationId,conversationCache,() => {
       setPosition(filePath, lastPosition + bytesConsumed);
-      if (metadata.backupAttempted) bakImageRecoveryDone.add(filePath);
+      if (metadata.backupAttempted && lastPosition + bytesConsumed >= stats.size) bakImageRecoveryDone.add(filePath);
       permissionJustResolved.consume(sessionId, permissionObservation);
     });
     if (isSubagent) void subagentFinish.noteGrowth(filePath, conversationId, syncService);
@@ -13264,7 +13271,7 @@ async function processSessionFilePass(
 
     await commitTranscriptIngest(ingest,sessionId,conversationId,conversationCache,() => {
       setPosition(filePath, lastPosition + bytesConsumed);
-      if (metadata.backupAttempted) bakImageRecoveryDone.add(filePath);
+      if (metadata.backupAttempted && lastPosition + bytesConsumed >= stats.size) bakImageRecoveryDone.add(filePath);
       permissionJustResolved.consume(sessionId, permissionObservation);
       markSynced(filePath, lastPosition + bytesConsumed, messages.length, conversationId);
     });
@@ -13630,7 +13637,7 @@ async function processCursorTranscriptFilePass(
   try {
     // Windowed like claude ingest; the boundary keeps a multi line message
     // whole across passes (see cursorPassBoundary).
-    const ingest = await transcriptWaits.read({client:"cursor",file:filePath,sessionId,offset:lastPosition}, await cursorFolder(sessionId));
+    const ingest = await transcriptWaits.read({client:"cursor",file:filePath,sessionId,offset:lastPosition,rows:SYNC_ROWS_PER_PASS}, await cursorFolder(sessionId));
     assertTranscriptReadGeneration(ingest,stats.identity);
     const {messages,bytesConsumed} = ingest;
     if (!bytesConsumed) return;
@@ -13840,7 +13847,7 @@ async function processCodexSessionPass(
   try {
     // Windowed like claude ingest: one pass per window, continuation below.
     const cachedModel = codexModelPositions.get(filePath);
-    const ingest = await transcriptWaits.read({client:"codex",file:filePath,sessionId,offset:lastPosition,model:cachedModel?.model,modelKnown:cachedModel?.offset === lastPosition}, knownCwd);
+    const ingest = await transcriptWaits.read({client:"codex",file:filePath,sessionId,offset:lastPosition,rows:SYNC_ROWS_PER_PASS,model:cachedModel?.model,modelKnown:cachedModel?.offset === lastPosition}, knownCwd);
     assertTranscriptReadGeneration(ingest,stats.identity);
     const {messages,bytesConsumed,metadata} = ingest;
     if (!bytesConsumed) return;
