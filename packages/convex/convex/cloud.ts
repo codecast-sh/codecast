@@ -34,7 +34,7 @@ import { requireClaudeProfileOn } from "./sessionLaunch";
 import { checkoutInUseMessage, CLOUD_LEAVE_OUT_MAX, CLOUD_PLACEMENT_LINE_CHARS, CLOUD_PLACEMENT_LINES_MAX, CLOUD_PLACEMENT_STEPS, cloudStartWrongLaptop, deviceDisplayName, fromConvexAgentType, isHttpOrigin, LOCAL_MIRROR_MODES, LOCAL_MIRROR_STATUSES, mirrorLaptops, parseOwnerRepo, type CloudPlacementProgress, type CloudWorkspaceMode, type LocalMirrorMode, type MirrorResolve } from "@codecast/shared/contracts";
 import { resolveConversationRefRanked } from "./conversationSessionLookup";
 import { cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorFields } from "./lib/cloudHostValidators";
-import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant, placementFailureText, refusedStartNext, spawnerNotice } from "./cloudPlacement";
+import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant, oldCodeNotice, placementFailureText, refusedStartNext, spawnerNotice } from "./cloudPlacement";
 import { githubAccessAdvice, githubAccessGap } from "@codecast/shared/contracts/githubScopes";
 import { githubTokenFor } from "./lib/sealedPlaces";
 import { handleCancelPeerBrowserExec, handleRequestPeerBrowserExec, handleRequestPeerBrowserLink } from "./lib/peerBrowser";
@@ -294,6 +294,18 @@ export const reportPlacementFailure = mutation({
       updated_at: Date.now(),
     });
     return { recorded: true as const };
+  },
+});
+
+/** What a session started straight on a host began from (cloud_seed), and, when its code is old, the words it is told. */
+export const reportStartBase = mutation({
+  args: { api_token: v.optional(v.string()), conversation_id: v.id("conversations"), seed: v.optional(cloudSeedArg), old: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    const conv = userId && await ctx.db.get(args.conversation_id);
+    if (!conv || conv.user_id !== userId) return;
+    if (args.seed) await ctx.db.patch(conv._id, { cloud_seed: { ...args.seed, at: Date.now() } });
+    if (args.old) await enqueuePendingMessage(ctx, conv, userId, oldCodeNotice(conv, args.old));
   },
 });
 
