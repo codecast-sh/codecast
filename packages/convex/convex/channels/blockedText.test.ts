@@ -4,6 +4,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { internal } from "../_generated/api";
 import { performSetThreadState } from "../lib/threadStateWrite";
 import { askCore, answerCore } from "../sessionDecisions";
+import { readVerdictCore } from "../decisionReaders";
 import { answeredThreadStateFields } from "@codecast/shared/contracts";
 import { clearCalls, drain, fakeLinq, json, pair, respondWith, sends, sentText, world } from "./linq.testkit";
 
@@ -33,7 +34,26 @@ async function blockedWorld() {
     w.t.run((ctx: any) => askCore(ctx, { userId: w.ash }, { session_id: "work-s", question: "Ship the billing fix now?", options: [{ label: "Ship it" }, { label: "Wait" }], context_md: "Why.", category: "approach" }));
   const answerCard = (id: string) => w.t.run(async (ctx: any) => void (await answerCore(ctx, { userId: w.ash }, { decision_id: id, answer_index: 0 })));
   const phoneSettings = (fields: object) => w.t.run(async (ctx: any) => ctx.db.patch((await ctx.db.query("phone_links").first())._id, fields));
-  return { pin, flush, answer, card, answerCard, phoneSettings, texts: () => sends().map(sentText) };
+  // A card its readers have: registered as `cast decide check` leaves it, each verdict as the reader gives it.
+  const checkingCard = async () => {
+    const d = await card();
+    const readers = await w.t.run(async (ctx: any) => {
+      const seats: any[] = [];
+      for (const angle of ["cold", "record"]) seats.push({ angle, conversation_id: await ctx.db.insert("conversations", { user_id: w.ash, agent_type: "claude_code", session_id: `reader-${angle}`, started_at: 1, updated_at: 1, message_count: 0, status: "active", parent_conversation_id: w.work, is_subagent: true }) });
+      for (const r of await ctx.db.query("decision_inbox").collect()) await ctx.db.delete(r._id);
+      for (const r of await ctx.db.query("channel_messages").collect()) if (r.decision_id) await ctx.db.delete(r._id);
+      await ctx.db.patch(d.id, { status: "checking", check_version: 1, readers: seats, checks: [] });
+      return seats;
+    });
+    const verdict = (word: string) => w.t.run(async (ctx: any) => {
+      for (const r of readers) {
+        const res = await readVerdictCore(ctx, { userId: w.ash }, { decision_id: d.short_id, session_id: `reader-${r.angle}`, verdict: word, findings: "seen" });
+        if (word === "pass") expect(res.error).toBeUndefined();
+      }
+    });
+    return verdict;
+  };
+  return { pin, flush, answer, checkingCard, card, answerCard, phoneSettings, texts: () => sends().map(sentText) };
 }
 
 describe("a blocked session's text", () => {
@@ -122,6 +142,29 @@ describe("a blocked session's text", () => {
     await pin(note("sign in to the host", ""));
     await flush();
     expect(texts().at(-1)).toBe("Billing fix needs you: sign in to the host");
+  });
+
+  test("a card its readers still have holds the blocked text, and passing sends the card alone", async () => {
+    const { pin, flush, checkingCard, texts } = await blockedWorld();
+    const verdict = await checkingCard();
+    await pin(note("ship the billing fix, yes or no", ""));
+    await flush();
+    expect(texts()).toEqual([]);
+    await verdict("pass");
+    await flush();
+    await flush();
+    expect(texts()).toHaveLength(1);
+    expect(texts()[0]).toContain("1. Ship it\n2. Wait");
+  });
+
+  test("a card its readers refuse texts nobody, so the blocked text goes", async () => {
+    const { pin, flush, checkingCard, texts } = await blockedWorld();
+    const verdict = await checkingCard();
+    await pin(note("ship the billing fix, yes or no", ""));
+    await flush();
+    await verdict("revise");
+    await flush();
+    expect(texts()).toEqual(["Billing fix needs you: ship the billing fix, yes or no"]);
   });
 
   test("with card texts switched off, the blocked text still goes", async () => {
