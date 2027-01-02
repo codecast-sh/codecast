@@ -462,6 +462,18 @@ for (const stamped of [true, false]) {
   });
 }
 
+test("an interrupt pressed at the terminal is not overridden by a continue", async () => {
+  for (const text of ["[Request interrupted by user]", "[Request interrupted by user for tool use]"]) {
+    const w = await quiet("idle");
+    await w.t.run(async ctx => writeMessageBatch(ctx, (await ctx.db.get(w.id))!, {
+      conversation_id: w.id, echo_ids: true, messages: [{ role: "user", content: text, timestamp: w.at + 10 }],
+    }));
+    await w.patch({ updated_at: w.at });
+    await w.settle("stalled");
+    expect(await w.queued(), text).toHaveLength(0);
+  }
+});
+
 test("moving a queue row does not allow a second continuation", async () => {
   const w = await quiet("idle");
   await w.settle("stalled");
