@@ -36,7 +36,7 @@ export function AgentToolSetupCard({ tool, conversationId }: { tool: AgentSetupT
       target={{ conversationId }}
       machineName={machine ? deviceDisplayName(machine as any) : null}
       // A loading or failed lookup grants no permission to probe the runner.
-      canAct={machine?.is_mine === true}
+      canAct={machineQuery.live && machine?.is_mine === true}
       className="mt-1 ml-1"
       afterReady={(sawMissing) =>
         sawMissing && !continued && (
@@ -82,7 +82,7 @@ export function AgentToolSetupPanel({
 }) {
   const setup = useAgentToolSetup(target, tool, canAct);
   const status = setup.status;
-  const ready = !!status?.ready;
+  const ready = canAct && setup.canAct && !!status?.ready;
 
   // Remembered so an old row whose setup was finished long ago stays a quiet receipt.
   const sawMissing = useRef(false);
@@ -98,7 +98,7 @@ export function AgentToolSetupPanel({
     );
   }
 
-  if (!canAct) {
+  if (!canAct || !setup.canAct) {
     return (
       <div className={`${className} border-l-2 border-sol-cyan/40 pl-2.5 text-[12px] text-sol-text-muted`}>
         {tool === "browser" ? "The agent needs the Codecast Chrome extension" : "The agent needs macOS permissions for cast computer"}

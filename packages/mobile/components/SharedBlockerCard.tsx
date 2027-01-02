@@ -19,7 +19,7 @@ const clock = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: 'numer
 export function SharedBlockerCard({ group, onOpen }: { group: SharedBlockerGroup<InboxSession>; onOpen: (conversationId: string) => void }) {
   useTheme();
   const setup = useAgentToolSetup({ conversationId: group.sessions[0]._id }, group.tool, true);
-  const ready = !!setup.status?.ready;
+  const ready = setup.canAct && !!setup.status?.ready;
   const [continued, setContinued] = useState(false);
   const n = group.sessions.length;
   const continueAll = () => {
@@ -44,7 +44,7 @@ export function SharedBlockerCard({ group, onOpen }: { group: SharedBlockerGroup
           <Text style={styles.buttonText}>{continued ? `Told ${n} sessions to continue` : `Fixed: tell all ${n} to continue`}</Text>
         </TouchableOpacity>
       ) : (
-        <TouchableOpacity onPress={() => void setup.check()} disabled={setup.checking} style={[styles.button, styles.buttonWait]} accessibilityRole="button">
+        <TouchableOpacity onPress={() => void setup.check()} disabled={!setup.canAct || setup.checking} style={[styles.button, styles.buttonWait]} accessibilityRole="button">
           <Text style={styles.buttonWaitText}>{setup.checking ? 'Checking the machine…' : 'Not fixed yet · check again'}</Text>
         </TouchableOpacity>
       )}

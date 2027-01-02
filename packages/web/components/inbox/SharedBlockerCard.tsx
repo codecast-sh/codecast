@@ -29,13 +29,14 @@ export function SharedBlockerCard({
 }) {
   const first = group.sessions[0];
   // Enrichment only: without it the card still shows the steps, just unnamed.
-  const machine = useStoredQuery(api.devices.getConversationMachine, { conversation_id: first._id as any }).data as
+  const machineQuery = useStoredQuery(api.devices.getConversationMachine, { conversation_id: first._id as any });
+  const machine = machineQuery.data as
     | { is_mine?: boolean; label?: string; platform?: string }
     | null
     | undefined;
   const machineName = machine ? deviceDisplayName(machine as any) : null;
   // Wait for permission before either hook sends a setup command.
-  const canAct = machine?.is_mine === true;
+  const canAct = machineQuery.live && machine?.is_mine === true;
   // The same check the panel below runs (one per machine and tool, shared):
   // once the setup is done the headline stops saying it is missing.
   const ready = !!useAgentToolSetup({ conversationId: first._id }, group.tool, canAct).status?.ready;
