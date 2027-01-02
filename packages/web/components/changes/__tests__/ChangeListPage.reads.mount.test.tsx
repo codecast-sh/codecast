@@ -187,6 +187,22 @@ test("a run held at a card is with whoever the card asks, and answering it moves
   expect(word("chg-1")).not.toStartWith("your call");
 });
 
+test("a landing held for a decision says whom it asks, with the decision a press away, and lets go as it is answered", async () => {
+  const [mine, theirs] = [row(1, { branch: "mine" }), row(2, { branch: "theirs" })];
+  const held = (n: number, c: { _id: string; short_id?: string }, who: string) => run(n, { change_id: c._id, change_short_id: `chg-${n}`, waiting_on_session: null, spawner_conversation_id: null, current_node_id: "drive__drive", node_statuses: [{ node_id: "drive__drive", status: "running", driven: true, started_at: NOW - MIN }], holds: [{ kind: "decision", decision: `sd-${n}`, since: NOW - MIN, note: null, card: { short_id: `sd-${n}`, asked_at: NOW - MIN, people: [who] } }] });
+  const card = (status: string) => ({ _id: "d1", short_id: "sd-1", conversation_id: "s1", question: "Ship it?", status, created_at: NOW, asked_user_ids: [VIEWER_ID] });
+  answers["codeChanges:list"] = [mine, theirs];
+  answers["workflow_runs:shippingRuns"] = { runs: [held(1, mine, "Ana"), held(2, theirs, "Dana")], shippers: [] };
+  useInboxStore.setState({ sessionDecisions: { d1: card("pending") } } as any);
+  await open();
+  await waitFor(() => !reading().length);
+  expect(inGroup("you")).toEqual(["chg-1", "chg-2"]);
+  expect([word("chg-1"), word("chg-2")]).toEqual(["asks you", "asks Dana"]);
+  expect($$("[data-change-decision]").map((x) => x.getAttribute("href"))).toEqual(["/decisions/sd-1", "/decisions/sd-2"]);
+  await set({ sessionDecisions: { d1: card("answered") } });
+  expect(inGroup("you")).toEqual(["chg-2"]);
+});
+
 test("a change no run has taken out yet is where its sessions are, as its own page says", async () => {
   const c = row(1, { branch: "mine", started_at: NOW });
   answers["codeChanges:list"] = [c];

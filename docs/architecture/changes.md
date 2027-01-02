@@ -855,10 +855,11 @@ reads as landed.
   its column. It is made from the list's own groups, so the two never disagree.
 - **A run's signs of life are part of where its change stands**
   (`lib/changes/stand.ts`, `packages/shared/changeLifecycle/signs.ts`). The list,
-  Track and the hover card say "stalled", "account limit", "on hold", "needs an
-  answer", "landing" or "in line" from the same reading the Deploys page's
+  Track and the hover card say "stalled", "account limit", "on hold", "landing",
+  "in line", "asks you" or `asks <name>` from the same reading the Deploys page's
   Shipping column makes (`lib/deploys/status.ts`), and the card says why and what
-  comes next. With no reading at all, a change keeps what its facts say. The time
+  comes next. A row that waits for a decision links it, and lets go once it is
+  answered here, before the run's next reading. With no reading at all, a change keeps what its facts say. The time
   to live comes from what like changes took (deploys.md DP22).
 - **The daily edition moves to `/edition`** and reads "Daily edition" in the
   sidebar, palette, tab title and shortcuts. Its `changes` team feature gates

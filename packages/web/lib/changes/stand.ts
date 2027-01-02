@@ -9,6 +9,17 @@ import type { ChangeKind, ChangeStatus } from "../deploys/status";
 import type { Span } from "../deploys/forecast";
 import { landedAt } from "./landed";
 
+/** Whom a change that waits on a person waits on. */
+export type Asked = {
+  /** The decision it waits for, by its short id, where there is one. */
+  decision: string | null;
+  who: string | null;
+  /** The reader may answer it. */
+  mine: boolean;
+  /** Answered here already: nobody is waited on, whatever the run's last reading says. */
+  over?: boolean;
+};
+
 /** What its run adds to a change on its way. */
 export type Stand = {
   /** What its run is at. It decides the group, whether or not the lifecycle's own word already says it. */
@@ -16,6 +27,8 @@ export type Stand = {
   /** Why it waits and what happens next, in the recorded words. */
   why: string | null;
   next: string;
+  /** The decision it waits for, while one is open. */
+  decision?: string;
   /** What its signs of life say that its facts do not. */
   sign: LifeSign | null;
   /** Its turn in the merge line, as the queue says it. */
@@ -42,14 +55,16 @@ function signOf(status: ChangeStatus, l: Lifecycle): LifeSign | null {
 }
 
 /** A change with what its run's status says of it. One already on main or closed is past what a run can say. */
-export function withStand(c: RepoChange, way: Pick<OnItsWay, "status" | "live"> | undefined): RepoChange {
+export function withStand(c: RepoChange, way: (Pick<OnItsWay, "status" | "live"> & { asked?: Asked | null }) | undefined): RepoChange {
   if (!way || landedAt(c) !== null || c.facts.closed) return c;
-  const { status } = way;
+  const { asked } = way;
+  const status: ChangeStatus = way.status.kind === "person" && asked?.over ? { ...way.status, kind: "reading" } : way.status;
+  const decision = status.kind === "person" ? asked?.decision : null;
   const sign = signOf(status, c.lifecycle);
   return {
     ...c,
-    lifecycle: sign ? withSign(c.lifecycle, sign, { since: status.since, place: status.place }) : c.lifecycle,
-    stand: { kind: status.kind, why: status.why, next: status.next, sign, place: status.place ?? null, live: way.live },
+    lifecycle: sign ? withSign(c.lifecycle, sign, { since: status.since, place: status.place, who: asked?.who, mine: asked?.mine }) : c.lifecycle,
+    stand: { kind: status.kind, why: status.why, next: status.next, ...(decision ? { decision } : {}), sign, place: status.place ?? null, live: way.live },
   };
 }
 
