@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pollUntil } from "../test-helpers/pollUntil.js";
 import { T, setup } from "./mergeStation.testkit";
 import { defaultExec, type Exec } from "../lineMerge";
+import { FAILED_AGAIN } from "@codecast/shared/contracts/ciFailures";
 import { carryCommits, withRunTrailer } from "./landBatch";
 import { askEarly, earlyBranch, earlyRun } from "./earlyCi";
 import { MATE_HOLDER, RUN, fast, holderClone, mate, onOrigin, subjects, type Setup } from "./mergeStation.batch.testkit";
@@ -251,6 +252,28 @@ describe("cast ship land tested while it waits in line", () => {
     expect(its.code).toBe(7);
     expect(its.asked.length).toBe(1);
   }, T);
+
+  for (const [name, twice, after] of [["already: no run on top is asked", true, 0], ["while its run on top waits: that run is given up", true, 3], ["with no test that failed twice: both runs go on", false, 0]] as const)
+    test(`CI finds the landing it sits on red, ${name}, and its pass by itself lands it`, async () => {
+      const found = { requests: [{ run_kind: "landing", lane: "linux", status: "completed", conclusion: "failure" }],
+        runs: [{ kind: "runner", run_kind: "landing", name: "codecast-ci", status: "completed", conclusion: "failure", started_at: 1, jobs: [{ name: "t", counts: true, conclusion: "failure", failing: [], ...(twice ? { note: `${FAILED_AGAIN}src/a.test.ts > breaks` } : {}) }] }] };
+      const s = setup();
+      try {
+        const head = s.branch("feature.txt", "new\n"), h = holderTests(s), main = s.originMain();
+        let looks = 0;
+        const onTop = (sha: string) => s.git(s.work, "rev-parse", `${sha}~1`) === h.top, stacks = () => w.asked.filter(onTop);
+        const gone = () => !onOrigin(s, "refs/heads/land-check/*").split("\n").some((l) => stacks().includes(l.split(/\s/)[0]!));
+        // By itself it passes only once the run on top is off origin, so a run still waited for would hold it up.
+        const w: ReturnType<typeof whileInLine> = whileInLine(s, () => (w.seen.at(-1)!.ci === "answered" ? held() : inLine), (sha) => (onTop(sha) || (twice && !gone()) ? "running" : "success"));
+        const show = s.answers["/cli/ci/show"]!;
+        s.answers["/cli/ci/show"] = (b) => (b.sha === h.top ? (looks++ >= after ? found : {}) : show(b));
+        s.answers["/cli/repo-lease/history"] = () => inTrain(s, head, [], h.note);
+        const r = await s.land(head, w.args);
+        expect(r.code).toBe(0);
+        expect(s.git(s.work, "rev-parse", `${r.line}~1`)).toBe(main);
+        expect(stacks().length).toBe(twice && after === 0 ? 0 : 1);
+      } finally { s.done(); }
+    }, T);
 
   test("red by itself: it is the change's own once the run on top of the others is red too, and none when that one passes", async () => {
     let looks = 0;

@@ -138,7 +138,7 @@ export function failingJobs(r: Show, kind = "landing"): any[] {
 }
 
 /** Whether a red run holds a test that failed twice in it: one that failed again in its job's own second run of the file. */
-const provenRed = (r: Show): boolean => failingJobs(r).some((j: any) => j.counts !== false && typeof j.note === "string" && j.note.includes(FAILED_AGAIN));
+export const provenRed = (r: Show): boolean => failingJobs(r).some((j: any) => j.counts !== false && typeof j.note === "string" && j.note.includes(FAILED_AGAIN));
 
 /** Each failing test, as `job: file test`; a job that names none counts as itself. */
 export const failureLabels = (jobs: any[]): string[] => jobs.flatMap((j: any) => (j.failing?.length ? j.failing.map((f: any) => `${j.name}: ${f.file ?? "?"} ${f.test ?? ""}`.trim()) : [j.name]));
