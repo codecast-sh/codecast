@@ -107,6 +107,13 @@ test("an answer that is slow to come after a rest rests again when it differs", 
   expect([title(), asking]).toEqual(["three", false]);
 });
 
+test("a short rest still starts when answers come a few seconds apart", async () => {
+  await draw(<Inbox rest={1_000} />);
+  await pass(3_000);
+  await arrive("two");
+  expect([title(), asking]).toEqual(["two", false]);
+});
+
 test("a rest that missed nothing ends live, and hands nothing on again", async () => {
   await draw(<Inbox />);
   await pass(1_000);
