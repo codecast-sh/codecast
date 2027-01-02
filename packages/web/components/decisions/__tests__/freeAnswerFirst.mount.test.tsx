@@ -296,6 +296,29 @@ test("a docked Ship / No / Revise ask off a run offers the own-words box, and it
   unmount();
 });
 
+test("on a folded design card the words typed go with the answer pressed", async () => {
+  const shots = (name: string) => [{ src: `https://pics.test/${name}.png`, alt: name, width: 1280, height: 800 }];
+  const options = [{ label: "Photo", shots: shots("a") }, { label: "Form", shots: shots("b") }, { label: "Revise" }];
+  for (const [pressed, text] of [[0, "Photo: bigger map"], [1, "Form: bigger map"]] as const) {
+    const row = { ...queued, _id: `d-design-dock-${pressed}`, options, blocking: false } as any;
+    useInboxStore.setState((s: any) => ({ sessionDecisions: { ...s.sessionDecisions, [row._id]: row } }));
+    const docked = { ...sessionItem, key: `decide:${row._id}`, decisionId: row._id, question: row.question, options, blocking: false, contextMd: undefined } as any;
+    const { container, unmount } = await mount(
+      <ThemeContext.Provider value={{ theme: "light", toggleTheme: () => {}, visualStyle: "modern", setVisualStyle: () => {} } as any}>
+        <SessionDecisionCard item={docked} stepper={null} />
+      </ThemeContext.Provider>,
+    );
+    await typeInto(container.querySelector("[data-decision-dock] [data-decision-words]") as HTMLInputElement, "bigger map");
+    // Folded, it is answered from the full-size view.
+    await act(() => { (container.querySelector(`[data-design-tile="${pressed}"]`) as HTMLElement).click(); });
+    const pick = document.querySelector(`[data-design-viewer] [data-design-pick="${pressed}"]`) as HTMLButtonElement;
+    expect(pick.disabled).toBe(false);
+    await act(() => { pick.click(); });
+    expect(useInboxStore.getState().sessionDecisions[row._id]).toMatchObject({ status: "answered", answer_index: pressed, answer_text: text });
+    unmount();
+  }
+});
+
 // Words typed in the open box are never dropped by a pick: they hold the other
 // options until they are sent or cleared, and a Revise sends them.
 test("words in the open box hold the other options: on a plain card, on a Ship gate, and on the Ship card", async () => {

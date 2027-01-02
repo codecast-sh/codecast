@@ -25,7 +25,8 @@ Ask flags: --task ct-N (default: the bound task) --station s --stack ds-N --cate
   --kind single|multi|rank|form --doc file.md|- --spec spec.json --option-body n=file.md
   --option-page n=file.html|slug|url   a page per option (a file publishes like --report); spec: "page" per option
   --design n=shot.png|prototype.html [:: label]   show option n as a design: pictures, and the prototype to try; today=now.png is the
-                   screen as it is today. The card is its designs and needs no --report; spec: "shots" per option, "today_shots"
+                   screen as it is today. The card is its designs and needs no --report; spec: "shots" per option, "today_shots".
+                   Call the option that takes a note Revise; what they type goes with whichever option they press
   --public         open the card's pages to anyone with the link; without it a new page opens only for
                    its owner, the card's team and anyone it asks, signed in
 

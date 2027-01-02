@@ -230,11 +230,15 @@ function DesignViewer({ decision, decisionId, frames, start, pick, onClose }: { 
       cover={(at) => {
         const f = frames[at];
         const pages = showsPage(f) && !opened.includes(f!.page!) ? [...opened, f!.page!] : opened;
-        return <>{showsPage(f) ? <View pointerEvents="none" style={styles.behind} /> : null}{pages.map((slug) => (
-          <View key={slug} testID={`design-page-${slug}`} style={[styles.page, { top: insets.top + 56, bottom: insets.bottom + 118 }, !(showsPage(f) && f!.page === slug) && { display: 'none' }]}>
-            <LivePage slug={slug} decisionId={decisionId} />
-          </View>
-        ))}</>;
+        // A page out of view is see-through, never display none: iOS reloads a web view that was taken off the screen.
+        return <>{showsPage(f) ? <View pointerEvents="none" style={styles.behind} /> : null}{pages.map((slug) => {
+          const away = !(showsPage(f) && f!.page === slug);
+          return (
+            <View key={slug} testID={`design-page-${slug}`} pointerEvents={away ? 'none' : 'auto'} accessibilityElementsHidden={away} importantForAccessibility={away ? 'no-hide-descendants' : 'auto'} style={[styles.page, { top: insets.top + 56, bottom: insets.bottom + 118 }, away && { opacity: 0 }]}>
+              <LivePage slug={slug} decisionId={decisionId} />
+            </View>
+          );
+        })}</>;
       }}
       foot={(at, go) => {
         const f = frames[at] ?? frames[0]!;

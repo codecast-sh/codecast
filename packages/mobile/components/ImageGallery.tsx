@@ -387,7 +387,7 @@ export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose,
 
         {cover?.(index)}
         <Animated.View pointerEvents={chrome ? 'box-none' : 'none'} style={[StyleSheet.absoluteFill, chromeStyle]}>
-          <RNView style={[styles.header, { paddingTop: insets.top + 6 }]}>
+          <RNView style={[styles.header, !!foot && styles.foot, { paddingTop: insets.top + 6 }]}>
             <HeaderButton name="Rotate" icon="rotate-right" color={landscape ? accent : '#fff'} onPress={() => { setLandscape((l) => !l); setZoomed(false); }} />
             <RNText style={styles.counter}>{many ? `${index + 1} / ${items.length}` : ''}</RNText>
             <RNView style={styles.headerRight}>

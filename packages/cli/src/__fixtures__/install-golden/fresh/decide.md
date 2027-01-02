@@ -5,7 +5,7 @@
 
 **Never a card:** a review you disagree with, a spent cap, round limit or budget, proof that could not run, a failed tool or check, your own mechanics, what reading answers, a status update, or deleting rebuildable data. Settle disagreements and proof yourself; broken machinery goes to its owner as a task. Never re-ask what `cast decide ls`, a ruling or the project instructions answered; act on it. When the answer deploys, spends, changes access or messages outside the team, pass `--category production|billing|data|access|external|product|limit`, making the card a person's alone; any other is `review` outside a run, open to a granted role.
 
-**A choice about something people see is made by looking**: which version of a screen or feature, or whether to build or ship one. The card is its designs: real screenshots or a clickable prototype on each option, a one-line question, short labels, at most two sentences of background, no report. Versions really differ; screens show invented records, never a client's.
+**A choice about something people see is made by looking**: which version of a screen or feature, or whether to build or ship one. The card is its designs: real screenshots or a clickable prototype on each option, a one-line question, short labels, at most two sentences of background, no report. The option that takes a note is called Revise. Versions really differ; screens show invented records, never a client's.
 
 ```bash
 cast decide "Ship the new inbox?" -o Ship -o No -o Revise --design 1=new.png --design "1=phone.png :: Phone" --design 1=try.html --design today=now.png

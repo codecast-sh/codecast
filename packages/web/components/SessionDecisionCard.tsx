@@ -272,16 +272,16 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   // or the controls').
   const noteRevise = (gateOnly || !!card) && kind === "single" ? (decisionRow?.options.findIndex((o) => takesReviseNote(o)) ?? -1) : -1;
   const [noteText, setNoteText] = useDecisionDraftText(noteRevise >= 0 ? decideId! : "", card ? "note" : "reviseNote");
-  // Words in the box hold the other options until they are sent or cleared (heldForWords).
-  const wordsTyped = !!(noteRevise >= 0 ? noteText : otherText).trim();
-  const holdOf = useCallback((index: number) => held(index) ?? heldForWords(wordsTyped, options.find((o) => o.index === index)), [held, wordsTyped, options]);
+  // Words in the box hold the other options until they are sent or cleared; a design card's go with the pick (heldForWords).
+  const boxText = (noteRevise >= 0 ? noteText : otherText).trim();
+  const holdOf = useCallback((index: number) => held(index) ?? heldForWords(!!boxText, options.find((o) => o.index === index), design), [held, boxText, options, design]);
   const answer = useCallback((index: number) => {
     if (holdOf(index)) return;
-    const sent = answerItem(index);
+    const sent = answerItem(index, boxText);
     // One that asks for a passkey moves on once confirmed; cancelled, it stays to be answered.
     if (gated(index)) void Promise.resolve(sent).then((r) => r !== NOT_CONFIRMED && onDone(), () => {});
     else onDone();
-  }, [answerItem, onDone, holdOf, gated]);
+  }, [answerItem, onDone, holdOf, gated, boxText]);
   const answerFreeText = useCallback((text: string) => {
     const trimmed = text.trim();
     if (!trimmed || !answerItemFreeText(trimmed)) return;
