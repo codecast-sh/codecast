@@ -120,7 +120,7 @@ const OPEN_ROUTES: Record<string, { proof: string; runs?: string[] }> = {
     proof: "the call server's shared secret", runs: ["callFace.ask", "callFace.brief", "callFace.said"],
   },
   'http.ts "/api/webhooks/linear"': {
-    proof: "Linear's signature over the body", runs: ["linearWebhooks.storeWebhookEvent"],
+    proof: "Linear's signature over the body", runs: ["linearWebhooks.storeWebhookEvent", "oauthConnectors.getFreshAccessToken"],
   },
   'http.ts "/api/webhooks/slack"': {
     proof: "Slack's signature over the body", runs: ["slack.wakeFromSlackEvent", "slackSync.ingestEvent"],
@@ -241,13 +241,14 @@ const OPEN_ROUTES: Record<string, { proof: string; runs?: string[] }> = {
     runs: ["githubApp.getInstallationForRepoInTeam"],
   },
   'lib/httpLazyGroups.ts "/api/webhooks/kaneo"': {
-    proof: "the source's own webhook secret over the body",
+    proof: "the source's own webhook secret over the body", runs: ["kaneoWebhooks.heldBySource", "kaneoWebhooks.webhookTarget", "tokenConnectors.getTokenCredential", "tokenConnectors.tokenConnectionFor"],
   },
   'lib/httpLazyGroups.ts "/api/webhooks/jira"': {
     proof: "the source's own webhook secret over the body",
+    runs: ["issuePush.forgetSent", "issuePush.noteSent", "kaneoWebhooks.nextHeldJira", "kaneoWebhooks.webhookTarget", "tokenConnectors.getTokenCredential", "tokenConnectors.tokenConnectionFor"],
   },
   "lib/httpLazyGroups.ts GITHUB_CONNECT_CALLBACK_PATH": {
-    proof: "the state this server signed for the person who started the connection",
+    proof: "the state this server signed for the person who started the connection", runs: ["dataKeys.current", "dataKeys.keep", "githubApi.storeGithubGrant"],
   },
   "lib/httpLazyGroups.ts SIGN_IN_KEYS_PATH": {
     proof: "nothing to protect: the public half of the sign-in keys",
@@ -346,5 +347,16 @@ describe("the scan", () => {
     expect(routes(`await ctx.runMutation(internal.githubApp.removeInstallation, {});`)).toEqual({ 'probe.ts "/x"': ["githubApp.removeInstallation"] });
     expect(routes(`return new Response(process.env.X);`)).toEqual({ 'probe.ts "/x"': [] });
     expect(routes(`return ctx.runQuery(api.users.getCurrentUser, {});`)).toEqual({});
+  });
+
+  test("follows a handler a lazy group takes out of the modules it loads, one or several at a time", () => {
+    const handlers = {
+      "probeA.ts": `export const a = httpAction(async (ctx) => { await ctx.runMutation(internal.githubApp.removeInstallation, {}); });`,
+      "probeB.ts": `export const b = httpAction(async (ctx) => ctx.runQuery(api.users.getCurrentUser, {}));`,
+    };
+    const group = (names: string, loads: string) => probe(`export const load = async () => { const ${names} = await ${loads}; return (router) => {
+      router.route({ path: "/a", method: "POST", handler: one }); router.route({ path: "/b", method: "POST", handler: b }); }; };`, handlers).openRoutes(["probe.ts"]);
+    expect(group(`[{ a: one }, { b }]`, `Promise.all([import("./probeA"), import("./probeB")])`)).toEqual({ 'probe.ts "/a"': ["githubApp.removeInstallation"] });
+    expect(group(`{ a: one }`, `import("./probeA")`)).toEqual({ 'probe.ts "/a"': ["githubApp.removeInstallation"], 'probe.ts "/b"': [] });
   });
 });
