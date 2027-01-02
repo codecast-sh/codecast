@@ -15,7 +15,7 @@ import { Suspense, useCallback, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowUpRight, X } from "lucide-react";
 import { useInboxStore, useTrackedStore } from "../../store/inboxStore";
-import { agentName, agentTitle, deriveAnchorStatus, useAnchors, useRootAgent, type AnchorRow } from "../../hooks/useSyncAnchors";
+import { agentName, agentTitle, deriveAnchorStatus, useAnchors, useLiveAnchors, useRootAgent, type AnchorRow } from "../../hooks/useSyncAnchors";
 import { AnchorAvatar, AnchorScopePill } from "./AnchorIdentity";
 import { ShortcutTooltip } from "../KeyboardShortcutsHelp";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
@@ -46,6 +46,7 @@ export function AnchorPanel() {
   // The org feature is per team, default off: no chip and no slide-over when
   // the active workspace has it off (the store keeps its state; nothing renders).
   const orgOn = useWorkspaceFeature("org");
+  useLiveAnchors(open && orgOn);
   const pins = useHeaderPins();
   const target = useInboxStore((st) => st.anchorPanel.target);
   const anchors = useAnchors();

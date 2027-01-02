@@ -23,6 +23,7 @@ import { RoleFace } from "../org/RoleFace";
 import type { HireAssistantResult } from "../../store/orgSlice";
 import { findProposalCardMessage, type JumpRequest } from "../org/orgScreenModel";
 import { useAnchorSpace } from "../../hooks/useSyncAnchorSpace";
+import { useLiveAnchors } from "../../hooks/useSyncAnchors";
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
 import { hireAssistantLedger, hireHeadLedger } from "../consequential/roleOnline";
 
@@ -194,6 +195,7 @@ export function AnchorOnboarding({ compact }: { compact?: boolean }) {
  *  onboarding card, and the built-in entry at the top of the hire gallery.
  *  `onHired` lets a dialog close once the seat is online. */
 export function HireHeadOfPeopleCard({ compact, onHired }: { compact?: boolean; onHired?: () => void }) {
+  useLiveAnchors();
   const { tree } = useSyncOrgTree();
   const meId = useTrackedStore([(st) => st.currentUser?._id]).currentUser?._id;
   const [project, setProject] = useState("");
@@ -266,6 +268,7 @@ export function HireHeadOfPeopleCard({ compact, onHired }: { compact?: boolean; 
  *  when asked. The seat lands through the anchors feed and becomes the
  *  header's default pin. `compact` fits the slide-over. */
 export function HireAssistantCard({ compact, onHired }: { compact?: boolean; onHired?: (r: HireAssistantResult) => void }) {
+  useLiveAnchors();
   const { tree } = useSyncOrgTree();
   const team = tree?.workspace.kind === "team" ? tree.workspace : null;
   const [name, setName] = useState("");
