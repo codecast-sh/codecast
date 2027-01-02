@@ -20,8 +20,9 @@ const isolated = fs.readFileSync(path.join(here, "isolatedStart.ts"), "utf8");
 
 describe("an isolated start never falls back to the main checkout", () => {
   test("a worktree that cannot be made, or a checkout that cannot be read, fails the start, latching a full disk", () => {
-    const at = daemon.indexOf("const made = await isolatedWorktree(cwd, worktreeName || `session-${shortId}`, conversationId, createWorktree);");
+    const at = daemon.indexOf("const made = await isolatedWorktree(cwd, worktreeName || `session-${shortId}`, conversationId, makeWorktree);");
     expect(at).toBeGreaterThan(0);
+    expect(daemon.slice(0, at)).toMatch(/const makeWorktree = await \([^\n]*\.freshStarts\(parsed\.start_from, cwd, isolated, createWorktree, /);
     const failure = daemon.slice(at, daemon.indexOf("worktreeResult = made;", at));
     expect(failure).toContain(`if (made && "error" in made)`);
     expect(failure).toContain("setSessionError(conversationId, error)");
