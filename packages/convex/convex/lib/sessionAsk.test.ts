@@ -459,3 +459,21 @@ describe("the model can place messages in time", () => {
     expect(request.prompt).toContain("Asked at Dec 19 03:05 UTC");
   });
 });
+
+describe("send times in an ask prompt", () => {
+  const day = (d: number, h: number) => Date.UTC(2026, 11, d, h);
+  const line = (n: number, at: number): AskLine => ({ line: n, at, kind: "agent", text: "x".repeat(200), tools: [], results: [], files: [], hits: [] });
+  const lines = [line(1, day(18, 22)), line(2, day(18, 23)), line(3, day(19, 1))];
+
+  test("uncharged, they push no message out of the budget", () => {
+    const untimed = lines.map((l) => ({ ...l, at: undefined }));
+    const budget = selectAskContext(untimed, { budget: 10_000, termCount: 0 }).text.length + 1;
+    expect(selectAskContext(lines, { budget, termCount: 0 }).shownLines.length).toBeLessThan(3);
+    expect(selectAskContext(lines, { budget, termCount: 0, untimedBudget: true }).shownLines).toEqual([1, 2, 3]);
+  });
+
+  test("each day opens with its date once", () => {
+    const { text } = selectAskContext(lines, { budget: 10_000, termCount: 0, dayLines: true });
+    expect(text.match(/^=== .* ===$/gm)).toEqual(["=== Dec 18 ===", "=== Dec 19 ==="]);
+  });
+});

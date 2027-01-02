@@ -313,6 +313,9 @@ export interface AskContextOptions {
   /** Do not charge send times to the budget, so the messages chosen are the
    *  ones it picks without them. Charged, they pushed answers' evidence out. */
   untimedBudget?: boolean;
+  /** Open each day of the excerpts with its date. With the date only inside
+   *  each marker, a window of a few hours was started on the day before. */
+  dayLines?: boolean;
 }
 
 export interface AskContext {
@@ -340,11 +343,17 @@ const KIND_LABEL: Record<AskLineKind, string> = {
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+/** A day as the excerpts print it, in UTC: "Dec 19". */
+function askDay(ms: number): string {
+  const d = new Date(ms);
+  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+}
+
 /** A moment as the excerpts print it, in UTC: "Dec 19 03:35". */
 export function askTime(ms: number): string {
   const d = new Date(ms);
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+  return `${askDay(ms)} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 }
 
 /** One line as the model reads it. `brief` drops tool results and keeps a head of the prose.
@@ -472,8 +481,12 @@ export function selectAskContext(lines: AskLine[], opts: AskContextOptions): Ask
     return [start, `── A stretch from msg ${refOf(start)}: ${shown} of its ${total} ${total === 1 ? "message is" : "messages are"} shown ──`];
   }));
   let prev = 0;
+  let day = "";
   for (const line of ordered) {
     gap(prev + 1, line - 1);
+    const at = byLine.get(line)!.at;
+    const date = opts.dayLines && at ? askDay(at) : day;
+    if (date !== day) parts.push(`=== ${(day = date)} ===`);
     const heading = headings.get(line);
     if (heading) parts.push(heading);
     parts.push(chosen.get(line)!);
@@ -556,9 +569,8 @@ export function buildAskPrompt(input: AskPromptInput): string {
   // A transcript can quote the closing tag; break it so the excerpts cannot end early.
   const excerpts = input.excerpts.replaceAll(`</${EXCERPTS_TAG}`, `<\\/${EXCERPTS_TAG}`);
   const allShown = !input.unread && input.shownLines === input.totalLines;
-  const clock = input.now ? `\nAsked at ${askTime(input.now)} UTC; each message's marker ends with the time it was sent, in UTC.` : "";
-  // Beside the repeated question, where it is read last: stated only above the excerpts, windows were still counted from the last message.
-  const whenAsked = input.now ? `\nAsked at ${askTime(input.now)} UTC. A session can sit quiet before someone asks about it, so a stretch of time in the question is counted back from this moment, not from the last message; work out the date and time it starts before choosing what belongs in it. Something falls inside the stretch by when it happened, and a later message that recaps it does not bring it in.` : "";
+  // Above the excerpts, away from the citation rule: read next to it, answers went back to citing ranges.
+  const clock = input.now ? `\nAsked at ${askTime(input.now)} UTC; each message's marker ends with the time it was sent, in UTC. A session can sit quiet before someone asks about it, so a time window in the question is counted back from when it was asked, not from the last message; work out the date and time the window starts before choosing what belongs in it. Something falls inside the window by when it happened, and a later message that recaps it does not bring it in.` : "";
   return `Session: ${input.title}
 ${extent}${clock}
 
@@ -569,7 +581,7 @@ Excerpts, oldest first:
 ${excerpts}
 </${EXCERPTS_TAG}>
 
-Question again: ${input.question}${whenAsked}
+Question again: ${input.question}
 
 ${citationRule(allShown)}${input.unread ? `\nThe messages between msg ${input.unread.headLines} and msg -${input.unread.tailLines} were not read: end the answer by naming that stretch, since whatever it holds could change the answer and the reader cannot tell otherwise.` : ""}`;
 }
@@ -611,6 +623,7 @@ export function askAnswerRequest(input: AskAnswerInput): { context: AskContext; 
     extraFiles: input.extraFiles,
     unreadAfter: unread?.headLines,
     untimedBudget: true,
+    dayLines: true,
   });
   const prompt = buildAskPrompt({
     question: input.question,
