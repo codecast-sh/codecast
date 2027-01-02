@@ -408,6 +408,10 @@ describe('mobileNotificationRoute', () => {
     expect(mobileNotificationRoute({ link: '/decisions/sd-12', entity_type: 'conversation', entity_id: 'c1', conversation_id: 'c1' })).toBe('/decisions/sd-12');
   });
 
+  test('a blocked session opens the session', () => {
+    expect(mobileNotificationRoute({ entity_type: 'conversation', entity_id: 'c1', conversation_id: 'c1' })).toBe('/session/c1');
+  });
+
   test('a stored path link opens its native screen', () => {
     expect(mobileNotificationRoute({ link: '/decisions/sd-3816', entity_type: 'task', entity_id: 'abc' })).toBe('/decisions/sd-3816');
     expect(mobileNotificationRoute({ link: '/workflows/runs/jx7run', entity_type: 'task', entity_id: 'abc' })).toBe('/run/jx7run');

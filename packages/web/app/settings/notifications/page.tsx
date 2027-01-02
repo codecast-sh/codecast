@@ -62,7 +62,7 @@ const NOTIF_SECTIONS = [
     icon: MessageSquare,
     items: [
       { key: "mention" as NotifType, label: "Mentions", desc: "When someone @mentions you" },
-      { key: "decision" as NotifType, label: "Decisions", desc: "When an agent's card waits on you, or a decision is passed or escalated to you" },
+      { key: "decision" as NotifType, label: "Decisions", desc: "When an agent's card or a blocked session waits on you, or a decision is passed or escalated to you" },
       { key: "decision_areas" as NotifType, label: "Decisions in your areas", desc: "When a teammate's decision is given to you because you cover its project" },
       { key: "artifact_activity" as NotifType, label: "Published pages", desc: "When someone comments on a page you published" },
       { key: "chat_activity" as NotifType, label: "Team chat", desc: "Thread replies, @here, and every post in channels you set to All new posts (a direct @you rides Mentions)" },

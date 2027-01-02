@@ -72,7 +72,7 @@ function prefOn(prefs: Record<string, any> | null | undefined, type: Notificatio
 const SESSION_NOTIFICATIONS: Array<{ type: NotificationType; label: string; description: string }> = [
   { type: 'team_session_start', label: 'Team Sessions', description: 'When a team member starts a session' },
   { type: 'mention', label: 'Mentions', description: 'When someone mentions you' },
-  { type: 'decision', label: 'Decisions', description: "When an agent's card waits on you, or a decision is passed to you" },
+  { type: 'decision', label: 'Decisions', description: "When an agent's card or a blocked session waits on you, or a decision is passed to you" },
   { type: 'decision_areas', label: 'Decisions in Your Areas', description: "When a teammate's decision is given to you because you cover its project" },
   { type: 'permission_request', label: 'Permission Requests', description: 'When a session needs approval' },
   { type: 'agent_notice', label: 'Agent Alerts', description: 'When an agent in one of your sessions alerts you directly' },

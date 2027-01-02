@@ -336,7 +336,7 @@ async function conversationCardOf(ctx: { db: any }, conversationId: Id<"conversa
 
 /** The rows whose text is the session's own words (its last reply, its first prompt, what it waits on) or a comment
  *  on it. One about something else (a task, a code comment) names that thing in entity_type and keeps its text. */
-const QUOTES_SESSION = new Set(["session_activity", "team_session_start", "session_idle", "session_error", "permission_request", "mention", "comment_reply", "conversation_comment"]);
+const QUOTES_SESSION = new Set(["session_activity", "team_session_start", "session_idle", "session_blocked", "session_error", "permission_request", "mention", "comment_reply", "conversation_comment"]);
 const quotesSession = (n: { type: string; entity_type?: string }) => QUOTES_SESSION.has(n.type) && (!n.entity_type || n.entity_type === "conversation");
 
 /**

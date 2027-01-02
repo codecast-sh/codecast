@@ -9,6 +9,7 @@ import { rowAsks } from "./lib/rowAsks";
 import { approvedRestore } from "./lib/commandRuns";
 import { endedByDone, endsForGood, FINAL_KILL, isCodecastResume, refuseReviveOfDone } from "./pendingMessageWrites";
 import { ownPendingBeforeAsked, parkedNow } from "./lib/decisionRing";
+import { settleBlockedAsk } from "./lib/blockedAsk";
 import { sanitizeConvexObjectKeys } from "./lib/convexFieldNames";
 import { noteWriteCause } from "./lifecycleEvents";
 import { isClaudeSubagentSessionId } from "@codecast/shared/contracts/claudeSubagentSession";
@@ -12518,6 +12519,7 @@ export const setThreadState = mutation({
 
     if (!text) {
       if (args.on !== undefined) throw new Error("--on goes with a dormant pin: cast state --status dormant --on <ref> \"<text>\"");
+      await settleBlockedAsk(ctx, conv);
       await ctx.db.patch(conv._id, clearedThreadStateFields());
       await writeWaitingOn(ctx, conv, null);
       await scheduleLiveActivityRefresh(ctx, conv.user_id, {});

@@ -26,6 +26,7 @@ import { teamPolicyOf } from "./teamPolicyGuard";
 export const PUSH_TYPE_LABELS: Record<string, [string, string]> = {
   session_idle: ["session waiting for input", "sessions waiting for input"],
   sessions_need_input: ["session waiting for input", "sessions waiting for input"],
+  session_blocked: ["session blocked on you", "sessions blocked on you"],
   permission_request: ["permission request", "permission requests"],
   session_error: ["session error", "session errors"],
   session_assigned: ["session ownership update", "session ownership updates"],

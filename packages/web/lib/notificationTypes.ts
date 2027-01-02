@@ -10,6 +10,8 @@ import { agentDisplayName, isHostedAgentType } from "@codecast/shared/contracts"
 
 export const sessionTypes = new Set([
   "session_idle",
+  // A session pinned itself blocked on you: the row says what it asks.
+  "session_blocked",
   "session_error",
   "permission_request",
   // An alert about a whole machine, but it belongs where a reader looks for "my
@@ -104,6 +106,7 @@ export const taskTypes = new Set([
 export const typeLabels: Record<string, string> = {
   team_session_start: "started coding",
   session_idle: "ready",
+  session_blocked: "needs you",
   session_error: "error",
   permission_request: "needs permission",
   mention: "mentioned you",
@@ -162,6 +165,7 @@ export const typeLabels: Record<string, string> = {
 export const typeColors: Record<string, string> = {
   team_session_start: "text-sol-green",
   session_idle: "text-sol-green",
+  session_blocked: "text-sol-orange",
   session_error: "text-red-400",
   permission_request: "text-sol-orange",
   mention: "text-sol-blue",

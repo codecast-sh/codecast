@@ -90,6 +90,8 @@ export const PREFERENCE_MAP: Record<string, string> = {
   decision_assigned: "decision_areas",
   // a card waiting on you (lib/decisionPush.ts, which applies this switch itself):
   decision_waiting: "decision",
+  // a session of theirs blocked on them (lib/blockedPush.ts, which applies this switch itself):
+  session_blocked: "decision",
   // and a comment on a decision you own or discuss.
   decision_comment: "decision",
   decision_time_moved: "decision",

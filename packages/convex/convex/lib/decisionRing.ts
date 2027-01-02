@@ -89,7 +89,7 @@ export function sessionLabel(conv: { title?: string; project_path?: string } | n
   return conv?.title?.trim() || conv?.project_path?.split("/").pop() || "Session";
 }
 
-function clip(text: string, max: number): string {
+export function clip(text: string, max: number): string {
   const one = text.replace(/\s+/g, " ").trim();
   return one.length > max ? `${one.slice(0, max - 1)}…` : one;
 }

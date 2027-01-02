@@ -524,7 +524,7 @@ export async function setSessionOwnerRows(
 // windowed session. An agent account owns nothing a team owns.
 // The alerts that mean a session waits on a person, and how many of a
 // person's newest unread ones the team window looks through.
-const WAITING_ALERT_TYPES = new Set(["session_idle", "permission_request", "session_error"]);
+const WAITING_ALERT_TYPES = new Set(["session_idle", "session_blocked", "permission_request", "session_error"]);
 const WAITING_ALERT_CAP = 100;
 const TEAMS_PER_SCAN = 10;
 

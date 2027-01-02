@@ -5214,6 +5214,8 @@ export default defineSchema({
       v.literal("decision_assigned"),
       // A card waiting on the recipient: every card one session asked in one turn (lib/decisionPush.ts).
       v.literal("decision_waiting"),
+      // A session of the recipient's pinned itself blocked on them (lib/blockedPush.ts).
+      v.literal("session_blocked"),
       // A comment in the thread of a decision the recipient owns or takes part in (decisionThread.ts).
       v.literal("decision_comment"),
       v.literal("decision_time_moved"),
