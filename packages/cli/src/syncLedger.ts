@@ -253,7 +253,7 @@ export function findUnsyncedFiles(
 // heartbeats and message delivery. This version rides fsWalk's promise-based,
 // batched walk, so a sweep interleaves with live work.
 export async function findUnsyncedFilesAsync(
-  baseDir: string,
+  baseDir: string | string[],
   maxAgeMs: number = 7 * 24 * 60 * 60 * 1000,
   includeFile?: (filePath: string, observation?: import("./fsWalk.js").WalkFile) => boolean,
   // Which directories to enter (fsWalk semantics). The daemon passes the
@@ -267,19 +267,19 @@ export async function findUnsyncedFilesAsync(
   const positions = loadPositions();
   const now = Date.now();
   const unsynced: Array<{ path: string; mtimeMs: number }> = [];
-  await walkFiles(
-    baseDir,
+  for (const root of typeof baseDir === "string" ? [baseDir] : baseDir) await walkFiles(
+    root,
     {
       dirFilter,
       policy,
       observeCwd: !!policy && !!includeFile,
-      fileFilter: (rel) => rel.endsWith(".jsonl") && (!!policy || !includeFile || includeFile(path.join(baseDir, rel))),
+      fileFilter: (rel) => rel.endsWith(".jsonl") && (!!policy || !includeFile || includeFile(path.join(root, rel))),
     },
     (f) => {
       if ((!includeFile || includeFile(f.path, f)) && isUnsynced(f.path, f.stat, now, maxAgeMs, ledger, positions)) unsynced.push({ path: f.path, mtimeMs: f.stat.mtimeMs });
     },
   );
-  // Newest first: after a restart somebody waits on the session that wrote last
+  // Newest first across every root: after a restart somebody waits on the session that wrote last
   // (a landing on its reviewer's answer, a sender on its message), and a slow
   // backlog of 91 older files kept one review unread for 18 minutes (2027-01-02).
   return unsynced.sort((a, b) => b.mtimeMs - a.mtimeMs).map((f) => f.path);

@@ -97,3 +97,11 @@ test("async walker lists the newest transcript first, whatever folder it is in",
   expect(order[0]).toBe(waitedOn);
   expect(order.at(-1)).toBe(old);
 });
+
+test("a newer transcript in a later root comes before the first root's backlog", async () => {
+  const first = makeTree(5), second = makeTree(3), now = Date.now() / 1000;
+  for (const file of await findUnsyncedFilesAsync(first)) fs.utimesSync(file, now - 600, now - 600);
+  const order = await findUnsyncedFilesAsync([first, second]);
+  expect(order).toHaveLength(8);
+  expect(order.slice(0, 3).every((file) => file.startsWith(second))).toBe(true);
+});
