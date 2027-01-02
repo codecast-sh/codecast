@@ -3,7 +3,7 @@
 import { compareMachineChips, listedDeviceNames, machinePools, routableMember, type MachinePool } from "@codecast/shared/contracts";
 import { useT } from "../../../hooks/useI18n";
 import { copyToClipboard } from "../../../lib/utils";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
@@ -24,6 +24,7 @@ import { machineAttention, repoBase } from "../../../lib/machineAttention";
 import { DeviceOpencodeLine } from "../../../components/settings/DeviceOpencodeLine";
 import { GhWatchCard } from "../../../components/settings/GhWatchCard";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
+import { useMountEffect } from "../../../hooks/useMountEffect";
 import { useSettingsData } from "../../../hooks/useSyncSettings";
 import { Bot, Users } from "lucide-react";
 import { DeviceShareControl } from "../../../components/settings/DeviceShareControl";
@@ -424,7 +425,7 @@ function MachineSummaryRow({ d, distinction, waiting, inactive }: { d: Device; d
   const focused = useSearchParams().get("machine") === d.device_id;
   const [open, setOpen] = useState(focused);
   const rowRef = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (focused) rowRef.current?.scrollIntoView?.({ block: "center" }); }, [focused]);
+  useMountEffect(() => { if (focused) rowRef.current?.scrollIntoView?.({ block: "center" }); });
   const now = useCoarseNow(60_000);
   const sharedWith = useSharedWithLabel(d);
   return (

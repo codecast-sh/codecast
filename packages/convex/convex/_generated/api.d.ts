@@ -1105,6 +1105,7 @@ import type * as lib_waitingOn from "../lib/waitingOn.js";
 import type * as lib_waitsForPull from "../lib/waitsForPull.js";
 import type * as lib_wallet from "../lib/wallet.js";
 import type * as lib_watchSeries from "../lib/watchSeries.js";
+import type * as lib_watchedMachines from "../lib/watchedMachines.js";
 import type * as lib_watchedPrCommands from "../lib/watchedPrCommands.js";
 import type * as lib_watchedPrContext from "../lib/watchedPrContext.js";
 import type * as lib_watchedPrReport from "../lib/watchedPrReport.js";
@@ -2660,6 +2661,7 @@ declare const fullApi: ApiFromModules<{
   "lib/waitsForPull": typeof lib_waitsForPull;
   "lib/wallet": typeof lib_wallet;
   "lib/watchSeries": typeof lib_watchSeries;
+  "lib/watchedMachines": typeof lib_watchedMachines;
   "lib/watchedPrCommands": typeof lib_watchedPrCommands;
   "lib/watchedPrContext": typeof lib_watchedPrContext;
   "lib/watchedPrReport": typeof lib_watchedPrReport;
