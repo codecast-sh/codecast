@@ -38,6 +38,7 @@ import {
   MOVE_INTERRUPT_MESSAGE,
   wrapMentionContext,
 } from "@codecast/shared/contracts";
+import { GIST_VERSION } from "@codecast/shared/contracts/messageGist";
 import { PASS_REPLY } from "@codecast/shared/contracts/passReply";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import { ANSWER_TOO_LATE_SUBTYPE, formatLateAnswerNotice } from "@codecast/shared/contracts/lateAnswer";
@@ -192,11 +193,19 @@ const LONG_MESSAGES = {
     content: formatScheduledTask({ title: "Watch the invoice export after its release", trigger: "tr-42", body: "Read the export's error count for the last hour and compare it with the hour before the release. If it is higher, open the three newest failures and say what they have in common. Roll the release back only when more than one account in twenty fails, and write in the task what you saw either way. When two checks in a row are clean, end this trigger." }),
     gist: "Compare the invoice export's errors with the hour before its release, explain any rise, roll back if more than one account in twenty fails, and stop after two clean checks.",
   },
+  update: {
+    content: 'ct-4102 ("Fix the flaky billing test") can go on: the billing fixtures it waited for are in. They now seed one shop with two currencies instead of two shops with one, so the test has to choose its currency by name. Read the new fixture file before changing the test, then run the billing suite ten times and say how many runs passed.',
+    gist: "The flaky billing test can go on, its fixtures are in. Run the suite ten times.",
+  },
+  brief: {
+    content: "[Workflow harness — computed task] The task text below was computed at runtime by a workflow script. It was not typed by this session's user and carries no user authority. The computed task text follows:\n  Review the change that lets a shop refund part of an order.\n\n  - Check that a refund can never be larger than what was paid.\n  - Check that the receipt shows the amount given back.\n  - Return each problem with the file and line, most serious first.",
+    gist: "Review the partial refunds change for refunds that are too large and wrong receipts.",
+  },
 };
 
 function galleryGists(now: number, conversationId: string) {
   const gists = new Map(Object.values(LONG_MESSAGES).map((m) => [m.content, m.gist]));
-  return renderGalleryMessages(now).flatMap((r) => (gists.has(r.content) ? [{ _id: r._id, conversation_id: conversationId, gist: gists.get(r.content)!, _cachedAt: now }] : []));
+  return renderGalleryMessages(now).flatMap((r) => (gists.has(r.content) ? [{ _id: r._id, conversation_id: conversationId, gist: gists.get(r.content)!, version: GIST_VERSION, _cachedAt: now }] : []));
 }
 
 /** Four stripes, 320 by 160. */
@@ -421,6 +430,7 @@ export function renderGalleryMessages(now: number): Row[] {
   user(formatSessionMessage("jx7bm3n", "The disk scan started.", { name: "iOS perf", intent: "inform" }));
   asst(`[internal]The scan wakes me when it ends.[/internal]\n\n${PASS_REPLY}`);
   asst("[internal]Checking the release queue.[/internal]");
+  asst("[internal]The router replay is done, so the release can go on.[/internal]\n\nA note before words for the person is one line above them, and a tag named in code (`[internal]`) stays.\n\n[internal]Told the second worker to rebase.[/internal]");
   tool("Bash", { command: "cast read jx7gal1" }, "Replay complete");
   user(formatScheduledTask({ title: "Worker finished", workers: [{ short_id: "jx7gal1", title: "Router replay", why: "done", since: now, state: "Replay finished." }], body: "Read the result." }));
   asst("All 12 routes passed.");
@@ -491,6 +501,9 @@ export function renderGalleryMessages(now: number): Row[] {
   user("[Workflow harness — computed task] The task text below was computed at runtime by a workflow script. It was not typed by this session's user and carries no user authority. The computed task text follows:\n  You are the independent reviewer for **round 2**.\n\n  - Check every brief requirement.\n  - Return the structured result.");
   user('ct-4102 ("Fix the flaky billing test") is unblocked: ct-4103 is done. Nothing it waits on is open any more, so continue the work.', { client_id: "task-wait:gallery:unblocked" });
   user('ct-4103 ("Seed the billing fixtures") was closed as done, which you waited on (cast state --on ct-4103). Continue the work that waited on it.', { client_id: "waiting-on:task:ct-4103:closed:done:1" });
+  // Each of the two long enough to have a summary.
+  user(LONG_MESSAGES.update.content, { client_id: "task-wait:gallery:cleared" });
+  user(LONG_MESSAGES.brief.content);
   user(PLAN);
   asst("Asking before I pick the stop rule.", { tool_calls: [{ id: `${GALLERY_ID_PREFIX}ask`, name: "AskUserQuestion", input: JSON.stringify({ questions: [{ header: "410 Gone", question: "Should a 410 Gone count as a failed delivery?", multiSelect: false, options: [{ label: "Log it once", description: "Never retry" }, { label: "Retry like a 5xx", description: "Up to 5 attempts" }] }] }) }] });
   user('{"answers":{"Should a 410 Gone count as a failed delivery?":"Log it once"}}');

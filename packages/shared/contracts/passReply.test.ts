@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { isInternalNote, isPassReply, isPassReplyStart, noteBeforePass, saysNothingToPerson } from "./passReply";
+import { isInternalNote, isPassReply, isPassReplyStart, noteBeforePass, notesAmongWords, saysNothingToPerson } from "./passReply";
 import { agentPassRow, passedTurns, type PassRow } from "./passTurns";
 
 const person: PassRow = { kind: "person" };
@@ -61,6 +61,34 @@ describe("isInternalNote", () => {
     const row = agentPassRow("[internal]Checking the queue.[/internal]", {}, () => undefined);
     expect(row).toMatchObject({ kind: "agent", says: false });
     expect(turns(person, wake, row, pass)).toEqual(["1,2,3"]);
+  });
+});
+
+describe("notesAmongWords", () => {
+  /** Notes in braces, words as they are. */
+  const read = (text: string) => notesAmongWords(text)?.map((p) => (p.note ? `{${p.text}}` : p.text)) ?? null;
+
+  it("sets each note apart from the words around it, in order", () => {
+    expect(read("[internal]Checking.[/internal]\n\nIt is live.")).toEqual(["{Checking.}", "It is live."]);
+    expect(read("It is live. [internal]Told the worker.[/internal]")).toEqual(["It is live.", "{Told the worker.}"]);
+    expect(read("[internal]a[/internal]\n[internal]b\n\nc[/internal] It is live.\n\n    code\n\n[internal]d[/internal]")).toEqual(["{a}", "{b\n\nc}", "It is live.\n\n    code", "{d}"]);
+    expect(read("[internal]The `[internal]` tag shows.[/internal]\n\nFixed.")).toEqual(["{The `[internal]` tag shows.}", "Fixed."]);
+  });
+
+  it("leaves alone a tag in code, named in a sentence, or without its partner", () => {
+    for (const text of [
+      "Wrap it: `[internal]a note[/internal]` folds.",
+      "```\n[internal]a note[/internal]\n```\n\nThat is the form.",
+      "~~~md\n[internal]never closed[/internal]",
+      "Put [internal]a note[/internal] around it.",
+      "[internal] and [/internal] go around a note.",
+      "[internal]Checking the queue.\n\nIt is live.",
+      "It is live.[/internal]",
+      "[internal][/internal] It is live.",
+      "It is live.",
+      null,
+    ]) expect(read(text as string)).toBe(null);
+    expect(read("[internal]Left open.\n\n[internal]Closed.[/internal]")).toEqual(["[internal]Left open.", "{Closed.}"]);
   });
 });
 

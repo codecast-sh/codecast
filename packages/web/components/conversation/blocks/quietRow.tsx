@@ -3,12 +3,11 @@
 // glyph, who it is from, a summary of what was sent, when, and a chevron. The
 // name and the summary are one run of text, so a second line starts at the
 // name and has the row's whole width. Opened, the message takes the summary's place.
-import { useContext, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
-import { parseSearchTerms } from "@codecast/shared/search";
-import { HighlightContext } from "../../HighlightContext";
 import { splitAtEntityRefs } from "@codecast/shared/entities";
 import { EntityIdPill } from "../../EntityIdPill";
+import { useFold } from "../../../hooks/useFold";
 import { ownPress, QUIET_LINE, QUIET_NAME } from "../../../lib/quietRow";
 import { formatFullTimestamp, useRelativeTime } from "../../../lib/conversationFormat";
 
@@ -43,14 +42,8 @@ export function QuietRow({
   attrs?: Record<`data-${string}`, string | undefined>;
   children: ReactNode;
 }) {
-  const query = useContext(HighlightContext);
-  const hidden = query && searchText ? searchText.toLowerCase() : "";
-  const found = !!hidden && parseSearchTerms(query!).some((term) => hidden.includes(term.toLowerCase()));
-  // The person's own press holds until the search changes what is found.
-  const [pressed, setPressed] = useState<{ open: boolean; query: string | undefined } | null>(null);
-  const open = pressed && (!found || pressed.query === query) ? pressed.open : defaultOpen || found;
+  const [open, toggle] = useFold(searchText, defaultOpen);
   const relativeTime = useRelativeTime();
-  const toggle = () => setPressed({ open: !open, query });
   return (
     <div className="mb-0.5" data-cc-row={family} data-quiet-row data-open={open || undefined} {...attrs}>
       <div

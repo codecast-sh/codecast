@@ -25,14 +25,14 @@ export function usePassLines(on: boolean, rows: { timeline: readonly TimelineIte
     if (!next.delete(head)) next.add(head);
     return next;
   }), []);
-  return (id: string, highlighted: string | null | undefined, drawRow: () => ReactNode): ReactNode | undefined => {
+  return useCallback((id: string, highlighted: string | null | undefined, drawRow: () => ReactNode): ReactNode | undefined => {
     const head = passes.headOf.get(id);
     if (!head) return undefined;
     const open = openPasses.has(head) || (!!highlighted && passes.headOf.get(highlighted) === head);
     const run = passes.runs.get(id);
     if (run) return <PassLine run={run} open={open} onToggle={togglePass}>{open && drawRow()}</PassLine>;
     return open ? undefined : null;
-  };
+  }, [passes, openPasses, togglePass]);
 }
 
 /** Turns another session or a trigger opened that the agent had nothing to say
@@ -67,10 +67,23 @@ export function PassLine({ run, open, onToggle, children }: { run: PassRun; open
           {more > 0 ? ` +${more}` : ''}
         </RNText>
         {!run.activity && run.count > 1 && <RNText style={text}>×{run.count}</RNText>}
-        <RNText style={[text, { marginLeft: 'auto' }]}>{mobileRelativeTime(run.at)}</RNText>
+        <RNText style={[text, { marginLeft: 'auto' }]}>{run.at > 0 ? mobileRelativeTime(run.at) : ''}</RNText>
         {opens && <Feather name={open ? 'chevron-down' : 'chevron-right'} size={14} color={Theme.textDim} />}
       </Pressable>
       {children}
     </>
+  );
+}
+
+// The message around the note already says when.
+const NOTE_RUN: PassRun = { head: '', activity: 'internal', senders: [], count: 1, at: 0 };
+
+/** A working note set among words for the person (web's InternalNote): the gray line in the note's place, opening to what it says. */
+export function InternalNote({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <PassLine run={NOTE_RUN} open={open} onToggle={() => setOpen(!open)}>
+      {open && children}
+    </PassLine>
   );
 }

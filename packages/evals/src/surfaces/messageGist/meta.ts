@@ -14,6 +14,7 @@ export const meta: SurfaceMeta = {
     'packages/shared/contracts/messageGist.ts',
     'packages/shared/contracts/triggerLifecycle.ts',
     'packages/shared/contracts/roleCard.ts',
+    'packages/shared/contracts/machineMessages.ts',
   ),
   reps: { check: 5 },
   maxUsdPerRep: 0.01,

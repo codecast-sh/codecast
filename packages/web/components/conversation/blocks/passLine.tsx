@@ -5,10 +5,12 @@
 import { memo, type ReactNode } from "react";
 import { ChevronRight, CornerDownRight } from "lucide-react";
 import { EntityIdPill } from "../../EntityIdPill";
+import { useFold } from "../../../hooks/useFold";
 import { useT } from "../../../hooks/useI18n";
 import { formatFullTimestamp, useRelativeTime } from "../../../lib/conversationFormat";
 import { ownPress } from "../../../lib/quietRow";
 import { activityLabel, type PassRun } from "../../../lib/passRuns";
+import { MessageMarkdown } from "../markdown";
 
 const SHOWN = 3;
 /** A sender's pill in the line's own gray: its name, without the pill's fill or its second control. */
@@ -52,7 +54,7 @@ export const PassLine = memo(function PassLine({ run, open, onToggle, children }
           {more > 0 && ` +${more}`}
         </span>
         {!run.activity && run.count > 1 && <span className="shrink-0 tabular-nums">×{run.count}</span>}
-        <span data-cc-row-meta className="ml-auto shrink-0" title={formatFullTimestamp(run.at)}>{relativeTime(run.at)}</span>
+        {run.at > 0 && <span data-cc-row-meta className="ml-auto shrink-0" title={formatFullTimestamp(run.at)}>{relativeTime(run.at)}</span>}
         {/* The modern style draws every row's chevron itself (globals.css). */}
         {opens && <ChevronRight aria-hidden className={`h-3.5 w-3.5 shrink-0 transition-transform modern:hidden ${open ? "rotate-90" : ""}`} />}
       </div>
@@ -60,3 +62,18 @@ export const PassLine = memo(function PassLine({ run, open, onToggle, children }
     </>
   );
 });
+
+// The message around the note already says when.
+const NOTE_RUN: PassRun = { head: "", activity: "internal", senders: [], count: 1, at: 0 };
+
+/** A working note set among words for the person: the gray line in the note's place, opening to what it says. */
+export function InternalNote({ text }: { text: string }) {
+  const [open, toggle] = useFold(text);
+  return (
+    <div data-internal-note className="not-prose my-1 -ml-3">
+      <PassLine run={NOTE_RUN} open={open} onToggle={toggle}>
+        {open && <div className="mb-2 ml-[18px] border-l-2 border-sol-border pl-3 text-sol-text-muted prose prose-invert prose-sm max-w-none"><MessageMarkdown content={text} /></div>}
+      </PassLine>
+    </div>
+  );
+}

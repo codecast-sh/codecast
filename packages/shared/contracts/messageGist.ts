@@ -1,8 +1,9 @@
-// What a message from another session (or a trigger's prompt) reads as before
-// it is opened. The server writes it with the cheap model
+// What a message a machine sent (another session, a trigger, a workflow, codecast
+// itself) reads as before it is opened. The server writes it with the cheap model
 // (convex/messageGists.ts); until that answer arrives, and wherever it cannot,
 // the row shows the message's own words: all of a short one, the first
 // sentence of a long one.
+import { parseWorkflowHarnessFrame } from "./machineMessages";
 import { plainAgentLine } from "./plainText";
 import { parseScheduledTask } from "./roleCard";
 import { withoutStashedRunNote } from "./triggerLifecycle";
@@ -21,6 +22,8 @@ export function gistSource(content: string): string {
   const text = content.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
   const frame = parseScheduledTask(text);
   if (frame) return withoutStashedRunNote(frame.body);
+  const workflow = parseWorkflowHarnessFrame(text);
+  if (workflow) return workflow.body;
   // The prompt a trigger's spawned run opens with ends at its run instructions.
   const instructions = text.lastIndexOf("\n---\nInstructions:");
   const own = instructions > 0 ? text.slice(0, instructions) : text;

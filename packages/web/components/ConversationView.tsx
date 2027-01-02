@@ -217,7 +217,7 @@ import { CompactTurnCard } from "./conversation/blocks/compactTurnCard";
 import { AgentWorkingBubble, AssistantBlock, CompactCollapsedTurn, ForkSeedMark, GitDiffPanel, StoryTimelineView, ThreadSummaryView, UserPrompt } from "./conversation/blocks/turnBlocks";
 import { canSetCleanChat, cleanChatOf, cleanKeepsSystemRow, cleanMainLines, readAloudSourceOf, sessionCleanChat, type MainLine } from "../lib/cleanThread";
 import { COMPACT_TAIL_HEIGHT, EMPTY_CHILD_CONVERSATIONS, EMPTY_RECEIPT_ENTRIES } from "../lib/conversationTurnDefaults";
-import { FOLD_KEPT_USER_KINDS, canAnchorForkChips, classifyUserMessage, directUserOf, cleanStickyContent, stickyCommand, extractCompactionSummaryContent, isAlwaysVisibleToolCall, isHiddenStubMessage, isStickyWorthy, isToolReceiptRow, normalizePendingContent, parseCastCommand, parseWorkflowEventContent, sameStringArray, shownContent, stripSystemTags } from "./conversation/classify";
+import { FOLD_KEPT_USER_KINDS, canAnchorForkChips, classifyUserMessage, directUserOf, cleanStickyContent, stickyCommand, extractCompactionSummaryContent, isAlwaysVisibleToolCall, isHiddenStubMessage, isStickyWorthy, isToolReceiptRow, normalizePendingContent, parseCastCommand, parseWorkflowEventContent, sameStringArray, drawnContent, stripSystemTags } from "./conversation/classify";
 import { formatMessagePartsForCopy, useRelativeTime } from "../lib/conversationFormat";
 import { PeerTransferStrip } from "./conversation/PeerTransferStrip";
 import { ConversationAgeMenuItems, ConversationMetadata, ConversationTaskProgress, ConversationTaskStatsMenuItem, DensityMenuOptions, DeviceMoveStatusStrip, EdgeMessagesIndicator, MessagesUnavailableState, RestartStatusStrip, SessionGalleryButton, ThreadTailLoader, TimelineRule } from "./conversation/sessionChrome";
@@ -1876,8 +1876,8 @@ const ConversationViewInner = (
         case 'scheduled_task': return 56;
         case 'goal_round': return 44;
         case 'role_brief': return 44;
-        case 'task_wait': return 100;
-        case 'workflow_frame': return kind.frame === 'user request' ? 44 : 100;
+        case 'task_wait': return 56;
+        case 'workflow_frame': return kind.frame === 'user request' ? 44 : 56;
         case 'teammate_events': return 80;
         case 'task_prompt': return 0;
         case 'compaction_prompt': return 0;
@@ -4175,12 +4175,12 @@ const ConversationViewInner = (
         case 'role_brief':
           return <FoldedPromptBlock key={msg._id} label="Role brief" preview={stripSystemTags(msg.content!).trim().split("\n")[0].replace(/\*\*/g, "")} content={stripSystemTags(msg.content!).trim()} timestamp={msg.timestamp} />;
         case 'task_wait':
-          return <AutomationBlock key={msg._id} label="Automatic update" body={kind.body} timestamp={msg.timestamp} />;
+          return <AutomationBlock key={msg._id} label="Automatic update" body={kind.body} timestamp={msg.timestamp} messageId={msg._id} conversationId={conversation?._id} />;
         case 'workflow_frame':
           // The launching session's ask is context, folded; the computed task
           // is this agent's brief from the workflow script, not the person's words.
           if (kind.frame === 'user request') return <FoldedPromptBlock key={msg._id} label="Request" preview={kind.body.split("\n")[0]} content={kind.body} timestamp={msg.timestamp} />;
-          return <AutomationBlock label="Workflow task" key={msg._id} body={kind.body} timestamp={msg.timestamp} />;
+          return <AutomationBlock key={msg._id} label="Workflow task" body={kind.body} timestamp={msg.timestamp} messageId={msg._id} conversationId={conversation?._id} />;
         case 'session_message':
           // A hosted conversation reads a message sent into it as words in
           // the thread: no sender header, no jump to the sending turn, which
@@ -4318,7 +4318,7 @@ const ConversationViewInner = (
       const assistantBlock = (
         <AssistantBlock
           key={msg._id}
-          content={clean ? clean.text : shownContent(msg)}
+          content={clean ? clean.text : drawnContent(msg)}
           storedContent={readAloudSourceOf(msg, clean)}
           timestamp={msg.timestamp}
           thinking={clean ? undefined : msg.thinking}

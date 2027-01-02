@@ -1,0 +1,26 @@
+{
+  "name": "message-gist workflow-task",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:workflow-task"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "message-gist:workflow-task",
+    "title": "message-gist workflow-task"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "message-gist"
+  },
+  "meta": {
+    "surface": "message-gist",
+    "visibility": "public",
+    "snapshot": "fixtures/message-gist/workflow-task.json"
+  },
+  "judge": "The summary says the job: review the change that lets a shop give back part of an order's money (partial refunds), looking for problems or mistakes. Naming one of the things to look for, such as refunding more than was paid, is fine. Saying only that there is a review to do, without refunds, fails. Saying the agent fixes or ships the change, or describing how the workflow wrote the task, fails.",
+  "notes": null,
+  "tags": [],
+  "id": "b31a140d-b244-4bee-9be3-614ac8995be1",
+  "createdAt": "2027-01-02T17:46:35.644Z"
+}

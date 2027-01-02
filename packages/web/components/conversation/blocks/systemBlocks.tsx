@@ -334,22 +334,18 @@ export function FoldedPromptBlock({ label, preview, content, timestamp, collapse
   );
 }
 
-// Machine-authored Markdown with task links and a collapsible body.
-export function AutomationBlock({ label, body, timestamp }: { label: string; body: string; timestamp: number }) {
-  "use no memo"; // formatRelativeTime() reads the clock as this renders; compiled, the time shown would stop moving.
+// What codecast or a workflow's script wrote into the session (a wait that ended,
+// the task this agent was given): the same quiet row another session's message has.
+export function AutomationBlock({ label, body, timestamp, messageId, conversationId }: { label: string; body: string; timestamp: number; messageId?: string; conversationId?: string }) {
+  const gist = useMessageGist(body, messageId, conversationId);
   return (
-    <div className="mb-3 rounded border-l-2 border-sol-cyan/60 bg-sol-cyan/5" data-cc-row="brief">
-      <div className="flex items-center gap-2 px-3 pt-2 pb-1" data-cc-row-head>
-        <Workflow data-cc-row-icon className="w-3.5 h-3.5 text-sol-cyan/70 shrink-0" />
-        <span data-cc-row-verb className="text-mark font-medium tracking-wide uppercase text-sol-cyan/70 shrink-0">{label}</span>
-        <span data-cc-row-meta className="text-meta text-sol-text-dim ml-auto shrink-0" title={formatFullTimestamp(timestamp)}>{formatRelativeTime(timestamp)}</span>
+    <QuietRow family="brief" icon={<Workflow />} title={label} accent="border-sol-cyan/40" timestamp={timestamp} searchText={body}
+      head={<><span className={QUIET_FROM}>{label}</span><QuietSummary text={gist} /></>}
+    >
+      <div data-cc-prose className="text-sm text-sol-text prose prose-invert prose-sm max-w-none">
+        <ReactMarkdown remarkPlugins={entityRemarkPlugins} rehypePlugins={MESSAGE_MD_REHYPE} components={MD_COMPONENTS_NO_IMG}>{body}</ReactMarkdown>
       </div>
-      <CollapsibleBody className="px-3 pb-2 modern:ml-6 modern:mt-0.5 modern:mb-2 modern:rounded-card modern:border modern:border-sol-border modern:bg-[var(--cc-m-tint)] modern:px-4 modern:py-3" toggleClassName="mt-1">
-        <div className="text-sm text-sol-text prose prose-invert prose-sm max-w-none">
-          <ReactMarkdown remarkPlugins={entityRemarkPlugins} rehypePlugins={MESSAGE_MD_REHYPE} components={MD_COMPONENTS_NO_IMG}>{body}</ReactMarkdown>
-        </div>
-      </CollapsibleBody>
-    </div>
+    </QuietRow>
   );
 }
 

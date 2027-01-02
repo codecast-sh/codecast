@@ -30,5 +30,6 @@ test("only a body longer than a line asks for a summary", () => {
 test("a summary is written from what was sent, without its envelope or a run's instructions", () => {
   expect(gistSource('<session-message from="jx7c6zk" intent="done">\nThe fix is live.\n</session-message>')).toBe("The fix is live.");
   expect(gistSource("Scheduled task\n\nCheck the queue.\n---\nInstructions: end with a summary")).toBe("Scheduled task\n\nCheck the queue.");
+  expect(gistSource("[Workflow harness — computed task] Written by the workflow script.\n  Review the refunds change.\n\n  - Say what breaks.")).toBe("Review the refunds change.\n\n- Say what breaks.");
   expect(gistSource("Plain words about <b>tags</b>.")).toBe("Plain words about <b>tags</b>.");
 });

@@ -38,8 +38,7 @@ import { useImageGallery, useGalleryMessageId } from "../../ImageGallery";
 import { ScreenRecordingCard } from "../../calls/ScreenRecordingCard";
 import type { ParsedScreenRecording } from "@codecast/shared/contracts";
 import { EntityIdPill, TextWithMentions } from "../../EntityIdPill";
-import { entityRemarkPlugins } from "../../../lib/remarkEntityIds";
-import { MESSAGE_MD_REHYPE, MESSAGE_MD_COMPONENTS, USER_MD_COMPONENTS, USER_MD_REMARK } from "../../messageMarkdown";
+import { MESSAGE_MD_REHYPE, USER_MD_COMPONENTS, USER_MD_REMARK } from "../../messageMarkdown";
 import { browserTabOf, sayTextOf, type BrowserTabRef } from "../../castCommand";
 import { useInboxStore, isConvexId, retryPendingSend, type ForkChild } from "../../../store/inboxStore";
 import { useMessageBookmark } from "../../../hooks/useMessageBookmark";
@@ -1078,7 +1077,7 @@ export const CompactCollapsedTurn = memo(function CompactCollapsedTurn({ content
         style={{ maxHeight: COMPACT_TAIL_HEIGHT }}
       >
         <div className="prose prose-invert prose-sm max-w-none text-sol-text/90">
-          <MessageMarkdown content={body} />
+          {renderAssistantBody(body)}
         </div>
       </div>
       {clipped && <div className="absolute -top-px left-0 right-0 h-24 pointer-events-none bg-gradient-to-b from-[var(--sol-bg)] via-[var(--sol-bg)] to-transparent" />}
@@ -1603,13 +1602,7 @@ function AssistantBlockImpl({
                 {parsedApiError ? (
                   <ApiErrorCard error={parsedApiError} agentType={agentType} conversationId={conversationId} messageUuid={messageUuid} timestamp={timestamp} />
                 ) : (
-                  <ReactMarkdown
-                    remarkPlugins={entityRemarkPlugins}
-                    rehypePlugins={MESSAGE_MD_REHYPE}
-                    components={MESSAGE_MD_COMPONENTS}
-                  >
-                    {displayContent}
-                  </ReactMarkdown>
+                  renderAssistantBody(displayContent ?? "")
                 )}
               </div>
             </div>

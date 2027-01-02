@@ -1,0 +1,26 @@
+{
+  "name": "message-gist automatic-update",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:automatic-update"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "message-gist:automatic-update",
+    "title": "message-gist automatic-update"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "message-gist"
+  },
+  "meta": {
+    "surface": "message-gist",
+    "visibility": "public",
+    "snapshot": "fixtures/message-gist/automatic-update.json"
+  },
+  "judge": "The summary names the subject, the CSV import of customers (or importing customers), says that it can go on or that the change it waited for (the file size limit) is in, and says what the agent is asked to do next: try or run the import on the large sample file, or finish the import. Saying only that a task is unblocked or that something finished, without the import, fails. Saying the import itself is done fails.",
+  "notes": null,
+  "tags": [],
+  "id": "35f040dd-24fa-47a8-8095-a30366d73c55",
+  "createdAt": "2027-01-02T17:46:35.629Z"
+}

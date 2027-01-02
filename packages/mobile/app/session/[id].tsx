@@ -184,7 +184,11 @@ import { classifyUserRows, pairCommandExpansions } from '@codecast/web/lib/userR
 import { buildCleanThread, canSetCleanChat, readAloudSourceOf, sessionCleanChat } from '@codecast/web/lib/cleanThread';
 import { cleanChatMessage } from '@/lib/cleanChatRows';
 import { LOOKING_BACK_PX, useFillCleanChat } from '@/lib/useFillCleanChat';
-import { usePassLines } from '@/components/session/PassLine';
+import { InternalNote, usePassLines } from '@/components/session/PassLine';
+import { notesAmongWords } from '@codecast/shared/contracts/passReply';
+import { commitPath, commitToExternalEventRow, foldExternalEventRuns, prPath, pullRequestToExternalEventRow, type ExternalEventRecord } from '@codecast/web/lib/externalEvents';
+import { assistantParts } from '@codecast/web/lib/assistantParts';
+import { systemRowDraws, userRowDraws } from '@codecast/web/lib/rowDraws';
 import { ScrollProgressTrack, useScrollProgressBar } from '@/components/session/ScrollProgressTrack';
 import { goToTab } from '@/lib/tabNavigation';
 import { useNavigation, useRoute } from '@react-navigation/native';
@@ -192,7 +196,7 @@ import { leaveSessionScreen, SESSION_ROUTE_NAME } from '@/lib/leaveSessionScreen
 import { parseJointMessage } from '@codecast/shared/contracts/jointMessage';
 import { goalFrameLine, goalMessageBody } from '@codecast/shared/contracts/sessionGoal';
 import { isHiddenStubMessage, parseCommandInvocation, cleanCommandExpansion, parseCastCommand, parseApiErrorContent, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags as stripTagsShared } from '@codecast/web/components/conversation/classify';
-import type { ParsedContextBlock, ParsedApiError } from '@codecast/web/components/conversation/types';
+import type { ParsedContextBlock, ParsedApiError, UserMessageKind } from '@codecast/web/components/conversation/types';
 import { sayTextOf } from '@codecast/web/components/castCommand';
 import { useRecordConversationOpen } from '@/lib/accessLogOpen';
 import { compactionProgressMessage, type CompactionProgress } from '@codecast/web/lib/compactionProgress';
@@ -280,8 +284,8 @@ type Message = {
   message_uuid?: string;
   /** The account that sent a user row (lib/messageSender resolves it). */
   from_user_id?: string;
-  /** A synthetic pull request row: the PR it opens. */
-  pr?: { repository: string; number: number };
+  /** A linked commit's or pull request's row: the change it opens. */
+  git?: ExternalEventRecord;
   usage?: {
     input_tokens: number;
     output_tokens: number;
@@ -1165,23 +1169,52 @@ function ScheduledTaskBlock({ content: rawContent, timestamp, messageId, convers
   );
 }
 
-// Mobile twin of web's AutomationBlock: markdown a machine wrote (a workflow
-// agent's brief, an automatic task update) in the trigger card's shape.
-function AutomationBlock({ label, body, timestamp }: { label: string; body: string; timestamp?: number }) {
+// Mobile twin of web's AutomationBlock: what codecast or a workflow's script
+// wrote into the session, as the same row another session's message has.
+function AutomationBlock({ label, body, timestamp, messageId, conversationId }: { label: string; body: string; timestamp?: number; messageId?: string; conversationId?: string }) {
   const Theme = useTheme();
+  const gist = useMessageGist(body, messageId, conversationId);
   return (
-    <RNView style={[styles.sessionMessageBlock, { borderLeftColor: Theme.cyan + '99', backgroundColor: Theme.cyan + '0d' }]}>
-      <RNView style={styles.sessionMessageHeader}>
-        <Feather name="git-merge" size={13} color={Theme.cyan + 'b3'} />
-        <RNText style={[styles.sessionMessageLabel, { color: Theme.cyan + 'b3' }]}>{label}</RNText>
-        {timestamp != null && timestamp > 0 && (
-          <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>
-        )}
-      </RNView>
-      <CollapsibleBody fadeColor={blendOver(Theme.cyan + '0d', Theme.bg)}>
-        <MarkdownContent text={body} baseStyle={styles.sessionMessageBody} />
-      </CollapsibleBody>
-    </RNView>
+    <QuietRow icon="git-merge" accent={Theme.cyan} timestamp={timestamp} gist={gist} head={<RNText style={styles.quietRowName} numberOfLines={1}>{label}</RNText>}>
+      <MarkdownContent text={body} baseStyle={styles.sessionMessageBody} />
+    </QuietRow>
+  );
+}
+
+// Commits and pull requests with nothing said between them: the newest one's
+// name and how many more there are, opening to each one's own row.
+function GitRunRow({ rows }: { rows: Message[] }) {
+  const Theme = useTheme();
+  const newest = rows[rows.length - 1];
+  return (
+    <QuietRow
+      icon={newest.subtype === 'commit' ? 'git-commit' : 'git-pull-request'}
+      accent={Theme.green}
+      timestamp={newest.timestamp}
+      testID="git-run"
+      head={
+        <RNView style={{ flexDirection: 'row', gap: 6 }}>
+          <RNText style={[styles.quietRowName, { flexShrink: 1 }]} numberOfLines={1}>{newest.content?.split('\n')[0]}</RNText>
+          <RNText style={[styles.quietRowName, { color: Theme.textDim }]}>+{rows.length - 1} more</RNText>
+        </RNView>
+      }
+    >
+      {rows.map((row) => <SystemMessage key={row._id} message={row} />)}
+    </QuietRow>
+  );
+}
+
+// An agent's words. A working note among them is its gray line, in its place.
+function AgentWords({ text, baseStyle, comments }: { text: string; baseStyle: React.ComponentProps<typeof MarkdownContent>['baseStyle']; comments: React.ContextType<typeof CommentAnchorContext> }) {
+  const parts = notesAmongWords(text) ?? [{ note: false, text }];
+  // Comments are placed in one run of words: in several, each would draw them all.
+  const anchor = parts.filter((p) => !p.note).length === 1 ? comments : null;
+  return (
+    <CommentAnchorContext.Provider value={anchor}>
+      {parts.map((part, i) => part.note
+        ? <InternalNote key={i}><RNView style={styles.noteBody}><MarkdownContent text={part.text} baseStyle={styles.sessionMessageBody} isUser={false} /></RNView></InternalNote>
+        : <MarkdownContent key={i} text={part.text} baseStyle={baseStyle} isUser={false} />)}
+    </CommentAnchorContext.Provider>
   );
 }
 
@@ -1744,13 +1777,13 @@ function SystemMessage({ message, conversationId }: { message: Message; conversa
     const prMatch = prContent.match(/^#(\d+)\s+(.*)/);
     const prNum = prMatch ? prMatch[1] : '';
     const prTitle = prMatch ? prMatch[2] : prContent;
-    const pr = message.pr;
+    const route = prPath(message.git?.repository && message.git.pr_number ? { repository: message.git.repository, number: message.git.pr_number } : undefined);
     return (
       <TouchableOpacity
         style={styles.prCard}
-        disabled={!pr}
+        disabled={!route}
         activeOpacity={0.6}
-        onPress={() => pr && router.push(`/pr/${pr.repository}/${pr.number}` as any)}
+        onPress={() => route && router.push(route as any)}
         accessibilityRole="button"
       >
         <FontAwesome name="code-fork" size={11} color={Theme.violet} style={{ marginRight: 6 }} />
@@ -1763,13 +1796,14 @@ function SystemMessage({ message, conversationId }: { message: Message; conversa
 
   if (message.subtype === 'commit' && message.content) {
     const sha = message.message_uuid?.slice(0, 7) || '';
+    const route = commitPath(message.git?.repository && message.git.sha ? { repository: message.git.repository, sha: message.git.sha } : undefined);
     return (
-      <RNView style={styles.commitCard}>
+      <TouchableOpacity style={styles.commitCard} disabled={!route} activeOpacity={0.6} onPress={() => route && router.push(route as any)} accessibilityRole="button">
         <FontAwesome name="code-fork" size={11} color={Theme.green} style={{ marginRight: 6, transform: [{ rotate: '180deg' }] }} />
         <RNText style={styles.commitSha}>{sha}</RNText>
         <RNText style={styles.commitMessage} numberOfLines={1}>{message.content}</RNText>
         <RNText style={styles.commitTime}>{formatTimestamp(message.timestamp)}</RNText>
-      </RNView>
+      </TouchableOpacity>
     );
   }
 
@@ -1879,6 +1913,12 @@ function ToolRunRow({ run, expanded, onToggle }: { run: ToolRun; expanded: boole
     </Pressable>
   );
 }
+
+/** User rows that never draw. */
+const UNDRAWN_USER_KINDS = new Set<UserMessageKind['kind']>(['tool_results_only', 'compaction_prompt', 'noise', 'empty', 'poll_response', 'task_prompt']);
+
+/** An agent's row of calls and nothing else, which Collapse messages leaves out. */
+const isToolOnlyRow = (m: Message) => m.role === 'assistant' && !!m.tool_calls?.length && !stripSystemTags(m.content || '').trim() && !m.images?.length && !m.thinking?.trim() && !m.tool_calls.some(isPlanWriteToolCall);
 
 const directCache = new WeakMap<Message, Message>();
 function directMessage(item: Message, body: string): Message {
@@ -2053,14 +2093,17 @@ function MessageBubble({ message, storedContent, agentType, model, showHeader = 
     return null;
   }
   const effectiveCollapsed = globalCollapsed && !localExpanded;
-  const isLongContent = rawContent.length > CONTENT_TRUNCATE_LENGTH;
-  const lineCount = rawContent.split('\n').length;
-  const estimatedOverflow = lineCount > 30 || rawContent.length > 1500;
+  // A working note is one line, whatever it says: only the words around it are measured and cut.
+  const notes = isUser ? null : notesAmongWords(rawContent);
+  const words = notes ? notes.filter((p) => !p.note).map((p) => p.text).join('\n\n') : rawContent;
+  const isLongContent = words.length > CONTENT_TRUNCATE_LENGTH;
+  const lineCount = words.split('\n').length;
+  const estimatedOverflow = lineCount > 30 || words.length > 1500;
   const COLLAPSED_LINES = 2;
-  const isCollapseTruncated = effectiveCollapsed && rawContent.length > 150 && lineCount > COLLAPSED_LINES;
+  const isCollapseTruncated = effectiveCollapsed && words.length > 150 && lineCount > COLLAPSED_LINES;
   const content = isCollapseTruncated
-    ? rawContent.split('\n').slice(0, COLLAPSED_LINES).join('\n').slice(0, 200) + '...'
-    : (isLongContent && !contentExpanded)
+    ? words.split('\n').slice(0, COLLAPSED_LINES).join('\n').slice(0, 200) + '...'
+    : (isLongContent && !contentExpanded && !notes)
       ? rawContent.slice(0, CONTENT_TRUNCATE_LENGTH)
       : rawContent;
 
@@ -2074,11 +2117,10 @@ function MessageBubble({ message, storedContent, agentType, model, showHeader = 
   };
 
   // Compact rendering for tool-call-only messages (no text, no thinking, no images)
-  const isToolCallOnly = !isUser && hasToolCalls && !content.trim() && !hasImages && !hasThinking;
-  const hasPlanWrite = hasToolCalls && message.tool_calls?.some(isPlanWriteToolCall);
+  const isToolCallOnly = !isUser && hasToolCalls && !rawContent.trim() && !hasImages && !hasThinking;
 
   // When effectively collapsed, hide tool-only messages (unless they have plan writes)
-  if (effectiveCollapsed && isToolCallOnly && !hasPlanWrite) {
+  if (effectiveCollapsed && isToolOnlyRow(message)) {
     return null;
   }
 
@@ -2151,7 +2193,7 @@ function MessageBubble({ message, storedContent, agentType, model, showHeader = 
         </RNView>
       )}
 
-      {content ? (
+      {content || notes ? (
         <>
         <RNView
           style={[
@@ -2161,6 +2203,7 @@ function MessageBubble({ message, storedContent, agentType, model, showHeader = 
           ]}
         >
           {(() => {
+            if (notes && !isCollapseTruncated) return <AgentWords text={rawContent} baseStyle={bodyStyle} comments={commentAnchor} />;
             if (typeof content !== 'string') {
               return <MarkdownContent text={content} baseStyle={bodyStyle} isUser={isUser} />;
             }
@@ -2390,7 +2433,9 @@ function MessageFullscreen({ message, userName, agentType, conversationId, onClo
           </TouchableOpacity>
         </RNView>
         <ScrollView style={styles.messageFullscreenContent} contentContainerStyle={{ paddingBottom: 60 }}>
-          <MarkdownContent text={stripSystemTags(message.content || '')} baseStyle={[styles.bubbleText, READ_TEXT, isUser ? styles.userText : styles.assistantText]} isUser={isUser} />
+          {isUser
+            ? <MarkdownContent text={stripSystemTags(message.content || '')} baseStyle={[styles.bubbleText, READ_TEXT, styles.userText]} isUser />
+            : <AgentWords text={stripSystemTags(message.content || '')} baseStyle={[styles.bubbleText, READ_TEXT, styles.assistantText]} comments={null} />}
         </ScrollView>
       </RNView>
     </CoverModal>
@@ -3019,7 +3064,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   useSyncConversationCommits(gitLinkConversationId);
   useSyncConversationPullRequests(gitLinkConversationId);
   const commits = useConversationCommits(gitLinkConversationId) as Array<{
-    _id: string; sha: string; message: string; timestamp: number;
+    _id: string; sha: string; message: string; timestamp: number; repository?: string;
   }>;
   const pullRequests = useConversationPullRequests(gitLinkConversationId) as Array<{
     _id: string; number: number; title: string; repository?: string;
@@ -3056,6 +3101,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
           content: c.message,
           timestamp: c.timestamp,
           message_uuid: c.sha,
+          git: { ...commitToExternalEventRow(c), _id: `commit-${c._id}` },
         });
       }
     }
@@ -3068,7 +3114,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
           content: `#${pr.number} ${pr.title}`,
           timestamp: pr.merged_at || pr.created_at,
           message_uuid: `pr-${pr.number}`,
-          pr: pr.repository ? { repository: pr.repository, number: pr.number } : undefined,
+          git: { ...pullRequestToExternalEventRow({ ...pr, repository: pr.repository ?? '' }), _id: `pr-${pr._id}` },
         });
       }
     }
@@ -3093,7 +3139,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const { stoppedHere, stoppedHereAt } = useSessionVisit(conversation?._id ? String(conversation._id) : undefined, allMessages, !!hasMoreAbove);
   // Each run of tool calls folds to one row the person opens by tapping; a
   // hosted conversation already tells its steps in its own words.
-  const toolRuns = useMemo(() => hosted || cleanChatOn ? new Map<string, ToolRun>() : foldToolRuns(allMessages, isToolResultCarrier), [allMessages, hosted, cleanChatOn]);
+  const toolRuns = useMemo(() => hosted || cleanChatOn ? new Map<string, ToolRun>() : foldToolRuns(allMessages, (m) => !!m.git || isToolResultCarrier(m)), [allMessages, hosted, cleanChatOn]);
   const [openRuns, setOpenRuns] = useState<ReadonlySet<string>>(() => new Set());
   // When a run was last opened, so the calls it shows fade in then and not on a later remount.
   const runOpenedAt = useRef(new Map<string, number>());
@@ -3229,6 +3275,21 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     () => (cleanChatOn ? buildCleanThread({ timeline: userRowKinds.timeline, userKindOf: (mid) => userRowKinds.kinds.get(mid)?.kind, resultOf: (toolId) => globalToolResultMap[toolId] }).rows : null),
     [cleanChatOn, userRowKinds, globalToolResultMap],
   );
+
+  // Commits and pull requests with nothing the reader sees between them draw as
+  // one row. Web's fold decides which join; this says which rows draw nothing here.
+  const gitRuns = useMemo(() => foldExternalEventRuns(allMessages.map((m) => (m.git ? { event: m.git } : { drawsNothing: () => {
+    if (isToolResultCarrier(m) || isHiddenStubMessage(m) || retryFold?.hidden.has(m._id)) return true;
+    const passLine = passLineFor(m._id, highlightedMessageId, () => null);
+    if (passLine !== undefined) return passLine === null;
+    const kind = userRowKinds.kinds.get(m._id);
+    if (cleanRows && !cleanChatMessage(m, cleanRows, kind?.kind)) return true;
+    if (m.role === 'system') return !systemRowDraws(m.content ?? '', m.subtype);
+    if (m.role === 'user') return !!kind && (UNDRAWN_USER_KINDS.has(kind.kind) || userRowKinds.expansions.consumed.has(m._id) || !userRowDraws(m as any, kind, conversation?.agent_type));
+    const run = toolRuns.get(m._id);
+    if (run && run.head !== m._id && !openRuns.has(run.head) && !(highlightedMessageId && run.members.includes(highlightedMessageId))) return true;
+    return (collapsed && !cleanChatOn && isToolOnlyRow(m)) || !assistantParts({ ...m, toolCalls: m.tool_calls } as any, true).visible;
+  } }))), [allMessages, retryFold, passLineFor, highlightedMessageId, userRowKinds, cleanRows, toolRuns, openRuns, collapsed, cleanChatOn, conversation?.agent_type]);
 
   const globalImageMap = useShallowStable(useMemo(() => {
     const map: Record<string, ImageData> = {};
@@ -4314,7 +4375,12 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     item = displayMessage(item);
     const passLine = insidePass ? undefined : passLineFor(item._id, highlightedMessageId, () => renderRow(item, index, true));
     if (passLine !== undefined) return passLine;
-    if (isHiddenStubMessage(item)) return null;
+    if (isHiddenStubMessage(item) || gitRuns.folded.has(item._id)) return null;
+    const gitRun = gitRuns.runs.get(item._id);
+    if (gitRun) {
+      const members = new Set(gitRun.events.map((e) => e._id));
+      return <GitRunRow rows={allMessages.filter((m) => members.has(m._id))} />;
+    }
     // In inverted list, index 0 = newest. Convert to original order for prev-message logic.
     const originalIndex = invertedMessages.length - 1 - index;
     let prevNonToolResult: Message | null = null;
@@ -4384,14 +4450,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         <RNView style={{ flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: Theme.border }} />
       </RNView>
     );
+    if (kind && UNDRAWN_USER_KINDS.has(kind.kind)) return null;
     switch (kind?.kind) {
-      case 'tool_results_only':
-      case 'compaction_prompt':
-      case 'noise':
-      case 'empty':
-      case 'poll_response':
-      case 'task_prompt':
-        return null;
       case 'session_handoff':
         return <SessionHandoffCard handoff={kind.handoff} timestamp={item.timestamp} />;
       case 'context_recovery':
@@ -4407,9 +4467,9 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         // Web draws the same two frames: the launching session's ask folded,
         // the agent's computed task as a brief card from the workflow.
         if (kind.frame === 'user request') return <FoldedPromptRow icon="corner-down-right" label="Request" detail={kind.body.split('\n')[0]} body={kind.body} timestamp={item.timestamp} />;
-        return <AutomationBlock label="Workflow task" body={kind.body} timestamp={item.timestamp} />;
+        return <AutomationBlock label="Workflow task" body={kind.body} timestamp={item.timestamp} messageId={item._id} conversationId={conversation?._id} />;
       case 'task_wait':
-        return <AutomationBlock label="Automatic update" body={kind.body} timestamp={item.timestamp} />;
+        return <AutomationBlock label="Automatic update" body={kind.body} timestamp={item.timestamp} messageId={item._id} conversationId={conversation?._id} />;
       case 'goal_round': {
         const line = goalFrameLine(kind.frame);
         return <FoldedPromptRow icon="target" label={line.label} detail={line.detail} body={goalMessageBody(item.content || '')} timestamp={item.timestamp} />;
@@ -6424,6 +6484,12 @@ const styles = themedStyles((Theme, look) => StyleSheet.create({
     marginBottom: 8,
     paddingLeft: 10,
     borderLeftWidth: 2,
+  },
+  noteBody: {
+    marginBottom: 8,
+    paddingLeft: 10,
+    borderLeftWidth: 2,
+    borderLeftColor: Theme.border,
   },
   sessionMessageBody: {
     fontSize: 13,

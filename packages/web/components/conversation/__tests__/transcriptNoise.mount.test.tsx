@@ -73,3 +73,28 @@ for (const [order, content] of [["before", `${NOTE}\n\n${SAID}`], ["after", `${S
     expect(words()).toContain(SAID);
   });
 }
+
+test("a note that is the whole message, or comes before a pass, is one line that opens to its words", async () => {
+  for (const content of [NOTE, `${NOTE}\n\n[pass]`]) {
+    await show([row("m1", 10, "assistant", content)]);
+    expect(words()).not.toContain("told it to rebase");
+    await press(/internal note|nothing for you|checked|update/i);
+    expect(words()).toContain("Checked the worker and told it to rebase.");
+    expect(words()).not.toMatch(/\[\/?(internal|pass)\]/);
+    await close();
+  }
+});
+
+test("a tag in code, named in a sentence or never closed loses no words", async () => {
+  for (const content of ["Write `[internal]a note[/internal]` to fold it.", "Put [internal]a note[/internal] around it.", "[internal]Checking the queue.\n\nThe form is ready."]) {
+    await show([row("m1", 10, "assistant", content)]);
+    for (const line of content.replace(/`/g, "").split("\n\n")) expect(words()).toContain(line);
+    expect(words()).not.toMatch(/internal note/i);
+    await close();
+  }
+});
+
+test("a short update is whole on its line", async () => {
+  await show([row("wake", 10, "user", "The payment change is in, so go on.", { client_id: "task-wait:ct-7:cleared" })]);
+  expect(words()).toContain("The payment change is in, so go on.");
+});

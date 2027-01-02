@@ -26,7 +26,8 @@ import { pipelineCommandRepo } from "../line/flowCommandOutput";
 import { CONVERSATION_FENCE_LANG } from "../conversationFence";
 import { DIFF_FENCE } from "../castDiff";
 import { planPlace } from "../planReview";
-import { gistSource, needsGist } from "@codecast/shared/contracts/messageGist";
+import { notesAmongWords } from "@codecast/shared/contracts/passReply";
+import { GIST_VERSION, gistSource, needsGist } from "@codecast/shared/contracts/messageGist";
 
 const ROOT = join(import.meta.dir, "../../..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -120,6 +121,10 @@ describe("render gallery", () => {
     const timeline = rows.map((r) => ({ type: "message" as const, data: r as any, timestamp: r.timestamp }));
     const counts = [...buildPassRuns(timeline, (id) => kinds.get(id), rows as any).runs.values()].map((r) => r.count);
     expect(counts.some((c) => c > 1) && counts.includes(0)).toBe(true);
+  });
+
+  test("shows a working note before and after words for the person", () => {
+    expect(assistantText.map((c) => notesAmongWords(c)?.map((p) => p.note).join()).filter(Boolean)).toContain("true,false,true");
   });
 
   test("shows every fence renderFence draws", () => {
@@ -236,6 +241,8 @@ describe("render gallery", () => {
     const summarized = gists.map((g) => rows.find((r) => r._id === g._id)!.content);
     expect(summarized.filter((c) => c.startsWith("<session-message"))).toHaveLength(2);
     expect(summarized.filter((c) => c.startsWith("<scheduled-task"))).toHaveLength(1);
+    expect(summarized.filter((c) => c.startsWith("[Workflow harness"))).toHaveLength(1);
+    expect(gists.every((g) => g.version === GIST_VERSION)).toBe(true);
     for (const content of summarized) expect(needsGist(gistSource(content))).toBe(true);
   });
 });

@@ -35,7 +35,8 @@ function collectUnits(container: HTMLElement, units: HTMLElement[]) {
   for (const child of Array.from(container.children) as HTMLElement[]) {
     // An open reveal band's slot (lib/revealHost) is chrome under a line, not
     // a line: skipping it keeps every unit after it at its index.
-    if (child.hasAttribute("data-reveal-slot")) continue;
+    // So is a folded working note among the words.
+    if (child.hasAttribute("data-reveal-slot") || child.hasAttribute("data-internal-note")) continue;
     if (child.tagName === "OL" || child.tagName === "UL") {
       const items = (Array.from(child.children) as HTMLElement[]).filter((li) => li.tagName === "LI" && !li.hasAttribute("data-reveal-slot"));
       if (items.length) {

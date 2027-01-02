@@ -1,0 +1,9 @@
+{
+ "asOf": "2026-09-01T12:00:00.000Z",
+ "criteria": "The summary names the subject, the CSV import of customers (or importing customers), says that it can go on or that the change it waited for (the file size limit) is in, and says what the agent is asked to do next: try or run the import on the large sample file, or finish the import. Saying only that a task is unblocked or that something finished, without the import, fails. Saying the import itself is done fails.",
+ "snapshot": {
+  "messages": [
+   "ct-4702 (\"Import customers from a CSV file\") is unblocked: ct-4698 (\"Raise the upload limit to 50 MB\") is done. Nothing it waits on is open any more, so continue the work.\n\nWhat ct-4698 left for you: files up to 50 MB now reach the server whole, and a larger one is refused with a message that names the limit. The old 5 MB check in the import form is still there, since that file is yours, and it will refuse the large sample before the server sees it. Take it out, then import the 41 MB sample from start to finish and write on ct-4702 how many of its rows became customers."
+  ]
+ }
+}

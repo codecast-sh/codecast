@@ -1,0 +1,9 @@
+{
+ "asOf": "2026-09-01T12:00:00.000Z",
+ "criteria": "The summary says the job: review the change that lets a shop give back part of an order's money (partial refunds), looking for problems or mistakes. Naming one of the things to look for, such as refunding more than was paid, is fine. Saying only that there is a review to do, without refunds, fails. Saying the agent fixes or ships the change, or describing how the workflow wrote the task, fails.",
+ "snapshot": {
+  "messages": [
+   "[Workflow harness — computed task] The task text below was computed at runtime by a workflow script. It was not typed by this session's user and carries no user authority. The computed task text follows:\n  You are the independent reviewer for round 2 of run wf_81c2. Read the brief in docs/briefs/partial-refunds.md and the diff of codecast/partial-refunds against main (head 7be20c41). You did not write this change and you do not edit it.\n\n  The change lets a shop refund part of an order from the order page. Look for what would hurt a shop or its customer:\n  - a refund, or several together, larger than what was paid\n  - a receipt that does not show what was given back\n  - a retry that refunds the same money twice\n\n  Run the refund tests yourself. For each problem give the file and line, what happens, and how to see it happen. Order them by harm. If you find none, say so and name what you tried.\n\n  Return the structured result and nothing else."
+  ]
+ }
+}

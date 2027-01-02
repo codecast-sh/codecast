@@ -2,7 +2,7 @@ import { parseGoalMessage } from "@codecast/shared/contracts/sessionGoal";
 import { isCommandMessage, isStrippedCommand, isSkillExpansion, isBackgroundAgentStoppedNotice, backgroundAgentStoppedName, parseBashInput, parseBashOutput, commandExpansionName, isCodexTurnAbortedMessage, isInterruptNotice } from "../../lib/conversationProcessor";
 import { hasAgentSetupMarker, isAutomaticWakeId, isBootstrapPrompt, isPollResponsePayload, parseScreenRecordingMessage, parseWorkflowHarnessFrame, sessionMessageIntentOf } from "@codecast/shared/contracts";
 import { classifyApiErrorBanner, isNoResponseStub, CLIENT_ERROR_BANNER_PREFIX, parseDecisionAnswer, parseVaultReady, isSessionEscalationMessage, parseSessionEscalation, isAgentSwitchNotice, parseAgentSwitchNotice, isMachineSwitchNotice, parseMachineSwitchNotice, isModelSwitchCommandName, isModelSwitchStdout, modelSwitchStdoutLabel } from "@codecast/shared/contracts";
-import { isPassReply, isPassRow, noteBeforePass } from "@codecast/shared/contracts/passReply";
+import { isInternalNote, isPassReply, isPassRow, noteBeforePass, notesAmongWords } from "@codecast/shared/contracts/passReply";
 import { isAskTool, isExitPlanTool, isPlanWriteToolCall, isShellTool } from "@codecast/shared/render";
 import { isBackgroundBashToolCall, parseTaskNotificationBlock } from "../monitorRows";
 import { isCompactionSummaryMessage, stripPastedContent } from "@codecast/shared/contracts";
@@ -36,6 +36,13 @@ export function shownContent(msg: AgentRow): string | undefined {
   if (msg.role !== "assistant") return msg.content;
   const text = stripSystemTags(msg.content || "");
   return isPassReply(text) && !isHiddenStubMessage(msg) ? "" : noteBeforePass(text) ?? msg.content;
+}
+
+/** What a row draws of them. A note with nothing beside it stands behind its gray line (lib/passRuns), which opens to the note's words without their tags. */
+export function drawnContent(msg: AgentRow): string | undefined {
+  const text = shownContent(msg);
+  if (msg.role !== "assistant" || msg.tool_calls?.length || msg.images?.length || !isInternalNote(text)) return text;
+  return notesAmongWords(text)?.[0].text ?? text;
 }
 
 // Can this message host branch chips? Only user/assistant blocks render a

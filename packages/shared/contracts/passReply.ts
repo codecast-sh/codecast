@@ -26,6 +26,49 @@ export function isInternalNote(content: string | null | undefined): boolean {
   return !!note && !/\[\/?internal\]/i.test(note);
 }
 
+/** A piece of an agent's message: its words, or a working note set among them. */
+export type MessagePart = { note: boolean; text: string };
+
+const OPEN_TAG = "[internal]";
+const CLOSE_TAG = "[/internal]";
+// A fenced block (to the end when it never closes), or an inline span within one paragraph.
+const CODE_RE = /^[ \t>]*(```+|~~~+)[\s\S]*?(?:^[ \t>]*\1|$(?![\s\S]))|(`+)(?!`)(?:(?!\n\s*\n)[\s\S])*?[^`]\2(?!`)/gm;
+
+/**
+ * A message that holds a working note, in order: each note apart from the words
+ * around it. Null when it holds none. A tag in code, named inside a sentence or
+ * without its partner is the agent's own words and stays in them.
+ */
+export function notesAmongWords(content: string | null | undefined): MessagePart[] | null {
+  const text = content ?? "";
+  if (!text.includes(OPEN_TAG) || !text.includes(CLOSE_TAG)) return null;
+  const outsideCode = text.replace(CODE_RE, (code) => code.replace(/\[/g, " "));
+  const parts: MessagePart[] = [];
+  const addWords = (words: string) => {
+    if (words.trim()) parts.push({ note: false, text: words.replace(/^(?:[ \t]*\n)+|^[ \t]+/, "").trimEnd() });
+  };
+  let from = 0;
+  let open = -1;
+  for (const tag of outsideCode.matchAll(/\[\/?internal\]/g)) {
+    if (tag[0] === OPEN_TAG) { open = tag.index; continue; }
+    if (open < 0) continue;
+    const end = tag.index + CLOSE_TAG.length;
+    const note = text.slice(open + OPEN_TAG.length, tag.index).trim();
+    const before = outsideCode.slice(outsideCode.lastIndexOf("\n", open - 1) + 1, open);
+    // It opens a line or follows a whole sentence, and the sentence does not run on after it.
+    const apart = (/^ {0,3}$/.test(before) || /[.!?…][)"'*_]*\s*$/.test(before)) && !/^[ \t]*[a-z,.;:)—–-]/.test(outsideCode.slice(end, end + 40));
+    if (note && apart) {
+      addWords(text.slice(from, open));
+      parts.push({ note: true, text: note });
+      from = end;
+    }
+    open = -1;
+  }
+  if (!from) return null;
+  addWords(text.slice(from));
+  return parts;
+}
+
 const NOTE_THEN_PASS_RE = /^([\s\S]*\[\/internal\])[`*\s]*\[pass\][`*.\s]*$/i;
 
 /** The working note of a message that holds one and then passes: the turn is passed on, and the note is what the folded line opens to. */
