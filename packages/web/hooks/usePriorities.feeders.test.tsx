@@ -1,8 +1,8 @@
 // The priorities feeders (hooks/usePriorityFeeds, hooks/usePriorities):
-// /priorities' live feeder and the inbox host's polled one make the identical
+// /priorities' feeder and the inbox host's polled one make the identical
 // priorities.list call, so neither snapshot drops the other's rows; the
 // inbox's polls once now, every minute and on focus (at most once per 15 s),
-// lands its answer in the store, skips while the page's live feeder is
+// lands its answer in the store, skips while the page's feeder is
 // mounted, and runs only while any workspace the viewer holds has Priorities
 // on; the header's pass timing is its own small query, never the list.
 // Run: cd packages/web && bun test --isolate hooks/usePriorities.feeders.test.tsx
@@ -18,13 +18,13 @@ Object.defineProperty(answers, "priorities:list", { enumerable: true, get: () =>
 await installMissingBackend({ answers });
 await seedViewer();
 
-const feeds: Array<{ name: string; args: unknown }> = [];
+const feeds: Array<{ name: string; args: unknown; every?: number }> = [];
 const reads: Array<{ name: string; args: unknown }> = [];
 const { getFunctionName } = await import("convex/server");
 const realSync = { ...(await import("./useSyncCollection")) };
 mock.module("./useSyncCollection", () => ({
   ...realSync,
-  useSyncCollection: (key: string, ref: unknown, args: unknown) => { feeds.push({ name: `${key}<-${getFunctionName(ref as any)}`, args }); return { ready: true }; },
+  useSyncCollection: (key: string, ref: unknown, args: unknown, opts?: { every?: number }) => { feeds.push({ name: `${key}<-${getFunctionName(ref as any)}`, args, every: opts?.every }); return { ready: true }; },
 }));
 const realQuery = { ...(await import("./useQueryNoThrow")) };
 mock.module("./useQueryNoThrow", () => ({
@@ -37,7 +37,7 @@ const { act } = React as any;
 const { createRoot } = await import("react-dom/client");
 const { useInboxStore } = await import("../store/inboxStore");
 const { usePriorityListMeta, useSyncInboxPriorities } = await import("./usePriorities");
-const { FOCUS_GAP_MS, POLL_MS, useSyncPriorities } = await import("./usePriorityFeeds");
+const { FOCUS_GAP_MS, LIST_EVERY_MS, POLL_MS, useSyncPriorities } = await import("./usePriorityFeeds");
 
 const setTeams = (features: Record<string, boolean>) => useInboxStore.getState().syncTable("teams", [
   { _id: TEAM_ID, name: "Active", role: "admin", features: { priorities: !!features.active } },
@@ -68,13 +68,15 @@ function PageFeeder() {
 
 afterEach(() => { jest.useRealTimers(); });
 
-test("the page's live feeder and the inbox host's poll ask for the identical list: every workspace", async () => {
+test("the page's feeder and the inbox host's poll ask for the identical list: every workspace", async () => {
   setTeams({ active: true });
   feeds.length = 0;
   const page = await mount(<PageFeeder />);
   await page.unmount();
   const lists = feeds.filter((f) => f.name === "priorities<-priorities:list");
   expect(lists.map((f) => f.args)).toEqual([{}]);
+  // On a clock: held live, it re-runs on every message of any mapped session.
+  expect(lists.map((f) => f.every)).toEqual([LIST_EVERY_MS]);
   // The inbox never subscribes: it reads one-shot.
   feeds.length = 0;
   listReads = 0;
@@ -115,7 +117,7 @@ test("the inbox polls now, every minute and on focus at most once per 15 s, and 
   expect(listReads).toBe(3);
 });
 
-test("while the page's live feeder is mounted the poll skips; once it goes, the next minute polls again", async () => {
+test("while the page's feeder is mounted the poll skips; once it goes, the next minute polls again", async () => {
   setTeams({ active: true });
   jest.useFakeTimers();
   const both = (page: boolean) => <>{page ? <PageFeeder /> : null}<Inbox /></>;
