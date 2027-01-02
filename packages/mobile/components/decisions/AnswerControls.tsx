@@ -33,7 +33,7 @@ import type { DecisionAnswerInput, SessionDecisionItem } from '@codecast/web/sto
 import { useDecisionDraft } from '@codecast/web/hooks/useDecisionDraft';
 import { designOptionName, designOptions, isDesignCard } from '@codecast/shared/contracts/designCard';
 import { DesignStage } from '@/components/decisions/DesignStage';
-import { ANSWER_WORDS, answerView, buildDecisionAnswer, heldForWords, leadingBox, moveInOrder, reviseAnswer, takesReviseNote, togglePicked, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
+import { ANSWER_WORDS, answerView, buildDecisionAnswer, heldForWords, leadingBox, moveInOrder, pickWithWords, reviseAnswer, takesReviseNote, togglePicked, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 
 export interface AnswerLook {
   text: string;
@@ -146,7 +146,8 @@ export function AnswerControls({
   const pickedRevise = kind === 'single' && !wordsBox ? draft.revising ?? -1 : -1;
   const revising = pickedRevise === gateNote ? -1 : pickedRevise;
   const wordsRef = useRef<RNTextInput>(null);
-  // Words in the open box hold the other options until they are sent or cleared; a Revise sends them.
+  // Words in the open box hold the other options until they are sent or cleared; a Revise sends them, and on a design
+  // card so does any option (heldForWords).
   const wordsTyped = !!boxText.trim();
   const pressRevise = (i: number) => {
     if (!wordsBox && i !== gateNote) return patchDraft({ revising: revising === i ? -1 : i });
@@ -167,9 +168,9 @@ export function AnswerControls({
   const listed = kind === 'rank' ? view.order
     : !drawn ? options.map((_, i) => i)
     : [...(shipped >= 0 ? [shipped] : []), ...options.flatMap((o, i) => (designed.includes(i) || (hasBox && takesReviseNote(o)) ? [] : [i]))];
-  const heldOf = (i: number) => (kind === 'single' ? heldForWords(wordsTyped, options[i]) : undefined);
+  const heldOf = (i: number) => (kind === 'single' ? heldForWords(wordsTyped, options[i], decision) : undefined);
   const pressOf = (i: number) => heldOf(i) ? undefined
-    : kind === 'single' ? (takesReviseNote(options[i]) ? () => pressRevise(i) : () => onAnswer({ index: i }))
+    : kind === 'single' ? (takesReviseNote(options[i]) ? () => pressRevise(i) : () => onAnswer(pickWithWords(options[i], i, boxText)))
     : kind === 'multi' ? () => { void Haptics.selectionAsync().catch(() => {}); setError(null); patchDraft((cur) => togglePicked(cur, i)); }
     : undefined;
   const boxPlaceholder = drawn && hasBox ? DESIGN_PLACEHOLDER : wordsBox ? WORDS_PLACEHOLDER : GATE_NOTE_PLACEHOLDER;

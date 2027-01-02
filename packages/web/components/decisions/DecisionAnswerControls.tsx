@@ -16,7 +16,7 @@ import type { DesignPick } from "./DesignStage";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useDecisionDraft, useDecisionDraftText } from "../../hooks/useDecisionDraft";
 import { chosenOptions, ladderRecommenders } from "../../lib/decisionLinks";
-import { ANSWER_WORDS, answerView, buildDecisionAnswer, moveInOrder, heldForWords, leadingBox, reviseAnswer, takesReviseNote, togglePicked, type AnswerDraft } from "../../lib/decisionAnswer";
+import { ANSWER_WORDS, answerView, buildDecisionAnswer, moveInOrder, heldForWords, leadingBox, pickWithWords, reviseAnswer, takesReviseNote, togglePicked, type AnswerDraft } from "../../lib/decisionAnswer";
 import { ChangeCardAnswer, answerKeyAllowed, cardAnswerIndexes } from "./ChangeCardView";
 import { PassDecision } from "./PassDecision";
 import { PlanCardOpen } from "./PlanCardOpen";
@@ -115,12 +115,13 @@ function GenericAnswerControls({
   const pickedRevise = kind === "single" && !takesWords && typeof draft.revising === "number" && takesReviseNote(decision.options[draft.revising]) ? draft.revising : -1;
   const revising = pickedRevise >= 0 ? pickedRevise : gateNote;
   const [reviseNote, setReviseNote] = useDecisionDraftText(decision._id, "reviseNote");
-  // Words in the open box hold the other options until they are sent or cleared (heldForWords).
-  const wordsTyped = !!(takesWords ? otherText : gateNote >= 0 ? reviseNote : "").trim();
-  const holdOf = useCallback((index: number) => held(index) ?? heldForWords(wordsTyped, decision.options[index]), [held, wordsTyped, decision.options]);
+  // Words in the open box hold the other options until they are sent or cleared; a design card's go with the pick (heldForWords).
+  const boxText = takesWords ? otherText : gateNote >= 0 ? reviseNote : "";
+  const wordsTyped = !!boxText.trim();
+  const holdOf = useCallback((index: number) => held(index) ?? heldForWords(wordsTyped, decision.options[index], decision), [held, wordsTyped, decision]);
   const answerSingle = useCallback((index: number) => {
-    if (!holdOf(index)) gate.answer(index, (presence) => onAnswer({ index, presence }));
-  }, [onAnswer, holdOf, gate]);
+    if (!holdOf(index)) gate.answer(index, (presence) => onAnswer({ ...pickWithWords(decision.options[index], index, boxText), presence }));
+  }, [onAnswer, holdOf, gate, decision.options, boxText]);
   const reviseRef = useRef<HTMLTextAreaElement>(null);
   const setRevising = useCallback((index: number) => {
     patchDraft({ revising: index });

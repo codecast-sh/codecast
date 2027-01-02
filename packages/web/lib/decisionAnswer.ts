@@ -1,5 +1,6 @@
 import type { DecisionAnswerInput, SessionDecisionItem } from "../store/inboxStore";
 import { optionVerdict } from "@codecast/shared/contracts/changeCard";
+import { designOptionName, isDesignCard } from "@codecast/shared/contracts/designCard";
 import { answersField, unansweredFields, UNCONFIRMED } from "@codecast/shared/contracts/decisionForm";
 import { tActive } from "@codecast/shared/i18n";
 
@@ -95,8 +96,7 @@ export const takesReviseNote = (option: { label?: string; route?: string } | und
 /** A Revise answer with the person's note, or null while the note is empty. The note rides as the answer's text,
  *  after "Revise:", so the agent and the run read it as the verdict plus what to change. */
 export function reviseAnswer(index: number, note: string): DecisionAnswerInput | null {
-  const t = note.trim();
-  return t ? { index, text: `Revise: ${t}` } : null;
+  return note.trim() ? pickWithWords({ label: "Revise" }, index, note) : null;
 }
 
 /** The open box a single leads with (CC-design-5). An ordinary single takes the person's own words. A gate on a
@@ -112,10 +112,21 @@ export function leadingBox(decision: { kind?: SessionDecisionItem["kind"]; optio
   return { field: decision.card ? "note" : "reviseNote", revise };
 }
 
+/** A pick with what was typed in the card's box: the words follow the option's name ("Build: bigger map"), so the agent
+ *  reads the choice first and a run still routes on the option. A Revise's are its note. */
+export function pickWithWords(option: { label?: string; route?: string } | undefined, index: number, words: string): DecisionAnswerInput & { index: number } {
+  const t = words.trim();
+  if (!t) return { index };
+  const name = takesReviseNote(option) ? "Revise" : designOptionName(option).replace(/^\[.\]\s*/, "");
+  return { index, text: `${name}: ${t}` };
+}
+
 /** Words typed in a card's open box hold its other options until they are sent or cleared, so a pick never answers
- *  and drops them without a word (CC-design-5, CC-store-2). A Revise is never held: pressing it sends the words. */
-export function heldForWords(wordsTyped: boolean, option: { label?: string; route?: string } | undefined): string | undefined {
-  return wordsTyped && !takesReviseNote(option) ? tActive("Send or clear your words") : undefined;
+ *  and drops them without a word (CC-design-5, CC-store-2). A Revise is never held: pressing it sends the words. Nor is
+ *  any option of a design card, whose box asks what should change: the words go with the one pressed (pickWithWords).
+ *  Elsewhere a few cards act on the text itself (the areas card), so a pick there never carries any. */
+export function heldForWords(wordsTyped: boolean, option: { label?: string; route?: string } | undefined, decision?: (Parameters<typeof isDesignCard>[0] & { card?: unknown }) | null): string | undefined {
+  return wordsTyped && !takesReviseNote(option) && !(isDesignCard(decision) && !decision?.card) ? tActive("Send or clear your words") : undefined;
 }
 
 /** Whether an answer is the person talking to the asking session in their own words

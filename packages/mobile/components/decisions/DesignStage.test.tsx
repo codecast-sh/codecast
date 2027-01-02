@@ -107,6 +107,13 @@ test('full size: labels step between versions, a page is tried there, and the on
   expect(gallery().props.alt).toBe('name');
   m.press(m.button('Try it', gallery()));
   expect(m.all('WebView')[0]!.props.source.uri).toContain('/cli/a/proto?');
+  // Away from it the page stays mounted and laid out, out of reach, so what was done in it is there on the way back.
+  const page = () => m.all('View', gallery()).find((v) => v.props.testID === 'design-page-proto')!.props;
+  const reach = () => [page().pointerEvents, page().accessibilityElementsHidden, JSON.stringify(page().style).includes('"opacity":0')];
+  expect(reach()).toEqual(['auto', false, false]);
+  m.press(m.button('Picture', gallery()));
+  expect(reach()).toEqual(['none', true, true]);
+  expect(JSON.stringify(page().style)).not.toContain('display');
   m.press(m.button('Pick Name card', gallery()));
   expect(m.sent).toEqual([{ index: 1 }]);
   expect(m.all('Gallery')).toHaveLength(0);
@@ -117,10 +124,11 @@ test('one design to ship: its screens swipe, and what should change goes back as
   expect(m.images()).toEqual(['wide.png', 'phone.png']);
   expect(m.button('Revise')).toBeUndefined();
   TestRenderer.act(() => { m.all('TextInput')[0]!.props.onChangeText('Bigger map'); });
-  // Typed words hold the other answers.
-  expect(m.button('Build it').props.onPress).toBeUndefined();
   m.press(m.button('Send'));
-  expect(m.sent).toEqual([{ index: 2, text: 'Revise: Bigger map' }]);
+  // The words go with any other answer too.
+  m.press(m.button('Build it'));
+  m.press(m.button('No'));
+  expect(m.sent).toEqual([{ index: 2, text: 'Revise: Bigger map' }, { index: 0, text: 'Build it: Bigger map' }, { index: 1, text: 'No: Bigger map' }]);
 });
 
 test('an option with only a page shows the page', () => {

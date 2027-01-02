@@ -13,6 +13,7 @@ import { NOT_CONFIRMED } from "@codecast/shared/contracts/secrets";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 import { tActive } from "@codecast/shared/i18n";
+import { pickWithWords } from "../lib/decisionAnswer";
 import { planCardOptions, planCardRoute } from "../lib/planReview";
 
 // What a queue item asks and the three gestures that settle it: answer an
@@ -76,7 +77,7 @@ export function useDecisionAnswer(item: QueueItem | null) {
   // A decision's answer hands back its dispatch, so a card that held its
   // buttons can tell a refusal from a write still on its way; NOT_CONFIRMED
   // when its passkey check was cancelled and nothing was sent.
-  const answer = useCallback((index: number): Promise<unknown> | undefined => {
+  const answer = useCallback((index: number, words = ""): Promise<unknown> | undefined => {
     if (!item) return;
     const route = planCardRoute(planId);
     if (route) {
@@ -90,7 +91,7 @@ export function useDecisionAnswer(item: QueueItem | null) {
         toast(why);
         return Promise.resolve(NOT_CONFIRMED);
       }
-      return gatedAnswer(index, (presence) => answerDecision(id, { index, presence }));
+      return gatedAnswer(index, (presence) => answerDecision(id, { ...pickWithWords(item.options[index], index, words), presence }));
     } else if (poll) {
       sendToSession(item.conversationId, buildSingleAnswerPayload(poll.question, index, poll.toolUseId));
     }

@@ -30,7 +30,7 @@ import { decisionQueueItems } from '@codecast/web/lib/decisionQueue';
 import { useDecisionDraft } from '@codecast/web/hooks/useDecisionDraft';
 import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/useSyncDecisionDetail';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import { heldForWords, isOwnWordsTalk, leadingBox, reviseAnswer, takesReviseNote, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
+import { heldForWords, isOwnWordsTalk, leadingBox, pickWithWords, reviseAnswer, takesReviseNote, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { useOpenSessionAfterTalk } from '@/hooks/useOpenSessionAfterTalk';
 import { answerWords, unconfirmedWords } from '@codecast/shared/contracts/decisionForm';
 import { CHECKING_LABEL, checkingNote, isCheckingDecision, takesAnswerFrom, UNPASSED_LABEL, unpassedNote } from '@codecast/shared/contracts/decisionChecking';
@@ -185,7 +185,7 @@ export function DecisionCard({ decisionRef, docked = false, question }: { decisi
           {item ? <QueueChip item={item} now={now} /> : null}
           <Text style={styles.question} numberOfLines={3}>{row.question}</Text>
         </Pressable>
-        {design ? <DesignStrip decision={row} decisionId={decisionId} pick={single ? { onPick: (i) => answer({ index: i }), held: (i) => heldForWords(!!dockText.trim(), options[i]) } : undefined} /> : null}
+        {design ? <DesignStrip decision={row} decisionId={decisionId} pick={single ? { onPick: (i) => answer(pickWithWords(options[i], i, dockText)), held: (i) => heldForWords(!!dockText.trim(), options[i], row) } : undefined} /> : null}
         <UntilNote row={row} />
         {box.field && !planOfDecision(row) ? (
           <View style={styles.dockWords}>

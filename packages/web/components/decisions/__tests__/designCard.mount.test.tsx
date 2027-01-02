@@ -98,11 +98,26 @@ test("one design to ship: its screens fill the stage and its own answer comes fi
   // The open line is the Revise, so it has no button of its own.
   expect(foot).toEqual(["0", "1"]);
   await type("[data-design-words-box]", "bigger map");
-  // Words hold the other answers until they are sent.
-  expect(($('[data-option-answer="0"]') as HTMLButtonElement).disabled).toBe(true);
   await click("[data-design-send]");
   expect(sent).toEqual([{ index: 2, text: "Revise: bigger map" }]);
   await unmount();
+});
+
+test("typed words go with whichever answer is pressed: in the foot, under a version, by digit, and on a run's gate", async () => {
+  const ship = [{ label: "[S] Ship", shots: [shot("desk", 1280, 800)] }, { label: "No" }, { label: "Revise" }];
+  const press = async (row: SessionDecisionItem, go: () => Promise<unknown>) => {
+    const { sent, unmount } = await controls(row);
+    await type("[data-design-words-box]", " bigger map ");
+    await go();
+    await unmount();
+    return sent;
+  };
+  const answer = (index: number, text: string) => [{ index, text, presence: undefined }];
+  expect(await press(card({ _id: "w1", options: ship }), () => click('[data-option-answer="0"]'))).toEqual(answer(0, "Ship: bigger map"));
+  expect(await press(card({ _id: "w2", options: ship }), () => click('[data-option-answer="1"]'))).toEqual(answer(1, "No: bigger map"));
+  expect(await press(card({ _id: "w3" }), () => click('.design-version [data-option-answer="1"]'))).toEqual(answer(1, `${card({}).options[1]!.label}: bigger map`));
+  expect(await press(card({ _id: "w4", options: ship }), () => key("1"))).toEqual(answer(0, "Ship: bigger map"));
+  expect(await press(card({ _id: "w5", options: ship, workflow_run_id: "run1" }), () => click('[data-option-answer="0"]'))).toEqual(answer(0, "Ship: bigger map"));
 });
 
 test("described answers stand together, the design's own first wherever the card lists it, each description whole on hover", async () => {
