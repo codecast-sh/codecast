@@ -221,7 +221,7 @@ import {
   writeAccountToken,
   removeAccountToken,
 } from "./ccAccounts.js";
-import { probeSecureStorageSupport, type SecureStorageVerdict } from "./ccStoreProbe.js";
+import { probeSecureStorageSupport, storeSignInRefusal, type SecureStorageVerdict } from "./ccStoreProbe.js";
 import { judgeMintedOwner } from "./ccMintIdentity.js";
 import { STATUSLINE_HOOK_PATH, STATUSLINE_STAMP_DIR } from "./statuslineHook.js";
 import { REPLY_STREAM_HOOK_PATH, ReplyStreamTracker, ensureReplyStreamSettings, parseMessageDisplay, replyStreamLaunchFragment, startedConversationOf } from "./replyStream.js";
@@ -5003,30 +5003,15 @@ async function startLoginFlow(
     // second `claude auth login` would fight it for the callback port).
     const supersede = force || startedAt !== undefined;
     if (loginFlow.active && !supersede) return "login_flow_already_running";
-    // A profile sign-in writes only into that profile's store. On a Claude Code
-    // that has been PROVED to ignore the store, that credential is deleted on the
-    // next beat, so opening a browser would spend a real sign-in on nothing. Say
-    // that instead of taking it. A verdict we never reached does not block, and
-    // short of a remembered yes the binary is asked fresh first: the person may
+    // Short of a remembered yes the binary is asked fresh first: the person may
     // have just updated, and after a restart the disk may still hold a negative.
     if (profile || add) {
       const proved = secureStorageSupport?.supported === true && secureStorageSupport.bin === (await launchClaudePath());
       // A short wait: the command queue waits on this, and a probe that runs
       // out of time is an unknown, which lets a profile's sign-in go ahead.
       const verdict = proved ? "supported" : await checkSecureStorageSupport({ fresh: true, timeoutMs: 10_000 });
-      if (verdict === "unsupported") {
-        throw new Error(
-          "This machine's Claude Code ignores per-account credential stores, so a sign-in here would be discarded — " +
-          "update Claude Code, or run `claude auth login` in a terminal to change the machine's own login",
-        );
-      }
-      // No answer, for an added account or against a remembered negative for
-      // this binary: signing in on a build that ignores the store would replace
-      // the machine's own login, under its live sessions. The usual cause is the
-      // slow first run after an update, so a retry answers.
-      if (verdict === "unknown" && (add || secureStorageSupport?.supported === false)) {
-        throw new Error("Claude Code on this machine did not answer in time to confirm it keeps saved logins apart — try again in a minute");
-      }
+      const refusal = storeSignInRefusal(verdict, add || secureStorageSupport?.supported === false);
+      if (refusal) throw new Error(refusal);
     }
     const gen = loginFlow.begin(startedAt, supersede);
     if (gen === null) return "login_flow_superseded";

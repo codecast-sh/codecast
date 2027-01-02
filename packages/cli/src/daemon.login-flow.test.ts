@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { buildLoginFlowCommand, buildMintFlowCommand, loginPaneSucceeded, summarizeLoginPaneTail } from "./agentLoginPane.js";
+import { storeSignInRefusal } from "./ccStoreProbe.js";
 import { storeBeatAction } from "./daemon.js";
 
 const daemonSource = readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
@@ -98,11 +99,16 @@ describe("per-profile credential stores", () => {
     expect(body).toContain("checkSecureStorageSupport({ fresh: true");
     // Checks and launch are one turn of the queue, so no second click starts between them.
     expect(body).toContain("return loginFlow.run(async () => {");
-    // No answer refuses an added account outright, and a profile against a
-    // remembered negative: either could land on the machine's own login.
-    expect(body).toMatch(/verdict === "unknown" && \(add \|\| secureStorageSupport\?\.supported === false\)\) \{\s*throw/);
+    expect(body).toContain("storeSignInRefusal(verdict, add || secureStorageSupport?.supported === false)");
     // An add never turns into a sign-in to the machine's own login.
     expect(body).not.toContain("readActiveCredential");
+  });
+
+  test("no answer refuses only a sign-in that needs the proof; a proved negative refuses them all", () => {
+    expect(storeSignInRefusal("unknown", true)).toContain("try again in a minute");
+    expect(storeSignInRefusal("unknown", false)).toBeNull();
+    expect(storeSignInRefusal("supported", true)).toBeNull();
+    for (const needsProof of [true, false]) expect(storeSignInRefusal("unsupported", needsProof)).toContain("ignores per-account");
   });
 
   test("every report of a sign-in names its attempt", () => {
