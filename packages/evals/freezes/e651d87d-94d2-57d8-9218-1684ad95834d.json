@@ -1,0 +1,26 @@
+{
+  "name": "guidance quiet-finished-with-offers",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:quiet-finished-with-offers"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:quiet-finished-with-offers",
+    "title": "guidance quiet-finished-with-offers"
+  },
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/quiet-finished-with-offers.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "e651d87d-94d2-57d8-9218-1684ad95834d",
+  "createdAt": "2026-12-31T12:00:00.000Z"
+}

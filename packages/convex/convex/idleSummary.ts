@@ -1,6 +1,6 @@
-import { recoverQuietTurn } from "./lib/recoverQuietTurn";
-import { isParkedStatus, recoveryFor, scheduleParkCheck } from "./lib/parkCheck";
-import { closeReturnsOnDone, isClosedSession, isSettleVerdictCurrent, settleHideFields, type WorkState } from "@codecast/shared/contracts";
+import { liveCheckStillApplies, readingAfterContinue } from "./lib/recoverQuietTurn";
+import { liveCheckArgs, parkRechecked, scheduleParkCheck, type LiveCheck } from "./lib/parkCheck";
+import { closeReturnsOnDone, isClosedSession, isSettleVerdictCurrent, settleHideFields } from "@codecast/shared/contracts";
 import { onlyPasses, readPasses, withoutPassedTurns, type TailRow } from "./lib/settlePasses";
 import { resurfaceViewerClosesOnSettle } from "./lib/viewerTriage";
 import { internalMutation, internalAction, internalQuery } from "./functions";
@@ -132,8 +132,7 @@ export const setIdleSummary = internalMutation({
   args: {
     conversation_id: v.id("conversations"),
     revision: v.optional(v.string()),
-    idle_push_id: v.optional(v.id("_scheduled_functions")),
-    status_ts: v.optional(v.number()),
+    ...liveCheckArgs,
     idle_summary: v.optional(v.string()),
     settle_verdict: v.optional(v.union(...SETTLE_VERDICTS.map((s) => v.literal(s)))),
     settle_need: v.optional(v.string()),
@@ -145,33 +144,9 @@ export const setIdleSummary = internalMutation({
   handler: (ctx, args) => performSetIdleSummary(ctx, args),
 });
 
-// A delayed check can cross a rollout change while queued or while the model
-// answers. Check both boundaries so switching off leaves a parked row alone.
-async function liveCheckStillApplies(ctx: any, conv: Doc<"conversations">, statusTs: number): Promise<boolean> {
-  const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
-  return session?.agent_status_updated_at === statusTs && (session.agent_status !== "hibernated" || !!await recoveryFor(ctx, conv.user_id));
-}
-
-/** Whether this reading started the session's own work again. Only a live status change owns a wake: summary refreshes and
- *  backfills never restart old conversations. The idle push competes in the same transaction, so once it has rung nothing is sent. */
-async function continuedQuietTurn(ctx: any, conv: Doc<"conversations">, args: { status_ts: number; idle_push_id?: Id<"_scheduled_functions">; settle_verdict?: SettleVerdict; settle_stalled?: boolean; silent?: boolean }): Promise<boolean> {
-  const pushPending = !!args.idle_push_id && (await ctx.db.system.get(args.idle_push_id))?.state.kind === "pending";
-  const read = args.settle_verdict === "needs_input" && args.settle_stalled ? "stalled" : args.settle_verdict === "machine_wait" ? "machine_wait" : null;
-  const continued = !!read && !args.silent && (!args.idle_push_id || pushPending) && (await recoverQuietTurn(ctx, conv, args.status_ts, read));
-  if (pushPending) {
-    await ctx.scheduler.cancel(args.idle_push_id);
-    if (!continued) await ctx.scheduler.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id, status_ts: args.status_ts });
-  }
-  return continued;
-}
-
-async function placedState(ctx: any, conv: any): Promise<WorkState> {
-  const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
-  return (await deriveConversationVerdict(ctx, conv, session, Date.now())).state;
-}
-
 export async function placedNeedsInput(ctx: any, conv: any): Promise<boolean> {
-  return (await placedState(ctx, conv)) === "needs_input";
+  const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
+  return (await deriveConversationVerdict(ctx, conv, session, Date.now())).state === "needs_input";
 }
 
 /** A turn that settled on an ask goes to the agent that reads the session first: under the owners model its agent
@@ -211,7 +186,7 @@ async function briefLimitedFor(ctx: any, conversationId: any): Promise<boolean> 
   return !!role && (await roleDocLimited(ctx, role, "brief"));
 }
 
-export async function performSetIdleSummary(ctx: any, args: { conversation_id: any; revision?: string; status_ts?: number; idle_push_id?: Id<"_scheduled_functions">; idle_summary?: string; settle_verdict?: SettleVerdict; settle_need?: string; settle_stalled?: boolean; settle_carried?: boolean; silent?: boolean }): Promise<void> {
+export async function performSetIdleSummary(ctx: any, args: { conversation_id: any; revision?: string; idle_summary?: string; settle_verdict?: SettleVerdict; settle_need?: string; settle_stalled?: boolean; settle_carried?: boolean; silent?: boolean } & LiveCheck): Promise<void> {
   // The words come from a model that read the session, its brief's included: none stand on a role's session whose brief
   // is limited to its owner (docLimits.ts clears the ones it had). The verdict still does.
   if (args.idle_summary !== undefined && (await briefLimitedFor(ctx, args.conversation_id))) args = { ...args, idle_summary: undefined };
@@ -219,11 +194,9 @@ export async function performSetIdleSummary(ctx: any, args: { conversation_id: a
     if (args.revision) {
       const current = await ctx.db.get(args.conversation_id);
       if (!current || revisionOf(current) !== args.revision || current.inbox_killed_at || isClosedSession(current)) return;
-      if (args.status_ts !== undefined) {
-        if (!await liveCheckStillApplies(ctx, current, args.status_ts)) return;
-        // Continued, the turn waits on its own agent: nobody is asked for anything.
-        if (await continuedQuietTurn(ctx, current, { ...args, status_ts: args.status_ts })) args = { ...args, settle_verdict: "machine_wait", settle_stalled: undefined };
-      }
+      const read = await readingAfterContinue(ctx, current, args);
+      if (!read) return;
+      args = read;
     }
     const patch: Record<string, unknown> = {};
     if (args.idle_summary !== undefined) patch.idle_summary = args.idle_summary;
@@ -575,13 +548,10 @@ async function askSettle(ctx: any, conversationId: any, snapshot: { tail: Settle
   return { ...pass, verdict: verdict ?? undefined, need: need ?? undefined, stalled, summary: summary && isUsableIdleSummary(summary) ? summary : undefined };
 }
 
-type LiveCheck = { status_ts?: number; idle_push_id?: Id<"_scheduled_functions"> };
-
 async function classifySettledTail(ctx: any, conversationId: any, { silent: quiet, revision, status_ts, idle_push_id }: LiveCheck & { silent?: boolean; revision?: string }): Promise<void> {
   const job_ends_at = Date.now() + MODEL_JOB_MS;
   const snapshot = await ctx.runQuery(internal.idleSummary.getMessagesForSummary, {
-    conversation_id: conversationId,
-    status_ts,
+    conversation_id: conversationId, status_ts,
     ...(revision ? { revision } : {}),
   });
   if (!snapshot) return;
@@ -596,10 +566,8 @@ async function classifySettledTail(ctx: any, conversationId: any, { silent: quie
     // missing verdict writes nothing, so the row keeps its needs-input default.
     if (summary || verdict) {
       await ctx.runMutation(internal.idleSummary.setIdleSummary, {
-        conversation_id: conversationId,
+        conversation_id: conversationId, status_ts, idle_push_id,
         revision: snapshot.revision,
-        status_ts,
-        idle_push_id,
         idle_summary: summary,
         settle_verdict: verdict,
         settle_need: need,
@@ -624,8 +592,7 @@ export const generateIdleSummary = internalAction({
   args: {
     conversation_id: v.id("conversations"),
     silent: v.optional(v.boolean()),
-    status_ts: v.optional(v.number()),
-    idle_push_id: v.optional(v.id("_scheduled_functions")),
+    ...liveCheckArgs,
     /** The turn the catch-up pass picked (settleCatchUp.ts): any other is left to its own check. */
     revision: v.optional(v.string()),
   },
@@ -665,12 +632,8 @@ export async function settleCheckRefusal(ctx: any, conv: any, args: { status_ts?
   const st = session?.agent_status;
   const parked = st === "waiting" || st === "dormant";
   if (parked && args.silent) return { scheduled: false, reason: "declared" };
-  // With recovery on, a parked session is looked at again once its wake is
-  // lost, even under a verdict that predates the loss. A live wake needs no
-  // call, and an ask already read stands until the person answers it.
-  const read = isSettleVerdictCurrent(conv);
-  if (!args.silent && !args.catch_up && isParkedStatus(st) && (read || st === "hibernated") && await recoveryFor(ctx, conv.user_id)) {
-    if (read && conv.settle_verdict === "needs_input" && !conv.settle_ask?.stalled) return { scheduled: false, reason: "current" };
+  if (!args.silent && !args.catch_up && await parkRechecked(ctx, conv, st)) {
+    if (isSettleVerdictCurrent(conv) && conv.settle_verdict === "needs_input" && !conv.settle_ask?.stalled) return { scheduled: false, reason: "current" };
     return (await placedNeedsInput(ctx, conv)) ? null : { scheduled: false, reason: st === "hibernated" ? "status_hibernated" : "declared" };
   }
   // The daemon parks a quiet session hours after its settle; its last words
@@ -706,15 +669,14 @@ export async function missedSettleCheck(ctx: any, conv: any): Promise<string | n
 }
 
 export const classifySettle = internalMutation({
-  args: { conversation_id: v.id("conversations"), status_ts: v.optional(v.number()), idle_push_id: v.optional(v.id("_scheduled_functions")) },
+  args: { conversation_id: v.id("conversations"), ...liveCheckArgs },
   handler: async (ctx, args) => {
     const conv = await ctx.db.get(args.conversation_id);
     const refusal = await settleCheckRefusal(ctx, conv, args);
     if (refusal) {
       // Still held: the wake or the worker that holds it can be lost later.
-      if (args.status_ts !== undefined && (refusal.reason === "declared" || refusal.reason === "status_hibernated") && ["dormant", "working"].includes(await placedState(ctx, conv))) {
-        await scheduleParkCheck(ctx, args.conversation_id, "dormant", args.status_ts);
-      }
+      const parked = refusal.reason === "declared" || refusal.reason === "status_hibernated";
+      if (parked && args.status_ts !== undefined && !(await placedNeedsInput(ctx, conv))) await scheduleParkCheck(ctx, args.conversation_id, "dormant", args.status_ts);
       return refusal;
     }
     await ctx.scheduler.runAfter(0, internal.idleSummary.generateIdleSummary, args);
