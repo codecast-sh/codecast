@@ -11,8 +11,9 @@ import { ScrollView, View as RNView, StyleSheet } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import { useDeployTargets } from '@codecast/web/hooks/useSyncDeployTargets';
 import { teamWorkspaceKey } from '@codecast/web/lib/workspaceScope';
+import { useT } from '@codecast/web/hooks/useI18n';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import { orderTargets, productionOf, targetNow, type DeployProductionRow } from '@codecast/web/lib/deploys/targets';
+import { orderTargets, productionOf, splitInternal, targetName, targetNow, type DeployProductionRow, type DeployTargetRow } from '@codecast/web/lib/deploys/targets';
 import { sendLift } from '@codecast/web/lib/deploys/press';
 import { compactAge } from '@codecast/web/lib/threadState';
 import { devPushWords } from '@codecast/web/components/deploys/deployRecord';
@@ -30,33 +31,39 @@ export default function DeploysScreen() {
   const teamId = useActiveTeamId() ?? null;
   const { targets, deploys, productions, ready } = useDeployTargets(teamWorkspaceKey(teamId));
   const ordered = useMemo(() => orderTargets(targets, deploys), [targets, deploys]);
+  // The team's own plumbing stands apart, below what people use.
+  const { main, internal } = splitInternal(ordered);
+  const t = useT();
   const paused = productions.filter((p) => p.pause);
   const repos = new Set(targets.map((t) => t.repository));
 
   if (!ordered.length) return <ObjectMissing what="Deploy targets" loading={!!teamId && !ready} />;
+  const row = (x: DeployTargetRow) => {
+    const live = targetNow(x, deploys).live;
+    const pause = productionOf(productions, x)?.pause;
+    return (
+      <RNView key={x._id} testID={`deploys-target-${x.name}`}>
+        <LinkRow
+          icon={pause ? 'pause-circle' : live ? 'check-circle' : 'circle-thin'}
+          color={pause ? Theme.orange : live ? Theme.green : Theme.textDim}
+          title={targetName(x)}
+          meta={live ? `${short(live.sha)} · ${compactAge(Math.max(0, now - (live.live_at ?? live.created_at)))}` : 'nothing live'}
+          onPress={live?.short_id ? () => router.push(`/deploy/${live.short_id}` as never) : undefined}
+        />
+        {x.dev_push ? <RNText style={styles.devPush} testID={`deploys-dev-push-${x.name}`}>{devPushWords(x.dev_push, now)}</RNText> : null}
+      </RNView>
+    );
+  };
   return (
     <>
       <Stack.Screen options={{ title: 'Deploys' }} />
       <ScrollView style={objectStyles.container} contentContainerStyle={objectStyles.content} testID="deploys-screen">
         {paused.map((p) => <PausedBlock key={p._id} p={p} now={now} named={repos.size > 1} />)}
         <RNView style={objectStyles.list}>
-          {ordered.map((t) => {
-            const live = targetNow(t, deploys).live;
-            const pause = productionOf(productions, t)?.pause;
-            return (
-              <RNView key={t._id} testID={`deploys-target-${t.name}`}>
-                <LinkRow
-                  icon={pause ? 'pause-circle' : live ? 'check-circle' : 'circle-thin'}
-                  color={pause ? Theme.orange : live ? Theme.green : Theme.textDim}
-                  title={t.name}
-                  meta={live ? `${short(live.sha)} · ${compactAge(Math.max(0, now - (live.live_at ?? live.created_at)))}` : 'nothing live'}
-                  onPress={live?.short_id ? () => router.push(`/deploy/${live.short_id}` as never) : undefined}
-                />
-                {t.dev_push ? <RNText style={styles.devPush} testID={`deploys-dev-push-${t.name}`}>{devPushWords(t.dev_push, now)}</RNText> : null}
-              </RNView>
-            );
-          })}
+          {main.map(row)}
         </RNView>
+        {internal.length ? <SectionLabel>{t('Internal')}</SectionLabel> : null}
+        {internal.length ? <RNView style={objectStyles.list}>{internal.map(row)}</RNView> : null}
       </ScrollView>
     </>
   );

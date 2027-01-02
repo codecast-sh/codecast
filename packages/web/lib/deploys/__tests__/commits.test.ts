@@ -37,7 +37,7 @@ describe("commits on main", () => {
       [target("web", [waits(sha("d"), NOW)]), backend, target("ios", [], { record_only: true, queue: { ...backend.queue } }), target("api", [], { repository: "o/other" })],
       [...past("web"), deploy("dp-w", "web", "live", NOW - 5 * MIN, { commit_rows: [{ sha: sha("b"), subject: "x" }, { sha: sha("c"), subject: "y" }] }), deploy("dp-k", "backend", "live", NOW - 9 * MIN, { commit_rows: [{ sha: sha("c"), subject: "y" }] })],
     );
-    expect(unread).toEqual([{ target: "backend", repository: "o/r", reading }]);
+    expect(unread).toEqual([{ target: "backend", name: "backend", repository: "o/r", reading }]);
     expect(Object.fromEntries(live.map((c) => [c.sha[0], c.unread]))).toEqual({ b: ["backend"], c: [] });
     expect(next.map((c) => [c.sha[0], liveIn(c)])).toEqual([["d", null]]);
   });

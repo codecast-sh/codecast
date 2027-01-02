@@ -6,7 +6,7 @@ import type { CodeChangeView } from "./record";
 
 const REACH_OF = { waiting: "waiting", deploying: "going_out", live: "live", failed: "failed" } as const;
 /** A target only its run's Deploy step names, as the reach would hold it. */
-const asReach = (t: SessionTarget): TargetReach => ({ target: t.name, state: REACH_OF[t.state], deploy: null, now: null }) as TargetReach;
+const asReach = (t: SessionTarget): TargetReach => ({ target: t.name, ...(t.row?.label ? { label: t.row.label } : {}), state: REACH_OF[t.state], deploy: null, now: null }) as TargetReach;
 
 /** Every target there is a row for. */
 export const deployRows = (change: CodeChangeView, held: ReadonlyArray<SessionTarget>): TargetReach[] => {

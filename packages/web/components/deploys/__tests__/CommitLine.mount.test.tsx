@@ -24,6 +24,7 @@ const { MemoryRouter } = await import("react-router");
 const { useInboxStore } = await import("../../../store/inboxStore");
 const { CommitLine } = await import("../CommitLine");
 const { TrackView } = await import("../TrackView");
+const { TargetChips } = await import("../TargetChips");
 afterAll(() => { closeDomWindow(dom); restore(); });
 
 const MIN = 60_000, NOW = Date.now(), TEAM = "team1", sha = (c: string) => c.repeat(40);
@@ -187,4 +188,51 @@ test("the track says what it could not read: no count without the runs, no empty
   click(host.querySelector('[data-track-run="Early"]'));
   expect(host.querySelector("[data-track-panel]")!.textContent).toContain("Private session");
   unmount();
+});
+
+// Union's shape: a target named for its environment, and two that only the team's own machinery reads.
+const shownAs = [
+  { ...target, name: "web", label: "backend", about: "The API and workers" },
+  { ...target, _id: "flows", name: "line-flows", internal: true, queue: { ...target.queue, commits: 0, shown: 0, groups: [] } },
+  { ...target, _id: "targets", name: "deploy-targets", internal: true, queue: { ...target.queue, commits: 0, shown: 0, groups: [] } },
+];
+
+test("Track names a target as people see it, and its plumbing stands as one until opened", () => {
+  const { host, unmount } = mount({ targets: shownAs, prs: [] }, TrackView);
+  const end = host.querySelector('[data-track-target="web"]')!;
+  expect(end.querySelector("b")!.textContent).toBe("backend");
+  expect(end.textContent).toContain("The API and workers");
+  expect(host.querySelectorAll("[data-track-target]")).toHaveLength(1);
+  const fold = host.querySelector("[data-track-internal]")!;
+  expect(fold.getAttribute("aria-expanded")).toBe("false");
+  click(fold);
+  expect([...host.querySelectorAll("[data-track-target]")].map((x) => x.getAttribute("data-track-target"))).toEqual(["web", "line-flows", "deploy-targets"]);
+  unmount();
+});
+
+test("the fold says which of its targets failed without being opened", () => {
+  const failed = { ...shownAs[2], _id: "targets" };
+  const { host, unmount } = mount({ targets: [shownAs[0], failed, shownAs[1]], deploys: [deploy("dp-20", NOW - MIN, { target: "deploy-targets", status: "failed", live_at: null })], prs: [] }, TrackView);
+  expect(host.querySelector("[data-track-internal] [data-tone=failed]")!.textContent).toBe("deploy-targets: last deploy failed");
+  unmount();
+});
+
+test("the list's words and steps use the shown name", () => {
+  const { group, unmount } = mount({ targets: shownAs, deploys: [deploy("dp-9", NOW - 30 * MIN, { commit_rows: [{ sha: sha("c"), subject: "Went out", author: "Ben Oak" }] })] });
+  expect(group("live").querySelector(".cln-words")!.textContent).not.toContain("web");
+  expect(group("next").querySelector(".dpp-step")!.textContent).toBe("backend");
+  unmount();
+});
+
+test("the chips fold plumbing into one, which opens for a target on screen", () => {
+  const { host, unmount } = mount({ targets: shownAs, proofs: new Map(), picked: null, onFocus: new Set(), named: false, onTarget: () => {} }, TargetChips);
+  const names = () => [...host.querySelectorAll("[data-deploy-target]")].map((x) => x.querySelector(".dpp-target-name")!.textContent);
+  expect(names()).toEqual(["backend"]);
+  expect(host.querySelector("[data-deploy-target]")!.getAttribute("title")).toContain("The API and workers");
+  click(host.querySelector("[data-deploy-internal]"));
+  expect(names()).toEqual(["backend", "line-flows", "deploy-targets"]);
+  unmount();
+  const on = mount({ targets: shownAs, proofs: new Map(), picked: "flows", onFocus: new Set(), named: false, onTarget: () => {} }, TargetChips);
+  expect(on.host.querySelector('[data-deploy-target="line-flows"]')!.getAttribute("aria-current")).toBe("true");
+  on.unmount();
 });

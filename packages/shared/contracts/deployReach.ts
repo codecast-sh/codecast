@@ -23,6 +23,8 @@ export type ReachDeployRef = { short_id: string; status: ReachDeploy["status"]; 
 
 export type TargetReach = {
   target: string;
+  /** The target as people see it, where its checkout gave it a name of its own (DeployTarget.label). */
+  label?: string;
   state: ReachState;
   /** live / rolled_back: the deploy that took it out; going_out / queued: the deploy taking it; failed: the deploy that failed. */
   deploy: ReachDeployRef | null;
@@ -31,6 +33,9 @@ export type TargetReach = {
   /** Shipped nothing in a week and nothing going out: it keeps its row but does not speak for the change's state. */
   dormant?: true;
 };
+
+/** A target's name as people see it; links and lookups keep `target`. */
+export const reachName = (t: Pick<TargetReach, "target" | "label">): string => t.label ?? t.target;
 
 export type DeployReach = {
   /** The whole change: live everywhere it goes, else the state that most needs a reader's eye. */
@@ -109,9 +114,9 @@ function dormant(deploys: ReadonlyArray<ReachDeploy>, now: number): boolean {
  * change at "not live yet". When every target is dormant, all of them speak. `change` on a target is the change as that
  * target's own workspace placed it on main: places of two workspaces are never compared.
  */
-export function deployReach(c: ReachChange, targets: ReadonlyArray<{ target: string; deploys: ReadonlyArray<ReachDeploy>; change?: ReachChange }>, now: number): DeployReach | null {
+export function deployReach(c: ReachChange, targets: ReadonlyArray<{ target: string; label?: string; deploys: ReadonlyArray<ReachDeploy>; change?: ReachChange }>, now: number): DeployReach | null {
   if (!targets.length) return null;
-  const each = targets.map((t) => (dormant(t.deploys, now) ? { ...targetReach(t.target, t.deploys, t.change ?? c), dormant: true as const } : targetReach(t.target, t.deploys, t.change ?? c)));
+  const each = targets.map((t): TargetReach => ({ ...targetReach(t.target, t.deploys, t.change ?? c), ...(t.label ? { label: t.label } : {}), ...(dormant(t.deploys, now) ? { dormant: true as const } : {}) }));
   const active = each.filter((t) => !t.dormant);
   const state = (active.length ? active : each).reduce<ReachState>((worst, t) => (ATTENTION[t.state] < ATTENTION[worst] ? t.state : worst), "live");
   return { state, sha: c.sha, targets: each };

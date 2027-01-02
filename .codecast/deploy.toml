@@ -41,6 +41,12 @@
 #   gate      after the send: the gate's verdict on what went out
 #   rollout   after the gate: the rollout finishing (a run's jobs: cast line deploy follow --jobs <names>)
 #   finish    once live: what follows the deploy ($version is what went out)
+#   label     the name people see on the Deploys pages, in place of `name`, which records, links and
+#             commands keep (at most 24 characters)
+#   about     what goes live there, in one short line under that name (at most 90)
+#   internal  true for plumbing the team runs for itself: the pages fold these into one. An older
+#             cast reads past all three, and codecast keeps what it has until a publish clears it
+#             (label = "", about = "", internal = false)
 #   deadline  how long a change flow's Deploy stage waits for it to go live, from when it
 #             can first go out, before it calls the deploy stuck (30m, 1h30m; at most 24h).
 #             Default a day for a press target or the line's own, which the run only waits
@@ -57,6 +63,7 @@
 # checkout's working tree. With no deploy carrying the merged commit it stops stuck.
 [[target]]
 name = "backend"
+about = "Database, functions and API"
 ci_workflow = "runner:codecast-ci"
 ship = "convex"
 live = "marker"                       # deploy.sh and the ship record each deploy
@@ -66,6 +73,7 @@ policy = "release"
 # this bundles, as the phone app and the backend do.
 [[target]]
 name = "web"
+about = "The app and site at codecast.sh"
 ci_workflow = "runner:codecast-ci"
 runs = "push"
 when = ["packages/web/**", "packages/shared/**", "platform/**", "patches/**"]
@@ -77,6 +85,7 @@ live = "github-status:codecast - web"
 # dl.codecast.sh/latest.json names the commit (CLAUDE.md, CLI releases). The server then makes the team's machines update to it.
 [[target]]
 name = "cli"
+about = "The cast command line tool"
 ci_workflow = "runner:codecast-ci"
 when = ["packages/cli/**", "packages/shared/**", "platform/**"]
 unless = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.cjs", "**/*.test.mjs", "**/__tests__/**", "**/__fixtures__/**", "**/*.testkit.ts", "**/Tests/**"]
@@ -105,6 +114,8 @@ deadline = "4h"
 # Only the signing deploy supplies this job's manifest.
 [[target]]
 name = "cli-finalize"
+about = "Last step of a cli release"
+internal = true
 # No file ships here directly. GitHub cuts finalize through their own workflow.
 unless = ["**"]
 deadline = "2h"
@@ -120,6 +131,7 @@ policy = "press"
 # bundles shared and web code too, so those paths ship it.
 [[target]]
 name = "mobile"
+about = "Updates to the phone app"
 # Codecast Worker 3 sends the phone and desktop releases, and Codecast Worker 7 takes one it cannot send. The pin
 # keeps them there whichever checkout publishes the targets. Desktop takes both keys from here (deployTargets.ts publish).
 machine = "f110228e"
@@ -143,6 +155,7 @@ deadline = "2h"
 # the laptop fallback for a machine holding the Developer ID identity.
 [[target]]
 name = "desktop"
+about = "The desktop app"
 ci_workflow = "runner:codecast-ci"
 unless = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.cjs", "**/*.test.mjs", "**/__tests__/**", "**/__fixtures__/**", "**/*.testkit.ts", "**/Tests/**"]
 when = ["packages/electron/**"]

@@ -3,7 +3,7 @@
 // Drop would undo. It words no status: those are changeLifecycle's. Pure, with relative imports only.
 import { changeLifecycle, changeRunFacts, changeStageOfNode, pullRequestFacts, speakingRun, UNREAD_LINE, type ChangeFacts, type ChangeStageId, type Lifecycle, type LifecycleNow, type LifecycleStage, type StageState, type UnreadCause } from "@codecast/shared/changeLifecycle";
 import { isPrivateLink, type CodeChangeCommit, type CodeChangeDecision, type CodeChangeDetail, type CodeChangeNote, type CodeChangePull, type CodeChangeReview, type CodeChangeRow, type CodeChangeRun, type CodeChangeSession, type CodeChangeWriter, type PrivateRun } from "@codecast/shared/contracts/codeChange";
-import type { TargetReach } from "@codecast/shared/contracts/deployReach";
+import { reachName, type TargetReach } from "@codecast/shared/contracts/deployReach";
 import { LIVE_RUN_STATUSES, verdictStation } from "@codecast/shared/contracts/shipRun";
 import { optionVerdict } from "@codecast/shared/contracts/changeCard";
 import type { ReportStep } from "../line/runReport";
@@ -110,7 +110,7 @@ export function notesByStage(change: CodeChangeView): Record<ChangeStageId, Code
 export const liveRows = (change: Pick<CodeChangeView, "reach">) =>
   (change.reach?.targets ?? []).flatMap((x) => {
     const at = x.state === "live" ? x.deploy : x.state === "rolled_back" ? x.now : null;
-    return at ? [{ target: x.target, back: x.state === "rolled_back", at }] : [];
+    return at ? [{ target: x.target, name: reachName(x), back: x.state === "rolled_back", at }] : [];
   });
 
 /** One target's word and tone: what the lifecycle says of a change that goes to this target alone. */

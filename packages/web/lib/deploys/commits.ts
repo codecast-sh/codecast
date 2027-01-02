@@ -5,10 +5,10 @@ import { splitQueue, type CommitCiState, type ShippingRun, type ShippingShipper 
 import { queueCommits, shipperOf, type DeployLine, type SessionRef } from "./board";
 import { deployTimes, left, plus, toMain, type Span, type Trips } from "./forecast";
 import type { ChangeStatus } from "./status";
-import { isGoing, productionOf, prOfSubject, targetNow, type DeployProductionRow, type DeployTargetRow, type TeamDeployRow } from "./targets";
+import { isGoing, productionOf, prOfSubject, targetName, targetNow, type DeployProductionRow, type DeployTargetRow, type TeamDeployRow } from "./targets";
 
 /** One target of a commit on main. `failed`: the newest try did not go live, so it waits for the next. */
-export type Stop = { target: string; state: "live" | "going" | "waiting" | "failed"; deploy: string | null; at: number | null; eta: Span | null; held: "paused" | "press" | "ci" | null };
+export type Stop = { target: string; /** The target as people see it. */ name: string; state: "live" | "going" | "waiting" | "failed"; deploy: string | null; at: number | null; eta: Span | null; held: "paused" | "press" | "ci" | null };
 
 export type MainCommit = {
   key: string; repository: string; sha: string; subject: string; pr: number | null; author: string | null;
@@ -16,12 +16,12 @@ export type MainCommit = {
   /** Its place in the list: when it reached main while it waits, when it last went live once it has. */
   at: number;
   stops: Stop[];
-  /** Targets of its repository whose queue could not be read, so whether it still waits there is not known. */
+  /** Targets of its repository, as people see them, whose queue could not be read, so whether it still waits there is not known. */
   unread: string[];
 };
 
 /** A target whose queue says nothing about what waits. `reading`: its answer is still on its way. */
-export type UnreadTarget = { target: string; repository: string; reading: boolean };
+export type UnreadTarget = { target: string; name: string; repository: string; reading: boolean };
 
 const keyOf = (repository: string, sha: string) => `${repository.toLowerCase()}@${sha.slice(0, 7).toLowerCase()}`;
 
@@ -47,7 +47,7 @@ export function commitsOnMain(o: {
   const reads = o.targets.map((t) => ({ t, n: targetNow(t, o.deploys) }));
   for (const { t, n } of reads) {
     if (t.record_only) continue;
-    if (!t.queue.known || t.queue.reading) { unread.push({ target: t.name, repository: t.repository, reading: !!t.queue.reading }); continue; }
+    if (!t.queue.known || t.queue.reading) { unread.push({ target: t.name, name: targetName(t), repository: t.repository, reading: !!t.queue.reading }); continue; }
     const { going, sending, next } = splitQueue(queueCommits(t.queue.groups), n.history, t.queue.head_sha);
     const took = left(deployTimes(n.history), 0);
     const goingEta = going && isGoing(going) ? left(deployTimes(n.history), o.now - going.created_at) : null;
@@ -62,8 +62,8 @@ export function commitsOnMain(o: {
       const { pr, subject } = prOfSubject(c.subject);
       put(
         { repository: t.repository, sha: c.sha, subject, pr: c.pr_number ?? pr, author: c.author, session: credit({ sha: c.sha, at: c.at, tasks }, own), tasks, insertions: c.insertions, deletions: c.deletions, ci: c.ci, at: c.main_at ?? c.at },
-        isSending ? { target: t.name, state: "going", deploy: going!.short_id, at: null, eta: goingEta, held: null }
-          : { target: t.name, state: n.failed && !going ? "failed" : "waiting", deploy: n.failed && !going ? n.failed.short_id : null, at: null, eta: nextEta, held },
+        isSending ? { target: t.name, name: targetName(t), state: "going", deploy: going!.short_id, at: null, eta: goingEta, held: null }
+          : { target: t.name, name: targetName(t), state: n.failed && !going ? "failed" : "waiting", deploy: n.failed && !going ? n.failed.short_id : null, at: null, eta: nextEta, held },
       );
     }
   }
@@ -79,13 +79,13 @@ export function commitsOnMain(o: {
         const { pr, subject } = prOfSubject(c.subject), l = lines.get(c.sha);
         put(
           { repository: t.repository, sha: c.sha, subject, pr: l?.pr_number ?? pr, author: c.author ?? null, session: credit({ sha: c.sha, at: d.created_at, tasks: c.tasks ?? [] }, own), tasks: [...(c.tasks ?? [])], insertions: l?.insertions, deletions: l?.deletions, ci: null, at: went },
-          { target: t.name, state: "live", deploy: d.short_id, at: went, eta: null, held: null },
+          { target: t.name, name: targetName(t), state: "live", deploy: d.short_id, at: went, eta: null, held: null },
         );
       }
     }
   }
   const rows = [...all.values()];
-  for (const c of rows) c.unread = unread.filter((u) => u.repository === c.repository && !c.stops.some((s) => s.target === u.target)).map((u) => u.target);
+  for (const c of rows) c.unread = unread.filter((u) => u.repository === c.repository && !c.stops.some((s) => s.target === u.target)).map((u) => u.name);
   const isLive = (c: MainCommit) => c.stops.every((s) => s.state === "live");
   const order = (a: MainCommit, b: MainCommit) => b.at - a.at;
   return { next: rows.filter((c) => !isLive(c)).sort(order), live: rows.filter(isLive).sort(order), unlisted, unread };

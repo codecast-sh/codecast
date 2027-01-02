@@ -87,7 +87,7 @@ export type ReachFiles = string[] | null | ((commit: Doc<"commits"> | null) => P
  */
 export async function reachOf(ctx: any, canRead: (workspace: string) => Promise<boolean>, repository: string, ask: ReachAsk, files: ReachFiles): Promise<DeployReach | null> {
   const placeOf = placesIn(ctx, repository);
-  const targets: Array<{ target: string; deploys: ReachDeploy[]; change: ReachChange }> = [];
+  const targets: Array<{ target: string; label?: string; deploys: ReachDeploy[]; change: ReachChange }> = [];
   const own = new Map<string, Promise<{ change: ReachChange; files: string[] | null } | null>>();
   const readIn = async (workspace: string) => {
     const commit = ask.sha ? await commitBySha(ctx, workspace, repository, ask.sha) : null;
@@ -117,7 +117,7 @@ export async function reachOf(ctx: any, canRead: (workspace: string) => Promise<
         out.push(reachDeployOf(d, d.cut_at == null && d.sha && d.status === "live" ? await placeOf(t.workspace, d.sha) : null));
       }
     }
-    targets.push({ target: t.name, deploys: out, change });
+    targets.push({ target: t.name, label: t.label, deploys: out, change });
   }
   return deployReach({ ...ask, main_at: null }, targets, Date.now());
 }

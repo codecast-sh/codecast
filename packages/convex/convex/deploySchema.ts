@@ -92,6 +92,10 @@ const targetFields = {
   deadline: v.optional(v.number()),
   // "merge": an auto target sent when its commit lands, CI still running, one send at a time (DeployTarget.start).
   start: v.optional(v.literal("merge")),
+  // How people see it (DeployTarget.label): the name shown, one line on what it is, and whether it is plumbing.
+  label: v.optional(v.string()),
+  about: v.optional(v.string()),
+  internal: v.optional(v.boolean()),
 };
 
 export const targetValidator = v.object({

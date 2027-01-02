@@ -21,8 +21,8 @@ describe("the PR page's links into Deploys", () => {
   test("a merged PR's band opens each target with the PR highlighted", () => {
     const model: any = {
       ...base, merged: true, open: false, shipsTo: null, declares: true,
-      rows: [{ target: "web", state: "live", deploy: { short_id: "dp-12", status: "live", sha: "2a6e412abc", at: NOW - 60_000, url: null }, now: null, note: null, queue: null, press: null, pressWords: null, blocked: null }],
-      dormant: [{ target: "cli", at: null }],
+      rows: [{ target: "web", name: "web", state: "live", deploy: { short_id: "dp-12", status: "live", sha: "2a6e412abc", at: NOW - 60_000, url: null }, now: null, note: null, queue: null, press: null, pressWords: null, blocked: null }],
+      dormant: [{ target: "cli", name: "cli", at: null }],
     };
     const links = hrefs(renderToStaticMarkup(<PRDeployBand model={model} />));
     expect(links).toEqual([
@@ -40,7 +40,7 @@ describe("the PR page's links into Deploys", () => {
     const press = (head_ci: string) => ({ name: "production", queue: { head_ci } });
     const band = (head_ci: string) => renderToStaticMarkup(<PRDeployBand model={{
       ...base, merged: true, open: false, shipsTo: null, declares: true, dormant: [],
-      rows: [{ target: "production", state: "waiting", deploy: null, now: null, note: null, queue: null, press: press(head_ci), pressWords: "Deploy 3 commits", blocked: null }],
+      rows: [{ target: "production", name: "production", state: "waiting", deploy: null, now: null, note: null, queue: null, press: press(head_ci), pressWords: "Deploy 3 commits", blocked: null }],
     } as any} />);
     expect(band("failed")).toMatch(/class="pr-deploy-go" data-ci="failed"/);
     expect(band("passed")).not.toContain('data-ci="failed" data-pr-deploy-go');
@@ -59,7 +59,7 @@ describe("the PR page's links into Deploys", () => {
     const model: any = {
       ...base, merged: true, open: false, shipsTo: null, declares: true, dormant: [],
       headline: { state: "waiting", words: "Not live yet on production" },
-      rows: [{ target: "production", state: "waiting" }],
+      rows: [{ target: "production", name: "production", state: "waiting" }],
     };
     const html = renderToStaticMarkup(<PRReachChip model={model} Chip={Chip} />);
     expect(hrefs(html)).toEqual(["/deploys?team=T1&repo=acme%2Fapp&target=production&pr=101"]);
@@ -68,7 +68,7 @@ describe("the PR page's links into Deploys", () => {
 
   test("a reader outside the team sees the chip but no link to a Deploys page they cannot open", () => {
     const Chip = ({ children }: any) => <span>{children}</span>;
-    const model: any = { ...base, teamId: null, merged: true, open: false, shipsTo: null, declares: true, dormant: [], headline: { state: "live", words: "Live on web" }, rows: [{ target: "web", state: "live" }] };
+    const model: any = { ...base, teamId: null, merged: true, open: false, shipsTo: null, declares: true, dormant: [], headline: { state: "live", words: "Live on web" }, rows: [{ target: "web", name: "web", state: "live" }] };
     const html = renderToStaticMarkup(<PRReachChip model={model} Chip={Chip} />);
     expect(hrefs(html)).toEqual([]);
     expect(html).toContain("Live on web");

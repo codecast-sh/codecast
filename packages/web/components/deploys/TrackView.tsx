@@ -5,18 +5,18 @@
 // Like the list, nothing here acts on a change. lib/deploys/track says where each one goes.
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { X } from "lucide-react";
+import { ChevronRight, X } from "lucide-react";
 import type { CodeChangeRow } from "@codecast/shared/contracts/codeChange";
 import { entityRoute } from "@codecast/shared/entities";
 import { useT } from "../../hooks/useI18n";
 import { changeOfPull, useChangesByPull } from "../../hooks/useChangeOfCode";
 import { ago, openPrs, prState, trackFor, type OpenPr } from "../../lib/deploys/board";
-import type { OnItsWay } from "../../lib/deploys/commits";
+import type { commitsOnMain, OnItsWay } from "../../lib/deploys/commits";
 import { soon, spanWords } from "../../lib/deploys/forecast";
 import { marksOf, runHref, runNow, runTitle } from "../../lib/deploys/runNow";
 import { pullsWithoutRun, standingRecords } from "../../lib/deploys/shippingChanges";
 import type { ChangeStatus } from "../../lib/deploys/status";
-import { isGoing, targetNow, type DeployTargetRow } from "../../lib/deploys/targets";
+import { isGoing, splitInternal, targetName, targetNow, type DeployTargetRow, type TeamDeployRow } from "../../lib/deploys/targets";
 import { bySession, laneOf, stationOfChange, STATIONS, type Lane, type Station } from "../../lib/deploys/track";
 import { EntityIdPill } from "../EntityIdPill";
 import { RunBody, RunWords, Who, type RunSetting } from "./RunBody";
@@ -101,7 +101,11 @@ export function TrackView(p: EveryChangeProps & { prs: ReadonlyArray<OpenPr> | n
   const NAMES: Record<Station, string> = { check: t("Check"), review: t("Review"), fix: t("Fix"), land: t("Merge line") };
   // A change stuck or parked at both is drawn at the first of the two.
   const inColumn = (c: Placed, s: Station) => c.at === s || (c.at === "both" && s === "check");
-  const { box, lines } = useBranches(p.targets.length);
+  // The team's own plumbing stands on the track as one: the target of it that most needs a look speaks for the rest.
+  const { main: ours, internal } = splitInternal(p.targets);
+  const [inside, setInside] = useState(false);
+  const ends = [...ours, ...internal.slice(0, 1)];
+  const { box, lines } = useBranches(ends.length, inside);
   // Nothing read is not nothing stuck.
   const reading = !p.shipping;
 
@@ -153,28 +157,19 @@ export function TrackView(p: EveryChangeProps & { prs: ReadonlyArray<OpenPr> | n
             );
           })}
           <section className="trk-live" data-stage="live">
-            <svg aria-hidden>{lines.map((l, i) => <path key={i} d={l} data-going={targetNow(p.targets[i], p.deploys).open ? "" : undefined} />)}</svg>
+            <svg aria-hidden>{lines.map((l, i) => <path key={i} d={l} data-going={ends[i] && targetNow(ends[i], p.deploys).open ? "" : undefined} />)}</svg>
             <div className="trk-main"><b>main</b><span>{owed ? t("{count} not live yet", { count: nextCount }) : main.unread.length ? null : t("all live")}</span></div>
             <ul className="trk-targets">
-              {p.targets.map((x) => {
-                const n = targetNow(x, p.deploys);
-                const unread = main.unread.find((u) => u.target === x.name && u.repository === x.repository);
-                const waiting = unread ? 0 : x.queue.commits;
-                const eta = main.next.flatMap((c) => c.stops).find((st) => st.target === x.name && st.state === "going")?.eta;
-                const went = n.live?.live_at ?? null;
-                return (
-                  <li key={x._id}>
-                    <button type="button" className="trk-target" onClick={() => p.onTarget(x)} data-track-target={x.name}>
-                      <span className="trk-target-top">
-                        <b>{x.name}</b>
-                        {went ? <time title={new Date(went).toLocaleString()}>{ago(now, went)}</time> : null}
-                      </span>
-                      {n.open ? <em data-tone="going">{isGoing(n.open) ? (eta ? t("going out, live in {span}", { span: spanWords(eta) }) : t("going out")) : t("asked for")}</em> : n.failed ? <em data-tone="failed">{t("last deploy failed")}</em> : unread ? <em data-track-unread={x.name}>{unread.reading ? t("reading what waits…") : t("can't read what waits")}</em> : waiting ? <em>{t("{count} waiting", { count: waiting })}</em> : null}
-                      <span className="trk-beat" aria-hidden>{n.history.filter((d) => d.live_at && now - d.live_at < BEAT_MS).map((d) => <i key={d._id} style={{ left: `${100 - ((now - d.live_at!) / BEAT_MS) * 100}%` }} />)}</span>
-                    </button>
-                  </li>
-                );
-              })}
+              {ours.map((x) => <li key={x._id}><TargetEnd x={x} main={main} deploys={p.deploys} now={now} onPress={() => p.onTarget(x)} /></li>)}
+              {internal.length ? (
+                <li className="trk-internal">
+                  <button type="button" className="trk-target" aria-expanded={inside} onClick={() => setInside(!inside)} data-track-internal={internal.length}>
+                    <span className="trk-target-top"><b>{t("internal")}</b><ChevronRight aria-hidden /></span>
+                    {inside ? null : <TargetStand x={internal[0]} main={main} deploys={p.deploys} named />}
+                  </button>
+                  {inside ? <ul>{internal.map((x) => <li key={x._id}><TargetEnd x={x} main={main} deploys={p.deploys} now={now} onPress={() => p.onTarget(x)} /></li>)}</ul> : null}
+                </li>
+              ) : null}
             </ul>
           </section>
         </div>
@@ -245,8 +240,40 @@ function PilePanel({ title, pulls, changes, now }: { title: string; pulls: Reado
   );
 }
 
+type OnTrack = { main: ReturnType<typeof commitsOnMain>; deploys: ReadonlyArray<TeamDeployRow> };
+
+/** A target at the end of its line: its name, what it is, how it stands and its last deploys. */
+function TargetEnd({ x, now, onPress, ...on }: OnTrack & { x: DeployTargetRow; now: number; onPress: () => void }) {
+  const n = targetNow(x, on.deploys);
+  const went = n.live?.live_at ?? null;
+  return (
+    <button type="button" className="trk-target" onClick={onPress} title={x.about ?? undefined} data-track-target={x.name}>
+      <span className="trk-target-top">
+        <b>{targetName(x)}</b>
+        {went ? <time title={new Date(went).toLocaleString()}>{ago(now, went)}</time> : null}
+      </span>
+      {x.about ? <span className="trk-about">{x.about}</span> : null}
+      <TargetStand x={x} {...on} />
+      <span className="trk-beat" aria-hidden>{n.history.filter((d) => d.live_at && now - d.live_at < BEAT_MS).map((d) => <i key={d._id} style={{ left: `${100 - ((now - d.live_at!) / BEAT_MS) * 100}%` }} />)}</span>
+    </button>
+  );
+}
+
+/** How a target stands in a few words; nothing once it is up to date. `named` says which one it is. */
+function TargetStand({ x, main, deploys, named }: OnTrack & { x: DeployTargetRow; named?: boolean }) {
+  const t = useT();
+  const n = targetNow(x, deploys);
+  const unread = main.unread.find((u) => u.target === x.name && u.repository === x.repository);
+  const eta = main.next.flatMap((c) => (c.repository === x.repository ? c.stops : [])).find((st) => st.target === x.name && st.state === "going")?.eta;
+  const name = named ? `${targetName(x)}: ` : "";
+  if (n.open) return <em data-tone="going">{name}{isGoing(n.open) ? (eta ? t("going out, live in {span}", { span: spanWords(eta) }) : t("going out")) : t("asked for")}</em>;
+  if (n.failed) return <em data-tone="failed">{name}{t("last deploy failed")}</em>;
+  if (unread) return <em data-track-unread={x.name}>{name}{unread.reading ? t("reading what waits…") : t("can't read what waits")}</em>;
+  return x.queue.commits ? <em>{name}{t("{count} waiting", { count: x.queue.commits })}</em> : null;
+}
+
 /** The lines from main to each target, measured off the page: a target's place and the rail's follow what is on them. */
-function useBranches(count: number) {
+function useBranches(count: number, inside: boolean) {
   const box = useRef<HTMLDivElement>(null);
   const [lines, setLines] = useState<string[]>([]);
   useLayoutEffect(() => {
@@ -258,7 +285,7 @@ function useBranches(count: number) {
       const o = live.getBoundingClientRect(), r = rail.getBoundingClientRect();
       const y = Math.round(r.top + r.height / 2 - o.top), x = Math.round(r.right - o.left);
       live.style.setProperty("--trk-y", `${y}px`);
-      const next = !r.height ? [] : [...grid.querySelectorAll<HTMLElement>(".trk-target")].map((el) => {
+      const next = !r.height ? [] : [...grid.querySelectorAll<HTMLElement>(".trk-targets > li > .trk-target")].map((el) => {
         const b = el.getBoundingClientRect(), x1 = Math.round(b.left - o.left) + 4, y1 = Math.round(b.top - o.top) + 19, mid = Math.round((x + x1) / 2);
         return `M${x} ${y}C${mid} ${y} ${mid} ${y1} ${x1} ${y1}`;
       });
@@ -269,6 +296,6 @@ function useBranches(count: number) {
     watch.observe(grid);
     for (const el of grid.querySelectorAll(".trk-rail, .trk-targets, .trk-target")) watch.observe(el);
     return () => watch.disconnect();
-  }, [count]);
+  }, [count, inside]);
   return { box, lines };
 }
