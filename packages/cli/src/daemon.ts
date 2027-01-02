@@ -209,8 +209,6 @@ import {
   readProfileIndex,
   absorbProfileStore,
   adoptProfileStoreCredential,
-  enrollSignedInAccount,
-  NEW_ACCOUNT_STORE,
   profileStoreDir,
   readProfileStoreCredentialsAsync,
   readProfileSecretCredentialsAsync,
@@ -240,7 +238,8 @@ export { MAX_RESUME_READINESS_POLL_MS, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeOrRepa
 import { parseAgentToolSetupArgs, runAgentToolSetup } from "./agentToolSetup.js";
 import { CursorTranscriptWatcher, cursorTranscriptSessionId, isCursorTranscriptPath, type CursorTranscriptEvent } from "./cursorTranscriptWatcher.js";
 import { isAppServerManagedCodexSessionHead } from "./codexWatcher.js";
-import { addCodexLogin, switchCodexAccount, activeCodexProfileName, decodeCodexAuth, autoSaveActiveCodexProfile, getCodexAccountsHeartbeatPayload, migrateLegacyCodexProfileNames, recordCodexLimits, refreshCodexUsageSnapshots, resolveCodexAccount } from "./codexAccounts.js";
+import { addCodexLogin, enrollSignedInAccount, NEW_ACCOUNT_STORE } from "./addAccount.js";
+import { switchCodexAccount, activeCodexProfileName, decodeCodexAuth, autoSaveActiveCodexProfile, getCodexAccountsHeartbeatPayload, migrateLegacyCodexProfileNames, recordCodexLimits, refreshCodexUsageSnapshots, resolveCodexAccount } from "./codexAccounts.js";
 import { redeemCodexResetCredit } from "./codexResetCredit.js";
 import {
   codexPaneListFormat,

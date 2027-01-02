@@ -495,9 +495,13 @@ const ACCOUNT_POOL = (now: number): ProviderPool[] => {
   ];
 };
 
+/** The laptop's Add account sign-in, kept between answers the way the device row keeps it. */
+let addFlow: Record<string, unknown> | null = null;
+
 const ACCOUNT_PROFILES = (now: number) => ({
   devices: [
     {
+      add_flow: addFlow,
       device_id: LAPTOP_ID,
       label: "Alex's MacBook Pro",
       is_remote: false,
@@ -666,6 +670,21 @@ export const MACHINE_SESSIONS_PART: AcmePart = {
     "accountSwitch:listAccountProfiles": () => ACCOUNT_PROFILES(Date.now()),
     "accountPool:listPool": () => [],
     "usageHistory:pool": () => ACCOUNT_POOL(Date.now()),
+    // Add account: the laptop waits on a sign-in that never finishes.
+    "accountSwitch:requestLoginFlow": (args) => {
+      if (!args?.add) return null;
+      const st = ((globalThis as any).__inboxStore ?? useInboxStore).getState() as any;
+      const key = Object.keys(st.settingsData ?? {}).find((k) => k.endsWith("accountProfiles"));
+      const value = key ? st.settingsData[key]?.value : undefined;
+      if (!key || !value) return null;
+      addFlow = {
+        status: "pending", add: args.add, started_at: Date.now(),
+        url: args.add === "codex" ? "https://auth.openai.com/codex/device" : "https://claude.ai/oauth/authorize?code=true",
+        ...(args.open_browser === false && args.add === "codex" ? { code: "ACME-4181" } : {}),
+      };
+      st.syncRecord("settingsData", key, { _id: key, value: { ...value, devices: value.devices.map((d: any) => (d.device_id === args.device_id ? { ...d, add_flow: addFlow } : d)) } });
+      return {};
+    },
     // Choosing a recovery mode: every local machine's flags change the way the server's next push carries them.
     "accountSwitch:setRecoveryMode": (args) => {
       const st = ((globalThis as any).__inboxStore ?? useInboxStore).getState() as any;

@@ -88,7 +88,7 @@ function AddAccountDialog({ provider }: { provider: AccountProvider }) {
         ...(device.device_id === localDeviceId ? {} : { open_browser: false }),
         ...(force ? { force: true } : {}),
       });
-      if ("already_pending" in res) setReplaced(null);
+      if (res && "already_pending" in res) setReplaced(null);
     } catch (err) {
       setReplaced(null);
       toast.error(err instanceof Error ? err.message : tActive("Couldn't start the sign-in"));

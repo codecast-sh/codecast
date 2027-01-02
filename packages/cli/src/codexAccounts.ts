@@ -121,19 +121,6 @@ export function saveCodexProfile(name: string, opts: { autoNamed?: boolean } = {
   return storeCodexLogin(name, readActiveCodexAuth(), opts.autoNamed);
 }
 
-/** Save the login a sign-in to a further account produced. `already` when this
- *  machine held that account before. */
-export function addCodexLogin(raw: string): { name: string; email?: string; already?: boolean } {
-  const summary = decodeCodexAuth(raw);
-  const active = activeCodexSummary();
-  const covering = profileCovering(readProfileIndex(), summary)?.[0];
-  if (active.usable && sameLogin(active, summary)) return { name: covering ?? "codex", email: summary.email, already: true };
-  const name = enrollCodexLogin(raw);
-  // A machine with no Codex login of its own starts using this one.
-  if (!active.usable && readActiveCodexAuth() === null) switchCodexAccount(name);
-  return { name, email: summary.email, ...(covering ? { already: true } : {}) };
-}
-
 /** A second sign-in gets its own temporary CODEX_HOME so a cancelled login
  * cannot sign the machine out or overwrite the grant its sessions use. */
 export function enrollCodexLogin(raw: string): string {
@@ -262,7 +249,7 @@ export function codexUsageKey(meta: CodexProfileMeta, index: ProfileIndex): stri
   return meta.account_id || meta.email;
 }
 
-function sameLogin(a: CodexProfileMeta, b: CodexProfileMeta): boolean {
+export function sameLogin(a: CodexProfileMeta, b: CodexProfileMeta): boolean {
   if (a.account_id && b.account_id && a.account_id !== b.account_id) return false;
   if (a.email && b.email) return a.email === b.email;
   return !!a.account_id && a.account_id === b.account_id;
@@ -310,7 +297,7 @@ export function switchCodexAccount(name: string, expected?: { from: string; to: 
  * both are present. One predicate, because "is this account already saved", "which
  * profile do I re-snapshot into" and "which account is this pane on" are the
  * same question asked three times. */
-function profileCovering(
+export function profileCovering(
   index: ProfileIndex,
   summary: CodexAuthSummary,
 ): [string, CodexProfileMeta] | undefined {
