@@ -3,6 +3,7 @@ import { ASK_AFTER_MS, PERSON_AFTER_MS, SESSION_WAIT_MS, nextOwedMove, noRestart
 
 const NOW = 1_800_000_000_000;
 const GB = 1024 ** 3;
+const usage = (percent: number) => ({ weekly: { percent, resets_at: NOW + 86_400_000 }, fetched_at: NOW });
 const facts = (over: Partial<OwedFacts> = {}): OwedFacts => ({ now: NOW, since: NOW - ASK_AFTER_MS, then: null, restarts: 0, blockers: [], machine: null, machine_gone: false, session: true, ...over });
 
 describe("nextOwedMove", () => {
@@ -56,7 +57,7 @@ describe("nextOwedMove", () => {
 
 describe("noRestartOn", () => {
   const device = { device_id: "w7", last_seen: NOW, label: "Worker 7" };
-  const sample = { at: NOW, memoryTotal: 64 * GB, memoryAvailable: 32 * GB, pressure: "normal" as const, diskFreeBytes: 40 * GB };
+  const sample = { at: NOW, memoryTotal: 64 * GB, memoryAvailable: 32 * GB, pressure: "normal" as const, load1: 2, logicalCpus: 8, diskFreeBytes: 60 * GB };
   test("a machine with room takes it", () => expect(noRestartOn(device, sample, NOW)).toBeNull());
   test("reserved, held, offline, short of disk or not reporting it: no start", () => {
     expect(noRestartOn({ ...device, reserved_for: "records" }, sample, NOW)).toContain("reserved");
@@ -68,6 +69,23 @@ describe("noRestartOn", () => {
     expect(noRestartOn(device, { ...sample, diskFreeBytes: 20 * GB }, NOW)).toContain("20 GB");
     expect(noRestartOn(device, { ...sample, diskFreeBytes: undefined }, NOW)).toContain("free disk");
     expect(noRestartOn(null, sample, NOW)).toContain("no longer connected");
+  });
+  test("a run stopped for room stays off its machine while the shortage it was set aside for lasts, and restarts once it is over", () => {
+    const move = (reserved_for: string, over: object = {}, on: object = {}) => nextOwedMove(facts({ then: "requeue", machine: noRestartOn({ ...device, reserved_for, ...on }, { ...sample, ...over }, NOW) }));
+    const load = "load too high, new runs elsewhere until it is under 24";
+    for (const over of [{ load1: 40 }, { load1: undefined }]) expect(move(load, over)).toMatchObject({ do: "wait", step: "restart" });
+    expect(move(load)).toEqual({ do: "restart" });
+    // Enough disk for a run, and not yet what a first start asks of a machine set aside for its disk.
+    expect(move("short of disk, new runs elsewhere", { diskFreeBytes: 30 * GB })).toMatchObject({ do: "wait", step: "restart" });
+    expect(move("short of disk, new runs elsewhere")).toEqual({ do: "restart" });
+    // Starts there stay apart, whatever its note says.
+    expect(move(load, {}, { queue_started_at: NOW - 1000 })).toMatchObject({ do: "wait", step: "restart" });
+  });
+  test("a note that an account ran out is answered by its usage, never by a calm machine", () => {
+    const noted = (codex_usage?: any) => noRestartOn({ ...device, reserved_for: "its Codex account is used up, new runs elsewhere", codex_usage }, sample, NOW);
+    expect(noted()).toContain("used up");
+    expect(noted(usage(100))).toContain("used up");
+    expect(noted(usage(20))).toBeNull();
   });
 });
 

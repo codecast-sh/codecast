@@ -140,6 +140,15 @@ describe("a change nobody named a machine for", () => {
     expect(await placed(w)).toBe("noted");
   });
 
+  test("a machine noted as out of usage comes after the others until its usage shows room, however calm it is", async () => {
+    const at = (percent: number) => ({ weekly: { percent, resets_at: Date.now() + 86_400_000 }, fetched_at: Date.now() });
+    for (const [codex_usage, goes] of [[undefined, "failed"], [at(100), "failed"], [at(20), "noted"]] as const) {
+      const w = await world([box("noted", { reserved_for: "its Codex account is used up, new runs elsewhere", codex_usage }), box("failed", { start_failed_at: Date.now() })]);
+      await reads(w, "noted");
+      expect(await placed(w)).toBe(goes);
+    }
+  });
+
   test("never goes to a machine with too little disk for a run, noted or not", async () => {
     const w = await world([box("full"), box("roomy")]);
     await reads(w, "full", { diskFreeBytes: 9 * GB });
