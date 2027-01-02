@@ -27,7 +27,8 @@ import { callerFirst, distinctShortRef, findConversationByAnyRef, findConversati
 import { checkConversationAccess, standsWithRunner } from "./privacy";
 import { hasGrantedSendAccess } from "./collab";
 import { SEAT_RUNNER_LEFT, seatRunnerStands } from "./lib/seatPlace";
-import { briefedByRun, leads, sentToEarlierSeat, successorSeatOf } from "./lib/roleSeats";
+import { briefedByRun, leads, reachableRole, sentToEarlierSeat, successorSeatOf } from "./lib/roleSeats";
+export { reachableRole };
 import { ackAssignmentOnEngage, addSessionOwnerRow, conversationHasHumanStarter, listSessionOwnerIds, listSessionPartyIds, syncPrimaryOwnerCache } from "./sessionOwners";
 import { withOwnersAudit } from "./lib/ownersAudit";
 import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversation } from "./lib/viewerTriage";
@@ -53,7 +54,6 @@ import { clearPaneRefused } from "./lib/paneRefusal";
 import { bringNestedThreadToInbox } from "./inboxFilters";
 import { hostedInputWaits } from "./assistant/input";
 import { isConversationSafetyBlocked } from "./conversationSafety";
-import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { countersFor } from "./lib/orgCaps";
 import { liveRolesByHandle } from "./lib/orgAccess";
 import { cancelRows, claimView, isUnconfirmedRow, SEND_HISTORY_READ_LIMIT, sendRef, sendRowsInto, sendStatusRow, stampClaim, type ClaimUse, type SendCancelOutcome, type SendStatusRow } from "./lib/sendRows";
@@ -685,26 +685,6 @@ export async function enqueuePendingMessage(
   }
 
   return messageId;
-}
-
-// A role and the standing session that hears for it, or null when the role
-// cannot be reached: retired, no live session, a session on the machine of
-// someone who left its team, or its workspace has the org feature off (nothing
-// shows the role, so nothing runs under its name).
-export async function reachableRole(ctx: any, roleId: Id<"org_roles">, runnerChecks?: Map<string, boolean>): Promise<{ role: any; standing: any } | null> {
-  const role = await ctx.db.get(roleId);
-  if (!role || role.status === "retired" || !role.anchor_id) return null;
-  if (!(await workspaceHasFeature(ctx, { team_id: role.team_id, user_id: role.scope_user_id }, "org"))) return null;
-  const anchor = await ctx.db.get(role.anchor_id);
-  const standing = anchor?.conversation_id && anchor.status !== "decommissioned" ? await ctx.db.get(anchor.conversation_id) : null;
-  if (!standing) return null;
-  // Batch assignment never moves seats or changes membership. Reuse only the
-  // membership decision, rereading the standing session after each enqueue.
-  const key = `${role.team_id ?? ""}|${standing.user_id}`;
-  const allowed = runnerChecks?.get(key) ?? await seatRunnerStands(ctx, role, standing.user_id);
-  runnerChecks?.set(key, allowed);
-  if (!allowed) return null;
-  return { role, standing };
 }
 
 // A line into a role's standing session (docs/architecture/org-staffing.md
