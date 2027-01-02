@@ -8,7 +8,7 @@ import { useInboxStore } from "../../store/inboxStore";
 // tick runs the comparer over the live store, and dispose unsubscribes and
 // disposes the comparer. The IO surface is wired to the real store paths
 // (applyHealedSessions / applyInboxLivenessPayload); a cold store makes every
-// tick a cold_replica skip, which is enough to prove the loop turns.
+// tick a no_payload skip, which is enough to prove the loop turns.
 
 describe("startInboxDigestCompare", () => {
   it("subscribes at INBOX_COMPARE_TICK_MS, ticks the comparer on each tick, and unsubscribes on dispose", () => {
@@ -29,7 +29,7 @@ describe("startInboxDigestCompare", () => {
     expect(listener).not.toBeNull();
     listener!();
     listener!();
-    expect(handle.comparer.counters().skips.cold_replica).toBe(2);
+    expect(handle.comparer.counters().skips.no_payload).toBe(2);
     handle.dispose();
     expect(unsubscribed).toBe(1);
     // A disposed comparer answers "disabled" to any further tick.

@@ -43,6 +43,8 @@ const LIVE_STATUS_REST_MS = 2_000;
 const SESSIONS_FLOOR_WINDOW_MS = WORKING_SET_RECENCY_MS;
 const SESSIONS_FLOOR_PAGE_SIZE = 75;
 const SESSIONS_FLOOR_PAGE_DELAY_MS = 60;
+/** How often an uncut floor is tried again (watchInboxFloor). */
+export const SESSIONS_FLOOR_RETRY_MS = 60_000;
 // The stub sweep's cadence: a timer plus the wake bus, because timers freeze
 // while a window is backgrounded. Purely local cruft cleanup — no server call.
 const STUB_SWEEP_INTERVAL_MS = 30 * 60 * 1000;
@@ -243,7 +245,8 @@ export function inboxFloorFlags(s: ReturnType<typeof useInboxStore.getState>, pr
  * THE COMPLETENESS FLOOR, one step: cut it when the gates allow, else do
  * nothing. Fire-and-forget like runReconcileCrawl, which it starts.
  *
- * Once per cold or resynced cache, never on a timer or a wake. It pages every
+ * Cut once per cold or resynced cache; the clock only retries one that ended
+ * uncut (watchInboxFloor). It pages every
  * session in the horizon into the cache and stamps backfilledAt (the digest
  * compare's cold-replica gate). Everything after it rides the sync log: every
  * hide, restore, pin, rename and delete is a log action, so there is no set to
@@ -301,6 +304,25 @@ export function runInboxFloorStep(convex: Pick<ConvexReactClient, "query">, flag
       const unsettled = floorProbeIds(claimed, returned);
       if (unsettled.length) await settleDisownClaims(convex, unsettled);
     },
+  });
+}
+
+/**
+ * Keep trying the floor until it is cut. A floor can end uncut: a page that
+ * failed five times, a walk stopped at maxPages, a final pass that threw. None
+ * of them moves a flag the hook watches, so without this the page session never
+ * stamps backfilledAt and the digest compare skips every look (a desktop window
+ * sat an hour that way, 2027-01-02). Each try reads the gates afresh, resumes at
+ * the checkpoint the last one left, and does nothing while a floor is running or
+ * once it is cut.
+ */
+export function watchInboxFloor(
+  convex: Pick<ConvexReactClient, "query">,
+  principalId: string | null | undefined,
+  subscribeTick: (intervalMs: number, fn: () => void) => () => void = subscribeCoarseTick,
+): () => void {
+  return subscribeTick(SESSIONS_FLOOR_RETRY_MS, () => {
+    runInboxFloorStep(convex, inboxFloorFlags(useInboxStore.getState(), principalId));
   });
 }
 
@@ -588,6 +610,7 @@ export function useSyncInboxSessions() {
   useWatchEffect(() => {
     runInboxFloorStep(convex, { wsKey: sessWsKey, principalId, hydrated, floorStamped, logStamped });
   }, [convex, sessWsKey, principalId, hydrated, floorStamped, logStamped, floorReset]);
+  useWatchEffect(() => (floorStamped ? undefined : watchInboxFloor(convex, principalId)), [convex, principalId, floorStamped]);
 
   // THE STUB SWEEP — local cruft only. An optimistic create that never landed
   // server-side exists in this cache alone; a stub the user typed into is a

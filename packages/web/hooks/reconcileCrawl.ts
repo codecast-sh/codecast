@@ -1,5 +1,6 @@
 import { useInboxStore } from "../store/inboxStore";
 import { mapSlots } from "../store/simSlot";
+import { captureError } from "../lib/analytics";
 import { crawlWatermarkScope, syncMetaKey } from "./syncMetaKeys";
 
 // Shared full-reconcile crawl, used by useSyncTasks and useSyncDocs.
@@ -315,5 +316,11 @@ export function runReconcileCrawl(opts: CrawlOptions): void {
     setProgress(namespace, false, all.length);
     st.doneAt.set(wsKey, now);
     st.runningKey = null;
-  })();
+  })().catch((err) => {
+    // An overlay or the final pass threw (its own by-id reads can fail). The
+    // slot has to come back, or every later run finds a crawl "in flight" and
+    // the scope stays unstamped and loading until a reload.
+    stop(0);
+    captureError(err instanceof Error ? err : new Error(String(err)), { source: "reconcile-crawl", namespace });
+  });
 }
