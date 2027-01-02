@@ -25,7 +25,14 @@ import {
 import { HideFromTeamReview } from "../HideFromTeamReview";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
-import { SettingsBadge, SettingsCallout, SettingsRow, SettingsSection } from "./ui";
+import { SettingsBadge, SettingsCallout, SettingsLinkRow, SettingsRow, SettingsSection } from "./ui";
+import { useRouter } from "next/navigation";
+import { snippetBySlug } from "@codecast/shared/contracts";
+import { useDevices } from "../DeviceBadge";
+import { agentFeatureHref } from "../../lib/agentFeatureHref";
+import { snippetEnabledOn } from "../../lib/newSnippets";
+
+const TEXTING = snippetBySlug("texting")!;
 
 const KINDS = [
   { key: "text_decisions", label: "Decisions" },
@@ -171,6 +178,7 @@ function Paired({ opted_out, onClose, replace }: { replace: () => void; opted_ou
               <Switch checked={phone[k.key]} onCheckedChange={(on) => setKind(k.key, on)} aria-label={`Text me ${k.label.toLowerCase()}`} />
             </SettingsRow>
           ))}
+          <AgentTextingRow onClose={onClose} />
         </>
       )}
       <SettingsRow label={agentRowLabel(block)} description={block ? AGENT_BLOCK_LABEL[block] : undefined}>
@@ -186,6 +194,27 @@ function Paired({ opted_out, onClose, replace }: { replace: () => void; opted_ou
       </SettingsRow>
       {hiding && phone.agent_id ? <HideFromTeamReview conversationId={phone.agent_id} act={makePrivate} onClose={() => setHiding(false)} /> : null}
     </>
+  );
+}
+
+/** The person's own agents text through an agent feature, switched per machine, so this row counts the machines and opens its card. */
+function AgentTextingRow({ onClose }: { onClose?: () => void }) {
+  const t = useT();
+  const router = useRouter();
+  const { devices } = useDevices();
+  const reporting = devices.filter((d) => d.settings);
+  const on = reporting.filter((d) => snippetEnabledOn(d.settings, TEXTING)).length;
+  if (reporting.length === 0) return null;
+  return (
+    <SettingsLinkRow
+      label={t("Your agents")}
+      value={t("On for {on} of {total, plural, one {# machine} other {# machines}}", { on, total: reporting.length })}
+      onClick={() => {
+        onClose?.();
+        useInboxStore.getState().closeSettingsModal();
+        router.push(agentFeatureHref("texting"));
+      }}
+    />
   );
 }
 

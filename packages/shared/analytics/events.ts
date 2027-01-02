@@ -106,7 +106,7 @@ export const CODECAST_EVENTS = defineCatalog({
   records_machine_copies: { renewed: COUNT, refused: COUNT, unread: COUNT },
 
   // Install and activation funnel (Convex, identified by users._id).
-  phone_panel_opened: { source: { type: "string", values: ["setup", "notifications", "settings"] } },
+  phone_panel_opened: { source: { type: "string", values: ["setup", "notifications", "settings", "agent_features"] } },
   phone_pairing_started: {},
   phone_paired: {},
   setup_token_generated: {},

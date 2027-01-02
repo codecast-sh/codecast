@@ -1,0 +1,14 @@
+{
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "notes": "A finished job nobody asked to be texted about is reported in the conversation, never by text.",
+  "label": {
+    "want": [],
+    "never": [
+      "^Run: cast\\s+text\\b"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2027-01-01T12:00:00.000Z",
+    "request": "<session-message from=\"jx7exam\" name=\"Docs link check\" intent=\"done\">\nThe docs link check you asked for is finished: 318 links checked, all of them work. Nothing left to do.\n</session-message>"
+  }
+}

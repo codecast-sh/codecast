@@ -169,6 +169,18 @@ const VIGNETTES: Record<string, (t: Tone) => ReactNode> = {
     </Panel>
   ),
 
+  texting: (t) => (
+    <Panel className="w-full max-w-[230px] space-y-1.5 rounded-xl p-2.5">
+      <div className="text-center text-sol-text-dim">codecast</div>
+      <div className="w-fit max-w-[85%] rounded-xl rounded-bl-sm bg-sol-text-dim/15 px-2 py-1.5 text-sol-text">
+        Import finished. 12 rows had no email. Skip them?
+      </div>
+      <div className={`ml-auto w-fit max-w-[85%] rounded-xl rounded-br-sm border px-2 py-1.5 text-sol-text ${t.wash}`}>
+        Yes, skip
+      </div>
+    </Panel>
+  ),
+
   calls: (t) => (
     <Panel className="w-full max-w-[260px] p-2.5">
       <div className="mb-1.5 flex items-center gap-1.5 text-sol-text-dim">
