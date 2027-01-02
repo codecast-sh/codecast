@@ -930,6 +930,7 @@ import type * as lib_searchSelf from "../lib/searchSelf.js";
 import type * as lib_seatKill from "../lib/seatKill.js";
 import type * as lib_seatOwnersChange from "../lib/seatOwnersChange.js";
 import type * as lib_seatPlace from "../lib/seatPlace.js";
+import type * as lib_seatWorkers from "../lib/seatWorkers.js";
 import type * as lib_secretAccess from "../lib/secretAccess.js";
 import type * as lib_secretAccessAsks from "../lib/secretAccessAsks.js";
 import type * as lib_secretAccessWrites from "../lib/secretAccessWrites.js";
@@ -2487,6 +2488,7 @@ declare const fullApi: ApiFromModules<{
   "lib/seatKill": typeof lib_seatKill;
   "lib/seatOwnersChange": typeof lib_seatOwnersChange;
   "lib/seatPlace": typeof lib_seatPlace;
+  "lib/seatWorkers": typeof lib_seatWorkers;
   "lib/secretAccess": typeof lib_secretAccess;
   "lib/secretAccessAsks": typeof lib_secretAccessAsks;
   "lib/secretAccessWrites": typeof lib_secretAccessWrites;
