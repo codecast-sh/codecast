@@ -42,10 +42,10 @@ test("a comment is marked not sent for a Jira task that is restricted or that a 
   expect(await mark(await aComment(w, task._id), 0)).toBeUndefined();
   // A task a level has taken out since, then lifted: the comment that began before it was never sent.
   await external(w, task._id, { provider: "jira", level_n: 1 });
-  expect(await mark(await aComment(w, task._id), 0)).toEqual({ provider: "jira", ours: true, not_sent: true });
+  expect(await mark(await aComment(w, task._id), 0)).toEqual({ provider: "jira", ours: true, not_sent: true, not_sent_why: "restricted" });
   // A restricted task: the comment stays whatever number it carries.
   await external(w, task._id, { level_n: 0, restricted: true });
-  expect(await mark(await aComment(w, task._id), 0)).toEqual({ provider: "jira", ours: true, not_sent: true });
+  expect(await mark(await aComment(w, task._id), 0)).toEqual({ provider: "jira", ours: true, not_sent: true, not_sent_why: "restricted" });
 });
 
 test("a level older than the newest read that found none is asked for again, a bounded number of times, carrying the number of the push", async () => {

@@ -251,7 +251,7 @@ test("a Jira comment whose push finds a level that is no news, to the last attem
   expect(await found(MAX_PUSH_RETRIES - 1)).toBe(false);
   expect(await mark()).toBeUndefined();
   expect(await found(MAX_PUSH_RETRIES)).toBe(false);
-  expect(await mark()).toEqual({ provider: "jira", ours: true, not_sent: true });
+  expect(await mark()).toEqual({ provider: "jira", ours: true, not_sent: true, not_sent_why: "failed" });
 });
 
 test("a Jira comment that fails with no retry carries the mark, and one of another provider does not", async () => {
@@ -259,5 +259,5 @@ test("a Jira comment that fails with no retry carries the mark, and one of anoth
   globalThis.fetch = (async (i: any, init: any) => init?.method === "POST" && String(i).endsWith("/comment") ? new Response("{}", { status: 503 }) : inner(i, init)) as any;
   await w.t.withIdentity({ subject: `${a.user}|s` }).mutation(api.tasks.webAddComment, { short_id: (await row()).short_id, text: "Hello" }); await settle();
   // A 503 may have landed (a 5xx): the mark says so, and Jira's delivery of the same words is this comment.
-  expect((await w.comments()).find((c: any) => c.text === "Hello")?.external).toEqual({ provider: "jira", ours: true, not_sent: true, answer_lost: true });
+  expect((await w.comments()).find((c: any) => c.text === "Hello")?.external).toEqual({ provider: "jira", ours: true, not_sent: true, not_sent_why: "failed", answer_lost: true });
 });

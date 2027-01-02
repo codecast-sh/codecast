@@ -48,13 +48,13 @@ test("a level that comes between the read of a push and its write stops the writ
 test("a refused comment is not linked to the comment Jira delivers for the one posted after it", async () => {
   const { w, a, row } = await held(); tick(); jira(J);
   const inner = answerWith(400); await comment(w, a, row, "Hello"); globalThis.fetch = inner;
-  expect((await hello(w))[0].external).toEqual({ provider: "jira", ours: true, not_sent: true });
+  expect((await hello(w))[0].external).toEqual({ provider: "jira", ours: true, not_sent: true, not_sent_why: "failed" });
   await w.t.run(async (ctx: any) => { await ctx.db.insert("task_comments", { task_id: (await ctx.db.query("tasks").first())._id, author: "Bea", text: "Hello", comment_type: "note", created_at: Date.now() }); });
   tick(1000); await w.apply(a.source, open(), theirs("Hello"));
   const rows = await hello(w);
   expect(rows.length).toBe(2);
   expect(rows.find((c: any) => c.author === "Bea").external.id).toContain("501");
-  expect(rows.find((c: any) => c.author !== "Bea").external).toEqual({ provider: "jira", ours: true, not_sent: true });
+  expect(rows.find((c: any) => c.author !== "Bea").external).toEqual({ provider: "jira", ours: true, not_sent: true, not_sent_why: "failed" });
 });
 
 test("a comment refused, or never sent under a level, does not take over somebody else's comment with the same words", async () => {
@@ -72,7 +72,7 @@ test("a comment whose answer was lost is the one Jira delivers at the next recon
   for (const when of [20_000, 60 * 60_000, -60 * 60_000]) {
     const { w, a, row } = await held(); tick(); jira(J);
     const inner = answerWith(504); await comment(w, a, row, "Hello"); globalThis.fetch = inner;
-    expect((await hello(w))[0].external).toEqual({ provider: "jira", ours: true, not_sent: true, answer_lost: true });
+    expect((await hello(w))[0].external).toEqual({ provider: "jira", ours: true, not_sent: true, not_sent_why: "failed", answer_lost: true });
     const made = Date.now();
     tick(15 * 60_000);
     await w.apply(a.source, open(), theirs("Hello", "501", made + when));

@@ -214,7 +214,7 @@ export async function schedulePushComment(ctx: any, task: any, commentId: Id<"ta
   // A Jira comment is decided where it is written: under a level, or in a workspace that is not the issue's, it is never sent (issue-sync.md S15).
   if (!task?.external) return;
   // It stays here for good, and the comment says so on itself (a note Codecast writes for itself does not: a person did not write it).
-  if (!(await commentMayGo(ctx, task))) return void (marked && task.external.provider === "jira" && (await ctx.db.patch(commentId, { external: { provider: "jira", ours: true, not_sent: true } })));
+  if (!(await commentMayGo(ctx, task))) return void (marked && task.external.provider === "jira" && (await ctx.db.patch(commentId, { external: { provider: "jira", ours: true, not_sent: true, not_sent_why: task.external.restricted ? "restricted" : "elsewhere" } })));
   await ctx.scheduler.runAfter(0, internal.issueSync.pushComment, { comment_id: commentId, level_n: task.external.level_n ?? 0 });
 }
 

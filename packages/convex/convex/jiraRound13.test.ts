@@ -25,7 +25,7 @@ test("a comment whose answer was lost comes back from Jira as the same comment, 
   const { w, a, row } = await held(); tick(); jira(J);
   answerWith(504, isComment);
   await w.t.withIdentity({ subject: `${a.user}|s` }).mutation(api.tasks.webAddComment, { short_id: (await row()).short_id, text: "Hello" }); await settle();
-  expect((await w.comments()).find((c: any) => c.text === "Hello")?.external).toEqual({ provider: "jira", ours: true, not_sent: true, answer_lost: true });
+  expect((await w.comments()).find((c: any) => c.text === "Hello")?.external).toEqual({ provider: "jira", ours: true, not_sent: true, not_sent_why: "failed", answer_lost: true });
   tick(5000); await w.apply(a.source, open(), theirs("Hello"));
   const all = (await w.comments()).filter((c: any) => c.text === "Hello");
   expect(all.length).toBe(1);
@@ -40,7 +40,7 @@ test("a comment Jira refused keeps its mark, and a different comment of Jira's d
   await w.t.withIdentity({ subject: `${a.user}|s` }).mutation(api.tasks.webAddComment, { short_id: (await row()).short_id, text: "Hello" }); await settle();
   tick(5000); await w.apply(a.source, open(), theirs("Something else"));
   const mine = (await w.comments()).find((c: any) => c.text === "Hello");
-  expect(mine?.external).toEqual({ provider: "jira", ours: true, not_sent: true });
+  expect(mine?.external).toEqual({ provider: "jira", ours: true, not_sent: true, not_sent_why: "failed" });
   expect((await w.comments()).length).toBe(2);
 });
 

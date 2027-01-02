@@ -35,18 +35,18 @@ export const levelFound = internalMutation({
     if (!ext.restricted && !levelIsNews(ext, args.restricted_at)) {
       const attempt = (args.attempt ?? 0) + 1;
       const wait = retryDelay(undefined, attempt);
-      if (attempt > MAX_PUSH_RETRIES) { if (args.comment_id) await ctx.db.patch(args.comment_id, NOT_SENT); }
+      if (attempt > MAX_PUSH_RETRIES) { if (args.comment_id) await ctx.db.patch(args.comment_id, notSent("failed")); }
       else if (args.fields?.length) await pushAfter(ctx, wait, task, { fields: args.fields, since: Date.now(), attempt, level_n: args.level_n });
       else if (args.comment_id) await ctx.scheduler.runAfter(wait, internal.issueSync.pushComment, { comment_id: args.comment_id, attempt, level_n: args.level_n });
       return false;
     }
     await redactRestricted(ctx, task, args.restricted_at, Date.now());
-    if (args.comment_id) await ctx.db.patch(args.comment_id, NOT_SENT);
+    if (args.comment_id) await ctx.db.patch(args.comment_id, notSent("restricted"));
     return true;
   },
 });
 
-const NOT_SENT = { external: { provider: "jira" as const, ours: true, not_sent: true } };
+const notSent = (why: "restricted" | "elsewhere" | "failed", more: { answer_lost?: true } = {}) => ({ external: { provider: "jira" as const, ours: true, not_sent: true, not_sent_why: why, ...more } });
 
 /** A Jira comment that is not sent and will not be tried again (`answer_lost` too when its post may have landed: a timeout, a 5xx, a lost connection, and then Jira's delivery of it is this comment; its push found the task restricted, filed elsewhere or taken out by a level since, or failed with no retry left): it stays here, and carries the mark `schedulePushComment` writes (S15). */
 export const markNotSent = internalMutation({
@@ -54,7 +54,7 @@ export const markNotSent = internalMutation({
   handler: async (ctx, args): Promise<void> => {
     const comment = await ctx.db.get(args.comment_id);
     const task = comment && !comment.external ? await ctx.db.get(comment.task_id) : null;
-    if (task?.external?.provider === "jira" && (args.failed || (args.level_n ?? 0) !== (task.external.level_n ?? 0) || !(await commentMayGo(ctx, task)))) await ctx.db.patch(args.comment_id, args.failed && args.answer_lost ? { external: { ...NOT_SENT.external, answer_lost: true } } : NOT_SENT);
+    if (task?.external?.provider === "jira" && (args.failed || (args.level_n ?? 0) !== (task.external.level_n ?? 0) || !(await commentMayGo(ctx, task)))) await ctx.db.patch(args.comment_id, args.failed ? notSent("failed", args.answer_lost ? { answer_lost: true } : {}) : notSent(task.external.restricted || (args.level_n ?? 0) !== (task.external.level_n ?? 0) ? "restricted" : "elsewhere"));
   },
 });
 

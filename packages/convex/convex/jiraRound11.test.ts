@@ -80,7 +80,7 @@ test("a comment written after Jira set a level, before any read of it, is not po
   const [c] = (await w.comments()).filter((x: any) => x.text === "Written under the level");
   expect(out).toHaveLength(0);
   expect((await row()).external.restricted).toBe(true);
-  expect(c.external).toEqual({ provider: "jira", ours: true, not_sent: true });
+  expect(c.external).toEqual({ provider: "jira", ours: true, not_sent: true, not_sent_why: "restricted" });
   // The same for an edit: its push asks for the level first.
   await web(w, a, row, { title: "Edited under the level" });
   expect(j.puts).toHaveLength(0);
@@ -182,7 +182,7 @@ test("a comment that waited when a level came is not posted when its push runs a
   await lvl(w, a, j); await lift(w, a, j);
   await w.t.action(internal.issueSync.pushComment, { comment_id: c._id, level_n: 0 });
   expect(out).toHaveLength(0);
-  expect((await w.comments()).find((x: any) => x._id === c._id)?.external).toEqual({ provider: "jira", ours: true, not_sent: true });
+  expect((await w.comments()).find((x: any) => x._id === c._id)?.external).toEqual({ provider: "jira", ours: true, not_sent: true, not_sent_why: "restricted" });
 });
 
 test("the note Codecast writes when a session picks the task up carries no mark under a level, and is not posted", async () => {

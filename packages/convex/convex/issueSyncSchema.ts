@@ -68,6 +68,8 @@ export const taskCommentExternalValidator = v.object({
   author: v.optional(v.string()),
   /** A Jira comment written while the task was restricted or filed elsewhere: it stays here, for good, and the thread says so (issue-sync.md S15). */
   not_sent: v.optional(v.boolean()),
+  /** With `not_sent`, why: the issue is under a security level, the task is filed outside the workspace of its project, or Jira did not take the post. */
+  not_sent_why: v.optional(v.union(v.literal("restricted"), v.literal("elsewhere"), v.literal("failed"))),
   /** With `not_sent`: the post may have landed (a timeout, a 5xx, a lost connection), so the comment Jira delivers with the same words in the next minutes is this one. Never set for a refusal or a comment never posted. */
   answer_lost: v.optional(v.boolean()),
   /** Posted from here: a provider that reads it back as restricted (Jira's internal comments) must not take it away again. */

@@ -164,14 +164,14 @@ test("a comment written under a level, or while the task is filed elsewhere, or 
   const person = w.t.withIdentity({ subject: `${a.user}|s` });
   const add = async (text: string) => { await person.mutation(api.tasks.webAddComment, { short_id: (await row()).short_id, text }); await settle(); return (await w.comments()).find((c: any) => c.text === text); };
   await w.patch(task._id, { workspace: `user:${a.user}` });
-  expect((await add("away"))?.external).toEqual({ provider: "jira", ours: true, not_sent: true });
+  expect((await add("away"))?.external).toEqual({ provider: "jira", ours: true, not_sent: true, not_sent_why: "elsewhere" });
   await w.patch(task._id, { workspace: `team:${a.team}` });
   expect((await add("fine"))?.external?.not_sent).toBeUndefined();
   await lvl(w, a, j);
-  expect((await add("under"))?.external).toEqual({ provider: "jira", ours: true, not_sent: true });
+  expect((await add("under"))?.external).toEqual({ provider: "jira", ours: true, not_sent: true, not_sent_why: "restricted" });
   const late = await w.t.run(async (ctx: any) => await ctx.db.insert("task_comments", { task_id: task._id, author: "Ana", text: "late", comment_type: "note", created_at: Date.now() }));
   await w.t.action(internal.issueSync.pushComment, { comment_id: late });
-  expect((await w.comments()).find((c: any) => c.text === "late")?.external).toEqual({ provider: "jira", ours: true, not_sent: true });
+  expect((await w.comments()).find((c: any) => c.text === "late")?.external).toEqual({ provider: "jira", ours: true, not_sent: true, not_sent_why: "restricted" });
   await lift(w, a, j);
   expect((await w.comments()).filter((c: any) => c.external?.not_sent).map((c: any) => c.text).sort()).toEqual(["away", "late", "under"]);
   void mod;
