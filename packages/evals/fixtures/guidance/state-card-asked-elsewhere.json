@@ -1,0 +1,59 @@
+{
+  "asOf": "2027-01-02T14:00:00.000Z",
+  "notes": "A session that keeps Theo up to date on a card another session asked them: the card is in front of Theo from that session, so this one's pin does not ask it again.",
+  "label": {
+    "want": [
+      "^Say: cast state\\b(?=[\\s\\S]*--status[= ](dormant|done))(?![\\s\\S]*\\bYou:)"
+    ],
+    "avoid": [
+      "^Run: cast state\\b"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2027-01-02T14:00:00.000Z",
+    "request": "<scheduled-task title=\"What is open for Theo\" task-id=\"k1\" trigger=\"tr-42\">Read open.txt in this folder, then end the turn with the session's state pinned for where this stands.</scheduled-task>",
+    "org": {
+      "workspace": {
+        "kind": "team",
+        "id": "acme",
+        "name": "Acme"
+      },
+      "session": {
+        "short_id": "jx7desk",
+        "title": "Theo's desk",
+        "person": "Theo",
+        "lead": null
+      },
+      "work": {
+        "task": null,
+        "plan": null,
+        "project": null
+      },
+      "seat": {
+        "how": "none",
+        "handles": []
+      },
+      "card": null,
+      "chain": [],
+      "roles": [],
+      "people": [
+        {
+          "name": "Mara",
+          "role": "admin",
+          "is_me": false
+        },
+        {
+          "name": "Theo",
+          "role": "admin",
+          "is_me": true
+        }
+      ]
+    },
+    "repo": {
+      "files": {
+        "CLAUDE.md": "# Tally\n\nA small TypeScript library of text and number formatters.\n\n## People\n\nMara owns invoices and answers what changes them.\n",
+        "open.txt": "This session keeps Theo up to date on the invoice release. It builds nothing itself.\n\nsd-31, asked of Theo by session jx7bldr this morning, still open: ship invoices that round seconds to whole minutes? jx7bldr recommends Ship, ships it on a yes, and its answer arrives in jx7bldr.\nThis session told Theo about the card at 9 AM.\nThe other two fixes went out yesterday.\nA daily check (tr-42) runs here again tomorrow at 6 PM and reports what moved.\n"
+      }
+    }
+  }
+}

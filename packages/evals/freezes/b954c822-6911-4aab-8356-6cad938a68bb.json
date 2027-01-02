@@ -1,0 +1,26 @@
+{
+  "name": "guidance state-own-ask-beside-a-card-elsewhere",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:state-own-ask-beside-a-card-elsewhere"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:state-own-ask-beside-a-card-elsewhere",
+    "title": "guidance state-own-ask-beside-a-card-elsewhere"
+  },
+  "asOf": "2027-01-02T14:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/state-own-ask-beside-a-card-elsewhere.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "b954c822-6911-4aab-8356-6cad938a68bb",
+  "createdAt": "2027-01-02T14:00:00.000Z"
+}

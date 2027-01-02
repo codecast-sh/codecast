@@ -95,7 +95,7 @@
   "state": {
     "config": {
       "state_enabled": true,
-      "state_version": "12"
+      "state_version": "13"
     },
     "stdout": "* Thread State — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,
