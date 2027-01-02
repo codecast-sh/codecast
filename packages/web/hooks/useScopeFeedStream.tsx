@@ -2,7 +2,7 @@
 // the cursor chain, the kind filter and the mounted page loaders, with no
 // markup, so the web feed and the phone's feed page the same way. Each page is
 // one mounted loader over org.scopeFeed, the way the org page pages
-// sessionsUnder: a loader reports its rows and stays mounted so the rows stay live.
+// sessionsUnder: a loader reports its rows and stays mounted, and reads them again every ORG_FIGURES_EVERY_MS.
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useWatchEffect } from "./useWatchEffect";
 import { useScopeFeedPage, type ScopeRef } from "./useScopeQueries";
@@ -11,7 +11,7 @@ import type { FeedKind, FeedRow } from "../components/org/scope/scopeTypes";
 
 const PAGE = 40;
 
-/** One page of the feed: fires the query for its cursor, reports once, stays mounted so the row stays live. */
+/** One page of the feed: fires the query for its cursor, reports each answer, and stays mounted to read it again. */
 function FeedPageLoader({ scope, cursor, kinds, onPage, onProblem }: { scope: ScopeRef; cursor?: string; kinds: FeedKind[]; onPage: (cursor: string | undefined, rows: FeedRow[], next?: string) => void; onProblem: (message: string) => void }) {
   const { data, error, missing } = useScopeFeedPage({ ...scope, ...(cursor ? { cursor } : {}), limit: PAGE, ...(kinds.length ? { kinds } : {}) });
   useWatchEffect(() => {

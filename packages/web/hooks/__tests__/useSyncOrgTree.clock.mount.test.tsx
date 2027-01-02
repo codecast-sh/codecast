@@ -1,5 +1,5 @@
-// The org's session figures are read on a clock, and the org itself stays live: the full tree, a scope's summary and a
-// role's brief each ask, let the subscription go and ask again, while the roles feed beside the tree is held.
+// The org's session figures are read on a clock, and the org itself stays live: the full tree, a scope's summary and
+// feed, a role's brief and its loaded session pages each ask, let the subscription go and ask again, while the roles feed beside the tree is held.
 import type { Root } from "react-dom/client";
 import { afterAll, afterEach, beforeEach, expect, jest, mock, test } from "bun:test";
 import { act } from "react";
@@ -19,12 +19,12 @@ const convexReact = await import("convex/react");
 mock.module("convex/react", () => ({
   ...convexReact,
   useConvexAuth: () => ({ isAuthenticated: true, isLoading: false }),
-  useQueries: (queries: Record<string, { query: any }>) => {
+  useQueries: (queries: Record<string, { query: any; args: any }>) => {
     const me = React.useRef({}).current;
     const mine = Object.entries(queries).map(([k, q]) => [k, getFunctionName(q.query)] as const).filter(([, name]) => name.startsWith("org:"));
     held.set(me, mine.map(([, name]) => name));
     React.useEffect(() => () => { held.delete(me); }, [me]);
-    return Object.fromEntries(mine.map(([k, name]) => [k, answers[name]]));
+    return Object.fromEntries(mine.map(([k, name]) => { const a = answers[name]; return [k, typeof a === "function" ? a(queries[k]!) : a]; }));
   },
 }));
 
@@ -35,6 +35,8 @@ const restoreGlobals = replaceGlobals({ window: dom.window, document: dom.window
 const { createRoot } = await import("react-dom/client");
 const { ORG_FIGURES_EVERY_MS, useSyncOrgTree } = await import("../useSyncOrgTree");
 const { useRoleBrief, useScopeSummary } = await import("../useScopeQueries");
+const { useScopeFeedStream } = await import("../useScopeFeedStream");
+const { useOrgSessionsUnder } = await import("../useOrgSessionsUnder");
 const { useInboxStore } = await import("../../store/inboxStore");
 const { ORG_INTENT_TTL_MS } = await import("../../store/orgSlice");
 
@@ -94,6 +96,41 @@ test("a change to the org shows at once and keeps the figures in hand", async ()
   answers["org:roles"] = roles("Marketing");
   await draw();
   expect(drawn).toMatchObject({ name: "Marketing", total: 3 });
+});
+
+/** The Overview's feed as ScopeFeed mounts it, and two loaded pages of the Sessions tab. */
+function Lists() {
+  const feed = useScopeFeedStream({ role_id: "r1" });
+  const under = (cursor?: string) => useOrgSessionsUnder({ parent: { kind: "role", role_id: "r1" }, ...(cursor ? { cursor } : {}), limit: 50 }).data?.sessions.map((s) => s.title);
+  drawn = { feed: feed.rows.map((r) => r.title), more: feed.loadMore, first: under(), second: under("50") };
+  return feed.loaders;
+}
+/** Two pages of each list, every row stamped with the read it came from. */
+const sayLists = (n: number) => Object.assign(answers, {
+  "org:scopeFeed": ({ args }: any) => pageOf(`feed ${args.cursor ?? "0"}`, n, args.cursor ? undefined : "40", "rows"),
+  "org:sessionsUnder": ({ args }: any) => pageOf(`under ${args.cursor ?? "0"}`, n, args.cursor ? undefined : "50", "sessions"),
+});
+/** One object per page and read, as the client hands the same answer to every render. */
+const pagesMade = new Map<string, unknown>();
+function pageOf(id: string, n: number, next_cursor: string | undefined, rows: string) {
+  const key = `${id}|${n}`;
+  if (!pagesMade.has(key)) pagesMade.set(key, { [rows]: [{ kind: "session", id, title: `${id} read ${n}`, updated_at: n }], next_cursor });
+  return pagesMade.get(key);
+}
+
+test("the Overview's feed and every loaded page let go between reads, and all read again", async () => {
+  sayLists(1);
+  await act(async () => root.render(<Lists />));
+  await pass(WAKE);
+  await act(async () => drawn.more());
+  await pass(WAKE);
+  expect(drawn).toMatchObject({ feed: ["feed 0 read 1", "feed 40 read 1"], first: ["under 0 read 1"], second: ["under 50 read 1"] });
+  expect(asking()).toEqual([]);
+  sayLists(2);
+  await pass(ORG_FIGURES_EVERY_MS + 2 * WAKE);
+  await pass(WAKE);
+  expect(drawn).toMatchObject({ feed: ["feed 0 read 2", "feed 40 read 2"], first: ["under 0 read 2"], second: ["under 50 read 2"] });
+  expect(asking()).toEqual([]);
 });
 
 test("an edit's echo arrives well before the edit is given up", () => {

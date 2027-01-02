@@ -42,7 +42,7 @@ function useOrgFeed(query: any, canonicalTeamId?: string | null, enabled = true,
   return { ready, error, missing: isMissingFunctionError(error), refused, retry };
 }
 
-/** How far the org's session figures (counts, sessions, a scope's summary, a role's brief) may run behind. Each of
+/** How far the org's session figures (counts, sessions, a scope's summary and feed, a role's brief) may run behind. Each of
  *  those queries reads every recent session of the workspace (5,500 rows, 2.5 s), and any session's write re-runs it,
  *  so held live they never stop. Keep it well under ORG_INTENT_TTL_MS: an edit waits that long for its echo. */
 export const ORG_FIGURES_EVERY_MS = 20_000;

@@ -13,7 +13,7 @@ const api = _api as any;
 export type ScopeRef = { role_id: string } | { scope: { project_ids: string[]; plan_ids: string[]; initiative_ids?: string[] }; team_id?: string };
 
 export function useScopeFeedPage(args: (ScopeRef & { cursor?: string; limit?: number; kinds?: FeedKind[] }) | "skip"): { data: FeedPage | undefined; error?: Error; missing: boolean } {
-  const { data, error } = useStoredQuery(api.org.scopeFeed, args);
+  const { data, error } = useStoredQuery(api.org.scopeFeed, args, { every: ORG_FIGURES_EVERY_MS });
   return { data: data as FeedPage | undefined, error, missing: isMissingFunctionError(error) };
 }
 
