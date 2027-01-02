@@ -2,7 +2,7 @@
 // while its own last send on its machine has not ended, and a deploy closed by hand ends its run so its send ends with
 // it. Kept out of deployTargets.ts and deploys.ts, which read it.
 import type { Doc } from "./_generated/dataModel";
-import { targetDeploys } from "./deployTargetsState";
+import { mainAtOf, targetDeploys } from "./deployTargetsState";
 import { LINE_DEPLOY_STEPS, deployNoteHeadline } from "@codecast/shared/contracts/lineDeploy";
 import { cancelCore } from "./workflow_runs";
 
@@ -12,6 +12,24 @@ import { cancelCore } from "./workflow_runs";
  * the target may send again.
  */
 export const SEND_HOLD_MAX_MS = 3 * 60 * 60_000;
+
+/**
+ * A CLI cut that Linux publishes now (deployTargetRequest.queueFinalize): the signing Mac is done with it, so it no
+ * longer holds the cli target, and the next release builds while this one publishes. The next one's own publishing waits
+ * for this one's to end, and until it has begun that release holds the target, so one publishes and one is cut at a time.
+ */
+export const publishing = (d: Pick<Doc<"deploys">, "finalize_deploy">): boolean => !!d.finalize_deploy;
+
+/**
+ * Which of the `waiting` commits (newest first) an automatic deploy may send while `open` is going out: all of them with
+ * nothing open, those after the release being published (above), none otherwise.
+ */
+export async function sendable<C extends { sha: string; at: number }>(ctx: any, t: Doc<"deploy_targets">, open: { _id: string } | null, waiting: () => Promise<C[]>): Promise<C[]> {
+  if (!open) return await waiting();
+  const ahead: Doc<"deploys"> | null = await ctx.db.get(open._id);
+  const at = ahead?.sha && publishing(ahead) ? await mainAtOf(ctx, t.workspace, t.repository, ahead.sha) : null;
+  return at == null ? [] : (await waiting()).filter((c) => c.sha !== ahead!.sha && c.at > at);
+}
 
 /** A target's deploys read for a send still in progress, newest first. */
 const DEPLOYS_SCAN = 10;
@@ -30,7 +48,7 @@ export async function targetSending(ctx: any, t: Doc<"deploy_targets">, now = Da
   if (!t.device_id) return null;
   for (const d of await targetDeploys(ctx, t.workspace, t.name, DEPLOYS_SCAN)) {
     if (d.created_at < now - SEND_HOLD_MAX_MS) break;
-    if (d.source !== "codecast" || d.dispatch || (d.repository && d.repository !== t.repository)) continue;
+    if (d.source !== "codecast" || d.dispatch || publishing(d) || (d.repository && d.repository !== t.repository)) continue;
     if (await sending(ctx, d, t.device_id, now)) return d;
   }
   return null;

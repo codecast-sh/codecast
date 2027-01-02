@@ -29,7 +29,8 @@
 #             the change touches it) or auto (the server sends it when CI on main is green)
 #   start     merge: an auto target is sent when its commit lands on main, while CI still runs (its send
 #             waits for the verdict before it publishes). Absent (or verdict), it is sent once CI on main
-#             passed. One send at a time either way
+#             passed. One send at a time either way,
+#             except beside a CLI cut that Linux is publishing
 #   after     targets that must be live with the same commit first
 #   ci_workflow  the CI whose pass on main makes a commit green for this target: our own
 #             pool's verdict (runner:codecast-ci, `cast ci show`), not GitHub Actions. While

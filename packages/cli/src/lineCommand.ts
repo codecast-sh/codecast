@@ -195,9 +195,9 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
     .argument("<deploy>")
     .action(async (deploy: string) => {
       const { deviceId } = await import("./remote/device.js");
-      const { awaitFinalize } = await import("./lineDeployLive.js");
+      const { askFinalize, awaitFinalize } = await import("./lineDeployLive.js");
       const inputs = JSON.parse((await import("node:fs")).readFileSync(0, "utf8"));
-      const job = await apiPost(deps, "/cli/deploys/queue-finalize", { deploy, device_id: deviceId(), inputs }, { retries: 2 });
+      const job = await askFinalize(() => apiPost(deps, "/cli/deploys/queue-finalize", { deploy, device_id: deviceId(), inputs, waits: true }, { retries: 2 }), (line) => console.log(line));
       console.log(`Waiting for Linux finalize ${job}`);
       const read = (ref: string) => apiPost(deps, "/cli/deploys/get", { ref }, { read: true });
       process.exit(await awaitFinalize(job, read));

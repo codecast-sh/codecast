@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { CLI_SEND_MS, FINALIZE_PUBLISHING, DEPLOY_CANCELLED, LIVE_NO_RUNNER, SEND_CI_RED } from "@codecast/shared/contracts/lineDeploy";
 import { checkoutTargets, deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, pinnedSha, returnDeploy, runDeployStep as realRunDeployStep, waitForCi, watchDeploy } from "./lineDeploy";
 import { diskProbe } from "./diskFull";
-import { awaitFinalize, LIVE_QUEUE_MAX_MS, LIVE_WAIT_MS } from "./lineDeployLive";
+import { askFinalize, awaitFinalize, LIVE_QUEUE_MAX_MS, LIVE_WAIT_MS } from "./lineDeployLive";
 import { cannotPush, waitForDeployEnd, WAIT_FOR_DEPLOY_POLL_MS } from "./lineDeployWait";
 import { askUntilRead, releaseRequest, requestShaFor } from "./deployCommand";
 import { expandScriptVars } from "./workflow/commandStation";
@@ -386,6 +386,15 @@ describe("watch and return", () => {
     }
     expect(await awaitFinalize("dp-2", async () => ({ status: "live" }))).toBe(0);
     expect(await awaitFinalize("dp-2", async () => ({ status: "failed" }))).toBe(1);
+  });
+
+  test("a cut asks for Linux again while the release before it publishes, and says so once", async () => {
+    const answers: Array<string | { waiting: string }> = [{ waiting: "dp-1" }, { waiting: "dp-1" }, "dp-4"];
+    const said: string[] = [];
+    let slept = 0;
+    expect(await askFinalize(async () => answers.shift()!, (l) => said.push(l), async () => { slept++; })).toBe("dp-4");
+    expect(said).toEqual(["Waiting for dp-1, the release before this one, to publish"]);
+    expect(slept).toBe(2);
   });
 
   test("a timed-out Mac files no failure while Linux owns publication", async () => {
