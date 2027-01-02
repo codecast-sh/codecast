@@ -11,7 +11,10 @@ digraph change {
   // station waits for CI before Land: a change is tested while it waits in line, and one granted at once by the
   // landing's own run (landBatch.ts ownCi), unless CI passed the very tree already. A CI run before Land cost every change 7 minutes more (2026-12-30).
   // A machine with no worktree or an older cast asks nothing, and Land asks for what it lacks.
-  early_ci [label="Ask CI", shape=parallelogram, timeout=300, script="cd \"$(cast ws path $worktree)\" && cast ci early HEAD --into \"$default_branch\" --run \"$run_id\"; exit 0"]
+  // The quick tests run here before CI is asked, and again after each fix, so a limit the change went over is fixed
+  // with the review's findings rather than found by CI at Land, in a fix of its own (ask_ci.sh).
+  early_ci [label="Ask CI", shape=parallelogram, timeout=600, script="@change/ask_ci.sh"]
+  fixed_ci [label="Ask CI", shape=parallelogram, timeout=600, max_visits=12, script="@change/ask_ci.sh"]
   direct_check [removed]
   direct_fix [removed]
   direct_changes [removed]
@@ -28,6 +31,7 @@ digraph change {
   start -> pr
   start -> early_ci [condition="ship_mode = direct", label="straight to main"]
   early_ci -> direct_review
+  direct_review -> direct_ci_red [condition="review_verdict = approve and early_ci.json.quick_red = true", label="a quick test fails"]
   direct_review -> land [condition="review_verdict = approve", label="approved"]
   // The fix goes to the session the change came from; a change from no session is fixed by a hand of the run's own.
   direct_review -> direct_revise [condition="review_verdict = changes", label="changes asked"]
@@ -40,7 +44,10 @@ digraph change {
   land -> direct_ci_red [condition="outcome = failure and land.exit = unshipped and land__ship.exit_code = 7", label="CI red on the landing"]
   // A landing with no verdict stops: nothing leads back to the review.
   land -> direct_unreviewed [condition="outcome = failure and land.exit = unreviewed", label="no verdict"]
-  direct_revise -> land
-  direct_conflict -> land
-  direct_ci_red -> land
+  direct_revise -> fixed_ci
+  direct_conflict -> fixed_ci
+  direct_ci_red -> fixed_ci
+  // Twice at most: a session that says the failure is not its own goes on, and CI at Land has the last word.
+  fixed_ci -> direct_ci_red [condition="fixed_ci.json.quick_red = true and fixed_ci.visits < 3", label="a quick test fails"]
+  fixed_ci -> land
 }

@@ -683,6 +683,15 @@ pool about the change on the default branch as the review starts (`cast ci early
 `earlyCi.ts`) and goes on at once. Land reads the answer: a pass lands the change
 with no other run when the default branch has not moved, and otherwise lets a holder
 stack it at once; a red sends it back before it waits in line.
+Ask CI runs the quick tests (`.codecast/quick-tests.toml`) on the change first
+(`change/ask_ci.sh`). When one fails, CI is not asked, and the failure reaches the
+session with the review's findings. It runs again after each fix (`fixed_ci`), and
+sends the change back twice at most.
+A pass holds only for the exact stack CI ran, so one a fixed change overtakes in
+line is out of date. The first tested landing waiting behind the holder therefore
+asks CI about itself and the tested ones behind it, on the commit the holder is
+landing (`trainCi.ts` `nextBatchCi`, branch `land-next/<run>`). When its turn comes
+it lands them all on that pass, or joins the run if it is still going.
 A change that has come to conflict with the
 default branch, or that CI finds red at its turn or in a batch ahead of it,
 goes back to the session and keeps its place in line for four hours, so the

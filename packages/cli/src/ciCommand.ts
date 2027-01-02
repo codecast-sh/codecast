@@ -267,7 +267,7 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
     });
 
   ci.command("early")
-    .description("Ask the repository's CI pool about a change as it would land now, and do not wait: the change flow asks as the review starts, and Land reads the answer")
+    .description("Run a change's quick tests here as it would land now, then ask the repository's CI pool about it and do not wait: the change flow asks as the review starts and after each fix, and Land reads the answer (exit 7 when a quick test fails, with its brief, and CI is not asked)")
     .argument("<ref>", "The change's last commit, in this checkout")
     .option("--into <branch>", "The default branch", "main")
     .option("--run <id>", "The flow run asking (default: $run_id)")
@@ -279,7 +279,9 @@ export function registerCiCommand(program: Command, deps: PublishDeps): void {
         const { askEarly } = await import("./workflow/earlyCi.js");
         const { defaultExec } = await import("./lineMerge.js");
         const head = execFileSync("git", ["rev-parse", "--verify", `${ref}^{commit}`], { cwd: at, encoding: "utf-8" }).trim();
-        console.log(await askEarly({ repository: repositoryOf(undefined), runId, exec: defaultExec, at, into: opts.into, head, post: (route, body) => apiPost(deps, route, body, { exitOnError: false, retries: 2 }) }));
+        const asked = await askEarly({ repository: repositoryOf(undefined), runId, exec: defaultExec, at, into: opts.into, head, post: (route, body) => apiPost(deps, route, body, { exitOnError: false, retries: 2 }), log: (l) => console.error(l) });
+        console.log(asked.line);
+        if (asked.red) process.exitCode = 7;
       } catch (err) { fail(err); }
     });
 

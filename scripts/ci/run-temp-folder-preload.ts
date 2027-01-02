@@ -10,5 +10,11 @@
 import { afterAll } from "bun:test";
 import { enterRunTempFolder } from "./run-temp-folder";
 
+// Git hands a hook the place of the repository it runs for, and these win over a test's working directory. On
+// 2027-01-02 a push's hook ran a test that makes a scratch repository: its config and commits went into the real one,
+// and its commit landed on main in place of the change. Bun.spawn with no `env` still hands on the environment the
+// process started with, so a test that writes with git that way passes `env: process.env`.
+for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX"]) delete process.env[key];
+
 const folder = enterRunTempFolder();
 afterAll(() => folder.remove(), 60_000);

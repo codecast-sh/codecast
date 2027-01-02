@@ -260,3 +260,25 @@ test("every package's tests start with the run's own temp folder", () => {
     expect(path.resolve(at, config.test.preload[0]!)).toBe(RUN_FOLDER);
   }
 });
+
+// A git hook's GIT_DIR wins over a test's working directory, and a scratch repository's config and commits then go into
+// the repository the hook runs for (2027-01-02: a test's commit landed on main in place of the change).
+test("a run started with a hook's GIT_DIR cannot reach that repository", () => {
+  const cwd = fs.mkdtempSync(path.join(dir, "run-"));
+  const real = path.join(cwd, "real");
+  const own = path.join(cwd, "own");
+  for (const made of [real, own]) fs.mkdirSync(made);
+  spawnSync("git", ["init", "-q"], { cwd: real });
+  fs.writeFileSync(path.join(cwd, "a.test.ts"), `
+import { expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+test("makes a repository", () => {
+  for (const args of [["init", "-q"], ["config", "user.name", "intruder"]]) execFileSync("git", args, { cwd: ${JSON.stringify(own)} });
+  expect(Bun.spawnSync(["git", "config", "user.email", "intruder@example.com"], { cwd: ${JSON.stringify(own)}, env: process.env }).exitCode).toBe(0);
+});
+`);
+  const run = spawnSync(process.execPath, ["test", "--preload", RUN_FOLDER], { cwd, env: { ...process.env, GIT_DIR: path.join(real, ".git") }, encoding: "utf8", timeout: 60_000 });
+  expect([run.status, run.stderr.includes(" 1 pass")]).toEqual([0, true]);
+  expect(fs.readFileSync(path.join(real, ".git", "config"), "utf8")).not.toContain("intruder");
+  expect(fs.readFileSync(path.join(own, ".git", "config"), "utf8")).toContain("intruder@example.com");
+}, 90_000);

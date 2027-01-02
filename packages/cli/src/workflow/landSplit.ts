@@ -127,7 +127,7 @@ const WORTH_A_RUN = 4;
 
 /**
  * The longest stack of the holder and its mates CI has passed already, tested while they waited (trainCi.ts): it lands
- * with no quick test and no CI run. `running`: none is, and CI still runs on the holder's own tip, which its turn waits
+ * with no quick test and no CI run. `running`: none is, and CI still runs on the holder's own tip alone, which its turn waits
  * for rather than asking anew; the landings behind it are tested on top of that commit. `stacked` alone: the turn judges that
  * batch itself, as it does with a line long enough to be worth a run where only the holder's own tip passed.
  */
@@ -137,8 +137,12 @@ async function provenStack(o: Parameters<typeof judgeLanding>[0] & { repository:
   const shows = await Promise.all([o.tip, ...stacked.map((b) => b.commit)].map(show));
   let n = shows.map((r) => passed(r, o.runner)).lastIndexOf(true);
   if (n < 0 && o.unmarked && passed(await show(o.unmarked), o.runner)) n = 0;
-  if (n < 0) { const status = landingRequest(shows[0])?.status; return status && status !== "completed" ? { running: true } : { stacked }; }
-  if (n === 0 && o.mates.length >= WORTH_A_RUN) return { stacked };
+  // The longest stack CI runs on now, asked for while the turn was another's (trainCi.ts nextBatchCi): joined, where one
+  // landing more would be a run from the start.
+  const live = shows.map((r) => { const status = landingRequest(r)?.status; return !!status && status !== "completed"; }).lastIndexOf(true);
+  const judged = live > 0 ? stacked.slice(0, live) : stacked;
+  if (n < 0) return live === 0 ? { running: true } : { stacked: judged };
+  if (n === 0 && o.mates.length >= WORTH_A_RUN) return { stacked: judged };
   const carried = stacked.slice(0, n), top = carried.at(-1)?.commit ?? o.tip;
   const names = n ? batchNames(o.runId, o.task, carried) : "";
   if (n && o.exec("git", ["checkout", "-q", "--detach", top], o.at).status !== 0) return { stacked };

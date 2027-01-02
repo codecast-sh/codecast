@@ -115,6 +115,25 @@ describe("the pre-push hook", () => {
     expect(run(["git", "push", "-q", "--dry-run", "origin", "HEAD:main"], w.work, lease("held by `git push origin HEAD:main` on host")).code).toBe(0);
     expect(git(w.work, "push", "-q", "origin", "HEAD:main").code).toBe(0);
   }, GIT_TEST_MS);
+
+  // A push from a linked worktree hands the hook GIT_DIR. On 2027-01-02 a quick test that makes a scratch repository
+  // wrote its config and commits into the real one that way, and its commit landed on main in place of the change.
+  test("a quick test that makes its own repository leaves the pushing one alone, the worktree's branch included", () => {
+    const w = clone("github.com/codecast-sh/codecast.git");
+    w.install();
+    const scratch = join(w.dir, "scratch");
+    mkdirSync(scratch);
+    mkdirSync(join(w.work, ".codecast"));
+    writeFileSync(join(w.work, ".codecast/quick-tests.toml"), `[[test]]\nname = "t"\nrun = "cd ${scratch} && git init -q && git config user.name intruder && git commit -q --allow-empty -m fixture"\n`);
+    git(w.work, "add", "-A");
+    git(w.work, "commit", "-qm", "quick");
+    const tree = join(w.dir, "tree");
+    expect(git(w.work, "worktree", "add", "-q", "-b", "change", tree).code).toBe(0);
+    const before = git(tree, "rev-parse", "HEAD").stdout;
+    expect(git(tree, "push", "-q", "origin", "change").code).toBe(0);
+    expect(git(scratch, "log", "--format=%s").stdout).toBe("fixture\n");
+    expect([git(tree, "rev-parse", "HEAD").stdout, git(w.work, "config", "user.name").stdout, git(w.work, "config", "core.bare").stdout]).toEqual([before, "", "false\n"]);
+  }, GIT_TEST_MS);
 });
 
 describe("install-githooks.sh", () => {

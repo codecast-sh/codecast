@@ -12,9 +12,9 @@
 //
 // With the landing gate on, landBatch.ts stackMates runs them on the whole stack before CI, since two changes can each
 // pass alone and fail together, and on the holder's own tip when the stack fails one or nothing is stacked (landSplit.ts;
-// red there is exit 7, the route of a red CI verdict). `cast ci judge` runs them on a change before it asks for a CI machine (quickCheck):
-// over half the changes that went red by their own fault on 2026-12-29 failed a test of this kind, and heard so only
-// after the pool's line. CI still judges whatever lands, so a test blames only when it is sure:
+// red there is exit 7, the route of a red CI verdict). `cast ci early` and `cast ci judge` run them on a change before
+// they ask for a CI machine (quickCheck): over half the changes that went red by their own fault on 2026-12-29 failed a
+// test of this kind, and heard so only after the pool's line. CI still judges whatever lands, so a test blames only when it is sure:
 //   - only a failed `expect` is a failure, read from the output by the reader CI's logs go through (ciFailures.ts). A
 //     timeout, a missing install, a file that does not load or a test that throws means the test could not run.
 //   - what fails on the default branch too is nobody's.
@@ -23,6 +23,7 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runShell } from "../land/stepGroups.js";
 import { hooklessAdd } from "../workspace/starter.js";
 import type { ChildProcess } from "../proc.js";
 import { parseFailures, type CiFailure } from "@codecast/shared/contracts/ciFailures";
@@ -166,10 +167,7 @@ export async function quickCheck(o: { exec: Exec; at: string; onto: string; sha:
   try {
     const made = o.exec("git", [...hooklessAdd(o.at, o.sha), "worktree", "add", "--quiet", "--detach", tree, o.sha], o.at);
     if (made.status !== 0) { o.log(`no quick test ran: ${lastLine(made.stderr)}`); return null; }
-    const step: QuickStep = async (_name, run) => {
-      const r = o.exec("bash", ["-c", run], tree);
-      return { code: r.status, output: `${r.stdout}\n${r.stderr}` };
-    };
+    const step: QuickStep = (_name, run, onChild) => runShell(run, tree, () => {}, {}, onChild);
     return (await quickJudge({ exec: o.exec, at: tree, onto: o.onto, tip: o.sha, step, log: o.log })?.(o.sha)) ?? null;
   } finally {
     o.exec("git", ["worktree", "remove", "--force", tree], o.at);

@@ -33,7 +33,8 @@ esac
 red=""
 if [ -n "$pushes_head" ] && [ -f .codecast/quick-tests.toml ] && command -v bun >/dev/null && git diff --quiet HEAD 2>/dev/null; then
   while IFS= read -r run; do
-    out=$(bash -c "$run" 2>&1 </dev/null) && continue
+    # Without the GIT_DIR git hands a hook: a test that makes a repository of its own would write into this one.
+    out=$(unset $(git rev-parse --local-env-vars); bash -c "$run" 2>&1 </dev/null) && continue
     # No failed test named: it could not run here, which says nothing about the push.
     failed=$(printf '%s\n' "$out" | grep '^(fail)') || continue
     red="$red
