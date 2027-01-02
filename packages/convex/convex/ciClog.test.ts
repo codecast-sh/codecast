@@ -5,7 +5,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
-import { CLEAR_MS, MACHINE_LATE_MS, QUEUE_LATE_MS, QUIET_MS, REPORT_STALE_MS } from "./ciClog";
+import { CLEAR_MS, MACHINE_LATE_MS, QUEUE_LATE_MS, QUIET_MS, REPORT_STALE_MS, RETURN_MS } from "./ciClog";
 
 setDefaultTimeout(120_000);
 const REPO = "acme/shop";
@@ -38,7 +38,7 @@ async function world(o: { infra?: boolean } = {}) {
   const busy = () => lease({ status: "running", host: "line-1", run_id: "r1", attempts: 1, claimed_at: T0, heartbeat_at: T0 + 30 * 24 * 60 * MIN });
   const check = async (ms: number) => { setSystemTime(new Date(T0 + ms)); return (await t.mutation(internal.ciClog.check, {}))[0]; };
   const cards = (): Promise<any[]> => t.run(async (ctx: any) => ctx.db.query("session_decisions").collect());
-  const report = (ms: number, body: { waiting: number; oldest_at?: number; machines?: number }) => { setSystemTime(new Date(T0 + ms)); return t.withIdentity({ subject: `${user}|s` }).mutation(api.ciClog.reportQueue, { repository: REPO, ...body }); };
+  const report = (ms: number, body: { waiting: number; oldest_at?: number; machines?: number; busy?: number }) => { setSystemTime(new Date(T0 + ms)); return t.withIdentity({ subject: `${user}|s` }).mutation(api.ciClog.reportQueue, { repository: REPO, machines: 4, busy: 4, ...body }); };
   const clearQueue = () => t.run(async (ctx: any) => { for (const l of await ctx.db.query("ci_leases").collect()) if (l.status === "queued") await ctx.db.patch(l._id, { status: "done" }); });
   return { t, user, lease, busy, check, cards, report, clearQueue };
 }
@@ -61,17 +61,59 @@ describe("changes late for want of test machines", () => {
   test("count an approved change the runner reports, whatever its batch waits, and name the machines", async () => {
     const w = await world();
     await w.busy();
-    await w.report(QUEUE_LATE_MS - MIN, { waiting: 12, oldest_at: T0, machines: 4 });
+    await w.lease({ queued_at: T0 + QUEUE_LATE_MS - 2 * MIN, updated_at: T0 + QUEUE_LATE_MS - 2 * MIN });
+    await w.report(QUEUE_LATE_MS - MIN, { waiting: 12, oldest_at: T0 });
     expect(await w.check(QUEUE_LATE_MS - MIN)).toBeNull();
     expect(await w.check(QUEUE_LATE_MS)).toBe("asked");
     const [card] = await w.cards();
     expect(card.context_md).toContain("12 approved changes not live yet, the oldest approved 25 minutes ago");
     expect(card.context_md).toContain("all 4 test machines are busy");
-    // A runner that stopped reporting leaves no standing claim behind.
-    const old = await world();
-    await old.busy();
-    await old.report(0, { waiting: 12, oldest_at: T0 - QUEUE_LATE_MS });
-    expect(await old.check(REPORT_STALE_MS)).toBeNull();
+  });
+
+  test("with a machine to spare, or nothing waiting for one, ask nobody", async () => {
+    const spare = await world();
+    await spare.busy();
+    await spare.lease({});
+    await spare.report(QUEUE_LATE_MS, { waiting: 12, oldest_at: T0, busy: 1 });
+    expect(await spare.check(QUEUE_LATE_MS)).toBeNull();
+    const none = await world();
+    await none.busy();
+    await none.report(QUEUE_LATE_MS, { waiting: 12, oldest_at: T0 });
+    expect(await none.check(QUEUE_LATE_MS)).toBeNull();
+    for (const w of [spare, none]) expect(await w.cards()).toHaveLength(0);
+  });
+
+  test("a runner that stops reporting neither asks nor clears: the card stands through the gap", async () => {
+    const w = await world();
+    await w.busy();
+    await w.lease({});
+    await w.report(QUEUE_LATE_MS, { waiting: 12, oldest_at: T0 });
+    expect(await w.check(QUEUE_LATE_MS)).toBe("asked");
+    await w.clearQueue();
+    for (let m = REPORT_STALE_MS; m <= REPORT_STALE_MS + 2 * CLEAR_MS; m += MIN) expect(await w.check(QUEUE_LATE_MS + m)).toBeNull();
+    const back = QUEUE_LATE_MS + REPORT_STALE_MS + 2 * CLEAR_MS + MIN;
+    await w.report(back, { waiting: 12, oldest_at: T0 });
+    expect(await w.check(back)).toBeNull();
+    expect((await w.cards()).map((c) => c.status)).toEqual(["pending"]);
+    const silent = await world();
+    await silent.busy();
+    await silent.lease({});
+    await silent.report(0, { waiting: 12, oldest_at: T0 - QUEUE_LATE_MS });
+    expect(await silent.check(MACHINE_LATE_MS)).toBeNull();
+  });
+
+  test("the report goes to the pool of the team's own workspace, not one merely routed to the team", async () => {
+    const w = await world();
+    await w.t.run(async (ctx: any) => {
+      const mine = await ctx.db.query("ci_pools").first();
+      const { _id, _creationTime, ...row } = mine;
+      await ctx.db.delete(_id);
+      await ctx.db.insert("ci_pools", { ...row, workspace: "team:another" });
+      await ctx.db.insert("ci_pools", row);
+    });
+    await w.report(0, { waiting: 1, oldest_at: T0 });
+    const pools: any[] = await w.t.run(async (ctx: any) => ctx.db.query("ci_pools").collect());
+    expect(pools.map((p) => !!p.queue)).toEqual([false, true]);
   });
 
   test("with no run in progress ask nobody: more machines would not help", async () => {
@@ -81,20 +123,31 @@ describe("changes late for want of test machines", () => {
     expect(await w.cards()).toHaveLength(0);
   });
 
-  test("withdraw the card once the queue stayed clear, and ask again only after the quiet time", async () => {
+  test("withdraw the card once the queue was seen clear on end, and ask again an hour later if it is late again", async () => {
     const w = await world();
     await w.busy();
     await w.lease({});
     await w.check(MACHINE_LATE_MS);
     await w.clearQueue();
-    expect(await w.check(MACHINE_LATE_MS + CLEAR_MS - 1)).toBeNull();
-    const cleared = MACHINE_LATE_MS + CLEAR_MS;
-    expect(await w.check(cleared)).toBe("cleared");
+    const clear = MACHINE_LATE_MS + MIN;
+    expect(await w.check(clear)).toBeNull();
+    expect(await w.check(clear + CLEAR_MS - 1)).toBeNull();
+    expect(await w.check(clear + CLEAR_MS)).toBe("cleared");
     expect((await w.cards())[0].status).toBe("withdrawn");
     await w.lease({});
-    expect(await w.check(cleared + QUIET_MS - 1)).toBeNull();
-    expect(await w.check(cleared + QUIET_MS)).toBe("asked");
+    expect(await w.check(clear + CLEAR_MS + RETURN_MS - 1)).toBeNull();
+    expect(await w.check(clear + CLEAR_MS + RETURN_MS)).toBe("asked");
     expect(await w.cards()).toHaveLength(2);
+  });
+
+  test("after a person's answer, wait the quiet time", async () => {
+    const w = await world();
+    await w.busy();
+    await w.lease({});
+    await w.check(MACHINE_LATE_MS);
+    await w.t.run(async (ctx: any) => { const c = await ctx.db.query("session_decisions").first(); await ctx.db.patch(c._id, { status: "answered", resolved_at: T0 + MACHINE_LATE_MS }); });
+    expect(await w.check(MACHINE_LATE_MS + QUIET_MS - 1)).toBeNull();
+    expect(await w.check(MACHINE_LATE_MS + QUIET_MS)).toBe("asked");
   });
 
   test("a team with no infrastructure session gets no card and no failure", async () => {
