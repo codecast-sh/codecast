@@ -98,6 +98,14 @@ export interface SnippetDescriptor {
    */
   wireSlug?: string;
   /**
+   * What the person sets up once, for every machine, before the feature can do
+   * anything. Such a feature turns on by itself on each machine once it is set
+   * up, unless the person switched it off there, and off when that ends
+   * (planGatedSnippets), so nothing offers it beside the features a press
+   * turns on. "phone": a paired phone that takes texts.
+   */
+  needs?: "phone";
+  /**
    * The markdown this snippet installs, and how an installed copy is
    * recognized. Absent only for a snippet that is not markdown at all
    * (orchestration installs skills, agents and hooks instead).
@@ -983,6 +991,32 @@ export const CHAT_SECTION: SectionSpec = {
   endMarker: CHAT_SNIPPET_END,
 };
 
+export const TEXTING_SNIPPET_END = "<!-- /codecast-texting -->";
+export const TEXTING_SNIPPET = `
+## Texting
+
+\`cast text me "<text>"\` texts your person's phone, and their reply comes back into this session. A text interrupts someone who is away from codecast, so send one when they asked to be texted, or when something needs them sooner than they would next look here. Decision cards and blocked sessions already text them, so never repeat one. \`cast guide texting\` covers teammates and limits.
+${TEXTING_SNIPPET_END}
+`;
+
+/** What \`cast guide texting\` prints after the body: the detail an install leaves out of CLAUDE.md. */
+export const TEXTING_REFERENCE = `
+\`\`\`bash
+cast text me "<text>"          # your own person
+cast text @handle "<text>"     # a teammate who paired a phone; cast teams members lists handles
+cast text me - <<'EOF'         # a longer text from stdin
+\`\`\`
+
+Write it to be understood on a lock screen by someone who has not seen this session: what happened, and what you need from them if anything. At most 1,200 characters; put detail in the session. Never text a credential.
+
+One person gets at most 20 agent texts an hour, 6 of them from one teammate's agents. A text is refused, with the reason, when the person has not paired a phone, texted STOP, or (a teammate) turned off texts from teammates' agents; use \`cast chat dm @handle\` then. Your person chooses which alerts codecast texts them by itself in Settings > Text messages.
+`;
+
+export const TEXTING_SECTION: SectionSpec = {
+  headings: ["## Texting"],
+  endMarker: TEXTING_SNIPPET_END,
+};
+
 export const CALLS_SNIPPET_END = "<!-- /codecast-calls -->";
 export const CALLS_SNIPPET = `
 ## Calls
@@ -1315,6 +1349,24 @@ export const SNIPPET_CATALOG: SnippetDescriptor[] = [
     enabledKey: "chat_enabled",
     versionKey: "chat_version",
     section: { spec: CHAT_SECTION, body: CHAT_SNIPPET, reference: CHAT_REFERENCE },
+  },
+  {
+    slug: "texting",
+    aliases: ["text", "texts", "sms"],
+    name: "Texting",
+    category: "together",
+    desc: "Text your phone, and hear back in the same session (cast text)",
+    detail:
+      "Adds `cast text` so an agent can text you when you asked it to, or when something can't wait " +
+      "until you are back. Your reply goes to the session that texted. It needs a paired phone: each machine " +
+      "turns it on once you pair one in Settings > Text messages, and off when you unpair or text STOP. " +
+      "Switch it off on a machine and it stays off there. The alerts codecast texts by itself keep their own switches.",
+    writesTo: "CLAUDE.md — a ## Texting section with the command",
+    shipped: "2027-01-01",
+    enabledKey: "texting_enabled",
+    versionKey: "texting_version",
+    needs: "phone",
+    section: { spec: TEXTING_SECTION, body: TEXTING_SNIPPET, reference: TEXTING_REFERENCE },
   },
   {
     slug: "calls",

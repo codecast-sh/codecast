@@ -6,9 +6,11 @@ const DAY = 24 * 60 * 60 * 1000;
 
 // Pin the clock relative to a real catalog entry so the tests keep passing as
 // the catalog ages: "now" is 10 days after the newest ship date.
-const newest = SNIPPET_CATALOG.reduce((m, s) => Math.max(m, Date.parse(s.shipped)), 0);
+// Features that turn on by themselves (`needs`) are never offered.
+const offerable = SNIPPET_CATALOG.filter((s) => !s.needs);
+const newest = offerable.reduce((m, s) => Math.max(m, Date.parse(s.shipped)), 0);
 const NOW = newest + 10 * DAY;
-const newestSlugs = SNIPPET_CATALOG.filter(
+const newestSlugs = offerable.filter(
   (s) => NOW - Date.parse(s.shipped) < 45 * DAY,
 ).map((s) => s.slug);
 const aSlug = newestSlugs[0];
@@ -42,6 +44,12 @@ describe("newSnippetsFor", () => {
     });
     for (const slug of gated) expect(got.map((s) => s.slug)).not.toContain(slug);
     expect(got.map((s) => s.slug).sort()).toEqual(newestSlugs.filter((s) => !gated.includes(s)).sort());
+  });
+
+  test("never offers texting, which a paired phone turns on by itself", () => {
+    const texting = SNIPPET_CATALOG.find((s) => s.slug === "texting")!;
+    const got = newSnippetsFor({ userCreatedAt: 0, devices: [device()], dismissed: undefined, teams: allOn, now: Date.parse(texting.shipped) + DAY });
+    expect(got.map((s) => s.slug)).not.toContain("texting");
   });
 
   test("offers nothing to a brand-new account", () => {

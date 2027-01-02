@@ -208,6 +208,10 @@ export interface Config extends CloudSessionSyncSettings {
   vault_sites?: string;
   chat_enabled?: boolean;
   chat_version?: string;
+  // false is the person's own no; the daemon clears it when it turns texting
+  // off itself because no phone is paired (gatedSnippets.ts).
+  texting_enabled?: boolean;
+  texting_version?: string;
   calls_enabled?: boolean;
   calls_version?: string;
   limits_enabled?: boolean;
@@ -223,8 +227,9 @@ export interface Config extends CloudSessionSyncSettings {
   sim_version?: string;
   vault_enabled?: boolean;
   vault_version?: string;
-  // Last heartbeat-reported availability of team-gated snippets (chat, calls),
-  // keyed by slug: whether any of this user's teams has the feature on. The
+  // Last heartbeat-reported availability of gated snippets, keyed by slug:
+  // whether any of this user's teams has the feature on (chat, calls), or
+  // whether their phone is paired (texting, which has its own rule). The
   // daemon installs/disables the snippet when this CHANGES (never on every
   // beat, so a hand `--disable` sticks until the team flips again); the
   // install wizard skips a snippet known to be off for every team.
