@@ -10,7 +10,7 @@ import { projectRepoLinkTables } from "./projectRepoLinksSchema";
 import { conversationPageTables } from "./conversationPagesSchema";
 import { temporarySessionTables } from "./temporarySessionsSchema";
 import { pullRequestAuthorFields } from "./lib/pullRequestAuthorFields";
-import { prStatusReadFields, pullRequestShepherdWakeFields } from "./lib/pullRequestShepherdWakeFields";
+import { prStatusValidator, pullRequestShepherdWakeFields } from "./lib/pullRequestShepherdWakeFields";
 import { defineSchema, defineTable } from "convex/server";
 import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
@@ -1733,15 +1733,7 @@ export default defineSchema({
     // state mirrors pull_requests.shepherd_state.
     // A ship session (ship.ts): the target it lands, as ship_runs.target_key.
     ship_target_key: v.optional(v.string()),
-    pr_status: v.optional(v.object({
-      pr_id: v.id("pull_requests"),
-      repository: v.string(),
-      number: v.number(),
-      title: v.optional(v.string()),
-      state: v.string(),
-      at: v.number(),
-      ...prStatusReadFields,
-    })),
+    pr_status: v.optional(prStatusValidator),
     // Harness /loop state, folded from the message stream at ingest (see
     // loopState.ts): the agent scheduled its own wakeup (ScheduleWakeup) or is
     // mid-wakeup-turn. Lets the inbox trigger set treat a self-pacing loop

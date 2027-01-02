@@ -15,11 +15,17 @@ export const pullRequestShepherdWakeFields = {
 };
 
 /**
- * What decides who reads a pull request's line on the session's card (lib/access prStatusFor): the line's own team,
- * and the other open pull requests the session shepherds, newest first, at most 20 (lib/prCardStatus), each with its
- * own team.
+ * The card's pull request line (conversations.pr_status): the primary (lib/prCardStatus), the line's own team, which
+ * decides who reads it (lib/access prStatusFor), and the other open pull requests the session shepherds, newest first,
+ * at most 20, each with its own team.
  */
-export const prStatusReadFields = {
+export const prStatusValidator = v.object({
+  pr_id: v.id("pull_requests"),
+  repository: v.string(),
+  number: v.number(),
+  title: v.optional(v.string()),
+  state: v.string(),
+  at: v.number(),
   team_id: v.optional(v.id("teams")),
   others: v.optional(v.array(v.object({
     pr_id: v.id("pull_requests"),
@@ -29,4 +35,4 @@ export const prStatusReadFields = {
     state: v.string(),
     team_id: v.optional(v.id("teams")),
   }))),
-};
+});
