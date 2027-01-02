@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { poolFields } from "../browser/poolHost.js";
 import { CLOUD_HOST_OFFERED_SIZES, cloudHostTooSmall } from "@codecast/shared/contracts";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -17,6 +18,8 @@ export interface CreateHostOptions {
   /** A registered host whose region, network, key and profile the new one copies. */
   like?: string;
   clean?: boolean;
+  poolTeam?: string;
+  poolName?: string;
   name: string;
   key: string;
   keyName: string;
@@ -174,6 +177,8 @@ export function registerHostCreateCommand(hosts: Command): void {
     .option("--no-provision", "Register the instance without installing Codecast")
     .addOption(new Option("--autoscaled", "Mark the host as added by autoscale").hideHelp())
     .addOption(new Option("--clean", "Start from a base image, never from an image captured off another host").hideHelp())
+    .addOption(new Option("--pool-team <id>", "The team of the pool it is being added to").hideHelp())
+    .addOption(new Option("--pool-name <name>", "The pool it is being added to").hideHelp())
     .option("--idle <minutes>", "Provision with this idle auto-stop, in minutes (0 disables; default 20)")
     .addOption(new Option("--provider <name>", "Where the host runs").choices(["aws", "namespace"]).default("aws"))
     .option("--max-run <duration>", "With --provider namespace, the hard run limit of the account's Devbox, e.g. 4h, 90m, 1h30m")
@@ -258,7 +263,7 @@ export function registerHostCreateCommand(hosts: Command): void {
       const previous = readHosts().find((entry) => entry.id === instance.InstanceId);
       const host: CloudHost = { ...previous, id: instance.InstanceId, provider: "aws", region: options.region,
         profile: options.profile, platform: plan.platform, keyPath, user: options.user ?? (platform === "mac" ? "ec2-user" : "ubuntu"), address: instance.PublicIpAddress,
-        setupUnfinished: true, firstSetup: launched || (previous?.setupUnfinished && previous.firstSetup) || undefined, ...(options.autoscaled ? { autoscaled: true } : {}) };
+        setupUnfinished: true, firstSetup: launched || (previous?.setupUnfinished && previous.firstSetup) || undefined, ...poolFields(options) };
       upsertHost(host);
       console.log(`Registered ${host.id}. Resume setup with: cast hosts provision ${host.id}`);
       // The base image's desktop, grants and autologin belong to its managed login.

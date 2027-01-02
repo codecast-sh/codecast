@@ -7,7 +7,7 @@
 
 import * as path from "node:path";
 import { spawn } from "../proc.js";
-import { CLOUD_START_RUN_MS } from "@codecast/shared/contracts";
+import { CLOUD_START_RUN_MS, type RoutingPool } from "@codecast/shared/contracts";
 import { readHosts, toRemoteHost, type CloudHost } from "../browser/cloudHost.js";
 import { learnHostDeviceId } from "./prepare.js";
 import { resolveCastInvocation } from "../castInvocation.js";
@@ -46,10 +46,13 @@ export async function castChild(args: string[], log: (m: string) => void): Promi
   return { code, last, registered };
 }
 
-/** Launch and provision a host like `like`; resolves to its registry entry. `clean` starts it from a base image, never from a copy of another machine's disk. */
-export async function launchAutoscaledHost(like: CloudHost, size: string, log: (m: string) => void, opts: { clean?: boolean; onRegistered?: (id: string) => void } = {}): Promise<CloudHost> {
-  const { code, last, registered } = await castChild(["hosts", "create", "linux", "--like", like.id, "--type", size, "--autoscaled", ...(opts.clean ? ["--clean"] : [])], log);
-  if (registered) opts.onRegistered?.(registered);
+/** The `cast` arguments of a launch. `pool` is a pool that grows (cloud/grow.ts): the machine starts from a base image, never from a copy of another's disk, and is registered as that pool's from the moment it is paid for. */
+export const launchArgs = (like: CloudHost, size: string, pool?: RoutingPool): string[] =>
+  ["hosts", "create", "linux", "--like", like.id, "--type", size, "--autoscaled", ...(pool ? ["--clean", "--pool-team", pool.team, "--pool-name", pool.name] : [])];
+
+/** Launch and provision a host like `like`; resolves to its registry entry. */
+export async function launchAutoscaledHost(like: CloudHost, size: string, log: (m: string) => void, pool?: RoutingPool): Promise<CloudHost> {
+  const { code, last, registered } = await castChild(launchArgs(like, size, pool), log);
   const host = registered ? readHosts().find((h) => h.id === registered) : undefined;
   if (code !== 0 || !host) throw new Error(`autoscale could not ready a new host${registered ? ` (${registered})` : ""}: ${last ?? `exit ${code}`}`);
   // Provisioning leaves the daemon's device id unlearned; the next choice

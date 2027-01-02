@@ -32,8 +32,8 @@ const READING_MS = 10 * 60_000;
 type Ctx = { db: any };
 /** `change`: the run has a change, which only a machine whose cast knows changes may be handed (changes.md CH7). */
 type Ask = { origin?: string | null; needs: readonly string[]; tried?: readonly string[]; change?: boolean; now: number };
-/** `waits`: machines could carry it, and each is full or asleep, so the run may wait for one. `crowded`: it has a place, and the pool should grow. */
-export type AnyPlace = (Extract<DevicePlace, { device: string }> & { crowded?: true }) | { refusal: string; waits?: { project_path: string } };
+/** `waits`: machines could carry it, and each is full or asleep, so the run may wait for one. `crowded`: it has a place, and the next may not. `asleep`: the machines that could carry it once woken. */
+export type AnyPlace = (Extract<DevicePlace, { device: string }> & { crowded?: true; asleep?: string[] }) | { refusal: string; waits?: { project_path: string }; asleep?: string[] };
 type Station = { node_id: string; status: string };
 
 /** What a machine hears that still reports on a run which moved off it, so its runner stops: one drives the run. */
@@ -89,6 +89,7 @@ export async function placeAnywhere(ctx: Ctx, userId: unknown, o: Ask): Promise<
   const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   const fit: Array<{ place: Extract<DevicePlace, { device: string }>; rank: number[] }> = [];
   const full: Array<Extract<DevicePlace, { device: string }>> = [];
+  const asleepToo: string[] = [];
   for (const d of devices) {
     if (!d.is_remote || (isReservedMachine(d, devices) && !isConditionReservation(machineHoldRow(d, devices))) || d.line_hold || o.tried?.includes(d.device_id) || missingAgentOn(d, o.needs, o.now) || takesNoRounds(d, o.needs) || cannotPush(d, o.needs, o.origin)) continue;
     const asleep = !isDeviceOnline(d, o.now);
@@ -98,14 +99,15 @@ export async function placeAnywhere(ctx: Ctx, userId: unknown, o: Ask): Promise<
     const place = placeRunOnDevice({ devices: awake, target: d.device_id, origin: o.origin, now: o.now });
     if ("refusal" in place || compareVersions(d.cli_version || d.version, ANY_MACHINE_MIN_CLI) < 0 || (o.change && compareVersions(d.cli_version || "0.0.0", CHANGE_MIN_CLI) < 0)) continue;
     const reading = asleep ? null : await readingOf(ctx, d, o.now);
+    if (asleep) asleepToo.push(d.device_id);
     if (asleep || shortOfRoom(machineHoldRow(d, devices), reading, o.now)) { full.push(place); continue; }
     fit.push({ place, rank: await reluctance(ctx, d, reading, o.now) });
   }
   fit.sort((a, b) => a.rank.map((r, i) => r - b.rank[i]).find((d) => d !== 0) ?? 0);
   const best = fit[0];
   // The best left is out of usage, overloaded or carries a full load: it takes this one, and the next should find more room.
-  if (best) return { ...best.place, ...(best.rank.slice(0, 4).some(Boolean) || best.rank[4] >= FULL_RUNS ? { crowded: true as const } : {}) };
-  return full[0] ? { refusal: "no machine has room for the change right now", waits: { project_path: full[0].project_path } } : none;
+  if (best) return { ...best.place, ...(best.rank.slice(0, 4).some(Boolean) || best.rank[4] >= FULL_RUNS ? { crowded: true as const, asleep: asleepToo } : {}) };
+  return full[0] ? { refusal: "no machine has room for the change right now", waits: { project_path: full[0].project_path }, asleep: asleepToo } : none;
 }
 
 /** The order that starts a run on a machine (runMachine.queueRunOnDaemon), handed in so this stays a leaf. */
@@ -127,7 +129,7 @@ const askOf = (run: any, tried: string[], now: number): Ask => ({ origin: run.an
 export async function placeWaiting(ctx: Ctx, run: any, now: number, queue: Queue): Promise<boolean> {
   if (run.status !== "pending" || !run.anywhere?.waiting) return false;
   const place = await placeAnywhere(ctx, run.user_id, askOf(run, run.anywhere.tried, now));
-  if ("refusal" in place || place.crowded) await growPool(ctx, run.user_id, run.team_id, run.anywhere.origin, now);
+  if ("refusal" in place || place.crowded) await growPool(ctx, run.user_id, { team: run.team_id, origin: run.anywhere.origin, asleep: place.asleep }, now);
   if ("refusal" in place) return false;
   await putOn(ctx, run, place, run.anywhere.tried, now, queue);
   return true;
