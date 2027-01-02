@@ -182,3 +182,12 @@ test("a rehearsal rides on its destination: the newest wins, what would fail the
   expect(applyRehearsals(plan, [row("done", 2, ["x"]), row("failed", 3)]).candidates[0].perDestination.linux.rehearsal).toEqual({ status: "failed", error: "no answer" });
   expect(applyRehearsals(plan, [])).toBe(plan);
 });
+
+test("a Linux source says background priority needs a Mac; a Mac source does not", () => {
+  const args = input();
+  args.source.backgroundSessions = ["s"];
+  args.candidates[0].held_reason = "a workflow step stays with its run";
+  expect(buildOffloadPlan(args)!.staying[0].backgroundBlocked).toBeUndefined();
+  args.source.platform = args.source.snapshot!.platform = "linux";
+  expect(buildOffloadPlan(args)!.staying[0]).toMatchObject({ background: true, backgroundBlocked: "Background priority needs a Mac" });
+});

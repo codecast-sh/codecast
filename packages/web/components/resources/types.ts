@@ -123,6 +123,8 @@ export type StayingSession = {
   rss: number;
   /** A person asked for background priority. */
   background: boolean;
+  /** Why this machine cannot run it at background priority; an older request can still be cleared. */
+  backgroundBlocked?: string;
   /** How many of its processes the daemon reports lowered. */
   lowered: number;
   processCount: number;

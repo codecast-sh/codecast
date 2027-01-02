@@ -9,7 +9,8 @@
 //     resume, the warm pool, a trigger run) is held until the level drops;
 //   - sessions nobody is watching (unattended) are confined to macOS background
 //     priority (backgroundPriority.ts), heaviest first, as many as it takes to
-//     bring the CPUs back under the bar.
+//     bring the CPUs back under the bar. macOS only: on Linux a lowered
+//     session could not be raised again, so the daemon names none to confine.
 //
 // Confinement is graduated because background priority is a cage, not a lower
 // priority: a confined process runs only on the efficiency cores and gives way

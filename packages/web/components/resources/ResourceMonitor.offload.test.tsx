@@ -27,21 +27,35 @@ test("an online Mac with a twelve-minute-old empty process list still offers clo
   }
 });
 
-test("the pressure link waits for a plan and retains its review when samples lapse", async () => {
-  const now = 1_800_000_000_000;
-  const data = buildScenario("pressure", now);
-  const source = data.plans.find(p => p.incident)!;
+/** Runs `body` with a jsdom window installed and a root to draw into. */
+async function inDom(body: (root: ReturnType<typeof createRoot>, container: HTMLElement) => Promise<void>) {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://codecast.test/resources", pretendToBeVisual: true });
   const globals = { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true };
   const previous: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(globalThis);
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value });
   const container = dom.window.document.getElementById("root")!;
   const root = createRoot(container);
+  try {
+    await body(root, container);
+  } finally {
+    act(() => root.unmount());
+    dom.window.close();
+    for (const key of Object.keys(globals)) {
+      if (previous[key]) Object.defineProperty(globalThis, key, previous[key]);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+}
+
+test("the pressure link waits for a plan and retains its review when samples lapse", async () => {
+  const now = 1_800_000_000_000;
+  const data = buildScenario("pressure", now);
+  const source = data.plans.find(p => p.incident)!;
+  await inDom(async (root, container) => {
   const draw = (plans: typeof data.plans, plansPending = false, machines = data.machines) => act(() => {
     root.render(<MemoryRouter><ResourceMonitor {...data} now={now} machines={machines} actions={{ onStartOffload: () => "test" }} plans={plans} plansPending={plansPending}
       openOffload={source.deviceId} renderMigration={() => <div>Manual picker</div>} /></MemoryRouter>);
   });
-  try {
     await draw([], true, data.machines.map(m => ({ ...m, snapshot: undefined })));
     expect(container.querySelector(".res-review")).toBeNull();
     await draw([], true, data.machines.map(m => ({ ...m, receivedAt: now - 720000 })));
@@ -61,12 +75,25 @@ test("the pressure link waits for a plan and retains its review when samples lap
     expect(container.querySelector(".res-review")).toBe(panel);
     expect(panel?.textContent).not.toContain("Manual picker");
     expect(panel?.querySelector('button[title="Waiting for a fresh machine sample"]:disabled')).toBeTruthy();
-  } finally {
-    act(() => root.unmount());
-    dom.window.close();
-    for (const key of Object.keys(globals)) {
-      if (previous[key]) Object.defineProperty(globalThis, key, previous[key]);
-      else Reflect.deleteProperty(globalThis, key);
-    }
-  }
+  });
+}, 30_000);
+
+test("where background priority is refused, a new request cannot be pressed and an old one can be cleared", async () => {
+  const now = 1_800_000_000_000;
+  const data = buildScenario("pressure", now);
+  const source = data.plans.find(p => p.incident)!;
+  const row = { reason: "Works on local files", cpu: 300, rss: 100, lowered: 0, processCount: 1, backgroundBlocked: "Background priority needs a Mac" };
+  const plan = { ...source, staying: [{ ...row, sessionId: "new", background: false }, { ...row, sessionId: "asked", background: true }] };
+  const pressed: unknown[][] = [];
+  await inDom(async (root, container) => {
+    await act(async () => root.render(<MemoryRouter><ResourceMonitor {...data} now={now} plans={[plan]} openOffload={source.deviceId}
+      actions={{ onStartOffload: () => "test", onSetBackground: (...args) => { pressed.push(args); } }} renderMigration={() => null} /></MemoryRouter>));
+    const button = (id: string) => container.querySelector<HTMLButtonElement>(`[data-staying="${id}"] button`)!;
+    expect(button("new").disabled).toBe(true);
+    expect(button("new").title).toBe("Background priority needs a Mac");
+    expect(button("asked").disabled).toBe(false);
+    expect(button("asked").title).toContain("press to clear");
+    await act(async () => { button("new").click(); button("asked").click(); });
+    expect(pressed).toEqual([[source.deviceId, "asked", false]]);
+  });
 }, 30_000);
