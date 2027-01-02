@@ -1322,10 +1322,7 @@ async function performProvisionRoleCore(
   patch.anchor_id = provisioned.anchor_id;
   await ctx.db.patch(role._id, patch);
   const standing = await standingConversationOf(ctx, { ...role, ...patch });
-  if (standing && args.carry_from) {
-    await carrySeat(ctx, role, args.carry_from, standing);
-    await carryWorkers(ctx, userId, args.carry_from, standing);
-  }
+  if (standing && args.carry_from) await carrySeat(ctx, role, args.carry_from, standing);
   // The role's one scheduled wake (org-staffing.md S25): a recurring trigger
   // on its standing session, the same row a person arms with `cast trigger`.
   if (standing) await ensureRoleRoutine(ctx, { ...role, ...patch }, standing);
@@ -2016,7 +2013,9 @@ export async function reseatRole(ctx: any, userId: Id<"users">, role: any, conv:
     const reread = await ctx.db.get(role._id);
     const provisioned = await withOrgChange(ctx, userId, { kind: "adopt" }, () =>
       performProvisionRoleCore(ctx, userId, { role_id: String(role._id), ...seat, carry_from: conv._id }, reread));
-    if (retiring) await decommissionAnchorRow(ctx, retiring, { keepChannels: true });
+    const seated = provisioned.conversation_id ? await ctx.db.get(provisioned.conversation_id) : null;
+    const spare = seated ? await carryWorkers(ctx, userId, role._id, conv._id, seated) : undefined;
+    if (retiring) await decommissionAnchorRow(ctx, retiring, { keepChannels: true, spare });
     for (const ch of channels) await ctx.db.patch(ch._id, { anchor_id: provisioned.anchor_id });
     if (provisioned.conversation_id) {
       // Any workspace, past the access chokepoint: each project already named this seat as its session.
@@ -2026,6 +2025,17 @@ export async function reseatRole(ctx: any, userId: Id<"users">, role: any, conv:
     return { role_id: role._id, conversation_id: provisioned.conversation_id, short_id: provisioned.short_id, ...("fresh" in to ? { fresh: true } : { adopted: true }), previous_conversation_id: conv._id, previous_short_id: previous.short_id };
   });
 }
+
+// The next batch of an old seat's workers (carryWorkers), to the seat the role
+// has now: it may have moved again since.
+export const carryMoreWorkers = internalMutation({
+  args: { actor: v.id("users"), role_id: v.id("org_roles"), from: v.id("conversations") },
+  handler: async (ctx, args): Promise<void> => {
+    const role = await ctx.db.get(args.role_id);
+    const seat = role ? await standingConversationOf(ctx, role) : null;
+    if (seat && !seat.inbox_killed_at) await carryWorkers(ctx, args.actor, args.role_id, args.from, seat);
+  },
+});
 
 // adopt — `cast role adopt <handle> <session>`: an existing session that passes
 // requireAdoptable becomes the standing session and the old seat retires as in a

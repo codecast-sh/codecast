@@ -736,8 +736,9 @@ export const decommissionAnchor = mutation({
 // roster seats, and mark the row. Shared by the admin verb above and by team
 // deletion, which retires every anchor the team owned.
 // `keepChannels` leaves the anchor's channel bindings for a caller that moves
-// them to the anchor replacing this one (a fresh role restart).
-export async function decommissionAnchorRow(ctx: any, anchor: any, opts?: { keepChannels?: boolean }): Promise<void> {
+// them to the anchor replacing this one (a fresh role restart), and `spare`
+// names the nested sessions the kill leaves running: they move to it too.
+export async function decommissionAnchorRow(ctx: any, anchor: any, opts?: { keepChannels?: boolean; spare?: ReadonlySet<string> }): Promise<void> {
   if (anchor.conversation_id) {
     const conv = await ctx.db.get(anchor.conversation_id);
     if (conv) {
@@ -745,7 +746,7 @@ export async function decommissionAnchorRow(ctx: any, anchor: any, opts?: { keep
       // putting it to sleep; the kill then tears the agent down, cancels what
       // would revive it, and files the card under Killed, out of the inbox.
       await ctx.db.patch(anchor.conversation_id, { persistent: false, inbox_pinned_at: undefined });
-      await killConversation(ctx, conv.user_id, { conversation_id: anchor.conversation_id, mark_completed: true }, { retiring: true, cause: "anchor_retire" });
+      await killConversation(ctx, conv.user_id, { conversation_id: anchor.conversation_id, mark_completed: true }, { retiring: true, cause: "anchor_retire", spare: opts?.spare });
     }
   }
   const chans = opts?.keepChannels ? [] : await ctx.db
