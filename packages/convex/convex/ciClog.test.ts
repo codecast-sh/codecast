@@ -70,17 +70,31 @@ describe("changes late for want of test machines", () => {
     expect(card.context_md).toContain("all 4 test machines are busy");
   });
 
-  test("with a machine to spare, or nothing waiting for one, ask nobody", async () => {
+  test("a reported queue is judged by its report alone: requests its runner never serves are no shortage", async () => {
+    const w = await world();
+    await w.busy();
+    await w.lease({ queued_at: T0 - 5 * 24 * 60 * MIN, updated_at: T0 - 5 * 24 * 60 * MIN });
+    await w.report(MIN, { waiting: 3, oldest_at: T0 });
+    expect(await w.check(MIN)).toBeNull();
+    expect(await w.cards()).toHaveLength(0);
+    // Asked before the first report: seen clear from then on, so it closes itself.
+    const early = await world();
+    await early.busy();
+    await early.lease({ queued_at: T0 - 5 * 24 * 60 * MIN, updated_at: T0 - 5 * 24 * 60 * MIN });
+    expect(await early.check(0)).toBe("asked");
+    await early.report(MIN, { waiting: 0 });
+    expect(await early.check(MIN)).toBeNull();
+    await early.report(MIN + CLEAR_MS, { waiting: 0 });
+    expect(await early.check(MIN + CLEAR_MS)).toBe("cleared");
+  });
+
+  test("with a machine to spare ask nobody", async () => {
     const spare = await world();
     await spare.busy();
     await spare.lease({});
     await spare.report(QUEUE_LATE_MS, { waiting: 12, oldest_at: T0, busy: 1 });
     expect(await spare.check(QUEUE_LATE_MS)).toBeNull();
-    const none = await world();
-    await none.busy();
-    await none.report(QUEUE_LATE_MS, { waiting: 12, oldest_at: T0 });
-    expect(await none.check(QUEUE_LATE_MS)).toBeNull();
-    for (const w of [spare, none]) expect(await w.cards()).toHaveLength(0);
+    expect(await spare.cards()).toHaveLength(0);
   });
 
   test("a runner that stops reporting neither asks nor clears: the card stands through the gap", async () => {

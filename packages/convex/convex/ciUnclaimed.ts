@@ -8,11 +8,16 @@
 // waiting its turn. Replayed over the 33 hours to that outage, waiting 5 minutes alone alerts about 19 times, and with
 // this rule 7: each a pool with no host at work.
 //
+// A repository that lands through a queue of its own reports it (ciClog.reportQueue), and its runner leaves requests
+// outside that queue unserved on purpose. While the report is fresh only requests made since its oldest waiting change
+// was approved count, and none do when nothing waits. A runner gone silent is judged by every request again.
+//
 // The same roles hear, by the same once-and-once-more rule, when no look at main (ciPool.ts watchMain) has worked for
 // LOOK_ALERT_MS (ct-119290): with GitHub's own CI off, that look is all that catches a push whose webhook was lost.
 import { internalMutation } from "./functions";
 import type { Doc } from "./_generated/dataModel";
 import { leaseExpired, queuedLandings } from "./lib/ciWaiting";
+import { REPORT_STALE_MS } from "./ciClog";
 import { CI_POOL_REPOSITORY, poolSettings, usageMonth, WATCH_COMMITS } from "./ciPool";
 import { liveRoleByHandle } from "./lib/orgAccess";
 import { tellRole } from "./pendingMessages";
@@ -93,7 +98,9 @@ async function checkPool(ctx: any, pool: Doc<"ci_pools">, now: number): Promise<
 
   if (running.some((r) => !leaseExpired(r, now)) || ended.some((r) => now - r.updated_at < HANDOFF_MS)) return null;
   const queued = await queuedLandings(ctx, { workspace: pool.workspace, repository: pool.repository, lane: LANE });
-  const waiting = [...queued.rows, ...running].filter((r) => mine(r) && !!r.landing);
+  const queue = pool.queue && now - pool.queue.at < REPORT_STALE_MS ? pool.queue : null;
+  const from = !queue ? 0 : queue.waiting ? queue.oldest_at ?? 0 : Infinity;
+  const waiting = [...queued.rows, ...running].filter((r) => mine(r) && !!r.landing && waitingSince(r) >= from);
   const oldest = waiting.sort((a, b) => waitingSince(a) - waitingSince(b))[0];
   if (!oldest || now - waitingSince(oldest) < UNCLAIMED_ALERT_MS) return null;
   if (!(await tell(ctx, pool, await alertText(ctx, pool, oldest, { count: waiting.length, more: queued.more }, now), `ci-unclaimed:${oldest._id}:${now}`))) {
