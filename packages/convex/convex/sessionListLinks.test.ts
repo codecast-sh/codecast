@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api } from "./_generated/api";
@@ -10,6 +10,7 @@ import { hashToken } from "./apiTokens";
 // session is given about its work.
 
 const HOUR = 60 * 60_000;
+afterEach(() => void setSystemTime());
 
 async function seed() {
   const t = convexTest(schema, allModules);
@@ -143,18 +144,37 @@ test("an inbox row names its plan and task only to a reader who may open them", 
 });
 
 test("a team board asked for again sends nothing until it changed", async () => {
+  setSystemTime(new Date()); // one instant, so no epoch passes between two asks
   const s = await seed();
   for (const query of [api.conversations.listTeamInboxSessions, api.conversations.teamSessionsLiveness] as any[]) {
     const ask = (held?: string): Promise<any> => s.as(s.bo).query(query, { activeTeamId: s.team, held });
     const whole = await ask();
     expect(whole.sessions ?? whole.liveness).toBeDefined();
-    expect(await ask(whole.digest)).toEqual({ same: true, digest: whole.digest });
+    expect(await ask(whole.digest)).toEqual({ same: true, digest: whole.digest, ...(whole.projection ? { epoch: whole.projection.epoch } : {}) });
     expect(await ask("another")).toEqual(whole);
   }
   const before: any = await s.as(s.bo).query(api.conversations.listTeamInboxSessions, { activeTeamId: s.team });
   await s.t.run((ctx) => ctx.db.patch(s.rows.toSummary, { title: "renamed" }));
   const after: any = await s.as(s.bo).query(api.conversations.listTeamInboxSessions, { activeTeamId: s.team, held: before.digest });
   expect(after.sessions.map((r: any) => r.title)).toContain("renamed");
+});
+
+test("a still board's overlay answers the same across a minute, and whole once time alone moved a row", async () => {
+  const start = Math.floor(Date.now() / 60_000) * 60_000 + 50_000;
+  setSystemTime(new Date(start));
+  const s = await seed();
+  // A turn that ended just now, whose wait on its person runs out by the clock.
+  await s.t.run((ctx) => ctx.db.patch(s.rows.toSummary, { updated_at: start, last_message_role: "user", last_user_message_at: start } as any));
+  const ask = (held?: string): Promise<any> => s.as(s.bo).query(api.conversations.teamSessionsLiveness, { activeTeamId: s.team, held });
+  const whole = await ask();
+  setSystemTime(new Date(start + 15_000));
+  const next = await ask(whole.digest);
+  expect(next).toEqual({ same: true, digest: whole.digest, epoch: whole.projection.epoch + 60_000 });
+  setSystemTime(new Date(start + 2 * HOUR));
+  const later = await ask(whole.digest);
+  expect(later.digest).not.toBe(whole.digest);
+  const placed = (answer: any) => Object.values(answer.liveness).map((r: any) => [r.bucket, r.work_state]);
+  expect(placed(later)).not.toEqual(placed(whole));
 });
 
 test("the text about a session's work names its plan, that plan's tasks and its task's parent only to a reader who may open them", async () => {

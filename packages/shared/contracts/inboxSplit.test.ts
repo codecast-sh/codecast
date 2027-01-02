@@ -114,5 +114,8 @@ describe("packWireMap", () => {
     const next = unlessHeld(answer("two"), whole.digest);
     expect(next).toEqual({ ...answer("two"), digest: next.digest });
     expect(next.digest).not.toBe(whole.digest);
+    // What moves by itself stays out of the digest when the content is named.
+    const at = (epoch: number, held?: string) => unlessHeld({ ...answer("one"), epoch }, held, answer("one"));
+    expect(at(2, at(1).digest)).toEqual({ same: true, digest: at(1).digest });
   });
 });

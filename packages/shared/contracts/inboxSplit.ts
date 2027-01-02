@@ -56,9 +56,12 @@ export function hash53(str: string): string {
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 }
 
-/** A whole answer with its digest, or only the digest when it is the one the caller says it holds. */
-export function unlessHeld<T extends object>(answer: T, held: string | undefined): (T & { digest: string }) | { same: true; digest: string } {
-  const digest = hash53(JSON.stringify(answer));
+/**
+ * A whole answer with its digest, or only the digest when it is the one the caller says it holds. `content` is what the
+ * digest is taken of: the answer without what moves while nothing in it changed (a clock).
+ */
+export function unlessHeld<T extends object>(answer: T, held: string | undefined, content: object = answer): (T & { digest: string }) | { same: true; digest: string } {
+  const digest = hash53(JSON.stringify(content));
   return held === digest ? { same: true, digest } : { ...answer, digest };
 }
 

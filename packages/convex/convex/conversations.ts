@@ -11302,7 +11302,11 @@ export const teamSessionsLiveness = query({
     const teamScope = await resolveInboxTeamScope(ctx, userId, args.activeTeamId);
     if (!teamScope) return { liveness: {} };
     // Packed: a team board's map passes Convex's 1024-field object limit.
-    return unlessHeld(packLivenessResult(await computeSessionsLiveness(ctx, userId, teamScope)), args.held);
+    const result = await computeSessionsLiveness(ctx, userId, teamScope);
+    const { epoch, ...still } = result.projection;
+    // The epoch moves each minute on a still board too, so it is no part of the digest and goes with every answer.
+    const answer = unlessHeld(packLivenessResult(result), args.held, { ...result, projection: still });
+    return "same" in answer ? { ...answer, epoch } : answer;
   },
 });
 
