@@ -564,7 +564,7 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
             </button>
           </div>
 
-          <TaskShepherdLine task={data as any} />
+          <TaskShepherdLine task={data as any} shown={linkedConversations.map((c: any) => c._id)} />
 
           {/* The line (the-line.md L3, LM7, LE16): the station strip, and for a
               cause the story under it: where it is, its goal, signals, card answer and runs */}
@@ -739,6 +739,7 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
             originId={data.created_from_conversation}
             heading={ownerSession ? "Other sessions" : "Sessions"}
             onOpen={openLinkedSession}
+            shepherdTaskId={data._id}
           />
 
           {/* Source Insight */}

@@ -22,8 +22,8 @@ export type TaskShepherdLineRow = {
   last_wake_at?: number;
   last_wake_reason?: string;
   wake_count?: number;
-  /** What may not wake the session and waits for the next message, or the person's press: who, where, what they did. */
-  kept?: Array<{ who?: string; where: string; what: string }>;
+  /** The owner's kept things, which may not wake the session: who, where, what they did, why it did not wake it, and the comment's id when it is one. */
+  kept?: Array<{ who?: string; where: string; what: string; why: "role" | "unnamed"; comment_id?: string }>;
   /** The session's trigger (the person's own shepherd only): the Resume press names it. */
   trigger_id?: string;
   session?: { id: string; short_id?: string; title?: string };

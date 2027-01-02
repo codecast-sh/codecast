@@ -14,6 +14,7 @@ import { policyTeamOf } from "@codecast/shared/contracts";
 import { ShareControl } from "../../../components/ShareControl";
 import { TaskHeadSessionControl } from "../../../components/tasks/TaskSessionAction";
 import { WatchButton } from "../../../components/WatchButton";
+import { TaskShepherdMenuItem } from "../../../components/tasks/TaskShepherdMenuItem";
 import { TaskIssueLink } from "../../../components/tasks/IssueLink";
 import { CallListFeeder, TaskCallChip } from "../../../components/tasks/TaskCallChip";
 import { TaskCostFact } from "../../../components/tasks/TaskCostFact";
@@ -137,6 +138,7 @@ export function TaskHeadIdRow({ data, teamInfo, taskProject, taskTeamId, isInlin
               <ShareControl label="task" path={`/tasks/${data.short_id}`} publicShare={{ kind: "task", id: data._id, token: data.share_token, team: policyTeamOf("tasks", data) }} />
               <OverflowMenu>
                 <WatchButton entityType="task" entityId={data._id} variant="menuItem" />
+                <TaskShepherdMenuItem task={data} />
               </OverflowMenu>
               <button
                 onClick={close}
@@ -264,6 +266,7 @@ export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isIn
         )}
         <OverflowMenu>
           <WatchButton entityType="task" entityId={data._id} variant="menuItem" />
+                <TaskShepherdMenuItem task={data} />
         </OverflowMenu>
       </>}
       share={<>

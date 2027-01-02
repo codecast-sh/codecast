@@ -13,8 +13,8 @@ import { action, asyncAction, sync } from "./mutativeMiddleware";
 export interface TaskShepherdSliceActions {
   /** Turn the shepherd on for one of the person's sessions, or off. `session` is the title and short id the line shows until the server answers. Rejects when the server refuses. */
   setTaskShepherd: (taskId: string, conversationId: string | undefined, enabled: boolean, session?: { title?: string; short_id?: string }) => Promise<unknown>;
-  /** The "Tell the session" press: what the shepherd kept goes out with the next message. Rejects when the server refuses. */
-  tellTaskShepherd: (taskId: string) => Promise<unknown>;
+  /** A press on what the shepherd kept: one comment, the changes no comment carries, or (no pick) everything. Rejects when the server refuses. */
+  tellTaskShepherd: (taskId: string, pick?: { comment_id?: string; changes?: boolean }) => Promise<unknown>;
   /** Put a row back as it was (the server refused the write that changed it). Local only. */
   restoreTaskShepherd: (taskId: string, row: unknown) => void;
 }
@@ -31,11 +31,15 @@ export function createTaskShepherdSlice() {
       if (!conversationId) return;
       rows[taskId] = { ...(row ?? {}), _id: taskId, task_id: taskId, enabled: true, mine: true, off_reason: undefined, state: "idle", waiting: 0, kept: undefined, per_hour: row?.per_hour ?? 6, session: { id: conversationId, ...session } };
     }),
-    tellTaskShepherd: asyncAction(function (this: any, taskId: string) {
+    tellTaskShepherd: asyncAction(function (this: any, taskId: string, pick?: { comment_id?: string; changes?: boolean }) {
       const row = this.taskShepherds[taskId];
       if (!row?.enabled || !row.mine || !row.kept?.length) return;
-      // What was kept now waits for the next message.
-      Object.assign(row, { waiting: (row.waiting ?? 0) + row.kept.length, kept: undefined, ...(row.state === "idle" || row.state === "told" ? { state: "waiting" } : {}) });
+      // What was pressed now waits for the next message, and the rest stays kept.
+      const chosen = (k: { comment_id?: string }) => (pick?.comment_id ? k.comment_id === pick.comment_id : pick?.changes ? !k.comment_id : true);
+      const moved = row.kept.filter(chosen).length;
+      if (!moved) return;
+      const rest = row.kept.filter((k: { comment_id?: string }) => !chosen(k));
+      Object.assign(row, { waiting: (row.waiting ?? 0) + moved, kept: rest.length ? rest : undefined, ...(row.state === "idle" || row.state === "told" ? { state: "waiting" } : {}) });
     }),
     restoreTaskShepherd: sync(function (this: any, taskId: string, row: unknown) {
       if (row === undefined || row === null) delete this.taskShepherds[taskId];

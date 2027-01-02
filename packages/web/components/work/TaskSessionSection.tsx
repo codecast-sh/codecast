@@ -12,6 +12,7 @@ import { TaskSessionRow, type TaskLinkedSession } from "../tasks/TaskSessionList
 import { SessionInlineThread } from "../conversation/SessionInlineThread";
 import { useSessionOnScreen } from "../../lib/workUnit";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
+import { TaskShepherdMark } from "../tasks/ShepherdMark";
 import { useInboxStore } from "../../store/inboxStore";
 
 function Heading({ children }: { children?: React.ReactNode }) {
@@ -25,7 +26,7 @@ function Heading({ children }: { children?: React.ReactNode }) {
 
 export function TaskSessionSection({ session, task, onOpen, active, rowOnly = false }: {
   session: TaskLinkedSession;
-  task: { short_id?: string | null; status?: string | null };
+  task: { _id?: string; short_id?: string | null; status?: string | null };
   onOpen: (conv: TaskLinkedSession) => void;
   /** The page is the reader's focus: its messages count as seen. */
   active: boolean;
@@ -67,7 +68,7 @@ export function TaskSessionSection({ session, task, onOpen, active, rowOnly = fa
       </Heading>
       <div className="rounded-lg border border-sol-border/40 bg-sol-bg-alt/20 overflow-hidden">
         <div className="-mx-px">
-          <TaskSessionRow snapshot={session} onOpen={onOpen} now={now} tone="current" prominent />
+          <TaskSessionRow snapshot={session} onOpen={onOpen} now={now} tone="current" prominent badge={task._id ? <TaskShepherdMark taskId={task._id} sessionId={session._id} /> : undefined} />
         </div>
         {!onScreen && !rowOnly && (
           <div className="border-t border-sol-border/30">

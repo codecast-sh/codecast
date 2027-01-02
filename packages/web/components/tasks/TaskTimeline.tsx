@@ -26,6 +26,7 @@ import { RailBare, RailDay, RailRow, StatusWord } from "../timeline/Rail";
 import { TaskCommentItem, UserBadge, type TaskCommentRow } from "./TaskCommentStream";
 import type { TaskLinkedSession } from "./TaskSessionList";
 import { EntityIdPill } from "../EntityIdPill";
+import { ShepherdKeptAction } from "./ShepherdKeptAction";
 import { findStoredWaitTime, formatWaitTime, graphChange, type GraphChange, type GraphTone } from "@codecast/shared/tasks";
 
 type Person = { name: string; image?: string; github_username?: string };
@@ -257,7 +258,7 @@ export function TaskTimeline({
               return (
                 <RailRow key={item.key} icon={MessageSquare} color="text-sol-blue" ts={item.ts} card clock>
                   <CollapsibleBody collapsedHeight={132} className="flex-1 min-w-0 -mt-1.5" expandLabel="Read the whole comment" collapseLabel="Collapse">
-                    <TaskCommentItem comment={item.row} openLinkedSession={openLinkedSession} noTime />
+                    <TaskCommentItem comment={item.row} openLinkedSession={openLinkedSession} noTime aside={<ShepherdKeptAction taskId={task._id} commentId={item.row._id} />} />
                   </CollapsibleBody>
                 </RailRow>
               );

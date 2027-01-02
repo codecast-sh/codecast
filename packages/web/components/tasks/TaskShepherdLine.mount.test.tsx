@@ -12,9 +12,17 @@ const restoreGlobals = replaceGlobals({
   HTMLElement: dom.window.HTMLElement,
   Element: dom.window.Element,
   Node: dom.window.Node,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  MouseEvent: dom.window.MouseEvent,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  MutationObserver: dom.window.MutationObserver,
+  Event: dom.window.Event,
+  CustomEvent: dom.window.CustomEvent,
+  DOMRect: dom.window.DOMRect,
+  ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
   IS_REACT_ACT_ENVIRONMENT: true,
 });
-// The feeder is the server's: the line reads the store, which these tests fill.
+// The feeder is the server's: the surfaces read the store, which these tests fill.
 const feeder = { ref: "" as string | null | undefined };
 const realFeeder = { ...(await import("../../hooks/useSyncTaskShepherd")) };
 mock.module("../../hooks/useSyncTaskShepherd", () => ({ ...realFeeder, useSyncTaskShepherd: (ref: string | null | undefined) => { feeder.ref = ref; return { ready: true }; } }));
@@ -24,15 +32,18 @@ const { createRoot } = await import("react-dom/client");
 const { toast } = await import("sonner");
 const { useInboxStore } = await import("../../store/inboxStore");
 const { TaskShepherdLine } = await import("./TaskShepherdLine");
+const { TaskShepherdMark } = await import("./ShepherdMark");
+const { TaskShepherdMenuItem } = await import("./TaskShepherdMenuItem");
+const { ShepherdKeptAction } = await import("./ShepherdKeptAction");
 
-const before = { shepherds: useInboxStore.getState().taskShepherds, conversations: useInboxStore.getState().conversations, sessions: useInboxStore.getState().sessions, me: useInboxStore.getState().currentUser };
+const before = { shepherds: useInboxStore.getState().taskShepherds, conversations: useInboxStore.getState().conversations, sessions: useInboxStore.getState().sessions, me: useInboxStore.getState().currentUser, agentTasks: useInboxStore.getState().agentTasks };
 afterAll(() => {
-  useInboxStore.setState({ taskShepherds: before.shepherds, conversations: before.conversations, sessions: before.sessions, currentUser: before.me } as any);
+  useInboxStore.setState({ taskShepherds: before.shepherds, conversations: before.conversations, sessions: before.sessions, currentUser: before.me, agentTasks: before.agentTasks } as any);
   closeDomWindow(dom);
   restoreGlobals();
 });
 
-// What the line sends to the server: each action's name and arguments, and whether the server answers or refuses.
+// What is sent to the server (each action's name and arguments), and whether the server answers or refuses.
 const sent: Array<{ action: string; args: unknown[] }> = [];
 const server = { refuse: null as string | null };
 const wire = () => useInboxStore.getState()._setDispatch(async (action: string, args: unknown[], _patches: unknown, result: unknown) => {
@@ -43,166 +54,254 @@ const wire = () => useInboxStore.getState()._setDispatch(async (action: string, 
 const settle = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 20)); }); };
 
 const task = { _id: "t1", short_id: "ct-1", status: "open", conversation_ids: ["c1", "c2"] };
+const SESSION = { id: "c1", title: "Queue work" };
+const base = { _id: "t1", task_id: "t1", enabled: true, mine: true, per_hour: 6, session: SESSION };
 const world = (shepherd?: unknown) => { sent.length = 0; server.refuse = null; wire(); useInboxStore.setState({
   currentUser: { _id: "me" },
-  conversations: { c1: { _id: "c1", is_own: true, title: "Queue work" }, c2: { _id: "c2", is_own: false, title: "Bo's session" } },
-  sessions: { c1: { _id: "c1", title: "Queue work" }, c2: { _id: "c2", title: "Bo's session" } },
+  conversations: { c1: { _id: "c1", is_own: true, title: "Queue work" }, c2: { _id: "c2", is_own: false, title: "Bo's session" }, c3: { _id: "c3", is_own: true, title: "Second" } },
+  sessions: { c1: { _id: "c1", title: "Queue work" }, c2: { _id: "c2", title: "Bo's session" }, c3: { _id: "c3", title: "Second" } },
   taskShepherds: shepherd ? { t1: shepherd } : {},
   agentTasks: { trig1: { _id: "trig1", status: "paused" } },
 } as any); };
 
-async function mount(t: unknown = task) {
+async function mount(node: React.ReactNode) {
   const container = document.createElement("div");
+  document.body.appendChild(container);
   const root = createRoot(container);
-  await act(async () => { root.render(<TaskShepherdLine task={t as any} />); });
-  return { container, root };
+  await act(async () => { root.render(node); });
+  return { container, root, done: () => { root.unmount(); container.remove(); } };
 }
 const click = async (el: Element | null | undefined) => { await act(async () => { el!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); }); };
-const button = (container: HTMLElement, text: string) => [...container.querySelectorAll("button")].find((b) => b.textContent === text);
+const open = async (el: Element | null | undefined) => { await act(async () => { el!.dispatchEvent(new dom.window.MouseEvent("pointerdown", { bubbles: true, button: 0 })); }); };
+const mark = (c: HTMLElement) => c.querySelector("[data-shepherd-mark]") as HTMLElement | null;
+const item = (text: string) => [...document.body.querySelectorAll('[role="menuitem"]')].find((e) => e.textContent?.startsWith(text));
+const button = (c: HTMLElement, text: string) => [...c.querySelectorAll("button")].find((b) => b.textContent === text);
+const Row = ({ id = "c1" }: { id?: string }) => <TaskShepherdMark taskId="t1" sessionId={id} />;
+const mia = { who: "mia", where: "linear", what: "comment", why: "unnamed", comment_id: "k1" };
+const edit = { where: "linear", what: "edited", why: "unnamed" };
 
-test("a person with a session on the task picks it, and the line paints at once", async () => {
-  world();
-  const { container, root } = await mount();
-  expect(feeder.ref).toBe("ct-1");
-  // Only the viewer's own session is offered.
-  await click(button(container, "Shepherd this task"));
-  expect([...container.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Shepherd this task", "Queue work"]);
-  await click(button(container, "Queue work"));
-  expect(container.textContent).toContain("Shepherd");
-  expect(container.querySelector("[data-pill=c1]")).toBeTruthy();
-  expect(container.textContent).toContain("Waiting for an answer");
-  expect(useInboxStore.getState().taskShepherds.t1).toMatchObject({ enabled: true, mine: true, session: { id: "c1" } });
-  root.unmount();
+test("on and all is well: the session's own row carries one mark, with no word, and no other row does", async () => {
+  world({ ...base, state: "idle", waiting: 0 });
+  const m = await mount(<div><Row /><Row id="c2" /></div>);
+  expect(m.container.querySelectorAll("[data-shepherd-mark]").length).toBe(1);
+  expect(m.container.textContent).toBe("");
+  expect(mark(m.container)!.getAttribute("title")).toBe("Waiting for an answer");
+  m.done();
 });
 
-test("stopping paints it off, and the line offers to start again", async () => {
-  world({ _id: "t1", task_id: "t1", enabled: true, mine: true, state: "idle", waiting: 0, per_hour: 6, session: { id: "c1", title: "Queue work" } });
-  const { container, root } = await mount();
-  await click(button(container, "Stop"));
-  expect(useInboxStore.getState().taskShepherds.t1).toMatchObject({ enabled: false, off_reason: "person" });
-  expect(button(container, "Shepherd this task")).toBeTruthy();
-  root.unmount();
-});
-
-test("each state says what happens next, and the limit says the number", async () => {
-  const base = { _id: "t1", task_id: "t1", enabled: true, mine: true, per_hour: 6, session: { id: "c1", title: "Queue work" } };
-  world({ ...base, state: "waiting", waiting: 2 });
-  let m = await mount();
-  expect(m.container.textContent).toContain("2 things wait");
-  m.root.unmount();
+test("how the messages travel is the hover: waiting, sent, read, held, paused", async () => {
+  const hovers: Array<[Record<string, unknown>, string]> = [
+    [{ state: "waiting", waiting: 2 }, "2 things wait"],
+    [{ state: "sent", waiting: 1 }, "Message sent, not read yet"],
+    [{ state: "told", waiting: 0 }, "Last message read"],
+    [{ state: "limited", waiting: 3, limited_until: Date.now() + 600_000 }, "Held until"],
+    [{ state: "paused", waiting: 3 }, "Paused, 3 things kept"],
+  ];
+  for (const [fields, words] of hovers) {
+    world({ ...base, ...fields });
+    const m = await mount(<Row />);
+    expect(mark(m.container)!.getAttribute("title")).toContain(words);
+    expect(m.container.textContent).toBe("");
+    m.done();
+  }
   world({ ...base, state: "limited", waiting: 1, limited_until: Date.now() + 600_000 });
-  m = await mount();
-  expect(m.container.textContent).toContain("Held until");
-  expect(m.container.textContent).toContain("At most 6 messages an hour");
-  m.root.unmount();
-  world({ ...base, state: "paused", waiting: 3 });
-  m = await mount();
-  expect(m.container.textContent).toContain("Paused, 3 things kept");
-  m.root.unmount();
+  const m = await mount(<Row />);
+  expect(mark(m.container)!.getAttribute("title")).toContain("At most 6 messages an hour");
+  m.done();
 });
 
-const mia = { who: "mia", where: "linear", what: "comment" };
+test("paused looks paused, the rest look alike", async () => {
+  world({ ...base, state: "paused", waiting: 1 });
+  let m = await mount(<Row />);
+  expect(mark(m.container)!.getAttribute("data-shepherd-mark")).toBe("paused");
+  m.done();
+  world({ ...base, state: "waiting", waiting: 1 });
+  m = await mount(<Row />);
+  expect(mark(m.container)!.getAttribute("data-shepherd-mark")).toBe("on");
+  m.done();
+});
 
-test("what is kept is shown short with who and where, and the owner's press sends it", async () => {
-  world({ _id: "t1", task_id: "t1", enabled: true, mine: true, state: "idle", waiting: 0, per_hour: 6, kept: [mia], session: { id: "c1", title: "Queue work" } });
-  const { container, root } = await mount();
-  expect(container.textContent).toContain("1 kept: mia, Linear");
-  expect(container.textContent).not.toContain("a comment");
-  await click(button(container, "Tell the session"));
+test("the mark's menu has Stop, and Stop paints it off and asks the server", async () => {
+  world({ ...base, state: "idle", waiting: 0 });
+  const m = await mount(<Row />);
+  await open(mark(m.container));
+  expect([...document.body.querySelectorAll('[role="menuitem"]')].map((e) => e.textContent)).toEqual(["Stop"]);
+  await click(item("Stop"));
   await settle();
-  expect(sent).toEqual([{ action: "tellTaskShepherd", args: ["t1"] }]);
-  // The line moves it into what waits at once.
-  expect(useInboxStore.getState().taskShepherds.t1).toMatchObject({ waiting: 1, state: "waiting" });
-  expect(useInboxStore.getState().taskShepherds.t1.kept).toBeUndefined();
-  expect(container.textContent).toContain("1 thing waits");
-  expect(button(container, "Tell the session")).toBeUndefined();
-  root.unmount();
+  expect(sent).toEqual([{ action: "setTaskShepherd", args: ["t1", null, false] }]);
+  expect(useInboxStore.getState().taskShepherds.t1).toMatchObject({ enabled: false, off_reason: "person" });
+  expect(m.container.querySelector("[data-shepherd-mark]")).toBeNull();
+  m.done();
 });
 
-test("a teammate's view of a kept line has no press, and several kept are counted", async () => {
-  world({ _id: "t1", task_id: "t1", enabled: true, mine: false, state: "idle", kept: [mia, { where: "kaneo", what: "edited" }], session: { id: "c1", title: "Queue work" } });
-  const { container, root } = await mount();
-  expect(container.textContent).toContain("2 kept: mia, Linear; Kaneo");
-  expect(button(container, "Tell the session")).toBeUndefined();
-  root.unmount();
-});
-
-test("a paused shepherd has a Resume press that resumes its trigger, and a teammate's has none", async () => {
-  world({ _id: "t1", task_id: "t1", enabled: true, mine: true, state: "paused", waiting: 1, per_hour: 6, trigger_id: "trig1", session: { id: "c1", title: "Queue work" } });
-  let m = await mount();
-  expect(m.container.textContent).toContain("Paused, 1 thing kept");
-  await click(button(m.container, "Resume"));
+test("paused has Resume and Stop in the menu, and Resume resumes the trigger", async () => {
+  world({ ...base, state: "paused", waiting: 1, trigger_id: "trig1" });
+  const m = await mount(<Row />);
+  await open(mark(m.container));
+  expect([...document.body.querySelectorAll('[role="menuitem"]')].map((e) => e.textContent)).toEqual(["Resume", "Stop"]);
+  await click(item("Resume"));
   await settle();
   expect(useInboxStore.getState().agentTasks.trig1.status).toBe("scheduled");
   expect(sent.map((x) => x.action)).toContain("triggerAction");
-  m.root.unmount();
-  world({ _id: "t1", task_id: "t1", enabled: true, mine: false, state: "paused", waiting: 1, session: { id: "c1", title: "Queue work" } });
-  m = await mount();
-  expect(button(m.container, "Resume")).toBeUndefined();
-  m.root.unmount();
+  m.done();
 });
 
-test("a shepherd that stopped by itself says why beside the button, a person's own stop says nothing", async () => {
-  for (const [reason, words] of [["killed", "Its session was killed"], ["stopped", "Stopped"], ["access", "Access lost"], ["session", "Its session is gone"]] as const) {
-    world({ _id: "t1", task_id: "t1", enabled: false, mine: false, state: "off", off_reason: reason });
-    const m = await mount();
-    expect(button(m.container, "Shepherd this task")).toBeTruthy();
-    expect(m.container.textContent).toContain(words);
-    m.root.unmount();
+test("kept changes are a hover line and one item that sends only those", async () => {
+  world({ ...base, state: "idle", waiting: 0, kept: [mia, edit, { ...edit, what: "reopened" }] });
+  const m = await mount(<Row />);
+  expect(mark(m.container)!.getAttribute("title")).toContain("2 changes kept, not sent yet");
+  await open(mark(m.container));
+  expect(item("Send 2 kept changes")).toBeTruthy();
+  await click(item("Send 2 kept changes"));
+  await settle();
+  expect(sent).toEqual([{ action: "tellTaskShepherd", args: ["t1", { changes: true }] }]);
+  // The comment stays kept, the changes now wait.
+  expect(useInboxStore.getState().taskShepherds.t1).toMatchObject({ waiting: 2, state: "waiting", kept: [mia] });
+  m.done();
+});
+
+test("a shepherd that stopped by itself is one quiet mark with the reason on hover and nothing to press", async () => {
+  for (const [reason, words] of [["killed", "its session was killed"], ["stopped", "its trigger was stopped"], ["access", "can no longer open the task"], ["session", "its session is gone"]] as const) {
+    world({ ...base, enabled: false, state: "off", off_reason: reason });
+    const m = await mount(<Row />);
+    expect(mark(m.container)!.getAttribute("title")).toContain(words);
+    expect(m.container.querySelector("button")).toBeNull();
+    expect(m.container.textContent).toBe("");
+    m.done();
   }
-  world({ _id: "t1", task_id: "t1", enabled: false, mine: false, state: "off", off_reason: "person" });
-  const m = await mount();
-  expect(m.container.textContent).toBe("Shepherd this task");
-  m.root.unmount();
+  // A person's own stop and the task's own end say nothing.
+  for (const reason of ["person", "done", "dropped"]) {
+    world({ ...base, enabled: false, state: "off", off_reason: reason });
+    const m = await mount(<Row />);
+    expect(m.container.innerHTML).toBe("");
+    m.done();
+  }
+});
+
+test("a teammate who cannot open the session sees the lone mark and A teammate's session on hover, nothing else", async () => {
+  world({ _id: "t1", task_id: "t1", enabled: true, mine: false });
+  const m = await mount(<TaskShepherdLine task={task} shown={["c1"]} />);
+  expect(feeder.ref).toBe("ct-1");
+  expect(mark(m.container)!.getAttribute("title")).toBe("A teammate's session");
+  expect(m.container.textContent).toBe("");
+  expect(m.container.querySelector("button")).toBeNull();
+  m.done();
+});
+
+test("the short line stays only when the session is not named on the page", async () => {
+  world({ ...base, state: "idle", waiting: 0 });
+  let m = await mount(<TaskShepherdLine task={task} shown={["c1", "c2"]} />);
+  expect(m.container.innerHTML).toBe("");
+  m.done();
+  m = await mount(<TaskShepherdLine task={task} shown={["c2"]} />);
+  expect(m.container.querySelector("[data-pill=c1]")).toBeTruthy();
+  expect(mark(m.container)).toBeTruthy();
+  expect(m.container.textContent).toBe("Queue work");
+  m.done();
+  // Nothing to say (no shepherd, a person's stop) draws no line at all.
+  world();
+  m = await mount(<TaskShepherdLine task={task} shown={[]} />);
+  expect(m.container.innerHTML).toBe("");
+  m.done();
+  world({ ...base, enabled: false, state: "off", off_reason: "person" });
+  m = await mount(<TaskShepherdLine task={task} shown={[]} />);
+  expect(m.container.innerHTML).toBe("");
+  m.done();
+});
+
+test("a teammate with the session open sees the mark on its row and no menu", async () => {
+  world({ ...base, mine: false, state: "waiting", waiting: 1, kept: [mia] });
+  const m = await mount(<Row />);
+  expect(mark(m.container)!.tagName).toBe("SPAN");
+  expect(mark(m.container)!.getAttribute("title")).not.toContain("kept");
+  m.done();
+});
+
+test("turning it on is an item in the task's menu: one session turns it on at once", async () => {
+  world();
+  const m = await mount(<TaskShepherdMenuItem task={{ ...task, conversation_ids: ["c1", "c2"] }} />);
+  await click(button(m.container, "Shepherd this task"));
+  await settle();
+  expect(sent).toEqual([{ action: "setTaskShepherd", args: ["t1", "c1", true, { title: "Queue work" }] }]);
+  expect(useInboxStore.getState().taskShepherds.t1).toMatchObject({ enabled: true, mine: true, session: { id: "c1" } });
+  m.done();
+});
+
+test("several sessions: one item, Shepherd with, and the choice is a second step", async () => {
+  world();
+  const m = await mount(<TaskShepherdMenuItem task={{ ...task, conversation_ids: ["c1", "c3"] }} />);
+  expect([...m.container.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Shepherd with"]);
+  await click(button(m.container, "Shepherd with"));
+  expect([...m.container.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Shepherd with", "Queue work", "Second"]);
+  await click(button(m.container, "Second"));
+  await settle();
+  expect(sent[0]).toEqual({ action: "setTaskShepherd", args: ["t1", "c3", true, { title: "Second" }] });
+  m.done();
+});
+
+test("no item for a finished task, for no session of the viewer's, or for a shepherd already on", async () => {
+  world();
+  let m = await mount(<TaskShepherdMenuItem task={{ ...task, status: "done" }} />);
+  expect(m.container.innerHTML).toBe("");
+  m.done();
+  m = await mount(<TaskShepherdMenuItem task={{ ...task, conversation_ids: ["c2"] }} />);
+  expect(m.container.innerHTML).toBe("");
+  m.done();
+  world({ ...base, state: "idle", waiting: 0 });
+  m = await mount(<TaskShepherdMenuItem task={task} />);
+  expect(m.container.innerHTML).toBe("");
+  m.done();
 });
 
 test("a teammate already has it: the server refuses, the paint is put back and the reason shown", async () => {
   world();
-  const { container, root } = await mount();
+  const m = await mount(<TaskShepherdMenuItem task={{ ...task, conversation_ids: ["c1"] }} />);
   const toasts: string[] = [];
   const realError = toast.error;
   (toast as any).error = (message: string) => { toasts.push(message); };
   server.refuse = "Bo already shepherds ct-1: they turn it off first";
-  await click(button(container, "Shepherd this task"));
-  await click(button(container, "Queue work"));
+  await click(button(m.container, "Shepherd this task"));
   await settle();
   (toast as any).error = realError;
-  expect(sent[0]).toEqual({ action: "setTaskShepherd", args: ["t1", "c1", true, { title: "Queue work" }] });
   expect(useInboxStore.getState().taskShepherds.t1).toBeUndefined();
   expect(toasts).toEqual(["Bo already shepherds ct-1: they turn it off first"]);
-  expect(button(container, "Shepherd this task")).toBeTruthy();
-  root.unmount();
+  m.done();
 });
 
-test("a refused turn-off puts a running row back too", async () => {
-  const row = { _id: "t1", task_id: "t1", enabled: true, mine: true, state: "idle", waiting: 0, per_hour: 6, session: { id: "c1", title: "Queue work" } };
-  world(row);
-  const { container, root } = await mount();
+test("a kept comment carries one action, with why it was kept on hover, and the press sends that comment", async () => {
+  world({ ...base, state: "idle", waiting: 0, kept: [mia, { ...mia, comment_id: "k2", who: "noor", where: "github", why: "role" }] });
+  const m = await mount(<div><ShepherdKeptAction taskId="t1" commentId="k1" /><ShepherdKeptAction taskId="t1" commentId="k9" /></div>);
+  const press = button(m.container, "Tell the session")!;
+  expect(m.container.querySelectorAll("button").length).toBe(1);
+  expect(press.getAttribute("title")).toBe("Linear did not say who wrote it, so it did not wake the session");
+  await click(press);
+  await settle();
+  expect(sent).toEqual([{ action: "tellTaskShepherd", args: ["t1", { comment_id: "k1" }] }]);
+  expect(useInboxStore.getState().taskShepherds.t1).toMatchObject({ waiting: 1, kept: [{ comment_id: "k2" }] });
+  expect(m.container.innerHTML).toBe("<div></div>");
+  m.done();
+  world({ ...base, state: "idle", waiting: 0, kept: [{ ...mia, why: "role", where: "github" }] });
+  const again = await mount(<ShepherdKeptAction taskId="t1" commentId="k1" />);
+  expect(button(again.container, "Tell the session")!.getAttribute("title")).toBe("GitHub did not say they may act on this task, so it did not wake the session");
+  again.done();
+});
+
+test("a teammate's view of a kept comment has no action", async () => {
+  world({ ...base, mine: false, state: "idle", kept: [mia] });
+  const m = await mount(<ShepherdKeptAction taskId="t1" commentId="k1" />);
+  expect(m.container.innerHTML).toBe("");
+  m.done();
+});
+
+test("a refused press puts the kept comment back", async () => {
+  world({ ...base, state: "idle", waiting: 0, kept: [mia] });
+  const m = await mount(<ShepherdKeptAction taskId="t1" commentId="k1" />);
   const realError = toast.error;
   (toast as any).error = () => {};
-  server.refuse = "Task not found";
-  await click(button(container, "Stop"));
+  server.refuse = "Only the person who turned the shepherd on can tell its session";
+  await click(button(m.container, "Tell the session"));
   await settle();
   (toast as any).error = realError;
-  expect(useInboxStore.getState().taskShepherds.t1).toMatchObject({ enabled: true, state: "idle" });
-  root.unmount();
-});
-
-test("a teammate sees that it is shepherded, not by what, and cannot stop it", async () => {
-  world({ _id: "t1", task_id: "t1", enabled: true, mine: false });
-  const { container, root } = await mount();
-  expect(container.textContent).toContain("A teammate's session");
-  expect(button(container, "Stop")).toBeUndefined();
-  expect(container.querySelector("[data-pill]")).toBeNull();
-  root.unmount();
-});
-
-test("a finished task, or one with no session of the viewer's on it, offers nothing", async () => {
-  world();
-  let m = await mount({ ...task, status: "done" });
-  expect(m.container.innerHTML).toBe("");
-  m.root.unmount();
-  m = await mount({ ...task, conversation_ids: ["c2"] });
-  expect(m.container.innerHTML).toBe("");
-  m.root.unmount();
+  expect(useInboxStore.getState().taskShepherds.t1).toMatchObject({ waiting: 0, kept: [mia] });
+  m.done();
 });
