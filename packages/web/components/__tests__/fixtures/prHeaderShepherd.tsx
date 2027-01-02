@@ -149,12 +149,50 @@ try {
   await key(document.activeElement!, "Escape");
   await render(false, "work", { owner_unlinked: true, mine: true });
   assert.ok(!link() && trigger().getAttribute("title") === "Paused");
-  // A trigger a person paused leaves the row on: the menu reads Paused by the trigger's own status, and a choice made there is sent as it is.
+  // A trigger a person paused leaves the row on. Two facts: the word beside the session says Paused, and the menu's check stays on the saved choice.
+  const checkedLabel = async () => {
+    await act(async () => { trigger().click(); });
+    const label = items().filter((el) => el.getAttribute("aria-checked") === "true").map((el) => el.textContent);
+    await key(document.activeElement!, "Escape");
+    return label;
+  };
   await render(true, "everything", { paused: true });
   assert.equal(trigger().dataset.shepherdWakes, "paused");
   assert.equal(trigger().textContent, "Paused");
+  assert.equal(trigger().getAttribute("aria-label"), "What wakes the shepherd: Paused, Wakes on everything", "a screen reader gets both facts");
+  assert.equal(trigger().getAttribute("title"), "Paused\nWakes on everything");
+  assert.deepEqual(await checkedLabel(), ["Everything"], "paused with everything: the saved choice is checked");
+  await render(true, "work", { paused: true });
+  assert.equal(trigger().textContent, "Paused");
+  assert.equal(trigger().getAttribute("aria-label"), "What wakes the shepherd: Paused, Wakes on what needs work");
+  assert.deepEqual(await checkedLabel(), ["What needs work"], "paused with the default: that one is checked");
+  await render(true, undefined, { paused: true });
+  assert.deepEqual(await checkedLabel(), ["What needs work"], "no saved choice is the default");
+  // Choosing the other one moves the check, sent as it is and leaving it paused (no resume in it).
+  await render(true, "work", { paused: true });
+  await choose("Everything");
+  assert.deepEqual(changes.at(-1), ["conv_1", true, "everything"]);
+  await render(true, "everything", { paused: true });
   await choose("What needs work");
   assert.deepEqual(changes.at(-1), ["conv_1", true, "work"]);
+  // "Paused" in the menu is a real choice: it turns the shepherd off.
+  await render(true, "everything", { paused: true });
+  await choose("Paused");
+  assert.deepEqual(changes.at(-1), ["conv_1", false, undefined]);
+  // Choosing the checked one does nothing.
+  const sent = changes.length;
+  await render(true, "everything", { paused: true });
+  await choose("Everything");
+  await render(true, "work", { paused: true });
+  await choose("What needs work");
+  await render(false, "work", { paused: true });
+  await choose("Paused");
+  assert.equal(changes.length, sent, "the checked choice sends nothing");
+  // A row that is off checks Paused, whatever was saved.
+  await render(false, "everything", { paused: true });
+  assert.deepEqual(await checkedLabel(), ["Paused"]);
+  assert.equal(trigger().getAttribute("aria-label"), "What wakes the shepherd: Paused");
+  await render(true, "everything", { paused: true });
   // Starting it again is its own press, with no choice in it: that is what resumes it on the server.
   const resume = () => Array.from(container.querySelectorAll("button")).find((el) => el.textContent === "Resume");
   await act(async () => { resume()!.click(); });
