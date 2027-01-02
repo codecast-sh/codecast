@@ -29,7 +29,7 @@ export function CastFlowBlock({ subcommand, args, rawCmd, output, isError, conve
   const repo = subcommand === "pipeline" ? pipelineCommandRepo(output, isError) : null;
   // One shell command can run several cast commands; the row and its card are the first one's.
   const beside = castCommandCount(rawCmd) - 1;
-  const would = target.dryRun && !made ? dryRunLine(output) : null;
+  const would = target.dryRun && !made ? dryRunLine(output, rawCmd) : null;
   // Modern: the row anatomy (its parts named below), a real disclosure with its chevron.
   const modern = useIsModernStyle();
   const head = modern ? { ...pressable(() => setExpanded(!expanded)), "aria-expanded": expanded, "data-cc-row-head": "" } : { onClick: () => setExpanded(!expanded) };

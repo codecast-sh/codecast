@@ -131,7 +131,7 @@ export function CastCommandBlock({ callId, conversationId, cast, output, isError
     const repo = subcommand === 'pipeline' ? pipelineCommandRepo(output, !!isError) : null;
     // One shell command can run several cast commands; the row and its card are the first one's.
     const beside = castCommandCount(cast.raw) - 1;
-    const would = target.dryRun && !made ? dryRunLine(output) : null;
+    const would = target.dryRun && !made ? dryRunLine(output, cast.raw) : null;
     return (
       <RNView style={styles.row}>
         <TouchableOpacity activeOpacity={0.6} onPress={() => setOpen((o) => !o)} style={styles.head}>

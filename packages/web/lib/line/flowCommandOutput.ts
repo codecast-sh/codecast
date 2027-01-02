@@ -3,6 +3,8 @@
 // command's own words and the CLI's output (`run <id> · cast workflow runs`,
 // or `--json`'s `"run_id"`). Pure.
 
+import { castCommandsIn } from "@codecast/shared/contracts/castCommandLine";
+
 export const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
 
 export type FlowCommandTarget = { flow: string | null; runId: string | null; dryRun: boolean };
@@ -26,15 +28,36 @@ export function flowCommandTarget(subcommand: string, args: string, output: stri
   return { flow, runId, dryRun };
 }
 
+/** What a dry run may print above its plan (cli's flowCommand.ts), and the exit code an agent's shell puts first. Any other line there is another command's. */
+const ABOVE_A_PLAN = /^(?:\s|Exit code \d+$|Running .+, the workspace's default flow$|No team shares this directory: )/;
+
 /**
- * A dry run in one line: what it would have run on, where, and that nothing started ("branch fix-sum · Worker 2 ·
- * nothing started"). Read from the first dry run in the output (cli's flowDryRun.ts), since one shell command can hold
- * several and the card draws the first. Null when the output says none of it.
+ * Whether the first plan in the output is the first command's. A refused dry run prints why and no plan, so when a call
+ * held more dry runs than plans, the first plan is the first command's only if nothing but its own notices and the
+ * call's echoed labels stand above it.
  */
-export function dryRunLine(output: string): string | null {
+function firstPlanIsFirst(text: string, rawCommand: string): boolean {
+  const commands = castCommandsIn(rawCommand);
+  const dry = commands.filter((c) => /^cast\s+flow\s+run\s/.test(c) && /\s--dry-run(?:\s|$)/.test(c));
+  if (commands[0] !== dry[0]) return false;
+  const plans = [...text.matchAll(/^on .+, bound to /gm)];
+  if (!plans.length || plans.length >= dry.length) return true;
+  // With its errors thrown away, a refusal leaves no trace to read.
+  if (/(?:2|&)>\s*[^&\s]/.test(rawCommand)) return false;
+  // The line just above `on …` is the plan's own first line.
+  return text.slice(0, plans[0].index).split("\n").slice(0, -2).every((l) => !l.trim() || ABOVE_A_PLAN.test(l) || rawCommand.includes(l.trim()));
+}
+
+/**
+ * The first dry run of a call in one line: what it would have run on, where, and that nothing started ("branch fix-sum ·
+ * Worker 2 · nothing started"), read from what cli's flowDryRun.ts prints. One shell command can hold several and the
+ * card draws the first, so a plan that may be a later one's gives only "nothing started", true of them all. Null when
+ * the output says none of it.
+ */
+export function dryRunLine(output: string, rawCommand: string): string | null {
   const text = stripAnsi(output);
   const end = text.match(/^Nothing started \(--dry-run\)\.?$/m);
-  const first = end ? text.slice(0, end.index) : text;
+  const first = !firstPlanIsFirst(text, rawCommand) ? "" : end ? text.slice(0, end.index) : text;
   const on = first.match(/^on (.+), bound to /m)?.[1];
   const where = first.match(/^runs on (?:(this machine)$|(.+) \([^()]*\), in its checkout)/m);
   return [on, where?.[1] ?? where?.[2], end ? "nothing started" : null].filter(Boolean).join(" · ") || null;

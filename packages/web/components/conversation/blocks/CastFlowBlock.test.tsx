@@ -34,3 +34,9 @@ test("a dry run of the default flow, named nowhere, still says it is one", () =>
   const html = renderToStaticMarkup(<CastFlowBlock subcommand="run" args="--dry-run" rawCmd="cast flow run --dry-run" output="refs/heads/main" isError />);
   expect(html).toContain(">dry run<");
 });
+
+test("a first dry run refused before its plan never borrows the next one's branch", () => {
+  const html = draw("cast flow run change --branch gone --dry-run; cast flow run change --branch fix-sum --dry-run", `✗ change does not run\n${ran}`);
+  expect(html).toContain(">nothing started<");
+  expect(html).not.toContain("fix-sum");
+});

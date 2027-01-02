@@ -252,7 +252,12 @@ export function castCommandOfInput(input: string): ParsedCastCommand | null {
   }
 }
 
+/** The cast commands a raw shell command runs, in order, each without the shell around it. */
+export function castCommandsIn(rawCommand: string): string[] {
+  return splitShellSegments(unwrapShellCommand(rawCommand.trim())).map(stripCommandPrefixes).filter((s) => /^cast\s+\w/.test(s));
+}
+
 /** How many cast commands a raw shell command runs. A row leads with the first, and says how many ran beside it. */
 export function castCommandCount(rawCommand: string): number {
-  return splitShellSegments(unwrapShellCommand(rawCommand.trim())).filter((s) => /^cast\s+\w/.test(stripCommandPrefixes(s))).length;
+  return castCommandsIn(rawCommand).length;
 }

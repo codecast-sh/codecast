@@ -165,10 +165,26 @@ describe("the fence and the command", () => {
   test("a dry run reads as one line, the first one's when the command held several", () => {
     const run = (where: string) => `\x1b[1mChange\x1b[0m: Drive → Deploy\non branch fix-sum, bound to a new task "Run it"\nruns on ${where}\n\x1b[2mNothing started (--dry-run).\x1b[0m\n`;
     const away = "Worker 2 (Linux) (fca1cbc8, --device), in its checkout of this repository: the change's branch is pushed to origin and fetched there";
-    expect(dryRunLine(run("this machine"))).toBe("branch fix-sum · this machine · nothing started");
-    expect(dryRunLine(run(away))).toBe("branch fix-sum · Worker 2 (Linux) · nothing started");
-    expect(dryRunLine(`== 1\n${run("this machine")}== 2\n${run(away)}== 3\nerror: unknown option '--library'`)).toBe("branch fix-sum · this machine · nothing started");
-    expect(dryRunLine("")).toBeNull();
+    const one = "cast flow run change --branch fix-sum --dry-run";
+    expect(dryRunLine(run("this machine"), one)).toBe("branch fix-sum · this machine · nothing started");
+    expect(dryRunLine(run(away), one)).toBe("branch fix-sum · Worker 2 (Linux) · nothing started");
+    expect(dryRunLine(`== 1\n${run("this machine")}== 2\n${run(away)}== 3\nerror: unknown option '--library'`, `echo '== 1'; ${one}; echo '== 2'; ${one} --device w2; echo '== 3'; ${one} --library`)).toBe("branch fix-sum · this machine · nothing started");
+    expect(dryRunLine("", one)).toBeNull();
+  });
+  test("a dry run refused before it printed a plan never reads as the next one's", () => {
+    const plan = 'Change: Drive → Deploy\non branch fix-b, bound to a new task "Run it"\nruns on this machine\nNothing started (--dry-run).\n';
+    const [a, b] = ["cast flow run change --branch fix-a --dry-run", "cast flow run change --branch fix-b --dry-run"];
+    const refusal = "✗ change does not run: no start\n";
+    expect(dryRunLine(`${refusal}${plan}`, `${a}; ${b}`)).toBe("nothing started");
+    expect(dryRunLine(`== 1\n${refusal}== 2\n${plan}`, `echo '== 1'; ${a} 2>&1; echo '== 2'; ${b} 2>&1`)).toBe("nothing started");
+    // Its errors thrown away, the refusal leaves no trace.
+    expect(dryRunLine(plan, `${a} 2>/dev/null; ${b}`)).toBe("nothing started");
+    // A `cast flow edit` ahead of it prints no plan either.
+    expect(dryRunLine(`✗ no station\n${plan}`, `cast flow edit change add lint --dry-run; ${b}`)).toBe("nothing started");
+    // The later one refused instead: the plan is the first's, under the notices a start prints itself.
+    expect(dryRunLine(`Exit code 1\nRunning change, the workspace's default flow\n${plan}${refusal}`, `cast flow run --branch fix-b --dry-run; ${a}`)).toBe("branch fix-b · this machine · nothing started");
+    // Another command's output above it, with every dry run's plan there.
+    expect(dryRunLine(`abc123 a commit\n${plan}`, `git log --oneline -1; ${b}`)).toBe("branch fix-b · this machine · nothing started");
   });
   test("a cast flow show names the flow it drew: a live flow by its block's slug, an older CLI's @handle by none", () => {
     const live = "\x1b[2m\x1b[0m● on   \x1b[1mUnion fix flow\x1b[0m  \x1b[2magentwatch\x1b[0m\n       sources  every source";
