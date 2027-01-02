@@ -163,10 +163,10 @@ export function AnswerControls({
   const hasBox = wordsBox || gateNote >= 0;
   // A design card's box asks what should change, so where it has a Revise its words are that Revise's note.
   const wordsRevise = drawn && wordsBox ? options.findIndex((o) => takesReviseNote(o)) : -1;
-  // The rows outside the pictures: every option, or on a design card those with no picture, one design's own answer last.
+  // The rows outside the pictures: every option, or on a design card those with no picture, one design's own answer first.
   const listed = kind === 'rank' ? view.order
     : !drawn ? options.map((_, i) => i)
-    : [...options.flatMap((o, i) => (designed.includes(i) || (hasBox && takesReviseNote(o)) ? [] : [i])), ...(shipped >= 0 ? [shipped] : [])];
+    : [...(shipped >= 0 ? [shipped] : []), ...options.flatMap((o, i) => (designed.includes(i) || (hasBox && takesReviseNote(o)) ? [] : [i]))];
   const heldOf = (i: number) => (kind === 'single' ? heldForWords(wordsTyped, options[i]) : undefined);
   const pressOf = (i: number) => heldOf(i) ? undefined
     : kind === 'single' ? (takesReviseNote(options[i]) ? () => pressRevise(i) : () => onAnswer({ index: i }))

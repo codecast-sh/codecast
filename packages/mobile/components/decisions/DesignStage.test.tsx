@@ -155,3 +155,10 @@ test('a docked card names each version, opens it full size, and is answered ther
   m.press(m.button('Pick Name card', gallery));
   expect(m.sent).toEqual([1]);
 });
+
+test("one design's own answer comes first, before the others", () => {
+  const m = mount({ kind: 'single', options: [{ label: 'Drop' }, { label: 'Build', shots: [shot('wide', 1280, 800)] }, { label: 'Change' }] });
+  const words = m.all('Text').map((n) => [n.props.children].flat().join(''));
+  const order = ['Drop', 'Build', 'Change'].sort((a, b) => words.indexOf(a) - words.indexOf(b));
+  expect(order).toEqual(['Build', 'Drop', 'Change']);
+});

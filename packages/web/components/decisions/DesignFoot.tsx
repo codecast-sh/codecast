@@ -10,7 +10,7 @@ import { PickButton, type DesignPick } from "./DesignStage";
 
 // Under a design card's pictures: one line for what should change, then the
 // answers that have no picture to sit under. With one design to ship or not
-// that is every answer, its own last and filled. The open line is the Revise,
+// that is every answer, its own first and filled. The open line is the Revise,
 // so a Revise option draws no button beside it; its digit still works.
 export function DesignFoot({ options, pick, chosen, box, keys = false, submit }: {
   options: DecisionOption[];
@@ -31,10 +31,10 @@ export function DesignFoot({ options, pick, chosen, box, keys = false, submit }:
   const designed = designOptions({ options });
   const one = designed.length === 1 ? designed[0]! : -1;
   const rest = options.flatMap((o, i) => (designed.includes(i) || (box && takesReviseNote(o)) ? [] : [i]));
-  const buttons = one >= 0 ? [...rest, one] : rest;
+  const buttons = one >= 0 ? [one, ...rest] : rest;
   if (!box && !buttons.length && !submit) return null;
   return (
-    <div className="design-foot" data-design-foot>
+    <div className="design-foot" data-design-foot data-described={buttons.some((i) => options[i]!.description) ? "" : undefined}>
       {box && (
         <textarea
           ref={box.boxRef}
@@ -52,7 +52,11 @@ export function DesignFoot({ options, pick, chosen, box, keys = false, submit }:
           {keys && <KeyCap>return</KeyCap>}<span className="design-pick-label">{t("Send")}</span>
         </button>
       )}
-      {buttons.map((i) => <PickButton key={i} index={i} option={options[i]!} pick={pick} on={chosen.has(i)} filled={i === one && !chosen.has(i) && !box?.value.trim()} />)}
+      {buttons.length > 0 && (
+        <div className="design-answers" data-led={one >= 0 ? "" : undefined} data-many={buttons.length > 4 ? "" : undefined}>
+          {buttons.map((i) => <PickButton key={i} index={i} option={options[i]!} pick={pick} on={chosen.has(i)} filled={i === one && !chosen.has(i) && !box?.value.trim()} />)}
+        </div>
+      )}
       {submit}
     </div>
   );
