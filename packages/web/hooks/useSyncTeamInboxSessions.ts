@@ -1,6 +1,6 @@
 import { livenessMapOf } from "@codecast/shared/contracts/inboxSplit";
 import { useCallback, useRef } from "react";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useRestingQuery } from "./useSplitQuery";
 import { useConvex } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
@@ -10,6 +10,11 @@ import { INBOX_RECOVERY_STALE_MS, useRecoveryPoll } from "./useRecoveryPoll";
 import { queryWithSignal } from "../lib/queryWithSignal";
 
 import { useWatchEffect } from "./useWatchEffect";
+
+/** Any teammate's session write re-runs both team queries (about 1 s and 3,000 documents each), so while changes come
+ *  close together each is read once per rest instead of held live (useRestingQuery). */
+export const TEAM_INBOX_REST_MS = 5_000;
+
 // Record the team-mode active id set, change-guarded so an identical payload
 // doesn't allocate a new Set and re-render every subscriber. The panel gates the
 // visible list on this while inbox_scope is "team" (see filterInboxScope). Mirror
@@ -63,7 +68,7 @@ export function applyTeamLivenessPayload(teamId: string | undefined, data: any):
  *
  * Mirrors the personal inbox's liveness split: the list subscription opts out of
  * heartbeat-derived liveness (include_liveness:false) and a tiny
- * teamSessionsLiveness overlay carries the per-second live status, so team mode
+ * teamSessionsLiveness overlay carries the live status, so team mode
  * is as heartbeat-cheap as the personal inbox.
  *
  * All subscriptions pass "skip" when scope isn't "team", so nothing runs (and no
@@ -78,10 +83,11 @@ export function useSyncTeamInboxSessions() {
   const active = scope === "team" && (!activeTeamId || isConvexId(String(activeTeamId)));
   const teamArgs = active ? teamInboxArgs(activeTeamId) : "skip";
 
-  const teamSessions = useQueryNoThrow(api.conversations.listTeamInboxSessions, teamArgs as any).data;
-  const teamLiveness = useQueryNoThrow(
+  const teamSessions = useRestingQuery(api.conversations.listTeamInboxSessions, teamArgs, TEAM_INBOX_REST_MS).data;
+  const teamLiveness = useRestingQuery(
     api.conversations.teamSessionsLiveness,
     active ? { activeTeamId: activeTeamId as Id<"teams"> | undefined } : "skip",
+    TEAM_INBOX_REST_MS,
   ).data;
 
   const lastSyncRef = useRef(Date.now());

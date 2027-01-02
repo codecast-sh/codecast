@@ -10,6 +10,7 @@ import { closeDomWindow } from "../../test-helpers/domGlobals";
 mock.restore();
 
 let asking = false;
+let asked: any;
 let answer: unknown;
 const React = await import("react");
 const convexReact = await import("convex/react");
@@ -27,6 +28,7 @@ mock.module("convex/react", () => ({
     const [, redraw] = React.useState(0);
     React.useEffect(() => { push = () => redraw((n) => n + 1); }, []);
     asking = "value" in queries;
+    if (asking) asked = (queries.value as any).args;
     return asking ? { value: answer } : {};
   },
 }));
@@ -38,7 +40,7 @@ const restoreGlobals = replaceGlobals({ window: dom.window, document: dom.window
 
 const { createRoot } = await import("react-dom/client");
 const { splitRows } = await import("@codecast/shared/contracts/inboxSplit");
-const { useSplitQueryNoThrow } = await import("../useSplitQuery");
+const { useRestingQuery, useSplitQueryNoThrow } = await import("../useSplitQuery");
 
 afterAll(() => {
   mock.module("convex/react", () => convexReact);
@@ -197,6 +199,31 @@ test("a read still out when the window stops feeding is never handed on", async 
   await draw(<Inbox on={false} />);
   await act(async () => late(list("old")));
   expect(shown).toBeUndefined();
+});
+
+/** A board whose args change under it, as the team inbox's do on a team switch. */
+function Team({ team }: { team: string }) {
+  shown = useRestingQuery(QUERY, { team }, REST).data;
+  return null;
+}
+
+test("new args while it rests ask at once, and never draw or land the last ones' answer", async () => {
+  client.url = "https://server.test";
+  answer = "a1";
+  await draw(<Team team="a" />);
+  await pass(1_000);
+  await act(async () => { answer = "a2"; push(); });
+  expect([shown, asking]).toEqual(["a2", false]);
+  let late = (_: unknown) => {};
+  read = () => new Promise((done) => { late = done; });
+  await pass(REST);
+  answer = undefined;
+  await draw(<Team team="b" />);
+  expect([shown, asking, asked]).toEqual([undefined, true, { team: "b" }]);
+  await act(async () => late("a3"));
+  expect(shown).toBeUndefined();
+  await act(async () => { answer = "b1"; push(); });
+  expect([shown, asking]).toEqual(["b1", true]);
 });
 
 test("without a rest it stays live through every change", async () => {
