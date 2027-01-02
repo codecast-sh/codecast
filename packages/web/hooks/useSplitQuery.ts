@@ -217,17 +217,19 @@ const HTTP_READ_DEADLINE_MS = 20_000;
  * A subscription that gives way to single reads while its answers come close together. An answer that differs from the
  * last one and follows it within two rests (five seconds at least) lets go of the subscription. From then on the query
  * is read once over HTTP every `rest` ms, until a read finds nothing new and the subscription takes over again. The
- * first change after a quiet spell still arrives at once. Without `rest` it is useQueryNoThrow.
+ * first change after a quiet spell still arrives at once. New args start over, and never draw the last ones' answer.
+ * Without `rest` it is useQueryNoThrow.
  *
  * Reads, not a subscription asked for again: the server starts the next run of a live query before it hears that the
  * client let go, and answers nothing else on the socket until that run ends. Asking again cost the largest account two
  * runs for each answer and put live status 4 to 7 s behind (2027-01-02).
  */
-function useRestingQuery(query: FunctionReference<"query">, args: Record<string, any> | "skip", rest: number | undefined) {
+export function useRestingQuery(query: FunctionReference<"query">, args: Record<string, any> | "skip", rest: number | undefined) {
   const [resting, setResting] = useState(false);
-  const [held, setHeld] = useState<unknown>(undefined);
-  const last = useRef<{ value: unknown; at: number; rested: boolean } | null>(null);
+  const [held, setHeld] = useState<{ of: string; value: unknown } | null>(null);
+  const last = useRef<{ of: string; value: unknown; at: number; rested: boolean } | null>(null);
   const skip = args === "skip";
+  const of = rest && !skip ? JSON.stringify(args) : "";
   const sub = useQueryNoThrow(query, skip || resting ? "skip" : (args as any));
   const url = useConvex()?.url;
   const token = useAuthToken();
@@ -239,24 +241,28 @@ function useRestingQuery(query: FunctionReference<"query">, args: Record<string,
     if (!rest) return;
     if (skip) {
       last.current = null;
-      setHeld(undefined);
+      setHeld(null);
       setResting(false);
       return;
+    }
+    if (last.current && last.current.of !== of) {
+      last.current = null;
+      setResting(false);
     }
     const value = sub.data;
     const prev = last.current;
     if (value === undefined || value === prev?.value) return;
     const now = Date.now();
     if (prev?.rested && JSON.stringify(value) === JSON.stringify(prev.value)) {
-      last.current = { value, at: now, rested: false };
+      last.current = { of, value, at: now, rested: false };
       return;
     }
     // After a rest, a different answer is enough: a large account takes seconds to answer, which is no quiet spell.
     const busy = !!prev && (prev.rested || now - prev.at < Math.max(2 * rest, BUSY_GAP_MS));
-    last.current = { value, at: now, rested: busy };
-    setHeld(value);
+    last.current = { of, value, at: now, rested: busy };
+    setHeld({ of, value });
     if (busy) setResting(true);
-  }, [rest, skip, sub.data]);
+  }, [rest, skip, of, sub.data]);
 
   useWatchEffect(() => {
     if (!rest || !resting) return;
@@ -272,15 +278,15 @@ function useRestingQuery(query: FunctionReference<"query">, args: Record<string,
       clearTimeout(timer);
       if (over) return;
       if (value === undefined || JSON.stringify(value) === JSON.stringify(last.current?.value)) return goLive();
-      last.current = { value, at: Date.now(), rested: true };
-      setHeld(value);
+      last.current = { of, value, at: Date.now(), rested: true };
+      setHeld({ of, value });
       timer = setTimeout(read, rest);
     };
     timer = setTimeout(read, rest);
     return () => { over = true; clearTimeout(timer); };
-  }, [rest, resting, account]);
+  }, [rest, resting, account, of]);
 
-  return { data: rest ? (held as any) : sub.data, error: sub.error };
+  return { data: rest ? (held?.of === of ? (held.value as any) : undefined) : sub.data, error: sub.error };
 }
 
 /** useQueryNoThrow for a split-capable inbox query: returns the whole result, rebuilt. `rest`: see useRestingQuery. */
