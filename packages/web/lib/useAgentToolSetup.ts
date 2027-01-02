@@ -10,12 +10,13 @@
  * a machine's local state, not server data, so it has no home in the store.
  */
 
-import { useCallback, useState, useSyncExternalStore } from "react";
+import { useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import type { AgentSetupTool, AgentToolSetupStatus } from "@codecast/shared/contracts";
 import { useWatchEffect } from "../hooks/useWatchEffect";
+import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { captureError } from "./analytics";
 import { useWatchedCommand } from "./useProviderKeyCommand";
 
@@ -58,9 +59,18 @@ export function useAgentToolSetup(target: AgentSetupTarget | null, tool: AgentSe
   const checkCmd = useWatchedCommand(CHECK_TIMEOUT_MS);
   const startCmd = useWatchedCommand(CHECK_TIMEOUT_MS);
   const [waitingSince, setWaitingSince] = useState<number | null>(null);
+  // Permission is live-only, unlike the cached machine label drawn by cards.
+  // Every conversation caller (including the phone) goes through this guard.
+  const permission = useQueryNoThrow(api.devices.getConversationMachine,
+    enabled && target && "conversationId" in target ? { conversation_id: target.conversationId as Id<"conversations"> } : "skip");
+  const canAct = enabled && !!target && ("deviceId" in target || permission.data?.is_mine === true);
+  // A callback retained by a timer or an earlier render must not retain a grant.
+  const liveTarget = useRef({ key, canAct });
+  liveTarget.current = { key, canAct };
+  const permitted = useCallback(() => liveTarget.current.key === key && liveTarget.current.canAct, [key]);
 
   const send = useCallback(async (op: "check" | "start"): Promise<string | null> => {
-    if (!target) return null;
+    if (!target || !permitted()) return null;
     try {
       const res = await enqueue({
         ...("conversationId" in target ? { conversation_id: target.conversationId as Id<"conversations"> } : { device_id: target.deviceId }),
@@ -74,20 +84,21 @@ export function useAgentToolSetup(target: AgentSetupTarget | null, tool: AgentSe
       return null;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [targetKey, enqueue, key, tool]);
+  }, [targetKey, enqueue, key, tool, permitted]);
 
   const check = useCallback(async () => {
+    if (!permitted()) return;
     put(key, { askedAt: Date.now() });
     const id = await send("check");
-    if (id) checkCmd.watch(id);
-  }, [key, send, checkCmd.watch]);
+    if (id && permitted()) checkCmd.watch(id);
+  }, [key, send, checkCmd.watch, permitted]);
 
   // One check per machine and tool while it is fresh, whichever surface mounts first.
   useWatchEffect(() => {
-    if (!enabled || !targetKey) return;
+    if (!canAct || !targetKey) return;
     if (Date.now() - (entries.get(key)?.askedAt ?? 0) < FRESH_MS) return;
     void check();
-  }, [enabled, targetKey, key, check]);
+  }, [canAct, targetKey, key, check]);
 
   // The machine's answer, shared with every surface asking about it.
   const outcome = checkCmd.outcome;
@@ -100,30 +111,32 @@ export function useAgentToolSetup(target: AgentSetupTarget | null, tool: AgentSe
   }, [checkCmd.unanswered, key]);
 
   const start = useCallback(async () => {
+    if (!permitted()) return;
     put(key, { error: undefined });
     const id = await send("start");
-    if (!id) return;
+    if (!id || !permitted()) return;
     startCmd.watch(id);
     setWaitingSince(Date.now());
-  }, [key, send, startCmd.watch]);
+  }, [key, send, startCmd.watch, permitted]);
 
   const ready = !!entry?.status?.ready;
   // While a started step is pending, ask again every few seconds until it lands.
   useWatchEffect(() => {
     if (waitingSince === null) return;
-    if (ready || Date.now() - waitingSince > START_WAIT_MS) {
+    if (!canAct || ready || Date.now() - waitingSince > START_WAIT_MS) {
       setWaitingSince(null);
       return;
     }
     const t = setTimeout(() => void check(), RECHECK_MS);
     return () => clearTimeout(t);
-  }, [waitingSince, ready, entry?.status, check]);
+  }, [canAct, waitingSince, ready, entry?.status, check]);
 
   const startFailed = startCmd.outcome?.state === "failed" ? startCmd.outcome.error : null;
   return {
+    canAct,
     status: entry?.status,
     error: startFailed ?? entry?.error ?? null,
-    checking: enabled && !entry?.status && !entry?.error,
+    checking: canAct && !entry?.status && !entry?.error,
     /** A step was started on the machine and the card is waiting for it to land. */
     waiting: waitingSince !== null,
     check,

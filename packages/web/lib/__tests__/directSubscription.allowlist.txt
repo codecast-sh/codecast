@@ -103,3 +103,5 @@ web/hooks/useTakeoverPreviews.ts 1  # preview of a consequential act, must be cu
 web/hooks/useTeamFeed.ts 1  # the caller feeds the store with the answer
 web/lib/calls/roomRecordingEnd.ts 1  # a call in progress, its live transcript
 web/lib/useProviderKeyCommand.ts 1  # live presence or an in-flight request, a held answer would be false
+
+web/lib/useAgentToolSetup.ts 1 # Live permission to send setup commands to a session runner; a saved ownership answer must never authorize a probe.
