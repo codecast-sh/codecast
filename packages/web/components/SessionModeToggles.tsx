@@ -265,8 +265,9 @@ export type SessionPlacement = "checkout" | "worktree" | "cloud";
  * agent's own cloud). Same state as SessionModeToggles; the owner maps a pick
  * onto its transitions (onPick). On a host, the workspace and start-from
  * choices sit in the menu; a cloud agent's options follow it in the row.
- * `machineRows` are the machines to choose from, and `machineWords` names the
- * one picked when the placement alone does not say it.
+ * `machineRows` are the machines to choose from, a pick that is kept for the
+ * next session too, where the cloud row moves this session alone.
+ * `machineWords` names the one picked when the placement alone does not say it.
  */
 export function SessionPlacementMenu({ cloudHost, cloudPool, cloudMode, cloudToggleEnabled, cloudRefusal, isolated, shared = false, onToggleShared, startFrom = "checkout", onSetStartFrom, cloudAgent, onPick, machineRows, machineWords }: SessionModeTogglesProps & { onPick: (p: SessionPlacement) => void; machineRows?: ReactNode; machineWords?: ReactNode }) {
   const cloudOn = cloudAgent ? cloudAgent.on : cloudMode;
@@ -278,7 +279,7 @@ export function SessionPlacementMenu({ cloudHost, cloudPool, cloudMode, cloudTog
   const rows: { key: SessionPlacement; icon: typeof Folder; label: string; hint: string; disabled?: boolean; title?: string }[] = [
     { key: "checkout", icon: Folder, label: "This checkout", hint: "edits the folder in place", disabled: localLocked },
     { key: "worktree", icon: GitBranch, label: "Own worktree", hint: "its own branch", disabled: localLocked },
-    ...(cloudName ? [{ key: "cloud" as const, icon: Cloud, label: cloudName, hint: cloudAgent ? cloudAgent.spec.vendor : hostLocked ? "turned off" : "cloud host", disabled: hostLocked, title: hostLocked ? cloudRefusal! : undefined }] : []),
+    ...(cloudName ? [{ key: "cloud" as const, icon: Cloud, label: cloudName, hint: cloudAgent ? cloudAgent.spec.vendor : hostLocked ? "turned off" : machineRows ? "this session only" : "cloud host", disabled: hostLocked, title: hostLocked ? cloudRefusal! : undefined }] : []),
   ];
   const now = rows.find((r) => r.key === current) ?? rows[0];
   const Icon = now.icon;
@@ -298,8 +299,7 @@ export function SessionPlacementMenu({ cloudHost, cloudPool, cloudMode, cloudTog
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-[17rem] max-w-[calc(100vw-1rem)] max-h-[min(70vh,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto">
           <DropdownMenuLabel className="text-mark uppercase tracking-wider text-sol-text-dim">Runs in</DropdownMenuLabel>
-          {/* With the machines listed below, a cloud host is picked there, not twice. */}
-          {rows.filter((r) => !(r.key === "cloud" && machineRows && !cloudAgent)).map((r) => (
+          {rows.map((r) => (
             <DropdownMenuItem key={r.key} disabled={r.disabled} title={r.title} onSelect={() => { if (r.key !== current) onPick(r.key); }} className="flex items-center gap-2 text-xs">
               {check(r.key === current)}
               <r.icon className="w-3.5 h-3.5 text-sol-text-dim" />

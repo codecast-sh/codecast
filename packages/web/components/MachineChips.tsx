@@ -196,7 +196,7 @@ export function MachineMenuItems({ machines: roster, selectedPool, selectedDevic
   return (
     <>
       <DropdownMenuSeparator />
-      {label(t("On"))}
+      {label(t("Machine, kept for next time"))}
       {pools.map((pool) => (
         <DropdownMenuItem key={pool.key} role="menuitemradio" aria-checked={selectedPool === pool.name} onSelect={() => onPick(pool.pick(), true)} data-pool-option={pool.name} title={pool.members.map(deviceDisplayName).join(", ")} className="flex items-center gap-2 text-xs">
           {mark(selectedPool === pool.name)}

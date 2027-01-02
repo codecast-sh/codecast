@@ -231,8 +231,14 @@ export function createComposeSlice(set: any, get: any): ComposeSliceState {
       const row = this.sessions[id];
       if (!row || isConvexId(id)) return;
       // A commit makes an ephemeral session an ordinary one, so the two never ride together: the later press wins.
-      if (on) { row._fireAndForget = true; if (row._temporary) dropTemporaryIntentEverywhere(this, id, "setStubFireAndForget", get); }
-      else delete row._fireAndForget;
+      if (on) {
+        row._fireAndForget = true;
+        if (row._temporary) {
+          // Ephemeral had made it private. Losing the expiry must not show it to the team: that takes a pick in the sharing menu.
+          for (const held of [row, this.conversations[id]]) if (held) { held._visibility = "private"; if (held._team === "team") delete held._team; }
+          dropTemporaryIntentEverywhere(this, id, "setStubFireAndForget", get);
+        }
+      } else delete row._fireAndForget;
     }),
     setStubTemporary: sync(function (this: StubDraft, id: string, on: boolean) {
       if (isConvexId(id)) return;
