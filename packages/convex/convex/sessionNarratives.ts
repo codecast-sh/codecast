@@ -4,8 +4,8 @@
 //   touch    (sessionNarrativeAsk.ts) the client says someone has the session
 //            open beside its overview, and asks for a write when one is due
 //   refresh  the same question after a turn ends (lib/sessionNarrativeTrigger),
-//            for a session someone has open or a person wrote in lately, so the
-//            overview is there before anyone opens the session
+//            for a session someone has open and every other one in an inbox,
+//            so the overview is there before anyone opens the session
 //   write    (sessionNarrativeWriter.ts) reads the messages and asks the model
 //   settle   puts the overview on the row; the old one stands until then
 //   forConversation  the row, for anyone who may read the session
@@ -23,7 +23,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { canAccessConversation } from "./lib/access";
 import { bumpWindow } from "./ipRateLimit";
-import { keepsReady, narrativeDueAt, overviewPutAway, readNarrativeRow, toldInFull, VIEWED_MS } from "./lib/sessionNarrativeTrigger";
+import { BUSY_MESSAGES, keepsReady, narrativeDueAt, READY_WAIT_MS, readNarrativeRow, toldInFull, VIEWED_MS } from "./lib/sessionNarrativeTrigger";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { chapterNoteFields, narrativeFields, recordLineFields, skippedFields } from "./sessionNarrativesSchema";
 
@@ -35,8 +35,8 @@ const RETRY_AFTER_MS = 5 * 60_000;
 /** Writes one session may take in an hour, whoever is looking and whatever asked for them. */
 export const SESSION_RATE = { max: 8, window_ms: 60 * 60_000 };
 
-/** Overviews written ahead for one person's sessions in a day. */
-export const READY_RATE = { max: 200, window_ms: 24 * 60 * 60_000 };
+/** Overviews written ahead for one person's sessions in a day: a whole inbox of first ones, and a busy day's rewrites. */
+export const READY_RATE = { max: 500, window_ms: 24 * 60 * 60_000 };
 /** Sessions one client may ask about at a time. */
 export const MANY = 40;
 
@@ -77,14 +77,15 @@ export const forMany = query({
   },
 });
 
-/** Start a write when one is due, or come back when it will be. `spend` is asked only when a model call follows. `ahead`: nobody is looking, so a turn in progress is left to end first, which asks again. */
+/** Start a write when one is due, or come back when it will be. `spend` is asked only when a model call follows. `ahead`: nobody is looking, so a turn in progress is left to end first, which asks again. An agent that is hardly ever between turns is written up in the middle of one, once there is much to tell and the last telling is hours old. */
 export async function writeWhenDue(ctx: MutationCtx, conversation: Doc<"conversations">, row: Doc<"session_narratives">, spend?: () => Promise<boolean>, ahead = false): Promise<void> {
   if (row.status === "pending") return;
   const now = Date.now();
   if (row.status === "failed" && now - row.asked_at < RETRY_AFTER_MS) return;
   const live = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q) => q.eq("conversation_id", conversation._id)).order("desc").first();
   const working = ACTIVE_AGENT_STATUSES.has(live?.agent_status ?? "");
-  if (ahead && working) return;
+  const longUntold = conversation.message_count - (row.written_count ?? 0) >= BUSY_MESSAGES && now - (row.written_at ?? 0) > READY_WAIT_MS;
+  if (ahead && working && !longUntold) return;
   const written = !row.narrative || toldInFull(row.narrative) ? row : undefined;
   const at = narrativeDueAt({
     count: conversation.message_count,
@@ -121,7 +122,6 @@ export const refresh = internalMutation({
     if (!viewed && !keepsReady(conversation, row, Date.now())) return;
     if (!(await workspaceHasFeature(ctx, { team_id: conversation.team_id, user_id: conversation.user_id }, "session_overview"))) return;
     if (viewed) return void (await writeWhenDue(ctx, conversation, row));
-    if (await overviewPutAway(ctx, conversation.user_id)) return;
     await writeAhead(ctx, conversation, row);
   },
 });
