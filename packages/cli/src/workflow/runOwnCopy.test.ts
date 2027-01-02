@@ -218,7 +218,12 @@ describe("a second try at a copy that stayed because a process could not be read
     await quiet(() => releaseEndedRunTree(repo, context(), { over, tell: async (t) => void told.push(t), about: { taskId: "ct-1" }, checks }));
     return told;
   };
-  const again = (hours: number, checks: object = clear) => tryLaterCopy("run-1", call, { now: Date.now() + hours * HOUR, checks });
+  /** The runs live on this machine; null where that cannot be asked. */
+  let live: Set<string> | null = new Set();
+  beforeEach(() => { live = new Set(); });
+  const again = (hours: number, checks: object = clear) => tryLaterCopy("run-1", call, { now: Date.now() + hours * HOUR, checks, live: async () => live });
+  /** Another run's checkpoint, which says it works in the same folder. */
+  const worksThere = (run: string) => write(repo, `.git/cast-line/${NAME}/runs/${run}.json`, JSON.stringify({ run_id: run, context: { worktree: NAME } }));
   const due = (hours: number) => dueCopies(Date.now() + hours * HOUR);
   const note = () => path.join(root, "home/.codecast/run-copies-later/run-1.json");
 
@@ -312,6 +317,36 @@ describe("a second try at a copy that stayed because a process could not be read
       expect(await due(1000)).toEqual([]);
     });
   }
+
+  test("another run that took the folder up since and waits at a decision keeps it until it is over", async () => {
+    await ends(hidden);
+    worksThere("run-2");
+    live = new Set(["run-2"]);
+    expect(await again(1.1)).toContain("run run-2 works in it");
+    live = null;
+    expect(await again(3)).toContain("could not be listed");
+    live = new Set();
+    write(repo, `.git/cast-line/${NAME}/runs/run-3.json`, "{");
+    expect(await again(5)).toContain("could not be read");
+    fs.rmSync(path.join(repo, `.git/cast-line/${NAME}/runs/run-3.json`));
+    expect(fs.existsSync(tree)).toBe(true);
+    expect(said).toEqual([]);
+    expect(await again(8)).toContain("Removed the run's own copy");
+  });
+
+  test("a run of the same work that has yet to start keeps it", async () => {
+    await ends(hidden);
+    others = [{ _id: "run-2", status: "pending", created_at: 200 }];
+    expect(await again(1.1)).toContain("run run-2 of the same work is pending");
+    expect(fs.existsSync(tree)).toBe(true);
+  });
+
+  test("a run that takes the folder up while it is looked at keeps it", async () => {
+    await ends(hidden);
+    expect(await again(1.1, { ...clear, nothingOpen: () => worksThere("run-2") })).toContain("run run-2 took it up meanwhile");
+    expect(fs.existsSync(tree)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(note(), "utf-8")).began).toBeUndefined();
+  });
 
   test("a machine reserved for records since then keeps it", async () => {
     await ends(hidden);

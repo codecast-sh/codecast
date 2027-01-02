@@ -17,6 +17,7 @@ let root: string, repo: string, tree: string, marker: string, state: string, log
 let saved: Record<string, string | undefined>;
 let created: number;
 let status: string;
+let stations: Array<{ node_id: string; started_at?: number }>;
 const write = (file: string, value: string) => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, value);
@@ -25,7 +26,7 @@ const checkpoint = (run = "one", worktree = name) =>
   write(path.join(repo, ".git/cast-line", worktree, "runs", run + ".json"), JSON.stringify({ run_id: run, context: { worktree, task_id: "ct-1" } }));
 const call = async (route: string, body: Record<string, unknown>) => {
   expect(route).toBe("/cli/workflow-runs/list");
-  return { runs: [{ _id: body.run_id, status, created_at: created }] };
+  return { runs: [{ _id: body.run_id, status, created_at: created, node_statuses: stations }] };
 };
 const scan = (opts: Parameters<typeof findOldCopies>[1] = {}) =>
   findOldCopies(call, { roots: [repo], machine, live: new Set(), busy: () => false, rollout: Infinity, ...opts });
@@ -36,6 +37,7 @@ function setup() {
   write(log, `=== workspace setup @ ${start.toISOString()} ===\ncwd: ${tree}\n=== setup complete ===\n`);
   Bun.sleepSync(Math.max(0, start.getTime() + 3 - Date.now()));
   fs.utimesSync(log, start, new Date(start.getTime() + 2));
+  stations = [{ node_id: "start", started_at: start.getTime() + 1000 }];
 }
 beforeEach(() => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "old-copy-")));
@@ -76,7 +78,7 @@ test("a proved old copy goes through the ordinary checks without a comment", asy
   const note = JSON.parse(fs.readFileSync(noteFile("one"), "utf8"));
   expect(note.at).toBe(fs.statSync(log).mtime.toISOString());
   expect(note.waits).toBe(true);
-  const result = await tryLaterCopy("one", call, { checks: { machine, reservedFor: () => null, nothingOpen: () => {} } });
+  const result = await tryLaterCopy("one", call, { live: async () => new Set(), checks: { machine, reservedFor: () => null, nothingOpen: () => {} } });
   expect(result).toContain("Removed the run's own copy");
   expect(fs.existsSync(tree)).toBe(false);
 });
@@ -85,6 +87,9 @@ for (const [why, change] of [
   ["checkpoint does not name it", () => write(path.join(repo, ".git/cast-line", name, "runs/one.json"), JSON.stringify({ run_id: "one", context: {} }))],
   ["state absent", () => fs.renameSync(state, state + ".old")],
   ["state names another tree", () => write(state, JSON.stringify({ name, manifest: {}, path: repo }))],
+  ["the run was over before the folder was made", () => { stations = [{ node_id: "start", started_at: created + 1 }]; }],
+  ["no station right after the setup", () => { stations = [{ node_id: "start", started_at: Date.now() + 3_600_000 }]; }],
+  ["the server names no station times", () => { stations = [{ node_id: "start" }]; }],
   ["run started later", () => { created = Date.now() + 1000; }],
   ["setup missing", () => fs.renameSync(log, log + ".old")],
   ["setup before birth", () => fs.renameSync(log, path.join(path.dirname(log), "setup-2020-01-01T00-00-00-000Z.log"))],
@@ -158,7 +163,7 @@ test("a marker alone suffices and a settled copy is left alone thereafter", asyn
   expect(await scan()).toEqual({ "existing marker": 1 });
   expect(fs.readFileSync(marker, "utf8")).toBe(original);
   const checks = { machine, reservedFor: () => "legal records" };
-  expect(await tryLaterCopy("one", call, { checks })).toContain("stays");
+  expect(await tryLaterCopy("one", call, { checks, live: async () => new Set() })).toContain("stays");
   await scan();
   expect(fs.existsSync(noteFile("one"))).toBe(false);
   fs.renameSync(tree, tree + "-old");

@@ -79,7 +79,19 @@ function firstSetup(tree: string, born: number): string {
   }
 }
 
-function oldMarker(repo: string, root: string, name: string, run: string, created: number, owners: Set<string>, rollout = ROLLOUT): CopyMarker {
+/** How long after a copy's setup the station it was made for may start: a runner makes the copy and goes straight on. */
+const TO_STATION = 5 * 60_000;
+type Row = { created_at: number; node_statuses?: Array<{ started_at?: number }> };
+/**
+ * A runner makes its copy right before a station starts, its first one or one that finds the copy gone. So a station
+ * of this run that started just after the setup shows who the copy was made for. One made under the same name after the
+ * run was over, by hand or by other work, has no such station.
+ */
+const madeForStation = (row: Row, setupEnd: number) =>
+  (row.node_statuses ?? []).some(({ started_at: at }) => at !== undefined && at >= setupEnd && at - setupEnd <= TO_STATION);
+
+function oldMarker(repo: string, root: string, name: string, run: string, row: Row, owners: Set<string>, rollout = ROLLOUT): CopyMarker {
+  const created = row.created_at;
   const tree = path.join(root, ".codecast/worktrees", name);
   if (!owners.has(run)) throw new Error("checkpoint does not name tree");
   if (owners.size !== 1) throw new Error("another checkpoint names tree");
@@ -90,7 +102,9 @@ function oldMarker(repo: string, root: string, name: string, run: string, create
   const born = fs.lstatSync(tree).birthtimeMs;
   if (!Number.isFinite(created) || !(created > 0 && born > created)) throw new Error("birth not after run creation");
   if (born >= rollout) throw new Error("after marker rollout");
-  return { run, tree, repo, id, at: firstSetup(tree, born) };
+  const at = firstSetup(tree, born);
+  if (!madeForStation(row, Date.parse(at))) throw new Error("no station of the run started right after its setup");
+  return { run, tree, repo, id, at };
 }
 
 async function processes() {
@@ -135,7 +149,7 @@ export async function findOldCopies(call: RunCall, opts: Options = {}) {
         const row = (await call("/cli/workflow-runs/list", { run_id: run, limit: 1, slim: true }))?.runs?.[0];
         if (row?._id !== run || !["completed", "failed"].includes(row.status)) { count(tree, "run not ended"); continue; }
         const inspect = () => {
-          const marker: CopyMarker = marked ? JSON.parse(fs.readFileSync(record, "utf8")) : oldMarker(repo, under, name, run, row.created_at, owners, opts.rollout);
+          const marker: CopyMarker = marked ? JSON.parse(fs.readFileSync(record, "utf8")) : oldMarker(repo, under, name, run, row, owners, opts.rollout);
           if (marker.run !== run || marker.tree !== tree || marker.repo !== repo || marker.id !== id || folderId(tree) !== id || !Number.isFinite(Date.parse(marker.at))) throw new Error("marker mismatch");
           return marker;
         };

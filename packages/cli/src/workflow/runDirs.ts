@@ -52,7 +52,7 @@ export function* runCheckpointsOf(cwd: string, runIds?: Iterable<string>, strict
   const root = lineRunsRoot(cwd);
   const wanted = runIds ? [...runIds].map((id) => `${id.replace(/[^\w-]/g, "")}.json`) : null;
   let dirs: string[];
-  try { dirs = fs.readdirSync(root); } catch (err) { if (strict) throw err; return; }
+  try { dirs = fs.readdirSync(root); } catch (err) { if (strict && (err as NodeJS.ErrnoException).code !== "ENOENT") throw err; return; }
   for (const dir of dirs) {
     let names = wanted;
     if (!names) {
@@ -102,9 +102,9 @@ export function runTreesOf(cwd: string, runIds: Iterable<string>): Set<string> {
   return trees;
 }
 
-/** The runs with a checkpoint here that work in worktree `name` (treesOfRun), live or not, with the task each is on. */
-export function runsWorkingIn(cwd: string, name: string): Array<{ runId: string; taskId: string | null }> {
-  return [...runCheckpointsOf(cwd)]
+/** The runs with a checkpoint here that work in worktree `name` (treesOfRun), live or not, with the task each is on. `strict`: throws where one cannot be read. */
+export function runsWorkingIn(cwd: string, name: string, strict = false): Array<{ runId: string; taskId: string | null }> {
+  return [...runCheckpointsOf(cwd, undefined, strict)]
     .filter(({ dir, context }) => treesOfRun(cwd, dir, context).includes(name))
     .map(({ runId, context }) => ({ runId, taskId: typeof context.task_id === "string" ? context.task_id : null }));
 }
