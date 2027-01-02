@@ -58,6 +58,7 @@ describe("agent-facing text never sends a person to a terminal", () => {
   });
 
   test("every allowlist entry still matches, so a fixed gap leaves the list", () => {
-    for (const a of ALLOWED) expect(fs.readFileSync(path.join(ROOT, a.file), "utf8")).toContain(a.text);
+    // Compared as a list: `toContain` on a file prints the whole file when it fails.
+    expect(ALLOWED.filter((a) => !fs.readFileSync(path.join(ROOT, a.file), "utf8").includes(a.text))).toEqual([]);
   });
 });

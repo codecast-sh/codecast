@@ -89,6 +89,33 @@ export function parseRunnerVerdict(raw: unknown): { verdict: RunnerVerdict } | {
   };
 }
 
+/** The most a stored verdict's jobs may weigh as JSON: a Convex document holds 1 MiB, log ids and the row's own fields included. */
+export const VERDICT_JOBS_BYTES = 700_000;
+const bytesOf = (x: unknown) => new TextEncoder().encode(JSON.stringify(x)).length;
+
+/**
+ * A verdict's jobs cut to what its row can hold. A red run whose failures were too long to store was taken for a broken
+ * host and run again until its attempts ran out, so its landing never heard it was red (six commits on 2027-01-02).
+ * Texts go first, longest cut first, then the failures past the first few of each job, which its note counts.
+ */
+export function fitJobs<J extends Pick<RunnerVerdictJob, "failing" | "note">>(jobs: J[], max = VERDICT_JOBS_BYTES): J[] {
+  const head = (t: string, n: number) => (t.length > n ? `${t.slice(0, n)}…` : t);
+  const cut = (chars: number, keep: number): J[] => jobs.map((j) => {
+    const dropped = j.failing.length - keep;
+    return {
+      ...j,
+      failing: j.failing.slice(0, keep).map((f) => ({ ...f, test: f.test && head(f.test, chars), assertion: f.assertion && head(f.assertion, chars), excerpt: f.excerpt.length > chars ? f.excerpt.slice(-chars) : f.excerpt })),
+      ...(dropped > 0 ? { note: [head(j.note ?? "", chars), `${dropped} more failures are in the log`].filter(Boolean).join("; ") } : {}),
+    };
+  });
+  let fitted = jobs;
+  for (const [chars, keep] of [[4000, Infinity], [1000, Infinity], [300, Infinity], [300, 20], [300, 3]] as const) {
+    if (bytesOf(fitted) <= max) break;
+    fitted = cut(chars, keep);
+  }
+  return fitted;
+}
+
 /** How much of a job's log codecast keeps: its tail, before gzip. */
 export const RUNNER_LOG_TAIL_BYTES = 2 * 1024 * 1024;
 

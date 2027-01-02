@@ -35,3 +35,26 @@ test("job logs are uploaded side by side, a dozen at most, and each stays with i
   expect(most).toBeGreaterThan(1);
   expect(most).toBeLessThanOrEqual(12);
 });
+
+test("a red run whose failures are too long to store is recorded red, its texts cut first", async () => {
+  const failing = (n: number, size: number) => Array.from({ length: n }, (_, i) => ({ job: "t", test: `test ${i}`, assertion: `wrong ${"a".repeat(size)}`, file: "a.test.ts", line: i, excerpt: `${"b".repeat(size)} end` }));
+  const record = async (jobs: unknown[]) => {
+    const file = path.join(dir, "red.json");
+    fs.writeFileSync(file, JSON.stringify({ version: 1, repository: "o/r", sha: "b".repeat(40), name: "ci", kind: "landing", host: "h", run_id: "castci-2", started_at: 1, finished_at: 2, status: "completed", conclusion: "failure", jobs }));
+    await recordVerdict({ getCliEndpoint: () => ({ siteUrl: `http://127.0.0.1:${server.port}`, apiToken: "t" }), detectCurrentSessionId: () => null }, file, () => {});
+    expect(stored.conclusion).toBe("failure");
+    expect(JSON.stringify(stored).length).toBeLessThan(800_000);
+    return stored.jobs;
+  };
+  const job = { name: "t", counts: true, conclusion: "failure", seconds: 1 };
+  // One failure of 2 MB, as on 2027-01-02: named and explained, beside a short one left whole.
+  const [one] = await record([{ ...job, failing: [...failing(1, 2_000_000), ...failing(1, 10)] }]);
+  expect(one.failing[0]).toMatchObject({ test: "test 0", assertion: `wrong ${"a".repeat(3994)}…` });
+  expect(one.failing[0].excerpt.endsWith(" end")).toBe(true);
+  expect(one.failing[1]).toEqual(failing(1, 10)[0]);
+  expect(one.note).toBeUndefined();
+  // Ten thousand failures: the first of them, and how many more there are.
+  const [many] = await record([{ ...job, note: "failed", failing: failing(10_000, 400) }]);
+  expect(many.failing).toHaveLength(20);
+  expect(many.note).toBe("failed; 9980 more failures are in the log");
+});
