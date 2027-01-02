@@ -219,14 +219,28 @@ async function valueIdOf(ctx: any, secret: { _id: Id<"secrets">; workspace: stri
   return await ctx.db.insert("secret_values", { secret_id: secret._id, workspace: secret.workspace, value_enc: h.value_enc });
 }
 
+// A value runs to SECRET_PAYLOAD_MAX before encryption, so a query reads a handful at a time and stops once it holds
+// this many characters: far under Convex's 16 MiB cap, whatever the last handful adds.
+const CIPHER_READ_AT_ONCE = 8;
+const CIPHER_CHARS = 4_000_000;
+
+/** The ciphertexts of the first ids, in order (null for one that is gone): all of them unless they are large, and at least one. */
 export const ciphertexts = internalQuery({
   args: { ids: v.array(v.id("secret_values")) },
-  handler: async (ctx, args) => await Promise.all(args.ids.map(async (id) => (await ctx.db.get(id))?.value_enc ?? null)),
+  handler: async (ctx, args) => {
+    const out: (string | null)[] = [];
+    for (let at = 0, chars = 0; at < args.ids.length && chars < CIPHER_CHARS; at += CIPHER_READ_AT_ONCE) {
+      const some = await Promise.all(args.ids.slice(at, at + CIPHER_READ_AT_ONCE).map(async (id) => (await ctx.db.get(id))?.value_enc ?? null));
+      for (const enc of some) chars += enc?.length ?? 0;
+      out.push(...some);
+    }
+    return out;
+  },
 });
 
-// A value runs to SECRET_PAYLOAD_MAX before encryption, so a handful per query
-// keeps each read far under Convex's 16 MiB cap.
-const CIPHER_BATCH = 8;
+// Most values are a few hundred bytes, and a query costs far more than the rows it reads: in batches of 8 the redaction
+// feed ran 33,000 of these an hour (2027-01-02).
+const CIPHER_BATCH = 32;
 // Batches read this many at a time. A workspace with a few hundred secrets
 // holds thousands of value refs; one query after another took the redaction feed
 // to 30 s under load, past the daemon's timeout, so every daemon refetched it
@@ -242,9 +256,12 @@ export async function loadCiphertexts(ctx: any, refs: ValueRef[]): Promise<(stri
   let next = 0;
   const reader = async () => {
     while (next < chunks.length) {
-      const chunk = chunks[next++];
-      const got: (string | null)[] = await ctx.runQuery(internal.secrets.ciphertexts, { ids: chunk.map(([, id]) => id) });
-      chunk.forEach(([at], k) => { out[at] = got[k]; });
+      let left = chunks[next++];
+      while (left.length) {
+        const got: (string | null)[] = await ctx.runQuery(internal.secrets.ciphertexts, { ids: left.map(([, id]) => id) });
+        got.forEach((enc, k) => { out[left[k][0]] = enc; });
+        left = left.slice(got.length);
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(CIPHER_READS_IN_FLIGHT, chunks.length) }, reader));
