@@ -156,17 +156,14 @@ export function triggerSpent(status: string): boolean {
 async function followShepherdTrigger(ctx: TaskCtx, task: Doc<"agent_tasks">, status: string, patch: Record<string, any>): Promise<void> {
   const home = task.originating_conversation_id;
   if (home && task.event_filter?.event_type === "task_shepherd") {
-    // A session's task shepherd trigger: what waits lives on the shepherd rows, and triggerChanged acts only on rows holding this id (docs/architecture/task-shepherd.md T5).
     const tell = (mode: "spent" | "killed" | "rearm" | "pause" | "resume" | "ended") => ctx.scheduler?.runAfter(0, (internal as any).taskShepherd.triggerChanged, { conversation_id: home, trigger_id: task._id, mode });
     const [was, now] = [triggerSpent(task.status), triggerSpent(status)];
     if (!was && now) await tell(!!patch.canceled_on_kill_at && !task.canceled_on_kill_at ? "killed" : "spent");
     else if (was && !now && task.canceled_on_kill_at) await tell("rearm");
-    else if (task.status !== "paused" && status === "paused") {
-      await tell("pause");
-      if (task.run_at != null) await ctx.db.patch(task._id, { run_at: undefined });
-    } else if (task.status === "paused" && status === "scheduled") await tell("resume");
+    else if (task.status !== "paused" && status === "paused") { await tell("pause"); if (task.run_at != null) await ctx.db.patch(task._id, { run_at: undefined }); }
+    else if (task.status === "paused" && status === "scheduled") await tell("resume");
     else if (task.status === "running" && status !== "running" && !now) await tell("ended");
-    return;
+    return; // triggerChanged acts only on rows holding this trigger id (docs/architecture/task-shepherd.md T5)
   }
   if (!home || task.event_filter?.event_type !== "pr_shepherd") return;
   const [wasSpent, isSpent] = [triggerSpent(task.status), triggerSpent(status)];
