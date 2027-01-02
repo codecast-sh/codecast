@@ -18,6 +18,7 @@ Snippets:
   publish       Shareable published pages (cast publish)
   state         A pinned, agent-maintained status per thread (cast state)
   chat          Team channels and direct messages to people (cast chat)
+  texting       Text your phone, and hear back in the same session (cast text)
   calls         Read transcribed team calls (cast calls)
   browser       Use your Chrome through the Cast extension
   vault         Team keys, logins and sign-ins for agents, never pasted in chat (cast vault)

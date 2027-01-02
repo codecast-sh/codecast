@@ -149,7 +149,7 @@ import { ensureTmux, tryInstallTmux, tmuxRun, hasTmux, listCodecastPanes, pickPa
 import { routeTmuxArgs, socketOfTmuxEnv } from "./tmuxRoute.js";
 import { editHarnessJson, removeHarnessFile, withHarnessCause, writeHarnessFile } from "./harness.js";
 import { isManagedInstall } from "./managedInstall.js";
-import { checkForUpdates, performUpdate, UPDATE_IN_PROGRESS, SOURCE_UPDATE_NOTE, howToUpdate, showUpdateNotice, getVersion, getMemoryVersion, getTaskVersion, getWorkVersion, getWorkflowVersion, getMessagingVersion, getVisualVersion, getForksVersion, getPublishVersion, getStateVersion, getBrowserVersion, getChatVersion, ensureCastAlias, isDevMode, updateRecentlyFailed, recordUpdateFailure, getDecideVersion, getCallsVersion, getLimitsVersion, getComputerVersion, getCheckVersion, getSkillsVersion, getPrVersion, getModsVersion, getSimVersion, getVaultVersion} from "./update.js";
+import { checkForUpdates, performUpdate, UPDATE_IN_PROGRESS, SOURCE_UPDATE_NOTE, howToUpdate, showUpdateNotice, getVersion, getMemoryVersion, getTaskVersion, getWorkVersion, getWorkflowVersion, getMessagingVersion, getVisualVersion, getForksVersion, getPublishVersion, getStateVersion, getBrowserVersion, getChatVersion, ensureCastAlias, isDevMode, updateRecentlyFailed, recordUpdateFailure, getDecideVersion, getTextingVersion, getCallsVersion, getLimitsVersion, getComputerVersion, getCheckVersion, getSkillsVersion, getPrVersion, getModsVersion, getSimVersion, getVaultVersion} from "./update.js";
 import { type SectionSpec, getSnippetTargets, installSectionToTargets, cutOwnedSections, findOwnedSections, REFERENCES_SECTION, installMessagingSnippet, installReferencesSnippet, installPublishSnippet, installBrowserSnippet, installChatSnippet, snippetStale, stampSnippet } from "./snippets.js";
 import { installAllStableHooks, parseStableHookClient, removeAllStableHooks, runStableContextHook } from "./stableContext.js";
 import { isCredentialHelperFastPath, isRelayHookArgv, isStableContextFastPath as isStableContextFastPathArgv, isTaskContextFastPath, MESSAGING_ONLY_NO_DAEMON_MESSAGE, messagingOnly, runFastPath } from "./fastPath.js";
@@ -2318,6 +2318,7 @@ const SNIPPET_SECTIONS = {
   forks: snippetSection("forks"),
   state: snippetSection("state"),
   decide: snippetSection("decide"),
+  texting: snippetSection("texting"),
   calls: snippetSection("calls"),
   limits: snippetSection("limits"),
   computer: snippetSection("computer"),
@@ -2488,9 +2489,10 @@ function uninstallSkillsSnippet(): void {
  * refresh and the `cast install` table all derive from this one list, so a new
  * section snippet is its catalog entry, its version and one line here.
  */
-type SectionSnippetSlug = "forks" | "calls" | "limits" | "pr" | "computer" | "sim" | "vault" | "check" | "mods";
+type SectionSnippetSlug = "forks" | "texting" | "calls" | "limits" | "pr" | "computer" | "sim" | "vault" | "check" | "mods";
 const SECTION_SNIPPET_VERSIONS: Record<SectionSnippetSlug, () => string> = {
   forks: getForksVersion,
+  texting: getTextingVersion,
   calls: getCallsVersion,
   limits: getLimitsVersion,
   pr: getPrVersion,
@@ -11436,6 +11438,11 @@ program
       // Unknown (no daemon yet) still offers; only a known "off" skips.
       if (teamFeaturesForSnippet(s.slug).length > 0 && (config as any).snippet_availability?.[s.slug] === false) {
         console.log(`\n  ${c.bold}${s.name}${c.reset} — ${fmt.muted("off for your teams; a team admin can turn it on under Settings → Team")}`);
+        continue;
+      }
+      // Turns on by itself once the phone is paired; only a known "paired" asks.
+      if (s.needs === "phone" && (config as any).snippet_availability?.[s.slug] !== true) {
+        console.log(`\n  ${c.bold}${s.name}${c.reset} — ${fmt.muted("turns on once you pair your phone in codecast, under Settings → Text messages")}`);
         continue;
       }
       const policyOff = snippetPolicyRefusal(s.slug, config);

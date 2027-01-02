@@ -113,6 +113,15 @@
     "wroteClaudeMd": true,
     "otherFiles": {}
   },
+  "texting": {
+    "config": {
+      "texting_enabled": true,
+      "texting_version": "1"
+    },
+    "stdout": "* Texting — installed in ~/.claude/CLAUDE.md\n",
+    "wroteClaudeMd": true,
+    "otherFiles": {}
+  },
   "calls": {
     "config": {
       "calls_enabled": true,

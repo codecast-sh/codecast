@@ -107,6 +107,19 @@ export const FEATURE_EXPLAINERS: Record<string, FeatureExplainer> = {
     tryIt: "Post a one-line note in #releases when the deploy finishes.",
     surface: { label: "Chat", path: "/chat" },
   },
+  texting: {
+    pitch: "Agents can text your phone, and your reply goes back to the session that asked.",
+    youSee: [
+      "A text from codecast's number when an agent needs you and you are away.",
+      "Your answer in the session that texted, as a message from you.",
+    ],
+    agentsUse: [
+      "When you ask to be texted once something is done.",
+      "When something can't wait until you are back.",
+    ],
+    tryIt: "Text me when the deploy is live.",
+    surface: { label: "Text messages", path: "/settings/phone" },
+  },
   calls: {
     pitch: "What was decided out loud on a call reaches the work.",
     youSee: [
