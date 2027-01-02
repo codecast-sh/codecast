@@ -73,6 +73,26 @@ describe("a landing no host picks up", () => {
     expect(text).not.toContain("On-demand hours");
   });
 
+  test("a repository that reports its own queue: requests its runner leaves unserved are no outage, one its queue waits on is", async () => {
+    const w = await world();
+    const report = (at: number, queue: Record<string, unknown>) => w.t.run(async (ctx: any) => { const pool = await ctx.db.query("ci_pools").first(); await ctx.db.patch(pool._id, { queue: { machines: 4, busy: 0, ...queue, at } }); });
+    await w.lease("a", T0 - 5 * 24 * 60 * MIN);
+    await report(T0, { waiting: 0 });
+    expect(await w.check(T0)).toBeNull();
+    await w.lease("b", T0 + 2 * MIN);
+    await report(T0 + 6 * MIN, { waiting: 1, oldest_at: T0 });
+    expect(await w.check(T0 + 6 * MIN)).toBeNull();
+    await report(T0 + 7 * MIN, { waiting: 1, oldest_at: T0 });
+    expect(await w.check(T0 + 7 * MIN)).toBe("raised");
+    const [[, text]] = (await w.told()) as any;
+    expect(text).toContain(`${"b".repeat(10)} (land/b), asked for 5 minutes ago. 1 landing waiting`);
+    // The runner itself went silent: every request counts.
+    const silent = await world();
+    await silent.lease("a", T0 - 60 * MIN);
+    await silent.t.run(async (ctx: any) => { const pool = await ctx.db.query("ci_pools").first(); await ctx.db.patch(pool._id, { queue: { waiting: 0, machines: 4, busy: 0, at: T0 - 6 * MIN } }); });
+    expect(await silent.check(T0)).toBe("raised");
+  });
+
   test("alerts both roles at five minutes, once for the outage however many wait, and once more when a host claims", async () => {
     const w = await world();
     await w.lease("a", T0);

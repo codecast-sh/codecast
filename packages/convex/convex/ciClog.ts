@@ -1,11 +1,12 @@
 // A repository whose changes wait too long for a test machine asks a person to scale up: one card, held by the team's
 // infrastructure role and asked of the person that role works for. Every minute (metrics.pollDue) each CI pool is read:
-//  - the oldest landing no machine has taken (ci_leases), late after MACHINE_LATE_MS: a free machine takes one within 30 seconds;
-//  - the oldest approved change still off the branch, which the runner reports for a repository that lands through a
-//    queue of its own (`/cli/ci/queue`), late after QUEUE_LATE_MS: a batch's wait alone hides the changes behind it.
-// It is a shortage only while a landing waits for a machine and the machines are full, by the runner's own count where it
-// reports one. Late with machines to spare is a fault, and more machines would not cure it, so no card is posted; with no
-// run in progress at all ciUnclaimed.ts tells the roles.
+//  - a repository that lands through a queue of its own goes by what its runner reports of it (`/cli/ci/queue`): the
+//    oldest approved change still off the branch is late after QUEUE_LATE_MS. Its requests (ci_leases) say nothing of
+//    waiting: such a runner leaves most of them unserved on purpose, union-mobile's 256 of them for days.
+//  - any other: the oldest landing no machine has taken is late after MACHINE_LATE_MS; a free machine takes one within 30 seconds.
+// It is a shortage only while the machines are full, by the runner's own count where it reports one. Late with machines
+// to spare is a fault, and more machines would not cure it, so no card is posted; with no run in progress at all
+// ciUnclaimed.ts tells the roles.
 //
 // One card per shortage. It is withdrawn once the pool was seen clear for CLEAR_MS on end; a runner that stopped
 // reporting is not seen clear. The next card waits QUIET_MS after a person's answer and RETURN_MS after a withdrawal.
@@ -47,7 +48,8 @@ export const reportQueue = mutation({
   },
 });
 
-type Shortage = { machine_ms: number; queue_ms: number; batches: number; changes: number; running: number; machines?: number };
+/** What is late: approved changes of a queue the runner keeps, or test runs no machine took. */
+type Shortage = { late_ms: number; count: number; running: number; machines?: number };
 /** `clear`: seen with nothing late. `unknown`: late for another reason than machines, or the runner went silent. */
 type Reading = Shortage | "clear" | "unknown";
 
@@ -55,23 +57,22 @@ async function read(ctx: any, pool: Doc<"ci_pools">, now: number): Promise<Readi
   const { landings, live } = await waitingOn(ctx, { workspace: pool.workspace, repository: pool.repository, lane: LANE }, now);
   const queue = pool.queue;
   if (queue && now - queue.at >= REPORT_STALE_MS) return "unknown";
-  const machine_ms = landings.length ? now - Math.min(...landings.map(claimableSince)) : 0;
-  const queue_ms = queue?.waiting && queue.oldest_at !== undefined ? now - queue.oldest_at : 0;
-  if (machine_ms < MACHINE_LATE_MS && queue_ms < QUEUE_LATE_MS) return "clear";
-  if (!landings.length || !live.length || (queue && queue.busy < queue.machines)) return "unknown";
-  return { machine_ms, queue_ms, batches: landings.length, changes: queue?.waiting ?? 0, running: live.length, ...(queue ? { machines: queue.machines } : {}) };
+  const since = queue ? (queue.waiting ? queue.oldest_at : undefined) : landings.length ? Math.min(...landings.map(claimableSince)) : undefined;
+  const late_ms = since === undefined ? 0 : now - since;
+  if (late_ms < (queue ? QUEUE_LATE_MS : MACHINE_LATE_MS)) return "clear";
+  if (!live.length || (queue && queue.busy < queue.machines)) return "unknown";
+  return { late_ms, count: queue ? queue.waiting : landings.length, running: live.length, ...(queue ? { machines: queue.machines } : {}) };
 }
 
 export function cardWords(repository: string, s: Shortage): { question: string; context_md: string; options: Array<{ label: string; description: string }> } {
   const name = repository.split("/")[1] ?? repository;
-  const waits = [
-    s.queue_ms >= QUEUE_LATE_MS ? `${plural(s.changes, "approved change")} not live yet, the oldest approved ${minutes(s.queue_ms)} ago` : null,
-    `${plural(s.batches, "test run")} waiting for a free machine, the longest for ${minutes(s.machine_ms)}`,
-  ].filter(Boolean);
+  const waits = s.machines
+    ? `${plural(s.count, "approved change")} not live yet, the oldest approved ${minutes(s.late_ms)} ago`
+    : `${plural(s.count, "test run")} waiting for a free machine, the longest for ${minutes(s.late_ms)}`;
   return {
     question: `Changes to ${name} are backed up: add test machines?`,
     context_md: [
-      `**What happened:** ${waits.join("; ")}.`,
+      `**What happened:** ${waits}.`,
       `**Why:** every change is tested before it goes live, and ${s.machines ? `all ${plural(s.machines, "test machine")} are busy` : "no free machine has taken the waiting one"} (${plural(s.running, "test run")} in progress).`,
       "**If you add machines:** more changes are tested at once. The session that runs the machines adds them and tells you the monthly cost first if it passes what you already approved.",
       "**If you do nothing:** the changes still go live, later. This card closes by itself once the queue has been clear for 10 minutes.",
