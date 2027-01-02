@@ -27,9 +27,9 @@ import { hostSweepSchedule } from "../hostSweepSchedule.js";
 import { writeFileAtomic } from "../fsAtomic.js";
 import { type CopyMarker, Stays } from "../workspace/ownCopy.js";
 import type { RunCall } from "./runChange.js";
-import { liveRunIdsOf, readLiveRunsOnDevice } from "./liveRuns.js";
-import { runsWorkingIn } from "./runDirs.js";
-import { claimRun, liveRunnerPid } from "./runResume.js";
+import { liveRunIdsOf, localRunnerIds, readLiveRunsOnDevice } from "./liveRuns.js";
+import { runCheckpointsOf, treesOfRun } from "./runDirs.js";
+import { claimRun } from "./runResume.js";
 import { runOver } from "./runWorktree.js";
 
 export const TRY_DAYS = 7;
@@ -128,11 +128,16 @@ async function landedLater(own: RunRow, about: CopyAbout, call: RunCall): Promis
 
 /**
  * Whether another run has the copy now, or why that cannot be told. Returns what to call right before the removal, which
- * comes minutes later: it throws for a run that took the folder up meanwhile.
+ * comes minutes later: it throws for a run that took the folder up meanwhile. Only the checkpoints of live runs are read:
+ * all 625 of one repository took a busy machine 96 seconds, and nothing that long may come between the last look at the
+ * processes and the removal.
  */
 async function othersIn(note: LaterCopy, call: RunCall, live: () => Promise<ReadonlySet<string> | null>): Promise<{ why: string } | { still: () => void }> {
   const root = path.dirname(note.repo);
-  const others = () => runsWorkingIn(root, path.basename(note.tree), true).map((r) => r.runId).filter((id) => id !== note.run);
+  const name = path.basename(note.tree);
+  const taker = (ids: Iterable<string>) => {
+    for (const { dir, runId, context } of runCheckpointsOf(root, [...ids].filter((id) => id !== note.run), true)) if (treesOfRun(root, dir, context).includes(name)) return runId;
+  };
   try {
     // A run that is only about to start has no checkpoint yet, but it is on the list of its work.
     const { changeId, taskId } = note.about;
@@ -144,12 +149,12 @@ async function othersIn(note: LaterCopy, call: RunCall, live: () => Promise<Read
     }
     const ids = await live();
     if (!ids) return { why: "the runs live on this machine could not be listed" };
-    const seen = new Set(others());
-    const taken = [...seen].find((id) => ids.has(id) || liveRunnerPid(id));
+    const taken = taker(ids);
     if (taken) return { why: `run ${taken} works in it` };
     return {
       still: () => {
-        const now = others().find((id) => !seen.has(id) || liveRunnerPid(id));
+        // One that started since has a runner here, also while it waits at a decision.
+        const now = taker(new Set([...ids, ...localRunnerIds()]));
         if (now) throw new Stays(`run ${now} took it up meanwhile`, "else");
       },
     };

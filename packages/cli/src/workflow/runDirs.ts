@@ -102,9 +102,9 @@ export function runTreesOf(cwd: string, runIds: Iterable<string>): Set<string> {
   return trees;
 }
 
-/** The runs with a checkpoint here that work in worktree `name` (treesOfRun), live or not, with the task each is on. `strict`: throws where one cannot be read. */
-export function runsWorkingIn(cwd: string, name: string, strict = false): Array<{ runId: string; taskId: string | null }> {
-  return [...runCheckpointsOf(cwd, undefined, strict)]
+/** The runs with a checkpoint here that work in worktree `name` (treesOfRun), live or not, with the task each is on. */
+export function runsWorkingIn(cwd: string, name: string): Array<{ runId: string; taskId: string | null }> {
+  return [...runCheckpointsOf(cwd)]
     .filter(({ dir, context }) => treesOfRun(cwd, dir, context).includes(name))
     .map(({ runId, context }) => ({ runId, taskId: typeof context.task_id === "string" ? context.task_id : null }));
 }
