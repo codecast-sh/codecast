@@ -151,3 +151,89 @@ test("a wrapped human send can start while eight background deliveries stall", a
   expect(started).toHaveLength(11);
   expect(new Set(started).size).toBe(11);
 });
+
+// On a loaded machine an attempt can type a long message into a pane for five minutes. Eight of those held every slot,
+// and after each daemon restart the same eight went first again: messages to other sessions waited 30 minutes for a
+// first attempt (2027-01-02).
+const stuckSends = (n: number, fields: Record<string, unknown> = {}) => Array.from({ length: n }, (_, i) => ({ conversation_id: `stuck${i}`, ...fields }));
+function stuckQueue(slowAfterMs: number) {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const started: string[] = [];
+  const ended: string[] = [];
+  const dispatch = createPendingDeliveryBatches<{ conversation_id: string; human?: boolean; retry_count?: number; claimed_at?: number; delivery_disposition_reason?: string }>(async ([row]) => {
+    started.push(row.conversation_id);
+    if (row.conversation_id.startsWith("stuck")) await gate;
+    ended.push(row.conversation_id);
+  }, undefined, slowAfterMs);
+  return { dispatch, started, ended, release };
+}
+
+test("eight slow deliveries give their slots to the messages waiting behind them", async () => {
+  const q = stuckQueue(20);
+  const slow = q.dispatch(stuckSends(8));
+  const waiting = q.dispatch(Array.from({ length: 20 }, (_, i) => ({ conversation_id: `quick${i}` })));
+  await Bun.sleep(0);
+  expect(q.started).toHaveLength(8);
+  await waiting;
+  expect(q.ended).toHaveLength(20);
+  // Each slow one still runs, once.
+  await q.dispatch(stuckSends(8));
+  expect(q.started).toHaveLength(28);
+  q.release();
+  await slow;
+  expect(new Set(q.ended).size).toBe(28);
+});
+
+test("slow deliveries stop handing over their slots at a limit, and take it up again when one ends", async () => {
+  const q = stuckQueue(10);
+  const run = q.dispatch(stuckSends(40));
+  await Bun.sleep(120);
+  expect(q.started).toHaveLength(16);
+  q.release();
+  await run;
+  expect(q.ended).toHaveLength(40);
+});
+
+for (const [what, tried] of [["a failed attempt", { retry_count: 1 }], ["an attempt a restart cut off", { retry_count: 0, claimed_at: 1 }], ["a hold", { retry_count: 0, delivery_disposition_reason: "waiting for a human answer in the terminal" }]] as const) {
+  test(`after ${what}, a message waits behind those never tried and holds at most half the slots`, async () => {
+    const q = stuckQueue(60_000);
+    // The server sends the oldest first.
+    const run = q.dispatch([...stuckSends(12, tried), ...Array.from({ length: 30 }, (_, i) => ({ conversation_id: `new${i}` }))]);
+    await Bun.sleep(20);
+    expect(q.started.slice(0, 7).every(id => id.startsWith("new"))).toBe(true);
+    expect(q.ended.filter(id => id.startsWith("new"))).toHaveLength(30);
+    expect(q.started.filter(id => id.startsWith("stuck"))).toHaveLength(4);
+    q.release();
+    await run;
+    expect(q.ended).toHaveLength(42);
+  });
+}
+
+test("after a restart, a fresh send starts while sixteen held messages are still blocked", async () => {
+  const q = stuckQueue(10);
+  // A hold re-pends the row with its retry count as it was and its claim cleared.
+  const held = q.dispatch(stuckSends(16, { retry_count: 0, claimed_at: undefined, delivery_disposition_reason: "waiting for terminal input confirmation" }));
+  await Bun.sleep(80);
+  await q.dispatch([{ conversation_id: "fresh" }]);
+  expect(q.ended).toEqual(["fresh"]);
+  q.release();
+  await held;
+  expect(q.ended).toHaveLength(17);
+});
+
+test("a message tried before gets its turn while new ones keep coming", async () => {
+  const q = stuckQueue(60_000);
+  await q.dispatch([{ conversation_id: "again", retry_count: 3 }, ...Array.from({ length: 60 }, (_, i) => ({ conversation_id: `new${i}` }))]);
+  expect(q.started.indexOf("again")).toBeLessThan(20);
+});
+
+test("a person's message that failed once is not sent behind the machine's", async () => {
+  const q = stuckQueue(60_000);
+  const run = q.dispatch(stuckSends(8));
+  await Bun.sleep(0);
+  await q.dispatch([{ conversation_id: "person", human: true, retry_count: 2, delivery_disposition_reason: "waiting for a human answer in the terminal" }]);
+  expect(q.ended).toEqual(["person"]);
+  q.release();
+  await run;
+});

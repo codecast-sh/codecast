@@ -176,7 +176,7 @@ const plain = (lines: string[]) => lines.join("\n").replace(/\x1b\[[0-9;]*m/g, "
 // The server tells a sender about a send only when there is something to do
 // (planStuckSendNotify: the target is gone, its terminal cannot take the
 // message, or its arrival was never confirmed), or when a send waiting on an
-// offline, busy or stuck target passes 60 minutes. A shorter wait is not
+// offline, busy or stuck target passes 10 minutes. A shorter wait is not
 // reported, so neither the help nor the receipt may promise a notice for it.
 describe("what a sender is told about a waiting message", () => {
   const help = () => {
@@ -185,9 +185,9 @@ describe("what a sender is told about a waiting message", () => {
     return program.commands.find((cmd) => cmd.name() === "send")!.description().replace(/\s+/g, " ");
   };
 
-  test("the help promises a notice only past 60 minutes", () => {
+  test("the help promises a notice only past 10 minutes", () => {
     expect(help()).not.toContain("your session is told why: the target is offline");
-    expect(help()).toContain("A send still waiting after 60 minutes is reported once");
+    expect(help()).toContain("A send still waiting after 10 minutes is reported once");
     expect(help()).toContain("cast send <session_id> --status");
   });
 
@@ -233,7 +233,7 @@ test("a chat line that named or answered a role's earlier session says so once p
 test("a kept receipt with no session id to name ends without a command", () => {
   const out: string[] = [];
   printSendResult({ arrives: "when_online", from_short_id: "jx7abcd" }, (t) => out.push(t), { target: "", label: "@reviewer", fromSession: true });
-  expect(plain(out)).toContain("A send still waiting after 60 minutes is reported once.");
+  expect(plain(out)).toContain("A send still waiting after 10 minutes is reported once.");
   expect(plain(out)).not.toContain("cast send");
 });
 
@@ -245,7 +245,7 @@ describe("the receipt says when the message arrives", () => {
     ["after_prompt", "sent to jx7c6zk from jx7abcd, arrives once someone answers the prompt open in it"],
     ["after_start", "sent to jx7c6zk from jx7abcd, arrives once it finishes starting"],
     ["on_resume", "sent to jx7c6zk from jx7abcd, arrives once its machine resumes it"],
-    ["when_online", "kept for jx7c6zk from jx7abcd, arrives when its machine comes back online. A send still waiting after 60 minutes is reported once: cast send jx7c6zk --status shows where it stands."],
+    ["when_online", "kept for jx7c6zk from jx7abcd, arrives when its machine comes back online. A send still waiting after 10 minutes is reported once: cast send jx7c6zk --status shows where it stands."],
     ["held", "kept for jx7c6zk from jx7abcd, arrives only after a person clears its safety stop."],
     ["with_owner", "kept for jx7c6zk from jx7abcd, arrives if its owner sends your suggestion."],
     ["never", "kept for jx7c6zk from jx7abcd, arrives never: a run's log has no agent, so it stays on the run's record."],

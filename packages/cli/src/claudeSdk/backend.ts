@@ -16,7 +16,7 @@ import { attachSdkHost, cleanupDeadHost, hostProcessAlive, launchSdkHost, readHo
 import type { SdkLaunchSpec } from "./options.js";
 import { sdkHostDir, sdkHostPaths, writeFileAtomic } from "./paths.js";
 import { resumePin, type AccountPinBy } from "./resumePin.js";
-import { keepRecordText, keepSecondNames, keptDir, namesOnce } from "../workspace/recordHold.js";
+import { keepInSlices, keepRecordText, keepSecondNames } from "../workspace/recordHold.js";
 import { askAnswerFromPoll, AUTO_ALLOW_TOOLS, planAnswerFromPoll, QUESTION_TOOLS } from "./pollAnswer.js";
 import type { SdkActivity, SdkImage, SdkPermissionAnswer, SdkPermissionRequest, SdkTurnError } from "./protocol.js";
 import { MINIMUM_CLAUDE_VERSION, versionAtLeast } from "./session.js";
@@ -452,11 +452,12 @@ export class ClaudeSdkBackend {
   }
 
   /** On a held machine, second names in kept for a host's spec, state and log, attached or not (keepFilesOf). */
-  private keepHostFiles(hostId: string, names?: () => string[]): void {
-    try {
-      const p = sdkHostPaths(hostId, this.dir);
-      keepSecondNames([p.spec, p.state, p.log], "claude-sdk", this.deps.log, names);
-    } catch {}
+  private keepHostFiles(hostId: string): void {
+    try { keepSecondNames(this.hostFiles(hostId), "claude-sdk", this.deps.log); } catch {}
+  }
+  private hostFiles(hostId: string): string[] {
+    const p = sdkHostPaths(hostId, this.dir);
+    return [p.spec, p.state, p.log];
   }
 
   /** Count a start that failed; past the threshold machines wait longer after each (noteResumeFailure). */
@@ -719,9 +720,8 @@ export class ClaudeSdkBackend {
   /** Reattach every host a previous daemon left running. Hosts that died stay bound and resume on demand. */
   async reattachAll(): Promise<string[]> {
     const attached: string[] = [];
-    // Before any attach, which can wait a minute per host: every bound host's files, with the kept folder read once.
-    const names = namesOnce(keptDir("claude-sdk"));
-    for (const b of this.bindings.values()) this.keepHostFiles(b.hostId, names);
+    // Every bound host's files, before this attaches any, which can wait a minute per host.
+    await keepInSlices([...this.bindings.values()].map((b) => () => this.hostFiles(b.hostId)), "claude-sdk", this.deps.log);
     for (const [conv, b] of this.bindings) {
       const state = readHostState(b.hostId, this.dir);
       if (!state || !(await hostProcessAlive(state.pid, b.hostId, this.dir))) {

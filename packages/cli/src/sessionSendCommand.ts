@@ -28,7 +28,7 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
       "and is delivered when it can: when it goes idle, or when its machine comes\n" +
       "back. Your session is told when there is something for you to do: the\n" +
       "target no longer exists, its terminal cannot take the message, or its\n" +
-      "arrival was never confirmed. A send still waiting after 60 minutes is\n" +
+      "arrival was never confirmed. A send still waiting after 10 minutes is\n" +
       "reported once, and is kept. cast send <session_id> --status shows\n" +
       "where each send stands, and --cancel stops the ones no machine has taken\n" +
       "yet (--cancel <ref> for just one, with the ref --status shows).\n\n" +
@@ -150,7 +150,7 @@ export function printSendResult(result: any, print: (text: string) => void, opts
   const arrives = arrivalOf(result);
   if (arrives === "when_online") {
     const statusId = result.to_short_id || opts.target;
-    print(`${c.yellow}…${c.reset} kept for ${to}${fromNote}${teamNote}, arrives ${sendArrivalPhrase(arrives)}. A send still waiting after 60 minutes is reported once${statusId ? `: cast send ${statusId} --status shows where it stands` : ""}.`);
+    print(`${c.yellow}…${c.reset} kept for ${to}${fromNote}${teamNote}, arrives ${sendArrivalPhrase(arrives)}. A send still waiting after 10 minutes is reported once${statusId ? `: cast send ${statusId} --status shows where it stands` : ""}.`);
   } else if (arrives === "held" || arrives === "with_owner" || arrives === "never") {
     print(`${c.yellow}…${c.reset} kept for ${to}${fromNote}${teamNote}, arrives ${sendArrivalPhrase(arrives)}.`);
   } else {

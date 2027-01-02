@@ -2231,15 +2231,16 @@ export function planDeadSessionRevive(
 // recovers (becomes idle). This readiness gate is what keeps a backlog from stampeding the daemon
 // into mass resumes (storm) or re-injecting into a busy agent (thrash) — when blocked we simply
 // wait; the second the session is idle, every queued message for it goes.
-// Returns two sets keyed by conversation id: `live` (a daemon for it beat its heartbeat recently,
+// Returns sets keyed by conversation id: `live` (a daemon for it beat its heartbeat recently,
 // regardless of what the agent is doing) and `ready` (live AND the agent is idle, so it can take a
 // message right now). The cross-user notifier needs `live` to tell "busy" (alive but not idle)
-// apart from "offline" (no live daemon); both keep the message queued.
+// apart from "offline" (no live daemon); both keep the message queued. `asleep`: beating, with no agent
+// running: its machine parked it and a message is what wakes it.
 async function liveAndReadyConversationIds(
   ctx: { db: any },
   now: number,
   conversationIds?: Id<"conversations">[],
-): Promise<{ ready: Set<string>; live: Set<string> }> {
+): Promise<{ ready: Set<string>; live: Set<string>; asleep: Set<string> }> {
   // Named conversations read only their own sessions: the range over every
   // live heartbeat changes each second, and a mutation holding it never commits.
   const sessions = conversationIds
@@ -2253,12 +2254,14 @@ async function liveAndReadyConversationIds(
       .collect();
   const ready = new Set<string>();
   const live = new Set<string>();
+  const awake = new Set<string>();
   for (const s of sessions) {
     if (!s.conversation_id) continue;
     live.add(s.conversation_id.toString());
+    if (s.agent_status !== "hibernated") awake.add(s.conversation_id.toString());
     if (managedSessionReady(s, now)) ready.add(s.conversation_id.toString());
   }
-  return { ready, live };
+  return { ready, live, asleep: new Set([...live].filter((id) => !awake.has(id))) };
 }
 
 // A live managed session that would take a message now: settled, or stuck in
@@ -2303,10 +2306,10 @@ async function arrivalFor(ctx: { db: any }, target: any, now: number): Promise<{
 // Comfortably past the heartbeat window (90s) so a brief daemon reconnect doesn't read as "offline".
 export const STUCK_SEND_NOTIFY_DEADLINE_MS = 3 * 60_000;
 
-// busy: live and mid-turn. stuck: live and idle, yet the message is still not in.
+// busy: live and mid-turn. asleep: parked, and not woken for the message yet. stuck: live and idle, yet the message is still not in.
 // terminal: the daemon holds it because the session runs in a terminal it can't type into.
 // refused: its terminal never showed the message after every write, so it was dropped.
-export type TargetReach = "busy" | "stuck" | "offline" | "gone" | "unconfirmed" | "terminal" | "refused";
+export type TargetReach = "busy" | "asleep" | "stuck" | "offline" | "gone" | "unconfirmed" | "terminal" | "refused";
 export type StuckSendNotify = { kind: "skip" } | { kind: "notify"; reach: TargetReach };
 
 // Pure decision: should the sending session be told about a send that has not arrived? Fires at
@@ -2350,10 +2353,11 @@ export function planStuckSendNotify(
 // the message (jx7a66w, 2026-11-08).
 export function stuckSendReach(
   msg: { delivery_disposition_reason?: string },
-  target: { gone: boolean; live: boolean; ready: boolean },
+  target: { gone: boolean; live: boolean; ready: boolean; asleep?: boolean },
 ): TargetReach {
   if (target.gone) return "gone";
   if (unreachableTerminalOf(msg.delivery_disposition_reason)) return "terminal";
+  if (target.asleep) return "asleep";
   if (target.live) return target.ready ? "stuck" : "busy";
   return "offline";
 }
@@ -2386,7 +2390,7 @@ export async function notifyStuckSend(
     ? `Your message to session ${targetLabel} could not be delivered — that session no longer exists, so the message was dropped.\n\n> ${preview}`
     : reach === "terminal"
     ? `Your message to session ${targetLabel} is held: that session ${msg.delivery_disposition_reason}. Its machine is up and keeps the message. It goes in once that terminal can be scripted, or once the agent there exits and codecast resumes the session in its own tmux.\n\n> ${preview}`
-    : isWaitReach(reach) ? sendWaitNoticeBody(targetLabel, reach, now - msg.created_at, preview)
+    : isWaitReach(reach) ? sendWaitNoticeBody(targetLabel, reach, now - msg.created_at, preview, msg.delivery_disposition_reason)
     : reach === "refused"
     ? `Your message to session ${targetLabel} never reached it: its terminal did not take the message after repeated tries, so it was dropped. That session needs a restart or a move to a healthier machine; send the message again after.\n\n> ${preview}`
     : `Your message to session ${targetLabel} was typed into it, but its arrival was never confirmed. It may have landed: read that session before sending it again.\n\n> ${preview}`;
@@ -2567,7 +2571,7 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
       }
     }
 
-    const { ready, live } = await liveAndReadyConversationIds(ctx, now, only ? candidates.map((m) => m.conversation_id) : undefined);
+    const { ready, live, asleep } = await liveAndReadyConversationIds(ctx, now, only ? candidates.map((m) => m.conversation_id) : undefined);
     const acted = new Set<Id<"pending_messages">>();
 
     let revived = 0;
@@ -2649,7 +2653,7 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
       }
       // Sender feedback runs regardless of the target's readiness: a send past the deadline that
       // the sender must act on (target gone, or held in a terminal) tells its sending session.
-      const reach = stuckSendReach(msg, { gone: gone.has(conversationId), live: live.has(conversationId), ready: ready.has(conversationId) });
+      const reach = stuckSendReach(msg, { gone: gone.has(conversationId), live: live.has(conversationId), ready: ready.has(conversationId), asleep: asleep.has(conversationId) && !gone.has(conversationId) });
       const senderNotify = planStuckSendNotify(msg, reach, now);
       if (senderNotify.kind === "notify") {
         acted.add(msg._id);
