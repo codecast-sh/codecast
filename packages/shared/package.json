@@ -12,6 +12,7 @@
     ".": "./index.ts",
     "./network": "./network/index.ts",
     "./contracts": "./contracts/index.ts",
+    "./contracts/accountRunway": "./contracts/accountRunway.ts",
     "./contracts/automaticWake": "./contracts/automaticWake.ts",
     "./contracts/devSession": "./contracts/devSession.ts",
     "./contracts/signIn": "./contracts/signIn.ts",

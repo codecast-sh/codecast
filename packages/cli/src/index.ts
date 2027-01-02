@@ -125,7 +125,7 @@ import {
 import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, assertOwnTokenName, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
 import { poolMask, poolPick, poolShown } from "./poolDisplay.js";
 import { fullConversationId } from "./fullConversationId.js";
-import { buildAllProviderUsage, loadProviderPools, withRunways, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
+import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, triggerStoppedByClose, type TriggerPrecheckMode } from "@codecast/shared/contracts";
 import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, queuedWords } from "@codecast/shared/contracts";
@@ -4801,6 +4801,7 @@ async function runUsageCommand(options: { json?: boolean; all?: boolean }): Prom
   const profiles = await loadUsageProfiles();
   if (options.all) {
     const now = Date.now();
+    const { loadProviderPools, withRunways } = await import("./runwayRows.js");
     const [all, pools] = await Promise.all([buildAllProviderUsage(profiles, now), loadProviderPools()]);
     const rows = withRunways(all, pools, now);
     console.log(options.json ? JSON.stringify(rows, null, 2) : renderAccountUsage(rows, now, c));

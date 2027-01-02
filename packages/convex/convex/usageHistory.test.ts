@@ -1,5 +1,5 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { poolRunway } from "@codecast/shared/contracts";
+import { poolRunway } from "@codecast/shared/contracts/accountRunway";
 import { convexTest } from "convex-test";
 import { api, internal } from "./_generated/api";
 import { dayStartUtc } from "./lib/userSend";
