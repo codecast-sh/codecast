@@ -53,7 +53,7 @@ test('every place that draws a closed picture is masked, inline and full screen'
   expect(source('components/ImageGallery.tsx')).toMatch(/<CoverModal [^\n]*>\s*<RecordingMask on=\{unrecorded\} window>/);
   expect(source('components/CastCanvas.tsx')).toMatch(/<RecordingMask style=\{styles\.canvas\}>\s*<WebViewComp/);
   const designs = source('components/decisions/DesignStage.tsx');
-  expect(designs).toMatch(/<RecordingMask on=\{!!token\}>\s*<Image/);
+  expect(designs).toMatch(/<RecordingMask on=\{!!token\} style=\{styles\.fill\}>\s*<Image/);
   expect(designs).toMatch(/<ImageGallery[^>]*\bunrecorded\b/);
 });
 

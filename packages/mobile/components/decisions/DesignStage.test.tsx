@@ -10,7 +10,7 @@ mock.module('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => 
 mock.module('convex/react', () => ({ useConvexAuth: () => ({ isAuthenticated: true }) }));
 mock.module('@/components/Themed', () => ({ Text: host('Text'), TextInput }));
 mock.module('@/components/ClosedPicture', () => ({ ClosedPictureBox: host('ClosedPictureBox') }));
-mock.module('@/components/RecordingMask', () => ({ RecordingMask: ({ children }: any) => children }));
+mock.module('@/components/RecordingMask', () => ({ RecordingMask: ({ children, style }: any) => React.createElement('Mask', { style }, children) }));
 // The gallery's own paging and zoom are its own tests; here it is its slots at the page it is on.
 mock.module('@/components/ImageGallery', () => ({
   ImageGallery: ({ items, initialIndex, foot, cover }: any) => {
@@ -52,16 +52,19 @@ const look: any = new Proxy({ radius: 8 }, { get: (t: any, k) => t[k] ?? '#000' 
 const shot = (name: string, width = 390, height = 760) => ({ src: `https://pics.test/${name}.png`, alt: name, width, height });
 const versions = { kind: 'single' as const, options: [{ label: 'Big photo', shots: [shot('photo')] }, { label: 'Name card', shots: [shot('name')], page_slug: 'proto' }, { label: 'Neither' }], today_shots: [shot('today')] };
 
-function mount(decision: any, ui?: (sent: any[]) => React.ReactElement) {
+function mount(decision: any, ui?: (sent: any[]) => React.ReactElement, width = 358) {
   const sent: any[] = [];
   let r!: import('react-test-renderer').ReactTestRenderer;
   TestRenderer.act(() => { r = TestRenderer.create(ui ? ui(sent) : <AnswerControls decisionId="d1" decision={decision} onAnswer={(a) => sent.push(a)} look={look} ownWords />); });
+  // The stage draws once it knows its width.
+  const stage = () => r.root.findAll((n) => (n.type as unknown) === 'View' && n.props.testID === 'design-stage')[0];
+  if (width && stage()) TestRenderer.act(() => { stage()!.props.onLayout({ nativeEvent: { layout: { width } } }); });
   const all = (type: string) => r.root.findAll((n) => (n.type as unknown) === type);
   const says = (n: any, words: string) => n.findAll((c: any) => (c.type as unknown) === 'Text' && [c.props.children].flat().join('') === words).length > 0;
   const button = (words: string, within = r.root) => within.findAll((n) => (n.type as unknown) === 'Pressable' && says(n, words)).at(-1)!;
   const named = (label: string) => r.root.findAll((n) => (n.type as unknown) === 'Pressable' && n.props.accessibilityLabel === label)[0]!;
   const press = (n: any) => TestRenderer.act(() => { n.props.onPress(); });
-  return { r, sent, all, button, named, press, images: () => all('Image').map((i) => i.props.source.uri.split('/').pop()) };
+  return { r, sent, all, masks: () => all('Mask').map((n) => n.props.style), button, named, press, images: () => all('Image').map((i) => i.props.source.uri.split('/').pop()) };
 }
 
 test('versions swipe side by side with their answer under each; a press answers', () => {
@@ -161,4 +164,17 @@ test("one design's own answer comes first, before the others", () => {
   const words = m.all('Text').map((n) => [n.props.children].flat().join(''));
   const order = ['Drop', 'Build', 'Change'].sort((a, b) => words.indexOf(a) - words.indexOf(b));
   expect(order).toEqual(['Build', 'Drop', 'Change']);
+});
+
+test('nothing is laid out before the width is known, and a label says its name without the recommended mark', () => {
+  const d = { kind: 'single', options: [{ label: 'A (recommended)', shots: [shot('a')] }, { label: 'B', shots: [shot('b')] }] };
+  expect(mount(d, undefined, 0).images()).toEqual([]);
+  const m = mount(d);
+  expect(m.images()).toEqual(['a.png', 'b.png']);
+  expect(m.button('A')).toBeDefined();
+});
+
+test('a docked picture fills its tile', () => {
+  const m = mount(null, () => <DesignStrip decision={versions as any} decisionId="d1" />);
+  expect(m.masks()).toEqual([{ width: '100%', height: '100%' }, { width: '100%', height: '100%' }]);
 });

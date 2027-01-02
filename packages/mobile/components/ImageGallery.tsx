@@ -235,9 +235,9 @@ function Thumb<T>({ item, useSrc, active, onPress }: { item: T; useSrc: (item: T
   );
 }
 
-function HeaderButton({ icon, color = '#fff', onPress, label }: { icon: ComponentProps<typeof FontAwesome>['name']; color?: string; onPress: () => void; label?: string }) {
+function HeaderButton({ icon, color = '#fff', onPress, label, name }: { icon: ComponentProps<typeof FontAwesome>['name']; color?: string; onPress: () => void; label?: string; name?: string }) {
   return (
-    <NativePressable onPress={onPress} activeOpacity={0.6} hitSlop={10} style={[styles.headerButton, label ? styles.headerButtonWide : null]}>
+    <NativePressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label ?? name} activeOpacity={0.6} hitSlop={10} style={[styles.headerButton, label ? styles.headerButtonWide : null]}>
       <FontAwesome name={icon} size={17} color={color} />
       {label ? <RNText style={[styles.headerLabel, { color }]}>{label}</RNText> : null}
     </NativePressable>
@@ -388,7 +388,7 @@ export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose,
         {cover?.(index)}
         <Animated.View pointerEvents={chrome ? 'box-none' : 'none'} style={[StyleSheet.absoluteFill, chromeStyle]}>
           <RNView style={[styles.header, { paddingTop: insets.top + 6 }]}>
-            <HeaderButton icon="rotate-right" color={landscape ? accent : '#fff'} onPress={() => { setLandscape((l) => !l); setZoomed(false); }} />
+            <HeaderButton name="Rotate" icon="rotate-right" color={landscape ? accent : '#fff'} onPress={() => { setLandscape((l) => !l); setZoomed(false); }} />
             <RNText style={styles.counter}>{many ? `${index + 1} / ${items.length}` : ''}</RNText>
             <RNView style={styles.headerRight}>
               {comments ? (
@@ -399,7 +399,7 @@ export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose,
                   onPress={() => { setPinMode((p) => !p); setZoomed(false); }}
                 />
               ) : null}
-              <HeaderButton icon="close" onPress={onClose} />
+              <HeaderButton name="Close" icon="close" onPress={onClose} />
             </RNView>
           </RNView>
           {pinMode ? (
@@ -407,7 +407,7 @@ export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose,
               <RNText style={styles.hintText}>Tap a spot to pin a comment · it goes with your next message</RNText>
             </RNView>
           ) : null}
-          {foot ? <RNView style={[styles.strip, { paddingBottom: insets.bottom + 10 }]}>{foot(index, go)}</RNView> : many && (
+          {foot ? <RNView style={[styles.strip, styles.foot, { paddingBottom: insets.bottom + 10 }]}>{foot(index, go)}</RNView> : many && (
             <RNView style={[styles.strip, { paddingBottom: insets.bottom + 10 }]}>
               <FlatList
                 ref={strip}
@@ -476,6 +476,8 @@ const styles = StyleSheet.create({
     paddingTop: 10,
     backgroundColor: 'rgba(0,0,0,0.35)',
   },
+  // Words and buttons must read over a white picture; thumbnails show themselves.
+  foot: { backgroundColor: 'rgba(0,0,0,0.82)' },
   stripContent: {
     paddingHorizontal: 12,
     gap: THUMB_GAP,
