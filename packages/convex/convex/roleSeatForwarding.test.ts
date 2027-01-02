@@ -58,7 +58,8 @@ async function world() {
       spare: await session("jxspare"),
       mates: await session("jxmates", { user_id: mate, owner_device_id: undefined }),
       sender: await session("jxsendr"),
-      worker: await session("jxworkr", { parent_conversation_id: seat, is_subagent: true, spawned_by_conversation_id: seat }),
+      // Finished, so it stays under the earlier seat: one still running moves with the seat (orgRoles.seatWorkers.test.ts).
+      worker: await session("jxworkr", { parent_conversation_id: seat, is_subagent: true, spawned_by_conversation_id: seat, status: "completed" }),
       stranger: await session("jxstrng", { user_id: outsider, team_id: undefined, is_private: true, owner_device_id: undefined }),
     };
   });

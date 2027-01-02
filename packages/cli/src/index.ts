@@ -4316,7 +4316,7 @@ program
     "replaces the role it had, and --take-over takes every agent owner off\n" +
     "(its role and its parent session) and makes you an owner.\n\n" +
     "Examples:\n" +
-    "  cast own jx7c6zk                     # add yourself\n" +
+    "  cast own jx7c6zk                     # add yourself (an agent must name who)\n" +
     "  cast own jx7c6zk jason@example.com   # add a teammate\n" +
     "  cast own jason@example.com           # ...to the CURRENT session\n" +
     "  cast own jx7c6zk @eval               # make @eval its role\n" +
@@ -4325,11 +4325,11 @@ program
     "  cast own jx7c6zk --pass-up           # an agent owner hands its wait to the people"
   )
   .argument("<session_or_owner>", "Session short ID (e.g. jx7c6zk), UUID, or full ID — or an owner, to use the CURRENT session")
-  .argument("[owner]", "Team member email (exact) or name, or @role; defaults to you")
+  .argument("[owner]", "Team member email (exact) or name, me, or @role; defaults to you, except from an agent's session")
   .option("--take-over", "Take every agent owner off (its role, its parent session) and become an owner")
   .option("--pass-up", "As its agent owner: pass what the session waits on up to its people, instead of answering it")
   .action(async (first: string, second: string | undefined, opts: { passUp?: boolean; takeOver?: boolean }) => {
-    const { ownersLine } = await import("./ownersView.js");
+    const { ownersLine, unnamedOwnerRefusal } = await import("./ownersView.js");
     const { sessionId, member } = resolveOwnerTarget(first, second, "own");
     if (opts.takeOver) {
       const res = await cliPost("/cli/sessions/owners/apply", { session_id: sessionId, take_over: true, from_session: callingSession() });
@@ -4341,6 +4341,10 @@ program
       const res = await cliPost("/cli/sessions/pass-up", { session: sessionId, from_session: callingSession() });
       console.log(`${c.green}✓${c.reset} ${c.cyan}${res?.short_id || sessionId}${c.reset} ${c.dim}passed up to its people${c.reset}`);
       return;
+    }
+    if (!member?.trim() && callingSession()) {
+      console.error(unnamedOwnerRefusal(sessionId, await cliPost("/cli/sessions/owners", { session_id: sessionId })));
+      process.exit(1);
     }
     const result = await cliPost("/cli/sessions/own", {
       session_id: sessionId,
@@ -14535,7 +14539,7 @@ for (const verb of ["pause", "resume", "retire", "restart"] as const) {
     .option("--team <name|id>", "Team workspace");
   // The standing session's fate is a question only retiring asks.
   if (verb === "retire") cmd.option("--standing <keep|retire>", "Keep the standing session running as a plain agent (default for the head of people) or retire it with the role");
-  if (verb === "restart") cmd.option("--fresh", "Start a new standing session (new conversation, opening and routine) and retire the old one; its thread stays linked from the role");
+  if (verb === "restart") cmd.option("--fresh", "Start a new standing session (new conversation, opening and routine) and retire the old one; its thread stays linked from the role, and its triggers, queued turns and running workers move to the new one");
   cmd
     .option("--json", "Machine-readable output")
     .action(async (handle: string, options: any) => {

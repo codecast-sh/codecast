@@ -169,7 +169,8 @@ describe("every place that links a session to a parent, a spawner or a fork says
   // comments.ts: a comment thread's fork, made by forkFromMessage, which hands the flag down. agentTaskRows.ts: a run stamped under its parent.
   // lib/ownersChange.ts: a person drags a session under another (adoptParent): the session keeps its own history and its own row flag, and the gate counts it as running under that parent (treeTop of the target).
   // Whichever of these turns the flag on for a session that already has children hands it down to them: the db wrapper of lib/sessionStarts.ts does it for every patch that sets the flag on a row without it (noMemory.late.test.ts).
-  const LINKS: Record<string, number> = { "conversations.ts": 6, "comments.ts": 1, "lib/agentTaskRows.ts": 1, "lib/ownersChange.ts": 1 };
+  // lib/seatWorkers.ts: a role's seat moved and its running workers nest under the new one: each keeps its own history and its own row flag, as in a drag.
+  const LINKS: Record<string, number> = { "conversations.ts": 6, "comments.ts": 1, "lib/agentTaskRows.ts": 1, "lib/ownersChange.ts": 1, "lib/seatWorkers.ts": 1 };
   test("the links are the ones listed", () => {
     const re = /(?:patch\([^;]*?\{[^}]*?|patch\.)\b(?:parent_conversation_id|spawned_by_conversation_id|forked_from|spawner_conversation_id)\b\s*[:=]\s*(?!\s|undefined)/gs;
     expect(countIn(re)).toEqual(LINKS);
