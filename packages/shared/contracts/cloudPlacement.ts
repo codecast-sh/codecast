@@ -239,7 +239,12 @@ export function isOffReservation(d: { reserved_for?: string | null } | null | un
  * no change could start for hours while the one open machine had its Codex week unused.
  */
 export function isBusyReservation(d: { reserved_for?: string | null } | null | undefined): boolean {
-  return /^((load|busy|overloaded)\b(?!\s+test)|(its |the )?(claude|codex) (account|login|usage) is (used up|spent)\b)/i.test(d?.reserved_for?.trim() ?? "");
+  return isLoadReservation(d) || /^(its |the )?(claude|codex) (account|login|usage) is (used up|spent)\b/i.test(d?.reserved_for?.trim() ?? "");
+}
+
+/** The busy notes that speak of the machine's load, which its own readings answer. */
+export function isLoadReservation(d: { reserved_for?: string | null } | null | undefined): boolean {
+  return /^(load|busy|overloaded)\b(?!\s+test)/i.test(d?.reserved_for?.trim() ?? "");
 }
 
 /**

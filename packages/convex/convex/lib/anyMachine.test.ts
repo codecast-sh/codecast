@@ -161,6 +161,18 @@ describe("a change nobody named a machine for", () => {
     expect(await placed(w)).toBe("noted");
   });
 
+  test("goes to the less strained of two overloaded machines, also when that one carries the note", async () => {
+    const pair = async (busy: number, open: number) => {
+      const w = await world([box("noted", { reserved_for: "busy: kept for landings" }), box("open")]);
+      await reads(w, "noted", { load1: busy });
+      await reads(w, "open", { load1: open });
+      return placed(w);
+    };
+    expect(await pair(18, 56)).toBe("noted");
+    expect(await pair(18, 18)).toBe("open");
+    expect(await pair(56, 18)).toBe("open");
+  });
+
   test("a machine noted as out of usage comes after the others until its usage shows room, however calm it is", async () => {
     const at = (percent: number) => ({ weekly: { percent, resets_at: Date.now() + 86_400_000 }, fetched_at: Date.now() });
     for (const [codex_usage, goes] of [[undefined, "failed"], [at(100), "failed"], [at(20), "noted"]] as const) {
