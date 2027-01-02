@@ -636,6 +636,7 @@ import type * as lib_livekitServer from "../lib/livekitServer.js";
 import type * as lib_localCommitFiles from "../lib/localCommitFiles.js";
 import type * as lib_loginReportFields from "../lib/loginReportFields.js";
 import type * as lib_machineChange from "../lib/machineChange.js";
+import type * as lib_machineCondition from "../lib/machineCondition.js";
 import type * as lib_machineDivider from "../lib/machineDivider.js";
 import type * as lib_machineSettings from "../lib/machineSettings.js";
 import type * as lib_mainHistory from "../lib/mainHistory.js";
@@ -2177,6 +2178,7 @@ declare const fullApi: ApiFromModules<{
   "lib/localCommitFiles": typeof lib_localCommitFiles;
   "lib/loginReportFields": typeof lib_loginReportFields;
   "lib/machineChange": typeof lib_machineChange;
+  "lib/machineCondition": typeof lib_machineCondition;
   "lib/machineDivider": typeof lib_machineDivider;
   "lib/machineSettings": typeof lib_machineSettings;
   "lib/mainHistory": typeof lib_mainHistory;
