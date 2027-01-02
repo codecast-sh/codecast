@@ -13,8 +13,8 @@ import {
   resolveCloudDevice,
   supersedeCloudSpawns,
 } from "./cloudPlacement";
-import { reportCloudHost, reportPlacementFailure } from "./cloud";
-import { createQuickSession, reconfigureSession } from "./conversations";
+import { reportCloudHost, reportPlacementFailure, reportStartBase } from "./cloud";
+import { createQuickSession, reconfigureSession, repairSession, restartSession } from "./conversations";
 import { resumeConversationSession } from "./daemonCommandUtils";
 import { dispatch } from "./dispatch";
 import { enqueueStartSession } from "./lib/startQueue";
@@ -413,6 +413,77 @@ describe("a start never goes to a laptop that is known to refuse it", () => {
     const named = fixture({ devices: fleet(), conversations: [row()] });
     await enqueueStartSession({ db: named }, ME, { conversationId: "conv_1" as any, agentType: "claude", projectPath: path, gitRoot: path, sessionId: "sess-1", model: "opus", effort: "high", callerUserId: ME, targetDeviceId: "host" });
     await plain(named, "conv_1");
+  });
+
+  describe("Restart on a row still parked on the host", () => {
+    const path = "/Users/administrator/src/app";
+    const parked = (over: Record<string, any> = {}) => blankRow({ agent_type: "claude_code", project_path: path, git_root: path, owner_device_id: "host", cloud_placement: "pending", cloud_placement_token: "tok", cloud_workspace: "isolated", ...over });
+    const failed = { cloud_placement_failed_at: 5, session_error: "cloud host preparation failed (exit 1)" };
+    const pendingPair = (db: any) => db._tables.daemon_commands.filter((c: any) => !c.executed_at && ["kill_session", "resume_session"].includes(c.command));
+    const press = (db: any, fn: any, request_id?: string) => fn._handler(handlerCtx(db), { conversation_id: "conv_1", ...(request_id ? { request_id } : {}) });
+
+    test.each([["restart", restartSession], ["repair", repairSession]])("%s of a failed start starts it again and never opens an agent its message is held from", async (_name, fn) => {
+      const plain = fixture({ devices: [awake(), laptop(), admin()], conversations: [parked(failed)] });
+      await press(plain, fn, "req-1");
+      expect(pendingPair(plain)).toEqual([]);
+      expect(starts(plain).map((c: any) => c.target_device_id)).toEqual(["host"]);
+      const row = await plain.get("conv_1");
+      expect(row.cloud_placement).toBeUndefined();
+      expect(row.session_error).toBeUndefined();
+
+      const prepared = fixture({ conversations: [parked({ ...failed, project_path: "/Users/me/src/app", git_root: "/Users/me/src/app" })] });
+      await press(prepared, fn);
+      expect(pendingPair(prepared)).toEqual([]);
+      expect(spawns(prepared).map((c: any) => c.target_device_id)).toEqual(["laptop"]);
+      expect((await prepared.get("conv_1")).cloud_placement_failed_at).toBeUndefined();
+    });
+
+    test("the press settles on its own request, and a replay starts nothing more", async () => {
+      const db = fixture({ devices: [awake(), laptop(), admin()], conversations: [parked(failed)] });
+      await press(db, restartSession, "req-1");
+      await press(db, restartSession, "req-1");
+      const answered = db._tables.daemon_commands.filter((c: any) => c.request_id === "req-1");
+      expect(answered).toHaveLength(1);
+      expect(answered[0]).toMatchObject({ command: "resume_session", result: JSON.stringify({ reparked: true }) });
+      expect(answered[0].executed_at).toBeGreaterThan(0);
+      expect(starts(db)).toHaveLength(1);
+    });
+
+    test("a start still being prepared goes on as it is", async () => {
+      const live = { _id: "cmd_live", user_id: ME, command: "cloud_spawn", args: JSON.stringify({ conversation_id: "conv_1", placement_token: "tok" }), created_at: now() - 1000, target_device_id: "admin" };
+      const db = fixture({ devices: [awake(), laptop(), admin()], conversations: [parked()], commands: [live] });
+      await press(db, restartSession);
+      await press(db, repairSession);
+      expect(pendingPair(db)).toEqual([]);
+      expect(starts(db)).toEqual([]);
+      expect(spawns(db).map((c: any) => [c._id, c.executed_at])).toEqual([["cmd_live", undefined]]);
+      expect((await db.get("conv_1")).cloud_placement_token).toBe("tok");
+    });
+  });
+
+  test("a plain start carries what it should start from, and the row keeps the choice", async () => {
+    const db = fixture({ devices: [awake(), laptop(), admin()] });
+    const id = await web(db, { cloud_start_from: "checkout" });
+    expect(spawnArgs(starts(db)[0]).start_from).toBe("checkout");
+    expect((await db.get(id)).cloud_start_from).toBe("checkout");
+    const fresh = fixture({ devices: [awake(), laptop(), admin()] });
+    await web(fresh, { cloud_start_from: "origin_main" });
+    expect(spawnArgs(starts(fresh)[0]).start_from).toBe("origin_main");
+  });
+
+  test("what the host reports it started from is kept on the row, and old code is told to the session; nobody else's report counts", async () => {
+    const db = fixture({ conversations: [blankRow({ owner_device_id: "host" })] });
+    const report = (d: any, args: any) => (reportStartBase as any)._handler(handlerCtx(d), { conversation_id: "conv_1", ...args });
+    await report(db, { seed: { source: "origin_main", base: "abc" } });
+    expect((await db.get("conv_1")).cloud_seed).toMatchObject({ source: "origin_main", base: "abc" });
+    expect(db._tables.pending_messages ?? []).toEqual([]);
+    await report(db, { old: "It starts from commit abc, 6 days old." });
+    expect(db._tables.pending_messages.map((m: any) => m.content)).toEqual([expect.stringContaining("6 days old")]);
+
+    const theirs = fixture({ conversations: [blankRow({ user_id: OTHER })] });
+    await report(theirs, { seed: { source: "origin_main", base: "abc" }, old: "old" });
+    expect((await theirs.get("conv_1")).cloud_seed).toBeUndefined();
+    expect(theirs._tables.pending_messages ?? []).toEqual([]);
   });
 
   test("a plain start in the host's own checkout is refused while another session holds it, and goes on once that one is done", async () => {

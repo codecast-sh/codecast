@@ -93,6 +93,12 @@ describe("restartPhaseOf", () => {
     expect(restartPhaseOf({ ...base, confirmed_at: 5000 }, 20_000).phase).toBe("idle");
   });
 
+  it("is over once the server started a cloud placement again, which shows its own progress", () => {
+    const reparked = { ...base, executed_at: 2000, result: '{"reparked":true}' };
+    expect(restartPhaseOf(reparked, 2001)).toEqual({ phase: "idle", failure: null });
+    expect(restartPhaseOf(reparked, 1000 + RESTART_GIVE_UP_AFTER_MS).phase).toBe("idle");
+  });
+
   it("is failed at once when the server refused it", () => {
     expect(restartPhaseOf({ ...base, executed_at: 1, result: "dispatch_refused", error: "Not authorized" }, 1001).phase).toBe("failed");
   });

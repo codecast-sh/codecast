@@ -42,7 +42,7 @@ import { promisify } from "node:util";
 import { extractRepoFromRemoteUrl } from "@codecast/shared/contracts";
 import { githubRepo } from "./cloud/gitOrigin.js";
 import { fetchPlan, fetchStopped } from "./fetchHold.js";
-import { fetchRemote, gitCommonDir, waitAtMost } from "./gitFetch.js";
+import { fetchAnonymously, fetchRemote, gitCommonDir, waitAtMost } from "./gitFetch.js";
 import { refreshOwnReservation, RESERVATION_READ_LIMIT_MS } from "./workspace/ownReservation.js";
 import {
   deviceKeyEnv,
@@ -299,7 +299,8 @@ async function fetchOrigin(root: string, dir: string, st: OriginState, deps: Git
   st.stopped = undefined;
   // After a hold, the names origin dropped meanwhile are saved before any prune (workspace/goneNames.ts).
   const { opts, after } = await fetchPlan(root, dir, { log: deps.log, env: st.device ? deviceKeyEnv() : gitEnvFor(root) });
-  const fetch = (env?: NodeJS.ProcessEnv) => fetchRemote(root, ["origin", "--quiet"], { ...opts, env, limitMs: deps.fetchLimitMs, idleMs: deps.fetchIdleMs });
+  const args = ["origin", "--quiet"], limits = { limitMs: deps.fetchLimitMs, idleMs: deps.fetchIdleMs };
+  const fetch = (env?: NodeJS.ProcessEnv) => fetchRemote(root, args, { ...opts, ...limits, env, anonymous: false });
   let res = await fetch(st.device ? deviceKeyEnv() : gitEnvFor(root));
   let denied = false;
   st.stopped = res.stopped;
@@ -322,6 +323,14 @@ async function fetchOrigin(root: string, dir: string, st: OriginState, deps: Git
         deps.log(`[GITPLANE] device key is the working identity for ${root}`);
       }
     }
+  }
+  // No login here is let in, yet a public repository is read without one. It stays denied: a push still needs a login.
+  const open = await fetchAnonymously(root, args, { ...opts, ...limits }, res);
+  if (open) {
+    st.stopped = open.stopped;
+    if (st.stopped) return;
+    res = open;
+    denied = true;
   }
   // Whether it succeeded or not: git prunes before it downloads.
   await after();

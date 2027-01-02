@@ -449,8 +449,7 @@ export async function takePlainlyOnCloudHost(ctx: Ctx, userId: Id<"users">, conv
     ...CLOUD_UNPARK_PATCH,
     owner_device_id: cloudDeviceId,
     ...(opts.workspace ? { cloud_workspace: opts.workspace } : {}),
-    // It starts from the host's checkout: nothing of a laptop's goes along.
-    cloud_start_from: undefined,
+    ...(opts.startFrom ? { cloud_start_from: opts.startFrom } : {}),
     cloud_context_too_large: undefined,
     cloud_placement_progress: undefined,
     cloud_machine_default: undefined,
@@ -707,6 +706,11 @@ export async function placementFailureText(ctx: { db: any }, userId: Id<"users">
   const named = await machineNamer(ctx, userId);
   const nameOf = (h: { host_id: string; host_device_id?: string }) => named(h.host_device_id) ?? h.host_id;
   return noRoomText(nameOf(p), p.no_room, nameOf);
+}
+
+/** A host that started a session straight from origin says what from, and tells the session when its code is old (cli freshStart.ts). */
+export function oldCodeNotice(conv: { _id: string }, old: string) {
+  return { content: formatScheduledTask({ title: "This session's code is old", body: old.slice(0, 1000) }), origin: "scheduler" as const, client_id: `old-code:${conv._id}:${Date.now()}` };
 }
 
 /** What to tell the session that spawned this one, on every failure, and how to go on: it waits on work that will not start by itself. */

@@ -94,11 +94,17 @@ export function restartConfirmedLive(isLive: boolean, resume: RestartProgressRow
   return isLive && !!resume?.executed_at && !resume.error;
 }
 
+/** The session had not started on its cloud host yet, so the press started it there again (restartCloudPlacement): the
+ *  restart is over, and the placement shows its own progress. A repair on top would only stop that start. */
+export const restartReparked = (gesture: Pick<SessionCommandRow, "executed_at" | "result">): boolean =>
+  !!gesture.executed_at && gesture.result === JSON.stringify({ reparked: true });
+
 /** The phase a restart's row reads as now. */
 export function restartPhaseOf(gesture: SessionCommandRow | undefined, now: number): { phase: RestartPhase; failure: string | null } {
   if (!gesture) return { phase: "idle", failure: null };
   if (gesture.confirmed_at) return { phase: now - gesture.confirmed_at < RESTART_RESTORED_LINGER_MS ? "restored" : "idle", failure: null };
   if (gesture.result === DISPATCH_REFUSED) return { phase: "failed", failure: `Failed to restart session: ${gesture.error ?? "refused"}` };
+  if (restartReparked(gesture)) return { phase: "idle", failure: null };
   // A restart's own resume error is not the end: the repair escalation follows.
   if (gesture.kind === "repair" && gesture.executed_at && gesture.error) return { phase: "failed", failure: `Restart failed: ${gesture.error}` };
   if (!sessionCommandTimedOut(gesture, now)) return { phase: "restarting", failure: null };
@@ -198,7 +204,7 @@ export function useSessionRestart(opts: {
   // repair row replaces the restart's, which is what makes it once.
   useWatchEffect(() => {
     if (!gesture || gesture.kind !== "restart" || gesture.confirmed_at || gesture.result === DISPATCH_REFUSED) return;
-    if (isLive || !isConvexId(conversationId)) return;
+    if (isLive || !isConvexId(conversationId) || restartReparked(gesture)) return;
     const escalate = () => {
       notify("info", "Resume didn't take — rebuilding the session from history…");
       fire(true);
