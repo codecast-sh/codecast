@@ -318,15 +318,17 @@ export async function resolveOwnDevice(name: string, what = "--device"): Promise
  * wrote since the fix's brief went out at `since`, named by --only or not), and the branch pushed for the run's machine
  * to fetch. The shared tree, its index and HEAD stay untouched. The last freeze is the one recorded here, since the
  * run's row keeps the change it started with. A change main already holds pushes nothing and throws: its earlier freeze
- * sent again would have the run go on with what it held before the fix.
+ * sent again would have the run go on with what it held before the fix. `add` names files that join whoever wrote them.
  */
-export async function refreezePlacedChange(top: string, placed: FrozenChange, since?: number, placedLive?: RunLive): Promise<FrozenChange> {
+export async function refreezePlacedChange(top: string, placed: FrozenChange, since?: number, placedLive?: RunLive, add: string[] = []): Promise<FrozenChange> {
   if (placed.source !== "session") throw new Error(`This run's change is branch ${placed.branch}: commit the fix there and push it`);
   const { refreezeOwnChange } = await import("./flowChange.js");
   const { lineRunsRoot } = await import("./runDirs.js");
   const runDir = `${lineRunsRoot(top)}/${placed.worktree}`;
   const last = readPlacedChange(runDir);
-  const change = await refreezeOwnChange(top, runDir, last?.branch === placed.branch ? last : placed, undefined, since, placedLive);
+  const change = await refreezeOwnChange(top, runDir, last?.branch === placed.branch ? last : placed, undefined, since, placedLive, add);
+  const missing = add.filter((p) => !change.paths.includes(p) && !change.held.some((h) => h.path === p));
+  if (missing.length) throw new Error(`Nothing was sent: ${missing.join(", ")} ${missing.length === 1 ? "has" : "have"} no uncommitted change in ${top}. --add takes a changed file's exact path from the top of the repository`);
   if (change.landed) throw new Error(`This change is already on main at ${change.landed.slice(0, 10)}, so nothing was sent and the run still holds the version from before. It has nothing left to land: end it with \`cast workflow cancel ${placed.run ?? "<run>"} --reason "already on main"\``);
   const refused = pushChangeBranch(top, change);
   if (refused) throw new Error(refused);
@@ -386,7 +388,7 @@ export function handOffPlacedChange(top: string, runDir: string, change: FrozenC
 }
 
 /** `cast flow refreeze <run>`: this session's edits frozen again onto a placed run's branch and pushed (refreezePlacedChange). */
-export async function refreezeRunCommand(runId: string, cwd: string, cliPost: (route: string, body: Record<string, any>, opts?: { throwOnError?: boolean }) => Promise<any>): Promise<void> {
+export async function refreezeRunCommand(runId: string, cwd: string, cliPost: (route: string, body: Record<string, any>, opts?: { throwOnError?: boolean }) => Promise<any>, add: string[] = []): Promise<void> {
   const top = (spawnSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf-8" }).stdout ?? "").trim();
   if (!top) { console.error("cast flow refreeze works inside the git checkout the session's edits are in"); process.exit(1); }
   const got = await cliPost("/cli/workflow-runs/get", { run_id: runId }).catch((err: Error) => ({ error: err.message }));
@@ -395,9 +397,10 @@ export async function refreezeRunCommand(runId: string, cwd: string, cliPost: (r
   try {
     // The station waiting on the fix started when its brief went out.
     const at = got.run.node_statuses?.find((n: any) => n.node_id === got.run.current_node_id)?.started_at;
-    const change = await refreezePlacedChange(top, { ...placed, run: runId }, typeof at === "number" ? at : undefined, runLiveVia(cliPost));
+    const change = await refreezePlacedChange(top, { ...placed, run: runId }, typeof at === "number" ? at : undefined, runLiveVia(cliPost), add);
     console.log(`✓ ${change.paths.length} file${change.paths.length === 1 ? "" : "s"} frozen at ${change.tip.slice(0, 10)} on ${change.branch} and pushed; end your turn and the run fetches it`);
     for (const h of change.held) console.log(`  held out: ${h.path} (${h.why})`);
+    for (const l of change.left_out ?? []) console.log(`  left out: ${l.path} (${l.why.replace("with --only", "with --add")})`);
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);

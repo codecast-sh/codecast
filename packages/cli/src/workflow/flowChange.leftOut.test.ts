@@ -67,6 +67,40 @@ describe("a file the session wrote by script, committed around since", () => {
   });
 });
 
+describe("a changed file nothing of the session's names", () => {
+  const WHY = "no edit or command of this session's is known to have written it";
+  /** `root` becomes a linked worktree holding the same uncommitted edits. */
+  const inWorktree = () => {
+    const main = root;
+    root = `${main}-tree`;
+    spawnSync("git", ["-C", main, "worktree", "add", "-q", "--detach", root]);
+    put("lib/edited.ts", "b\n");
+    put("lib/script.ts", "1\n2X\n3\n4\n");
+    put("lib/source.ts", "new\n");
+    wroteBy(SESSION, ["lib/edited.ts"], 60_000);
+    wroteBy(OTHER, ["lib/script.ts"], 60_000);
+    return main;
+  };
+
+  test("is named in the session's own worktree, with the other session that edited it", async () => {
+    const main = inWorktree();
+    try {
+      const change = await previewSessionChange(root, SESSION, null, { fetch: false });
+      expect(change.paths).toEqual(["lib/edited.ts"]);
+      expect(change.leftOut.map((l) => l.path)).toEqual(["lib/script.ts", "lib/source.ts"]);
+      expect(change.leftOut[0].why).toContain(`session ${OTHER.slice(0, 8)} edited it`);
+      expect(change.leftOut[1].why).toContain(WHY);
+      // A session with nothing credited hears the same.
+      await expect(previewSessionChange(root, "6f1c2d3e-aaaa-bbbb-cccc-000000000009", null, { fetch: false })).rejects.toThrow(WHY);
+    } finally { fs.rmSync(main, { recursive: true, force: true }); }
+  });
+
+  test("is not named in a shared checkout, which holds everyone's work", async () => {
+    put("lib/source.ts", "new\n");
+    expect((await previewSessionChange(root, SESSION, null, { fetch: false })).leftOut).toEqual([]);
+  });
+});
+
 describe("a file --only leaves out", () => {
   test("is named, with why", async () => {
     const change = await previewSessionChange(root, SESSION, ["lib/edited.ts"], { fetch: false });

@@ -37,7 +37,7 @@ import * as path from "node:path";
 import { fetchRemote, MAIN_WAIT_MS, waitAtMost } from "../gitFetch.js";
 import { git, gitTry } from "../wipSnapshot.js";
 import { requireOwnCheckout } from "../worktreeLegacy.js";
-import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, leftOutWhy, NO_BRANCH, restoreHeld, sessionMatches, setHeldAside, UNPROVEN, type FrozenChange } from "./flowChangeFile.js";
+import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, leftOutWhy, NO_BRANCH, restoreHeld, sessionMatches, setHeldAside, unnamedHere, UNPROVEN, type FrozenChange } from "./flowChangeFile.js";
 import type { RunLive } from "./liveRuns.js";
 import { frozenUnder, readRebaseChain } from "./rebaseRecord.js";
 import { originHeld, originSupersedes, originTip, rewoundFrom } from "./originBranch.js";
@@ -54,8 +54,8 @@ const idOf = (s: SessionEdits) => s.conversationId?.slice(0, 7) ?? s.sessionId.s
 
 /** No changed file in the checkout was written by the session: it has nothing uncommitted here. */
 export class NoSessionChange extends Error {
-  constructor(root: string, session: string, unproven: string[] = []) {
-    super(`No uncommitted change in ${root} was written by session ${session}${unproven.length ? ` (left out: ${unproven.join(", ")}, ${UNPROVEN})` : ""}`);
+  constructor(root: string, session: string, unproven: string[] = [], unnamed: Array<{ path: string; why: string }> = []) {
+    super(`No uncommitted change in ${root} was written by session ${session}${unproven.length ? ` (left out: ${unproven.join(", ")}, ${UNPROVEN})` : ""}${unnamed.length ? ` (left out: ${unnamed.map((l) => `${l.path}, ${l.why}`).join("; ")})` : ""}`);
   }
 }
 
@@ -171,10 +171,11 @@ export async function previewSessionChange(root: string, session: string, only?:
   const mine = attribution.sessions.find((s) => sessionMatches(s, session));
   // Files a command of the session's may have written: said, never taken.
   const unproven = [...attribution.unproven].filter(([, by]) => by.some((k) => sessionMatches({ conversationId: k, sessionId: k }, session))).map(([p]) => p).sort();
-  if (!mine) throw new NoSessionChange(root, session, unproven);
+  const changed = frozen.changes.map((c) => c.path);
+  const writerOf = (p: string) => { const by = attribution.owners.get(p); return by ? idOf(by) : null; };
+  if (!mine) throw new NoSessionChange(root, session, unproven, unnamedHere(root, changed, new Set(unproven), writerOf));
   // Which changed files are the session's, and its own lines in those another session also changed (ownLines.ts).
   const lines = await ownLinesOf({ root, frozen, sessions: attribution.sessions, mine, idOf, eligible: (p) => named(mine, p) && !heldWhy(p) });
-  const changed = frozen.changes.map((c) => c.path);
   const ownPaths = changed.filter((p) => lines.owns(p) || keep.has(p));
   const wrote = ownPaths.filter((p) => named(mine, p));
   // An entry that names none of the session's changed files is said, never dropped in silence.
@@ -199,6 +200,7 @@ export async function previewSessionChange(root: string, session: string, only?:
     .map((p) => ({ path: p, why: leftOutWhy(named(mine, p), claimed.has(p) ? `${CLAIMED_BY} ${claimed.get(p)}` : null) }));
   // A glob takes no unproven file, so one it matches is said too: its exact path takes it.
   leftOut.push(...unproven.filter((p) => !accounted.has(p) && (!entries.length || entries.some((entry) => names(entry, p)))).map((p) => ({ path: p, why: UNPROVEN })));
+  leftOut.push(...unnamedHere(root, changed, new Set([...accounted, ...mine.edits.keys(), ...unproven]), writerOf));
   const landed = await landedOn(root, cut, upstream, paths);
   const unpushed = await shippingUnpushed(root, frozen.base, upstream);
   return { frozen: cut, upstream, session: idOf(mine), conversation: mine.conversationId ?? null, agentSession: mine.sessionId, paths, shared, held, leftOut, landed, unmatched, unpushed };
@@ -467,13 +469,13 @@ async function refreezeCheckoutChange(root: string, before: FrozenChange, branch
 /**
  * A session's change frozen again: every file it last held that still differs, and any file the session wrote after
  * `since` (the fix's brief) even when the change's list does not name it, unless another live run of the session
- * froze it (claimedByOtherRuns); one whose files upstream now holds as the checkout does comes back as it was, landed.
+ * froze it (claimedByOtherRuns), and any file of `add`; one whose files upstream now holds as the checkout does comes back as it was, landed.
  */
-export async function refreezeOwnChange(root: string, runDir: string, before: FrozenChange, branchWas?: string, since?: number, placedLive?: RunLive): Promise<FrozenChange> {
+export async function refreezeOwnChange(root: string, runDir: string, before: FrozenChange, branchWas?: string, since?: number, placedLive?: RunLive, add: string[] = []): Promise<FrozenChange> {
   try {
     return await freezeSessionChange(root, before.conversation ?? before.session!, {
       branch: before.branch, worktree: before.worktree, title: before.title ?? null, only: before.only ?? null, wroteSince: since,
-      keep: before.paths, claimed: await claimedByOtherRuns(root, runDir, before, placedLive), branchWas,
+      keep: [...before.paths, ...add], claimed: await claimedByOtherRuns(root, runDir, before, placedLive), branchWas,
     });
   } catch (err) {
     const landed = err instanceof NoSessionChange ? await pathsLandedOn(root, before.paths, before.tip) : null;

@@ -621,7 +621,8 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
     });
 
   flow.command("refreeze <run>").description("For a run placed on another machine (cast flow run --device): freeze this session's edits again onto the run's branch, without touching this tree, and push it for that machine to fetch")
-    .action(async (runId: string) => (await import("./workflow/placedChange.js")).refreezeRunCommand(runId, deps.realCwd(), deps.cliPost));
+    .option("--add <paths>", "Files to take into the change as well, whoever wrote them (comma-separated exact paths)")
+    .action(async (runId: string, opts: { add?: string }) => (await import("./workflow/placedChange.js")).refreezeRunCommand(runId, deps.realCwd(), deps.cliPost, opts.add?.split(",").map((s) => s.trim()).filter(Boolean)));
 
   registerFlowAwaitDeployCommand(flow, deps, cast);
   registerFlowRunsCommand(flow, deps);

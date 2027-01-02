@@ -110,6 +110,17 @@ describe("a placed run's refreeze", () => {
     expect(held(await w.sendBack())).toEqual(["one\nfixed\nthree", "fix", "base"]);
   }, 180_000);
 
+  test("a file no edit is known to have written joins with --add, and stays in the next round", async () => {
+    const w = await placedWorld("add");
+    write(w.laptop, "b.txt", "generated\n");
+    const held = (tip: string) => ["a.txt", "b.txt"].map((f) => git(w.laptop, "show", `${tip}:${f}`));
+    expect(held(await w.sendBack())).toEqual(["one\nfirst try\nthree", "base"]);
+    await expect(refreezePlacedChange(w.laptop, w.placed, undefined, undefined, ["m.txt"])).rejects.toThrow("m.txt has no uncommitted change");
+    expect(held((await refreezePlacedChange(w.laptop, w.placed, undefined, undefined, ["b.txt"])).tip)).toEqual(["one\nfirst try\nthree", "generated"]);
+    w.edit("a.txt", "one\nfixed\nthree\n");
+    expect(held(await w.sendBack())).toEqual(["one\nfixed\nthree", "generated"]);
+  }, 180_000);
+
   test("work made in the run's worktree since the freeze, committed or not, goes on top of the fix and of the next one", async () => {
     const w = await placedWorld("carry");
     await snapshotRunTree(w.tree, w.runDir);
