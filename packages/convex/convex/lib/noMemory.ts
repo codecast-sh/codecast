@@ -86,6 +86,7 @@ export const MEMORY_ROUTES: Record<string, RouteRule> = {
   "/cli/goals/control": T("session"),
   "/cli/work/context": { reads: "hides" },
   "/cli/pr/show": { reads: "hides" },
+  "/cli/pr/watch": { reads: "hides" },
   "/cli/code-changes/get": { reads: "hides" },
   "/cli/docs/list": { reads: "hides" },
   "/cli/docs/search": { reads: "hides" },

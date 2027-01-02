@@ -9,7 +9,7 @@ import type { Infer } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { watchedReadValidator } from "./watchedPrValidators";
 import { checkLabel, foldShepherdState } from "@codecast/shared/contracts";
-import { NOTE_BODY_MAX, REPORTS_PER_CALL } from "@codecast/shared/contracts/watchedPr";
+import { NOTE_BODY_MAX, REPORTS_PER_CALL, lookTimeOf } from "@codecast/shared/contracts/watchedPr";
 import { closeOutShepherd, refreshConversationPrStatus, wakeShepherd } from "../prShepherd";
 import { foldChecksState } from "./gitRefs";
 import { mayWakeShepherd } from "./prWakeAuthor";
@@ -19,7 +19,7 @@ import { wakeForNoise } from "./prWakeWords";
 type Watched = Doc<"watched_pull_requests">;
 type Note = NonNullable<Watched["notes"]>[number];
 type Read = Infer<typeof watchedReadValidator>;
-export type WatchedReport = { id: Id<"watched_pull_requests">; read_at: number; read?: Read; notes?: Note[]; problem?: Watched["problem"] };
+export type WatchedReport = { id: Id<"watched_pull_requests">; read_ago_ms: number; read?: Read; notes?: Note[]; problem?: Watched["problem"] };
 type Ctx = { db: any; scheduler?: any };
 
 // Everything a machine sends is untrusted text: each field and each list has a size, kept here and not on the machine.
@@ -137,18 +137,20 @@ export type ReportResult = "applied" | "unchanged" | "stale" | "gone";
  */
 export async function applyReport(ctx: Ctx, row: Watched, report: WatchedReport, now: number, device = ""): Promise<ReportResult> {
   if (!row.shepherd_enabled || row.state !== "open") return "gone";
-  if (report.read_at < row.read_at) return "stale";
-  // The machine's clock is its own: it may not claim to be from the future, or its next looks would all read as stale.
-  const readAt = Math.min(report.read_at, now + 60_000);
+  // The time of the look is worked out here, on the server's clock, from how long ago the machine says it looked: a machine whose clock runs behind is not taken for an old one.
+  const readAt = lookTimeOf(now, report.read_ago_ms);
+  if (readAt < row.read_at) return "stale";
 
   // What each machine last saw, and what the card makes of them (lib/watchedMachines): nothing is written while neither moves.
   const mine = row.machines?.find((m) => m.device_id === device);
-  const card = (machines: Watched["machines"]) => { const c = cardProblem(machines, now); return { problem: c.problem, problem_device: c.device_id }; };
+  const card = (machines: Watched["machines"]) => { const c = cardProblem(machines, now); return { problem: c.problem, problem_device: c.device_id, problem_at: c.at }; };
 
   if (report.problem) {
     const machines = withLook(row.machines, device, now, report.problem);
     const next = card(machines);
-    if (mine?.problem === report.problem && row.problem === next.problem && row.problem_device === next.problem_device) return "unchanged";
+    // A problem is said again once every LOOK_REFRESH_MS, so the card can tell one that lasts from a machine that went off.
+    const due = mine?.problem !== report.problem || lookDue(row.machines, device, now);
+    if (!due && row.problem === next.problem && row.problem_device === next.problem_device) return "unchanged";
     await ctx.db.patch(row._id, { machines, ...next });
     if (row.shepherd_conversation_id) await refreshConversationPrStatus(ctx, row.shepherd_conversation_id);
     return "applied";
@@ -201,7 +203,9 @@ export async function applyReport(ctx: Ctx, row: Watched, report: WatchedReport,
   // The same moments a webhook wakes on, found by comparing with what was stored.
   for (const f of fresh) await wakeForNote(ctx, updated, f.note, f.edited);
   const failing = (list: typeof checks) => list.filter((c) => c.status === "completed" && c.conclusion && !["success", "neutral", "skipped", "cancelled"].includes(c.conclusion));
-  const was = new Set(failing(row.checks ?? []).map((c) => c.name));
+  // A check that fails again on a new commit is news: what failed before belongs to the old commit.
+  const newCommit = !!updated.head_sha && updated.head_sha !== row.head_sha;
+  const was = new Set(newCommit ? [] : failing(row.checks ?? []).map((c) => c.name));
   for (const c of failing(checks).filter((x) => !was.has(x.name))) await wakeShepherd(ctx, row._id, "check_failed", `${checkLabel(c)} ${c.conclusion}`);
   if (updated.checks_state === "success" && row.checks_state !== "success") await wakeShepherd(ctx, row._id, "checks_green");
   if (shepherdState === "conflicts" && row.shepherd_state !== "conflicts") await wakeShepherd(ctx, row._id, "conflict", read.base_ref ? `against ${read.base_ref}` : undefined);

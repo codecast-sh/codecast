@@ -11,6 +11,8 @@ import { verifyApiToken } from "../apiTokens";
 import { findConversationByAnyRef } from "../conversationSessionLookup";
 import { bindShepherd, refreshConversationPrStatus } from "../prShepherd";
 import { ownDevice } from "./ownDevice";
+import { sessionLeftOut } from "./sessionStarts";
+import { lookTimeOf } from "@codecast/shared/contracts/watchedPr";
 import { ghAfter, type GhLook } from "./watchedMachines";
 import { LIMITS, applyReport, clampNote, clampRead, rowFields, seenKey, sinceOf, type WatchedReport } from "./watchedPrReport";
 
@@ -52,14 +54,20 @@ export type WatchCommand = {
   /** What the machine's gh read of the pull request when it was turned on, comments and reviews included. */
   read?: Read;
   notes?: Note[];
-  read_at?: number;
+  read_ago_ms?: number;
+  /** The gate's (lib/noMemory.ts `hides`): the answer names no session the caller may not know of. */
+  agent_read?: boolean;
+  no_memory?: boolean;
 };
 
 export async function watchCommand(ctx: Ctx, args: WatchCommand) {
   const userId = await requireOwner(ctx, args.api_token);
   const repository = normalizeRepository(args.repository);
   const row = await mineByNumber(ctx, userId, repository, args.number);
-  if (args.action === "status") return { pull_request: row ? summary(row, row.shepherd_conversation_id ? await ctx.db.get(row.shepherd_conversation_id) : null) : null };
+  // The session behind a row is named only to a caller who may know of it (a session without memory is named to no other, and names none).
+  const leftOut = sessionLeftOut(args);
+  const shown = (session: Doc<"conversations"> | null | undefined) => (session && leftOut?.(session) ? null : session);
+  if (args.action === "status") return { pull_request: row ? summary(row, shown(row.shepherd_conversation_id ? await ctx.db.get(row.shepherd_conversation_id) : null)) : null };
   if (args.action === "off") {
     if (!row) return { pull_request: null };
     const conversation = row.shepherd_conversation_id;
@@ -77,7 +85,8 @@ export async function watchCommand(ctx: Ctx, args: WatchCommand) {
   if (!read) throw new Error("The pull request was not read");
   if (read.state !== "open") throw new Error(`${repository}#${args.number} is already ${read.state}, so there is nothing to shepherd`);
   if (!row) {
-    const open = await ctx.db.query("watched_pull_requests").withIndex("by_user_repository_number", (q: any) => q.eq("user_id", userId)).collect();
+    // Only the rows that are shepherded count: a killed session's row, kept for the undo, is not one of the thirty.
+    const open = await ctx.db.query("watched_pull_requests").withIndex("by_user_repository_number", (q: any) => q.eq("user_id", userId)).filter((q: any) => q.eq(q.field("shepherd_enabled"), true)).take(LIMITS.perUser);
     if (open.length >= LIMITS.perUser) throw new Error(`At most ${LIMITS.perUser} pull requests can be watched from your machine at once`);
   }
   const now = Date.now();
@@ -88,7 +97,7 @@ export async function watchCommand(ctx: Ctx, args: WatchCommand) {
     shepherd_state: foldShepherdState({ ...(row ?? {}), ...fields } as any),
     notes: notes.slice(-LIMITS.notesKept),
     seen: notes.map(seenKey).slice(-LIMITS.seen),
-    read_at: Math.min(args.read_at ?? now, now + 60_000),
+    read_at: lookTimeOf(now, args.read_ago_ms),
     looked_at: now,
     problem: undefined,
   };
@@ -101,7 +110,7 @@ export async function watchCommand(ctx: Ctx, args: WatchCommand) {
   else id = await ctx.db.insert("watched_pull_requests", { user_id: userId, workspace: `user:${userId}`, repository, number: args.number, ...base, shepherd_state_at: now } as any);
   await bindShepherd(ctx as any, (await ctx.db.get(id)) as any, conversation._id as Id<"conversations">, true, args.wakes);
   const after = (await ctx.db.get(id)) as Watched;
-  return { pull_request: summary(after, conversation as any) };
+  return { pull_request: summary(after, shown(conversation as any)) };
 }
 
 /**
@@ -122,12 +131,14 @@ export async function watchPoll(ctx: Ctx, args: { api_token: string; device_id?:
     results.push({ id: report.id, result });
     if (row && result !== "gone" && result !== "stale") looks.push({ repository: row.repository, ...(report.problem ? { problem: report.problem } : {}) });
   }
-  const rows: Watched[] = await ctx.db.query("watched_pull_requests").withIndex("by_user_repository_number", (q: any) => q.eq("user_id", userId)).take(LIMITS.perUser + 1);
-  const open = rows.filter((r) => r.shepherd_enabled && r.state === "open").slice(0, LIMITS.perUser);
+  // Disabled rows are left out of the read, so none pushes a live one off the list.
+  const rows: Watched[] = await ctx.db.query("watched_pull_requests").withIndex("by_user_repository_number", (q: any) => q.eq("user_id", userId)).filter((q: any) => q.eq(q.field("shepherd_enabled"), true)).take(LIMITS.perUser + 1);
+  const open = rows.filter((r) => r.state === "open").slice(0, LIMITS.perUser);
   // What the machine's gh comes to: written when it changes, and while a problem lasts once in a while. With nothing left to watch there is nothing to mend.
   if (device && !open.length && device.gh_watch) await ctx.db.patch(device._id, { gh_watch: undefined });
-  else if (device && looks.length) {
-    const { next, write } = ghAfter(device.gh_watch, looks, now);
+  else if (device && (looks.length || device.gh_watch)) {
+    // Only repositories still watched are kept, so turning one off lifts its "no access" even when nothing else looked.
+    const { next, write } = ghAfter(device.gh_watch, looks, now, new Set(open.map((r) => r.repository)));
     if (write) await ctx.db.patch(device._id, { gh_watch: next });
   }
   return {

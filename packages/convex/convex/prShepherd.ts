@@ -15,8 +15,9 @@ import { foldChecksState, foldShepherdState, prUrl } from "./lib/gitRefs";
 import { buildWakePrompt } from "./lib/prWakePrompt";
 import { SHEPHERD_MAX_RUNTIME_MS } from "./lib/prWakeRetry";
 import { wakeSession } from "./lib/prWakeBatch";
-import { giveBackFromSpentCarrier, giveBackWakes, ownerOf, releaseFollower, wakeOwnerAgain, wakeTaskId } from "./lib/prWakeUnread";
+import { dropSpentWatch, giveBackFromSpentCarrier, giveBackWakes, ownerOf, releaseFollower, wakeOwnerAgain, wakeTaskId } from "./lib/prWakeUnread";
 import { isCurrentWakeReason } from "./lib/prWakeReasons";
+import { hiddenSessions } from "./lib/sessionStarts";
 import { codecastCommentMayWake, isLinked, shepherdOwner } from "./lib/prWakeAuthor";
 import { codecastWriterName } from "./lib/prOutstanding";
 import { cardStatus, sameCardStatus } from "./lib/prCardStatus";
@@ -404,6 +405,7 @@ export const handBack = internalMutation({
     const task = args.task as any;
     if (args.mode === "resume") return await wakeOwnerAgain(ctx, task);
     await giveBackWakes(ctx, task, { except: args.mode === "spent" ? args.except : undefined });
+    if (args.mode === "spent" && args.except) await dropSpentWatch(ctx, args.except, refreshConversationPrStatus);
     if (args.mode === "rearm") {
       await giveBackFromSpentCarrier(ctx, task);
       // What it waited for when the session was killed (lib/prWakeBatch keeps it) is sent now.
@@ -529,13 +531,15 @@ export const watch = mutation({
     wakes: v.optional(v.union(v.literal("work"), v.literal("everything"))),
     read: v.optional(watchedReadValidator),
     notes: v.optional(v.array(watchedNoteValidator)),
-    read_at: v.optional(v.number()),
+    read_ago_ms: v.optional(v.number()),
+    // The gate's (lib/noMemory.ts `hides`): which sessions the answer leaves out.
+    ...hiddenSessions,
   },
   handler: async (ctx, args) => await watchCommand(ctx, args),
 });
 
 export const watchLooks = mutation({
-  args: { api_token: v.string(), device_id: v.optional(v.string()), reports: v.optional(v.array(watchedReportValidator)) },
+  args: { api_token: v.string(), device_id: v.optional(v.string()), reports: v.optional(v.array(watchedReportValidator)), ...hiddenSessions },
   handler: async (ctx, args) => await watchPoll(ctx, args),
 });
 

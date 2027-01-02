@@ -10,8 +10,11 @@ const SHEPHERD_NEED: Record<string, number> = {
   merged: 4, closed: 4,
 };
 
+/** 0 (breaks) to 4 (over): how much a pull request in this shepherd state needs somebody. */
+export const shepherdNeed = (state: string | null | undefined): number => SHEPHERD_NEED[state ?? ""] ?? 2;
+
 /**
- * 0 (breaks) to 4 (over): how much a pull request in this shepherd state needs somebody. A watched one whose machine
- * cannot read it until the person signs gh in (`stopped`) needs them before anything else: -1.
+ * The same for a pull request the person's own machine watches: one whose machine cannot read it until the person signs
+ * gh in (`stopped`, contracts watchedPr watchNeedsPerson) needs them before anything else, -1.
  */
-export const shepherdNeed = (state: string | null | undefined, stopped = false): number => stopped ? -1 : SHEPHERD_NEED[state ?? ""] ?? 2;
+export const watchedNeed = (state: string | null | undefined, stopped: boolean): number => stopped ? -1 : shepherdNeed(state);

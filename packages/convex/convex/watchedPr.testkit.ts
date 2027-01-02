@@ -11,6 +11,13 @@ export const REPO = "acme/widgets";
 export const TOKENS = { ada: "ada-token", bo: "bo-token" } as const;
 export type Person = keyof typeof TOKENS;
 
+/** A look's time as the suites write it (a small number, later = newer) becomes how long ago the machine says it looked, as it sends it. */
+export const agoOf = (report: any) => {
+  if (!report || typeof report.read_at !== "number") return report;
+  const { read_at, ...rest } = report;
+  return { ...rest, read_ago_ms: 10_000 - read_at };
+};
+
 export const read = (over: Record<string, unknown> = {}) => ({
   title: "Fix the retry path", state: "open" as const, draft: false, head_ref: "fix/retry", base_ref: "main", head_sha: "a".repeat(40),
   mergeable: true, mergeable_state: "clean", review_decision: "review_required", author_login: "carol", author_id: "300",
@@ -41,10 +48,10 @@ export async function world() {
   });
   const who = (p: Person) => ({ api_token: TOKENS[p] });
   const on = (p: Person, over: Record<string, unknown> = {}) =>
-    t.mutation(api.prShepherd.watch, { ...who(p), action: "on", repository: REPO, number: 7, session: p === "ada" ? "jx7ada" : "jx7bo", read: read(), notes: [], read_at: 5_000, ...over } as any);
+    t.mutation(api.prShepherd.watch, { ...who(p), action: "on", repository: REPO, number: 7, session: p === "ada" ? "jx7ada" : "jx7bo", read: read(), notes: [], read_ago_ms: 5_000, ...agoOf(over) } as any);
   /** A machine of the person's: `ada-laptop`. Its id goes in with the reports, as the daemon sends it. */
   const machine = (p: Person, name: "laptop" | "desktop" = "laptop") => `${p}-${name}`;
-  const looks = (p: Person, reports: unknown[], device?: string) => t.mutation(api.prShepherd.watchLooks, { ...who(p), ...(device ? { device_id: device } : {}), reports } as any);
+  const looks = (p: Person, reports: unknown[], device?: string) => t.mutation(api.prShepherd.watchLooks, { ...who(p), ...(device ? { device_id: device } : {}), reports: reports.map(agoOf) } as any);
   const rows = (): Promise<any[]> => t.run((ctx: any) => ctx.db.query("watched_pull_requests").collect());
   const row = async (p: Person) => (await rows()).find((r) => String(r.user_id) === String(ids[p].user_id));
   const look = async (p: Person, over: Record<string, unknown> = {}, device?: string) => {

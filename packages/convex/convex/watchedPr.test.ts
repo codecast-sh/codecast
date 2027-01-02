@@ -241,13 +241,33 @@ describe("two machines, restarts and old looks", () => {
     expect(await w.row("ada")).toMatchObject({ title: "Newer title", notes: [] });
   });
 
-  test("a machine whose clock is a day ahead cannot make every other look stale", async () => {
+  test("two machines whose clocks are ten minutes apart are never compared: each says how long ago it looked", async () => {
     const w = await world();
     await w.on("ada");
-    await w.look("ada", { read_at: Date.now() + 86_400_000, read: read({ title: "From the future" }) });
-    const out = await w.look("ada", { read_at: Date.now() + 120_000, read: read({ title: "From a sane clock" }) });
-    expect(out.results[0].result).toBe("applied");
-    expect((await w.row("ada")).title).toBe("From a sane clock");
+    const id = (await w.row("ada"))._id;
+    // The laptop's clock runs ten minutes ahead, the desktop's ten minutes behind. Neither sends a time, only "a moment ago".
+    const ahead = await w.looks("ada", [{ id, read_ago_ms: 1_000, read: read({ title: "From the fast clock" }), notes: [] }], w.machine("ada", "laptop"));
+    const behind = await w.looks("ada", [{ id, read_ago_ms: 500, read: read({ title: "From the slow clock" }), notes: [] }], w.machine("ada", "desktop"));
+    expect(ahead.results[0].result).toBe("applied");
+    expect(behind.results[0].result).toBe("applied");
+    expect((await w.row("ada")).title).toBe("From the slow clock");
+    // A machine behind that reports a problem is heard too, not dropped as an old look.
+    const problem = await w.looks("ada", [{ id, read_ago_ms: 0, problem: "signed_out" }], w.machine("ada", "desktop"));
+    expect(problem.results[0].result).toBe("applied");
+  });
+
+  test("how long ago a look was is clamped: none is from the future, and none older than a few minutes", async () => {
+    const w = await world();
+    await w.on("ada");
+    const id = (await w.row("ada"))._id;
+    const before = Date.now();
+    await w.looks("ada", [{ id, read_ago_ms: -86_400_000, read: read({ title: "From the future" }), notes: [] }]);
+    expect((await w.row("ada")).read_at).toBeLessThanOrEqual(Date.now());
+    expect((await w.row("ada")).read_at).toBeGreaterThanOrEqual(before);
+    // Saying it looked a year ago does not put it before the row's first look: it is taken for five minutes ago.
+    const out = await w.looks("ada", [{ id, read_ago_ms: 365 * 86_400_000, read: read({ title: "Ancient" }), notes: [] }]);
+    expect(out.results[0].result).toBe("stale");
+    expect((await w.row("ada")).title).toBe("From the future");
   });
 
   test("a quiet look writes nothing, and rewrites only the time of the look once it is old", async () => {

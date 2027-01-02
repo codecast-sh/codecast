@@ -12,7 +12,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { firingDriven } from "@codecast/shared/contracts/triggerAgent";
 import { triggerSpent } from "./agentTaskRows";
 import { isCurrentWakeReason } from "./prWakeReasons";
-import { shepherdRowsOf, type WakeRow, type WakeRowId } from "./shepherdRows";
+import { isWatched, shepherdRowsOf, type WakeRow, type WakeRowId } from "./shepherdRows";
 import { BATCH_FIRST_WAIT_MS, PICKUP_GRACE_MS, chainLive, newChainMark } from "./prWakeRetry";
 
 type PR = WakeRow;
@@ -152,4 +152,20 @@ export async function wakeOwnerAgain(ctx: Ctx, task: HeldTrigger): Promise<void>
   const mark = newChainMark(Date.now());
   await ctx.scheduler?.runAfter(BATCH_FIRST_WAIT_MS, internal.prShepherd.wake, { pr_id: owner._id, reason: reasons[0], attempt: 1, chain: mark });
   await ctx.db.patch(owner._id, { shepherd_wake_chain_until: mark });
+}
+
+/**
+ * A trigger ended and it was not a kill: a pull request the person's machine watches is read only while it is shepherded,
+ * so its row goes, and the card it sat on is read again (`refresh`). Run after the write that ended the trigger, when
+ * whatever else that write did is over: a row that was bound again meanwhile has a live trigger of its own, and one
+ * that endWatch or `watch off` already deleted is not there. A kill never gets here (agentTaskRows followShepherdTrigger
+ * hands back nothing for one): its row stays, disabled, for the undo.
+ */
+export async function dropSpentWatch(ctx: Ctx, id: WakeRowId, refresh: (ctx: any, conversationId: Id<"conversations">) => Promise<unknown>): Promise<void> {
+  const row = await ctx.db.get(id);
+  if (!row || !isWatched(row)) return;
+  const task = row.shepherd_task_id ? await ctx.db.get(row.shepherd_task_id) : null;
+  if (task && !triggerSpent(task.status)) return;
+  await ctx.db.delete(id);
+  if (row.shepherd_conversation_id) await refresh(ctx, row.shepherd_conversation_id);
 }

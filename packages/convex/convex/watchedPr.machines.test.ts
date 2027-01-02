@@ -52,7 +52,7 @@ describe("what the card says of several machines", () => {
     const w = await world();
     await w.on("ada");
     await problem(w, "no_access");
-    expect((await card(w)).watch).toEqual({ looked_at: expect.any(Number), problem: "no_access" });
+    expect((await card(w)).watch).toEqual({ looked_at: expect.any(Number), problem: "no_access", problem_at: expect.any(Number) });
   });
 
   test("a machine id that is another person's, or no machine at all, is ignored", async () => {
@@ -155,7 +155,7 @@ describe("how often anything is written", () => {
     expect(await gh(w)).toBeUndefined();
   });
 
-  test("while a problem lasts the device is written about every ten minutes, the card and the row only when they change", async () => {
+  test("while a problem lasts the device, the row and the card are each written about every ten minutes at most, and never sooner than a change", async () => {
     const w = await world();
     await w.on("ada");
     const start = Date.now();
@@ -166,8 +166,12 @@ describe("how often anything is written", () => {
       results.push((await problem(w, "signed_out", w.machine("ada"))).results[0].result);
       seen.add((await gh(w)).at);
     }
-    // The first look wrote the row; the rest changed nothing on it.
-    expect(results.slice(1).every((r) => r === "unchanged")).toBe(true);
+    // The first look wrote the row. The card reads a problem nobody repeated for half an hour as a machine gone off, so it is
+    // said again, but at most every ten minutes: the reports between (every nine) change nothing.
+    expect(results[0]).toBe("applied");
+    expect(results.slice(1).filter((r) => r === "applied").length).toBeGreaterThanOrEqual(2);
+    expect(results.filter((r) => r === "applied").length).toBeLessThanOrEqual(6);
+    expect(results[1]).toBe("unchanged");
     expect(seen.size).toBeLessThanOrEqual(6);
   });
 });

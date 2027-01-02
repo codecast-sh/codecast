@@ -64,8 +64,8 @@ export const watchedReadValidator = v.object({
 /** One look of one watched pull request, or the reason the machine could not make it. */
 export const watchedReportValidator = v.object({
   id: v.id("watched_pull_requests"),
-  // The machine's own time of the look. A look older than the newest one taken changes nothing.
-  read_at: v.number(),
+  // How long ago the machine looked, by its own clock (contracts/watchedPr lookTimeOf). A look older than the newest one taken changes nothing.
+  read_ago_ms: v.number(),
   read: v.optional(watchedReadValidator),
   notes: v.optional(v.array(watchedNoteValidator)),
   problem: v.optional(v.union(v.literal("signed_out"), v.literal("no_access"), v.literal("not_found"), v.literal("rate_limited"))),
@@ -99,6 +99,8 @@ export const watchCardValidator = v.object({
   problem: v.optional(watchProblemValidator),
   // The machine that says so, when it is one that can be asked to sign gh in.
   device_id: v.optional(v.string()),
+  // When that machine last said it: written again once every LOOK_REFRESH_MS while the problem lasts.
+  problem_at: v.optional(v.number()),
 });
 
 /** What a machine says of its gh (devices.gh_watch): owner-only, it may name a private repository. */
@@ -143,6 +145,7 @@ export const watchedPullRequestFields = {
   problem: v.optional(watchProblemValidator),
   // Which machine's problem it is, and the last look of each machine that reported (lib/watchedMachines).
   problem_device: v.optional(v.string()),
+  problem_at: v.optional(v.number()),
   machines: v.optional(v.array(v.object({ device_id: v.string(), at: v.number(), problem: v.optional(watchProblemValidator) }))),
   readers: v.optional(watchedReadersValidator),
   ...watchedShepherdFields,

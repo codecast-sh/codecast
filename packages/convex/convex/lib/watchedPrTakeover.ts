@@ -16,7 +16,8 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { canAccessPullRequest } from "./access";
 import { BATCH_FIRST_WAIT_MS, newChainMark } from "./prWakeRetry";
 import { isCurrentWakeReason } from "./prWakeReasons";
-import { refreshConversationPrStatus } from "../prShepherd";
+import { refreshConversationPrStatus, wakeShepherd } from "../prShepherd";
+import { mayWakeShepherd } from "./prWakeAuthor";
 
 type Ctx = { db: any; scheduler?: any };
 
@@ -38,6 +39,35 @@ async function adopt(ctx: Ctx, pr: Doc<"pull_requests">, w: Doc<"watched_pull_re
       ...(n.kind === "line" ? { author_kind: "github" as const, conversation_id: w.shepherd_conversation_id, github_review_id: n.review_id } : {}),
       codecast_origin: false, ...(n.listed_at != null ? { shepherd_listed_at: n.listed_at } : {}),
     });
+  }
+}
+
+/**
+ * The gap between the insert of the App's row and this takeover: a comment or review a webhook stored meanwhile woke
+ * nobody (no session shepherded the row), and `adopt` skips it because it is there. One newer than anything the machine
+ * had seen (every thing it saw is stamped in its `seen`), from someone who may wake the shepherd, gives one wake.
+ */
+async function wakeForGap(ctx: Ctx, prId: Id<"pull_requests">, w: Doc<"watched_pull_requests">): Promise<void> {
+  const newest = (w.seen ?? []).reduce((at, k) => Math.max(at, Number(k.slice(k.indexOf("@") + 1))), w.created_at);
+  const pr = { ...((await ctx.db.get(prId)) as Doc<"pull_requests">), readers: w.readers };
+  const [comments, reviews] = await Promise.all([
+    ctx.db.query("review_comments").withIndex("by_pull_request", (q: any) => q.eq("pull_request_id", prId)).order("desc").take(100),
+    ctx.db.query("reviews").withIndex("by_pull_request", (q: any) => q.eq("pull_request_id", prId)).order("desc").take(50),
+  ]);
+  const news: Array<{ at: number; reason: string; detail: string; author?: string; id?: string; association?: string }> = [];
+  for (const c of comments as Doc<"review_comments">[]) {
+    if (c.github_comment_id == null || c.codecast_origin || !c.content?.trim() || c.created_at <= newest) continue;
+    news.push({ at: c.created_at, reason: c.file_path ? "review_comment_created" : "issue_comment_created", detail: `${c.author_github_username ?? "someone"} on ${c.file_path ?? "the pull request"}`, author: c.author_github_username, id: c.author_github_id, association: c.author_association });
+  }
+  for (const r of reviews as Doc<"reviews">[]) {
+    if (r.github_review_id == null || r.submitted_at <= newest || r.state === "dismissed") continue;
+    if (r.state !== "changes_requested" && !r.body?.trim()) continue;
+    news.push({ at: r.submitted_at, reason: r.state === "changes_requested" ? "changes_requested" : "review_submitted", detail: `${r.author_github_username ?? "someone"} ${r.state === "changes_requested" ? "requested changes" : "commented"}`, author: r.author_github_username, id: (r as any).author_github_id, association: r.author_association });
+  }
+  for (const n of news.sort((a, b) => b.at - a.at)) {
+    if (!(await mayWakeShepherd(ctx, pr as any, { login: n.author, ...(n.id ? { id: n.id } : {}) }, n.association))) continue;
+    await wakeShepherd(ctx, prId, n.reason, n.detail);
+    return;
   }
 }
 
@@ -64,6 +94,7 @@ export async function takeOverWatched(ctx: Ctx, prId: Id<"pull_requests">, now =
     if (mark !== undefined) await ctx.scheduler?.runAfter(BATCH_FIRST_WAIT_MS, internal.prShepherd.wake, { pr_id: prId, reason: waiting[0], attempt: 1, chain: mark });
     await ctx.db.delete(w._id);
     await refreshConversationPrStatus(ctx, w.shepherd_conversation_id);
+    if (w.shepherd_enabled) await wakeForGap(ctx, prId, w);
     moved++;
   }
   return moved;

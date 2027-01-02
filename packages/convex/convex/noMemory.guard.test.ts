@@ -131,6 +131,7 @@ describe("the rule for staying out of memory has a list of users", () => {
     "projectOutputs.ts": "a project's outputs leave out the sessions, and the docs they wrote",
     "secrets.ts": "the trail of a secret hands the rule to its reader",
     "lib/vaultTrail.ts": "the trail of a secret names a session by its title only where an agent may be told of it",
+    "lib/watchedPrCommands.ts": "the status of a pull request the person's machine watches names its shepherd session only where an agent may be told of it",
     "sessionOwnership.ts": "the owners of a session name the session it came from only where an agent may be told of it",
     "priorityRead.ts": "the priority reader takes the rule from its callers",
   };

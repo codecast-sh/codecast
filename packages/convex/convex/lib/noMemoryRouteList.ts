@@ -106,7 +106,7 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/plans/templates /cli/plans/unbind /cli/plans/unshare /cli/plans/update /cli/pr/auto-merge /cli/pr/close
 /cli/pr/comment /cli/pr/draft /cli/pr/edit /cli/pr/events /cli/pr/ls /cli/pr/merge /cli/pr/notes
 /cli/pr/reopen /cli/pr/resolve /cli/pr/review /cli/pr/reviewers /cli/pr/shepherd /cli/pr/threads
-/cli/pr/threads/resolve /cli/pr/threads/unresolve /cli/pr/update-branch /cli/pr/watch /cli/priorities/correct
+/cli/pr/threads/resolve /cli/pr/threads/unresolve /cli/pr/update-branch /cli/priorities/correct
 /cli/priorities/correction-delete
 /cli/priorities/create /cli/priorities/link /cli/priorities/milestone /cli/priorities/notes-seen /cli/priorities/run
 /cli/priorities/set
