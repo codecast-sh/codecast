@@ -86,8 +86,6 @@ export const taskShepherdTables = {
     chain_until: v.optional(v.number()),
     /** What was kept because it may not wake the session (see taskKeptValidator), oldest first, capped. */
     kept: v.optional(v.array(taskKeptValidator)),
-    /** Comments whose kept entry went for room (the cap): never told without a press, so the message still leaves their words out. Newest last, capped. */
-    kept_cut: v.optional(v.array(v.id("task_comments"))),
     created_at: v.number(),
     updated_at: v.number(),
   })

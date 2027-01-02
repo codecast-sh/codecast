@@ -6,7 +6,8 @@
 
 import type { Doc } from "../_generated/dataModel";
 import { MAX_BRIEF_COMMENTS, type BriefComment, type TaskBrief } from "./taskWakePrompt";
-import { keptLabel } from "./taskWakeAuthor";
+import { canAccessTask } from "./access";
+import { isTeammate, keptLabel, ownerOf, trackerCommentVerdict, type TrackerWho } from "./taskWakeAuthor";
 
 type Row = Doc<"task_shepherds">;
 type Ctx = { db: any };
@@ -27,13 +28,46 @@ export async function keptStanding(ctx: Ctx, kept: readonly Kept[] | undefined):
 const providerName = (p: string) => (p === "github" ? "GitHub" : p === "linear" ? "Linear" : p === "kaneo" ? "Kaneo" : p);
 
 /** Are these the owner's or codecast's own words, or a session's, or already told to the session directly? */
-function isOwnWords(c: Doc<"task_comments">, row: Row, owner: Doc<"users"> | null): boolean {
+export function isOwnWords(c: Doc<"task_comments">, row: Row, owner: Doc<"users"> | null): boolean {
   if (c.conversation_id || String(c.delivered_to_conversation_id ?? "") === String(row.conversation_id)) return true;
   if (c.author_user_id && String(c.author_user_id) === String(row.user_id)) return true;
   const ext = c.external;
   if (ext?.provider === "github" && ext.author && owner?.github_username && ext.author.toLowerCase() === owner.github_username.toLowerCase()) return true;
   // A system note (an unblocked notice, a status line) is nobody's comment.
   return !c.author_user_id && !ext;
+}
+
+/** May a comment's words go in a message nobody pressed? `own`: it is the owner's (nothing to say). `role`, `unnamed`: it may not wake the session. */
+export type Judged = { go: true } | { go: false; why: "own" | "role" | "unnamed"; where: string; who?: string };
+
+/**
+ * The author rule, applied to a stored comment (GitHub's `author` is the account's login) when a message is built (or a closed task is reopened), so nothing that
+ * was never judged goes out by default: a person who wrote in codecast, a bot as today, or what the tracker row says
+ * wakes. A stored row has no email: a Linear or Kaneo person known only by email passes as a wait, and not here.
+ */
+export function commentJudge(ctx: Ctx, task: Doc<"tasks">, owner: Doc<"users"> | null): (c: Doc<"task_comments">) => Promise<Judged> {
+  const info = ownerOf(owner);
+  const byAuthor = new Map<string, Promise<Judged>>();
+  const judge = async (c: Doc<"task_comments">): Promise<Judged> => {
+    if (c.author_user_id) {
+      const writer: Doc<"users"> | null = await ctx.db.get(c.author_user_id);
+      if (!writer) return { go: false, why: "unnamed", where: "codecast", who: c.author };
+      return writer.is_bot || (await canAccessTask(ctx as any, writer._id, task)) ? { go: true } : { go: false, why: "role", where: "codecast", who: writer.name ?? c.author };
+    }
+    const ext = c.external;
+    if (!ext) return { go: false, why: "own", where: "codecast" };
+    const who: TrackerWho = { provider: ext.provider, name: ext.author, id: ext.author_id, login: ext.provider === "github" ? ext.author : undefined, bot: ext.author_bot, role: ext.author_role };
+    const says = async (): Promise<Judged> => {
+      if (!info) return { go: false, why: "unnamed", where: ext.provider, who: ext.author };
+      const verdict = trackerCommentVerdict(who, info, await isTeammate(ctx, task, who, info));
+      return verdict.wake || verdict.why === "bot" ? { go: true } : { go: false, why: verdict.why, where: ext.provider, who: who.name ?? who.login };
+    };
+    // One author is asked about once however many comments they wrote.
+    const key = [ext.provider, ext.author_id, ext.author, ext.author_bot, ext.author_role].join("|");
+    if (!byAuthor.has(key)) byAuthor.set(key, says());
+    return await byAuthor.get(key)!;
+  };
+  return judge;
 }
 
 async function labelOf(ctx: Ctx, c: Doc<"task_comments">): Promise<Pick<BriefComment, "where" | "author" | "standing">> {
@@ -80,10 +114,19 @@ export async function gatherBrief(ctx: Ctx, row: Row, task: Doc<"tasks">, now: n
     .order("desc")
     .take(READ_CAP + 1);
   const capped = recent.length > READ_CAP;
-  // A kept comment's words go only when the person sends it, whatever started this message. Its entry may be gone for room (kept_cut).
+  // A kept comment's words go only when the person sends it, whatever started this message. Of the rest, only what the
+  // author rule lets go: anything else is counted in one line, without names or words.
   const standing = await keptStanding(ctx, row.kept);
-  const held = new Set([...standing, ...(row.kept_cut ?? []).map((id) => ({ comment_id: id }))].flatMap((k) => (k.comment_id ? [String(k.comment_id)] : [])));
-  const others = recent.slice(0, READ_CAP).filter((c) => !waited.has(String(c._id)) && !held.has(String(c._id)) && !isOwnWords(c, row, owner));
+  const held = new Set(standing.flatMap((k) => (k.comment_id ? [String(k.comment_id)] : [])));
+  const judge = commentJudge(ctx, task, owner);
+  const others: Doc<"task_comments">[] = [];
+  let unsent = 0;
+  for (const c of recent.slice(0, READ_CAP)) {
+    if (waited.has(String(c._id)) || held.has(String(c._id)) || isOwnWords(c, row, owner)) continue;
+    const judged = await judge(c);
+    if (judged.go) others.push(c);
+    else if (judged.why !== "own") unsent++;
+  }
   const waitComments = [...waited.values()].filter((c) => !isOwnWords(c, row, owner)).sort((a, b) => a._creationTime - b._creationTime);
 
   const shownWaited = waitComments.slice(-MAX_BRIEF_COMMENTS);
@@ -114,6 +157,7 @@ export async function gatherBrief(ctx: Ctx, row: Row, task: Doc<"tasks">, now: n
       comments,
       older: waitComments.length - shownWaited.length + others.length - shownOthers.length,
       ...(capped ? { older_more: true } : {}),
+      ...(unsent ? { unsent } : {}),
       ...(edited ? { description: task.description ?? "" } : {}),
       ...(kept.length ? { kept } : {}),
     },

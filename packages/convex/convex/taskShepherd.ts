@@ -15,7 +15,7 @@ import { canAccessConversation, canAccessTask } from "./lib/access";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { makePermanent } from "./lib/accessKeys";
-import { TASK_WAKES_PER_HOUR, type KeptPick, ensureTrigger, fireSession, liveStamps, recordKept, recordWait, retireTrigger, settleBeforeOff, settleRow, startChain, tellKept, triggerOfSession } from "./lib/taskShepherdWake";
+import { TASK_WAKES_PER_HOUR, type KeptPick, ensureTrigger, fireSession, liveStamps, keepWhileClosed, recordKept, recordWait, retireTrigger, settleBeforeOff, settleRow, startChain, tellKept, triggerOfSession } from "./lib/taskShepherdWake";
 import { shepherdLine } from "./lib/taskShepherdLine";
 import { hiddenSessions, sessionLeftOut, wordOf } from "./lib/searchSelf";
 import { isTeammate, ownerOf, trackerCommentVerdict, type TrackerWho } from "./lib/taskWakeAuthor";
@@ -50,11 +50,11 @@ const rowsOfSession = (ctx: Ctx, conversationId: Id<"conversations">): Promise<R
 
 /**
  * Take a row off for a reason. What its last message said and was heard is settled first, so a reopen does not tell it
- * again; its waits and kept items go with it, except when the trigger stops with the session (it may come back).
+ * again; its waits go with it, and so do its kept items, except that a close (done, dropped) keeps them for a reopen and a trigger that stops with the session keeps both (it may come back).
  */
 async function switchOff(ctx: Ctx, row: Row, reason: NonNullable<Row["off_reason"]>, keep = false): Promise<void> {
   const settled = await settleBeforeOff(ctx, row);
-  await ctx.db.patch(row._id, { enabled: false, off_reason: reason, chain_until: undefined, sent_at: undefined, told_at: settled.told_at, ...(keep ? {} : { waits: undefined, kept: undefined }), updated_at: Date.now() });
+  await ctx.db.patch(row._id, { enabled: false, off_reason: reason, chain_until: undefined, sent_at: undefined, told_at: settled.told_at, ...(keep ? {} : { waits: undefined, ...(reason === "done" || reason === "dropped" ? {} : { kept: undefined }) }), updated_at: Date.now() });
   if (!(await rowsOfSession(ctx, row.conversation_id)).some((r) => r.enabled && r._id !== row._id)) await retireTrigger(ctx, row.conversation_id);
 }
 
@@ -87,7 +87,7 @@ export async function turnOn(ctx: Ctx, userId: Id<"users">, task: Doc<"tasks">, 
   // owed again), then its waits, what is kept and the watermark go with it. Turning on from off starts clean.
   const moving = !!row?.enabled;
   const carried = moving ? await settleBeforeOff(ctx, row!) : undefined;
-  const fresh = { enabled: true, off_reason: undefined, user_id: userId, conversation_id: conversation._id, waits: carried?.waits, waits_cut: carried?.waits_cut, sent_at: undefined, trigger_id: undefined, chain_until: undefined, kept: carried?.kept, kept_cut: carried?.kept_cut, wake_stamps: undefined, told_at: carried ? carried.told_at : now, updated_at: now };
+  const fresh = { enabled: true, off_reason: undefined, user_id: userId, conversation_id: conversation._id, waits: carried?.waits, waits_cut: carried?.waits_cut, sent_at: undefined, trigger_id: undefined, chain_until: undefined, kept: carried?.kept, wake_stamps: undefined, told_at: carried ? carried.told_at : now, updated_at: now };
   let id: Id<"task_shepherds">;
   if (row) {
     id = row._id;
@@ -286,6 +286,7 @@ async function reviveOnReopen(ctx: Ctx, row: Row, task: Doc<"tasks">): Promise<b
   await ctx.db.patch(row._id, { enabled: true, off_reason: undefined, updated_at: Date.now() });
   const trigger = await ensureTrigger(ctx, conversation, [{ short_id: task.short_id ?? "", title: task.title ?? "" }]);
   await ctx.db.patch(row._id, { trigger_id: trigger?._id });
+  await keepWhileClosed(ctx, { ...row, trigger_id: trigger?._id } as Row, task, Date.now());
   return true;
 }
 

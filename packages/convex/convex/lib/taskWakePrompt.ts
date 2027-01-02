@@ -36,6 +36,8 @@ export type TaskBrief = {
   description?: string;
   /** What is kept and was not sent, because it was no reason to wake the session: who, where, what they did. Never its words. */
   kept?: Array<{ label: string; what: string }>;
+  /** Comments on the task since you were last told that were not sent, because nothing says they may wake the session. Counted, never named. */
+  unsent?: number;
 };
 
 const ago = (at: number, now: number) => {
@@ -70,7 +72,8 @@ function section(b: TaskBrief, now: number): string[] {
     lines.push("", `Comments since you were last told${b.older ? ` (${b.older}${b.older_more ? "+" : ""} older ones are not shown, they are on the task, \`cast task show ${inlineForeignText(b.short_id)}\`)` : ""}:`);
     for (const c of b.comments) lines.push(fence(`${c.where} comment by @${inlineForeignText(c.author)} (${inlineForeignText(c.standing)}, ${ago(c.at, now)})`, `on ${b.short_id}`, c.text, COMMENT_CHARS));
   }
-  if (b.kept?.length) lines.push("", `Kept, not sent: ${b.kept.map((k) => `${inlineForeignText(k.label)} ${k.what}`).join("; ")}. Their words are not in this message and they did not wake you: the person decides whether you hear them. Ask them, or read the task.`);
+  if (b.kept?.length) lines.push("", `Kept, not sent: ${b.kept.map((k) => `${inlineForeignText(k.label)} ${k.what}`).join("; ")}. Their words are not in this message and they did not wake you: the person decides whether you hear them. Ask the person.`);
+  if (b.unsent) lines.push("", `${b.unsent}${b.older_more ? "+" : ""} more ${b.unsent === 1 ? "comment is" : "comments are"} on the task and ${b.unsent === 1 ? "was" : "were"} not sent.`);
   return lines;
 }
 

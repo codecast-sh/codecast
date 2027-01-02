@@ -22,7 +22,7 @@ import { canAccessTask } from "./access";
 import { insertTask } from "./triggerInsert";
 import { BATCH_FIRST_WAIT_MS, MAX_WAKE_RETRIES, PICKUP_GRACE_MS, SHEPHERD_MAX_RUNTIME_MS, chainLive, newChainMark, wakeRetryDelay } from "./prWakeRetry";
 import { triggerBusy } from "./prWakeUnread";
-import { gatherBrief, keptStanding } from "./taskShepherdBrief";
+import { READ_CAP, commentJudge, gatherBrief, isOwnWords, keptStanding } from "./taskShepherdBrief";
 import { buildStandingPrompt, buildTaskWakePrompt } from "./taskWakePrompt";
 
 type Row = Doc<"task_shepherds">;
@@ -174,16 +174,24 @@ export async function recordWait(ctx: Ctx, row: Row, wait: Wait, now: number): P
   await startChain(ctx, row, rows, now);
 }
 
-/** Comments remembered as cut from the kept list, so the message never tells them either. */
-export const MAX_KEPT_CUT = 100;
-
 /** Keep something on a row that may not wake the session: no chain starts, it waits for the person to send it. */
 export async function recordKept(ctx: Ctx, row: Row, item: Kept, now: number): Promise<void> {
-  const standing = await keptStanding(ctx, row.kept);
-  const kept = withKept(standing, item);
-  // An entry the cap pushes out is still no confirmed word: its comment is remembered, so no message tells it.
-  const cut = [...standing, item].filter((k) => k.comment_id && !kept.includes(k)).map((k) => k.comment_id!);
-  await ctx.db.patch(row._id, { kept, ...(cut.length ? { kept_cut: [...(row.kept_cut ?? []), ...cut].slice(-MAX_KEPT_CUT) } : {}), updated_at: now });
+  await ctx.db.patch(row._id, { kept: withKept(await keptStanding(ctx, row.kept), item), updated_at: now });
+}
+
+/** A reopened task: what came while it was closed and may not wake the session is kept, as it would have been had the row been on. */
+export async function keepWhileClosed(ctx: Ctx, row: Row, task: Doc<"tasks">, now: number): Promise<void> {
+  const owner: Doc<"users"> | null = await ctx.db.get(row.user_id);
+  const judge = commentJudge(ctx, task, owner);
+  const since = row.told_at ?? row.created_at;
+  const came: Doc<"task_comments">[] = await ctx.db.query("task_comments").withIndex("by_task_id", (q: any) => q.eq("task_id", task._id).gt("_creationTime", since)).order("desc").take(READ_CAP);
+  let kept = await keptStanding(ctx, row.kept);
+  for (const c of came.reverse()) {
+    if (isOwnWords(c, row, owner) || kept.some((k) => String(k.comment_id ?? "") === String(c._id))) continue;
+    const judged = await judge(c);
+    if (!judged.go && judged.why !== "own") kept = withKept(kept, { at: c._creationTime, why: judged.why, where: judged.where, who: judged.who, comment_id: c._id });
+  }
+  await ctx.db.patch(row._id, { kept: kept.length ? kept : undefined, updated_at: now });
 }
 
 /** Which kept things a press sends: one comment, the changes no comment carries, or everything (the CLI's `tell`). */
@@ -246,7 +254,7 @@ export async function fireSession(ctx: Ctx, conversationId: Id<"conversations">,
     if (off || !task) {
       // What the last message said and was heard is settled before the row goes off: a reopen must not tell it again.
       const settled = await settleBeforeOff(ctx, row);
-      await ctx.db.patch(row._id, { enabled: false, off_reason: off, waits: undefined, kept: undefined, sent_at: undefined, chain_until: undefined, ...(settled.told_at !== row.told_at ? { told_at: settled.told_at } : {}), updated_at: now });
+      await ctx.db.patch(row._id, { enabled: false, off_reason: off, waits: undefined, ...(off === "done" || off === "dropped" ? {} : { kept: undefined }), sent_at: undefined, chain_until: undefined, ...(settled.told_at !== row.told_at ? { told_at: settled.told_at } : {}), updated_at: now });
     } else live.push({ row, task });
   }
   if (live.length === 0) { await retireTrigger(ctx, conversationId); await clearChain(); return { woken: false, reason: "disabled" }; }

@@ -27,7 +27,8 @@ export function shepherdLine(row: Row, trigger: Pick<Doc<"agent_tasks">, "status
   // What is kept is shown until the person sends it: a message that was read does not drop it.
   const kept = (row.kept ?? []).map((k) => ({ ...(k.who ? { who: k.who } : {}), where: k.where, what: k.comment_id ? ("comment" as const) : (k.reason ?? "edited"), why: k.why, ...(k.comment_id ? { comment_id: String(k.comment_id) } : {}) }));
   const base = { per_hour: TASK_WAKES_PER_HOUR, ...(kept.length ? { kept } : {}) };
-  if (!row.enabled) return { state: "off", waiting: 0, ...base };
+  // A closed task keeps what it held for a reopen, and draws none of it while it is off: nothing can be told to a session then.
+  if (!row.enabled) return { state: "off", waiting: 0, per_hour: TASK_WAKES_PER_HOUR };
   const waits = row.waits ?? [];
   const fresh = told ? waits.filter((w) => w.at > row.sent_at!).length : waits.length;
   if (trigger?.status === "paused") return { state: "paused", waiting: fresh, ...base };
