@@ -38,6 +38,7 @@ import { REMOTE_DEVICE_MARKER_REL } from "../remote/device.js";
 import { REMOTE_BUNDLE_DIR } from "./castBundle.js";
 import { bunWrapperScript } from "../bunIsolation.js";
 import { portBlocksOff } from "../portBlock.js";
+import { needrestartExceptionOff, needrestartExceptionScript } from "./needrestartException.js";
 import { KEEP_SESSIONS_CONF, KEEP_SESSIONS_FILE, KEEP_SESSIONS_SETTINGS, NO_START_LIMIT } from "../systemdDaemonUnit.js";
 import { addUserRootScript, addUserSelfScript, enableUserDaemonScript, isLinuxUserName, sharedHostMarkScript, sharedHostSetupScript, teammateSteps, USER_DAEMON_UNIT, userToolPath } from "./sharedHost.js";
 import { summarizeHostTools } from "../cloud/hostTools.js";
@@ -420,6 +421,7 @@ ${KEEP_SESSIONS_SETTINGS}
 [Install]
 WantedBy=multi-user.target
 UNIT
+${needrestartExceptionScript()}
 sudo systemctl daemon-reload
 sudo systemctl enable --now codecast-daemon.service
 sleep 3
@@ -670,9 +672,12 @@ export const DAEMON_CGROUP_TMUX_SCRIPT =
  * its sessions down. KillMode=process stops the daemon alone; the next one
  * re-adopts the panes it finds. The unit carries it from provisioning, and a
  * daemon brings its own older unit up to it at start (systemdDaemonUnit.ts);
- * this does so before a restart from another machine.
+ * this does so before a restart from another machine. The same step keeps
+ * needrestart away from the daemon (needrestartException.ts). The output's last
+ * line is the KillMode.
  */
 export const DAEMON_KEEP_SESSIONS_SCRIPT =
+  `${needrestartExceptionScript()}\n` +
   "sudo install -d /etc/systemd/system/codecast-daemon.service.d && " +
   `printf '${KEEP_SESSIONS_CONF.replaceAll("\n", "\\n")}' | sudo tee /etc/systemd/system/codecast-daemon.service.d/${KEEP_SESSIONS_FILE} >/dev/null && ` +
   "sudo systemctl daemon-reload && systemctl show -p KillMode --value codecast-daemon.service";
@@ -683,8 +688,11 @@ export const DAEMON_KEEP_SESSIONS_SCRIPT =
  * KillMode=process, a tmux server in the daemon's control group would die with
  * it, so then the restart refuses unless forced.
  */
-export function restartHostDaemon(host: RemoteHost, opts: { force?: boolean } = {}): { pid: string } {
-  const killMode = remoteExec(host, DAEMON_KEEP_SESSIONS_SCRIPT, 60_000).trim();
+export function restartHostDaemon(host: RemoteHost, opts: { force?: boolean; log?: (message: string) => void } = {}): { pid: string } {
+  const kept = remoteExec(host, DAEMON_KEEP_SESSIONS_SCRIPT, 60_000);
+  const off = needrestartExceptionOff(kept);
+  if (off) opts.log?.(`needrestart: ${off}`);
+  const killMode = kept.trim().split("\n").at(-1);
   const tmux = killMode === "process" ? [] : remoteExec(host, DAEMON_CGROUP_TMUX_SCRIPT, 30_000).split(/\s+/).filter(Boolean);
   if (tmux.length && !opts.force) {
     throw new Error(
@@ -840,6 +848,8 @@ export async function provisionLinuxHost(
     onProgress("starting the daemon service…");
     const unit = runScript(host, daemonUnitScript({ shared: opts.shared }), 60_000);
     if (!unit.includes("DAEMON-UNIT-OK")) throw new Error(`daemon unit install failed:\n${unit.slice(-400)}`);
+    const off = needrestartExceptionOff(unit);
+    if (off) onProgress(`  needrestart: ${off}`);
     device = remoteExec(host, "systemctl is-active codecast-daemon.service", 20_000);
   }
 

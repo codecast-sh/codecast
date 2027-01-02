@@ -26,6 +26,7 @@ esac`);
   fs.writeFileSync(path.join(home, "proc/10/comm"), "tmux: server\n");
   const script = daemonUnitScript()
     .replaceAll("/etc/systemd/system/codecast-daemon.service", path.join(home, "unit"))
+    .replaceAll("/etc/needrestart", path.join(home, "needrestart"))
     .replaceAll("/usr/local/bin/cast", path.join(bin, "cast"))
     .replace("/sys/fs/cgroup/system.slice/codecast-daemon.service/cgroup.procs", path.join(home, "procs"))
     .replace("/proc/$p/comm", `${home}/proc/$p/comm`)

@@ -5,9 +5,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
   addUserRootScript, addUserSelfScript, BASHRC_PATH_MARK, claudeFirstRunScript, enableUserDaemonScript,
-  memberGitScript, removeUserRootScript, sharedHostMarkScript, sharedHostSetupScript, teammateSteps, unitRepointScript, userDaemonUnits,
+  memberGitScript, removeUserRootScript, sharedHostMarkScript, sharedHostSetupScript, teammateSteps, unitRepointScript, USER_DAEMON_UNIT, userDaemonUnits,
 } from "./sharedHost.js";
 import { daemonUnitScript } from "./provisionLinux.js";
+import { NEEDRESTART_EXCEPTION_CONF } from "./needrestartException.js";
 import { SHARED_HOST_MARKER, SHARED_HOST_PUSH_GUARD, SHARED_HOST_REFUSAL, SHARED_HOST_REFUSED_STATUS } from "../remote/sharedHostGuard.js";
 import { parseAgentAuthReceiverOutput } from "../remote/session-move.js";
 import { agentCliInstallScript } from "./provisionAgents.js";
@@ -109,6 +110,21 @@ describe("the owner's daemon unit", () => {
     expect(s).toContain("EnvironmentFile=-/home/ubuntu/.codecast/claude.env");
     expect(s).toContain("ExecStart=/home/ubuntu/.local/bin/cast _daemon");
     expect(s).toContain("systemctl disable --now codecast-daemon-user@ubuntu.path codecast-daemon-user@ubuntu.service");
+  });
+
+  test("needrestart leaves the owner's daemon and every person's alone, and nothing else", () => {
+    expect(daemonUnitScript({ shared: true })).toContain("$nrconf{override_rc}");
+    const names = {
+      "codecast-daemon.service": true, [`${USER_DAEMON_UNIT}cam.service`]: true, [`${USER_DAEMON_UNIT}ada-l.service`]: true,
+      "codecast-daemon-user.service": false, "codecast-daemon.timer": false, [`${USER_DAEMON_UNIT}cam.path`]: false, "my-codecast-daemon.service": false,
+      "codecast-daemon2.service": false, "codecast-daemonXservice": false, "codecast-port-blocks.service": false, "cron.service": false, "ssh.service": false,
+    };
+    // Loaded and matched the way needrestart 3.6 does it: each conf.d file evaluated, then the keys as patterns.
+    const perl = `use strict; our %nrconf = (override_rc => {}); eval do { local $/; <STDIN> }; die $@ if $@;
+      for my $rc (@ARGV) { my $restart = 1; for my $re (keys %{$nrconf{override_rc}}) { next unless $rc =~ /$re/; $restart = $nrconf{override_rc}->{$re}; last; } print "$rc $restart\n"; }`;
+    const r = spawnSync("perl", ["-e", perl, ...Object.keys(names)], { input: NEEDRESTART_EXCEPTION_CONF, encoding: "utf-8" });
+    expect(r.stderr).toBe("");
+    expect(r.stdout.trim().split("\n")).toEqual(Object.entries(names).map(([name, left]) => `${name} ${left ? 0 : 1}`));
   });
 
   test("not shared: unchanged, a remote device", () => {
