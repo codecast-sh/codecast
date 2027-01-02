@@ -84,3 +84,16 @@ test("async walker honors a dirFilter and skips the pruned subtrees entirely", a
   expect(pruned.length).toBe(20);
   expect(pruned.some((p) => p.includes(`${path.sep}subagents${path.sep}`))).toBe(false);
 });
+
+test("async walker lists the newest transcript first, whatever folder it is in", async () => {
+  const root = makeTree(40);
+  const files = await findUnsyncedFilesAsync(root);
+  const waitedOn = files[files.length - 1]!, old = files[0]!;
+  const now = Date.now() / 1000;
+  for (const file of files) fs.utimesSync(file, now - 600, now - 600);
+  fs.utimesSync(waitedOn, now, now);
+  fs.utimesSync(old, now - 3600, now - 3600);
+  const order = await findUnsyncedFilesAsync(root);
+  expect(order[0]).toBe(waitedOn);
+  expect(order.at(-1)).toBe(old);
+});
