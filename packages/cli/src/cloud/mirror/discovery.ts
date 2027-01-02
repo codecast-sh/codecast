@@ -558,6 +558,11 @@ function* projectContextSteps(opts: ProjectContextOptions): ContextSteps<Project
   // Ignored files and whole ignored folders ("dir/"), when only those travel.
   // Outside a git repo nothing else carries the files, so all of them travel.
   const inRepo: boolean = opts.agentContextOnly ? yield { op: "inRepo", path: root } : false;
+  // A worktree's copy list wants git's untracked agent files alone, and the walk meets each of them by its own name.
+  // So nothing else is opened: following the references of every tracked document cost a repository of 22,000
+  // prompt files 23 seconds of CPU before each new worktree.
+  const untrackedOnly = inRepo && !!opts.withinRoot && opts.includeTracked === false;
+  const settled = new Set(untrackedOnly ? index.filter((entry) => !entry.link).map((entry) => path.join(root, entry.path)) : []);
   // A folder or file reached through a link git tracks inside the project
   // (union-mobile tracks `outreach/.agents -> .claude` and each
   // `outreach/.claude/skills/*/SKILL.md` as a link, a repo may track `.codex ->
@@ -619,6 +624,7 @@ function* projectContextSteps(opts: ProjectContextOptions): ContextSteps<Project
     .some((rel) => rel !== null && isDeniedPath(rel, directory));
   const visit = function* (source: string, ancestors: Set<string>, includeAll = false, optionalReference = false): ContextSteps<void> {
     const logical = path.resolve(source);
+    if (settled.has(logical)) return;
     if (homeRelative(logical, root) === null && homeRelative(logical, home) === null || denied(logical, true)) return;
     const projectPath = homeRelative(logical, root);
     // Build output stays out of the walk and out of prose references (a doc
@@ -626,7 +632,9 @@ function* projectContextSteps(opts: ProjectContextOptions): ContextSteps<Project
     // active config that requires a file there, or an explicit include, enters it.
     if ((!includeAll || optionalReference) && projectPath && /(?:^|\/)(?:dist(?:-[^/]+)?|build|target)(?:\/|$)/.test(projectPath) && !/(?:^|\/)\.(?:claude|codex|gemini|grok|opencode|agents|cursor|pi)\//.test(projectPath)) return;
     const stat: fs.Stats | undefined = yield { op: "lstat", path: logical };
-    if (!stat || !isContextEntry(stat) || denied(logical, stat.isDirectory())) return;
+    if (!stat || !isContextEntry(stat)) return;
+    if (untrackedOnly && stat.isFile() && projectPath && !isAgentContext(projectPath)) return;
+    if (denied(logical, stat.isDirectory())) return;
     if (stat.isFile() && !includeAll && !isContextFile(homeRelative(logical, root) ?? homeRelative(logical, home)!)) return;
     let real: string;
     try { real = yield { op: "realpath", path: logical }; } catch (err) {

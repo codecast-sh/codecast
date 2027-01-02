@@ -435,12 +435,12 @@ describe("a change placed on another machine", () => {
     const denied = path.join(sandbox, "denied.sh");
     const says = (words: string) => { fs.writeFileSync(denied, `#!/bin/sh\necho '${words}' >&2\nexit 1\n`, { mode: 0o755 }); git(box, "config", "remote.origin.receivepack", denied); };
     const change: FrozenChange = { source: "branch", base: git(box, "rev-parse", "main"), tip, branch: "no-push", worktree: "np", paths: ["np.ts"], shared: [], held: [], pushed: true, lands: true };
-    expect(pushDenied(box, "no-push", tip)).toBeNull();
+    expect(await pushDenied(box, "no-push", tip)).toBeNull();
     says("ERROR: Permission to acme/app denied to deploy key");
     await expect(preparePlacedChange(box, path.join(sandbox, "rd4"), change, fakeCast(sandbox))).rejects.toThrow(/cannot push to origin.*denied to deploy key/);
     // An origin that did not answer says nothing about access.
     says("ssh: connect to host example.com port 22: Connection timed out");
-    expect(pushDenied(box, "no-push", tip)).toBeNull();
+    expect(await pushDenied(box, "no-push", tip)).toBeNull();
     git(box, "config", "--unset", "remote.origin.receivepack");
     expect(git(box, "remote", "get-url", "origin")).toBe(origin);
   });
