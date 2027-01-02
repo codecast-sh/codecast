@@ -1476,7 +1476,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
         // cloud_spawn — a pending shared row with an error holds nothing, so
         // it frees nothing it does not have; a later re-pick re-claims.
         const repo = resolvedGitRoot || resolvedProjectPath;
-        const occupant = repo ? await findSharedCheckoutOccupant(ctx, runnerUserId, opts.cloud_device_id, { repoBasename: posixRepoBasename(repo) }) : null;
+        const occupant = repo ? await findSharedCheckoutOccupant(ctx, runnerUserId, opts.cloud_device_id, { repoBasename: posixRepoBasename(repo), excludeId: conversationId.toString() }) : null;
         if (occupant) {
           await ctx.db.patch(conversationId, {
             session_error: checkoutInUseMessage(occupant.cloud_checkout_path ?? occupant.project_path ?? repo!, occupant),
