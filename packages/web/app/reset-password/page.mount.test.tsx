@@ -87,7 +87,7 @@ test("a signed-in person who asks for a link sees it was sent and stays signed i
   await type("email", "ada@example.com");
   await submit();
   expect(calls).toEqual([{ provider: "password", params: { email: "ada@example.com", flow: "reset" } }]);
-  expect(document.body.textContent).toContain("We sent a reset link to ada@example.com");
+  expect(document.body.textContent).toContain("If ada@example.com has an account, we sent it a reset link");
   expect(localStorage.getItem(AUTH_JWT_STORAGE_KEY)).toBe(token);
 });
 
