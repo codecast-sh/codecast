@@ -26,7 +26,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { codesignArgs } from "./build-with-native.js";
+import { CODESIGN, codesignArgs } from "./build-with-native.js";
 import { IMSG_BUNDLE_IDENTIFIER, IMSG_RELEASE, missingServiceMethods, resolveImsgBinary, type ResolveOptions } from "./imsg-binary.js";
 import { keepEntry, machineCacheDir } from "./machine-build-cache.js";
 
@@ -167,7 +167,7 @@ export function keepImsgRelease(outDir: string, cacheDir: string, entry: string)
 export function buildImsgRelease(outDir: string, opts: BuildOptions = {}): ImsgRecord {
   const env = opts.env ?? process.env;
   const home = opts.home ?? os.homedir();
-  const sign = opts.sign ?? ((argv: string[]) => void run("/usr/bin/codesign", argv));
+  const sign = opts.sign ?? ((argv: string[]) => void run(CODESIGN, argv));
   fs.mkdirSync(outDir, { recursive: true });
   const commit = imsgSourceCommit(env);
   const identity = signIdentity(env);
