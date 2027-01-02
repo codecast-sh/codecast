@@ -5,7 +5,7 @@
 
 import { memo, Suspense, useMemo } from "react";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
-import { BookOpen, FileText, Pencil } from "lucide-react";
+import { BookOpen, FileText, FileWarning, Pencil } from "lucide-react";
 import { noteDisplayName } from "./VaultExplorer";
 import { MenuKeyCaps } from "../KeyboardShortcutsHelp";
 import { withShortcut } from "../../shortcuts";
@@ -18,6 +18,8 @@ import { vaultIndex, useVaultIndexVersion } from "../../lib/vault/indexHost";
 import { headingSlugs } from "../../lib/vault/parseNote";
 import { VaultProperties } from "./VaultProperties";
 import { useVaultEntryState } from "./useVaultEntry";
+import { useVaultBodyRead } from "./useVaultBodyRead";
+import { DaemonReconnecting, FileUnavailable } from "./FileUnavailable";
 import type { VaultViewMode } from "../../lib/vault/viewMode";
 import { lazyNamed } from "../../lib/lazyNamed";
 
@@ -54,8 +56,7 @@ export const VaultNoteView = memo(function VaultNoteView({
   const body = useVaultStore((s) => s.bodies[path]);
   const isRemote = useVaultStore((s) => s.isRemote);
   const loading = useVaultStore((s) => !!s.loadingPaths[path]);
-  const entryState = useVaultEntryState(path);
-  const endpoint = useVaultStore((s) => s.endpoint);
+  const [entryState, askEntryAgain] = useVaultEntryState(path);
 
   const title = noteDisplayName(path.slice(path.lastIndexOf("/") + 1));
 
@@ -64,19 +65,12 @@ export const VaultNoteView = memo(function VaultNoteView({
     [body?.content],
   );
 
-  // A mirrored vault ships metadata for every note but bodies only on demand:
-  // fetch this one's the first time it's opened.
-  useWatchEffect(() => {
-    if (isRemote && !body) void useVaultStore.getState().loadRemoteBody(path);
-  }, [isRemote, path, !!body]);
-
-  // Bodies normally arrive with the scan, but some never do: an ignored note
-  // (a generated .md, a worktree's copy of the docs) is left out of the
-  // prefetch so it never reaches the index, and a note the scan missed (newer
-  // than a cached list) only joined it when opened. Fetch it like code is.
-  useWatchEffect(() => {
-    if (!isRemote && entryState === "present" && !body && endpoint) void useVaultStore.getState().loadTextBody(path);
-  }, [isRemote, entryState, path, !!body, endpoint]);
+  // Bodies normally arrive with the scan, but some never do: a mirrored vault
+  // ships metadata for every note and bodies on demand, an ignored note (a
+  // generated .md, a worktree's copy of the docs) is left out of the prefetch
+  // so it never reaches the index, and a note the scan missed (newer than a
+  // cached list) only joined it when opened. Fetch those like code is.
+  const read = useVaultBodyRead(path, isRemote || entryState === "present");
 
   // Re-render (and re-resolve every wiki link) whenever the index changes — a
   // new note can turn a dangling link live without this note re-parsing.
@@ -132,10 +126,7 @@ export const VaultNoteView = memo(function VaultNoteView({
 
   if (entryState === "missing" && !body) {
     return (
-      <div className="h-full flex flex-col items-center justify-center gap-2 text-sol-text-muted">
-        <FileText className="w-8 h-8 opacity-30" />
-        <div className="text-sm">This note does not exist.</div>
-      </div>
+      <FileUnavailable path={path} icon={<FileText className="w-8 h-8 text-sol-text-dim opacity-40" />} title="Not on disk" onRetry={askEntryAgain} />
     );
   }
 
@@ -191,13 +182,23 @@ export const VaultNoteView = memo(function VaultNoteView({
               />
             )}
 
-            {body ? (
+            {body?.content.trim() ? (
               <div className="vault-prose prose prose-sm max-w-none">
                 <FoldScopeContext.Provider value={path}>
                   <VaultMarkdown content={markdown} />
                 </FoldScopeContext.Provider>
               </div>
-            ) : loading || entryState === "asking" ? (
+            ) : !body && entryState === "unanswered" ? (
+              <DaemonReconnecting path={path} onRetry={askEntryAgain} />
+            ) : !body && read.failReason && !loading ? (
+              <FileUnavailable
+                path={path}
+                icon={<FileWarning className="w-8 h-8 text-sol-yellow opacity-70" />}
+                title="Couldn't read"
+                detail={read.failReason}
+                onRetry={read.retry}
+              />
+            ) : !body ? (
               <div className="text-sm text-sol-text-dim py-8">Loading note…</div>
             ) : (
               <div className="text-sm text-sol-text-dim py-8">

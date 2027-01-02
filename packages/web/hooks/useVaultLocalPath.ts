@@ -3,12 +3,24 @@ import { captureException } from "@sentry/react";
 import { isVaultAssetPath, isVaultMarkdownPath, type VaultFileEntry, type VaultLocateResponse } from "@codecast/shared/contracts";
 import { useWatchEffect } from "./useWatchEffect";
 import { localEndpointOf, useVaultStore } from "../store/vaultStore";
-import { listVaults, locateVault, VaultRequestError } from "../lib/vault/client";
+import { isVaultUnreachable, listVaults, locateVault, VaultRequestError } from "../lib/vault/client";
 import { hostEndpoint } from "../lib/vault/hosts/routes";
 import { hostLabel, vaultsOn } from "../lib/vault/hosts/hostVaults";
 import { filesHref, resolveVaultTarget, sameNamedCheckoutPaths } from "../lib/vault/vaultHref";
 import { ancestorDirs } from "../lib/vault/explorerModel";
 import { inferHomeDir, resolveCustomPath } from "../lib/utils";
+
+/** A daemon that gives no answer (too busy, restarting) is asked again after
+ *  each of these waits before the link says it could not open. */
+const LOCATE_RETRY_MS = [1000, 3000, 6000];
+
+/** The address of the file a link names when the daemon places it outside
+ *  `abs`: a path through a symlink, served from the folder that really holds
+ *  it. Null when the answer is the path itself. */
+function movedPath(located: VaultLocateResponse, abs: string): string | null {
+  const root = located.vault.root.replace(/\/+$/, "");
+  return abs === root || abs.startsWith(`${root}/`) ? null : located.rel ? `${root}/${located.rel}` : root;
+}
 
 export function useVaultLocalPath(
   localPath: string | null,
@@ -87,7 +99,11 @@ export function useVaultLocalPath(
     void locateVault(endpoint, abs).then(
       (located) => {
         if (cancelled) return;
-        if (located && located.vault.id !== target.vaultId) adopt(located.vault);
+        if (located && located.vault.id !== target.vaultId) {
+          adopt(located.vault);
+          const moved = movedPath(located, abs);
+          if (moved) return router.replace(filesHref({ localPath: moved, line: targetLine, device }));
+        }
         setChecked({ abs, located });
       },
       () => !cancelled && setChecked({ abs, located: undefined }),
@@ -98,15 +114,19 @@ export function useVaultLocalPath(
   useWatchEffect(() => {
     if (!needsLocate || !abs || !endpoint || mirror) return;
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     useVaultStore.getState().clearOpError();
-    void (async () => {
+    const locate = async () => {
       const located = await locateVault(endpoint, abs);
       if (cancelled) return;
       if (located) {
         // The daemon has answered for this path: no second ask once the
         // adopted vault becomes the target.
         setChecked({ abs, located });
-        return adopt(located.vault);
+        adopt(located.vault);
+        const moved = movedPath(located, abs);
+        if (moved) router.replace(filesHref({ localPath: moved, line: targetLine, device }));
+        return;
       }
       // A path from another machine (a teammate's, or a host's when its
       // forward is down, or this machine's path opened on a host): open the
@@ -134,15 +154,21 @@ export function useVaultLocalPath(
         return router.replace(hrefFor(candidates[0]));
       }
       useVaultStore.setState({ opError: `${abs} does not exist on ${side === "host" ? hostLabel(device!) : "this machine"}.` });
-    })().catch((error: unknown) => {
+    };
+    const run = (tries: number): void => void locate().catch((error: unknown) => {
       if (cancelled) return;
+      if (isVaultUnreachable(error) && tries < LOCATE_RETRY_MS.length) {
+        timer = setTimeout(() => run(tries + 1), LOCATE_RETRY_MS[tries]);
+        return;
+      }
       captureException(error);
       const detail = error instanceof VaultRequestError && error.status === 404
         ? "Update Codecast on this machine to open files outside known folders."
         : `${error instanceof Error ? error.message : String(error)}. Reload to retry.`;
       useVaultStore.setState({ opError: `Could not open ${abs}: ${detail}` });
     });
-    return () => { cancelled = true; };
+    run(0);
+    return () => { cancelled = true; clearTimeout(timer); };
   }, [needsLocate, abs, endpoint, mirror]);
 
   useWatchEffect(() => {
