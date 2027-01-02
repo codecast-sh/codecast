@@ -3,6 +3,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { internal } from "../_generated/api";
 import { performSetThreadState } from "../lib/threadStateWrite";
+import { askCore, answerCore } from "../sessionDecisions";
 import { answeredThreadStateFields } from "@codecast/shared/contracts";
 import { clearCalls, drain, fakeLinq, json, pair, respondWith, sends, sentText, world } from "./linq.testkit";
 
@@ -28,7 +29,11 @@ async function blockedWorld() {
     await drain(w.t);
   };
   const answer = () => w.t.run((ctx: any) => ctx.db.patch(w.work, answeredThreadStateFields()));
-  return { pin, flush, answer, texts: () => sends().map(sentText) };
+  const card = () =>
+    w.t.run((ctx: any) => askCore(ctx, { userId: w.ash }, { session_id: "work-s", question: "Ship the billing fix now?", options: [{ label: "Ship it" }, { label: "Wait" }], context_md: "Why.", category: "approach" }));
+  const answerCard = (id: string) => w.t.run(async (ctx: any) => void (await answerCore(ctx, { userId: w.ash }, { decision_id: id, answer_index: 0 })));
+  const phoneSettings = (fields: object) => w.t.run(async (ctx: any) => ctx.db.patch((await ctx.db.query("phone_links").first())._id, fields));
+  return { pin, flush, answer, card, answerCard, phoneSettings, texts: () => sends().map(sentText) };
 }
 
 describe("a blocked session's text", () => {
@@ -102,5 +107,29 @@ describe("a blocked session's text", () => {
     await pin(note("sign in again", ""));
     await flush();
     expect(texts()).toHaveLength(2);
+  });
+
+  test("a session that posts a card and pins itself blocked on it texts once, as the card", async () => {
+    const { pin, flush, card, answerCard, texts } = await blockedWorld();
+    const d = await card();
+    expect(d.error).toBeUndefined();
+    await pin(note("ship the billing fix, yes or no", ""));
+    await flush();
+    expect(texts()).toHaveLength(1);
+    expect(texts()[0]).toContain("1. Ship it\n2. Wait");
+    await answerCard(d.short_id);
+    await pin("Shipping.", "working");
+    await pin(note("sign in to the host", ""));
+    await flush();
+    expect(texts().at(-1)).toBe("Billing fix needs you: sign in to the host");
+  });
+
+  test("with card texts switched off, the blocked text still goes", async () => {
+    const { pin, flush, card, phoneSettings, texts } = await blockedWorld();
+    await phoneSettings({ text_decisions: false });
+    expect((await card()).error).toBeUndefined();
+    await pin(note("ship the billing fix, yes or no", ""));
+    await flush();
+    expect(texts()).toEqual(["Billing fix needs you: ship the billing fix, yes or no"]);
   });
 });
