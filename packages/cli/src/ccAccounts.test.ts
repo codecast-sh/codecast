@@ -47,8 +47,6 @@ import {
   absorbProfileStore,
   credentialIsFresher,
   adoptProfileStoreCredential,
-  enrollSignedInAccount,
-  NEW_ACCOUNT_STORE,
   activeAccountSummary,
   matchProfileForCredential,
   tokenKey,
@@ -62,6 +60,7 @@ import {
   parseRateLimitFingerprint,
   ACCOUNT_LAUNCH_UNSET,
 } from "./ccAccounts.js";
+import { enrollSignedInAccount, NEW_ACCOUNT_STORE } from "./addAccount.js";
 import { createMtimeGatedCache } from "./mtimeGatedCache.js";
 import { refreshUsageSnapshots } from "./ccUsagePoll.js";
 import { codecastDirFollowsHome, isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";

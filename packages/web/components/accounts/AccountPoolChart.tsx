@@ -20,9 +20,10 @@ export default function AccountPoolChart({ past, runway, now }: { past: Point[];
 
   return (
     <>
+      <div className="px-2 text-meta text-sol-text-dim">{t("Week used, average of the accounts")}</div>
       <OpsChart
         height={168}
-        ariaLabel={t("Weekly use over time")}
+        ariaLabel={t("Week used, average of the accounts")}
         deps={[past, runway, now, locale]}
         option={(c) => ({
           animation: false,
@@ -50,7 +51,7 @@ export default function AccountPoolChart({ past, runway, now }: { past: Point[];
                 silent: true, symbol: "none", animation: false,
                 data: [
                   { xAxis: now, lineStyle: { color: c.dim, width: 1, type: "solid" }, label: { formatter: words.now, color: c.muted, fontFamily: c.ui, fontSize: 11, position: "end", align: dry ? "right" : "center" } },
-                  ...(dry ? [{ xAxis: dry, lineStyle: { color: c.red, width: 1.5, type: "dashed" as const }, label: { formatter: words.dry, color: c.text, fontFamily: c.ui, fontSize: 11, position: "end" as const, align: "left" as const } }] : []),
+                  ...(dry ? [{ xAxis: dry, lineStyle: { color: c.red, width: 1.5, type: "dashed" as const }, label: { formatter: words.dry, color: c.text, fontFamily: c.ui, fontSize: 11, position: "end" as const, align: "left" as const, offset: [4, 0] } }] : []),
                 ],
               },
             },
@@ -58,15 +59,15 @@ export default function AccountPoolChart({ past, runway, now }: { past: Point[];
           ],
         })}
       />
-      <table className="sr-only">
-        <caption>{t("Weekly use over time")}</caption>
+      <div className="sr-only"><table>
+        <caption>{t("Week used, average of the accounts")}</caption>
         <thead><tr><th>{t("Day")}</th><th>{t("Used")}</th></tr></thead>
         <tbody>
           {[...past.filter((_, i) => i % 24 === 0), ...ahead.filter((_, i) => i > 0 && i % 24 === 0)].map((p) => (
             <tr key={p.at}><td>{day(p.at)}</td><td>{percent(p.used)}{p.at > now ? ` (${words.expected})` : ""}</td></tr>
           ))}
         </tbody>
-      </table>
+      </table></div>
     </>
   );
 }
