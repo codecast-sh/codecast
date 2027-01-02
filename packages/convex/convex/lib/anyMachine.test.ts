@@ -397,13 +397,13 @@ describe("a machine that took a start and went silent", () => {
     expect(been.toSorted()).toEqual(["a", "b", "c", "d"]);
   });
 
-  for (const kept of [true, false]) test(`an expired order is found behind hundreds of other machines' commands, ${kept ? "kept on the run" : "on a run from before it was kept"}`, async () => {
+  for (const kept of [true, false]) for (const late of [6, 31, 300]) test(`an order closed ${late} minutes on is found behind hundreds of other commands, ${kept ? "kept on the run" : "on a run from before it was kept"}`, async () => {
     const w = await world([box("a"), box("b")]);
     const { run_id } = (await w.start()) as any;
     const first = (await w.run(run_id)).runner_device;
-    const at = Date.now() - 20 * 60_000;
+    const at = Date.now() - (late + 1) * 60_000;
     await w.t.run(async (ctx) => {
-      for (const c of await ctx.db.query("daemon_commands").collect()) await ctx.db.patch(c._id, { executed_at: at + 6 * 60_000, error: "expired_ttl" });
+      for (const c of await ctx.db.query("daemon_commands").collect()) await ctx.db.patch(c._id, { executed_at: at + late * 60_000, error: "expired_ttl" });
       for (let i = 0; i < 600; i++) await ctx.db.insert("daemon_commands", { user_id: w.me, command: "resume_session", created_at: at, executed_at: at + i } as any);
       await ctx.db.patch(run_id, { updated_at: at, ...(kept ? {} : { start_order: undefined }) } as any);
     });
