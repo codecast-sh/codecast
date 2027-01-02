@@ -1,6 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { digestKey, newDigestSalt, redactionDigests } from "@codecast/shared/contracts/valueDigest";
-import { vaultRedactionSource } from "./redactionSource.js";
+import { silentFor, vaultRedactionSource } from "./redactionSource.js";
 
 const SITE = "https://backend.test";
 
@@ -148,6 +148,31 @@ describe("vault redaction source", () => {
   });
 });
 
+describe("the time a server gets to answer", () => {
+  const freeze = (ms: number) => { const end = Date.now() + ms; while (Date.now() < end); };
+
+  test("a freeze of this process is not the server's silence", async () => {
+    const quiet = silentFor(400);
+    freeze(1_500);
+    await Bun.sleep(50);
+    expect(quiet.signal.aborted).toBe(false);
+    quiet.stop();
+  });
+
+  test("a server that says nothing is given up on, one that keeps sending is not", async () => {
+    const silent = silentFor(200);
+    const sending = silentFor(200);
+    const chunks = setInterval(sending.heard, 20);
+    await new Promise<void>((r) => silent.signal.addEventListener("abort", () => r()));
+    expect((silent.signal.reason as Error).name).toBe("TimeoutError");
+    await Bun.sleep(300);
+    expect(sending.signal.aborted).toBe(false);
+    clearInterval(chunks);
+    silent.stop();
+    sending.stop();
+  });
+});
+
 describe("the digests in pages", () => {
   const valueOf = (n: number) => `made-up-Pw-${n}-xq7731`;
   const page = (version: string, n: number, next?: unknown) => {
@@ -186,6 +211,19 @@ describe("the digests in pages", () => {
     const mid = paged([page("v1", 1, "a"), page("v1", 2)]);
     expect(await mid.src.refresh()).toBe(true);
     expect([mid.holds(1), mid.holds(2)]).toEqual([false, true]);
+  });
+
+  test("the first list after a start is built at once, a later one around the process's other work", async () => {
+    const { DigestMatcher } = await import("../digestMatcher.js");
+    const inPieces = spyOn(DigestMatcher, "inPieces");
+    try {
+      const t = paged([page("v1", 1, "a"), page("v1", 2, null), page("v2", 3, null)]);
+      expect(await t.src.refresh()).toBe(true);
+      expect([inPieces.mock.calls.length, t.holds(1), t.holds(2)]).toEqual([0, true, true]);
+      t.server.version = "v2";
+      expect(await t.src.refresh()).toBe(true);
+      expect([inPieces.mock.calls.length, t.holds(3)]).toEqual([1, true]);
+    } finally { inPieces.mockRestore(); }
   });
 
   test("a page that fails leaves the list unread: nothing is settled, and the next poll asks again", async () => {
