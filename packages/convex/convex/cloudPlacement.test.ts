@@ -18,6 +18,7 @@ import { createQuickSession, reconfigureSession, repairSession, restartSession }
 import { resumeConversationSession } from "./daemonCommandUtils";
 import { dispatch } from "./dispatch";
 import { enqueueStartSession } from "./lib/startQueue";
+import { enqueuePendingMessage } from "./pendingMessages";
 
 const ME = "users_me" as any;
 const BOT = "users_bot" as any;
@@ -449,11 +450,21 @@ describe("a start never goes to a laptop that is known to refuse it", () => {
       expect(starts(db)).toHaveLength(1);
     });
 
+    test("Resume makes a start again that nobody is preparing any more, with or without messages", async () => {
+      for (const message_count of [0, 3]) {
+        const db = fixture({ devices: [awake(), laptop(), admin()], conversations: [parked({ message_count })] });
+        expect(await resumeConversationSession(handlerCtx(db) as any, ME, "conv_1" as any)).toEqual({ reparked: true });
+        expect(pendingPair(db)).toEqual([]);
+        expect(starts(db).map((c: any) => c.target_device_id)).toEqual(["host"]);
+      }
+    });
+
     test("a start still being prepared goes on as it is", async () => {
       const live = { _id: "cmd_live", user_id: ME, command: "cloud_spawn", args: JSON.stringify({ conversation_id: "conv_1", placement_token: "tok" }), created_at: now() - 1000, target_device_id: "admin" };
       const db = fixture({ devices: [awake(), laptop(), admin()], conversations: [parked()], commands: [live] });
       await press(db, restartSession);
       await press(db, repairSession);
+      await resumeConversationSession(handlerCtx(db) as any, ME, "conv_1" as any);
       expect(pendingPair(db)).toEqual([]);
       expect(starts(db)).toEqual([]);
       expect(spawns(db).map((c: any) => [c._id, c.executed_at])).toEqual([["cmd_live", undefined]]);
@@ -471,19 +482,47 @@ describe("a start never goes to a laptop that is known to refuse it", () => {
     expect(spawnArgs(starts(fresh)[0]).start_from).toBe("origin_main");
   });
 
-  test("what the host reports it started from is kept on the row, and old code is told to the session; nobody else's report counts", async () => {
-    const db = fixture({ conversations: [blankRow({ owner_device_id: "host" })] });
-    const report = (d: any, args: any) => (reportStartBase as any)._handler(handlerCtx(d), { conversation_id: "conv_1", ...args });
-    await report(db, { seed: { source: "origin_main", base: "abc" } });
-    expect((await db.get("conv_1")).cloud_seed).toMatchObject({ source: "origin_main", base: "abc" });
-    expect(db._tables.pending_messages ?? []).toEqual([]);
-    await report(db, { old: "It starts from commit abc, 6 days old." });
-    expect(db._tables.pending_messages.map((m: any) => m.content)).toEqual([expect.stringContaining("6 days old")]);
+  describe("what the host reports it started from", () => {
+    const seed = { source: "origin_main", base: "abc" };
+    const old = "It starts from commit abc, 6 days old.";
+    const start = (over: Record<string, any> = {}) => ({ _id: "cmd_start", user_id: ME, command: "start_session", args: JSON.stringify({ conversation_id: "conv_1" }), created_at: now() - 5000, executed_at: now() - 1000, target_device_id: "host", ...over });
+    const report = (d: any, args: any = { seed, old }) => (reportStartBase as any)._handler(handlerCtx(d), { conversation_id: "conv_1", command_id: "cmd_start", ...args });
+    const notes = (d: any) => (d._tables.pending_messages ?? []).filter((m: any) => m.content.includes("6 days old")).map((m: any) => m.status);
 
-    const theirs = fixture({ conversations: [blankRow({ user_id: OTHER })] });
-    await report(theirs, { seed: { source: "origin_main", base: "abc" }, old: "old" });
-    expect((await theirs.get("conv_1")).cloud_seed).toBeUndefined();
-    expect(theirs._tables.pending_messages ?? []).toEqual([]);
+    test("is kept on the row, and old code waits for the message the start is for, never a turn of its own", async () => {
+      const db = fixture({ conversations: [blankRow({ owner_device_id: "host" })], commands: [start()] });
+      await report(db, { seed });
+      expect((await db.get("conv_1")).cloud_seed).toMatchObject(seed);
+      expect(db._tables.pending_messages ?? []).toEqual([]);
+      await report(db);
+      await report(db);
+      expect(notes(db)).toEqual(["held"]);
+      expect((await db.get("conv_1")).has_pending_messages).toBeUndefined();
+
+      const working = fixture({ conversations: [blankRow({ owner_device_id: "host" })], commands: [start()] });
+      await enqueuePendingMessage(handlerCtx(working) as any, await working.get("conv_1"), ME, { content: "Fix the login page" });
+      await report(working);
+      expect(notes(working)).toEqual(["pending"]);
+    });
+
+    const later = (command: string) => start({ _id: `cmd_${command}`, command, created_at: now() - 100, executed_at: undefined });
+    const cases: Array<[string, Record<string, any>, any[]]> = [
+      ["another person's session", { user_id: OTHER }, [start()]],
+      ["a session that moved to another machine", { owner_device_id: "laptop" }, [start()]],
+      ["one restarted since", {}, [start(), later("kill_session"), later("resume_session")]],
+      ["one started again since", {}, [start(), later("start_session")]],
+      ["one that was killed", { inbox_killed_at: 5 }, [start()]],
+      ["one that is closed", { inbox_closed_at: 5, inbox_dismissed_at: 5 }, [start()]],
+      ["one parked again", { cloud_placement: "pending" }, [start()]],
+      ["a start of another session", {}, [start({ args: JSON.stringify({ conversation_id: "conv_2" }) })]],
+      ["a command that is no start", {}, [start({ command: "resume_session" })]],
+    ];
+    test.each(cases)("is dropped for %s", async (_name, over, commands) => {
+      const db = fixture({ conversations: [blankRow({ owner_device_id: "host", ...over })], commands });
+      await report(db);
+      expect((await db.get("conv_1")).cloud_seed).toBeUndefined();
+      expect(db._tables.pending_messages ?? []).toEqual([]);
+    });
   });
 
   test("a plain start in the host's own checkout is refused while another session holds it, and goes on once that one is done", async () => {

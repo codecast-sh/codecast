@@ -149,7 +149,7 @@ export async function resolveCloudDevice(ctx: Ctx, ownerUserId: Id<"users">, dev
   return device;
 }
 
-function parseArgs(c: any): any {
+export function parseArgs(c: any): any {
   try { return c.args ? JSON.parse(c.args) : {}; } catch { return {}; }
 }
 
@@ -181,7 +181,8 @@ export async function liveCloudSpawnFor(ctx: Ctx, userId: Id<"users">, conversat
     cloudSpawnLive(c, now) && parseArgs(c).conversation_id === conversationId) ?? null;
 }
 
-async function recentCommands(ctx: Ctx, userId: Id<"users">, now: number): Promise<any[]> {
+/** A person's commands still waiting, and those carried out within CLOUD_SPAWN_RUN_MS. */
+export async function recentCommands(ctx: Ctx, userId: Id<"users">, now: number): Promise<any[]> {
   const pending = await ctx.db
     .query("daemon_commands")
     .withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).eq("executed_at", undefined))
@@ -706,11 +707,6 @@ export async function placementFailureText(ctx: { db: any }, userId: Id<"users">
   const named = await machineNamer(ctx, userId);
   const nameOf = (h: { host_id: string; host_device_id?: string }) => named(h.host_device_id) ?? h.host_id;
   return noRoomText(nameOf(p), p.no_room, nameOf);
-}
-
-/** A host that started a session straight from origin says what from, and tells the session when its code is old (cli freshStart.ts). */
-export function oldCodeNotice(conv: { _id: string }, old: string) {
-  return { content: formatScheduledTask({ title: "This session's code is old", body: old.slice(0, 1000) }), origin: "scheduler" as const, client_id: `old-code:${conv._id}:${Date.now()}` };
 }
 
 /** What to tell the session that spawned this one, on every failure, and how to go on: it waits on work that will not start by itself. */

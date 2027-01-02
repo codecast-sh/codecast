@@ -1015,6 +1015,7 @@ import type * as lib_spendCaps from "../lib/spendCaps.js";
 import type * as lib_stackAuthority from "../lib/stackAuthority.js";
 import type * as lib_staff from "../lib/staff.js";
 import type * as lib_standingSeat from "../lib/standingSeat.js";
+import type * as lib_startBase from "../lib/startBase.js";
 import type * as lib_startBrief from "../lib/startBrief.js";
 import type * as lib_startQueue from "../lib/startQueue.js";
 import type * as lib_startQueueRank from "../lib/startQueueRank.js";
@@ -2570,6 +2571,7 @@ declare const fullApi: ApiFromModules<{
   "lib/stackAuthority": typeof lib_stackAuthority;
   "lib/staff": typeof lib_staff;
   "lib/standingSeat": typeof lib_standingSeat;
+  "lib/startBase": typeof lib_startBase;
   "lib/startBrief": typeof lib_startBrief;
   "lib/startQueue": typeof lib_startQueue;
   "lib/startQueueRank": typeof lib_startQueueRank;
