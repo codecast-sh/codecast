@@ -107,6 +107,13 @@ guard let i = args.firstIndex(of: "--status-file"), i + 1 < args.count else {
     fputs("usage: swiftui-fixture --status-file <path>\n", stderr)
     exit(2)
 }
+// Quits with the process that started it, as computer-bench-fixture.swift does.
+let parent = getppid()
+let parentExit = DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .global())
+parentExit.setEventHandler { _exit(0) }
+parentExit.resume()
+if getppid() != parent || parent == 1 { _exit(0) }
+
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 let delegate = Fixture(statusFile: args[i + 1])
