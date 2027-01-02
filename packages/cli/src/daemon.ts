@@ -26887,7 +26887,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     effort: opts?.effort,
     forkFromSessionId,
     stableRulesFile,
-    args: beforePrompt([getAgentArgs(config, agentType), agentType === "codex" && (await import("./codexRebuiltTranscript.js")).rebuiltProviderFlag(jsonlPath), ...(await (forkFromSessionId ? ownServerArgs(agentType, ownArgs, launchBinary(agentType, { warn: log })) : ownServerResumeArgs(agentType, ownArgs, launchBinary(agentType, { warn: log }), sessionId, logDelivery)))].filter(Boolean).join(" ").split(" "), agentType === "claude" ? [] : (await memoryRead).args).join(" "),
+    args: beforePrompt([getAgentArgs(config, agentType), agentType === "codex" && (await import("./codexRebuiltTranscript.js")).rebuiltProviderFlag(jsonlPath)].filter(Boolean).join(" ").split(" "), agentType === "claude" ? [] : [...(await memoryRead).args, ...(await (forkFromSessionId ? ownServerArgs(agentType, ownArgs, launchBinary(agentType, { warn: log })) : ownServerResumeArgs(agentType, ownArgs, launchBinary(agentType, { warn: log }), sessionId, logDelivery)))]).join(" "),
     permFlags: getPermissionFlags(agentType, config),
   });
   if (nonClaudeResumeCmd !== null) {

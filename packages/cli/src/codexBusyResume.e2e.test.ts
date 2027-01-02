@@ -89,6 +89,20 @@ describe.skipIf(!hasTmux())("resuming a Codex session outside its shared server"
     expect(got).toMatchObject({ outcome: "resumed", repairs: 0 });
   }, 90_000);
 
+  test("configured arguments that end in -- keep the flag ahead of it", async () => {
+    const config = path.join(process.env.CODECAST_DIR!, "config.json");
+    const before = fs.existsSync(config) ? fs.readFileSync(config) : null;
+    fs.writeFileSync(config, JSON.stringify({ user_id: "u", convex_url: "http://127.0.0.1:9", agent_args: { codex: "--search --" } }));
+    try {
+      const got = await resumeWith(crypto.randomUUID(), `printf '\\n› Ask Codex to do anything\\n\\n  ? for shortcuts\\n'; while sleep 1; do :; done`);
+      expect(got.launches).toHaveLength(1);
+      expect(got.launches[0]).toMatch(/--search.* --no-daemon.* --(?: |$)/);
+    } finally {
+      if (before) fs.writeFileSync(config, before);
+      else fs.rmSync(config, { force: true });
+    }
+  }, 90_000);
+
   test("one still in use waits, with nothing rebuilt", async () => {
     const id = crypto.randomUUID();
     const got = await resumeWith(id, `echo '${writer(id)}'; exit 1`);
