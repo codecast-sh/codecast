@@ -37,7 +37,7 @@ import * as path from "node:path";
 import { fetchRemote, MAIN_WAIT_MS, waitAtMost } from "../gitFetch.js";
 import { git, gitTry } from "../wipSnapshot.js";
 import { requireOwnCheckout } from "../worktreeLegacy.js";
-import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, leftOutWhy, NO_BRANCH, restoreHeld, sessionMatches, setHeldAside, unnamedHere, UNPROVEN, type FrozenChange } from "./flowChangeFile.js";
+import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, isLinkedTree, leftOutWhy, NO_BRANCH, restoreHeld, sessionMatches, setHeldAside, unnamedHere, UNPROVEN, type FrozenChange } from "./flowChangeFile.js";
 import type { RunLive } from "./liveRuns.js";
 import { frozenUnder, readRebaseChain } from "./rebaseRecord.js";
 import { originHeld, originSupersedes, originTip, rewoundFrom } from "./originBranch.js";
@@ -45,7 +45,7 @@ import { ownLinesOf } from "./ownLines.js";
 import { shippingUnpushed, unpushedCommits } from "./unpushedCommits.js";
 import { worktreeMovedWords } from "@codecast/shared/contracts/runRestart";
 import { reclaimMovedWorktree } from "./movedWorktree.js";
-import { checkEarlierTree, nothingToFreeze, refuseLooseTree, refuseOthersLeftovers } from "./freezeChecks.js";
+import { checkEarlierTree, nothingToFreeze, refuseLooseTree, refuseMissing, refuseOthersLeftovers } from "./freezeChecks.js";
 export { resumeAfterFix } from "./movedWorktree.js";
 import type { RunHands } from "../lineTrialBranch.js";
 export { frozenChangeContext, sessionMatches, writeFrozenChange, type FrozenChange } from "./flowChangeFile.js";
@@ -151,7 +151,8 @@ export async function previewSessionChange(root: string, session: string, only?:
   // A refreeze keeps every file the change last held that still differs: those are the run's, whatever the transcripts
   // still show of their writing. Read afresh, edits older than the file's last commit, or past what attribution reads
   // back, stopped counting, and a run of 14 files refroze to 2 (ct-112387).
-  const keep = new Set(opts.keep ?? []);
+  // In the work's own worktree a file --only names by its exact path is taken whoever wrote it, as unnamedHere offers.
+  const keep = new Set([...(opts.keep ?? []), ...(isLinkedTree(root) ? only ?? [] : [])]);
   // A file another live run of this session froze (mapped to that run) is that run's: unnamed, it stays out of this change.
   const claimed = opts.claimed ?? new Map<string, string>();
   // A file the session wrote after `wroteSince` (a fix round's brief) is that fix's, named or not: a review fix that
@@ -164,7 +165,7 @@ export async function previewSessionChange(root: string, session: string, only?:
     vouched: { by: (s) => sessionMatches(s, session), paths: only ?? [] },
     staleScope: (a) => {
       const s = a.sessions.find((x) => sessionMatches(x, session));
-      return new Set(s ? [...s.edits.keys()].filter((p) => named(s, p)) : []);
+      return new Set([...keep, ...(s ? [...s.edits.keys()].filter((p) => named(s, p)) : [])]);
     },
   });
   const heldWhy = heldReason({ credentials, stale });
@@ -212,8 +213,9 @@ export async function previewSessionChange(root: string, session: string, only?:
  * caller's preview just fetched, so this does not fetch again. Throws when the
  * session wrote nothing that is changed.
  */
-export async function freezeSessionChange(root: string, session: string, opts: { branch: string; worktree: string; title?: string | null; only?: ReadonlyArray<string> | null; fetched?: boolean; wroteSince?: number; keep?: ReadonlyArray<string>; claimed?: ReadonlyMap<string, string>; branchWas?: string }): Promise<FrozenChange> {
-  const { frozen, upstream, session: id, conversation, paths, shared, held, leftOut, landed } = await previewSessionChange(root, session, opts.only, { fetch: !opts.fetched, wroteSince: opts.wroteSince, keep: opts.keep, claimed: opts.claimed });
+export async function freezeSessionChange(root: string, session: string, opts: { branch: string; worktree: string; title?: string | null; only?: ReadonlyArray<string> | null; fetched?: boolean; wroteSince?: number; keep?: ReadonlyArray<string>; add?: ReadonlyArray<string>; claimed?: ReadonlyMap<string, string>; branchWas?: string }): Promise<FrozenChange> {
+  const { frozen, upstream, session: id, conversation, paths, shared, held, leftOut, landed } = await previewSessionChange(root, session, opts.only, { fetch: !opts.fetched, wroteSince: opts.wroteSince, keep: [...(opts.keep ?? []), ...(opts.add ?? [])], claimed: opts.claimed });
+  refuseMissing(root, opts.add ?? [], [...paths, ...held.map((h) => h.path)]);
   const nothing = nothingToFreeze({ session: id, paths, held, leftOut });
   if (nothing) throw new Error(nothing);
   const cut = await cutChange(root, frozen, upstream, [{ message: defaultMessage(opts.title ?? null, paths), paths }], opts.branch, opts.branchWas);
@@ -475,7 +477,7 @@ export async function refreezeOwnChange(root: string, runDir: string, before: Fr
   try {
     return await freezeSessionChange(root, before.conversation ?? before.session!, {
       branch: before.branch, worktree: before.worktree, title: before.title ?? null, only: before.only ?? null, wroteSince: since,
-      keep: [...before.paths, ...add], claimed: await claimedByOtherRuns(root, runDir, before, placedLive), branchWas,
+      keep: before.paths, add, claimed: await claimedByOtherRuns(root, runDir, before, placedLive), branchWas,
     });
   } catch (err) {
     const landed = err instanceof NoSessionChange ? await pathsLandedOn(root, before.paths, before.tip) : null;

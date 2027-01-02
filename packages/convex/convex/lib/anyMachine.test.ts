@@ -67,6 +67,12 @@ describe("a change nobody named a machine for", () => {
     const { run_id } = (await w.start()) as any;
     expect((await w.run(run_id)).anywhere.needs).toContain("push");
     expect((await w.run(run_id)).runner_device).toBe("can");
+    // Usage counts first: a review on a machine with none waits hours, where a refused push moves on at once.
+    const full = { weekly: { percent: 100, resets_at: Date.now() + 86_400_000 }, fetched_at: Date.now() };
+    const spent = { cc_accounts: { active_email: "0@x.co", updated_at: 1, profiles: [{ name: "p0", email: "0@x.co", usage: full }] }, codex_usage: full };
+    const dry = await world([box("unsaid-1"), { ...pushes("can"), ...spent }]);
+    await land(dry);
+    expect((await dry.run(((await dry.start()) as any).run_id)).runner_device).toBe("unsaid-1");
     const only = await world([box("unsaid-1")]);
     await land(only);
     expect((await only.run(((await only.start()) as any).run_id)).runner_device).toBe("unsaid-1");

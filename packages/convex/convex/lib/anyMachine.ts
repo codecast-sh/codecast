@@ -102,12 +102,12 @@ export async function placeAnywhere(ctx: Ctx, userId: unknown, o: Ask): Promise<
     const reading = asleep ? null : await readingOf(ctx, d, o.now);
     if (asleep) asleepToo.push(d.device_id);
     if (asleep || shortOfRoom(machineHoldRow(d, devices), reading, o.now)) { full.push(place); continue; }
-    // One that has not said whether it can push comes after every one that said it can: it may find out only at its start,
-    // and three such in a row end the run (chg-282, 2027-01-02).
+    // Among those with usage left, one that has not said whether it can push comes after every one that said it can: it may
+    // find out only at its start, and three such in a row end the run (chg-282, 2027-01-02).
     const unsaid = o.needs.includes(PUSH_NEED) && pushAccess(d, o.origin) !== true ? 1 : 0;
     fit.push({ place, unsaid, rank: await reluctance(ctx, d, reading, o.now) });
   }
-  fit.sort((a, b) => a.unsaid - b.unsaid || (a.rank.map((r, i) => r - b.rank[i]).find((d) => d !== 0) ?? 0));
+  fit.sort((a, b) => a.rank[0] - b.rank[0] || a.unsaid - b.unsaid || (a.rank.map((r, i) => r - b.rank[i]).find((d) => d !== 0) ?? 0));
   const best = fit[0];
   // The best left is out of usage, overloaded or carries a full load: it takes this one, and the next should find more room.
   if (best) return { ...best.place, ...(best.rank.slice(0, 4).some(Boolean) || best.rank[4] >= FULL_RUNS ? { crowded: true as const, asleep: asleepToo } : {}) };

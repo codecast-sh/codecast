@@ -95,6 +95,14 @@ describe("a changed file nothing of the session's names", () => {
     } finally { fs.rmSync(main, { recursive: true, force: true }); }
   });
 
+  test("is taken when --only names its exact path, as the words offer", async () => {
+    const main = inWorktree();
+    try {
+      const only = ["lib/edited.ts", "lib/source.ts"];
+      expect((await previewSessionChange(root, SESSION, only, { fetch: false })).paths).toEqual(only);
+    } finally { fs.rmSync(main, { recursive: true, force: true }); }
+  });
+
   test("is not named in a shared checkout, which holds everyone's work", async () => {
     put("lib/source.ts", "new\n");
     expect((await previewSessionChange(root, SESSION, null, { fetch: false })).leftOut).toEqual([]);

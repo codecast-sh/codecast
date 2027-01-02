@@ -119,6 +119,9 @@ export function leftOutWhy(named: boolean, claimedBy: string | null): string {
 /** Why a file saved while a command of the session's ran stays out: the save alone does not show the command wrote it (attribute.ts). */
 export const UNPROVEN = "it changed while a command this session ran was running, and nothing shows that command wrote it; if it did, name the file's exact path with --only";
 
+/** Whether `root` is a linked worktree rather than a repository's main checkout. */
+export const isLinkedTree = (root: string): boolean => fs.statSync(path.join(root, ".git"), { throwIfNoEntry: false })?.isFile() === true;
+
 /**
  * In a linked worktree, each changed file the change neither holds nor has `said` stays out of, with why: the tree is
  * the work's own, so a file nobody names is most likely the session's, written by a script no record credits (the first
@@ -126,7 +129,7 @@ export const UNPROVEN = "it changed while a command this session ran was running
  * there it names none.
  */
 export function unnamedHere(root: string, changed: string[], said: ReadonlySet<string>, writerOf: (path: string) => string | null): Array<{ path: string; why: string }> {
-  if (!fs.statSync(path.join(root, ".git"), { throwIfNoEntry: false })?.isFile()) return [];
+  if (!isLinkedTree(root)) return [];
   return changed.filter((p) => !said.has(p)).sort().map((p) => {
     const by = writerOf(p);
     return { path: p, why: by ? `session ${by} edited it, not this one; if it belongs to this change, name its exact path with --only` : "it changed in this worktree and no edit or command of this session's is known to have written it; if it belongs to this change, name its exact path with --only" };

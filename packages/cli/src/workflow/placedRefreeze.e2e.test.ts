@@ -115,10 +115,24 @@ describe("a placed run's refreeze", () => {
     write(w.laptop, "b.txt", "generated\n");
     const held = (tip: string) => ["a.txt", "b.txt"].map((f) => git(w.laptop, "show", `${tip}:${f}`));
     expect(held(await w.sendBack())).toEqual(["one\nfirst try\nthree", "base"]);
+    const before = git(w.laptop, "rev-parse", w.branch);
     await expect(refreezePlacedChange(w.laptop, w.placed, undefined, undefined, ["m.txt"])).rejects.toThrow("m.txt has no uncommitted change");
+    expect(git(w.laptop, "rev-parse", w.branch)).toBe(before);
     expect(held((await refreezePlacedChange(w.laptop, w.placed, undefined, undefined, ["b.txt"])).tip)).toEqual(["one\nfirst try\nthree", "generated"]);
     w.edit("a.txt", "one\nfixed\nthree\n");
     expect(held(await w.sendBack())).toEqual(["one\nfixed\nthree", "generated"]);
+  }, 180_000);
+
+  test("a file named with --add that is an old copy of newer work is held, and the newer work survives", async () => {
+    const w = await placedWorld("stale");
+    write(w.laptop, "b.txt", "newer\n");
+    git(w.laptop, "commit", "-qm", "newer b", "--", "b.txt");
+    write(w.laptop, "b.txt", "base\n");
+    const old = Date.now() / 1000 - 3 * 86_400;
+    fs.utimesSync(path.join(w.laptop, "b.txt"), old, old);
+    const sent = await refreezePlacedChange(w.laptop, w.placed, undefined, undefined, ["b.txt"]);
+    expect(sent.held.map((h) => h.path)).toEqual(["b.txt"]);
+    expect(git(w.laptop, "show", `${sent.tip}:b.txt`)).toBe("newer");
   }, 180_000);
 
   test("work made in the run's worktree since the freeze, committed or not, goes on top of the fix and of the next one", async () => {

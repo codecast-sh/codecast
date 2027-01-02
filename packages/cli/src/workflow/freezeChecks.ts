@@ -13,6 +13,12 @@ export const keptWords = (tree: string, branch: string | null, why: string) =>
 export class KeptTreeError extends Error {}
 export const keptTree = (tree: string, branch: string | null, why: string) => new KeptTreeError(keptWords(tree, branch, why));
 
+/** Throw when a file named to join a change (`cast flow refreeze --add`) has nothing to take, before any branch moves. */
+export function refuseMissing(root: string, add: readonly string[], found: readonly string[]): void {
+  const missing = add.filter((p) => !found.includes(p));
+  if (missing.length) throw new Error(`Nothing was sent: ${missing.join(", ")} ${missing.length === 1 ? "has" : "have"} no uncommitted change in ${root}. --add takes a changed file's exact path from the top of the repository`);
+}
+
 /** Why a session's previewed change has no file to freeze, or null when it has. */
 export function nothingToFreeze({ session, paths, held, leftOut }: { session: string; paths: string[]; held: Left; leftOut: Left }): string | null {
   if (paths.length) return null;

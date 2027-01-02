@@ -333,8 +333,6 @@ export async function refreezePlacedChange(top: string, placed: FrozenChange, si
   const runDir = `${lineRunsRoot(top)}/${placed.worktree}`;
   const last = readPlacedChange(runDir);
   const change = await refreezeOwnChange(top, runDir, last?.branch === placed.branch ? last : placed, undefined, since, placedLive, add);
-  const missing = add.filter((p) => !change.paths.includes(p) && !change.held.some((h) => h.path === p));
-  if (missing.length) throw new Error(`Nothing was sent: ${missing.join(", ")} ${missing.length === 1 ? "has" : "have"} no uncommitted change in ${top}. --add takes a changed file's exact path from the top of the repository`);
   if (change.landed) throw new Error(`This change is already on main at ${change.landed.slice(0, 10)}, so nothing was sent and the run still holds the version from before. It has nothing left to land: end it with \`cast workflow cancel ${placed.run ?? "<run>"} --reason "already on main"\``);
   const refused = pushChangeBranch(top, change);
   if (refused) throw new Error(refused);
