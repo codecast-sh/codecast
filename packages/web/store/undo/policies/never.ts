@@ -99,6 +99,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   answerPlanReview: never("send: an approved or sent-back plan has already been read by the agent that asked"),
   answerDecision: never("send: an answered decision has already been read by the agent that asked"),
   adoptDecision: LOCAL_ECHO,
+  requestReadAccess: never("send: the person running the session is asked at once"),
   bringIntoSession: never("share: the person is told at once; Revoke beside the composer takes it back"),
   askSideQuestion: never("send: the question goes to the model at once; its answer is private to the asker"),
   dropSideAnswer: LOCAL_ECHO,

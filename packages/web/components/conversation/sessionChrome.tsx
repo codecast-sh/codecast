@@ -304,18 +304,6 @@ export function MessagesUnavailableState({
   return <MessagesLoading />;
 }
 
-/** A teammate's session shared with this team as a summary: what it was
- *  about, in place of a transcript the server does not send. */
-export function SummaryOnlyState({ conversation }: { conversation: { subtitle?: string | null; idle_summary?: string | null; user?: { name?: string | null } | null } }) {
-  const about = conversation.idle_summary || conversation.subtitle;
-  return (
-    <div className="max-w-xl w-full px-6 flex flex-col gap-2 text-center">
-      <span className="text-xs uppercase tracking-wide text-sol-text-dim">Shared as summary{conversation.user?.name ? ` by ${conversation.user.name}` : ""}</span>
-      {about && <p className="text-sm text-sol-text">{about}</p>}
-    </div>
-  );
-}
-
 /** The loader a transcript shows while its messages are on the way. */
 function MessagesLoading() {
   return <AppLoader className="min-h-0 bg-transparent py-10" size={32} />;

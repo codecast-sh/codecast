@@ -26,6 +26,7 @@ const FULL_ADDRESS_SITES: Record<string, string> = {
   "lib/callSpeakers.ts": "a person who hides theirs only: stored under their own name, new in this change",
   "lib/deployProjects.ts": "main named the asker by name or address on the deploy request the team reads",
   "lib/folderMove.ts": "main named the owner by name or address in the team's move notice",
+  "lib/readAccess.ts": "the same words collab.ts uses for a teammate's request, in a notification for the team",
   "lib/personWait.ts": "main named the person by name or address in the wait card the team reads",
   "notifications.ts": "main named the person by name or address in the team's notification",
   "orgAutonomyDefault.ts": "main named the person by name or address in the team's activity line",

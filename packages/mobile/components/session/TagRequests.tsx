@@ -12,13 +12,14 @@ import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { sessionBringInLedger, tagRequestWords, type TagRequest } from '@codecast/web/components/consequential/sessionBringInLedger';
+import { accessGrantWords } from '@codecast/web/components/consequential/accessRequestLedger';
 import { ledgerLines } from '@codecast/web/components/consequential/roleOnline';
 import { Text as RNText } from '@/components/Themed';
 import { appAlert } from '@/lib/popups';
 import { showNotice } from '@/lib/undoBar';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 
-type Row = TagRequest & { grant_id: string; status: string };
+type Row = TagRequest & { grant_id: string; status: string; wants?: 'read' };
 
 export function TagRequests({ conversationId }: { conversationId: string }) {
   useTheme();
@@ -71,7 +72,7 @@ export function TagRequests({ conversationId }: { conversationId: string }) {
       ))}
       {granted.map((r) => (
         <RNView key={r.grant_id} style={[styles.bar, styles.grantedBar]} testID="send-grant">
-          <RNText style={styles.text} numberOfLines={1}>{`${r.grantee_name || 'A teammate'} can send into this session`}</RNText>
+          <RNText style={styles.text} numberOfLines={1}>{`${r.grantee_name || 'A teammate'} ${accessGrantWords(r)}`}</RNText>
           <TouchableOpacity disabled={busy === r.grant_id} onPress={() => act(r.grant_id, () => revoke({ grant_id: r.grant_id as any }), "Couldn't revoke access")} accessibilityRole="button" hitSlop={8}>
             <RNText style={[styles.dismiss, busy === r.grant_id && styles.busy]}>Revoke</RNText>
           </TouchableOpacity>

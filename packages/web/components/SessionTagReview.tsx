@@ -5,6 +5,7 @@
 import { useState, type ReactNode } from "react";
 import { SwitchReview } from "./consequential/ConsequentialSwitch";
 import { sessionBringInLedger, tagRequestWords, type TagRequest } from "./consequential/sessionBringInLedger";
+import { accessRequestLedger, accessRequestWords, type AccessRequest } from "./consequential/accessRequestLedger";
 import { useInboxStore } from "../store/inboxStore";
 import { useT } from "../hooks/useI18n";
 import { useStoredQuery } from "../hooks/useStoredQuery";
@@ -57,6 +58,42 @@ export function TagRequestCard({ conversationId, request: r, meId, avatar, busy,
           ledger={sessionBringInLedger([name], title || "This session")}
           onClose={() => setReviewing(false)}
           onConfirm={() => { setReviewing(false); onBringIn(); }}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Someone asking the runner to read the session, or to send into it. Allow
+ *  opens the review, which holds the request as it was when pressed: if it
+ *  becomes another one meanwhile, the server refuses the answer. */
+export function AccessRequestCard({ conversationId, request: r, avatar, busy, onAllow, onDeny }: {
+  conversationId: string; request: AccessRequest; avatar: ReactNode; busy: boolean; onAllow: (seen: AccessRequest) => void; onDeny: (seen: AccessRequest) => void;
+}) {
+  const t = useT();
+  const [reviewing, setReviewing] = useState<AccessRequest | null>(null);
+  const title = useInboxStore((s) => ((s.conversations[conversationId] ?? s.sessions[conversationId]) as { title?: string } | undefined)?.title);
+  return (
+    <div data-access-request className="flex items-center gap-2.5 px-3 py-2 rounded-xl border border-sol-cyan/30 bg-sol-cyan/10 shadow-lg">
+      {avatar}
+      <span className="text-xs text-sol-text flex-1 min-w-0 truncate">
+        <b className="text-sol-cyan">{r.grantee_name || t("A teammate")}</b> {accessRequestWords(r)}
+      </span>
+      <button
+        onClick={() => setReviewing(r)}
+        disabled={busy}
+        className="shrink-0 h-7 px-3 rounded-full text-xs font-medium border border-sol-green/50 bg-sol-green/20 text-sol-green hover:bg-sol-green/30 disabled:opacity-50 transition-colors"
+      >{t("Allow")}</button>
+      <button
+        onClick={() => onDeny(r)}
+        disabled={busy}
+        className="shrink-0 h-7 px-3 rounded-full text-xs font-medium border border-sol-border text-sol-text-muted hover:bg-sol-bg-alt disabled:opacity-50 transition-colors"
+      >{t("Deny")}</button>
+      {reviewing && (
+        <SwitchReview
+          ledger={accessRequestLedger(reviewing, title || t("This session"))}
+          onClose={() => setReviewing(null)}
+          onConfirm={() => { setReviewing(null); onAllow(reviewing); }}
         />
       )}
     </div>
