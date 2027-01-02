@@ -33,6 +33,7 @@ mock.module("../../../hooks/useQueryNoThrow", () => ({ ...noThrow, useQueryNoThr
 const { createRoot } = await import("react-dom/client");
 const { useInboxStore } = await import("../../../store/inboxStore");
 const { MessageDecisionReview } = await import("../MessageDecisionReview");
+const { startReview } = await import("../../../lib/decisions/startReview");
 const { MemoryRouter } = await import("react-router");
 
 const NOW = Date.now();
@@ -56,7 +57,9 @@ async function mount(content: string, conversationId?: string) {
   await act(async () => { root.render(<MemoryRouter><MessageDecisionReview content={content} conversationId={conversationId} messageId="m1" /></MemoryRouter>); });
   return { host, unmount: () => act(async () => root.unmount()) };
 }
-const button = (host: Element, text: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === text);
+const button = (host: Element, text: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === text || b.getAttribute("aria-label") === text);
+// What stays at the bottom of the transcript while the card scrolls.
+const dock = (host: Element) => host.querySelector("[data-decision-card] > [data-decision-dock]")?.textContent;
 
 const tabs = (host: Element) => [...host.querySelectorAll('[role="tab"]')].map((b) => b.textContent);
 const cards = (host: Element) => [...host.querySelectorAll("[data-decision-card]")].map((c) => c.getAttribute("data-decision-card"));
@@ -86,6 +89,35 @@ test("counts every named open decision and opens them inline as tabs, in the mes
   await act(async () => { button(host, "Collapse")!.click(); });
   expect(host.textContent).not.toContain("Question 3");
   await unmount();
+});
+
+test("an open review holds its choices in the dock, and its page link and Collapse beside the tabs", async () => {
+  const { host, unmount } = await mount("Review sd-1 and sd-3.");
+  await go(host);
+  expect(dock(host)).toMatch(/Yes 1.*No 1/s);
+  const strip = host.querySelector("[data-decision-strip]")!;
+  expect(strip.querySelectorAll('[role="tab"]').length).toBe(2);
+  expect(strip.querySelector("[data-message-decision-page]")!.getAttribute("href")).toBe("/decisions/sd-1?set=sd-1,sd-3");
+  expect(strip.contains(button(host, "Collapse")!)).toBe(true);
+  expect(host.textContent).not.toContain("open decisions");
+  await unmount();
+});
+
+test("a review starts under the pinned prompt, and a tab picked deep in a card goes back up to it", () => {
+  const pane = document.body.appendChild(document.createElement("div"));
+  pane.style.overflowY = "auto";
+  pane.style.setProperty("--conv-sticky-h", "36px");
+  const review = pane.appendChild(document.createElement("div"));
+  let at = 900; // the review's top in the pane's content
+  review.getBoundingClientRect = () => ({ top: at - pane.scrollTop }) as DOMRect;
+  startReview(review, true)?.();
+  expect(pane.scrollTop).toBe(0); // its top already shows: picking a tab moves nothing
+  startReview(review)?.();
+  expect(pane.scrollTop).toBe(860);
+  pane.scrollTop = 2400;
+  startReview(review, true)?.();
+  expect(pane.scrollTop).toBe(860);
+  pane.remove();
 });
 
 test("decisions all asked of someone else still get the bar", async () => {
@@ -150,14 +182,18 @@ test("an answered card stays with its answer and leads to the next open one, and
   await settle(1);
   expect(card(host, "sd-1")!.textContent).toContain("answered");
   expect(card(host, "sd-1")!.textContent).toContain("Yes 1");
-  expect(host.textContent).toContain("1 open decision");
+  // The answer takes the choices' place, with the way on beside it.
+  expect(dock(host)).toContain("Yes 1");
+  expect(dock(host)).not.toContain("No 1");
+  expect(dock(host)).toContain("Next decision");
+  expect(host.querySelector('[data-decision-tab="sd-1"]')!.hasAttribute("data-settled")).toBe(true);
   expect(cards(host)).toEqual(["sd-1"]);
   await act(async () => { button(host, "Next decision")!.click(); });
   expect(cards(host)).toEqual(["sd-3"]);
   expect(button(host, "Next decision")).toBeUndefined();
   await settle(3);
   expect(button(host, "Next decision")).toBeUndefined();
-  expect(host.textContent).toContain("No open decisions");
+  expect(host.querySelectorAll("[data-decision-tab][data-settled]").length).toBe(2);
   expect(card(host, "sd-3")!.textContent).toContain("Yes 3");
   await act(async () => { button(host, "Collapse")!.click(); });
   expect(host.textContent).toBe("");

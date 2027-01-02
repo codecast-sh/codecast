@@ -450,7 +450,7 @@ function CastDecideBlock({ decide, rawCmd, output, isError, conversationId }: { 
       </div>
 
       {checkingForMe && <div className="mt-1 text-[12px] text-sol-text-dim" data-decision-checking><b className="font-semibold text-sol-text">{CHECKING_LABEL}.</b> {checkingNote(row, true)}</div>}
-      {answerable && row && <div data-cc-row-card className="mt-1.5"><DecisionCompactCard decision={row} askedOf={askedOf} /></div>}
+      {answerable && row && <div data-cc-row-card className="mt-1.5"><DecisionCompactCard decision={row} askedOf={askedOf} docked /></div>}
 
       {!isError && !answerable && (question || context || options.length > 0 || reportSlug || decide.report) && (
         <div data-cc-row-sub className={`mt-1 ml-1 border-l-2 pl-2.5 space-y-1.5 ${meta.accent} ${muted ? "opacity-60" : ""}`}>
