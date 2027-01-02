@@ -3,7 +3,7 @@
 .tgs { --tgs-line: color-mix(in srgb, var(--sol-border) 62%, transparent); list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 1px; overflow: hidden; border: 1px solid var(--tgs-line); border-radius: 9px; }
 .tgs-tile { --tgs: var(--sol-text-dim); position: relative; flex: 1 1 146px; min-width: 0; background: var(--sol-bg); box-shadow: 0 0 0 1px var(--tgs-line); transition: background-color 120ms ease; }
 .tgs-tile[data-tone="live"] { --tgs: var(--sol-green); }
-.tgs-tile[data-tone="going"] { --tgs: var(--sol-yellow); }
+.tgs-tile:is([data-tone="going"], [data-tone="asked"]) { --tgs: var(--sol-yellow); }
 .tgs-tile[data-tone="waiting"] { --tgs: var(--sol-green); }
 .tgs-tile[data-tone="paused"] { --tgs: var(--sol-orange); }
 .tgs-tile[data-tone="failed"] { --tgs: var(--sol-red); }

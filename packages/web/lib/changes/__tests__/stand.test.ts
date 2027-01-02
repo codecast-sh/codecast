@@ -10,7 +10,7 @@ import { changeLifecycle } from "../lifecycle";
 import { groupList, listGroupOf } from "../listGroups";
 import type { CodeChangeView } from "../record";
 import { landTurn, placeOfChange, withStand } from "../stand";
-import { inTarget, targetTiles } from "../targetStrip";
+import { inTarget, projectTiles, targetTiles } from "../targetStrip";
 import { trackColumns } from "../trackColumns";
 
 const MIN = 60_000;
@@ -112,7 +112,18 @@ describe("where the code runs", () => {
     expect(got.map((x) => [x.key, x.repository, x.tone, x.paused_by])).toEqual([["acme/app#web", "app", "paused", "Dana"], ["acme/site#web", "site", "unknown", null]]);
     // A queue nobody read counts nothing, so its tile cannot say up to date.
     const unread = { ...target("web"), queue: { ...target("web").queue, known: false } } as DeployTargetRow;
-    expect(tiles([unread], [deploy("web", {})]).map((x) => [x.tone, x.waiting])).toEqual([["live", null]]);
+    expect(tiles([unread], [deploy("web", {})]).map((x) => [x.tone, x.waiting, x.unread])).toEqual([["live", null, "failed"]]);
+    const reading = { ...unread, queue: { ...unread.queue, reading: true } } as DeployTargetRow;
+    const recorded = { ...unread, record_only: true } as DeployTargetRow;
+    expect([reading, recorded].map((x) => tiles([x], [deploy("web", {})])[0].unread)).toEqual(["reading", undefined]);
+  });
+
+  test("a deploy asked for with no commit yet is said, over the live one, and is not called going out", () => {
+    const asked = deploy("web", { short_id: "dp-9", status: "requested", sha: null, created_at: now - MIN, live_at: null });
+    const [x] = tiles([target("web")], [asked, deploy("web", {})]);
+    expect([x.tone, x.going, x.waiting]).toEqual(["asked", undefined, 0]);
+    const project = { key: "site", name: "site", repository: "acme/app", tone: "going", targets: [target("web")] } as never;
+    expect(projectTiles([project], [asked, deploy("web", {})], now)[0].tone).toBe("asked");
   });
 
   test("a target goes by the name people see, and the team's plumbing is one tile where a failed one speaks", () => {

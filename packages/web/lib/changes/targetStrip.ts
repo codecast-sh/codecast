@@ -19,13 +19,15 @@ export type TargetTile = {
   internal?: true;
   /** Said beside the name, where tiles are of more than one repository. */
   repository: string | null;
-  tone: "going" | "failed" | "paused" | "waiting" | "live" | "unknown";
+  tone: "going" | "asked" | "failed" | "paused" | "waiting" | "live" | "unknown";
   /** When what runs there went live. */
   live_at: number | null;
   /** Commits in the deploy going out; null when one goes out that names none. Absent when none goes out. */
   going?: number | null;
   /** Commits on main it does not run yet, past those going out. Null where nothing keeps count of them, or the count is not read. */
   waiting: number | null;
+  /** Why `waiting` is null where something does keep count: its answer is on its way, or it cannot be read. */
+  unread?: "reading" | "failed";
   /** How long until the one going out is live. */
   eta: Span | null;
   paused_by: string | null;
@@ -57,10 +59,11 @@ export function targetTiles(o: { targets: ReadonlyArray<DeployTargetRow>; deploy
       name: targetName(t),
       ...(t.about ? { about: t.about } : {}),
       repository: several ? short(t.repository) : null,
-      tone: pause ? "paused" : out ? "going" : n.failed ? "failed" : waiting ? "waiting" : n.live ? "live" : "unknown",
+      tone: pause ? "paused" : out ? "going" : n.open ? "asked" : n.failed ? "failed" : waiting ? "waiting" : n.live ? "live" : "unknown",
       live_at: n.live ? n.live.live_at ?? n.live.created_at : null,
       ...(out ? { going: sending.length || out.commits || null } : {}),
       waiting,
+      ...(!known && !t.record_only && n.live ? { unread: t.queue.reading ? "reading" : "failed" } as const : {}),
       eta: out ? left(deployTimes(n.history), o.now - out.created_at) : null,
       paused_by: pause?.by ?? null,
       href: `/deploys?${new URLSearchParams({ target: t.name, ...(several ? { repo: t.repository } : {}) })}`,
@@ -86,7 +89,7 @@ export function projectTiles(projects: ReadonlyArray<Project>, deploys: Readonly
     const lives = nows.flatMap((n) => (n.live ? [n.live.live_at ?? n.live.created_at] : []));
     return {
       key: p.key, name: p.name, repository: null,
-      tone: out ? "going" : p.tone === "failed" ? "failed" : lives.length ? "live" : "unknown",
+      tone: out ? "going" : nows.some((n) => n.open) ? "asked" : p.tone === "failed" ? "failed" : lives.length ? "live" : "unknown",
       live_at: lives.length ? Math.max(...lives) : null,
       ...(out ? { going: out.open!.commits || null } : {}),
       waiting: null,
