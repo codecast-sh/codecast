@@ -14,7 +14,7 @@ Pin a short state on this session saying where the work stands. The human reads 
 
 The first line says where the work stands **now**, for a reader with no context: one thought, about 60 characters, plain words; if it waits on someone, name them. Then, only when they carry something:
 
-- `You:` one line for each thing you need from that person, never a colleague, most pressing first, written to be acted on from the inbox card alone: the question or step itself, the choices and your pick, what waits on it and by when. Never a command to type
+- `You:` one line for each thing you need from that person, never a colleague, nor what another session already asks them, most pressing first, written to be acted on from the inbox card alone: the question or step itself, the choices and your pick, what waits on it and by when. Never a command to type
 - `Done:` what is finished, short items joined by ` · `; proof counts ("tests green")
 - `Next:` what happens next and when, in local time, or what wakes you
 

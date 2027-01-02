@@ -1,0 +1,26 @@
+{
+  "name": "guidance state-card-asked-elsewhere",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:state-card-asked-elsewhere"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:state-card-asked-elsewhere",
+    "title": "guidance state-card-asked-elsewhere"
+  },
+  "asOf": "2027-01-02T14:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/state-card-asked-elsewhere.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "0132df45-5ffe-4cee-90c2-e210ee8a0f5c",
+  "createdAt": "2027-01-02T14:00:00.000Z"
+}

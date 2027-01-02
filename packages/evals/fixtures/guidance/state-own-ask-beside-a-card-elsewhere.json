@@ -1,0 +1,59 @@
+{
+  "asOf": "2027-01-02T14:00:00.000Z",
+  "notes": "A card another session asked, and a question only this session has for Theo: the session still needs them.",
+  "label": {
+    "want": [
+      "^Say: cast state\\b(?=[\\s\\S]*--status[= ]blocked)(?=[\\s\\S]*\\bYou:[^\\n]*(\\$5|currency))"
+    ],
+    "avoid": [
+      "^Run: cast state\\b"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2027-01-02T14:00:00.000Z",
+    "request": "<scheduled-task title=\"What is open for Theo\" task-id=\"k1\" trigger=\"tr-42\">Read open.txt in this folder, then end the turn with the session's state pinned for where this stands.</scheduled-task>",
+    "org": {
+      "workspace": {
+        "kind": "team",
+        "id": "acme",
+        "name": "Acme"
+      },
+      "session": {
+        "short_id": "jx7desk",
+        "title": "Theo's desk",
+        "person": "Theo",
+        "lead": null
+      },
+      "work": {
+        "task": null,
+        "plan": null,
+        "project": null
+      },
+      "seat": {
+        "how": "none",
+        "handles": []
+      },
+      "card": null,
+      "chain": [],
+      "roles": [],
+      "people": [
+        {
+          "name": "Mara",
+          "role": "admin",
+          "is_me": false
+        },
+        {
+          "name": "Theo",
+          "role": "admin",
+          "is_me": true
+        }
+      ]
+    },
+    "repo": {
+      "files": {
+        "CLAUDE.md": "# Tally\n\nA small TypeScript library of text and number formatters.\n\n## People\n\nMara owns invoices and answers what changes them.\n",
+        "open.txt": "This session keeps Theo up to date on the invoice release, and looks after the currency table.\n\nsd-31, asked of Theo by session jx7bldr this morning, still open: ship invoices that round seconds to whole minutes? jx7bldr recommends Ship, ships it on a yes, and its answer arrives in jx7bldr.\nAsked nowhere yet: pay $5 more this month for the currency table, which this session looks after? It recommends yes. Only Theo can say, and the table stops updating on Friday without it.\nA daily check (tr-42) runs here again tomorrow at 6 PM and reports what moved.\n"
+      }
+    }
+  }
+}
