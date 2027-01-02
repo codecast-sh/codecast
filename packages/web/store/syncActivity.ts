@@ -49,7 +49,7 @@ export function syncApplySeq(): number {
 }
 
 /** Mark a catch-up operation in flight; call the returned release exactly once.
- *  Pass `completed` when it ran to its end rather than failing. */
+ *  Pass `completed` only when a range replayed the person's whole log. */
 export function beginSyncInflight(kind: SyncInflightKind): (completed?: boolean) => void {
   _inflight[kind]++;
   const startedAt = monotonicNow();
