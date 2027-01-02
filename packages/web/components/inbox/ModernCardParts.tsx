@@ -117,7 +117,7 @@ export function ModernFlowChip({ runId, name, className = "" }: { runId: string 
  *  on). The PR and the branch open their pages. */
 export function ModernBranchChip({ session, showBranch, lead, className = "" }: { session: InboxSession; showBranch: boolean; lead?: LinkedPr | null; className?: string }) {
   // The card's one pull request chip is the one that most needs something (lib/prCardChoice); the fleet board passes none and shows the session's own.
-  const pr = lead === undefined ? session.pr_status : lead && { repository: lead.repository, number: lead.number, title: lead.title, state: prFaceKey(lead) };
+  const pr = lead === undefined ? session.pr_status : lead && { repository: lead.repository, number: lead.number, title: lead.title, state: prFaceKey(lead), watch: lead.watch };
   if (pr) {
     const link = prLink(pr);
     // The face every pull request wears (lib/prStateGlyph): what it waits on is a glyph after the number, the words its tooltip.
