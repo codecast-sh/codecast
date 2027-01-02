@@ -1,11 +1,10 @@
 import { recoveryFor, type LiveCheck } from "./parkCheck";
 import { isDeviceOnline } from "../ccAccountsShared";
-import { isReservedDevice, stripPastedContent } from "@codecast/shared/contracts";
+import { formatScheduledTask, isReservedDevice, stripPastedContent } from "@codecast/shared/contracts";
 import { rowVerifiedWake } from "@codecast/shared/contracts/inboxPlacement";
 import { userRestOf } from "../inboxFilters";
 import { deriveConversationVerdict } from "./conversationVerdict";
 import { enqueuePendingMessage } from "../pendingMessages";
-import { RESUME_TEXT } from "../pendingMessageWrites";
 import { quietTurnClientId } from "./cancelMessages";
 import { notPriorityCard } from "./priorityCardAccess";
 import type { MutationCtx } from "../functions";
@@ -24,10 +23,16 @@ async function canResumeHere(ctx: MutationCtx, conv: Doc<"conversations">, now: 
   return !!device && isDeviceOnline(device, now) && !isReservedDevice(device);
 }
 
+// Framed, so the agent can tell it from its person typing "continue", and so its echo is never counted as their turn.
+export const quietTurnMessage = formatScheduledTask({
+  title: "Continue",
+  body: "Continue. Codecast sent this by itself because the session stopped with work left. It is not from your person, so it answers no question you asked them and approves nothing they have not.",
+});
+
 // Re-read delivery and consent in the same transaction as enqueue. A model
 // reply may arrive after a person or a real wake has resumed the session.
 // Anything else keeps the original inbox behavior.
-export async function recoverQuietTurn(ctx: MutationCtx, conv: Doc<"conversations">, statusTs: number, read: "stalled" | "machine_wait"): Promise<boolean> {
+export async function recoverQuietTurn(ctx: MutationCtx, conv: Doc<"conversations">, statusTs: number): Promise<boolean> {
   const now = Date.now();
   if (!await canResumeHere(ctx, conv, now)) return false;
   if (conv.quiet_turn_stopped_at || !conv.last_person_turn_at || conv.quiet_turn_continued_at === conv.last_person_turn_at || conv.pending_api_error || conv.is_subagent || conv.is_workflow_sub ||
@@ -41,9 +46,8 @@ export async function recoverQuietTurn(ctx: MutationCtx, conv: Doc<"conversation
       !["idle", "done", "dormant", "waiting", "hibernated"].includes(session.agent_status ?? "")) return false;
   if (rowVerifiedWake({ ...conv, open_tasks: session.open_tasks, open_tasks_at: session.open_tasks_at,
     last_heartbeat: session.last_heartbeat }, now)) return false;
-  // Placed as the reading leaves it: unfinished work refutes a done claim, and a machine wait does not.
-  const settle_verdict = read === "stalled" ? "needs_input" as const : read;
-  const verdict = await deriveConversationVerdict(ctx, { ...conv, settle_verdict, settle_verdict_at: now }, session, now);
+  // Placed as the reading leaves it: unfinished work refutes a done claim.
+  const verdict = await deriveConversationVerdict(ctx, { ...conv, settle_verdict: "needs_input", settle_verdict_at: now }, session, now);
   if (verdict.state !== "needs_input" || verdict.activity.isUnresponsive || verdict.awaitingInput ||
       verdict.lastMsg?.tool_calls?.some((call: { name: string }) => call.name === "AskUserQuestion")) return false;
   for (const status of ["pending", "checking"] as const) {
@@ -59,19 +63,15 @@ export async function recoverQuietTurn(ctx: MutationCtx, conv: Doc<"conversation
   const client_id = quietTurnClientId(conv.last_person_turn_at);
   if (await ctx.db.query("pending_messages").withIndex("by_conversation_client_id",
     q => q.eq("conversation_id", conv._id).eq("client_id", client_id)).first()) return false;
-  // What the person's turn says. An interrupt typed at the terminal is a Stop. A "continue" is theirs, or an echo of this
-  // one that lost its delivery stamp: whoever sent it, a session that stalls again after it is not sent another.
+  // An interrupt typed at the terminal is a Stop, and it counts as the person's turn.
   const opener = await ctx.db.query("messages").withIndex("by_conversation_role_timestamp",
     q => q.eq("conversation_id", conv._id).eq("role", "user").eq("timestamp", conv.last_person_turn_at!)).first();
-  const words = stripPastedContent(opener?.content ?? "").trim().toLowerCase();
-  if (words === RESUME_TEXT || words.startsWith("[request interrupted")) return false;
+  if (stripPastedContent(opener?.content ?? "").trim().startsWith("[Request interrupted")) return false;
   await enqueuePendingMessage(ctx, conv, conv.user_id, {
     origin: "scheduler",
     client_id,
-    content: RESUME_TEXT,
-    // Codecast's own words: its echo is a machine turn, so it never counts as the person writing again.
+    content: quietTurnMessage,
     recovery: true,
-    codecast_resume: true,
   });
   await ctx.db.patch(conv._id, { quiet_turn_continued_at: conv.last_person_turn_at });
   return true;
@@ -84,12 +84,13 @@ export async function liveCheckStillApplies(ctx: any, conv: Doc<"conversations">
   return session?.agent_status_updated_at === statusTs && (session.agent_status !== "hibernated" || !!await recoveryFor(ctx, conv.user_id));
 }
 
-/** Whether this reading started the session's own work again. Only a live status change owns a wake: summary refreshes and
+/** Whether this reading started the session's own work again. Only a stall does: a machine wait can be a colleague's answer
+ *  still to come, and a lost wake does not show the agent may go on without it. Only a live status change owns a wake: summary refreshes and
  *  backfills never restart old conversations. The idle push competes in the same transaction, so once it has rung nothing is sent. */
 export async function continuedQuietTurn(ctx: any, conv: Doc<"conversations">, args: { status_ts: number; idle_push_id?: Id<"_scheduled_functions">; settle_verdict?: string; settle_stalled?: boolean; silent?: boolean }): Promise<boolean> {
   const pushPending = !!args.idle_push_id && (await ctx.db.system.get(args.idle_push_id))?.state.kind === "pending";
-  const read = args.settle_verdict === "needs_input" && args.settle_stalled ? "stalled" : args.settle_verdict === "machine_wait" ? "machine_wait" : null;
-  const continued = !!read && !args.silent && (!args.idle_push_id || pushPending) && (await recoverQuietTurn(ctx, conv, args.status_ts, read));
+  const stalled = args.settle_verdict === "needs_input" && !!args.settle_stalled;
+  const continued = stalled && !args.silent && (!args.idle_push_id || pushPending) && (await recoverQuietTurn(ctx, conv, args.status_ts));
   if (pushPending) {
     await ctx.scheduler.cancel(args.idle_push_id);
     if (!continued) await ctx.scheduler.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id, status_ts: args.status_ts });

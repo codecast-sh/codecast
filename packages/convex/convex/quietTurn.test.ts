@@ -1,6 +1,6 @@
 // A session that went quiet with its work unfinished: continued once per human
 // request, and whoever answers for it told whenever it is not.
-import { isCodecastResume } from "./pendingMessageWrites";
+import { quietTurnMessage } from "./lib/recoverQuietTurn";
 import { describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { DORMANT_CLAIM_TTL_MS } from "@codecast/shared/contracts";
@@ -222,8 +222,16 @@ test("Stop prevents recovery even when the interruption arrives after the classi
   await w.settle("stalled", { status_ts: w.at, revision });
   expect(await w.queued()).toHaveLength(0);
   await w.patch({ last_person_turn_at: Date.now() });
-  await w.settle("machine_wait");
+  await w.settle("stalled");
   expect(await w.queued()).toHaveLength(0);
+});
+
+test("a machine wait is never continued: it may be a colleague's answer still to come", async () => {
+  for (const status of ["idle", "dormant", "hibernated"]) {
+    const w = await quiet(status);
+    await w.settle("machine_wait");
+    expect(await w.queued(), status).toHaveLength(0);
+  }
 });
 
 test("Stop withdraws an undelivered continuation", async () => {
@@ -435,25 +443,24 @@ test("recovery checks the switch and the owning machine when the answer arrives"
 }, 30_000);
 
 for (const stamped of [true, false]) {
-  test(`the continue is a plain one of codecast's own, and ${stamped ? "its echo" : "an echo that lost its stamp"} never buys another`, async () => {
+  test(`the continue says it is codecast's own, and ${stamped ? "its echo" : "an echo that lost its stamp"} never buys another`, async () => {
     const w = await quiet("idle");
     await w.settle("stalled");
     const [sent] = await w.queued();
-    expect(sent).toMatchObject({ content: "continue", origin: "scheduler", recovery: true, codecast_resume: true });
+    expect(sent).toMatchObject({ content: quietTurnMessage, origin: "scheduler", recovery: true });
     expect(sent!.human).toBeUndefined();
     const echoed = w.now + 1000;
     await w.t.run(async ctx => {
       await ctx.db.patch(sent!._id, { status: "injected" });
       await writeMessageBatch(ctx, (await ctx.db.get(w.id))!, {
         conversation_id: w.id, echo_ids: true, messages: [
-          { role: "user", content: "continue", timestamp: echoed, ...(stamped ? { delivery_ids: [sent!._id] } : {}) },
+          { role: "user", content: quietTurnMessage, timestamp: echoed, ...(stamped ? { delivery_ids: [sent!._id] } : {}) },
           { role: "assistant", content: "Now running the second fix:", timestamp: echoed + 1 },
         ],
       });
     });
-    expect((await w.row()).last_person_turn_at).toBe(stamped ? w.at : echoed);
-    const echo = await w.t.run(async ctx => (await ctx.db.query("messages").collect()).find(m => m.content === "continue")!);
-    expect(await w.t.run(ctx => isCodecastResume(ctx, echo))).toBe(stamped);
+    expect((await w.row()).last_person_turn_at).toBe(w.at);
+    expect((await w.row()).last_turn_origin).toBe("machine");
     await w.t.run(async ctx => ctx.db.patch((await ctx.db.query("managed_sessions").first())!._id, { agent_status: "idle", agent_status_updated_at: echoed + 1 }));
     await w.delivered();
     await w.settle("stalled", { status_ts: echoed + 1 });
