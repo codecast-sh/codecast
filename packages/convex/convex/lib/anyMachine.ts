@@ -3,7 +3,7 @@
 // same transaction, so the session hears of a machine's fault only when no machine could start the change. On
 // 2026-12-29 four changes stopped on a full disk, a kept folder and a branch held elsewhere, each on the machine that
 // happened to start them, while others stood free.
-import { cloudHostBootable, DAEMON_COMMAND_TTL_MS, flowRepositoryOf, isBusyReservation, isConditionReservation, isReservedMachine, machineHoldRow } from "@codecast/shared/contracts";
+import { cloudHostBootable, DAEMON_COMMAND_TTL_MS, flowRepositoryOf, isBusyReservation, isConditionReservation, isLoadReservation, isReservedMachine, machineHoldRow } from "@codecast/shared/contracts";
 import { CHANGE_MIN_CLI } from "@codecast/shared/contracts/codeChange";
 import { compareVersions } from "@codecast/shared/contracts/orgTemplateManifest";
 import { isDeviceOnline } from "../ccAccountsShared";
@@ -11,7 +11,7 @@ import { outOfUsage } from "./deviceUsage";
 import { growPool } from "./poolGrowth";
 import { missingAgentOn, takesNoRounds } from "./linePlacement";
 import { cannotPush, PUSH_NEED, pushAccess } from "./pushAccess";
-import { conditionOver, overloaded, RESTART_MIN_DISK_BYTES } from "./machineCondition";
+import { conditionOver, RESTART_MIN_DISK_BYTES, strain } from "./machineCondition";
 import { placeRunOnDevice, type DevicePlace } from "./runDevicePlace";
 import { runWorkflowCommandsSince } from "./runMachine";
 
@@ -70,12 +70,16 @@ function shortOfRoom(held: any, s: any, now: number): boolean {
 }
 
 /** How little a machine should be chosen: no usage left (a run there waits hours, where a failed start moves on at once),
- *  set aside as overloaded or out of usage with no reading that says otherwise, a start it failed lately, then strain, then the runs it already carries. */
+ *  set aside as overloaded or out of usage with no reading that says otherwise, a start it failed lately, then how strained
+ *  it is, then the runs it already carries. A note of overload counts as one step more of strain
+ *  where a fresh reading says how strained: on 2027-01-02 each change went to a machine at seven times its cores, while one noted as busy stood at twice. */
 async function reluctance(ctx: Ctx, device: any, s: any, now: number): Promise<number[]> {
   const runs = (status: string) => ctx.db.query("workflow_runs").withIndex("by_runner_device_status", (q: any) => q.eq("runner_device", device.device_id).eq("status", status));
   const [running, pending, failed] = await Promise.all([runs("running").take(50), runs("pending").take(50), runs("failed").order("desc").take(5)]);
   const failedStart = now - (device.start_failed_at ?? 0) < FAILED_START_MS || failed.some((r: any) => r.placed_change && now - r.updated_at < FAILED_START_MS && onlyStarted(r));
-  return [outOfUsage(device, now) ? 1 : 0, isBusyReservation(device) && !conditionOver(device, s, now) ? 1 : 0, failedStart ? 1 : 0, s && overloaded(s) ? 1 : 0, running.length + pending.length];
+  const noted = isBusyReservation(device) && !conditionOver(device, s, now);
+  const measured = noted && isLoadReservation(device) && s?.load1 !== undefined;
+  return [outOfUsage(device, now) ? 1 : 0, noted && !measured ? 1 : 0, failedStart ? 1 : 0, (s ? strain(s) : 0) + (measured ? 1 : 0), running.length + pending.length];
 }
 
 /**

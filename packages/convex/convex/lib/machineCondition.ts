@@ -10,7 +10,10 @@ export const RESTART_MIN_DISK_BYTES = 25 * 1024 ** 3;
 type Sample = NonNullable<Parameters<typeof roomOf>[1]> & { diskFreeBytes?: number; load1?: number; logicalCpus?: number };
 type Noted = MeteredDevice & { reserved_for?: string | null };
 
-export const overloaded = (s: Sample): boolean => s.pressure === "critical" || (s.load1 ?? 0) >= 2 * Math.max(1, s.logicalCpus ?? 1);
+/** How strained a machine is, in steps of twice its cores' worth of load: 0 is not overloaded. Critical memory pressure is at least the first step. */
+export const strain = (s: Sample): number => Math.max(s.pressure === "critical" ? 1 : 0, Math.floor((s.load1 ?? 0) / (2 * Math.max(1, s.logicalCpus ?? 1))));
+
+export const overloaded = (s: Sample): boolean => strain(s) > 0;
 
 /** Whether a machine's readings show it well clear of any shortage: memory, load, and twice the disk a run needs, so one just above the line does not go back and forth. */
 const wellClear = (s: Sample | null | undefined, now: number): boolean =>
