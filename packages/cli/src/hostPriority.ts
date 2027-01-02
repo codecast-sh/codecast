@@ -29,6 +29,8 @@ const NORMAL_PRI = 19;
 const LONG_RUNNING_MS = 30_000;
 /** sudo's own refusal exits 1, and the script exits with these. */
 const REFUSED = 1, FAILED = 3, NO_TOOLS = 4;
+/** `timeout`'s own exit when it ends the script. */
+const OUT_OF_TIME = 124;
 
 /**
  * Root's half: nice value, owner, then a pid and its executable per process.
@@ -103,6 +105,8 @@ export class HostPriority {
       await this.run("sudo", ["-n", "timeout", "25", "sh", "-c", RAISE, "sh", String(nice), String(process.getuid?.()), ...targets.flatMap((t) => [String(t.pid), t.exe])]);
     } catch (err) {
       const { code, stderr, message } = err as { code?: unknown; stderr?: string; message?: string };
+      // Hundreds of agents after a daemon's first start on a busy host: the next tick goes on with the rest.
+      if (code === OUT_OF_TIME) return;
       // Without sudo or the tools no later tick does better; the next daemon tries again. Anything else may pass.
       if (code === REFUSED || code === NO_TOOLS) this.stopped = true;
       if (this.said) return;
