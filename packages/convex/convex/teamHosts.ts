@@ -462,7 +462,7 @@ export async function listTeamHostsFor(ctx: QueryCtx, userId: Id<"users">) {
           pool_expected: m.user_id === userId ? await poolExpected(ctx, userId, host.team_id, device) : undefined,
           // The viewer's own Claude sign-in on the box, while one runs: the
           // code-paste page to open and the flow to answer (submitLoginCode).
-          login_flow: m.user_id === userId && device?.cc_login_flow
+          login_flow: m.user_id === userId && device?.cc_login_flow && !device.cc_login_flow.add
             ? (await (masksOf ??= poolMasks(ctx, userId))).flow({ status: device.cc_login_flow.status, url: device.cc_login_flow.url, started_at: device.cc_login_flow.started_at, reason: device.cc_login_flow.reason })
             : undefined,
           usage: online && report ? memberUsage((report as any).snapshot) : null,

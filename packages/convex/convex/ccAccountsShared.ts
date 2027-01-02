@@ -751,6 +751,13 @@ export const ccLoginFlowValidator = v.object({
   // Set when the sign-in repairs one saved profile's own credential store
   // (Settings "sign in again"); absent for the machine-login sign-in.
   profile: v.optional(v.string()),
+  // A sign-in that adds an account beside the ones saved, never in their place.
+  // Its outcome names the profile it was saved under, and `already` when that
+  // account was in use on the machine before.
+  add: v.optional(v.union(v.literal("claude"), v.literal("codex"))),
+  already: v.optional(v.boolean()),
+  // The one-time code the page at `url` asks for (Codex's device sign-in).
+  code: v.optional(v.string()),
   reason: v.optional(v.string()), // rejected: why (timeout, CLI error tail)
   // pending: the code-paste sign-in URL, which finishes on any device; the
   // code it ends on goes back through submitLoginCode.

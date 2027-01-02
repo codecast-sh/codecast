@@ -813,6 +813,8 @@ export class SyncService {
     // A sign-in that repaired one saved profile's own store (no keychain
     // change, nothing to revive on the keychain).
     profile?: string,
+    // An added account this machine was already using.
+    already?: boolean,
   ): Promise<number> {
     await this.throttle();
     const res = await this.mutate("accountSwitch:completeLoginFlow" as any, {
@@ -822,6 +824,7 @@ export class SyncService {
       ...(email ? { email } : {}),
       ...(reason ? { reason } : {}),
       ...(profile ? { profile } : {}),
+      ...(already ? { already } : {}),
     });
     return res?.revived ?? 0;
   }
@@ -851,12 +854,14 @@ export class SyncService {
     });
   }
 
-  async reportLoginFlowUrl(url: string): Promise<void> {
+  // `code`: what that page asks for, when the sign-in prints one (Codex).
+  async reportLoginFlowUrl(url: string, code?: string): Promise<void> {
     await this.throttle();
     await this.mutate("accountSwitch:reportLoginFlowUrl" as any, {
       api_token: this.apiToken,
       device_id: deviceId(),
       url,
+      ...(code ? { code } : {}),
     });
   }
 

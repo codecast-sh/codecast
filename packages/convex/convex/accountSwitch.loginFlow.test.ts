@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { requestLoginFlow, submitLoginCode, requestMintToken } from "./accountSwitch";
+import { completeLoginFlow, reportLoginFlowUrl, requestLoginFlow, submitLoginCode, requestMintToken } from "./accountSwitch";
 import { DEVICE_ONLINE_MS, LOGIN_FLOW_STALE_MS } from "./ccAccountsShared";
 import { makeFakeDb } from "./testDb";
 
@@ -51,5 +51,47 @@ describe("sign-in flows on a daemon whose beats run late", () => {
     const f = fixture(0);
     f.ctx.auth.getUserIdentity = async () => ({ subject: "users_other|session" });
     await expect((requestLoginFlow as any)._handler(f.ctx, { device_id: "mini" })).rejects.toThrow("offline");
+  });
+});
+
+describe("adding an account", () => {
+  const add = (f: ReturnType<typeof fixture>, args: any = {}) => (requestLoginFlow as any)._handler(f.ctx, { device_id: "mini", add: "claude", ...args });
+  const sent = (f: ReturnType<typeof fixture>) => f.tables.daemon_commands.map((c) => JSON.parse(c.args));
+
+  test("names no login, and its outcome says which account it became without reviving anything", async () => {
+    const f = fixture(0);
+    f.device.settings = { adds_accounts: true };
+    await add(f);
+    expect(f.device.cc_login_flow).toMatchObject({ status: "pending", add: "claude" });
+    expect(f.device.cc_login_flow.email).toBeUndefined();
+    expect(sent(f)).toEqual([{ add: "claude" }]);
+    await (completeLoginFlow as any)._handler(f.ctx, { device_id: "mini", status: "confirmed", email: "new@example.com", profile: "new", already: true });
+    expect(f.device.cc_login_flow).toMatchObject({ status: "confirmed", add: "claude", profile: "new", already: true, revived: 0 });
+    expect(f.tables.daemon_commands).toHaveLength(1);
+  });
+
+  test("a Codex sign-in on another device carries the page and its code", async () => {
+    const f = fixture(0);
+    f.device.settings = { adds_accounts: true };
+    await add(f, { add: "codex", open_browser: false });
+    expect(sent(f)).toEqual([{ add: "codex", open_browser: false }]);
+    await (reportLoginFlowUrl as any)._handler(f.ctx, { device_id: "mini", url: "https://auth.example.com/device", code: "ABCD-EFGH" });
+    expect(f.device.cc_login_flow).toMatchObject({ add: "codex", url: "https://auth.example.com/device", code: "ABCD-EFGH" });
+  });
+
+  test("a daemon that would replace its own login is never asked", async () => {
+    const f = fixture(0);
+    await expect(add(f)).rejects.toThrow("Update codecast");
+    expect(f.device.cc_login_flow).toBeUndefined();
+    expect(f.tables.daemon_commands).toHaveLength(0);
+  });
+
+  test("it joins a running add, and takes over from a sign-in to a saved account", async () => {
+    const f = fixture(0);
+    f.device.settings = { adds_accounts: true };
+    await (requestLoginFlow as any)._handler(f.ctx, { device_id: "mini" });
+    await add(f);
+    expect(await add(f)).toMatchObject({ already_pending: true });
+    expect(sent(f)).toEqual([{ email: "claude5@example.com" }, { add: "claude", force: true }]);
   });
 });

@@ -32,7 +32,7 @@ export function withRunways(rows: AccountUsageRow[], pools: readonly ProviderPoo
 function describeRunway(r: Omit<Runway, "line">, provider: ProviderPool["provider"], now: number): string {
   const room = `${r.with_room} of ${r.accounts} account${r.accounts === 1 ? "" : "s"} with room${r.unread ? ` (${r.unread} with no reading)` : ""}`;
   const back = r.room_at ? `the next reset that helps is in ${formatCountdown(r.room_at - now)}` : "no known reset helps";
-  const add = needsAccount(r) ? `. Add an account: ${provider === "codex" ? "cast accounts codex add" : "Settings > Claude Accounts"}` : "";
+  const add = needsAccount(r) ? `. Add an account: ${provider === "codex" ? "cast accounts codex add" : "Settings > Account pool"}` : "";
   switch (r.state) {
     case "none": return "no account here may carry sessions";
     case "empty": return `no account has room; ${back}${add}`;

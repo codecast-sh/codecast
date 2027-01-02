@@ -7,6 +7,8 @@ import {
   saveCodexProfile,
   switchCodexAccount,
   reserveCodexProfile,
+  activeCodexProfileName,
+  addCodexLogin,
   enrollCodexLogin,
   autoSaveActiveCodexProfile,
   migrateLegacyCodexProfileNames,
@@ -110,6 +112,17 @@ describe("codexAccounts", () => {
     expect(resolveCodexAccount(name).active).toBe(false);
     expect(resolveCodexAccount().account).toBe("acct-1");
     expect(Object.keys(readProfileIndex().profiles)).toHaveLength(2);
+  });
+
+  it("adds an account beside the active one, says when it was here, and gives a machine without one its login", () => {
+    const first = authJson({ email: "first@example.org" });
+    const second = authJson({ email: "other@example.org", accountId: "acct-2" });
+    expect(addCodexLogin(first)).toEqual({ name: "first", email: "first@example.org" });
+    expect(activeCodexProfileName()).toBe("first");
+    expect(addCodexLogin(first)).toEqual({ name: "first", email: "first@example.org", already: true });
+    expect(addCodexLogin(second)).toEqual({ name: "other", email: "other@example.org" });
+    expect(addCodexLogin(second)).toMatchObject({ name: "other", already: true });
+    expect(activeCodexProfileName()).toBe("first");
   });
 
   it("moves the live login, preserves the outgoing rotation and rejects stale commands", () => {

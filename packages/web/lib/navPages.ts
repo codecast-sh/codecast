@@ -85,7 +85,7 @@ export const NAV_PAGES: ReadonlyArray<{
   { label: "Team Settings", path: "/settings/team", icon: "settings", keywords: "members invite workspace", secondary: true },
   { label: "Delete team", path: "/settings/team#delete-team", icon: "settings", keywords: "remove end close team danger", secondary: true },
   { label: "Managed devices", path: "/settings/managed-devices", icon: "settings", keywords: "mdm jamf kandji intune enrollment profile pkg policy fleet", secondary: true },
-  { label: "Account pool", path: "/settings/account-pool", icon: "settings", keywords: "shared team claude accounts usage who spent tokens", secondary: true },
+  { label: "Account pool", path: "/settings/account-pool", icon: "settings", keywords: "shared team claude codex accounts usage who spent tokens runway room left add account limit graph", secondary: true },
   { label: "Claude Accounts", path: "/settings/claude-accounts", icon: "settings", keywords: "account switch login oauth recovery auto continue resume retry", secondary: true },
   { label: "Sync & Privacy", path: "/settings/sync", icon: "settings", keywords: "projects sharing private", secondary: true },
   { label: "Devices", path: "/settings/devices", icon: "cpu", keywords: "machines daemons keys cli hosts", secondary: true },

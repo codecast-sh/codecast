@@ -652,10 +652,14 @@ export const requestLoginFlow = mutation({
     // False when the person is on another device (the phone): the machine
     // opens no browser, and the flow finishes through its code-paste URL.
     open_browser: v.optional(v.boolean()),
+    // Sign in to an account this machine does not hold yet and save it beside
+    // the others. The machine keeps the login it has.
+    add: v.optional(v.union(v.literal("claude"), v.literal("codex"))),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication failed: invalid token or session");
+    if (args.add && (args.profile || args.email)) throw new Error("Adding an account takes no saved login");
 
     const now = Date.now();
     const target = args.device_id
@@ -674,16 +678,24 @@ export const requestLoginFlow = mutation({
       );
     }
 
+    if (args.add && target.settings?.adds_accounts !== true) {
+      throw new Error(`Update codecast on ${deviceDisplayName({ ...target, label: target.label ?? "", platform: target.platform ?? "" })} to add an account from here`);
+    }
+
     // A fresh pending flow is already mid-OAuth in the browser — don't launch
     // a second one over it. (A stale pending row means the daemon died
     // mid-flow; starting over is exactly right.)
     const existing = target.cc_login_flow;
     const masks = await poolMasks(ctx, userId);
-    if (!args.force && existing?.status === "pending" && now - existing.started_at < LOGIN_FLOW_STALE_MS) {
+    const running = existing?.status === "pending" && now - existing.started_at < LOGIN_FLOW_STALE_MS;
+    // Adding an account and signing in to a saved one never join each other's
+    // flow: the one asked for last is the one the person is at.
+    const force = args.force === true || (running && existing.add !== args.add);
+    if (!force && running) {
       return { device_id: target.device_id, email: masks.emailOf(existing.email, existing.profile), already_pending: true };
     }
 
-    let email = target.cc_accounts?.active_email;
+    let email = args.add ? undefined : target.cc_accounts?.active_email;
     const asked = args.email;
     const profile = masks.unName(args.profile, target.device_id);
     if (profile) {
@@ -695,7 +707,7 @@ export const requestLoginFlow = mutation({
       email = asked;
     }
     await ctx.db.patch(target._id, {
-      cc_login_flow: { status: "pending" as const, email, ...(profile ? { profile } : {}), started_at: now },
+      cc_login_flow: { status: "pending" as const, email, ...(profile ? { profile } : {}), ...(args.add ? { add: args.add } : {}), started_at: now },
     });
     const commandId = await ctx.db.insert("daemon_commands", {
       user_id: userId,
@@ -703,7 +715,8 @@ export const requestLoginFlow = mutation({
       args: JSON.stringify({
         email,
         ...(profile ? { profile } : {}),
-        ...(args.force ? { force: true } : {}),
+        ...(args.add ? { add: args.add } : {}),
+        ...(force ? { force: true } : {}),
         ...(args.open_browser === false ? { open_browser: false } : {}),
       }),
       created_at: now,
@@ -716,7 +729,7 @@ export const requestLoginFlow = mutation({
 // The daemon's report of the pending flow's code-paste URL. It refines the
 // pending stamp requestLoginFlow wrote and never restarts its clock.
 export const reportLoginFlowUrl = mutation({
-  args: { api_token: v.optional(v.string()), device_id: v.string(), url: v.string() },
+  args: { api_token: v.optional(v.string()), device_id: v.string(), url: v.string(), code: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication failed: invalid token or session");
@@ -726,7 +739,7 @@ export const reportLoginFlowUrl = mutation({
       .first();
     const flow = device?.cc_login_flow;
     if (!device || flow?.status !== "pending" || !/^https:\/\//.test(args.url)) return;
-    await ctx.db.patch(device._id, { cc_login_flow: { ...flow, url: args.url.slice(0, 4096) } });
+    await ctx.db.patch(device._id, { cc_login_flow: { ...flow, url: args.url.slice(0, 4096), ...(args.code ? { code: args.code.slice(0, 40) } : {}) } });
   },
 });
 
@@ -774,6 +787,8 @@ export const completeLoginFlow = mutation({
     // A profile sign-in changed one store, not the keychain: nothing on the
     // keychain login is revived by it.
     profile: v.optional(v.string()),
+    // An added account the machine was already using.
+    already: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -820,6 +835,8 @@ export const completeLoginFlow = mutation({
         status: args.status,
         email: args.email ?? prior?.email,
         ...(profile ? { profile } : {}),
+        ...(prior?.add ? { add: prior.add } : {}),
+        ...(args.already ? { already: true } : {}),
         ...(args.reason ? { reason: args.reason } : {}),
         started_at: prior?.started_at ?? now,
         finished_at: now,
@@ -2588,7 +2605,10 @@ export const listAccountProfiles = query({
           // this query again, so the client ages the queue by its own clock.
           // Sent only beside a queue, so an idle machine's beat changes nothing.
           waiting_seen_at: d.cc_accounts?.waiting_for_restart?.length ? d.last_seen : undefined,
-          login_flow: masks.flow(d.cc_login_flow, d.device_id),
+          // An account being added is its own thing to follow: no client reads it as a sign-in to a saved one.
+          login_flow: d.cc_login_flow?.add ? undefined : masks.flow(d.cc_login_flow, d.device_id),
+          add_flow: d.cc_login_flow?.add ? masks.flow(d.cc_login_flow, d.device_id) : undefined,
+          adds_accounts: d.settings?.adds_accounts === true,
           session_tokens: true,
           mint_flow: masks.flow(d.cc_mint_flow, d.device_id),
           provider_key_pubkey: d.provider_key_pubkey,
