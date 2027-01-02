@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { osUserName } from "./agentEnv.js";
 import { defaultConfigDir } from "./config/configDir.js";
+import { formatSessionMessage, memoryNoticeClientId } from "@codecast/shared/contracts";
 import { execFileAsync, spawn, type ChildProcess, type SpawnOptions } from "./proc.js";
 import { agentBinaryFromPsRow } from "./sessionProcessMatcher.js";
 import type { SyncService } from "./syncService.js";
@@ -31,8 +32,16 @@ type Patience = { first: number; again: number };
 const patient: Patience = { first: 30_000, again: 10_000 };
 /** Bytes, and 0 for a hard limit that is not set: `total` of the slice, `limit` of the scope. `soft` is the scope's MemoryHigh, `tasks` its TasksMax in threads. */
 export type Limits = { slice: string; total: number; limit: number; soft?: number; tasks?: number; patience?: Patience };
-/** `agentAlive` is false once no agent process is left in the scope, and undefined when that cannot be told. */
-export type MemoryReport = (message: string, agentAlive?: boolean) => void;
+/**
+ * `agentAlive` is false once no agent process is left in the scope, and undefined when that cannot be told. `advice` is
+ * set when a program was ended: what the agent needs to know before it starts that program again.
+ */
+export type MemoryReport = (message: string, agentAlive?: boolean, advice?: string) => void;
+export type MemoryNews = Parameters<MemoryReport>;
+const meetsItAgain = "The same program will meet the same limit if it is started again unchanged.";
+const sharedMeetsItAgain = "The same program can meet that limit again if it is started again unchanged while other sessions use as much.";
+// A loop that Linux kills over and over would cost the agent a turn each time.
+const sameKillQuiet = 10 * 60_000;
 const warn = (message: string) => console.warn("[memory]", message);
 // Admission asks again every second or so while a Local CI run waits.
 let lastWarning = "";
@@ -226,6 +235,7 @@ export function observe(dir: string, unit: string, limits: Limits, report: Memor
   let relief: Promise<void> | undefined;
   let telling = Promise.resolve();
   let lastPid: number | undefined;
+  const killTold = new Map<string | undefined, number>();
   let last: string | undefined;
   let pending = Promise.resolve();
   const watchers: fs.FSWatcher[] = [];
@@ -247,9 +257,12 @@ export function observe(dir: string, unit: string, limits: Limits, report: Memor
     if (!confirmed && !victim) return;
     if (victim) lastPid = victim.pid;
     const who = victim ? victim.name + " (pid " + victim.pid + ")" : "a process";
-    const cap = limits.total && (victim?.aggregate ?? parentOom) ? "shared limit of " + describe(limits.total) : "limit of " + describe(limits.limit);
+    const shared = !!limits.total && (victim?.aggregate ?? parentOom);
+    const cap = shared ? "shared limit of " + describe(limits.total) : "limit of " + describe(limits.limit);
     last = "Linux killed " + who + " for memory. This workload has a " + cap + ".";
-    report(last, agentIn(dir));
+    const repeated = Date.now() - (killTold.get(victim?.name) ?? -Infinity) < sameKillQuiet;
+    if (!repeated) killTold.set(victim?.name, Date.now());
+    report(last, agentIn(dir), repeated ? undefined : shared ? sharedMeetsItAgain : meetsItAgain);
   }
   // Nothing died, so this is never a failed session, only a line for an agent that works on. Once per scope.
   // Finding the agent reads arguments, which can wait for a slowed process, so it is not done on the event loop.
@@ -267,7 +280,7 @@ export function observe(dir: string, unit: string, limits: Limits, report: Memor
     const choice = chooseBranch(await scopeMembers(dir), soft);
     if ("end" in choice) {
       const ended = await endBranch(choice.end, dir);
-      if (ended.length) report(describeEnded(ended) + ", because this session stayed above its soft memory limit.", await agentThere(dir));
+      if (ended.length) report(describeEnded(ended) + ", because this session stayed above its soft memory limit of " + describe(soft) + ".", await agentThere(dir), meetsItAgain);
     } else if (choice.spare === "no agent") {
       tellOnce("This session stays above its soft memory limit. Codecast cannot tell which of its programs is the agent, so it ends none of them.", async () => undefined);
     } else {
@@ -440,7 +453,7 @@ export async function placeNewProcess(pid: number, kind: Kind, report: MemoryRep
  * ends a loop in them. Only while this daemon's own settings have a soft limit, so a test's daemon leaves them alone.
  * `report` gets the scope's folder, because who is in it is known later than this. Returns how many were taken up.
  */
-export function adoptScopes(report: (dir: string, message: string, agentAlive?: boolean) => void, root = base): number {
+export function adoptScopes(report: (dir: string, ...news: MemoryNews) => void, root = base): number {
   if (!configuredLimits("agent")?.soft) return 0;
   let count = 0;
   for (const name of [slice, sessionSlice]) {
@@ -450,7 +463,7 @@ export function adoptScopes(report: (dir: string, message: string, agentAlive?: 
       const dir = root + name + "/" + unit;
       const soft = Number(readKernelFile(dir + "/memory.high"));
       if (!unit.startsWith("cast-agent-") || observed.has(unit) || !(soft > 0)) continue;
-      observe(dir, unit, { slice: name, total: 0, limit: 0, soft }, (message, agentAlive) => report(dir, message, agentAlive));
+      observe(dir, unit, { slice: name, total: 0, limit: 0, soft }, (...news) => report(dir, ...news));
       count++;
     }
   }
@@ -497,12 +510,20 @@ export async function scopePane(target: string, tmux: (args: string[]) => string
   } catch (error) { warn("Starting pane without isolation. " + String(error)); }
 }
 
-export type MemoryKillSync = Pick<SyncService, "setSessionError"> & {
+export type MemoryKillSync = Pick<SyncService, "setSessionError" | "enqueueUserMessage"> & {
   addMessage(m: { conversationId: string; messageUuid: string; role: "system"; subtype: string; content: string; timestamp: number }): Promise<unknown>;
 };
 
-/** A killed child is a line in the conversation of an agent that works on. session_error is for an agent that is gone: the apps show it as failed. */
-export async function reportMemoryKill(sync: MemoryKillSync, conversationId: string, message: string, agentAlive?: boolean) {
+/**
+ * News with advice goes to an agent that works on as a message from codecast, which people see in the thread too. The
+ * rest, and what the server would not deliver (a killed session, one held to its brief), is a line that only people
+ * see. session_error is for an agent that is gone: the apps show it as failed.
+ */
+export async function reportMemoryKill(sync: MemoryKillSync, conversationId: string, ...[message, agentAlive, advice]: MemoryNews) {
+  if (agentAlive && advice) {
+    const notice = formatSessionMessage("unknown", message + " " + advice, { name: "codecast", intent: "inform" });
+    if (await sync.enqueueUserMessage(conversationId, notice, memoryNoticeClientId(randomUUID())).catch((error) => warn("Could not tell the agent. " + String(error)))) return;
+  }
   if (agentAlive !== false) await sync.addMessage({ conversationId, messageUuid: `memory-kill-${randomUUID()}`, role: "system", subtype: "informational", content: message + (agentAlive ? " The agent is still running." : ""), timestamp: Date.now() });
   else await sync.setSessionError(conversationId, message, { force: true });
 }

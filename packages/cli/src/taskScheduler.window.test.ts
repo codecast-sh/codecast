@@ -1,9 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
+import { isSessionMessage } from "@codecast/shared/contracts";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { agentTempDir } from "./tempFiles.js";
 import * as spawnModule from "./delivery/spawnAgentTmux.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 import { dir, installSchedulerHarness, makeScheduler, spawnTask } from "./test-helpers/taskSchedulerHarness.js";
 
 installSchedulerHarness();
@@ -35,5 +37,33 @@ test("two triggers whose ids end alike run side by side", async () => {
     scheduler.stop();
     try { tmux("kill-server"); } catch { /* never started */ }
     for (const id of ids) for (const ext of ["txt", "sh"]) fs.rmSync(path.join(agentTempDir("tasks"), `codecast-task-${id}.${ext}`), { force: true });
+  }
+}, 30_000);
+
+test("a run whose program was ended for memory hears it as a message from codecast", async () => {
+  let report: ((message: string, agentAlive?: boolean, advice?: string) => void) | undefined;
+  const pane = spyOn(spawnModule, "spawnAgentTmux").mockImplementation(async (_req, deps) => { report = deps?.memoryError; return { ok: true } as any; });
+  const sent: unknown[][] = [], lines: string[] = [];
+  const task = { ...spawnTask("agent_tasks_memory", dir), prompt: "work" };
+  const { scheduler } = makeScheduler([], {
+    claimResult: (t) => t,
+    scheduler: { registerRun: async () => "conv-run" } as any,
+    sync: {
+      claimTask: async () => task,
+      enqueueUserMessage: async (...args: unknown[]) => { sent.push(args); return "m1"; },
+      addMessages: async (p: any) => { lines.push(p.messages[0].content); },
+    },
+  }) as any;
+  try {
+    await scheduler.executeTask(task);
+    report!("Codecast ended bun.", true, "It will meet the same limit.");
+    report!("Linux is slowing it down.", true);
+    await pollUntil(() => sent.length + lines.length > 1, "both reports");
+    expect(sent.map(([to, text]) => [to, isSessionMessage(text as string), String(text).includes("Codecast ended bun. It will meet")])).toEqual([["conv-run", true, true]]);
+    expect(lines).toEqual(["Linux is slowing it down. The agent is still running."]);
+  } finally {
+    pane.mockRestore();
+    scheduler.stop();
+    for (const ext of ["txt", "sh"]) fs.rmSync(path.join(agentTempDir("tasks"), `codecast-task-agent_tasks_memory.${ext}`), { force: true });
   }
 }, 30_000);

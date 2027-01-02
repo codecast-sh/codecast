@@ -15,6 +15,7 @@ import { stopLaunchdJob } from "../launchdJob.js";
 import { attachSdkHost, cleanupDeadHost, hostProcessAlive, launchSdkHost, readHostState, type SdkHostClient } from "./client.js";
 import type { SdkLaunchSpec } from "./options.js";
 import { sdkHostDir, sdkHostPaths, writeFileAtomic } from "./paths.js";
+import type { MemoryNews } from "../memoryScope.js";
 import { resumePin, type AccountPinBy } from "./resumePin.js";
 import { keepInSlices, keepRecordText, keepSecondNames } from "../workspace/recordHold.js";
 import { askAnswerFromPoll, AUTO_ALLOW_TOOLS, planAnswerFromPoll, QUESTION_TOOLS } from "./pollAnswer.js";
@@ -72,7 +73,7 @@ export interface ClaudeSdkBackendDeps {
    * the card; `opened` records the card's id on the host.
    */
   permission: (conversationId: string, sessionId: string, request: SdkPermissionRequest, settled: AbortSignal, opened: (cardId: string) => void) => Promise<SdkPermissionAnswer | null>;
-  memoryError?: (conversationId: string, message: string, agentAlive?: boolean) => void;
+  memoryError?: (conversationId: string, ...news: MemoryNews) => void;
   turnError: (conversationId: string, sessionId: string, error: SdkTurnError) => void;
   /** The host is gone: Claude exited, or the host died. The binding stays, so the next delivery resumes. `abandonedCards` are cards it left open that nothing can answer now. */
   stopped: (conversationId: string, sessionId: string, reason: string, abandonedCards?: string[]) => void;
@@ -328,7 +329,7 @@ export class ClaudeSdkBackend {
 
   private async launch(conversationId: string, spec: SdkLaunchSpec, shellPrefix: string): Promise<SdkHostClient> {
     if (spec.resume && spec.agent !== "grok") await this.deps.placeTranscript(conversationId, spec.sessionId, spec.cwd, spec.claudeProfile);
-    const client = await launchSdkHost(spec, { memoryError: (message, agentAlive) => this.deps.memoryError?.(conversationId, message, agentAlive), castArgv: this.deps.castArgv(), shellPrefix, dir: this.dir, log: this.deps.log, noLaunchd: this.launchOpts.noLaunchd, startTimeoutMs: this.launchOpts.startTimeoutMs });
+    const client = await launchSdkHost(spec, { memoryError: (...news) => this.deps.memoryError?.(conversationId, ...news), castArgv: this.deps.castArgv(), shellPrefix, dir: this.dir, log: this.deps.log, noLaunchd: this.launchOpts.noLaunchd, startTimeoutMs: this.launchOpts.startTimeoutMs });
     this.adopt(conversationId, client);
     // Up means Claude answered initialize. A Claude that never does (a stuck MCP server, a login
     // wait) is a failed start, so the caller falls back to tmux or retries, instead of every

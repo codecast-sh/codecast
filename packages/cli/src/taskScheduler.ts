@@ -490,10 +490,10 @@ export class TaskScheduler {
         // resumes a session another pane last ran: unnamed, its posts lose to that launch.
         launchToken: launchTokenLedger().issue(tmuxSession, runSessionUuid),
       },
-      { config: this.config, log: this.log, memoryError: (message, agentAlive) => {
-        this.log(message, "warn");
+      { config: this.config, log: this.log, memoryError: (...news) => {
+        this.log(news[0], "warn");
         const id = liveRunTasks.get(runSessionUuid ?? promptKey)?.conversationId;
-        if (id) void reportMemoryKill(ownLines(this.syncService), id, message, agentAlive).catch(() => {});
+        if (id) void reportMemoryKill(ownLines(this.syncService), id, ...news).catch(() => {});
       } },
     );
     if (!spawn.ok) {

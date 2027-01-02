@@ -517,6 +517,19 @@ export function moveContinueClientId(conversationId: string, at: number): string
   return `move-continue-${conversationId}-${Math.floor(at / 60_000)}`;
 }
 
+// The client_id of the daemon's notice that a program of a running session was
+// ended for memory (cli memoryScope.ts). It tells a working agent something and
+// sets nothing going: the server refuses it for a session that was killed or is
+// held to its brief.
+const MEMORY_NOTICE_ID_PREFIX = "memory-notice-";
+export function memoryNoticeClientId(event: string): string {
+  return MEMORY_NOTICE_ID_PREFIX + event;
+}
+
+export function isMemoryNoticeClientId(clientId: string | null | undefined): boolean {
+  return !!clientId && clientId.startsWith(MEMORY_NOTICE_ID_PREFIX);
+}
+
 export function isReviveClientId(clientId: string | null | undefined): boolean {
   return !!clientId && clientId.startsWith("revive-");
 }

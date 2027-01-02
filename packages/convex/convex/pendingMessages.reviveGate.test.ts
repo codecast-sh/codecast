@@ -3,7 +3,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
-import { reviveClientId } from "@codecast/shared/contracts";
+import { memoryNoticeClientId, reviveClientId } from "@codecast/shared/contracts";
 
 setDefaultTimeout(60_000);
 
@@ -60,6 +60,19 @@ describe("crash revives follow the recovery mode", () => {
 
 // A machine queues the continues an account switch owes and sends each when it has room, so one can go out long after
 // its session was killed (Codecast Worker 3 held one for a retired reviewer, 2026-12-30).
+// Cli memoryScope.ts tells a working agent which of its programs was ended for memory.
+describe("the notice of a program ended for memory", () => {
+  for (const [name, lifecycle, arrives] of [["an agent at work", {}, 1], ["a killed session", { inbox_killed_at: 1_000 }, 0], ["a session held to its brief", { one_brief: true }, 0]] as const) {
+    test(`${arrives ? "reaches" : "never reaches"} ${name}`, async () => {
+      const { send, queued, row } = await setup({}, lifecycle);
+      const answer = await send(memoryNoticeClientId("e1"));
+      expect(answer === null).toBe(!arrives);
+      expect(await queued()).toHaveLength(arrives);
+      expect((await row())?.inbox_killed_at).toBe((lifecycle as { inbox_killed_at?: number }).inbox_killed_at);
+    });
+  }
+});
+
 describe("a queued continue never reopens a killed session", () => {
   const killedAt = 1_000;
   for (const id of ["acct-switch-cmd1-c", "acct-revive-c-1", "auto-switch-continue-c-1", "revive-c-1"]) {

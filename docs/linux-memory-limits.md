@@ -102,6 +102,15 @@ touching the others. Each works alone, with or without `enabled`.
   host's memory. With the hard limits on it must also be below the hard limit
   of an agent session, which can shrink on a busy host.
 
+To choose `agentSoftGiB`, first run the heaviest normal job of the projects on
+that host in a session, such as the whole test suite or the largest build, and
+read `memory.peak` of the session's scope afterwards with the loop at the end
+of this section. The peak includes file cache, so it can be more than the job
+needs. Then set the limit clearly above it. On a 16 GB host a limit of 4
+slowed down and ended a project's heaviest normal test, which peaks at about
+7 GB. With 8 the test passed and was never slowed. The limit is for each
+session alone, so two heavy sessions together can still fill such a host.
+
 A missing value leaves that limit off. An invalid one does too, with a
 diagnostic. No default is given because the numbers are still being measured.
 
@@ -143,8 +152,17 @@ each further 10 seconds of it the next. A branch is a program the agent started,
 or one whose parent has gone, with everything below it. Programs that one
 command left behind count as one branch. The branch is stopped first, so a loop
 cannot start more, then gets SIGTERM and after 2 seconds SIGKILL. The
-conversation gets a line with the number of programs, their memory and the name
-of the largest.
+agent gets a message from codecast with the number of programs, their memory,
+the name of the largest and the limit, and that the same program will meet the
+same limit if it is started again unchanged. People see that message in the
+conversation. It costs the agent a turn, which the slowdown line does not. A
+session that was killed or is held to its brief gets a line instead.
+
+The waiting of a slowed session counts in `/proc/pressure/memory` of the whole
+host. So Codecast takes stalls there for a host short of memory only when less
+than 4 GB or a tenth of its memory is available, whichever is more. That holds
+for parking silent sessions, starting slowly, placing a session on a cloud host
+and admitting a Local CI run.
 
 It never ends the agent or what the agent runs under. Other sessions can live in
 a tmux server the agent started and in Codex's shared server, so it ends neither
@@ -190,7 +208,9 @@ The launcher connects directly to the user bus under `/run/user/<uid>` and
 registers the new PID before it executes the workload. If placement fails,
 the launch continues with a diagnostic. Other platforms keep their existing
 launch path. When Linux kills a test or tool and the agent works on, the
-conversation gets a line naming what was killed. When the agent itself is gone
+agent gets a message from codecast naming what was killed and the limit. Further
+kills of a program with the same name within 10 minutes are only a line in the
+conversation. When the agent itself is gone
 the session shows the error. A Local CI kill appears in its output. Kernel
 journal access lets Codecast name the victim and distinguish a shared kill
 after the cgroup disappears. Without it the message can be less specific.

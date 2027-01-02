@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { osUserName } from "./agentEnv.js";
 import { execFileSync, spawn } from "./proc.js";
+import { isMachineDeliveredMessage, isMemoryNoticeClientId } from "@codecast/shared/contracts";
 import * as scopes from "./memoryScope.js";
 import { ciPlaces, configuredLimits, memoryLimits, killedProcess, scopePane, scopeProperties, sessionLimits, spawnScoped, type Limits } from "./memoryScope.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
@@ -63,6 +64,7 @@ test("a kill inside a working agent is a line in its conversation, not a failed 
   const sync = {
     addMessage: async (message: { role: string; content: string }) => { calls.push(["line", message.role, message.content]); return ""; },
     setSessionError: async (...args: unknown[]) => { calls.push(["error", ...args]); },
+    enqueueUserMessage: async () => { throw new Error("nothing here is for the agent"); },
   };
   await scopes.reportMemoryKill(sync, "c1", "Linux killed python3.", true);
   await scopes.reportMemoryKill(sync, "c1", "Linux killed claude.", false);
@@ -72,6 +74,45 @@ test("a kill inside a working agent is a line in its conversation, not a failed 
     ["error", "c1", "Linux killed claude.", { force: true }],
     ["line", "system", "Codecast ends nothing."],
   ]);
+});
+
+test("an agent that works on is told what was ended, as codecast, and people read it once", async () => {
+  const sent: string[][] = [], lines: string[] = [];
+  let answer: () => Promise<string | null> = async () => "m1";
+  const sync = {
+    addMessage: async (message: { content: string }) => { lines.push(message.content); },
+    setSessionError: async (_: string, message?: string) => { lines.push("error: " + message); },
+    enqueueUserMessage: async (...args: unknown[]) => { sent.push(args as string[]); return answer(); },
+  };
+  const ended = ["Codecast ended bun.", true, "It will meet the same limit."] as const;
+  await scopes.reportMemoryKill(sync, "c1", ...ended);
+  expect(sent[0]!.slice(0, 2)).toEqual(["c1", '<session-message from="unknown" name="codecast" intent="inform">\nCodecast ended bun. It will meet the same limit.\n</session-message>']);
+  expect(sent[0]!.length).toBe(3); // never marked as a person's
+  expect(isMachineDeliveredMessage(sent[0]![1])).toBe(true);
+  expect(isMemoryNoticeClientId(sent[0]![2])).toBe(true);
+  expect(lines).toEqual([]);
+  // The next ended branch is news of its own.
+  await scopes.reportMemoryKill(sync, "c1", ...ended);
+  expect(sent[1]![2]).not.toBe(sent[0]![2]!);
+
+  // What the agent cannot be told, people still read.
+  const warned = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    for (answer of [async () => null, async () => { throw new Error("offline"); }]) await scopes.reportMemoryKill(sync, "c1", ...ended);
+  } finally { warned.mockRestore(); }
+  expect(lines.splice(0)).toEqual(Array(2).fill("Codecast ended bun. The agent is still running."));
+  sent.length = 0;
+  await scopes.reportMemoryKill(sync, "c1", ended[0], false, ended[2]); // a message would start the agent again
+  await scopes.reportMemoryKill(sync, "c1", ended[0], undefined, ended[2]);
+  expect([sent, lines]).toEqual([[], ["error: Codecast ended bun.", "Codecast ended bun."]]);
+});
+
+test("every place that reports a memory kill hands the agent's part on", () => {
+  const read = (file: string) => readFileSync(join(import.meta.dir, file), "utf8");
+  const calls = ["daemon.ts", "taskScheduler.ts"].flatMap((file) => read(file).match(/reportMemoryKill\(ownLines.*/g) ?? []);
+  expect(calls.length).toBe(4);
+  for (const call of calls) expect(call).toContain(", ...news)");
+  expect(read("claudeSdk/backend.ts")).toContain("memoryError: (...news) => this.deps.memoryError?.(conversationId, ...news)");
 });
 
 test("match a kernel victim only to its own scope", () => {
@@ -301,6 +342,28 @@ linux("a soft limit is reported once it costs time, and never for file cache alo
     expect(heard).toEqual([softLine]);
   });
 });
+
+linux("a program Linux kills is told to its agent, and the same one killed again soon is only a line", () => fakeScope(async (put, watch, heard) => {
+  const bin = mkdtempSync(join(tmpdir(), "fake-journal-")), path = process.env.PATH;
+  const kill = (count: number, name: string, by = "/x.slice/$unit") => {
+    writeFileSync(join(bin, "journalctl"), `#!/bin/sh\nfor last; do :; done\nunit=\${last##*/}\necho "oom_memcg=${by},task_memcg=/x.slice/$unit,task=${name},pid=${count},uid=1000"\n`, { mode: 0o755 });
+    put("memory.events", "high 0\noom_kill " + count);
+  };
+  writeFileSync(join(bin, "systemctl"), "#!/bin/sh\n", { mode: 0o755 });
+  process.env.PATH = bin + ":" + path;
+  try {
+    const finish = watch({ limit: GiB, total: 2 * GiB });
+    for (const [i, [name, by]] of ([["bun"], ["bun"], ["tsc"], ["python3", "/x.slice"]] as const).entries()) {
+      kill(i + 1, name, by);
+      await pollUntil(() => heard.length > i, "the kill of " + name, { ms: 10_000 });
+    }
+    await finish();
+    const own = "The same program will meet the same limit if it is started again unchanged.";
+    expect(heard.map(([line, alive, advice]) => [String(line).split(" ")[2], alive, advice])).toEqual([
+      ["bun", true, own], ["bun", true, undefined], ["tsc", true, own], ["python3", true, expect.stringContaining("while other sessions use as much")],
+    ]);
+  } finally { process.env.PATH = path; rmSync(bin, { recursive: true, force: true }); }
+}), 30_000);
 
 linux("failed placement still executes the original command once, with the same pid and environment", async () => {
   const child = spawnScoped("agent", "/bin/sh", ["-c", 'echo "$$ $MARKER"'], {
@@ -643,8 +706,8 @@ linux("a session held back long enough loses its heaviest branch, once, and its 
     expect(hogs.signalCode).toBe("SIGTERM");
     await pollUntil(() => heard.length > 2, "the next look", { ms: 10_000 });
     await finish();
-    expect(heard[1]![0]).toMatch(/^Codecast ended 2 programs that used 0\.0[2-9] GiB together, most of it bash, because this session stayed above its soft memory limit\.$/);
-    expect(heard[1]![1]).toBe(true);
+    expect(heard[1]![0]).toMatch(/^Codecast ended 2 programs that used 0\.0[2-9] GiB together, most of it bash, because this session stayed above its soft memory limit of 0\.06 GiB\.$/);
+    expect(heard[1]!.slice(1)).toEqual([true, "The same program will meet the same limit if it is started again unchanged."]);
     expect(heard[2]).toEqual(["This session stays above its soft memory limit. The agent itself holds most of the memory, so Codecast ends nothing.", true]);
     expect(heard.length).toBe(3);
     expect(agent.exitCode ?? agent.signalCode).toBeNull();

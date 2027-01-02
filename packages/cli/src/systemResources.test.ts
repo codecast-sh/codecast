@@ -1,3 +1,4 @@
+import { machineStrainReason } from "./hibernation.js";
 import { describe, expect, test } from "bun:test";
 import { attributeProcesses, collectMachineResources, ioRates, parseLinuxIo, parseLinuxMemory, parseLinuxPowerSource, parseMacIo, parseMacMemory, parseMacPowerSource, summarizeProcesses } from "./systemResources";
 import { sustainedResourcePressure, type ResourcePoint } from "@codecast/shared/contracts";
@@ -52,6 +53,26 @@ describe("machine resource attribution", () => {
     expect(parseLinuxMemory("MemAvailable: 200 kB", psi(1, 12)).pressure).toBe("elevated");
     expect(parseLinuxMemory("MemAvailable: 200 kB", psi(11.5)).pressure).toBe("critical");
   });
+});
+
+test("stalls are pressure only on a machine that is short of memory", () => {
+  const linux = (totalGb: number, availableGb: number, full: number, some = full) => parseLinuxMemory(
+    `MemTotal: ${totalGb * 2 ** 20} kB\nMemAvailable: ${Math.round(availableGb * 2 ** 20)} kB`,
+    `some avg10=0 avg60=${some} avg300=0 total=1\nfull avg10=0 avg60=${full} avg300=0 total=1`).pressure;
+  const at = Date.now();
+  const parks = (pressure: ReturnType<typeof linux>) => machineStrainReason({ pressure, onBattery: false, at }, at);
+  // One session held back at its soft limit of 4 GB on a 16 GB machine.
+  expect(linux(16, 9, 40, 60)).toBe("normal");
+  expect(parks(linux(16, 9, 40, 60))).toBeNull();
+  // A machine that swaps its working set.
+  for (const [total, available] of [[16, 0.4], [16, 3.9], [64, 2], [128, 12]] as const) {
+    expect(linux(total, available, 40, 60)).toBe("critical");
+    expect(linux(total, available, 3)).toBe("elevated");
+    expect(parks(linux(total, available, 3))).toBe("memory-pressure");
+    expect(linux(total, available, 0)).toBe("normal"); // little free and nothing waits
+  }
+  expect([linux(64, 6.3, 40), linux(64, 6.5, 40), linux(128, 12.9, 40)]).toEqual(["critical", "normal", "normal"]);
+  expect(parseLinuxMemory("MemTotal: 16000000 kB\nMemAvailable: 9000000 kB").pressure).toBe("unknown");
 });
 
 test("pressure suggestions require sustained fresh evidence", () => {

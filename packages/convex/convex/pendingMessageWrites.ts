@@ -3,7 +3,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { byQueueOrder, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
 import { nameUntitledSession, titleWaitingSession } from "./lib/provisionalTitle";
 import { internal } from "./_generated/api";
-import { isHostedAgentType, isMachineWake, isRecoveryContinueClientId, DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
+import { isHostedAgentType, isMachineWake, isMemoryNoticeClientId, isRecoveryContinueClientId, DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import type { WakeCause } from "@codecast/shared/contracts/assistant";
 import { isConversationSafetyBlocked } from "./conversationSafety";
 import { firingDriven, resumedFiringOf } from "@codecast/shared/contracts/triggerAgent";
@@ -294,9 +294,10 @@ export async function reviveConversationOnDelivery(
  *   stopped session too, so one sent on after a kill goes nowhere either.
  * - A session held to its brief (keepsToBrief) takes no continue of recovery's own. A press on it alone was let
  *   through when it was made.
+ * - The notice of a program ended for memory is for an agent at work, so it goes to neither.
  */
 export function refusesResume(conv: Pick<Doc<"conversations">, "inbox_killed_at" | "one_brief">, clientId: string | null | undefined): boolean {
-  if (isRecoveryContinueClientId(clientId)) return !!conv.inbox_killed_at || conv.one_brief === true;
+  if (isRecoveryContinueClientId(clientId) || isMemoryNoticeClientId(clientId)) return !!conv.inbox_killed_at || conv.one_brief === true;
   return !!conv.inbox_killed_at && !!clientId?.startsWith("acct-revive-");
 }
 

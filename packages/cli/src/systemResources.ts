@@ -7,6 +7,7 @@ import { applyBackground } from "./backgroundPriority.js";
 import fs from "node:fs/promises";
 import { execFileAsync } from "./proc.js";
 import { diskSpace } from "./diskFull.js";
+import { shortOfMemory } from "./memoryMargin.js";
 import { darwinBackgroundPids, type ProcessInfo } from "./resourceMonitor.js";
 import type { SyncService } from "./syncService.js";
 import { waitingJobs, writeRanks } from "./checkPlaces.js";
@@ -130,21 +131,25 @@ export function parseMacMemory(vm: string, swap: string, pressure: string, total
 export function parseLinuxMemory(text: string, psi = "") {
   const kb = (key: string) => Number(text.match(new RegExp(`^${key}:\\s+(\\d+)`, "m"))?.[1]) * 1024;
   const total = kb("MemTotal"), available = kb("MemAvailable"), swap = kb("SwapTotal") - kb("SwapFree");
+  const stalls = parseLinuxStalls(psi);
   return {
     ...(Number.isFinite(total) ? { memoryTotal: total } : {}),
     ...(Number.isFinite(available) ? { memoryAvailable: available } : {}),
     ...(Number.isFinite(swap) ? { swapUsedBytes: swap } : {}),
-    pressure: parseLinuxPressure(psi),
+    // Without a reading of what is available, the stalls alone decide.
+    pressure: Number.isFinite(available) && !shortOfMemory(available, total || 0) && stalls !== "unknown" ? "normal" as const : stalls,
   };
 }
 
 /**
- * Linux memory pressure from PSI (/proc/pressure/memory): the share of the
+ * Linux memory stalls from PSI (/proc/pressure/memory): the share of the
  * last minute that every task (`full`) or some task (`some`) stalled waiting
  * for memory. A box swapping its working set in and out stalls long before the
- * OOM killer fires, which is the state this names critical.
+ * OOM killer fires, which is the state this names critical. So does one session
+ * above its own soft limit on a machine with plenty free, so only
+ * parseLinuxMemory, which knows what is available, calls it pressure.
  */
-export function parseLinuxPressure(psi: string): "normal" | "elevated" | "critical" | "unknown" {
+function parseLinuxStalls(psi: string): "normal" | "elevated" | "critical" | "unknown" {
   const avg60 = (kind: string) => Number(psi.match(new RegExp(`^${kind} .*?avg60=([\\d.]+)`, "m"))?.[1]);
   const full = avg60("full"), some = avg60("some");
   if (!Number.isFinite(full) || !Number.isFinite(some)) return "unknown";
