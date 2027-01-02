@@ -9346,6 +9346,7 @@ export default defineSchema({
     restart_runner_at: v.optional(v.number()),
     // When the machine that took the pending run last said it is still making the run's worktree (reportPreparing).
     preparing_at: v.optional(v.number()),
+    start_order: v.optional(v.id("daemon_commands")), // its newest run_workflow order (lib/runMachine.ts)
     // A place at a station that takes only so many runs at once (the line profile's caps.stations), held from
     // admission (admitToStation) until the run reports another station or ends.
     station_place: v.optional(v.object({ node_id: v.string(), at: v.number() })),

@@ -174,7 +174,7 @@ export async function leaveUntaken(ctx: Ctx, run: any, now: number, queue: Queue
   const unread: any[] = await ctx.db.query("daemon_commands").withIndex("by_user_pending_device", (q: any) => q.eq("user_id", run.user_id).eq("executed_at", undefined).eq("target_device_id", run.runner_device)).take(500);
   const orders = unread.filter((c) => c.command === "run_workflow" && c.args?.includes(String(run._id)));
   // Only the newest order is this placement's: one withdrawn from the machine before closed in the same instant it was placed.
-  const closed = await runWorkflowCommandsSince(ctx, run.user_id, run._id, run.updated_at);
+  const closed = await runWorkflowCommandsSince(ctx, run, run.updated_at);
   const order = [...orders, ...closed].sort((a, b) => b._creationTime - a._creationTime)[0];
   // A claimed one was read, also when it expired before its machine said more: its runner may still come.
   if (!order || order.claimed_at || order.claimed_device || (order.executed_at && order.error !== "expired_ttl")) return false;
