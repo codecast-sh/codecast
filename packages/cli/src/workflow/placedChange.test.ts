@@ -492,8 +492,9 @@ describe("a run nobody named a machine for", () => {
 
   test("goes to codecast's pick when the default machine cannot take it, and to a stand-in when codecast finds none", async () => {
     const box = (id: string, o: Partial<RunDevice> = {}): RunDevice => ({ device_id: id, online: true, git_plane: [{ root: `/home/${id}/codecast`, origin: ORIGIN }], ...o });
-    const go = (kept: string | undefined, explicit: string | undefined, answer: unknown) => {
+    const go = (kept: string | undefined, explicit: string | undefined, answer: unknown, push_ok?: boolean) => {
       const row = box("kept", { reserved_for: kept });
+      if (push_ok !== undefined) row.git_plane = row.git_plane!.map((c) => ({ ...c, push_ok }));
       return runDeviceFor(explicit, { device: "kept" }, repo(), false, async () => [{ status: "completed", runner_device: "other", project_path: "/home/other/codecast" }], async () => answer,
         async () => ({ device_id: "kept", name: "Kept", online: true, knows_changes: true, row, devices: [row, box("other")] }));
     };
@@ -501,6 +502,10 @@ describe("a run nobody named a machine for", () => {
     expect(await go("records", undefined, { refusal: "no machine" })).toMatchObject({ device_id: "other" });
     expect(await go(undefined, undefined, { project_path: "/src/x" })).toMatchObject({ device_id: "kept" });
     expect(await go("records", "kept", { project_path: "/src/x" })).toMatchObject({ device_id: "kept" });
+    // One that cannot push gives way too, for a flow codecast answers for.
+    expect(await go(undefined, undefined, { project_path: "/src/x" }, false)).toMatchObject({ device_id: "any" });
+    expect(await go(undefined, undefined, null, false)).toMatchObject({ device_id: "kept" });
+    expect(await go(undefined, undefined, { project_path: "/src/x" }, true)).toMatchObject({ device_id: "kept" });
   });
 
   test("stays here, unasked, when told to: in the foreground, by --device or by the setting", async () => {

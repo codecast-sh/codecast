@@ -58,7 +58,7 @@ export const placeOrigin = (dir: string, device: string): string | undefined => 
 /** What choosing a machine reads of a `devices.listDevices` row. */
 export type RunDevice = {
   device_id: string; label?: string | null; display_name?: string | null; hostname?: string | null; online?: boolean; reserved_for?: string | null; /** Known to have no Claude or Codex usage left (convex lib/deviceUsage.ts). */ out_of_usage?: boolean; cli_version?: string | null;
-  git_plane?: ReadonlyArray<{ root: string; origin?: string | null; fetch_ok?: boolean }> | null;
+  git_plane?: ReadonlyArray<{ root: string; origin?: string | null; fetch_ok?: boolean; push_ok?: boolean }> | null;
 };
 const deviceName = (d: RunDevice) => d.display_name || d.label || d.hostname || d.device_id.slice(0, 8);
 const checkoutsOf = (d: RunDevice, repo: string) => (d.git_plane ?? []).filter((c) => !!c.origin && normalizeGitOrigin(c.origin) === repo);
@@ -70,6 +70,12 @@ export function unfitForRuns(d: RunDevice, repo: string): string | null {
   const checkouts = checkoutsOf(d, repo);
   return checkouts.length && checkouts.every((c) => c.fetch_ok === false) ? `cannot fetch ${repo}` : null;
 }
+
+/** Whether the machine said its pushes to `repo` are refused, in every checkout that said anything. */
+const saysNoPush = (d: RunDevice, repo: string): boolean => {
+  const said = checkoutsOf(d, repo).flatMap((c) => c.push_ok ?? []);
+  return said.length > 0 && !said.includes(true);
+};
 
 /**
  * The machine that stands in for a default that cannot take the run: open to any work, and with a completed run in its
@@ -346,7 +352,7 @@ async function pickedByCodecast(repo: string | null, anywhere: ((origin: string)
 
 /**
  * The machine `cast flow run` places the run on, or null to run here: --device, else the configured default, else, when
- * that default cannot take a run (unfitForRuns), any machine codecast picks, which also moves a start that fails, or a
+ * that default cannot take a run (unfitForRuns) or push a change, any machine codecast picks, which also moves a start that fails, or a
  * stand-in (standInDevice) when codecast finds none; and when the default has no usage left while another has, that one.
  * A machine named with --device is never swapped. With none named or configured, any machine codecast picks (`anywhere` asks whether one can take this graph), and
  * here when none can. Exits with why when no machine can, or when --foreground (which runs here) meets a placement.
@@ -364,6 +370,12 @@ export async function runDeviceFor(explicit: string | undefined, config: FlowDev
   if (unfit && !foreground) {
     const any = await pickedByCodecast(repo, anywhere);
     if (any) { console.error(`${target.name} (${choice.from}) ${unfit}, so codecast picks the machine`); return any; }
+  }
+  // A change could not land from a default that cannot push. Codecast answers only for a flow that carries one; any other runs there.
+  const mute = !unfit && !foreground && explicit === undefined && !!repo && saysNoPush(target.row, repo);
+  if (mute) {
+    const any = await pickedByCodecast(repo, anywhere);
+    if (any) { console.error(`${target.name} (${choice.from}) cannot push to ${repo}, so codecast picks the machine`); return any; }
   }
   const spent = !unfit && explicit === undefined && !!repo && !!target.row.out_of_usage;
   const other = unfit ? standInDevice(target.devices, await recentRuns(), repo!) : spent ? roomierDevice(target.devices, await recentRuns().catch(() => []), repo!) : null;
