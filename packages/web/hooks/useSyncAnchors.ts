@@ -48,11 +48,27 @@ export type AnchorRow = {
   conv_updated_at?: number;
 };
 
-/** Mount once (the dashboard shell) — subscribes the collection, and keeps
+/** How often a window asks for the standing agents. Each row wears its session's state, so held live the list was sent
+ *  again on every write to any of those sessions, 250 times a minute, for one small dot (2027-01-02). */
+export const ANCHORS_EVERY_MS = 15_000;
+
+/** What a hire, a rename or a retirement moves: the viewer's roles, which are held live. */
+const rolesSig = (roles: Record<string, any> | undefined) =>
+  Object.values(roles ?? {}).map((r) => `${r?._id}:${r?.status ?? ""}:${r?.name ?? ""}`).join("|");
+
+/** Holds the standing agents live while `on`, in whichever window asks: the open panel, which shows the agent's state,
+ *  and a hire, which waits for its seat. */
+export function useLiveAnchors(on = true): void {
+  useSyncCollection("anchors", api.anchors.listAnchors, on ? {} : "skip");
+}
+
+/** Mount once (the dashboard shell): feeds the collection on a clock, and at once when a role changes, and keeps
  *  chat's fallback identity registry in step so a personal anchor's DM room
  *  is named after it (its bot is on no team roster). */
 export function useSyncAnchors(): { ready: boolean } {
-  const result = useSyncCollection("anchors", api.anchors.listAnchors, {});
+  const roles = useInboxStore((s) => (s as any).viewerRoles);
+  const opts = useMemo(() => ({ every: ANCHORS_EVERY_MS, stamp: rolesSig(roles) }), [roles]);
+  const result = useSyncCollection("anchors", api.anchors.listAnchors, {}, opts);
   const botsSig = useInboxStore((s) => {
     let out = "";
     const anchors = (s as any).anchors ?? {};
