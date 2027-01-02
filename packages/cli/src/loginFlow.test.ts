@@ -45,7 +45,7 @@ async function daemon({ verdict = "supported", identity = async () => {} }: { ve
   const loginFlow = new MintFlowControl();
   globalThis.fetch = (async () => { await identity(); return new Response(JSON.stringify({ account: { uuid: "u-n", email: "new@example.com" } })); }) as unknown as typeof fetch;
   const cut = await cutDaemon([
-    "startLoginFlow", "watchLoginFlow", "superviseLoginFlow", "reportLoginOutcome", "endLoginPane", "reportAddedAccount",
+    "startLoginFlow", "watchLoginFlow", "loginWatcherFailed", "reportLoginOutcome", "endLoginPane", "reportAddedAccount",
     "startCodexAddFlow", "watchCodexAddFlow", "loginUrlPath", "loginFlowMetaPath", "submitLoginCode",
   ], {
     CONFIG_DIR: codecastPath("."), LOGIN_FLOW_TMUX: "login", LOGIN_FLOW_TIMEOUT_MS: 5_000, LOGIN_FLOW_POLL_MS: 5, loginFlow,

@@ -5,6 +5,7 @@ import { storeSignInRefusal } from "./ccStoreProbe.js";
 import { storeBeatAction } from "./daemon.js";
 
 const daemonSource = readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
+const signInPageSource = readFileSync(new URL("./signInPage.ts", import.meta.url), "utf8");
 
 // The login-flow watcher reports the dying pane's last meaningful line as the
 // rejection reason — the CLI's own words are the most honest "why" available.
@@ -117,11 +118,14 @@ describe("per-profile credential stores", () => {
   });
 
   test("never opens a browser unattended", () => {
-    // The one default-browser opener belongs to the mint watcher, which only
-    // a command starts; no agent-browser detour approves anything by itself.
+    // The one default-browser opener is handleSignInUrl's own, and only the
+    // login and mint watchers call that, which only a command starts; no
+    // agent-browser detour approves anything by itself.
     expect(daemonSource).not.toContain("approveMintInBrowser");
-    const openers = daemonSource.match(/openInDefaultBrowser\(/g) ?? [];
-    expect(openers).toHaveLength(2); // the definition and the mint watcher's call
+    expect(daemonSource).not.toContain("openInDefaultBrowser");
+    expect(daemonSource.match(/handleSignInUrl\(/g) ?? []).toHaveLength(2);
+    expect(signInPageSource.match(/openInDefaultBrowser\(/g) ?? []).toHaveLength(2); // the definition and handleSignInUrl's call
+    expect(signInPageSource).not.toMatch(/export[^\n]*openInDefaultBrowser/);
     // Each flow is started from its command handler and nowhere else.
     expect(daemonSource.match(/startLoginFlow\(/g) ?? []).toHaveLength(2);
     expect(daemonSource).toMatch(/case "start_login"[\s\S]{0,1500}startLoginFlow\(/);

@@ -59,3 +59,19 @@ test("an attempt's ending runs whole before the next begins, and not at all once
   expect(late).toBeUndefined();
   expect(events).toEqual(["saved", "next"]);
 });
+
+test("a watcher that ends, or fails, frees the slot for its own attempt only", async () => {
+  const flow = new MintFlowControl();
+  const ended: string[] = [];
+  const old = flow.begin(1, true)!;
+  const held = Promise.withResolvers<void>();
+  flow.supervise(old, held.promise, () => {}, () => ended.push("old"));
+  const next = flow.begin(2, true)!;
+  held.resolve(); await Bun.sleep(0);
+  expect(ended).toEqual([]);
+  expect(flow.current(next)).toBe(true);
+  flow.supervise(next, Promise.reject(new Error("no pane")), (reason) => ended.push(reason), () => ended.push("next"));
+  await Bun.sleep(0);
+  expect(ended).toEqual(["no pane", "next"]);
+  expect(flow.active).toBe(false);
+});
