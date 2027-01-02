@@ -26,6 +26,7 @@ import { makeCollectionSig } from "../store/wakeSig";
 import { useConvexSync } from "./useConvexSync";
 import { useClockedQuery } from "./useClockedQuery";
 import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useWatchEffect } from "./useWatchEffect";
 import { commentsFromReviewOn } from "../lib/commentSource";
 import { ingestTaskDetail } from "./useSyncTasks";
 import { withPageCommentStubs } from "../store/pageCommentStubs";
@@ -99,7 +100,7 @@ function ingestThreadRows(data: any, firstPage: boolean): void {
 
 /** How often the badge's rows are read with no thread row changed: an edited reply or a renamed task moves none. */
 export const THREAD_ROWS_EVERY_MS = 60_000;
-/** How long the rows wait for their stamp before they are read without it. */
+/** How long the rows wait for their stamp before they are read without it. It stays asked for, and takes over once it comes. */
 export const THREAD_STAMP_WAIT_MS = 10_000;
 
 /** The rows of the viewer's newest threads, without the payload the page
@@ -108,8 +109,15 @@ export const THREAD_STAMP_WAIT_MS = 10_000;
  *  every page. Live is only their stamp (threads.mineStamp); the rows are
  *  read once per change of it and every THREAD_ROWS_EVERY_MS. */
 export function useThreadRowsSync(): void {
-  const { data: stamp, error } = useClockedQuery(api.threads.mineStamp, {}, { breakAfterMs: THREAD_STAMP_WAIT_MS }) as { data: string | undefined; error?: Error };
-  const { data } = useClockedQuery(api.threads.listMineRows, stamp === undefined && !error ? "skip" : {}, { every: THREAD_ROWS_EVERY_MS, stamp });
+  const { data: stamp, error } = useClockedQuery(api.threads.mineStamp, {}) as { data: string | undefined; error?: Error };
+  const waiting = stamp === undefined && !error;
+  const [late, setLate] = useState(false);
+  useWatchEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(() => setLate(true), THREAD_STAMP_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [waiting]);
+  const { data } = useClockedQuery(api.threads.listMineRows, waiting && !late ? "skip" : {}, { every: THREAD_ROWS_EVERY_MS, stamp });
   useConvexSync(data, useCallback((d: any) => { if (d) ingestThreadRows(d, true); }, []));
 }
 
