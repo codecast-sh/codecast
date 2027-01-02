@@ -11,7 +11,7 @@
 import { isPublicSuffix, siteOf } from "./productView";
 import { GIVE_FOR_SESSION, type AccessSummary, type VaultRole } from "./secretAccess";
 import { ENV_NAME_RE, envNameProblem, isMissingValue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
-import { FILE_PIECE_MIN, filePieces, isEmailAddress, isIpAddress, keyLines } from "./filePieces";
+import { FILE_PIECE_MIN, filePieces, isAddress, isIpAddress, keyLines } from "./filePieces";
 export { isIpAddress };
 export { SECRET_NAME_RE, ENV_NAME_RE, secretNameProblem, envNameIssue, envNameProblem, isMissingValue, type EnvNameIssue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine, VAULT_DEVICE_HEADER, VAULT_TRIGGER_HEADER } from "./secretRules";
 
@@ -515,7 +515,7 @@ const wellFormedParts = (v: string) => (/[\uD800-\uDFFF]/u.test(v) ? v.split(/[\
  *  address (isIpAddress) or the word a program writes for a missing value
  *  (isMissingValue). */
 /** Bump whenever redactionValuesOf would return different values for the same secret: it is part of the redaction feed's version, so every daemon refetches instead of keeping values the old rules produced. */
-export const REDACTION_RULES_VERSION = 7;
+export const REDACTION_RULES_VERSION = 8;
 
 export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): string[] {
   const out: string[] = [];
@@ -545,8 +545,8 @@ export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): str
   } else {
     const p = payload as SigninPayload;
     for (const c of p.cookies) if (holdsSession(c)) push(c.value);
-    // A site stores who is signed in beside the token, and no site issues a token that is an email.
-    for (const piece of storagePieces(p.local_storage)) if (!isEmailAddress(piece)) push(piece);
+    // A site stores who is signed in beside the token, and no site issues a token that is an email or a host's name.
+    for (const piece of storagePieces(p.local_storage)) if (!isAddress(piece)) push(piece);
   }
   return [...new Set(out.flatMap(wellFormedParts))].filter((v) => !isMissingValue(v));
 }
