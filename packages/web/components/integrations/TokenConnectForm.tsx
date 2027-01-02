@@ -86,8 +86,91 @@ export function TokenConnectForm({
     }
   };
 
+  // The address of a self-hosted tracker, and the request headers of a gateway in front of it.
+  const endpointBlock = endpointSpec && (
+    <div className="space-y-2" data-endpoint>
+      <label className="block">
+        <span className="flex items-center gap-1.5 text-mark uppercase tracking-wider text-sol-text-dim">
+          {endpointSpec.label ?? "Base URL"}
+          {current && <span className="normal-case tracking-normal" data-endpoint-state="base_url">{current.base_url ? "set" : "not set"}</span>}
+        </span>
+        <input
+          type="text"
+          name={`cc-${descriptor.id}-base-url`}
+          value={baseUrl}
+          placeholder={endpointSpec.placeholder}
+          onChange={(e) => setBaseUrl(e.target.value)}
+          spellCheck={false}
+          {...NO_FILL}
+          data-base-url-field
+          className={INPUT}
+        />
+      </label>
+      {endpointSpec.headers !== false && (
+        <div>
+          <span className="flex items-center gap-1.5 text-mark uppercase tracking-wider text-sol-text-dim">
+            Headers
+            {current && <span className="normal-case tracking-normal" data-endpoint-state="headers">{current.headers ? "set" : "not set"}</span>}
+            <span className="ml-auto inline-flex items-center gap-1 normal-case tracking-normal" title="Sent with every request to your server, stored encrypted, never shown again.">
+              <Lock className="h-3 w-3" aria-hidden />
+              encrypted
+            </span>
+          </span>
+          {headers.map((h, i) => (
+            <div key={i} className="mt-1 flex items-center gap-1.5" data-header-row>
+              <input
+                type="text"
+                name={`cc-${descriptor.id}-header-name-${i}`}
+                value={h.name}
+                placeholder="CF-Access-Client-Id"
+                aria-label="Header name"
+                onChange={(e) => setHeader(i, "name", e.target.value)}
+                spellCheck={false}
+                autoCapitalize="off"
+                {...NO_FILL}
+                className="h-7 w-2/5 rounded border border-sol-border bg-sol-bg px-2 font-mono text-xs text-sol-text focus:border-sol-cyan focus:outline-none"
+              />
+              <input
+                type="text"
+                name={`cc-${descriptor.id}-header-value-${i}`}
+                value={h.value}
+                aria-label="Header value"
+                onChange={(e) => setHeader(i, "value", e.target.value)}
+                spellCheck={false}
+                autoCapitalize="off"
+                {...NO_FILL}
+                data-masked="true"
+                style={MASKED}
+                className="h-7 min-w-0 flex-1 rounded border border-sol-border bg-sol-bg px-2 font-mono text-xs text-sol-text focus:border-sol-cyan focus:outline-none"
+              />
+              <button
+                type="button"
+                aria-label="Remove header"
+                onClick={() => setHeaders((rows) => (rows.length > 1 ? rows.filter((_, j) => j !== i) : [{ name: "", value: "" }]))}
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-sol-text-dim hover:text-sol-text"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            onClick={() => setHeaders((rows) => [...rows, { name: "", value: "" }])}
+            className="mt-1 inline-flex items-center gap-1 text-meta text-sol-text-muted hover:text-sol-text"
+          >
+            <Plus className="h-3 w-3" aria-hidden /> Add header
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  // Where the token is made: a row of its own above the token, or a small link at the token's name.
+  const inlineHelp = !!descriptor.tokenHelp?.inline;
+
   return (
     <form onSubmit={submit} autoComplete="off" className="mt-2 space-y-2 rounded-md bg-sol-bg-highlight/30 px-3 py-2.5">
+      {endpointSpec?.first && endpointBlock}
       <div className="grid gap-2 sm:grid-cols-2">
         {fields.map((f) => (
           <label key={f.key} className="block">
@@ -105,82 +188,8 @@ export function TokenConnectForm({
           </label>
         ))}
       </div>
-      {endpointSpec && (
-        <div className="space-y-2" data-endpoint>
-          <label className="block">
-            <span className="flex items-center gap-1.5 text-mark uppercase tracking-wider text-sol-text-dim">
-              Base URL
-              {current && <span className="normal-case tracking-normal" data-endpoint-state="base_url">{current.base_url ? "set" : "not set"}</span>}
-            </span>
-            <input
-              type="text"
-              name={`cc-${descriptor.id}-base-url`}
-              value={baseUrl}
-              placeholder={endpointSpec.placeholder}
-              onChange={(e) => setBaseUrl(e.target.value)}
-              spellCheck={false}
-              {...NO_FILL}
-              data-base-url-field
-              className={INPUT}
-            />
-          </label>
-          <div>
-            <span className="flex items-center gap-1.5 text-mark uppercase tracking-wider text-sol-text-dim">
-              Headers
-              {current && <span className="normal-case tracking-normal" data-endpoint-state="headers">{current.headers ? "set" : "not set"}</span>}
-              <span className="ml-auto inline-flex items-center gap-1 normal-case tracking-normal" title="Sent with every request to your server, stored encrypted, never shown again.">
-                <Lock className="h-3 w-3" aria-hidden />
-                encrypted
-              </span>
-            </span>
-            {headers.map((h, i) => (
-              <div key={i} className="mt-1 flex items-center gap-1.5" data-header-row>
-                <input
-                  type="text"
-                  name={`cc-${descriptor.id}-header-name-${i}`}
-                  value={h.name}
-                  placeholder="CF-Access-Client-Id"
-                  aria-label="Header name"
-                  onChange={(e) => setHeader(i, "name", e.target.value)}
-                  spellCheck={false}
-                  autoCapitalize="off"
-                  {...NO_FILL}
-                  className="h-7 w-2/5 rounded border border-sol-border bg-sol-bg px-2 font-mono text-xs text-sol-text focus:border-sol-cyan focus:outline-none"
-                />
-                <input
-                  type="text"
-                  name={`cc-${descriptor.id}-header-value-${i}`}
-                  value={h.value}
-                  aria-label="Header value"
-                  onChange={(e) => setHeader(i, "value", e.target.value)}
-                  spellCheck={false}
-                  autoCapitalize="off"
-                  {...NO_FILL}
-                  data-masked="true"
-                  style={MASKED}
-                  className="h-7 min-w-0 flex-1 rounded border border-sol-border bg-sol-bg px-2 font-mono text-xs text-sol-text focus:border-sol-cyan focus:outline-none"
-                />
-                <button
-                  type="button"
-                  aria-label="Remove header"
-                  onClick={() => setHeaders((rows) => (rows.length > 1 ? rows.filter((_, j) => j !== i) : [{ name: "", value: "" }]))}
-                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-sol-text-dim hover:text-sol-text"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ))}
-            <button
-              type="button"
-              onClick={() => setHeaders((rows) => [...rows, { name: "", value: "" }])}
-              className="mt-1 inline-flex items-center gap-1 text-meta text-sol-text-muted hover:text-sol-text"
-            >
-              <Plus className="h-3 w-3" aria-hidden /> Add header
-            </button>
-          </div>
-        </div>
-      )}
-      {help && (
+      {!endpointSpec?.first && endpointBlock}
+      {help && !inlineHelp && (
         <div className="flex flex-wrap items-center gap-1.5 text-meta" data-token-help>
           <a href={help.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sol-link hover:underline">
             Create {descriptor.tokenLabel?.toLowerCase() ?? "token"} <ExternalLink className="h-3 w-3" aria-hidden />
@@ -194,8 +203,13 @@ export function TokenConnectForm({
         <span className="flex items-center gap-1.5 text-mark uppercase tracking-wider text-sol-text-dim">
           {descriptor.tokenLabel ?? "Token"}
           {descriptor.tokenOptional ? " (optional)" : ""}
+          {help && inlineHelp && (
+            <a href={help.url} target="_blank" rel="noreferrer" className="ml-auto inline-flex items-center gap-1 normal-case tracking-normal text-sol-link hover:underline" data-token-help>
+              Create {descriptor.tokenLabel ?? "token"} <ExternalLink className="h-3 w-3" aria-hidden />
+            </a>
+          )}
           <span
-            className="ml-auto inline-flex items-center gap-1 normal-case tracking-normal"
+            className={`${help && inlineHelp ? "" : "ml-auto "}inline-flex items-center gap-1 normal-case tracking-normal`}
             data-token-note
             title={
               descriptor.tokenOptional && !token.trim()
@@ -212,6 +226,7 @@ export function TokenConnectForm({
             type="text"
             name={`cc-${descriptor.id}-secret`}
             value={token}
+            placeholder={descriptor.tokenPlaceholder}
             onChange={(e) => setToken(e.target.value)}
             spellCheck={false}
             autoCapitalize="off"

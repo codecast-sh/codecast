@@ -1,6 +1,6 @@
-// Mounts the connect form for Jira: Connect waits for the account email, the API token and the site
-// address, the token page link is Atlassian's own, and what goes out is the email as config and the
-// address as the endpoint, with no header rows unless the person adds one.
+// Mounts the connect form for Jira: three fields (site address, account email, API token) and nothing
+// else to read, the link to make a token small at the token's name and Atlassian's own, Connect waits
+// for all three, and what goes out is the email as config and the address as the endpoint, with no headers.
 // Run: bun test packages/web/components/integrations/TokenConnectForm.jira.mount.test.tsx
 import { test } from "bun:test";
 import assert from "node:assert/strict";
@@ -45,11 +45,21 @@ test("token connect form for jira", async () => {
       input.dispatchEvent(new (dom.window as any).Event("input", { bubbles: true }));
     });
 
+  // Three fields in this order, each with its label and placeholder, and no header rows or sentences.
+  const labels = [...document.querySelectorAll("form label")].map((l) => l.querySelector("span")!.firstChild!.textContent!.trim());
+  assert.deepEqual(labels, ["Site address", "Account email", "API token"]);
+  assert.equal(document.querySelectorAll("form input[type=text]").length, 3);
+  assert.equal(document.querySelector("[data-header-row]"), null);
+  assert.equal(document.querySelector("form p"), null);
+  assert.equal(key().placeholder, "ATATT3x...");
   assert.equal(base().placeholder, "https://your-site.atlassian.net");
   assert.equal(email().placeholder, "you@company.com");
   assert.equal(connect().disabled, true);
   // The API token is made at Atlassian, whatever address was typed.
-  assert.equal(document.querySelector<HTMLAnchorElement>("[data-token-help] a")!.href, "https://id.atlassian.com/manage-profile/security/api-tokens");
+  const help = document.querySelector<HTMLAnchorElement>("a[data-token-help]")!;
+  assert.equal(help.href, "https://id.atlassian.com/manage-profile/security/api-tokens");
+  assert.equal(help.textContent!.trim(), "Create API token");
+  assert.ok(help.closest("label")!.contains(key()), "the link sits at the token field");
 
   // Each of the three is required.
   await typeInto(key(), " api-token ");

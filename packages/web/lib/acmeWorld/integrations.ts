@@ -14,6 +14,8 @@ const connections = (now: number) => ({
     { id: "github", status: "connected", scope: "team", by: "Alex Rivera", by_me: true, at: now - 40 * DAY, detail: "acme (3 repositories)", health: { last_webhook_at: now - 2 * MIN } },
     { id: "slack", status: "not_connected", scope: "team" },
     { id: "linear", status: "not_connected", scope: "team" },
+    // The token apps, each waiting for its form (Connect is off while a card's state is unknown).
+    ...["sentry", "posthog", "app", "kaneo", "jira"].map((id) => ({ id, status: "not_connected", scope: "team" })),
   ],
 });
 

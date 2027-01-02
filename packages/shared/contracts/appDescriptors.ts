@@ -112,15 +112,21 @@ export interface AppDescriptor {
     scopes: readonly string[];
     /** The key carries no scopes: it acts as the person who made it. `scopes` is then empty. */
     unscoped?: boolean;
+    /** The link sits at the token field, beside its name, in place of a row of its own above it. */
+    inline?: boolean;
   };
+  /** An example of the token, shown in the empty field. */
+  tokenPlaceholder?: string;
   /**
    * token-paste only: the service runs at an address the person types (a
    * self-hosted tracker), so the form asks for a base URL and optional request
    * headers beside the token. Both are stored encrypted and never shown again
    * (docs/architecture/issue-sync.md S11). `{base_url}` in `tokenHelp.createUrl`
-   * is what was typed.
+   * is what was typed. `label` names the address field (default "Base URL"),
+   * `headers: false` leaves the headers out of the form (the server still takes
+   * them, for the CLI), and `first` puts the address above the settings.
    */
-  endpoint?: { placeholder: string; required: boolean };
+  endpoint?: { placeholder: string; required: boolean; label?: string; headers?: false; first?: true };
   /**
    * token-paste only: the connection works without a token. An app connector
    * is called with codecast's signature on every request (codecastSignature.ts),
@@ -262,11 +268,12 @@ export const APP_DESCRIPTORS: Record<AppId, AppDescriptor> = {
     connectKind: "token-paste",
     scopes: ["team", "personal"],
     tokenLabel: "API token",
-    tokenHelp: { createUrl: "https://id.atlassian.com/manage-profile/security/api-tokens", scopes: [], unscoped: true },
+    tokenHelp: { createUrl: "https://id.atlassian.com/manage-profile/security/api-tokens", scopes: [], unscoped: true, inline: true },
+    tokenPlaceholder: "ATATT3x...",
     tokenConfig: [
       { key: "email", label: "Account email", flag: "email", placeholder: "you@company.com" },
     ],
-    endpoint: { placeholder: "https://your-site.atlassian.net", required: true },
+    endpoint: { placeholder: "https://your-site.atlassian.net", required: true, label: "Site address", headers: false, first: true },
   },
   app: {
     id: "app",
