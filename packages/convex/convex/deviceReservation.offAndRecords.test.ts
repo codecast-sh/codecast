@@ -7,9 +7,8 @@ import { performSetDeviceReservation } from "./deviceReservation";
 import { RECORDS_KEPT_NOTE } from "./lib/blockedWorkers";
 import { isOffReservation, isRecordsReservation } from "./deviceRouting";
 
-// Two reservations with a rule each: "off" is never woken by itself, "records"
-// lets no session go on over a usage limit. A machine changes from one to the
-// other, and each rule holds from then on, the other one ending.
+// Two reservations with a rule each: "off" is never woken by itself, and "records" keeps new work out while the
+// sessions already there go on. A machine changes from one to the other, and each rule holds from then on.
 
 /** A Mac, and a cloud host that is not running, with one session a usage limit stopped and one a message waits for. */
 function world(reserved_for: string) {
@@ -27,7 +26,7 @@ function world(reserved_for: string) {
   const ctx: any = { db: f.db, scheduler: { async runAt() {}, async runAfter(_delay: number, fn: any) { jobs.push(getFunctionName(fn)); } } };
   return {
     host, stopped, asked, jobs, ctx,
-    reserve: (purpose: string, allow?: any) => performSetDeviceReservation(ctx, "users_owner" as any, "host", purpose, allow),
+    reserve: (purpose: string) => performSetDeviceReservation(ctx, "users_owner" as any, "host", purpose),
     recover: async () => { for (const d of [undefined, "host"]) await (autoSwitchCheck as any)._handler(ctx, { user_id: "users_owner", ...(d ? { device_id: d } : {}) }); },
     scan: () => (recoverPending as any)._handler(ctx, { ownerUserId: "users_owner", deviceId: "host", lifted: true }),
     /** What recovery sent: a message to the stopped session, or a command. */
@@ -40,10 +39,9 @@ test("no reservation is both", () => {
   for (const reserved_for of ["off", "off: kept for records", "records", "records, switched off"]) expect(isOffReservation({ reserved_for })).not.toBe(isRecordsReservation({ reserved_for }));
 });
 
-test("records to off: the note comes off, and neither recovery, a message nor the server's own look wakes it", async () => {
+test("records to off: an old note comes off, and neither recovery, a message nor the server's own look wakes it", async () => {
   const w = world("records");
-  await w.recover();
-  expect(w.stopped.session_error).toBe(RECORDS_KEPT_NOTE);
+  w.stopped.session_error = RECORDS_KEPT_NOTE;
   await w.reserve("off");
   expect(w.stopped.session_error).toBeUndefined();
   expect(w.jobs).not.toContain("cloudWake:recoverPending");
@@ -56,18 +54,16 @@ test("records to off: the note comes off, and neither recovery, a message nor th
   expect(w.wakes()).toBe(0);
 });
 
-test("off to records: what a person asked for goes on, the session a limit stopped stays and says why", async () => {
+test("off to records: what a person asked for goes on, and so does the session a limit stopped", async () => {
   const w = world("off");
-  await w.reserve("records", [{ conversation_id: "conversations_stopped" }]);
+  const { profiles } = w.host.cc_accounts;
+  w.host.cc_accounts = { ...w.host.cc_accounts, profiles: [...profiles, { ...profiles[0], name: "spare", email: "spare@example.com" }] };
+  await w.reserve("records");
   expect(w.jobs).toEqual(["cloudWake:recoverPending", "deviceReservation:startParkedSessions", "deviceReservation:sendHeldMoves"]);
   await w.scan();
   expect(w.wakes()).toBe(1);
   w.host.last_seen = Date.now();
   await w.recover();
-  expect(w.recovered()).toEqual([]);
-  expect(w.stopped.session_error).toBe(RECORDS_KEPT_NOTE);
-
-  // Off again: the list of sessions ends with the records reservation.
-  await w.reserve("off");
-  expect(w.host.records_allow).toBeUndefined();
+  expect(w.recovered()).toEqual([expect.objectContaining({ command: "switch_account", target_device_id: "host" })]);
+  expect(w.stopped.session_error).toBeUndefined();
 });

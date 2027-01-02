@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { blockedLanes, type LanePoolRow } from "./blockedLanes";
-import { blockedForPerson, continuable, laneExecutor, movableWaits, RECOVERY_TIME_MS, waitsForPerson, WAKE_LINE_MS, type RecoveryAccounts } from "./needsPerson";
+import { blockedForPerson, laneExecutor, RECOVERY_TIME_MS, waitsForPerson, WAKE_LINE_MS, type RecoveryAccounts } from "./needsPerson";
 import type { HeldRow } from "./machineWait";
 
 const now = Date.parse("2026-12-28T05:20:00Z");
@@ -128,15 +128,6 @@ test("a session another error stopped is not asked for while recovery finds ever
   expect(asked(rows, [mac, machine("host", { current: 100, other: 100 }, { is_remote: true })])).toEqual(["dropped", "full", "safety"]);
 });
 
-test("a session on a machine kept for its records cannot be continued, so only its safety stops are asked for", () => {
-  const kinds = ["limit", "auth", "connection", "context", "safety"];
-  const rows = kinds.map((kind) => parked(kind, kind, 120, "host"));
-  const on = (reserved_for: string | null) => continuable(rows, () => ({ reserved_for })).map((r) => r._id);
-  expect(on("records, until lifted")).toEqual(["safety"]);
-  // Any other reservation, or none, keeps no session stopped.
-  for (const other of ["Union CI", null]) expect(on(other)).toEqual(kinds);
-});
-
 test("a cloud host that names its ChatGPT login without a meter is judged on that login's newest reading elsewhere", () => {
   const read = (percent: number, minutes: number) => ({ name: "work", email: "chatgpt@example.com", usage: { ...usage(percent), fetched_at: now - minutes * 60_000 } });
   const mac = (device_id: string, percent: number, minutes: number) => machine(device_id, { current: 5, other: 5 }, { ...auto, codex_accounts: { active_email: "chatgpt@example.com", profiles: [read(percent, minutes)] } });
@@ -184,13 +175,6 @@ test("a wait on an online machine asks for the person only where a press of thei
   const signIn = held("sign-in", { send_held: "agy is signed out on this machine" });
   const waits = waitsForPerson([wait("a", slow, agentMissing), wait("b", slow, failing, signIn)], up);
   expect(waits).toEqual([{ deviceId: "a", rows: [agentMissing], since: 1 }]);
-});
-
-test("a message waiting on a machine kept for its records is not counted, and is again once that is lifted", () => {
-  const waits = ["kept", "off"].map((deviceId) => ({ deviceId, rows: [], since: 0 }));
-  const on = (reserved_for: string | null) => movableWaits(waits, (id) => ({ reserved_for: id === "kept" ? reserved_for : null })).map((w) => w.deviceId);
-  expect(on("records, until lifted")).toEqual(["off"]);
-  for (const other of ["Union CI", null]) expect(on(other)).toEqual(["kept", "off"]);
 });
 
 test("a kept-off account asks only once the model its sessions run has a current reading there", () => {

@@ -1,6 +1,5 @@
 import { toast } from "sonner";
 import { blockedHeadlineCause } from "@codecast/convex/convex/ccAccountsShared";
-import { keptStoppedText } from "@codecast/shared/contracts";
 import { tActive } from "@codecast/shared/i18n";
 import { apiErrorBadge } from "./apiErrorBadge";
 import { leftPinnedLine, nothingToContinue, switchedLine } from "./limitContinue";
@@ -90,10 +89,6 @@ export async function reviveBlockedSessions({
       ...(!dismissWorkers ? { conversation_ids: ids } : {}),
       ...(leavePinned ? { leave_pinned: true } : {}),
     });
-    // A machine kept for its records starts nothing: its sessions got no
-    // command either, and each says so itself (session_error).
-    const { kept_ids: keptIds = [], kept_on: keptOn = [] } = res as { kept_ids?: string[]; kept_on?: string[] };
-    const keptText = keptStoppedText(keptIds.length, keptOn);
     const left = (res as { left_pinned_ids?: string[] }).left_pinned_ids ?? [];
     for (const id of left) store.removeOptimisticMessage(id, clientIds[id]);
     if (left.length > 0) {
@@ -101,13 +96,10 @@ export async function reviveBlockedSessions({
       toast.info(leftPinnedLine(left.length));
     }
     if (nothingToContinue(res)) {
-      if (keptText) toast.info(keptText);
       for (const id of ids) store.removeOptimisticMessage(id, clientIds[id]);
       store.clearBlockedReviveRequested(ids);
       return;
     }
-    for (const id of keptIds) store.removeOptimisticMessage(id, clientIds[id]);
-    if (keptIds.length > 0) store.clearBlockedReviveRequested(keptIds);
     // Sessions on a machine that lacks the account got no command: their
     // painted "continue" and revive stamp must not stand.
     const unswitchable = (res as { unswitchable?: number; unswitchable_devices?: string[] }).unswitchable ?? 0;
@@ -130,8 +122,7 @@ export async function reviveBlockedSessions({
         (dismissed > 0 ? ` · ${dismissed} skipped worker${dismissed === 1 ? "" : "s"} dismissed` : "") +
         (unswitchable > 0
           ? ` (${unswitchable} skipped: ${unswitchableDevices.join(", ")} ${unswitchableDevices.length === 1 ? "does" : "do"} not have that account saved)`
-          : "") +
-        (keptText ? ` · ${keptText}` : ""),
+          : ""),
     );
   } catch (err) {
     // Parked: the outbox still delivers it, so the paint stands. Refused:

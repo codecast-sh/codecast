@@ -1,5 +1,5 @@
 // A machine reserved for its records (devices.reserved_for starting "records", isRecordsReservation) takes no new
-// work, whoever names it: no new session, run or line slot. Moves are lib/machineChange's. Decided here, on the server, so a machine's start
+// work, whoever names it: no new session, run or line slot, and no session moves onto it (lib/machineChange). Decided here, on the server, so a machine's start
 // is refused whatever version of the CLI asks. What already lives there goes on: a session's restart, its own
 // triggers, a run already started. One rule for every path; each path says what is new.
 

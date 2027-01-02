@@ -22,7 +22,7 @@ import { fleetHostFollowsSwitch } from "../ccSwitchAhead";
 import { RESUME_TEXT } from "../pendingMessageWrites";
 import { withSafetyBlock, isReservedDevice, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 import { repin, usageMayBlockAnyModel } from "./modelRoom";
-import { keepsToBrief, keptStopped, recordsMachines } from "./recordsHold";
+import { keepsToBrief } from "./recordsHold";
 import { poolUsageOverlay } from "../accountPool";
 import { runsOnClaudeProfile } from "../sessionLaunch";
 
@@ -145,10 +145,7 @@ export async function insertSwitchCommands(
     onlineById.get(deviceId) ??
     (opts.primary?.device_id === deviceId ? opts.primary : undefined);
   const switchRequested = !!(opts.profile || opts.email);
-  const records = await recordsMachines(ctx, userId);
-  const blocked = opts.blocked.filter((c) => !keptStopped(records, c, { only: opts.only, move: switchRequested }) && !keepsToBrief(c, opts));
-  // Such a machine changes account only for the session it lets through.
-  const staysPut = (id: string) => records.has(id) && !blocked.some((c) => c.owner_device_id === id);
+  const blocked = opts.blocked.filter((c) => !keepsToBrief(c, opts));
   // The identity behind the request: an explicit email, or the email the
   // primary's inventory records for the named profile (absent on old daemons —
   // resolution then degrades to exact-name matching per device). With no
@@ -232,14 +229,13 @@ export async function insertSwitchCommands(
     switchRequested &&
     opts.primary &&
     !groups.has(opts.primary.device_id) &&
-    !staysPut(opts.primary.device_id) &&
     (blocked.length === 0 || heldBack > 0 || hasRemoteGroup)
   ) {
     groups.set(opts.primary.device_id, []);
   }
   if (opts.switchFleetHosts && switchRequested) {
     for (const device of opts.online) {
-      if (groups.has(device.device_id) || !runsOwnFleet(device) || staysPut(device.device_id)) continue;
+      if (groups.has(device.device_id) || !runsOwnFleet(device)) continue;
       if (!fleetHostFollowsSwitch(device, { profile: opts.profile, email: targetEmail })) continue;
       groups.set(device.device_id, []);
     }
@@ -336,8 +332,6 @@ export async function insertSwitchCommands(
         conversation_ids: restart.map((c) => c._id),
         session_ids: Object.fromEntries(restart.map((c) => [c._id, c.session_id])),
         continue_blocked: opts.continueBlocked,
-        // What was asked, for the server alone: the machine sends its continues later (recordsHold.ts keepsLateContinue).
-        ...(opts.only ? { only: opts.only, move: switchRequested } : {}),
         ...(opts.continueClientIds
           ? {
               client_ids: Object.fromEntries(

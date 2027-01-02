@@ -32,7 +32,6 @@ import { withOwnersAudit } from "./lib/ownersAudit";
 import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversation } from "./lib/viewerTriage";
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
-import { keepsLateContinue, noteKept } from "./lib/recordsHold";
 import { runLocalCommand } from "./localFirstCommands";
 import { switchOfResumeSend, type ResumeMark, DONE_SEND_REFUSAL, endedByDone, refusedAsDone, composerChannel, sameOptionalIds, insertEnqueuedPendingMessage, rearmTriggersOnWake, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, refusesResume, endedRunResume, refusesTakenSwitchContinue, releaseQueuedRows, reviveConversationOnDelivery, triggerSendAdmission } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, opensFrame, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
@@ -772,12 +771,6 @@ export const sendMessageToSession = mutation({
     // The same for a session held to its brief (lib/recordsHold.ts keepsToBrief).
     if (args.human !== true && (refusesResume(conversation, args.client_id) || await refusesTakenSwitchContinue(ctx, conversation, args.client_id))) return null;
     if (await endedRunResume(ctx, args.client_id)) return null;
-    // The same when its machine has become one kept for its records since the switch was asked for. A crash revive is no
-    // such late send: its session was running.
-    if (isRecoveryContinue(args) && !isReviveClientId(args.client_id) && await keepsLateContinue(ctx, conversation)) {
-      await noteKept(ctx, [conversation]);
-      return null;
-    }
 
     const firing = await triggerSendAdmission(ctx, conversation._id, args);
     if (firing.answer !== undefined) return firing.answer;

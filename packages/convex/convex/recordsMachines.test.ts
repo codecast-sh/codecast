@@ -253,11 +253,11 @@ describe("a move", () => {
     await t.run((ctx) => performReassignToDevice(ctx as any, user, { conversation_id: id, device_id: "rec" }));
   });
 
-  test("from a records machine to another machine is refused: its sessions stay there", async () => {
+  test("from a records machine to another machine goes through", async () => {
     const { t, user, livingOn } = await setup();
     const id = await livingOn("rec");
-    await expect(t.run((ctx) => performReassignToDevice(ctx as any, user, { conversation_id: id, device_id: "lap" }))).rejects.toThrow(/its sessions stay there/);
-    expect((await t.run((ctx) => ctx.db.get(id)))?.owner_device_id).toBe("rec");
+    await t.run((ctx) => performReassignToDevice(ctx as any, user, { conversation_id: id, device_id: "lap" }));
+    expect((await t.run((ctx) => ctx.db.get(id)))?.owner_device_id).toBe("lap");
   });
 });
 
@@ -405,19 +405,17 @@ describe("the lead of a reserved machine", () => {
     expect([opened.reserved_for, opened.lead_session_id]).toEqual([undefined, undefined]);
   });
 
-  test("setting a lead preserves recovery permissions, and changing permissions preserves the lead", async () => {
+  test("a list of allowed sessions from an older command line changes nothing, and the lead stands", async () => {
     const { t, livingOn } = await setup();
     const lead = await livingOn("rec");
     const allow = [{ conversation_id: lead, move: true }];
     await t.mutation(api.deviceReservation.setDeviceReservation, { api_token: TOKEN, device_id: "rec", allow });
     await set(t, RECORDS, String(lead));
-    expect((await rec(t)).records_allow).toEqual(allow);
-    await t.mutation(api.deviceReservation.setDeviceReservation, { api_token: TOKEN, device_id: "rec", allow: [] });
-    expect((await rec(t)).lead_session_id).toBe(lead);
-    expect((await rec(t)).records_allow).toEqual([]);
+    await t.mutation(api.deviceReservation.setDeviceReservation, { api_token: TOKEN, device_id: "rec", allow });
+    expect(await rec(t)).toMatchObject({ lead_session_id: lead, reserved_for: RECORDS });
+    expect((await rec(t)).records_allow).toBeUndefined();
     await set(t, "");
     expect((await rec(t)).lead_session_id).toBeUndefined();
-    expect((await rec(t)).records_allow).toBeUndefined();
   });
 
   test("is refused for a session that does not exist", async () => {

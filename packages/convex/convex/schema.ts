@@ -3318,9 +3318,8 @@ export default defineSchema({
     reserved_for: v.optional(v.string()),
     // When a change last failed to start here and moved to another machine (lib/anyMachine.ts).
     start_failed_at: v.optional(v.number()),
-    // On a machine kept for its records: the sessions that may still go on over a usage limit, each only when a
-    // request names it alone (lib/recordsHold.ts). `move`: also onto another account; absent means a continue only.
-    // No list lets no session through. It ends with the reservation.
+    // Read by nothing: no session is held back on a machine kept for its records (lib/recordsHold.ts). Here so rows
+    // that still carry it validate; the next change of the reservation clears it.
     records_allow: v.optional(v.array(v.object({ conversation_id: v.id("conversations"), move: v.optional(v.boolean()) }))),
     // The session that leads the machine's reserved work (cast devices reserve --lead), set by its owner. Optional, and
     // no exception to anything yet: a machine reserved for its records takes no new work, its lead's included.

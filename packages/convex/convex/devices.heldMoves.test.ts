@@ -39,30 +39,32 @@ async function setup(reserved_for: string | undefined, on: "kept" | "mac" | "des
 const HELD: Array<[string, string]> = [["records, until lifted", "kept for its records"], ["off: account blocked", "switched off on purpose"]];
 
 for (const [reserved_for, why] of HELD) {
-  test(`a machine reserved as "${reserved_for}" gives up no session and takes none by a single move`, async () => {
+  const staysThere = reserved_for.startsWith("off");
+  test(`a machine reserved as "${reserved_for}" takes no session by a single move${staysThere ? " and gives up none" : ", and lets its own go"}`, async () => {
     const leaving = await setup(reserved_for, "kept");
-    await expect(leaving.reassign("mac")).rejects.toThrow(why);
+    if (staysThere) await expect(leaving.reassign("mac")).rejects.toThrow(why);
     const joining = await setup(reserved_for, "mac");
     await expect(joining.reassign("kept")).rejects.toThrow(why);
     await expect(joining.toRemote("kept")).rejects.toThrow(why);
     for (const move of ["reparent", "flip"] as const) {
-      await expect(leaving[move]("mac")).rejects.toThrow(why);
+      if (staysThere) await expect(leaving[move]("mac")).rejects.toThrow(why);
       await expect(joining[move]("kept")).rejects.toThrow(why);
     }
-    expect(await leaving.after()).toEqual({ owner: "kept", commands: [] });
+    if (!staysThere) await leaving.reassign("mac");
+    expect((await leaving.after()).owner).toBe(staysThere ? "kept" : "mac");
     expect(await joining.after()).toEqual({ owner: "mac", commands: [] });
   });
 
-  test(`a machine reserved as "${reserved_for}": moving off it by the other route is refused, resuming on it is no move`, async () => {
+  test(`a machine reserved as "${reserved_for}": resuming on it is no move`, async () => {
     const s = await setup(reserved_for, "kept");
-    await expect(s.toRemote("desk")).rejects.toThrow(why);
+    if (staysThere) await expect(s.toRemote("desk")).rejects.toThrow(why);
     await s.reassign("kept");
     expect(await s.after()).toEqual({ owner: "kept", commands: ["resume_session"] });
   });
 }
 
-test("a held laptop is not asked to send a session whose own machine is offline", async () => {
-  for (const [reserved_for] of HELD) {
+test("a laptop switched off on purpose is not asked to send a session whose own machine is offline", async () => {
+  for (const [reserved_for] of HELD.filter(([r]) => r.startsWith("off"))) {
     const s = await setup(undefined, "desk");
     await s.set("desk", { last_seen: 0 });
     await s.set("mac", { reserved_for });

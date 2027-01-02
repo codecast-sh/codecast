@@ -1008,7 +1008,6 @@ export const listDevices = query({
         reserved_for: d.reserved_for ?? undefined,
         // A flow run's start passes it over for a machine with room (cli workflow/placedChange.ts).
         ...(outOfUsage(d, now) ? { out_of_usage: true } : {}),
-        records_allow: d.records_allow,
         peer_links: peerLinksFrom(d.device_id),
         online: now - d.last_seen < DEVICE_ONLINE_MS,
       }))

@@ -9,18 +9,13 @@
 //     recovery cannot do, so its parks are listed at once;
 //   - a session another error stopped, while every account its machine can use
 //     is spent: a continue would only stop again, until one reopens;
-//   - a session on a machine kept for its records: the server refuses to
-//     continue it while that stands, and picks it up afterwards. Its own card
-//     says so, and neither the banner nor the pill lists it (continuable), nor
-//     a message that waits there (movableWaits). A safety stop, which waits for
-//     a review instead, is still listed;
 //   - a full context window on a machine that has to leave its account first:
 //     /compact would run on the account that refused (fullContexts);
 //   - messages on a machine that is online: its daemon retries them, and
 //     moving or killing the session is no answer to a slow or restarting one.
 //     One it holds for a cause the person can end (heldForPerson) stays.
 import type { MachineWait, RecoveryDecision } from "@codecast/shared/contracts";
-import { isRecordsReservation, pendingProposal, recoveryModeOf, UNREVIVABLE_BANNER_KINDS } from "@codecast/shared/contracts";
+import { pendingProposal, recoveryModeOf, UNREVIVABLE_BANNER_KINDS } from "@codecast/shared/contracts";
 import { BLOCKED_WINDOW_MS, runsOwnFleet } from "@codecast/convex/convex/ccAccountsShared";
 import { blockedLanes, loginMachine, switchView, type BlockedLane, type LaneDevice, type LanePoolRow } from "./blockedLanes";
 import { codexSessionLogin, isCodexAgent } from "./limitContinue";
@@ -94,15 +89,6 @@ export function bannerProposal<D extends ProposingDevice>(sessions: ReadonlyArra
 
 type Parked = OnMachine & { _id: string; pending_api_error_kind?: string | null; pending_api_error_at?: number | null; updated_at?: number; model?: string | null };
 
-type ReservationOf = (deviceId: string) => { reserved_for?: string | null } | undefined;
-
-/** The parks a continue or a review can end: all but those on a machine kept
- *  for its records, which the server refuses to continue. A full context window
- *  is one of those: Continue sends it /compact. */
-export function continuable<S extends Parked>(all: S[], deviceOf: ReservationOf): S[] {
-  return all.filter((s) => s.pending_api_error_kind === "safety" || !s.owner_device_id || !isRecordsReservation(deviceOf(s.owner_device_id)));
-}
-
 /** The full context windows: `ready` for a /compact now, or behind a sign-in.
  *  A /compact runs on the account the session's machine is on, so it is no use
  *  while that one has to be left, or signed in to, first. */
@@ -153,12 +139,6 @@ export function blockedForPerson<S extends Parked>(blocked: S[], accounts: Recov
   const rows = blocked.filter((s) => (s.pending_api_error_kind !== "context" || reachable.has(s._id)) && (signInEnds.has(s._id) || (!spent.has(s._id)
     && (s.pending_api_error_kind !== "limit" || (!inLine(s) && now - (s.pending_api_error_at ?? s.updated_at ?? 0) >= RECOVERY_TIME_MS)))));
   return { rows, atReset: waiting.length > 0 };
-}
-
-/** The machine waits something can end: nothing is delivered on a machine kept
- *  for its records, or moved off it, while that stands. */
-export function movableWaits<Row>(waits: MachineWait<Row>[], deviceOf: ReservationOf): MachineWait<Row>[] {
-  return waits.filter((w) => !isRecordsReservation(deviceOf(w.deviceId)));
 }
 
 export function waitsForPerson<Row extends HeldRow>(waits: MachineWait<Row>[], deviceOf: (deviceId: string) => Parameters<typeof machineWaitReason>[0]): MachineWait<Row>[] {

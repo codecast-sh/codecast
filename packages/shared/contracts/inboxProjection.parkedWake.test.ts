@@ -8,7 +8,6 @@ import {
   inboxEpoch,
   type WorkingSetRow,
 } from "./inboxProjection";
-import { RECORDS_KEPT_NOTE } from "./machineWait";
 import { PARKED_WAKE_TTL_MS, placeProjectableRow, rowLiveDeadlines, rowPinCarried, rowPinPredatesTurn, rowWakeInputs } from "./inboxPlacement";
 
 // The park facts a server-seen wake (parked_wake_kind) and a pin's freshness
@@ -497,7 +496,7 @@ describe("placeProjectableRow — a fleet worker the session waits on", () => {
     // A worker that is producing is work in motion.
     expect(settled({ ...done, parked_wake_kind: "worker", producing_until: EPOCH + HOUR })).toBe("working");
     // Cut off by a usage limit after it had finished (jx7dctj1).
-    expect(settled({ ...done, settle_verdict: null, parked_wake_kind: "worker", pending_api_error: true, pending_api_error_kind: "limit", session_error: RECORDS_KEPT_NOTE })).toBe("done");
+    expect(settled({ ...done, settle_verdict: null, parked_wake_kind: "worker", pending_api_error: true, pending_api_error_kind: "limit" })).toBe("done");
   });
 
   test("a worker never hides an ask, and stops vouching after PARKED_WAKE_TTL_MS of quiet", () => {

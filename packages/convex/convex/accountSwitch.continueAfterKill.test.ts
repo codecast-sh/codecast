@@ -7,7 +7,6 @@ import schema from "./schema";
 import { internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
-import { RECORDS_KEPT_NOTE } from "./lib/blockedWorkers";
 
 async function setup(commandAgeMs: number, claimed = false) {
   const t = convexTest(schema, allModules);
@@ -82,13 +81,12 @@ describe("enqueueSwitchContinue", () => {
   });
 
   // The machine became one kept for its records between the switch and its backup continue.
-  async function onRecordsMachine(allow?: { move?: boolean }) {
+  async function onRecordsMachine() {
     const w = await setup(DAEMON_COMMAND_TTL_MS + 1_000);
     const other = await w.t.run(async (ctx) => {
       const now = Date.now();
       await ctx.db.insert("devices", {
         user_id: w.ids.user, device_id: "dev-1", label: "Host", is_remote: true, last_seen: 1, created_at: 1, reserved_for: "records",
-        ...(allow ? { records_allow: [{ conversation_id: w.ids.conv, ...allow }] } : {}),
       } as any);
       await ctx.db.patch(w.ids.conv, { owner_device_id: "dev-1" } as any);
       return await ctx.db.insert("conversations", {
@@ -102,24 +100,11 @@ describe("enqueueSwitchContinue", () => {
     return { ...w, send, host };
   }
 
-  test("sends nothing to a machine that became records since, and goes on with the next session", async () => {
-    const { t, ids, send, host, continues, retries } = await onRecordsMachine();
+  test("goes on with a session whose machine became one kept for its records since", async () => {
+    const { send, continues, retries } = await onRecordsMachine();
     await send();
-    expect(await continues()).toHaveLength(0);
-    expect((await host()).wake_requested_at).toBeUndefined();
-    expect(((await t.run((ctx) => ctx.db.get(ids.conv))) as any).session_error).toBe(RECORDS_KEPT_NOTE);
+    expect(await continues()).toHaveLength(1);
     expect((await retries()).filter((f) => f.name.includes("enqueueSwitchContinue")).map((f) => f.args[0].index)).toEqual([1]);
   });
 
-  test("still sends it to the one session the reservation lets move, when the switch named it alone", async () => {
-    const allowed = await onRecordsMachine({ move: true });
-    await allowed.send(allowed.ids.conv);
-    expect(await allowed.continues()).toHaveLength(1);
-    const unnamed = await onRecordsMachine({ move: true });
-    await unnamed.send();
-    expect(await unnamed.continues()).toHaveLength(0);
-    const stays = await onRecordsMachine({});
-    await stays.send(stays.ids.conv);
-    expect(await stays.continues()).toHaveLength(0);
-  });
 });

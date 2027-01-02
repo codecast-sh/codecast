@@ -55,7 +55,7 @@ export function dormantWakeLabel(wake: DormantWake, now: number): DormantWakeLab
     case "undelivered":
       return { what: machineWaitTitle(wake.machine ?? "its machine"), when: wake.since != null ? waitedFor(wake.since, now) : "", warn: null };
     case "recovery":
-      return { what: wake.reason === "auth" ? "stopped by an expired sign-in" : "stopped by a usage limit", when: wake.kept ? "when a message arrives" : "continues by itself", warn: null };
+      return { what: wake.reason === "auth" ? "stopped by an expired sign-in" : "stopped by a usage limit", when: "continues by itself", warn: null };
     case "wait":
       return { what: "a pending wait", when: "when it clears", warn: null };
     case "unconfirmed":

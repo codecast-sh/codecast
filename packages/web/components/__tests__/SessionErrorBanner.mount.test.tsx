@@ -13,7 +13,8 @@ const restoreGlobals = replaceGlobals({
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 const realDeviceBadge = await import("../DeviceBadge");
-mock.module("../DeviceBadge", () => ({ ...realDeviceBadge, useDevices: () => ({ devices: [] }) }));
+let roster: any[] = [];
+mock.module("../DeviceBadge", () => ({ ...realDeviceBadge, useDevices: () => ({ devices: roster, byId: new Map(roster.map((d) => [d.device_id, d])) }) }));
 const { createRoot } = await import("react-dom/client");
 const { useInboxStore } = await import("../../store/inboxStore");
 const { SessionErrorBanner } = await import("../SessionErrorBanner");
@@ -57,4 +58,23 @@ test("any other error keeps its text and a plain Resume", async () => {
   await act(async () => { resume.click(); });
   expect(calls).toEqual([undefined]);
   root.unmount();
+});
+
+test("the move is offered only when the server would take it", async () => {
+  const mac = { device_id: "mac", online: true, local_project_roots: ["/src/app"], reserved_for: null as string | null };
+  const host = { device_id: "host", online: true, local_project_roots: ["/src/app"], reserved_for: null as string | null };
+  const offered = async (from: string | null, to: string | null) => {
+    roster = [{ ...host, reserved_for: from }, { ...mac, reserved_for: to }];
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await act(async () => { root.render(<SessionErrorBanner error="Agent crashed" sessionId="missing" projectPath="/src/app" ownerDeviceId="host" />); });
+    const text = container.textContent ?? "";
+    root.unmount();
+    roster = [];
+    return text.includes("move this session to another machine");
+  };
+  expect(await offered(null, null)).toBe(true);
+  expect(await offered("records, until lifted", null)).toBe(true);
+  expect(await offered("off: account blocked", null)).toBe(false);
+  expect(await offered(null, "records, until lifted")).toBe(false);
 });

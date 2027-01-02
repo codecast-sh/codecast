@@ -5,7 +5,6 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { isDeviceOnline, recoveryModeOf, runsOwnFleet, withPersonRecovery } from "../ccAccountsShared";
-import { isRecordsReservation } from "@codecast/shared/contracts";
 
 /**
  * The machine one recovery pass judges and moves. Without a device_id it is
@@ -16,8 +15,6 @@ import { isRecordsReservation } from "@codecast/shared/contracts";
  * A saved choice applies directly, even if there is no laptop. For people
  * still using per-device settings, a pooled host can still rotate accounts
  * within the approved pool when laptop recovery is enabled.
- * A host kept for its records has no pass: nothing there continues or moves by
- * itself (recordsHold.ts).
  */
 export async function recoveryFleet(
   ctx: { db: any },
@@ -28,7 +25,7 @@ export async function recoveryFleet(
 ): Promise<Doc<"devices"> | undefined> {
   if (!deviceId) return laptop;
   const host = online.find((d) => d.device_id === deviceId && runsOwnFleet(d));
-  if (!host || isRecordsReservation(host)) return undefined;
+  if (!host) return undefined;
   const user = await ctx.db.get(userId);
   if (user?.cc_recovery_mode) return withPersonRecovery(host, user);
   const person: Doc<"devices"> | undefined = laptop ?? (await ctx.db

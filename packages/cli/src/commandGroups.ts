@@ -185,7 +185,6 @@ cast flow run makes a change for the work it ships, so create is only for one na
   cast devices share <device> [team]    let a team start sessions on it (they run as you); unshare closes it
   cast devices rename <device> [name]   what every screen calls it; no name goes back to the automatic one
   cast devices reserve <device> <job>   keep it for one job: only work sent by name lands there; unreserve opens it
-  cast devices allow <device> [session] on one kept for its records: who may still go on over a usage limit
   cast devices update <device>|--all    update codecast there now
   cast devices rm <device>|--stale      clear offline machines from the list
   cast devices set <device> hooks off   a snippet or machine setting; stable solo|team|off

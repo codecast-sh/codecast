@@ -81,8 +81,8 @@ describe("the recovery pass says which stops it continues", () => {
     expect(await run({ cc_auto_switch: true, cc_recovery_ask: false })).toEqual(["codex_switch", true]);
     // The switch waits for a yes.
     expect(await run({ cc_auto_switch: false, cc_recovery_ask: true })).toEqual(["codex_proposed", false]);
-    // A machine kept for its records, and one with no meter that has had its one try.
-    expect((await run({}, { reserved_for: "records, until further notice" }))[1]).toBe(false);
+    // One kept for its records is vouched for like any other; one with no meter that has had its one try is not.
+    expect((await run({}, { reserved_for: "records, until further notice" }))[1]).toBe(true);
     expect((await run({}))[1]).toBe(true);
     expect((await run({}, {}))[1]).toBe(true);
     expect((await run({ cc_auto_switch_state: { codex_unmetered_hosts: ["host"] } }, {}))[1]).toBe(false);
