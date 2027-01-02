@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { accountRunway, meterMoved, needsAccount, poolLine, poolPace, poolRunway, withKnownWindows, type MeterPoint } from "./accountRunway";
+import { accountRunway, byRoom, meterMoved, needsAccount, poolLine, poolPace, poolRunway, withKnownWindows, type MeterPoint } from "./accountRunway";
 import type { CcUsage } from "./usageLimits";
 
 const H = 3600_000, D = 24 * H;
@@ -155,4 +155,12 @@ test("a reset time worded a few seconds apart is not a new reading", () => {
   expect(meterMoved(p, { ...p, at: 2, week_reset: NOW + 900 })).toBe(false);
   expect(meterMoved(p, { ...p, at: 2, week: 6 })).toBe(true);
   expect(meterMoved(undefined, p)).toBe(true);
+});
+
+test("accounts are listed by the room they have: one just reset leads, an unread one comes before the full", () => {
+  const of = (key: string, u: CcUsage | null, state: "usable" | "reserved" = "usable") => ({ key, label: key, state, usage: u });
+  const old = { ...usage(10, 3 * D), fetched_at: NOW - 2 * D };
+  const reset = { ...usage(100, -H), fetched_at: NOW - 2 * H };
+  const listed = byRoom([of("kept", usage(0, D), "reserved"), of("full", usage(100, D)), of("old", old), of("never", null), of("most", usage(99.8, D)), of("half", usage(50, D)), of("reset", reset)], NOW);
+  expect(listed.map((a) => a.key)).toEqual(["reset", "half", "most", "old", "never", "full", "kept"]);
 });

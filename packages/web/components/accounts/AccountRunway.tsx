@@ -8,8 +8,8 @@
 import { Suspense, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronDown, TriangleAlert } from "lucide-react";
-import { formatCountdown, isWindowRolled, livePercent, rankByHeadroom, type CcUsage } from "@codecast/shared/contracts";
-import { isOldReading, needsAccount, type PoolAccount, type Runway } from "@codecast/shared/contracts/accountRunway";
+import { formatCountdown, isWindowRolled, livePercent, type CcUsage } from "@codecast/shared/contracts";
+import { byRoom, isOldReading, needsAccount, type PoolAccount, type Runway } from "@codecast/shared/contracts/accountRunway";
 import { useAccountRunways, type PoolRunway } from "../../hooks/useAccountRunways";
 import { useT } from "../../hooks/useI18n";
 import { PROVIDER_NAME, type AccountProvider } from "../../lib/addAccount";
@@ -78,7 +78,7 @@ function ProviderRunway({ pool, runway, now }: PoolRunway & { now: number }) {
 function AccountRows({ provider, accounts, now }: { provider: AccountProvider; accounts: PoolAccount[]; now: number }) {
   const t = useT();
   const [all, setAll] = useState(false);
-  const ordered = [...rankByHeadroom(accounts.filter((a) => a.state === "usable"), now), ...accounts.filter((a) => a.state !== "usable")];
+  const ordered = byRoom(accounts, now);
   const shown = all ? ordered : ordered.slice(0, ROWS);
   return (
     <div className="mt-3 border-t border-sol-border/40">

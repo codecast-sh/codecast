@@ -242,6 +242,20 @@ export type ProviderPool = {
   line: { at: number; used: number }[];
 };
 
+/** The accounts that count, most known room first, then those not read lately,
+ *  then the full ones; the rest last. By the room accountRunway counts, so a
+ *  window that has reset since a recent reading is empty here too. */
+export function byRoom(accounts: readonly PoolAccount[], now: number): PoolAccount[] {
+  const rank = ({ state, usage: u }: PoolAccount): number => {
+    if (state !== "usable") return 102;
+    if (!u || !(u.session || u.weekly || (u.blocked_until ?? 0) > now)) return 100;
+    const t = tankOf(u, now);
+    if (!hasRoom(t, now)) return 101;
+    return isOldReading(u, now) ? 100 : fill(t);
+  };
+  return [...accounts].sort((a, b) => rank(a) - rank(b));
+}
+
 export function poolRunway(pool: Pick<ProviderPool, "accounts" | "pace">, now: number): Runway {
   return accountRunway(pool.accounts.filter((a) => a.state === "usable").map((a) => a.usage), pool.pace, now);
 }
