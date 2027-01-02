@@ -289,8 +289,8 @@ function GrantOffer({ offer, decisionId, ladder, grant }: {
 }) {
   const hop = ladder.find((h) => h.role_id === offer.role_id);
   const mayGrant = offer.may_grant;
-  const { data: brief } = useStoredQuery(api.org.brief, { role_id: offer.role_id });
-  const trust: string | undefined = brief?.role?.trust;
+  const { data: card } = useStoredQuery(api.org.roleCard, { role_id: offer.role_id });
+  const trust: string | undefined = card?.trust;
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const onGrant = useCallback(async () => {
