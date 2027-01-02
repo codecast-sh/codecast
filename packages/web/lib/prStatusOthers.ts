@@ -7,7 +7,7 @@
 // reads them as linked pull requests (lib/prCardChoice picks the one it draws), so
 // the chips, the "+N" and its list are the ones the linked pull requests already
 // use and nothing draws twice.
-import type { WatchCard } from "@codecast/shared/contracts";
+import type { WatchCard } from "@codecast/shared/contracts/watchedPr";
 import type { LinkedPr, LinkedPrState } from "./sessionPullRequests";
 
 /** `watch` is set for a pull request this person's own machine watches (no GitHub App): when it last looked, and why it cannot. */

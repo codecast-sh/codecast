@@ -7,7 +7,7 @@
 // pull request is reported once every 9 minutes so the chip can tell "nothing new" from "the machine is off".
 // Failures back off, a rate-limit answer is waited out, and an empty list is asked about only every 5 minutes.
 
-import { LOOK_REFRESH_MS, REPORTS_PER_CALL } from "@codecast/shared/contracts";
+import { LOOK_REFRESH_MS, REPORTS_PER_CALL } from "@codecast/shared/contracts/watchedPr";
 import { lookAt, runGh, type Look, type LookDeps, type WatchProblem, type WatchTarget } from "./watchedPr.js";
 
 export type PollOptions = { siteUrl: string | null; token: string | null; deviceId?: string; log: (line: string) => void };

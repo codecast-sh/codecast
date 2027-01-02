@@ -8,7 +8,8 @@
 import type { Infer } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { watchedReadValidator } from "./watchedPrValidators";
-import { LOOK_REFRESH_MS, NOTE_BODY_MAX, REPORTS_PER_CALL, checkLabel, foldShepherdState } from "@codecast/shared/contracts";
+import { checkLabel, foldShepherdState } from "@codecast/shared/contracts";
+import { LOOK_REFRESH_MS, NOTE_BODY_MAX, REPORTS_PER_CALL } from "@codecast/shared/contracts/watchedPr";
 import { closeOutShepherd, refreshConversationPrStatus, wakeShepherd } from "../prShepherd";
 import { foldChecksState } from "./gitRefs";
 import { mayWakeShepherd } from "./prWakeAuthor";

@@ -26,6 +26,7 @@
     "./contracts/triggerAgent": "./contracts/triggerAgent.ts",
     "./contracts/triggerRunPins": "./contracts/triggerRunPins.ts",
     "./contracts/shepherdNeed": "./contracts/shepherdNeed.ts",
+    "./contracts/watchedPr": "./contracts/watchedPr.ts",
     "./contracts/agentAccess": "./contracts/agentAccess.ts",
     "./contracts/accessHeaders": "./contracts/accessHeaders.ts",
     "./contracts/memoryCaller": "./contracts/memoryCaller.ts",

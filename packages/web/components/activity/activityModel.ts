@@ -11,7 +11,7 @@
 import type { Conversation } from "../../lib/conversationRow";
 import type { ExternalEventRecord } from "../../lib/externalEventRecord";
 import { prLink } from "../../lib/watchedPrLink";
-import type { WatchCard } from "@codecast/shared/contracts";
+import type { WatchCard } from "@codecast/shared/contracts/watchedPr";
 import { prPath, shepherdStyle, type ExternalEventAccent } from "../../lib/externalEvents";
 import { PR_STATE_OF_KIND, SESSION_COMMIT_KINDS, SESSION_PUSH_KIND, prThreadKey as prKey, type PrStateWord } from "../../lib/externalEventOutcomes";
 import type { SessionStatus } from "../../lib/sessionStatus";

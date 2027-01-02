@@ -2,7 +2,7 @@
 // (gh signed out, no access, not found, rate limited) or "not checked lately", derived from when it last looked.
 // Draws nothing while the machine is looking. docs/architecture/pull-requests.md S7.
 import { Power, TriangleAlert } from "lucide-react";
-import { watchStopped, type WatchCard } from "@codecast/shared/contracts";
+import { watchStopped, type WatchCard } from "@codecast/shared/contracts/watchedPr";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { useT } from "../hooks/useI18n";
 

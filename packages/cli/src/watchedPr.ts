@@ -10,7 +10,7 @@
 // request. When more than that arrived since `since`, up to 3 more pages per pull request are read backwards, and when
 // that is still not enough the look says `truncated` and the daemon logs that older words were not read.
 
-import { NOTE_BODY_MAX } from "@codecast/shared/contracts";
+import { NOTE_BODY_MAX } from "@codecast/shared/contracts/watchedPr";
 import { agentSpawnPath } from "./agentSpawnPath.js";
 import { spawn } from "./proc.js";
 

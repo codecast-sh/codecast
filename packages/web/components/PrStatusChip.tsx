@@ -22,7 +22,7 @@ import { prFace } from "../lib/prStateGlyph";
 import { prFaceKey, type CardPrs } from "../lib/prCardChoice";
 import { prLink } from "../lib/watchedPrLink";
 import { WatchStop } from "./WatchStop";
-import type { WatchCard } from "@codecast/shared/contracts";
+import type { WatchCard } from "@codecast/shared/contracts/watchedPr";
 
 type ChipProps = {
   status: PrStatus | null | undefined;

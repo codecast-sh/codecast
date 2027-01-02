@@ -1,6 +1,6 @@
 // Where a pull request chip goes. One the App serves has a codecast page; one this person's own machine watches
 // has none, so it opens GitHub in a new tab (docs/architecture/pull-requests.md S7).
-import { watchedPrUrl, type WatchCard } from "@codecast/shared/contracts";
+import { watchedPrUrl, type WatchCard } from "@codecast/shared/contracts/watchedPr";
 import { prPath } from "./externalEvents";
 
 export type PrLink = { href: string; external: boolean };

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { LOOK_STALE_MS, watchStopped } from "@codecast/shared/contracts";
+import { LOOK_STALE_MS, watchStopped } from "@codecast/shared/contracts/watchedPr";
 import { appPrId, prLink } from "../watchedPrLink";
 
 describe("where a pull request chip goes", () => {

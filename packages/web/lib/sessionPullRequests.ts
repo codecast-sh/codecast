@@ -8,7 +8,7 @@ import { isConvexId } from "./entityLinks";
 import { isSessionHidden } from "../store/inboxStore";
 import { nestParentIdOf } from "@codecast/convex/convex/ccAccountsShared";
 import type { ExternalEventAccent } from "./externalEvents";
-import type { WatchCard } from "@codecast/shared/contracts";
+import type { WatchCard } from "@codecast/shared/contracts/watchedPr";
 import { SESSION_CARD_MAX_SESSIONS } from "@codecast/convex/convex/lib/prSessions";
 
 export { isFullPullRequest, overlayCardPullRequests } from "./cardPullRequestRows";
