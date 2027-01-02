@@ -125,12 +125,16 @@ export const daemonHeartbeatArgs = {
 /**
  * Did a heartbeat field actually change? A device row carries small arrays and
  * records (settings, cc_accounts, local_project_roots, git_plane), so identity
- * alone reports a change on every beat; compare their content instead.
+ * alone reports a change on every beat; compare their content instead. The order of
+ * an object's keys is not content: a stored row comes back with them sorted.
  */
 export function sameHeartbeatValue(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
-  return JSON.stringify(a) === JSON.stringify(b);
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) return a.length === (b as unknown[]).length && a.every((v, i) => sameHeartbeatValue(v, (b as unknown[])[i]));
+  const [x, y] = [a as Record<string, unknown>, b as Record<string, unknown>];
+  return Object.keys(x).every((k) => sameHeartbeatValue(x[k], y[k])) && Object.keys(y).every((k) => k in x || y[k] === undefined);
 }
 
 // last_input_at is `now` minus the idle time the daemon measured a moment
