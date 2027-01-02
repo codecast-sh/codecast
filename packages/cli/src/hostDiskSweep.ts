@@ -63,7 +63,7 @@ const inUse = (dir: string, paths: readonly string[]) => paths.some((p) => p ===
  * client that started it (`new-session -c <dir>`) for as long as it lives, so
  * it names nothing it uses; its panes count by their own working directories.
  */
-function namesPath(cmd: string, dir: string): boolean {
+export function namesPath(cmd: string, dir: string): boolean {
   if (/^(?:\S*\/)?tmux(?:\s|$)/.test(cmd)) return false;
   for (let at = cmd.indexOf(dir); at >= 0; at = cmd.indexOf(dir, at + 1)) {
     const next = cmd.charAt(at + dir.length);

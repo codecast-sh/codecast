@@ -14,8 +14,8 @@ import { writeFileAtomicAsync } from "./fsAtomic.js";
 export const HOST_SWEEP_INTERVAL_MS = 6 * 3600_000;
 export const HOST_SWEEP_LOW_DISK_SPACING_MS = 30 * 60_000;
 
-export function hostSweepSchedule(configDir: string) {
-  const stamp = path.join(configDir, "host-sweep.json");
+export function hostSweepSchedule(configDir: string, file = "host-sweep.json", interval = HOST_SWEEP_INTERVAL_MS) {
+  const stamp = path.join(configDir, file);
   let lastHere = 0;
   return {
     /** Whether a sweep is due, given whether the disk runs short. */
@@ -25,7 +25,7 @@ export function hostSweepSchedule(configDir: string) {
         at = Number(JSON.parse(await fsp.readFile(stamp, "utf-8"))?.at) || 0;
       } catch {}
       const last = Math.max(lastHere, at <= now ? at : 0);
-      return now - last >= (low ? HOST_SWEEP_LOW_DISK_SPACING_MS : HOST_SWEEP_INTERVAL_MS);
+      return now - last >= (low ? HOST_SWEEP_LOW_DISK_SPACING_MS : interval);
     },
     /** Record that a sweep starts now. */
     async mark(now = Date.now()): Promise<void> {

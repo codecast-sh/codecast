@@ -58,7 +58,7 @@ const BUILT_IN_DIR = /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|map|css|wasm|ico|woff2?|t
 const VITE_TEMP = "packages/web/node_modules/.vite-temp";
 const VITE_TEMP_FILE = /^vite\.([\w-]+\.)*config\.ts\.timestamp-\d+-[0-9a-f]+\.mjs$/;
 const SETUP_LOGS = ".codecast/logs/";
-const SETUP_LOG = /^setup-(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-(\d{3})Z\.log$/;
+export const SETUP_LOG = /^setup-(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-(\d{3})Z\.log$/;
 
 export interface CopyMarker extends MadeTree {
   run: string;
@@ -124,7 +124,7 @@ export function noteBeforeSetup(tree: string, log: string): void {
 }
 
 /** This machine's device id as cast recorded it (remote/device.ts), or null where that does not name this hardware. */
-function thisMachine(): string | null {
+export function thisMachine(): string | null {
   if (process.platform !== "linux") return null;
   const binding = JSON.parse(fs.readFileSync(codecastPath(".device_binding.json"), "utf-8")) as { hw?: string; id?: string };
   return binding.hw && binding.hw === fs.readFileSync("/etc/machine-id", "utf-8").trim() ? binding.id ?? null : null;

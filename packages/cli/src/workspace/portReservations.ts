@@ -304,6 +304,26 @@ export async function withPortReservations<T>(
   fn: (reservations: PortReservation[]) => Promise<T>,
 ): Promise<T> {
   const root = fs.realpathSync(repoRoot);
+  return withReservationLock(async directory => {
+    const file = path.join(directory, "repositories.json");
+    const reservations = readReservations(root);
+    const roots = [...new Set([...reservations.map((reservation) => reservation.repoRoot), root])];
+    atomicWriteFile(file, JSON.stringify(roots));
+    const result = await fn(reservations);
+    atomicWriteFile(file, JSON.stringify(roots.filter((repo) => listStates(repo).length > 0)));
+    return result;
+  });
+}
+
+/** Run a short synchronous operation while no acquire, setup or destroy can start on this name.
+ * Like withWorkspaceOperation, but without reading or changing the host's port inventory. */
+export async function whileWorkspaceIdle(root: string, name: string, fn: () => void): Promise<void> {
+  await withReservationLock(async () => {
+    if (!fs.existsSync(workspaceOperationFile(root, name))) fn();
+  });
+}
+
+async function withReservationLock<T>(fn: (directory: string) => Promise<T>): Promise<T> {
   const directory = path.join(defaultConfigDir(), "workspace-ports");
   fs.mkdirSync(directory, { recursive: true });
   const lock = path.join(directory, ".codecast-capability.lock");
@@ -351,13 +371,7 @@ export async function withPortReservations<T>(
   }
 
   try {
-    const file = path.join(directory, "repositories.json");
-    const reservations = readReservations(root);
-    const roots = [...new Set([...reservations.map((reservation) => reservation.repoRoot), root])];
-    atomicWriteFile(file, JSON.stringify(roots));
-    const result = await fn(reservations);
-    atomicWriteFile(file, JSON.stringify(roots.filter((repo) => listStates(repo).length > 0)));
-    return result;
+    return await fn(directory);
   } finally {
     if (readReservationLock(lock)?.token === owner.token) fs.unlinkSync(lock);
   }
