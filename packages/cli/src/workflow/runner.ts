@@ -57,7 +57,7 @@ import { behindWords, frozenChangeContext, heldWords, readFrozenChange } from ".
 import { carriedFailureNote } from "./unpushedCommits.js";
 import { webBaseUrl } from "../config/readLocalConfig.js";
 import { checkoutChangeOf, completeBanner, failureExcerpt, findingRoots, gateAnswerMessage, lastSaid, runEndMessage, runWorktreePath, sentBackWords, subjectOf, writerBrief, writersNamed, type Subject, type Writer } from "./subjectStation.js";
-import { HAND_LIMIT_MS, HandRelay, LimitWatch, pinAnswers, SUBJECT_LIMIT_MS, takeOverIfLimited } from "./subjectLimit.js";
+import { HAND_LIMIT_MS, HandRelay, LimitWatch, parkOf, pinAnswers, SUBJECT_LIMIT_MS, takeOverIfLimited } from "./subjectLimit.js";
 import { briefLeft, keepBrief, recordBriefTree } from "./subjectBrief.js";
 import { notLiveYet, startSubjectParker, subjectOtherWork, subjectRow, subjectSettled, subjectTakenOver, SubjectTurn, type SubjectParker } from "./subjectPark.js";
 import { dropLaterCopy } from "./runCopyLater.js";
@@ -1036,7 +1036,7 @@ async function waitOnStation(
     // whose transcripts ended on a weekly-limit banner then read unparked and were killed at 480m (2026-11-18), and
     // nothing revives a row without the flag. So a quiet hand whose flag is clear has it re-stamped from its
     // transcript, once per transcript length: its run waits on the park, and recovery revives it like any other.
-    let parkedOn: string | null = row.is_killed ? null : row.blocked_on;
+    let parkedOn: string | null = row.is_killed ? null : parkOf(row);
     if (!parkedOn && !row.is_killed && state !== "working" && (row.message_count ?? 0) > 0 && row.message_count !== restampedAt) {
       restampedAt = row.message_count;
       parkedOn = (await cliCall(options, "/cli/accounts/restamp-park", { conversation_id: conversationId }))?.kind ?? null;
