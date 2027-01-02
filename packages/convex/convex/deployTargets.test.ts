@@ -237,6 +237,19 @@ describe("recording every way a target goes live (DP11)", () => {
     expect(t.deploys[0]).toMatchObject({ target: "cli", sha: sha(4), version: "1.2.0", source: "live reader" });
   });
 
+  test("a json reader that names an earlier deploy's commit again records it as what runs now", async () => {
+    const { t, ctx } = await published();
+    const cli = t.deploy_targets.find((r) => r.name === "cli");
+    await pushMain(t, ctx, [{ n: 1, files: ["cli/a.ts"] }, { n: 2, files: ["cli/b.ts"] }], NOW - 10_000);
+    const read = (n: number) => (recordLiveRead as any)._handler(ctx, { target_id: cli._id, sha: sha(n) });
+    const now = async () => { const [v] = await viewOf(ctx, "cli"); return [v.live.short_id, v.live.sha, v.queue.commits]; };
+    await read(2);
+    await read(1);
+    expect(await now()).toEqual(["dp-2", sha(1), 1]);
+    expect(await read(2)).toBe("dp-3");
+    expect(await now()).toEqual(["dp-3", sha(2), 0]);
+  });
+
   test("a mark that names its deploy finishes it with the sha that actually went out", async () => {
     const { t, ctx } = await published();
     await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }], NOW - 10_000);

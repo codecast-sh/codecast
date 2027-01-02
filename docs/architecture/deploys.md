@@ -500,7 +500,9 @@ one team publishing a checkout of it), and into the caller's own workspace
   deploy. A failure fires `deploy_failed` like any other.
 - **A release document.** `deployTargets.pollLiveReaders` (every five
   minutes) reads each `json` reader and records a deploy when it names a new
-  commit or version: the CLI release goes live when latest.json says so.
+  commit or version: the CLI release goes live when latest.json says so. What
+  it names is what runs now: the commit of a deploy replaced since is recorded
+  as a new deploy, so a rollback made outside codecast shows.
 - **Release script.** release.sh marks `desktop` when it commits the version.
 - **A personal flow run's end.** A run in a `user:` workspace that ends is
   read for its deploy (`lib/runDeploy.ts`, scheduled by the runner's last
