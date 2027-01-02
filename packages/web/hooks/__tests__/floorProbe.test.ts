@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
-import { byIdsMustReturn, inboxFloorFlags, runInboxFloorStep } from "../useSyncInboxSessions";
+import { SESSIONS_FLOOR_RETRY_MS, byIdsMustReturn, inboxFloorFlags, runInboxFloorStep, watchInboxFloor } from "../useSyncInboxSessions";
 import { useInboxStore } from "../../store/inboxStore";
 
 // The floor's warm-cache probe re-reads by id the cached rows a complete floor
@@ -85,5 +85,50 @@ describe("runInboxFloorStep probe", () => {
     // Still on my team board, with only its claim cleared.
     expect(s.sessions[STALE_CLAIM]).toBeDefined();
     expect(s.sessions[STALE_CLAIM]?.owned_by_me).toBe(false);
+  });
+});
+
+describe("watchInboxFloor", () => {
+  test("a floor that failed is cut by a later tick, and a cut floor is left alone", async () => {
+    useInboxStore.setState({
+      clientStateInitialized: true,
+      currentUser: { _id: ME } as any,
+      syncMeta: {},
+      syncLogScopeStamps: { [`user:${ME}`]: 1 } as any,
+      sessions: { [OWN]: row(OWN, { user_id: ME }) } as any,
+    });
+    let byIdsFails = true;
+    let pages = 0;
+    const convex = {
+      query: async (fn: any) => {
+        if (getFunctionName(fn) === "conversations:listInboxSessionsPaginated") {
+          pages++;
+          return { page: [], isDone: true, continueCursor: "" };
+        }
+        if (byIdsFails) throw new Error("server busy");
+        return { sessions: [row(OWN, { user_id: ME })] };
+      },
+    };
+    let tick!: () => void;
+    let every = 0;
+    watchInboxFloor(convex as any, ME, (ms, fn) => { every = ms; tick = fn; return () => {}; });
+    expect(every).toBe(SESSIONS_FLOOR_RETRY_MS);
+    const settle = () => new Promise((r) => setTimeout(r, 20));
+    const stamped = () => inboxFloorFlags(useInboxStore.getState(), ME).floorStamped;
+
+    tick();
+    await settle();
+    expect(pages).toBe(1);
+    expect(stamped()).toBe(false);
+
+    byIdsFails = false;
+    tick();
+    await settle();
+    expect(pages).toBe(2);
+    expect(stamped()).toBe(true);
+
+    tick();
+    await settle();
+    expect(pages).toBe(2);
   });
 });

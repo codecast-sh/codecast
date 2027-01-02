@@ -205,8 +205,8 @@ describe("gates, in contract order", () => {
     expect(evaluateInboxCompare(converged, ctx({ scopeKey: "team:t1" }))).toEqual({ kind: "skip", reason: "scope_uncovered" });
   });
 
-  it("no payload yet is the cold case", () => {
-    expect(evaluateInboxCompare({ ...converged, sessionsProjection: {} }, ctx())).toEqual({ kind: "skip", reason: "cold_replica" });
+  it("no payload yet is named apart from an unstamped crawl", () => {
+    expect(evaluateInboxCompare({ ...converged, sessionsProjection: {} }, ctx())).toEqual({ kind: "skip", reason: "no_payload" });
   });
 
   it("gate 1: a null digest (INBOX_DIGEST_DISABLED) disables the compare before any other gate", () => {
@@ -249,8 +249,8 @@ describe("gates, in contract order", () => {
     expect(evaluateInboxCompare(s, ctx())).toMatchObject({ kind: "skip", reason: "truncated_windows" });
   });
 
-  it("the skip alphabet is exactly the six named causes", () => {
-    expect([...INBOX_COMPARE_SKIPS]).toEqual(["stale_payload", "version_skew", "not_quiescent", "cold_replica", "truncated_windows", "scope_uncovered"]);
+  it("the skip alphabet is exactly the named causes", () => {
+    expect([...INBOX_COMPARE_SKIPS]).toEqual(["no_payload", "stale_payload", "version_skew", "not_quiescent", "cold_replica", "truncated_windows", "scope_uncovered"]);
   });
 });
 
@@ -681,7 +681,7 @@ describe("telemetry (C7)", () => {
     const h = harness();
     h.comparer.tick(cleanState()); // first tick arms the heartbeat clock
     h.comparer.tick(cleanState());
-    h.comparer.tick({ ...cleanState(), sessionsProjection: {} }); // cold_replica
+    h.comparer.tick({ ...cleanState(), sessionsProjection: {} }); // no_payload
     h.comparer.tick(withSlot(cleanState(), { set_digest: null })); // disabled
     h.clock.now += INBOX_HEARTBEAT_INTERVAL_MS;
     h.comparer.tick(cleanState());
@@ -696,12 +696,12 @@ describe("telemetry (C7)", () => {
       heals_missing: 0,
       disabled: 1,
       probes: 0,
-      skips: { stale_payload: 0, version_skew: 0, not_quiescent: 0, cold_replica: 1, truncated_windows: 0, scope_uncovered: 0 },
+      skips: { no_payload: 1, stale_payload: 0, version_skew: 0, not_quiescent: 0, cold_replica: 0, truncated_windows: 0, scope_uncovered: 0 },
     });
     expect(typeof hb[0].props.max_payload_age_ms).toBe("number");
     // Reset after the emit: the tick that emitted counts toward the next hour.
     expect(h.comparer.counters()).toMatchObject({ checks: 1, disabled: 0 });
-    expect(h.comparer.counters().skips.cold_replica).toBe(0);
+    expect(h.comparer.counters().skips.no_payload).toBe(0);
   });
 
   it("a team slot counts as uncovered scope on every tick", () => {

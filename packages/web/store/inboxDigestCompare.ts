@@ -77,9 +77,10 @@ export const INBOX_HEAL_JITTER_MS = 10_000;
 /** The heartbeat cadence. */
 export const INBOX_HEARTBEAT_INTERVAL_MS = 3_600_000;
 
-// The six named skip causes (C7 heartbeat), in contract order. Every skipped
+// The named skip causes (C7 heartbeat), in contract order. Every skipped
 // tick names exactly one, so "no checks ran" always says why.
 export const INBOX_COMPARE_SKIPS = [
+  "no_payload",
   "stale_payload",
   "version_skew",
   "not_quiescent",
@@ -175,9 +176,9 @@ export function evaluateInboxCompare(state: InboxCompareState, ctx: InboxCompare
   // to select a team working set — counted, never compared.
   if (scopeKey !== "mine") return { kind: "skip", reason: "scope_uncovered" };
   const slot = state.sessionsProjection[scopeKey];
-  // No payload yet: the replica has nothing to compare against — the cold
-  // case, same as an unstamped crawl.
-  if (!slot) return { kind: "skip", reason: "cold_replica" };
+  // No payload yet: the replica has nothing to compare against. Named apart
+  // from an unstamped crawl: one is the overlay's feed, the other the floor.
+  if (!slot) return { kind: "skip", reason: "no_payload" };
   // Gate 1: the kill switch.
   if (slot.set_digest == null) return { kind: "disabled" };
   // Gate 2: the version gate — deploy skew is silence plus a metric.

@@ -531,6 +531,30 @@ describe("runReconcileCrawl — a closed fence and a truncated walk", () => {
     expect(useInboxStore.getState().syncProgress[namespace]).toEqual({ loading: false, loaded: 0 });
   });
 
+  it("a final pass that throws gives the slot back unstamped, and the next run completes", async () => {
+    const namespace = `throwing-${Math.random()}`;
+    const metaKey = syncMetaKey(namespace, "ws");
+    let fail = true;
+    const crawl = () => runReconcileCrawl({
+      namespace,
+      wsKey: "ws",
+      throttleMs: 0,
+      pageDelayMs: 0,
+      maxPages: 5,
+      fetchPage: async () => ({ rows: [{ _id: "r1", updated_at: 1 }], isDone: true, continueCursor: null }),
+      onPage: () => {},
+      onComplete: () => { if (fail) throw new Error("by-id read failed"); },
+    });
+    crawl();
+    await delay(20);
+    expect(useInboxStore.getState().syncMeta[metaKey]?.backfilledAt).toBeUndefined();
+    expect(useInboxStore.getState().syncProgress[namespace]?.loading).toBe(false);
+    fail = false;
+    crawl();
+    await delay(20);
+    expect(typeof useInboxStore.getState().syncMeta[metaKey]?.backfilledAt).toBe("number");
+  });
+
   it("a walk stopped at maxPages stamps no watermark, and the next run resumes at its checkpoint", async () => {
     const namespace = `truncated-${Math.random()}`;
     const metaKey = syncMetaKey(namespace, "ws");

@@ -602,8 +602,8 @@ of synchronized refetch storms.
 - `inbox_drift { missing, extra, bucket_deltas, fold_deltas, payload_age_ms, scope,
   platform }`: counts only, never ids, deduped to one event per changed digest value.
 - `inbox_digest_heartbeat`, hourly: `{ checks, mismatches, heals, max_payload_age_ms,
-  skips: { stale_payload, version_skew, not_quiescent, cold_replica, truncated_windows,
-  scope_uncovered } }`. Zeros included, so "no drift" is distinguishable from "the
+  skips: { no_payload, stale_payload, version_skew, not_quiescent, cold_replica,
+  truncated_windows, scope_uncovered } }`. Zeros included, so "no drift" is distinguishable from "the
   check never ran", and every skip names its cause.
 
 The acceptance bar is two weeks of heartbeats with zero mismatches across web, desktop,
