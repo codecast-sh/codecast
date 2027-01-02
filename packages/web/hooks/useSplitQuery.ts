@@ -204,9 +204,12 @@ export async function settleSplitPush(
   }
 }
 
+// A large account's live answers come two seconds apart at best, so a short rest must not ask for closer ones.
+const BUSY_GAP_MS = 5_000;
+
 /**
  * A subscription that rests while its answers come close together. An answer that differs from the last one and follows
- * it within two rests, or ends a rest, lets go of the subscription for `rest` ms. The first change after a quiet spell still arrives at
+ * it within two rests (five seconds at least), or ends a rest, lets go of the subscription for `rest` ms. The first change after a quiet spell still arrives at
  * once, and a rest that missed nothing ends in a live subscription. Without `rest` it is useQueryNoThrow.
  */
 function useRestingQuery(query: FunctionReference<"query">, args: Record<string, any> | "skip", rest: number | undefined) {
@@ -233,7 +236,7 @@ function useRestingQuery(query: FunctionReference<"query">, args: Record<string,
       return;
     }
     // After a rest, a different answer is enough: a large account takes seconds to answer, which is no quiet spell.
-    const busy = !!prev && (prev.rested || now - prev.at < 2 * rest);
+    const busy = !!prev && (prev.rested || now - prev.at < Math.max(2 * rest, BUSY_GAP_MS));
     last.current = { value, at: now, rested: busy };
     setHeld(value);
     if (busy) setResting(true);
