@@ -266,12 +266,23 @@ export function replayListIds(body: unknown): string[] {
   return (Array.isArray(rows) ? rows : []).map((r: any) => (typeof r?.id === "string" ? r.id : "")).filter((id: string) => SENTRY_REPLAY_ID.test(id));
 }
 
-/** The rrweb events in a downloaded segments page: a list of segments, each a list of events. Anything else is skipped. */
+/** Above this a Sentry event time is in milliseconds, below it in seconds: the cut Sentry's own recorder uses (timestampToMs). */
+const SENTRY_SECONDS_MAX = 9_999_999_999;
+
+/**
+ * The rrweb events in a downloaded segments page: a list of segments, each a
+ * list of events, every time in milliseconds. Sentry's recorder stamps its
+ * performance spans in seconds. Read as milliseconds, one of them puts the
+ * recording's zero in 1970, so the recording runs for 57 years and its errors
+ * are dated in 2083. Anything else is skipped.
+ */
 export function segmentEvents(body: unknown): RrwebEvent[] {
   const out: RrwebEvent[] = [];
   for (const segment of Array.isArray(body) ? body : []) {
     for (const e of Array.isArray(segment) ? segment : [segment]) {
-      if (e && typeof e === "object" && typeof e.type === "number" && typeof e.timestamp === "number") out.push(e as RrwebEvent);
+      if (e && typeof e === "object" && typeof e.type === "number" && typeof e.timestamp === "number") {
+        out.push((e.timestamp > SENTRY_SECONDS_MAX ? e : { ...e, timestamp: e.timestamp * 1000 }) as RrwebEvent);
+      }
     }
   }
   return out;
