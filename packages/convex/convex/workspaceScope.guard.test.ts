@@ -34,6 +34,7 @@ const PUBLIC_CROSS_TEAM = new Map<string, string>([
   ["calls.ts:getLiveRooms", "huddles the caller may join in any team; rooms are team-keyed, session titles gated per room"],
   ["anchors.ts:listAnchors", "the workspace agents the caller can reach; each row names its scope and team"],
   ["accountPool.ts:listPool", "shared Claude accounts across the caller's teams; each share carries its team"],
+  ["repos.ts:pendingLocalReads", "the repository reads waiting on the caller's own machine, which serves every team its checkouts publish to (it was so when it walked the checkouts); each row names the caller's checkout that answers it"],
   ["permissionRules.ts:add", "membership check for one named team (filtered to it), not a walk"],
   ["planTemplates.ts:list", "templates the caller can start from; each row carries its team name"],
   ["mods.ts:cliGuide", "shared mods the caller runs; narrowed to the mapped team when a path is given, rows carry team_id"],
