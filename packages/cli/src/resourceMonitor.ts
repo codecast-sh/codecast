@@ -19,7 +19,13 @@ export interface ProcessInfo {
    *  what processLineage.ts reads. */
   pgid?: number;
   tty?: string;
+  /** Scheduling priority as ps prints it. */
+  pri?: number;
 }
+
+/** macOS: a process confined to background priority reads 4, a normal one 31. */
+export const darwinBackgroundPids = (snapshot: Map<number, ProcessInfo>): Set<number> =>
+  new Set([...snapshot.values()].filter((p) => p.pri !== undefined && p.pri <= 4).map((p) => p.pid));
 
 /** ps `etime` — elapsed wall time as `[[dd-]hh:]mm:ss` — in seconds. One
  *  whitespace-free token, unlike `lstart`, so it survives the column split the
@@ -339,7 +345,7 @@ export async function captureProcessSnapshot(): Promise<Map<number, ProcessInfo>
   // The terminal as a device number on macOS: `tty` names it by searching
   // /dev, which made this ps 3 to 10 times slower under load (2026-10-09).
   const terminal = process.platform === "darwin" ? "tdev" : "tty";
-  const captured = await resourceProbe("processes", () => execFileAsync("ps", ["-eo", `pid=,ppid=,pcpu=,rss=,etime=,pgid=,${terminal}=,comm=`], {
+  const captured = await resourceProbe("processes", () => execFileAsync("ps", ["-eo", `pid=,ppid=,pcpu=,rss=,etime=,pgid=,${terminal}=,pri=,comm=`], {
     timeout: PROCESS_SNAPSHOT_BUDGET_MS,
     killSignal: "SIGKILL",
     maxBuffer: 16 * 1024 * 1024,
@@ -379,14 +385,16 @@ export function parseProcessSnapshot(stdout: string, collectedAt = Date.now(), u
     const elapsedSec = etimeSec !== undefined && etimeSec <= maxElapsedSec ? etimeSec : undefined;
     // pgid and tty joined later still, so a line without them reads as before.
     const group = parts.length > 7 && /^\d+$/.test(parts[5]) && TTY_TOKEN.test(parts[6]);
+    const pri = group && parts.length > 8 && /^-?\d+$/.test(parts[7]) ? Number(parts[7]) : undefined;
     result.set(pid, {
       pid,
       ppid,
       cpu,
       rss: rss * 1024,
-      command: parts.slice(group ? 7 : 5).join(" "),
+      command: parts.slice(pri !== undefined ? 8 : group ? 7 : 5).join(" "),
       ...(elapsedSec !== undefined ? { startedAt: collectedAt - elapsedSec * 1000 } : {}),
       ...(group ? { pgid: Number(parts[5]), tty: parts[6] } : {}),
+      ...(pri !== undefined ? { pri } : {}),
     });
   }
   return result;

@@ -7,7 +7,7 @@ import { applyBackground } from "./backgroundPriority.js";
 import fs from "node:fs/promises";
 import { execFileAsync } from "./proc.js";
 import { diskSpace } from "./diskFull.js";
-import type { ProcessInfo } from "./resourceMonitor.js";
+import { darwinBackgroundPids, type ProcessInfo } from "./resourceMonitor.js";
 import type { SyncService } from "./syncService.js";
 import { waitingJobs, writeRanks } from "./checkPlaces.js";
 import { RESOURCE_PROCESS_LIMIT, type MachineResourceSnapshot, type ResourceGroup, type ResourceKind, type ResourceProcess } from "@codecast/shared/contracts";
@@ -322,7 +322,7 @@ export async function collectMachineResources(deviceId: string, snapshot: Map<nu
       load1: os.loadavg()[0], logicalCpus: os.cpus().length, ...(snapshot ? { processCount: snapshot.size } : {}),
       ...(cpu === undefined ? {} : { cpuPercent: cpu }), ...rates, ...(disk ? { diskFreeBytes: disk.free } : {}),
     },
-    ...summarizeProcesses(await applyBackground(await annotateLocalData(attributeProcesses(snapshot ?? new Map(), sessions, snapshot && envSessionLookup(snapshot, sessions), await simulatorHolders(snapshot))))),
+    ...summarizeProcesses(await applyBackground(await annotateLocalData(attributeProcesses(snapshot ?? new Map(), sessions, snapshot && envSessionLookup(snapshot, sessions), await simulatorHolders(snapshot))), undefined, process.platform === "darwin" && snapshot ? darwinBackgroundPids(snapshot) : undefined)),
     collectionDurationMs: Math.round(performance.now() - startedMono),
     limitations: [...(snapshot ? [] : ["Process capture failed or timed out; process totals and session attribution are unavailable."]), "Process RSS includes shared pages and is not reclaimable memory.", "Shared and detached services may remain after a session moves.", "Network totals cover physical Ethernet/Wi-Fi interfaces; loopback and tunnels are excluded.", "Disk rates cover block devices, including disk images on Mac; they are not per-session I/O.", "Thread counts are not collected by this adapter.", "Processes with more than 32 session owners are left unattributed.", ...(process.platform === "linux" ? ["Process CPU is the ps lifetime average; machine CPU uses the interval between samples."] : [])],
   };

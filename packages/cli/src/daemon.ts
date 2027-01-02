@@ -488,7 +488,7 @@ import { writeStoredConfig } from "./config/storedConfig.js";
 import { configDirTarget, fenceAdmits, fenceTargetOf, type FenceKind } from "./configFence.js";
 import { AwakeIdleClock, captureProcessSnapshot, collectSessionResources, decodeAwakeIdleSnapshot, formatResourcesLog, restorableAwakeIdle, nextAwakeIdleMs, shouldReportMetrics, stableAgentStartedAt, type ReportedMetrics, type SessionResources } from "./resourceMonitor.js";
 import { collectMachineResources, sampleMemory, processesStartedOutside, readHostPressure, readOnBattery, reportMachine } from "./systemResources.js";
-import { setBackgroundSessions, setGovernorBackground, holdForDelivery, isDeliveryHeld } from "./backgroundPriority.js";
+import { CAN_LOWER, logBackgroundTo, setBackgroundSessions, setGovernorBackground, holdForDelivery, isDeliveryHeld } from "./backgroundPriority.js";
 import { BOOT_LOAD_RATIO_CAUTIOUS, bootPacingAfter, planBootPacing, type BootPacingPlan, type BootPacingTier } from "./bootPacing.js";
 import { darwinExecStrings } from "./darwinProcess.js";
 import { createPsSnapshots, mayBeAgent, psOne, PS_AUX, PS_PARENTS, PS_PARENTS_ARGS } from "./psSnapshot.js";
@@ -18390,7 +18390,7 @@ export function starvedAcross(before: AgentCpuSample, after: AgentCpuSample): bo
  * keys inside it are dropped and the text kept, so each further write lands as
  * another copy ("continuecontinuecontinue"). macOS only: Linux ps counts whole
  * seconds, too coarse to tell a starved second from a quiet one, and the
- * governor there only renices. Anything unreadable answers false.
+ * governor there lowers nothing. Anything unreadable answers false.
  */
 export async function tmuxAgentStarved(target: string, sampleMs = 1_000): Promise<boolean> {
   if (process.platform !== "darwin") return false;
@@ -25429,6 +25429,7 @@ let unattendedHere: string[] = (() => {
   return last && Date.now() - last.at < 10 * 60_000 ? last.unattended : [];
 })();
 
+logBackgroundTo((line) => log(`[GOVERNOR] ${line}`));
 async function applyGovernorBackground(): Promise<void> {
   await setGovernorBackground(governor.confined);
 }
@@ -25436,7 +25437,7 @@ async function applyGovernorBackground(): Promise<void> {
 async function governorTick(): Promise<void> {
   const confinedBefore = governor.confined.length;
   // A session a message is going into is not a candidate: it is out of the cage until its hold lapses.
-  const candidates = unattendedHere.filter((id) => !isDeliveryHeld(id));
+  const candidates = CAN_LOWER ? unattendedHere.filter((id) => !isDeliveryHeld(id)) : [];
   const { before, after } = sampleLoad(candidates.map((id) => ({ id, cpu: latestSessionResources.get(id)?.cpu ?? 0 })));
   void writeGovernorState(unattendedHere);
   const confined = governor.confined.length;
