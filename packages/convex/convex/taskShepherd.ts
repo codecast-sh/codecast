@@ -439,7 +439,7 @@ export const triggerChanged = internalMutation({
         await ctx.db.patch(row._id, { enabled: true, off_reason: undefined, sent_at: undefined, told_at: settled.told_at, waits: settled.waits, kept: settled.kept, trigger_id: args.trigger_id, updated_at: now });
         // What came while it was killed is kept as it would have been had the row been on.
         const task: Doc<"tasks"> | null = await ctx.db.get(row.task_id);
-        if (task) await keepWhileClosed(ctx, { ...row, told_at: settled.told_at, kept: settled.kept } as Row, task, now);
+        if (task) await keepWhileClosed(ctx, { ...row, told_at: settled.told_at, waits: settled.waits, kept: settled.kept } as Row, task, now);
         moved++;
       } else if (args.mode === "ended" && row.enabled) {
         const trigger = await ctx.db.get(args.trigger_id);

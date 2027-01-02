@@ -186,8 +186,10 @@ export async function keepWhileClosed(ctx: Ctx, row: Row, task: Doc<"tasks">, no
   const since = row.told_at ?? row.created_at;
   const came: Doc<"task_comments">[] = await ctx.db.query("task_comments").withIndex("by_task_id", (q: any) => q.eq("task_id", task._id).gt("_creationTime", since)).order("desc").take(READ_CAP);
   let kept = await keptStanding(ctx, row.kept);
+  // What already waits (a press before the close, an answer before the kill) is on its way: kept as well, it would be named as not sent.
+  const waiting = new Set((row.waits ?? []).map((w) => String(w.comment_id ?? "")));
   for (const c of came.reverse()) {
-    if (isOwnWords(c, row, owner) || kept.some((k) => String(k.comment_id ?? "") === String(c._id))) continue;
+    if (waiting.has(String(c._id)) || isOwnWords(c, row, owner) || kept.some((k) => String(k.comment_id ?? "") === String(c._id))) continue;
     const judged = await judge(c);
     if (!judged.go && judged.why !== "own") kept = withKept(kept, { at: c._creationTime, why: judged.why, where: judged.where, who: judged.who, comment_id: c._id });
   }

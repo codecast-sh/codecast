@@ -145,6 +145,32 @@ describe("a kill and its undo keep what came meanwhile", () => {
   });
 });
 
+describe("what already waits is not kept a second time", () => {
+  test("a pressed comment after a close and a reopen is sent once, and not named as kept", async () => {
+    const w = await shepherded();
+    await keepComment(w, "pressed once");
+    await tell(w);
+    await note(w, { closed: "done" });
+    await reopen(w);
+    expect((await shepherdRow(w)).kept).toBeUndefined();
+    await fire(w);
+    const text = await prompt(w);
+    expect(text).toContain("pressed once");
+    expect(text).not.toContain("Kept, not sent");
+  });
+
+  test("a person known by email who waited through a kill and its undo still waits, and is not kept", async () => {
+    const w = await shepherded();
+    const id = await addComment(w, { author: "Mia", text: "a confirmed answer", external });
+    await note(w, { comment_id: id, author: { ...MIA, email: "mia@example.test" } });
+    await changed(w, "killed");
+    await changed(w, "rearm");
+    const row = await shepherdRow(w);
+    expect(row.waits.map((x: any) => String(x.comment_id))).toEqual([String(id)]);
+    expect(row.kept).toBeUndefined();
+  });
+});
+
 describe("one writer is judged once", () => {
   test("twenty comments of one teammate cost one read of the teammate", async () => {
     const w = await shepherded();
