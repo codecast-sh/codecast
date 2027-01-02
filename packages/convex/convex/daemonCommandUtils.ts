@@ -4,7 +4,7 @@ import type { MutationCtx } from "./_generated/server";
 import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, MID_TURN_AGENT_STATUSES, START_STILL_ENDING, START_STOPPED, WORK_STARTING_DAEMON_COMMANDS, carryStartArgs, commandsSession, isClosedSession, localAgentTypeOf } from "@codecast/shared/contracts";
 import { enqueuePendingMessage, releaseQueuedForUser, resetConversationPendingMessages } from "./pendingMessages";
 import { cancelQuietTurn } from "./lib/cancelMessages";
-import { resolveCloudDevice } from "./cloudPlacement";
+import { liveCloudSpawnFor, resolveCloudDevice } from "./cloudPlacement";
 import { personSendContent } from "./teamSuggestions";
 import { startOnCloudHost, startQueuedForResume } from "./lib/startQueue";
 import { claudeProfileResumeArgs } from "./lib/claudeProfileArgs";
@@ -351,6 +351,41 @@ export async function canReadSessionCommand(ctx: DbCtx, userId: Id<"users">, row
 }
 
 /**
+ * A row still parked on a cloud host has no agent to resume or kill, and the daemon is not shown its messages, so an
+ * agent opened for it would sit idle. Resume and Restart both come here first: a start that failed, or that nobody is
+ * preparing any more, is made again, and one still being prepared goes on. False when the row is not parked.
+ * `deviceId` is a host picked for this try: a pick is binding, a plain retry keeps what the row was. `requestId` is
+ * the press it answers, recorded as a resume that is already done.
+ */
+export async function restartCloudPlacement(
+  ctx: DbCtx,
+  conversationId: Id<"conversations">,
+  opts: { leaveOut?: string[]; deviceId?: string; requestId?: string; /** Its folder changed, so a start being prepared is for the old one. */ moved?: boolean } = {},
+): Promise<boolean> {
+  const conv: Doc<"conversations"> | null = await ctx.db.get(conversationId);
+  if (conv?.cloud_placement !== "pending" || !conv.owner_device_id) return false;
+  if (conv.cloud_placement_failed_at || opts.moved || !(await liveCloudSpawnFor(ctx, conv.user_id, conv._id))) {
+    const picked = opts.deviceId ? await resolveCloudDevice(ctx, conv.user_id, opts.deviceId, conv) : null;
+    await startOnCloudHost(ctx, conv.user_id, conv, picked?.device_id ?? conv.owner_device_id, {
+      force: true, leaveOut: opts.leaveOut, machineDefault: !picked && conv.cloud_machine_default,
+    });
+  }
+  if (opts.requestId !== undefined) {
+    const now = Date.now();
+    await ctx.db.insert("daemon_commands", {
+      user_id: conv.user_id,
+      request_id: opts.requestId,
+      command: "resume_session" as const,
+      args: JSON.stringify({ session_id: conv.session_id, conversation_id: conv._id }),
+      created_at: now,
+      executed_at: now,
+      result: JSON.stringify({ reparked: true }),
+    });
+  }
+  return true;
+}
+
+/**
  * The gentle resume (re-attach + redeliver) — the ONE core behind
  * users.resumeSession, dispatch.resumeSession and convCommand("resumeSession").
  * Runner or second-party owner may call it; the command is runner-addressed.
@@ -367,18 +402,8 @@ export async function resumeConversationSession(
   | { command_id: Id<"daemon_commands"> }
 > {
   const conversation = await requireSessionCommandTarget(ctx, userId, conversationId);
-  // A cloud park whose `cast cloud start` failed has no agent to resume: the
-  // retry is a fresh park on the same host, carrying what the human chose to
-  // leave out of an over-cap context, or on the host they picked when that one
-  // was full (a pick is binding; a plain retry keeps what the row was). Before the fresh-session skip, since a
-  // row that never started has no messages yet.
-  if (conversation.cloud_placement === "pending" && conversation.cloud_placement_failed_at && conversation.owner_device_id) {
-    const picked = opts.deviceId ? await resolveCloudDevice(ctx, conversation.user_id, opts.deviceId, conversation) : null;
-    await startOnCloudHost(ctx, conversation.user_id, conversation, picked?.device_id ?? conversation.owner_device_id, {
-      force: true, leaveOut: opts.leaveOut, machineDefault: !picked && conversation.cloud_machine_default,
-    });
-    return { reparked: true };
-  }
+  // Before the fresh-session skip, since a row that never started has no messages yet.
+  if (conversation.cloud_placement_failed_at && await restartCloudPlacement(ctx, conversation._id, opts)) return { reparked: true };
 
   if (!conversation.session_id) {
     throw new Error("No session ID on this conversation");

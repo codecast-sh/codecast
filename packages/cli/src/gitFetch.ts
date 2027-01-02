@@ -30,6 +30,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { githubRepo } from "./cloud/gitOrigin.js";
+import { isGitAuthError, isSshRemote } from "./gitIdentity.js";
 import { noCleanup } from "./gitNoCleanup.js";
 import { execFileAsync } from "./proc.js";
 import { runGitGroup } from "./gitGroup.js";
@@ -75,6 +77,8 @@ export interface FetchOptions {
   config?: readonly string[];
   /** This fetch may drop the names its remote deleted, once `pruning` allows any to. */
   prune?: boolean;
+  /** False for a caller with another login to try before reading without one (fetchAnonymously). */
+  anonymous?: boolean;
   /** Asked until git starts, before anything is written: why this repository gets no fetch, or null. */
   stop?: () => Promise<string | null>;
 }
@@ -111,8 +115,29 @@ const queued = new Map<string, { key: string; run: Promise<FetchResult>; /** It 
  * holds the process open. One that asks the same as the last one waiting or running takes its answer, unless it is
  * `fresh` and that one has begun: its answer can predate a push.
  */
-export function fetchRemote(cwd: string, args: string[], opts: FetchOptions = {}): Promise<FetchResult> {
-  return enqueue(cwd, args, opts, true);
+export async function fetchRemote(cwd: string, args: string[], opts: FetchOptions = {}): Promise<FetchResult> {
+  const res = await enqueue(cwd, args, opts, true);
+  return (opts.anonymous !== false && (await fetchAnonymously(cwd, args, opts, res))) || res;
+}
+
+/**
+ * The same fetch over https with no login, when ssh refused `refused` and the remote is on GitHub: a public repository
+ * answers anyone, so a machine whose key has no access still gets its code. It writes nothing to the repository's
+ * config and gives no push. Null when there was nothing to ask, or the repository did not answer (a private one): the
+ * ssh refusal then stands, which names what to fix.
+ */
+export async function fetchAnonymously(cwd: string, args: string[], opts: FetchOptions, refused: FetchResult): Promise<FetchResult | null> {
+  if (refused.ok || refused.received || refused.stopped || !(isGitAuthError(refused.stderr) || /host key verification failed/i.test(refused.stderr))) return null;
+  const remote = args.find((a) => !a.startsWith("-")) ?? "origin";
+  const url = (await gitLine(cwd, ["config", "--get", `remote.${remote}.url`], opts.env)) || remote;
+  const repo = isSshRemote(url) ? githubRepo(url) : undefined;
+  if (!repo) return null;
+  const res = await enqueue(cwd, args, {
+    ...opts,
+    config: [...(opts.config ?? []), `url.https://github.com/${repo}.git.insteadOf=${url}`, "credential.helper=", "http.extraHeader=", "http.https://github.com/.extraHeader="],
+    env: { ...(opts.env ?? process.env), GIT_ASKPASS: "true" }, // answers every question with nothing
+  }, true);
+  return res.ok || res.stopped ? res : null;
 }
 
 async function enqueue(cwd: string, args: string[], opts: FetchOptions, mayAskAgain: boolean): Promise<FetchResult> {

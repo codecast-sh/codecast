@@ -8,9 +8,9 @@ import { workspaceHasFeature } from "./teamFeatureGuard";
 import { limitLeft, repin } from "./modelRoom";
 import { startRank } from "./startQueueRank";
 import { DEVICE_ONLINE_MS, pickOwnerDevice, type RoutableDevice, pathUnderRoot } from "../deviceRouting";
-import { type AgentClientId, type AgentDefinitionSpec, type QueueDevice, type QueueSample, type QueueStart, checkoutInUseMessage, deviceWakesOnUse, findModelOption, fromConvexAgentType,isClosedSession, localAgentTypeOf, machineHoldRow, modelAgentKey, placeStart, queueKey, splitJoinedModelEffort, QUEUED_RESUME_REFUSAL, startNowDevice } from "@codecast/shared/contracts";
+import { type AgentClientId, type AgentDefinitionSpec, type CloudStartFrom, type QueueDevice, type QueueSample, type QueueStart, checkoutInUseMessage, deviceWakesOnUse, findModelOption, fromConvexAgentType,isClosedSession, localAgentTypeOf, machineHoldRow, modelAgentKey, placeStart, queueKey, splitJoinedModelEffort, QUEUED_RESUME_REFUSAL, startNowDevice } from "@codecast/shared/contracts";
 import { assertNotRegisterOnly } from "./registerOnly";
-import { cloudPlacementNeeded, parkOnCloudHost, findSharedCheckoutOccupant, takePlainlyOnCloudHost, type ParkOpts } from "../cloudPlacement";
+import { cloudPlacementNeeded, effectiveStartFrom, parkOnCloudHost, findSharedCheckoutOccupant, takePlainlyOnCloudHost, type ParkOpts } from "../cloudPlacement";
 import { PIN_NEEDS_NEWER_DAEMON, claudeProfileStart, noMemoryDeviceProblem } from "../sessionLaunch";
 import { codexProfileStart } from "../codexProfileLaunch";
 import { opencodeProfileStart } from "../opencodeProfileLaunch";
@@ -383,6 +383,7 @@ export async function startOnCloudHost(
   if (took === "busy") return null;
   const gitRoot = opts.gitRoot ?? conv.git_root;
   const model = launchModelKeyOf(conv.agent_type, conv.model);
+  const workspace = opts.workspace ?? conv.cloud_workspace;
   return await enqueueStartSession(ctx, userId, {
     conversationId: conv._id,
     agentType: fromConvexAgentType(conv.agent_type),
@@ -393,7 +394,8 @@ export async function startOnCloudHost(
     ...(conv.effort ? { effort: conv.effort } : {}),
     ...(conv.cc_account ? { ccAccount: conv.cc_account, ccAccountAuto: conv.cc_account_auto === true } : {}),
     ...launch,
-    isolated: (opts.workspace ?? conv.cloud_workspace) !== "shared",
+    isolated: workspace !== "shared",
+    startFrom: effectiveStartFrom(workspace, opts.startFrom, conv.cloud_start_from),
     targetDeviceId: hostId,
     targetIsDefault: false,
     // It is decided: no second look at placement, and a host that was picked is not queued for.
@@ -423,6 +425,9 @@ export async function enqueueStartSession(
     sessionId?: string;
     isolated?: boolean;
     worktreeName?: string;
+    /** Set by startOnCloudHost: the host fetches origin and starts from its default branch (cli freshStart.ts), and says
+     *  so when a checkout was asked for, which no laptop was there to send. Older daemons start from the host's checkout. */
+    startFrom?: CloudStartFrom;
     prompt?: string;
     createdAt?: number;
     // Per-session launch overrides (shared-contract option key + effort level).
@@ -645,6 +650,7 @@ export async function enqueueStartSession(
   if (opts.sessionId) args.session_id = opts.sessionId;
   if (opts.isolated) args.isolated = true;
   if (opts.worktreeName) args.worktree_name = opts.worktreeName;
+  if (opts.startFrom) args.start_from = opts.startFrom;
   if (opts.homeOk) args.home_ok = true;
   if (opts.prompt) args.prompt = opts.prompt;
   if (model) args.model = model;
