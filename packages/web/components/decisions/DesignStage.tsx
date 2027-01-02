@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Check, Fingerprint, Info, Play } from "lucide-react";
-import { designOptionName, designOptions, designScreen, isTallShot, type DesignShot } from "@codecast/shared/contracts/designCard";
+import { designOptionName, designOptions, designScreen, designTiles, type DesignShot } from "@codecast/shared/contracts/designCard";
 import { useTrackedStore, type SessionDecisionItem, type DecisionOption } from "../../store/inboxStore";
 import { usePageInfo } from "../../hooks/usePageInfo";
 import { useT } from "../../hooks/useI18n";
@@ -12,10 +12,12 @@ import { PageThumb } from "../PageThumb";
 import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 import { DecisionOptionRow } from "./DecisionOptionList";
 import { DesignViewer } from "./DesignViewer";
+import { useDesignFit } from "./useDesignFit";
 import "./designStage.css";
 
 // A design card's pictures (contracts/designCard): what the person came to
-// look at, as large as the card allows, straight under the question. Several
+// look at, straight under the question, as large as the pane holds with their
+// answers in view (useDesignFit). Several
 // designed options are versions to pick from, side by side with their pick
 // button under each; one is a design to ship or not, its shots together and
 // its answers in the card's foot. Presentational: who may pick, what holds an
@@ -37,6 +39,11 @@ export type DesignPick = {
   tags?: (index: number) => ReactNode;
 };
 
+/** A picture's width over its height, when its size is known. */
+const ratioOf = (s: DesignShot | undefined): number | undefined => (s?.width && s.height ? s.width / s.height : undefined);
+/** A page's thumbnail, and a picture whose size is not known yet. */
+const PAGE_RATIO = 1200 / 630;
+
 type Start = { option: number | null; nth: number; live: boolean };
 
 export function DesignStage({ decision, pick, chosen }: { decision: DesignDecision; pick?: DesignPick; chosen?: ReadonlySet<number> }) {
@@ -46,18 +53,17 @@ export function DesignStage({ decision, pick, chosen }: { decision: DesignDecisi
   const close = useCallback(() => setStart(null), []);
   const versions = designed.length > 1;
   const settled = !pick && !!chosen?.size;
-  const tall = designed.every((i) => decision.options[i]!.shots?.length && decision.options[i]!.shots!.every(isTallShot));
   // How it looks today, in place of every new screen that has one.
   const [today, setToday] = useState(false);
   const before = !!decision.today_shots?.length;
-  // Side by side while each stays readable, else rows of as even a length as they make.
-  const count = designed.length;
-  const columns = tall ? (count <= 5 ? count : 4) : count <= 3 ? count : count === 4 ? 2 : 3;
+  const stage = useRef<HTMLDivElement>(null);
+  const ratios = useMemo(() => designed.flatMap((i) => Array.from({ length: versions ? 1 : Math.max(1, decision.options[i]!.shots?.length ?? 0) }, (_, nth) => ratioOf(designScreen(decision, i, nth, false).size) ?? PAGE_RATIO)), [decision, designed, versions]);
+  useDesignFit(stage, { ratios, versions });
   const view = (option: number) => (nth: number, live: boolean, today = false) => setStart({ option: today ? null : option, nth, live });
   return (
     <>
-      <div className="design-stage" data-design-stage={versions ? "versions" : "one"}>
-      <div className="design-row" data-row={versions ? "versions" : "one"} data-tall={tall ? "" : undefined} style={{ "--design-columns": columns } as CSSProperties}>
+      <div ref={stage} className="design-stage" data-design-stage={versions ? "versions" : "one"} style={{ "--design-widest": Math.max(...ratios) } as CSSProperties}>
+      <div className="design-row" data-row={versions ? "versions" : "one"}>
         {versions ? designed.map((i) => {
           const o = decision.options[i]!;
           const on = !!chosen?.has(i);
@@ -77,7 +83,7 @@ export function DesignStage({ decision, pick, chosen }: { decision: DesignDecisi
         }) : designed.map((i) => {
           const o = decision.options[i]!;
           return Array.from({ length: Math.max(1, o.shots?.length ?? 0) }, (_, nth) => (
-            <div key={`${i}:${nth}`} className="design-screen" data-design-option={i} data-tall={isTallShot(o.shots?.[nth]) ? "" : undefined}>
+            <div key={`${i}:${nth}`} className="design-screen" data-design-option={i}>
               <Shot decision={decision} index={i} nth={nth} today={today} onView={view(i)} />
             </div>
           ));
@@ -102,11 +108,12 @@ function Shot({ decision, index, nth, today, onView }: { decision: DesignDecisio
   const { shot, page, absent, size } = designScreen(decision, index, nth, today);
   // A shot whose size the card does not carry takes its place once it is read.
   const [measured, setMeasured] = useState<number>();
-  const ratio = size?.width && size.height ? size.width / size.height : measured ?? 1200 / 630;
+  const ratio = ratioOf(size) ?? measured ?? PAGE_RATIO;
+  const shape = { aspectRatio: ratio, "--design-ratio": ratio } as CSSProperties;
   const name = shot?.alt || designOptionName(option);
-  if (absent) return <div className="design-shot design-absent" style={{ aspectRatio: ratio }} data-design-absent>{t("Not there today")}</div>;
+  if (absent) return <div className="design-shot design-absent" style={shape} data-design-absent>{t("Not there today")}</div>;
   return (
-    <div className="design-shot" style={{ aspectRatio: ratio }}>
+    <div className="design-shot" style={shape}>
       <button type="button" className="design-shot-open" onClick={() => onView(nth, !shot, today)} aria-label={t("Open {name} full size", { name })} data-design-open={nth}>
         {shot
           ? <PictureImg src={shot.src} alt={shot.alt} onLoad={shot === size && !shot.width ? (e) => { const { naturalWidth: w, naturalHeight: h } = e.currentTarget; if (w && h) setMeasured(w / h); } : undefined} />
@@ -125,7 +132,7 @@ function MoreShot({ shot, size, onView }: { shot?: DesignShot; size: DesignShot;
   const t = useT();
   if (!shot) return null;
   return (
-    <button type="button" onClick={onView} title={shot.label ?? shot.alt} aria-label={t("Open {name} full size", { name: shot.alt })} style={{ aspectRatio: size.width && size.height ? size.width / size.height : 1.6 }}>
+    <button type="button" onClick={onView} title={shot.label ?? shot.alt} aria-label={t("Open {name} full size", { name: shot.alt })} style={{ aspectRatio: ratioOf(size) ?? 1.6 }}>
       <PictureImg src={shot.src} alt={shot.alt} small />
     </button>
   );
@@ -212,14 +219,23 @@ export function DesignHead({ children, words, options }: { children: ReactNode; 
   );
 }
 
-/** The designs in one small row, where the card itself is folded; pressing it opens the card. */
-export function DesignStrip({ decision, onOpen }: { decision: DesignDecision; onOpen: () => void }) {
+/** The designs in a row where the card itself is folded: each version, or each screen of one design, with its name. A
+ *  press opens it full size, where it can be picked. */
+export function DesignStrip({ decision, pick }: { decision: DesignDecision; pick?: DesignPick }) {
   const t = useT();
-  const shots = designOptions(decision).flatMap((i) => decision.options[i]!.shots ?? []).slice(0, 6);
-  if (!shots.length) return null;
+  const [start, setStart] = useState<Start | null>(null);
+  const close = useCallback(() => setStart(null), []);
   return (
-    <button type="button" className="design-strip" onClick={onOpen} aria-label={t("Look at the designs")} data-design-strip>
-      {shots.map((s, k) => <PictureImg key={k} src={s.src} alt={s.alt} small style={{ aspectRatio: s.width && s.height ? s.width / s.height : 1.6 }} />)}
-    </button>
+    <>
+      <div className="design-strip" data-design-strip>
+        {designTiles(decision).map(({ option, nth, shot, page, name }) => (
+          <button type="button" key={`${option}:${nth}`} className="design-tile" style={{ "--design-ratio": ratioOf(shot) ?? PAGE_RATIO } as CSSProperties} onClick={() => setStart({ option, nth, live: !shot })} aria-label={t("Open {name} full size", { name })} data-design-tile={option}>
+            <span className="design-tile-picture">{shot ? <PictureImg src={shot.src} alt={shot.alt} small /> : page && <PrototypeThumb slug={page} decisionId={decision._id} title={name} />}</span>
+            <span className="design-tile-name">{name}</span>
+          </button>
+        ))}
+      </div>
+      {start && <DesignViewer decision={decision} start={start} pick={pick} onClose={close} />}
+    </>
   );
 }

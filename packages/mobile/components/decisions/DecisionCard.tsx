@@ -169,7 +169,7 @@ export function DecisionCard({ decisionRef, docked = false, question }: { decisi
   }
   if (docked && !settledOf(row, forMe)) {
     const single = (row.kind ?? 'single') === 'single';
-    // A design card is looked at before it is answered: its pictures in small, and the decision a tap away.
+    // A design card is looked at before it is answered: its pictures, each opening full size, where it is picked.
     const design = isDesignCard(row);
     const inline = single && !design && options.length > 0 && options.length <= 4;
     // The person's own words lead here too (CC-design-5); while they hold words, the options wait (heldForWords).
@@ -185,7 +185,7 @@ export function DecisionCard({ decisionRef, docked = false, question }: { decisi
           {item ? <QueueChip item={item} now={now} /> : null}
           <Text style={styles.question} numberOfLines={3}>{row.question}</Text>
         </Pressable>
-        {design ? <DesignStrip decision={row} onOpen={open} /> : null}
+        {design ? <DesignStrip decision={row} decisionId={decisionId} pick={single ? { onPick: (i) => answer({ index: i }), held: (i) => heldForWords(!!dockText.trim(), options[i]) } : undefined} /> : null}
         <UntilNote row={row} />
         {box.field && !planOfDecision(row) ? (
           <View style={styles.dockWords}>

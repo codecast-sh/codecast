@@ -50,6 +50,12 @@ export function designFrames(d: ShotsCard): DesignFrame[] {
   return Array.from({ length: deepest }, (_, nth) => versions.flatMap((v) => v[nth] ?? [])).flat();
 }
 
+/** The pictures of a card that is folded: each version by its name, or each screen of one design by its own. */
+export function designTiles(d: ShotsCard): (DesignFrame & { option: number; name: string })[] {
+  const several = designOptions(d).length > 1;
+  return designFrames(d).flatMap((f) => (f.option === null || (several && f.nth > 0) ? [] : [{ ...f, option: f.option, name: (!several && f.shot?.label) || designOptionName(d.options[f.option]!) }]));
+}
+
 /**
  * What one screen's frame on the card holds. New: the option's picture, or its prototype where it has none. Today: the
  * same screen as it looks now, or nothing where there is none (`absent`), so what is proposed never shows under Today.

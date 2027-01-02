@@ -21,7 +21,7 @@
 // draws them in the app's palette and a hosted conversation's approval card
 // in its hosted colours (components/hosted).
 import { useRef, useState } from 'react';
-import { Pressable, StyleSheet, View, type TextInput as RNTextInput, type PressableProps, type StyleProp, type ViewStyle } from 'react-native';
+import { Pressable, StyleSheet, View, type TextInput as RNTextInput, type PressableProps, type StyleProp, type ViewStyle, type LayoutChangeEvent } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Feather from '@expo/vector-icons/Feather';
@@ -156,6 +156,9 @@ export function AnswerControls({
   const design = isDesignCard(decision);
   const drawn = design && (kind === 'single' || kind === 'multi');
   const designed = drawn ? designOptions(decision) : [];
+  // What stands under one design's pictures, as first laid out: a note that grows never shrinks them.
+  const [below, setBelow] = useState<{ box?: number; rows?: number }>({});
+  const measured = (part: 'box' | 'rows') => (design ? (e: LayoutChangeEvent) => { const { height } = e.nativeEvent.layout; setBelow((was) => (was[part] ? was : { ...was, [part]: height })); } : undefined);
   const shipped = designed.length === 1 ? designed[0]! : -1;
   const hasBox = wordsBox || gateNote >= 0;
   // A design card's box asks what should change, so where it has a Revise its words are that Revise's note.
@@ -268,11 +271,12 @@ export function AnswerControls({
           decision={decision}
           decisionId={decisionId}
           row={designed.length > 1 ? (i) => row(i, i) : undefined}
+          below={(below.box ?? 0) + (below.rows ?? 0) + Spacing.md * 2}
           pick={drawn ? { onPick: (i) => pressOf(i)?.(), held: heldOf, toggles: kind === 'multi', picked: (i) => view.picked.includes(i) } : undefined}
         />
       ) : null}
       {wordsBox || gateNote >= 0 ? (
-        <View style={styles.field}>
+        <View style={styles.field} onLayout={measured('box')}>
           <TextInput
             ref={wordsRef}
             style={[styles.input, styles.words, { color: look.text, backgroundColor: look.surface, borderColor: look.border }]}
@@ -288,7 +292,7 @@ export function AnswerControls({
           ) : null}
         </View>
       ) : null}
-      <View style={styles.options}>
+      <View style={styles.options} onLayout={measured('rows')}>
         {listed.map((i, pos) => row(i, pos))}
       </View>
 

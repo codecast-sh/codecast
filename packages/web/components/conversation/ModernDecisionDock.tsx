@@ -46,7 +46,7 @@ export type DockedAsk = { key: string; position: number; question: string };
 
 export function ModernDecisionDock({ question, designs, excerpt, source, kicker, aside, options, recommended, proceedingWith, proceedingLabel, held, onAnswer, text, onText, onAnswerText, wordsPlaceholder = WORDS_PLACEHOLDER, onOpen, answerable, others = [], othersOpen, onOthersOpen, onPick, collapsed = false, onCollapsed }: {
   question: string;
-  /** A design card's pictures in one small row, over the excerpt (DesignStrip). */
+  /** A design card's pictures, each named and opening full size, in the excerpt's place (DesignStrip). */
   designs?: ReactNode;
   /** The ask's reasoning as plain text; its first lines show under the question. */
   excerpt?: string;

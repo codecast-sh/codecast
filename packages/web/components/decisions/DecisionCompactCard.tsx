@@ -243,6 +243,7 @@ export function DecisionCompactCardView({
       // transcript card does (changeCard.css), and only it shows keycaps.
       data-keys-live={keys && decision.card ? "" : undefined}
       data-embedded={embedded ? "" : undefined}
+      data-design-card={design ? "" : undefined}
       className={`decision-card ${embedded ? "" : "rounded-lg border bg-sol-card/40 "}transition-colors ${embedded ? "" : selected ? "border-sol-violet/60 bg-sol-violet/5" : keys && !line && !decision.card ? "border-sol-yellow/40" : "border-sol-border/70 hover:border-sol-border"}`}
     >
       <div className={embedded ? "pt-1 pb-2" : "px-4 pt-3 pb-2"}>
