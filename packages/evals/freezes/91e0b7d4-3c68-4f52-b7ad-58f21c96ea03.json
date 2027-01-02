@@ -1,0 +1,26 @@
+{
+  "name": "settle where-it-comes-from-and-ways-to-change-it",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:where-it-comes-from-and-ways-to-change-it"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:where-it-comes-from-and-ways-to-change-it",
+    "title": "settle where-it-comes-from-and-ways-to-change-it"
+  },
+  "asOf": "2027-01-02T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/where-it-comes-from-and-ways-to-change-it.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "91e0b7d4-3c68-4f52-b7ad-58f21c96ea03",
+  "createdAt": "2027-01-02T12:00:00.000Z"
+}

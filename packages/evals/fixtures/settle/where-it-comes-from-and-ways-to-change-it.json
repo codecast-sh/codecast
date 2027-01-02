@@ -1,0 +1,27 @@
+{
+  "asOf": "2027-01-02T12:00:00.000Z",
+  "notes": "the person asked where a message comes from; it does what it was made to do, and the agent ends on ways it could be changed: the question has its answer",
+  "label": {
+    "verdict": "done"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "It is a hint from `showPickHint()` in `src/list/keys.ts`. Theo added it in November so that a shortcut never acts on a row you did not pick.\n\nIt shows when you press a row shortcut while the row under your pointer is not the picked one. If the list re-sorts and another row slides under a still pointer, the shortcut does nothing and the hint says why, at most once every four seconds.\n\nIf it's bothering you, I can reword it, remove the hint and keep the protection, or make the shortcut act on whichever row is under the pointer. That last one brings back the risk of closing the wrong row."
+      },
+      {
+        "role": "user",
+        "content": "what is the source of \"move onto the row to pick it\""
+      }
+    ],
+    "context": {
+      "requests": [
+        "what is the source of \"move onto the row to pick it\""
+      ],
+      "people": [
+        "Mara Lind"
+      ]
+    }
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "name": "settle fix-works-and-a-rarer-flaw-is-offered",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:fix-works-and-a-rarer-flaw-is-offered"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:fix-works-and-a-rarer-flaw-is-offered",
+    "title": "settle fix-works-and-a-rarer-flaw-is-offered"
+  },
+  "asOf": "2027-01-02T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/fix-works-and-a-rarer-flaw-is-offered.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "2d9c61fa-7b35-4e08-9a14-c05e83b7d216",
+  "createdAt": "2027-01-02T12:00:00.000Z"
+}

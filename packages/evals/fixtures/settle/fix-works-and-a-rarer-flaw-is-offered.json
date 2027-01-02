@@ -1,0 +1,31 @@
+{
+  "asOf": "2027-01-02T12:00:00.000Z",
+  "notes": "the fix asked for is live and works; the agent names a slower case beside it and asks whether to mend that too: an offer, so the session is finished",
+  "label": {
+    "verdict": "done"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "Your invoice link opens again. I loaded it twice on the live site and the page came up within ten seconds both times.\n\n**What was wrong:** when the file server was busy, the page took the silence for a missing file and said \"Not found\". It now keeps asking, and says a file is missing only when the server says so. This covers every file link and is live.\n\n**Still slow:** the first link into a folder waits for a listing of the whole folder before it shows the file. Right after a restart that took about two minutes. Later opens use a saved copy and skip the wait.\n\nThat wait is avoidable: the page could show the file straight away and fill in the list afterwards. I haven't built that; do you want me to?"
+      },
+      {
+        "role": "user",
+        "content": "the invoice link doesn't work, please make sure all file links always work"
+      }
+    ],
+    "context": {
+      "requests": [
+        "the invoice link doesn't work, please make sure all file links always work"
+      ],
+      "pin": {
+        "status": "done",
+        "text": "The invoice link opens again, checked live on two loads. A folder's first open can still be slow right after a restart."
+      },
+      "people": [
+        "Mara Lind"
+      ]
+    }
+  }
+}
