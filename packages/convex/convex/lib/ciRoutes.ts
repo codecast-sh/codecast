@@ -15,6 +15,7 @@ export function registerCiRoutes(http: HttpRouter): void {
   // How long approved changes wait in the repository's own merge queue (ciClog.ts).
   registerCliRoute(http, "/cli/ci/queue", async (ctx, body) => ctx.runMutation(api.ciClog.reportQueue, body));
   registerCliRoute(http, "/cli/ci/request", async (ctx, body) => ctx.runMutation(api.ciLeases.request, body));
+  registerCliRoute(http, "/cli/ci/request/end", async (ctx, body) => ctx.runMutation(api.ciLeases.giveUp, body));
   // Posts the commit's stored state to GitHub within this request (ciPost.ts): no scheduled job.
   registerCliRoute(http, "/cli/ci/post", async (ctx, body) => ctx.runAction(internal.ciPost.now, body));
   // Which machines may speak for the CI (ciRunners.ts).

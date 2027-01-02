@@ -15,7 +15,7 @@ import { GIT_PUSH } from "../gitPush";
 import { contentsHeld, fetchOrigin, notHeld, undoneChanges, type Exec } from "../lineMerge.js";
 import { checkCi, type CheckCi } from "./checkCi";
 import { BATCH_MAX, LANDING_HOLDER, carries, landBranch, stackMates, topBranch, type LandingNote, type Mate, type OwnCi, type StackedMate } from "./landBatch";
-import { landingRequest, passed, provenRed } from "./landingCi";
+import { landingRequest, passed, provenRed, type Show } from "./landingCi";
 import type { Early } from "./earlyCi";
 
 /** How long to wait for the holder to say what it lands (its rebase and quick tests come first), and how often to look. */
@@ -118,6 +118,9 @@ export async function trainFor(o: {
   return { tip: last.commit, below: stacked.at(-2)?.commit ?? base, alone, ...(alone ? {} : { under: [base, ...stacked.slice(0, -1).map((m) => m.commit)] }) };
 }
 
+/** CI found the commit red, with a test that failed twice: whatever sits on it is red too. */
+const foundRed = (r: Show): boolean => { const asked = landingRequest(r); return asked?.status === "completed" && asked.conclusion === "failure" && provenRed(r); };
+
 const short = (sha: string) => sha.slice(0, 10);
 
 /**
@@ -163,7 +166,7 @@ export async function judgeInLine(o: Omit<Parameters<typeof trainFor>[0], "byIts
   o.stopped.addEventListener("abort", lose, { once: true });
   const redBelow = async (): Promise<string | undefined> => {
     const under = train.under ?? [], shows = await Promise.all(under.map((sha) => post("/cli/ci/show", { repository, sha }).catch(() => ({}))));
-    return under.find((_, i) => { const asked = landingRequest(shows[i]); return asked?.status === "completed" && asked.conclusion === "failure" && provenRed(shows[i]); });
+    return under.find((_, i) => foundRed(shows[i]));
   };
   const givenUp = (sha: string): CheckCi => {
     log(`CI found ${short(sha)}, which ${short(train.tip)} sits on, red: this change is not tested on top of it`);
@@ -173,18 +176,20 @@ export async function judgeInLine(o: Omit<Parameters<typeof trainFor>[0], "byIts
   const stacked = (async (): Promise<CheckCi> => {
     const known = await redBelow();
     if (known) return givenUp(known);
-    const watch = (async () => {
-      for (const wait = ends(lost.signal); ; ) {
+    let red: string | undefined;
+    void (async () => {
+      for (const wait = ends(lost.signal); !red; ) {
         await wait(BELOW_MS);
-        const red = await redBelow();
-        if (red && !lost.signal.aborted) { lose(); return red; }
+        const found = await redBelow();
+        if (found && !lost.signal.aborted) { red = found; lose(); }
       }
-    })().catch(() => undefined);
-    try { return await judge(train.tip, lost.signal); }
-    catch (err) {
-      const red = lost.signal.aborted && !o.stopped.aborted ? await watch : undefined;
-      return red ? givenUp(red) : { verdict: "none", line: `CI could not be asked about ${short(train.tip)} (${err instanceof Error ? err.message : String(err)})` };
-    } finally { lose(); }
+    })().catch(() => {});
+    const found = await judge(train.tip, lost.signal).catch((err): CheckCi => ({ verdict: "none", line: `CI could not be asked about ${short(train.tip)} (${err instanceof Error ? err.message : String(err)})` }));
+    lose();
+    if (!red || found.verdict !== "none") return found;
+    // By name, so a machine already on it stops: with its branch gone alone, it runs to the end.
+    await post("/cli/ci/request/end", { repository, sha: train.tip, run_id: runId }).catch(() => {});
+    return givenUp(red);
   })();
   if (!o.early && (await belowPassed())) { const found = await stacked; return found.verdict === "red" ? itsOwn(found) : found; }
 
@@ -256,6 +261,8 @@ export function nextBatchCi(o: Here & { post: (path: string, body: Record<string
       const before = landingRequest(await show(last.tip));
       if (before && before.status !== "completed") return;
     }
+    // The holder's commit is red: it lands another, and names that one then.
+    if (foundRed(await show(base))) return;
     const runner = await o.runner();
     if (runner === undefined || over) return;
     const stacked = await stackOn(o, base, mates);

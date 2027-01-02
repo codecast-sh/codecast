@@ -261,8 +261,10 @@ describe("cast ship land tested while it waits in line", () => {
       try {
         const head = s.branch("feature.txt", "new\n"), h = holderTests(s), main = s.originMain();
         let looks = 0;
+        const ended: any[] = [];
+        s.answers["/cli/ci/request/end"] = (b) => { ended.push([b.sha, b.run_id]); return { ended: true }; };
         const onTop = (sha: string) => s.git(s.work, "rev-parse", `${sha}~1`) === h.top, stacks = () => w.asked.filter(onTop);
-        const gone = () => !onOrigin(s, "refs/heads/land-check/*").split("\n").some((l) => stacks().includes(l.split(/\s/)[0]!));
+        const gone = () => !s.git(s.work, "ls-remote", "origin", "refs/heads/land-check/*").split("\n").some((l) => stacks().includes(l.split(/\s/)[0]!));
         // By itself it passes only once the run on top is off origin, so a run still waited for would hold it up.
         const w: ReturnType<typeof whileInLine> = whileInLine(s, () => (w.seen.at(-1)!.ci === "answered" ? held() : inLine), (sha) => (onTop(sha) || (twice && !gone()) ? "running" : "success"));
         const show = s.answers["/cli/ci/show"]!;
@@ -272,6 +274,8 @@ describe("cast ship land tested while it waits in line", () => {
         expect(r.code).toBe(0);
         expect(s.git(s.work, "rev-parse", `${r.line}~1`)).toBe(main);
         expect(stacks().length).toBe(twice && after === 0 ? 0 : 1);
+        // The pool is told, so a machine already running it stops.
+        expect(ended).toEqual(twice && after ? [[stacks()[0], RUN]] : []);
       } finally { s.done(); }
     }, T);
 
@@ -338,14 +342,20 @@ describe("cast ship land tested while it waits in line", () => {
   }, T);
 
   /** Tested by itself on main while nobody held the lease; then a fixed change takes the turn ahead of it, with another answered landing behind (chg-234, 2027-01-02). */
-  const overtaken = async (s: Setup, verdict: (sha: string, held: boolean) => "running" | "success", later: any[] = [], batched = false) => {
+  const overtaken = async (s: Setup, verdict: (sha: string, held: boolean) => "running" | "success", later: any[] = [], batched = false, redHolder = false) => {
     const head = s.branch("feature.txt", "new\n"), h = holderTests(s, batched), three = mate(s, "run_3", [["three.txt", "three\n"]]);
     let turn = false, atTurn = 0;
     const w = whileInLine(s, () => {
       if (!turn && w.asked.length > 1) { turn = true; atTurn = w.asked.length; h.land(); }
       return turn ? held() : inLine;
     }, (sha) => verdict(sha, turn));
-    const tip = await early(s, w, head);
+    const tip = await early(s, w, head), show = s.answers["/cli/ci/show"]!;
+    let looks = 0;
+    if (redHolder) s.answers["/cli/ci/show"] = (b) => {
+      if (b.sha !== h.top) return show(b);
+      if (++looks > 3) turn = true;
+      return { requests: [{ run_kind: "landing", status: "completed", conclusion: "failure" }], runs: [{ kind: "runner", run_kind: "landing", name: "acme-ci", status: "completed", conclusion: "failure", started_at: 1, jobs: [{ name: "t", conclusion: "failure", failing: [], note: `${FAILED_AGAIN}src/a.test.ts > breaks` }] }] };
+    };
     s.answers["/cli/repo-lease/history"] = () => {
       if (turn) return { holder: null, waiting: [three.place, ...later], grants: [] };
       if (!w.seen.some((x) => x.ci === "answered")) return inTrain(s, head, [], null);
@@ -366,6 +376,16 @@ describe("cast ship land tested while it waits in line", () => {
       expect(o.asked).toEqual([o.tip, s.originMain()]);
       expect(o.atTurn).toBe(2);
       expect(onOrigin(s, `refs/heads/land-next/${RUN}`)).toBe("");
+    } finally { s.done(); }
+  }, T);
+
+  test("CI found the holder's commit red: no batch is tested on top of it", async () => {
+    const s = setup();
+    try {
+      const o = await overtaken(s, () => "success", [], false, true);
+      expect(o.r.code).toBe(0);
+      expect(o.atTurn).toBe(0);
+      expect(o.asked.filter((sha) => s.git(s.work, "log", "--format=%s", sha).includes("holder"))).toEqual([]);
     } finally { s.done(); }
   }, T);
 

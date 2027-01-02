@@ -34,7 +34,7 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/chat/slack/update /cli/chat/stop /cli/chat/thread /cli/checkouts /cli/checkouts/report /cli/ci/failures
 /cli/ci/gate /cli/ci/lease/claim /cli/ci/lease/enqueue /cli/ci/lease/finish /cli/ci/lease/heartbeat
 /cli/ci/lease/pending /cli/ci/lease/register-pool /cli/ci/lease/release /cli/ci/log /cli/ci/post /cli/ci/queue /cli/ci/record
-/cli/ci/request /cli/ci/runners /cli/ci/runners/set /cli/ci/show /cli/claim-auth /cli/closed-pictures/remove
+/cli/ci/request /cli/ci/request/end /cli/ci/runners /cli/ci/runners/set /cli/ci/show /cli/claim-auth /cli/closed-pictures/remove
 /cli/closed-pictures/upload /cli/code-changes/drop /cli/code-changes/link /cli/code-changes/list /cli/code-changes/note
 /cli/code-changes/replaced /cli/code-changes/resolve /cli/code-changes/switch /cli/code-changes/update
 /cli/command-claim /cli/command-result /cli/connector/calls
