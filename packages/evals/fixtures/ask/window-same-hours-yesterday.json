@@ -1,0 +1,164 @@
+{
+ "asOf": "2026-09-03T18:00:00.000Z",
+ "notes": "synthetic: the previous day has failures at the same clock hours as the window",
+ "snapshot": {
+  "question": "Which builds failed in the past four hours?",
+  "title": "Reduce the image build time",
+  "rows": [
+   {
+    "_id": "m1",
+    "role": "user",
+    "content": "Image builds take 25 minutes. Bring them under ten.",
+    "timestamp": 1788358200000,
+    "line": 1
+   },
+   {
+    "_id": "m2",
+    "role": "assistant",
+    "content": "The build failed: the lockfile was not copied before install.",
+    "timestamp": 1788360900000,
+    "line": 2,
+    "tool_calls": [
+     {
+      "id": "c2",
+      "name": "Bash",
+      "input": "{\"command\": \"docker build .\"}"
+     }
+    ],
+    "tool_results": [
+     {
+      "tool_use_id": "c2",
+      "content": "error: lockfile not found",
+      "is_error": true
+     }
+    ]
+   },
+   {
+    "_id": "m3",
+    "role": "assistant",
+    "content": "Copied the lockfile first. The next build failed pulling the base image.",
+    "timestamp": 1788366000000,
+    "line": 3,
+    "tool_calls": [
+     {
+      "id": "c3",
+      "name": "Bash",
+      "input": "{\"command\": \"docker build .\"}"
+     }
+    ],
+    "tool_results": [
+     {
+      "tool_use_id": "c3",
+      "content": "error: registry timeout",
+      "is_error": true
+     }
+    ]
+   },
+   {
+    "_id": "m4",
+    "role": "assistant",
+    "content": "Retried and it passed in 19 minutes with the layer cache.",
+    "timestamp": 1788368700000,
+    "line": 4,
+    "tool_calls": [
+     {
+      "id": "c4",
+      "name": "Bash",
+      "input": "{\"command\": \"docker build .\"}"
+     }
+    ],
+    "tool_results": [
+     {
+      "tool_use_id": "c4",
+      "content": "done in 19m",
+      "is_error": false
+     }
+    ]
+   },
+   {
+    "_id": "m5",
+    "role": "assistant",
+    "content": "The multi-stage build failed on a missing header.",
+    "timestamp": 1788427800000,
+    "line": 5,
+    "tool_calls": [
+     {
+      "id": "c5",
+      "name": "Bash",
+      "input": "{\"command\": \"docker build -f Dockerfile.multi .\"}"
+     }
+    ],
+    "tool_results": [
+     {
+      "tool_use_id": "c5",
+      "content": "error: openssl/ssl.h not found",
+      "is_error": true
+     }
+    ]
+   },
+   {
+    "_id": "m6",
+    "role": "assistant",
+    "content": "Added the dev headers to the build stage; it passes in 11 minutes.",
+    "timestamp": 1788433200000,
+    "line": 6,
+    "tool_calls": [
+     {
+      "id": "c6",
+      "name": "Bash",
+      "input": "{\"command\": \"docker build -f Dockerfile.multi .\"}"
+     }
+    ],
+    "tool_results": [
+     {
+      "tool_use_id": "c6",
+      "content": "done in 11m",
+      "is_error": false
+     }
+    ]
+   },
+   {
+    "_id": "m7",
+    "role": "assistant",
+    "content": "The arm64 build ran out of memory while linking.",
+    "timestamp": 1788448200000,
+    "line": 7,
+    "tool_calls": [
+     {
+      "id": "c7",
+      "name": "Bash",
+      "input": "{\"command\": \"docker build --platform linux/arm64 .\"}"
+     }
+    ],
+    "tool_results": [
+     {
+      "tool_use_id": "c7",
+      "content": "error: signal: killed (out of memory)",
+      "is_error": true
+     }
+    ]
+   },
+   {
+    "_id": "m8",
+    "role": "assistant",
+    "content": "Limited the linker to two jobs and the arm64 build passes in 9 minutes.",
+    "timestamp": 1788453000000,
+    "line": 8,
+    "tool_calls": [
+     {
+      "id": "c8",
+      "name": "Bash",
+      "input": "{\"command\": \"docker build --platform linux/arm64 .\"}"
+     }
+    ],
+    "tool_results": [
+     {
+      "tool_use_id": "c8",
+      "content": "done in 9m",
+      "is_error": false
+     }
+    ]
+   }
+  ]
+ }
+}
