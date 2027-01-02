@@ -30,6 +30,24 @@ test("a session nobody stopped says nothing", async () => {
   expect((await (await station()).read()).stopped).toBeNull();
 });
 
+// A reviewer switched to another agent and stopped moments later left its status on "idle". Its run waited ten minutes, as
+// long as the row's last change lets a running machine speak for a quiet session (chg-313, chg-315, chg-316, 2027-01-02).
+test("a stopped session reads live until its machine says it is gone, not ten minutes more", async () => {
+  const a = await station();
+  const now = Date.now();
+  await a.t.run(async (ctx) => {
+    const { user_id } = (await ctx.db.get(a.hand))!;
+    await ctx.db.patch(user_id, { daemon_last_seen: now });
+    await ctx.db.insert("managed_sessions", { session_id: "driver1", user_id, conversation_id: a.hand, device_id: "mac", pid: 1, started_at: now - 600_000, last_heartbeat: now - 180_000, agent_status: "idle", agent_status_updated_at: now - 180_000 } as any);
+    await ctx.db.patch(a.hand, { updated_at: now - 60_000, is_subagent: undefined, parent_conversation_id: undefined });
+  });
+  await a.kill({ run_id: "run-1" });
+  expect(await a.read()).toMatchObject({ is_live: true, stopped: { gone_at: null } });
+  await a.report();
+  expect((await a.read()).stopped.gone_at).toBeGreaterThan(0);
+  expect((await a.read()).is_live).toBe(false);
+});
+
 test("a person's kill names them, and one made from a session names that session too", async () => {
   const a = await station();
   await a.kill();

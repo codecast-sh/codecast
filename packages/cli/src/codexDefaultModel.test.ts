@@ -43,7 +43,7 @@ describe("the synced default model on this machine", () => {
     }
   });
 
-  test("gives way when this ChatGPT sign-in is not offered it, and only on a list that speaks for that sign-in", async () => {
+  test("gives way when Codex's list for this ChatGPT sign-in leaves it out", async () => {
     const fetched = Date.parse("2027-01-02T12:00:00Z");
     const here = async (cache: unknown, { auth = { tokens: {} } as object, signedIn = fetched - 60_000, asked = DEFAULT as object } = {}) => {
       const home = homeWith();
@@ -58,8 +58,9 @@ describe("the synced default model on this machine", () => {
     expect(await here(list("gpt-6-astra", DEFAULT.model))).toBe(DEFAULT.model);
     // No list, a broken or an empty one.
     for (const cache of [undefined, "{", {}, list()]) expect(await here(cache)).toBe(DEFAULT.model);
-    // A list from before the sign-in changed, one under an API key, and a model somebody named.
-    expect(await here(without, { signedIn: fetched + 60_000 })).toBe(DEFAULT.model);
+    // auth.json rewritten since the list was fetched, as it is every half hour or so with the same account in it.
+    expect(await here(without, { signedIn: fetched + 60_000 })).toBeUndefined();
+    // An API key, and a model somebody named.
     expect(await here(without, { auth: { OPENAI_API_KEY: "k" } })).toBe(DEFAULT.model);
     expect(await here(without, { asked: { model: DEFAULT.model } })).toBe(DEFAULT.model);
   });

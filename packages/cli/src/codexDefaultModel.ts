@@ -35,15 +35,15 @@ async function machineCodexProvider(server: ProviderSource | null | undefined, c
 
 /**
  * Whether Codex's own list of what this sign-in may use (models_cache.json, which it rewrites as it runs) leaves `model`
- * out. Only a list fetched since auth.json last changed speaks for the account signed in now; a missing, unreadable,
- * empty or older one says nothing.
+ * out. A missing, unreadable or empty list says nothing. One fetched before auth.json last changed still counts: the file
+ * is rewritten every half hour or so with the same account in it, and each time the default was asked for again and refused
+ * until Codex next fetched its list (Codecast Worker 1, 2027-01-02). After a change of account the worst it does is start
+ * a session on the machine's own model, where a refused model ends it.
  */
 function codexLeavesOut(model: string, home: string): boolean {
   try {
-    const authFile = path.join(home, "auth.json");
-    if (!JSON.parse(fs.readFileSync(authFile, "utf8")).tokens) return false;
-    const { fetched_at, models } = JSON.parse(fs.readFileSync(path.join(home, "models_cache.json"), "utf8"));
-    if (!(Date.parse(fetched_at) >= fs.statSync(authFile).mtimeMs)) return false;
+    if (!JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8")).tokens) return false;
+    const { models } = JSON.parse(fs.readFileSync(path.join(home, "models_cache.json"), "utf8"));
     return models.length > 0 && !models.some((m: { slug?: unknown }) => m.slug === model);
   } catch {
     return false;
